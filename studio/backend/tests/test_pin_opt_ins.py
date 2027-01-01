@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 53,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 54,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -74,7 +74,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 5,
+    "LLAMA_KV_LEND",
+    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 6,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -7275,7 +7276,8 @@ def _flashnext_24(
     args = ["-m", model, *launch, *CACHE, *more]
     card = {"arch": "qwen4exp", "gpu_free_mib": (free,), "cuda_sm": sm, "link_gbps": link}
     env = _run(binary, args, env = dict(env or {}), **card)[1]
-    out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", (free,)) or args
+    cmd = [binary, *args]
+    out = lc._prompt_free_floor_argv(cmd, env, "qwen4exp", (free,), sm = lambda: sm) or args
     return env, out[out.index("--fit-target") + 1]
 
 
@@ -7322,7 +7324,7 @@ def test_other_flashnext_launches_stay(tmp_path, linux, monkeypatch, case):
     assert env == case.get("env", {}) and target == case.get("target", "736")
 
 
-@pytest.mark.parametrize("card", [RTX5080, {**RTX5080, "free": 15600, "ctx": "163840"}])
+@pytest.mark.parametrize("card", [RTX5080, {**RTX5080, "sm": 89, "free": 15600, "ctx": "163840"}])
 @pytest.mark.parametrize("old", [False, True])
 def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card, old):
     want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS}
@@ -7331,7 +7333,8 @@ def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card
         monkeypatch.setitem(FLASHNEXT_LEND_LIBS, "libllama.so.1.1.1", marks)
     else:
         want |= {**FLASHNEXT_24_ONE_PASS, SHARED_GROUP: "4096"}
-    assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, "672")
+    target = "672" if card["sm"] == 120 else "800"
+    assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, target)
 
 
 @pytest.mark.parametrize(
@@ -7347,6 +7350,9 @@ def test_flashnext_with_an_older_llama_cpp(tmp_path, linux, monkeypatch, sm, wan
     assert _flashnext_lends(tmp_path, monkeypatch, sm = sm) == want
 
 
+FLASHNEXT_ROOM = {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} - {POOL, GRAPHS}
+
+
 @pytest.mark.parametrize("card", [{"target": "736"}, RTX5090, RTX5080])
 def test_a_pool_set_by_hand_keeps_the_flashnext_fit_target(tmp_path, linux, monkeypatch, card):
     monkeypatch.setenv(POOL, "288")
@@ -7356,21 +7362,23 @@ def test_a_pool_set_by_hand_keeps_the_flashnext_fit_target(tmp_path, linux, monk
 
 @pytest.mark.parametrize("name", [*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_SHARED_ONE_PASS])
 @pytest.mark.parametrize("value", ["same", "0"])
-def test_a_flashnext_value_set_by_hand_keeps_the_launch(tmp_path, linux, monkeypatch, name, value):
+@pytest.mark.parametrize("card", [{"sm": 86}, {**RTX5080, "sm": 89}])
+def test_a_flashnext_value_set_by_hand_keeps_the_launch(
+    tmp_path, linux, monkeypatch, name, value, card
+):
     auto = {**FLASHNEXT_3090, **FLASHNEXT_24_LENDS, **FLASHNEXT_SHARED_ONE_PASS}
     typed = {name: auto[name] if value == "same" else value}
     monkeypatch.setenv(name, typed[name])
-    assert _flashnext_lends(tmp_path, monkeypatch, sm = 86, env = typed) == (typed, "736")
-
-
-FLASHNEXT_ROOM = {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} - {POOL, GRAPHS}
+    env, target = _flashnext_lends(tmp_path, monkeypatch, env = typed, **card)
+    assert env[name] == typed[name] and target == card.get("target", "736")
+    # LLAMA_MOE_PROMPT_CHAIN brings LLAMA_MOE_EXPERTS_AT with it on every card.
+    assert not (FLASHNEXT_ROOM - {"LLAMA_MOE_EXPERTS_AT", name}) & set(env)
 
 
 @pytest.mark.parametrize(
     "case",
     [
         {"sm": 86},
-        {"sm": 89},
         {"free": 17500},
         {"ctx": "131072"},
         {"target": "1024"},

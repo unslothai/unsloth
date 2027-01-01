@@ -23277,16 +23277,20 @@ _FLASHNEXT_CARDS = (
         for kv in ("f16", "q8_0")
     ),
     _FlashnextCard(120, (29 * 1024, 33 * 1024), (180 * 1024, 210 * 1024), "q8_0", ("978",), 1074),
-    # Studio plans no drafter here. An RTX 4080 kept only 215 MiB with this, so RTX 40 stays out.
-    _FlashnextCard(
-        120,
-        _KV_LEND_FREE_MIB_16,
-        (150 * 1024, 190 * 1024),
-        "q8_0",
-        ("512",),
-        672,
-        None,
-        one_pass = (("576", True),),
+    # Studio plans no drafter here. On an RTX 4080 a fit target of 672 left 215 MiB and 736 left 251.
+    *(
+        _FlashnextCard(
+            sm,
+            _KV_LEND_FREE_MIB_16,
+            (150 * 1024, 190 * 1024),
+            "q8_0",
+            ("512",),
+            target,
+            None,
+            one_pass = (("576", True),),
+            by_hand_stays = sm == 89,
+        )
+        for sm, target in ((89, 800), (120, 672))
     ),
 )
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
@@ -23461,6 +23465,7 @@ _PROMPT_FREE_FLOORS = (
     # b13749 left 252 to 266 MiB there, and 336 to 338 with LLAMA_MOE_PROMPT_LEND_FLOOR_MIB 704 instead of 576.
     # RTX 3090, 148,942 tokens filled: 188 before, 384 MiB with all sets, prompts 1.09x to 1.41x, writing 1.00x to 1.09x.
     # RTX 5090, 201,567 tokens filled: 162 before, 474 MiB with all sets, prompts 1.17x to 1.65x, writing 1.01x to 1.08x.
+    # RTX 4080, 176,770 tokens filled: 87 before, 289 MiB with all sets, prompts 1.35x to 1.86x, writing 1.04x to 1.11x.
     # RTX 5070 Ti, 174,850 tokens filled: 119 before, 287 MiB with all sets, prompts 1.24x to 1.60x, writing 1.09x to 1.11x.
     *(
         _PromptFreeFloor(
@@ -23858,6 +23863,7 @@ def _prompt_free_floor_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
     rocm: bool = False,
+    sm: Optional[Callable[[], Optional[int]]] = None,
 ) -> Optional[list[str]]:
     switch = _moe_switch(_PROMPT_FREE_FLOOR_SWITCH)
     if switch == "off" or len(free_mib or ()) != 1:
@@ -23879,6 +23885,8 @@ def _prompt_free_floor_argv(
             and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
             and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
+            # Only these rows have another target per card generation.
+            and (row.name != _FLASHNEXT_QUANT or sm is None or sm() in row.cuda_sms)
         ):
             out = list(cmd)
             flags = ("--fit-target", "-fitt")
@@ -54824,7 +54832,9 @@ class LlamaCppBackend:
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
-                raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
+                raised = _prompt_free_floor_argv(
+                    cmd, env, arch, free_mib, sm = lambda: self._single_cuda_gpu_sm(cards[0])
+                )
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
             if not self._typed_fit_target_stays(raised or cmd, env):
                 raised = _qwen4_short_head_argv(raised or cmd, env, arch, free_mib) or raised
