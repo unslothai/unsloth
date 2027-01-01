@@ -478,9 +478,9 @@ export const ptBR = {
     switchToNewTabsSetting: "Mudar para novas abas imediatamente",
     switchToNewTabsSettingDescription: "Ao abrir um link em uma nova aba com ⌘ ou Ctrl, mostrá-la em vez de abri-la em segundo plano.",
     switchToNewTabsNative: "No aplicativo para desktop, as páginas sempre abrem novas abas em primeiro plano.",
-    blockAdsSetting: "Bloquear anúncios",
+    blockAdsSetting: "Bloquear anúncios e rastreadores",
     blockAdsSettingDescription:
-      "As páginas ignoram servidores conhecidos de anúncios, pop-ups e redirecionamentos (EasyList). Desative se um site não funcionar.",
+      "As páginas ignoram servidores conhecidos de anúncios, rastreamento, pop-ups e malware. Desative se um site não funcionar.",
     defaultZoomSetting: "Zoom padrão",
     defaultZoomSettingDescription: "O tamanho das páginas ao abrir. Redefinir o zoom de uma página volta para este valor.",
     newTabPageTitle: "Página de nova aba",

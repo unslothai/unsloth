@@ -501,9 +501,9 @@ export const pl = {
       "Gdy otwierasz link w nowej karcie za pomocą ⌘ lub Ctrl, pokazuj ją zamiast otwierać w tle.",
     switchToNewTabsNative:
       "Strony w aplikacji komputerowej zawsze otwierają nowe karty na pierwszym planie.",
-    blockAdsSetting: "Blokuj reklamy",
+    blockAdsSetting: "Blokuj reklamy i elementy śledzące",
     blockAdsSettingDescription:
-      "Strony pomijają znane serwery reklam, wyskakujących okien i przekierowań (EasyList). Wyłącz, jeśli strona nie działa.",
+      "Strony pomijają znane serwery reklam, śledzenia, wyskakujących okien i złośliwego oprogramowania. Wyłącz, jeśli strona nie działa.",
     defaultZoomSetting: "Domyślne powiększenie",
     defaultZoomSettingDescription:
       "Jak duże są strony po otwarciu. Zresetowanie powiększenia strony przywraca tę wartość.",

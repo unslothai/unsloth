@@ -500,9 +500,9 @@ export const tr = {
       "Bir bağlantıyı ⌘ veya Ctrl ile yeni sekmede açtığınızda, arka planda açmak yerine onu gösterir.",
     switchToNewTabsNative:
       "Masaüstü uygulamasında sayfalar yeni sekmeleri her zaman önde açar.",
-    blockAdsSetting: "Reklamları engelle",
+    blockAdsSetting: "Reklamları ve izleyicileri engelle",
     blockAdsSettingDescription:
-      "Sayfalar bilinen reklam, açılır pencere ve yönlendirme sunucularını atlar (EasyList). Bir site çalışmazsa kapatın.",
+      "Sayfalar bilinen reklam, izleyici, açılır pencere ve kötü amaçlı yazılım sunucularını atlar. Bir site çalışmazsa kapatın.",
     defaultZoomSetting: "Varsayılan yakınlaştırma",
     defaultZoomSettingDescription:
       "Sayfaların açıldığında ne kadar büyük görüneceği. Bir sayfanın yakınlaştırmasını sıfırlamak bu değere döndürür.",

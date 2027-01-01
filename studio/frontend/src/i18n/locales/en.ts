@@ -493,9 +493,9 @@ export const en = {
     switchToNewTabsSetting: "Switch to new tabs right away",
     switchToNewTabsSettingDescription: "When you open a link in a new tab with ⌘ or Ctrl, show it instead of opening it in the background.",
     switchToNewTabsNative: "Pages in the desktop app always open new tabs in front.",
-    blockAdsSetting: "Block ads",
+    blockAdsSetting: "Block ads and trackers",
     blockAdsSettingDescription:
-      "Pages skip known ad, pop-up and redirect servers (EasyList). Turn off if a site doesn't work.",
+      "Pages skip known ad, tracker, pop-up and malware servers. Turn off if a site doesn't work.",
     defaultZoomSetting: "Default zoom",
     defaultZoomSettingDescription: "How large pages appear when they open. Resetting a page's zoom returns to this.",
     newTabPageTitle: "New tab page",

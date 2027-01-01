@@ -501,9 +501,9 @@ export const vi = {
       "Khi bạn mở liên kết trong thẻ mới bằng ⌘ hoặc Ctrl, hiển thị thẻ đó thay vì mở ở chế độ nền.",
     switchToNewTabsNative:
       "Trong ứng dụng máy tính, trang luôn mở thẻ mới ở phía trước.",
-    blockAdsSetting: "Chặn quảng cáo",
+    blockAdsSetting: "Chặn quảng cáo và trình theo dõi",
     blockAdsSettingDescription:
-      "Trang bỏ qua các máy chủ quảng cáo, cửa sổ bật lên và chuyển hướng đã biết (EasyList). Tắt nếu một trang web không hoạt động.",
+      "Trang bỏ qua các máy chủ quảng cáo, theo dõi, cửa sổ bật lên và phần mềm độc hại đã biết. Tắt nếu một trang web không hoạt động.",
     defaultZoomSetting: "Mức thu phóng mặc định",
     defaultZoomSettingDescription:
       "Kích thước hiển thị của trang khi mở. Đặt lại mức thu phóng của trang sẽ trở về giá trị này.",
