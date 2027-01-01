@@ -251,7 +251,6 @@ def _wan_file(width, naming = "original"):
 @pytest.mark.parametrize("made_for", list(SIZES))
 @pytest.mark.parametrize("repo", list(WANS))
 def test_a_lora_of_another_wan_size_ends_the_plan(pick, monkeypatch, repo, made_for, naming):
-    """Wan 1.3B, 5B and 14B share their layer names: the load found the width after 30 GB."""
     fits = WANS[repo] == made_for
     pick.use(repo, _wan_file(SIZES[made_for], naming))
     with pytest.raises(
@@ -285,8 +284,6 @@ def test_other_layers_and_shapes_are_left_to_the_load():
 def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
     monkeypatch, tmp_path, offline
 ):
-    """The load resolves its LoRAs before it takes the loaded model down, so that a bad pick costs nothing."""
-
     class _TakenDown(Exception):
         pass
 

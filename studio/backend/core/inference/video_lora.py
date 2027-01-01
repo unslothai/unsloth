@@ -528,7 +528,6 @@ _WAN_START_PICTURE = re.compile(r"blocks\.\d+\.attn2\.add_[kv]_proj$")
 
 
 def _other_wan_size(name: str, shapes: Any, family: Optional[str]) -> Optional[str]:
-    """Why a LoRA of another Wan model cannot load; ``shapes`` is its header's {key: shape}. An unknown width is left to the load."""
     width = _WAN_WIDTHS.get(family or "")
     if width is None:
         return None
@@ -580,7 +579,6 @@ def _hub_lora_keys(
     hf_token: Optional[str],
     task: Optional[str] = None,
 ) -> tuple[list[tuple[str, dict[str, list[int]]]], Optional[Exception]]:
-    """``(file name, {key: shape})`` from the Hub headers of the files the load will fetch, and what cut the reading short."""
     from .diffusion_lora import lora_file_shapes, lora_sources
 
     slots = _HUB_PLAN_READERS
