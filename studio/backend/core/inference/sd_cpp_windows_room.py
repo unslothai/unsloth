@@ -10,6 +10,7 @@ from typing import Any, NamedTuple, Optional, Sequence
 ENGINE_MIB = {"cuda": 2_360, "vulkan": 1_000}
 _PICTURE_MIB = 1_024
 RESERVE_MIB = 1_000
+# Follows sd.cpp src/core/backend_fit_plan.h: check it when the pinned build changes.
 _FIT_CARD_MIB = 512
 _FIT_COMPUTE_MIB = 2_048
 _ENCODER_READ = {"flux.2-klein": 0.775, "qwen-image-2.1": 0.9, "z-image": 0.975}
