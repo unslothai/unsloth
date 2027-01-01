@@ -319,7 +319,6 @@ def test_after_step_needs_an_owned_freeze(scope):
 
 
 def _model_init_trainer(scope, scoped_forward = None):
-    """Trainer's order: train() makes a new model, then on_train_begin, then the steps."""
     pytest.importorskip("transformers")
 
     class Trainer:
