@@ -526,6 +526,9 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -534,10 +537,19 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    windows, q4_k_m = rows.pop(12), rows.pop(12)
-    assert windows == dataclasses.replace(rows[11], when = lc._kv_lend_windows_q4_k_m_launch)
+    rtx4090 = rows.pop(11)
+    assert rtx4090 == dataclasses.replace(
+        rows[10],
+        when = lc._qwen4_4090_lends,
+        cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        min_link_gbps = 31.0,
+        markers = (*rows[10].markers, lc._MOE_CACHE_PLACED_MARKER),
+    )
+    windows, q4_k_m = rows.pop(14), rows.pop(14)
+    assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
-    assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
+    assert q4_k_m == dataclasses.replace(rows[13], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
     assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
     assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
@@ -547,6 +559,13 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
     assert held.when is lc._qwen4_16gb_can_lend_f16
     assert (held.drops, held.value) == (q4_rtx50.drops, q4_rtx50.value)
+    fast, fast_held = rows.pop(6), rows.pop(6)
+    assert fast.when is lc._qwen4_16gb_can_lend_fast and fast.cuda_sms == {120}
+    assert fast_held.when is lc._qwen4_16gb_can_lend_fast_f16
+    assert fast_held == dataclasses.replace(fast, when = fast_held.when, free_mib = fast_held.free_mib)
+    assert fast.sets == (*lc._QWEN4_16GB_LEND_FAST_SETS, *room)
+    assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
+    assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
     assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)

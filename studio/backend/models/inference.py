@@ -2759,6 +2759,21 @@ class LlamaFlagCatalogResponse(BaseModel):
     )
 
 
+class PictureMemory(BaseModel):
+    missing_mib: int = Field(
+        0,
+        description = "Graphics memory the last picture lacked, so the CPU read it; 0 = read on the card.",
+    )
+    cause: Optional[Literal["other", "own", "no_room"]] = Field(
+        None,
+        description = "other / own: another program / another Unsloth model took that memory after the start; "
+        "no_room: nothing shows that.",
+    )
+    server: Optional[int] = Field(
+        None, description = "The running server; another one after each load."
+    )
+
+
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
@@ -2817,6 +2832,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
+    )
+    picture_memory: Optional[PictureMemory] = Field(
+        None,
+        description = "Whether pictures find room on the graphics card where the vision projector waits in system "
+        "RAM; null for every other model.",
     )
     gpu_memory_squeezed: Optional[bool] = Field(
         None,
@@ -5426,6 +5446,18 @@ class MediaUnloadOutcome(BaseModel):
 class DiffusionLoadRequest(BaseModel):
     """Request to load a local diffusion (text-to-image) checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6476,6 +6508,19 @@ class DiffusionGenerateRequest(BaseModel):
             )
         return self
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _the_picture_sets_the_size(cls, data: Any) -> Any:
+        # Inpaint, Extend and Upscale ignore the size sent, so a saved picture's own can be sent back.
+        if not isinstance(data, dict) or data.get("provider_id") or not data.get("init_image"):
+            return data
+        factor = data.get("upscale")
+        if not (data.get("mask_image") or (isinstance(factor, (int, float)) and factor > 1)):
+            return data
+        sizes = {k: data[k] for k in ("width", "height") if type(data.get(k)) is int}
+        fits = {k: min(max(round(v / 16) * 16, 256), MAX_REQUEST_SIDE) for k, v in sizes.items()}
+        return {**data, **fits}
+
     @field_validator("width", "height")
     @classmethod
     def _multiple_of_16(cls, value: int) -> int:
@@ -6483,6 +6528,15 @@ class DiffusionGenerateRequest(BaseModel):
         if value % 16 != 0:
             raise ValueError("must be a multiple of 16")
         return value
+
+    @model_validator(mode = "after")
+    def _outpaint_has_its_pictures(self) -> "DiffusionGenerateRequest":
+        if self.workflow == "outpaint" and not (self.init_image and self.mask_image):
+            raise ValueError(
+                "workflow outpaint needs init_image, the picture with its padded border, and mask_image, "
+                "white where the border is"
+            )
+        return self
 
     @model_validator(mode = "after")
     def _local_image_count(self) -> "DiffusionGenerateRequest":
@@ -7133,8 +7187,10 @@ class DiffusionDownloadPlanEntry(BaseModel):
         "also pull the packaged root single, transformer/ shards and fp16 twins the loader "
         "never opens (tens of GB on a FLUX repo).",
     )
-    bytes: int = Field(
-        0, description = "Declared size of the files still missing from cache, 0 when unknown"
+    bytes: int = Field(0, description = "Size of the files still to download, 0 when unknown")
+    shared_bytes: int = Field(
+        0,
+        description = "Size of the files that another model on this PC has; not in bytes, because they are linked",
     )
     gguf_filename: Optional[str] = Field(
         None, description = "Set when this entry is the single-file GGUF checkpoint"
@@ -7149,6 +7205,9 @@ class DiffusionDownloadPlanEntry(BaseModel):
         False,
         description = "This checkpoint entry holds a hosted denoiser replacing the pipeline's "
         "dense weights, which a pinned snapshot of that pipeline does not contain.",
+    )
+    download_dir: Optional[str] = Field(
+        None, description = "Folder to download these files to; null for the Models folder."
     )
 
 
@@ -7190,12 +7249,20 @@ class DiffusionDownloadPlanResponse(BaseModel):
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'host-ram' when this computer has too "
+        "little RAM, or on Windows RAM plus page file, to load it (its files can still be downloaded), 'no-engine-package' when "
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
     engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
         None, description = "Engine the files are planned for; null when no family was resolved."
+    )
+    download_dir: Optional[str] = Field(
+        None,
+        description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
+    )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7799,6 +7866,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
+    )
     slower_notice: Optional[str] = Field(
         None,
         description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
@@ -7891,7 +7962,9 @@ class ImageGenerationRequest(BaseModel):
         "auto", description = "'auto' or '<width>x<height>' (256-2048, each a multiple of 16)."
     )
     response_format: Literal["url", "b64_json"] = Field(
-        "url", description = "Return each image as a URL or a base64-encoded PNG."
+        "url",
+        description = "Return each image as a URL or a base64-encoded PNG. Omitted: a URL, or base64 when "
+        "model is one of OpenAI's GPT Image names or stream is set.",
     )
     output_format: Literal["png", "jpeg", "webp"] = Field(
         "png",
@@ -7907,9 +7980,14 @@ class ImageGenerationRequest(BaseModel):
         "100 when omitted. Ignored for png.",
     )
     user: Optional[str] = Field(None, description = "End-user identifier (accepted, unused).")
-    # gpt-image-only; declared so we can reject it clearly instead of returning JSON to a client that asked for an SSE stream.
     stream: Optional[bool] = Field(
-        None, description = "Streaming image generation is not supported; omit or set false."
+        None,
+        description = "Return the finished images as OpenAI's image_generation events instead of JSON.",
+    )
+    partial_images: Optional[int] = Field(
+        None,
+        description = "With stream: more than 0 also sends each finished image as one partial_image "
+        "event. There are no unfinished previews.",
     )
     width: Optional[int] = Field(
         None,
@@ -8892,6 +8970,18 @@ class VideoJobDeleteResponse(BaseModel):
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
@@ -9643,6 +9733,7 @@ class ConnectedVideoModelsResponse(BaseModel):
 class VideoFileSettings(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     source: Optional[Literal["unsloth", "comfyui"]] = None
+    notes: List[str] = Field(default_factory = list)
 
 
 class VideoLoadProgressResponse(BaseModel):
@@ -10028,6 +10119,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,

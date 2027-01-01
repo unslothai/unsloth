@@ -824,6 +824,7 @@ class UnslothGGUFLinear(nn.Linear):
         self.register_buffer("input_permutation", permutation, persistent = False)
         inverse = None if permutation is None else torch.argsort(permutation)
         self.register_buffer("input_inverse", inverse, persistent = False)
+        vars(self)["_unsloth_fixed_buffers"] = {"input_permutation", "input_inverse", "_ggml_tag"}
 
     # A str: Dynamo specializes it, but turns an int that varies across layers into a SymInt (graph breaks).
     @property
@@ -1396,16 +1397,21 @@ def _peft_forward_asks_base():
         return False
 
 
+def _swapped_bases(model, modules):
+    try:
+        from .float8_training import _block_swapped_modules
+        return _block_swapped_modules(model, modules)
+    except Exception:
+        return set()
+
+
 def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     modules = modules or walk_modules(model)
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    # In auto mode, swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
+    swapped = _swapped_bases(model, modules) if mode == "1" else ()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
@@ -1422,12 +1428,14 @@ def mark_gguf_fused_lora(model, modules = None):
 
 
 def _marked_gguf_bases(model, modules = None):
-    return {
+    modules = modules or walk_modules(model)
+    marked = {
         id(module)
-        for module in modules or walk_modules(model)
+        for module in modules
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
+    return marked - _swapped_bases(model, modules)  # those never get int8 codes
 
 
 def _gguf_int8_fused_bases(model, modules = None):
@@ -1904,11 +1912,7 @@ def prepare_gguf_int8(model):
 
     if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
+    swapped = _swapped_bases(model, modules)
     bases = []
     returned = []
     marked = False
@@ -2623,14 +2627,13 @@ def gguf_expert_param_class():
 
         def _halves(self, codes):
             """[(ggml type, that half's own blocks)] of a stack whose gate and up rows differ in type."""
+            return [(t, half.contiguous()) for t, half in self._half_views(codes)]
+
+        def _half_views(self, codes):
+            """Strided views where the halves lie; gguf_grouped_mm copies if it has to."""
             half = codes.shape[1] // 2
             return [
-                (
-                    t,
-                    codes[
-                        :, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)
-                    ].contiguous(),
-                )
+                (t, codes[:, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)])
                 for i, t in enumerate(_type_halves(self.ggml_type))
             ]
 
@@ -2638,7 +2641,7 @@ def gguf_expert_param_class():
             E, N, K = shape
             # Rows are [gate; up]: x @ W^T (M, N) joins the halves' outputs, x @ W (M, K) sums them.
             parts = []
-            for i, (t, half) in enumerate(self._halves(blocks)):
+            for i, (t, half) in enumerate(self._half_views(blocks)):
                 inp = x if transpose_b else x[:, i * (N // 2) : (i + 1) * (N // 2)].contiguous()
                 out = grouped(inp, half, t, (E, N // 2, K), counts, transpose_b)
                 if out is None:

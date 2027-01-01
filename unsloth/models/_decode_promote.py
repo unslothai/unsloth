@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import functools
 import inspect
 import os
@@ -44,6 +45,11 @@ _WS = "_unsloth_decode_working_set"
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
 _RETURN = "_unsloth_layers_return"
+_BESIDE = "_unsloth_beside_expert_cache"
+_NO_LOAN = "_unsloth_made_without_loan"
+# A generate that stops earlier may not have recorded its graphs yet: its bytes plan nothing.
+_BESIDE_FORWARDS = 16
+_BESIDE_SPARE = 1 << 28
 # Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
 _RETURN_PAYBACK = 5
 
@@ -473,6 +479,31 @@ def _lift_experts(
     return lift(budgets)
 
 
+def _reads_in_place(model, rows, kwargs):
+    """False where the routed kernels never read experts in place, so copies of the resident stacks stay unused:
+    a token of all rows routes to too few or too many. Unknown sizes count as readable."""
+    config = getattr(model, "config", None)
+    config = _config_attr(config, "text_config") or config
+    names = ("num_experts", "num_local_experts", "n_routed_experts")
+    count = next((n for n in (_config_attr(config, k) for k in names) if n), None)
+    top_k = _config_attr(config, "num_experts_per_tok")
+    if (
+        type(count) is not int
+        or type(top_k) is not int
+        or _config_attr(
+            config, "is_heterogeneous"
+        )  # an attribute_map alias still reads the global value
+        or kwargs.get("assistant_model") is not None
+    ):
+        return True
+    try:
+        from unsloth_zoo.offloaded_experts import _IN_PLACE_ROUTES
+        from unsloth_zoo.temporary_patches.moe_routed import nf4_slot_limit
+    except ImportError:
+        return True
+    return _IN_PLACE_ROUTES <= rows * top_k <= nf4_slot_limit(count)
+
+
 def _borrows(swapper, rows, new_tokens):
     """Never with disk layers or several cards: lift_experts declines them, but the reader's `lending` does not."""
     return (
@@ -512,6 +543,57 @@ def _park_for_expert_cache(swapper, experts, rows, new_tokens):
 def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
     kv = _kv_bytes(model, rows, prompt_len + new_tokens) - _kv_bytes(model, rows, prompt_len)
     return lambda device: _usable_bytes(model, device) - int((kv + floor) * _MARGIN)
+
+
+def _beside_floor(swapper, rows):
+    """Recording and compiling the decode step take memory only after the cache of experts filled the card."""
+    if getattr(swapper, "_disk_tier", None) is not None:
+        return _FLOOR_BYTES
+    taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
+    if taken is not None:
+        return max(_HOST_FLOOR_BYTES, taken + _BESIDE_SPARE)
+    if "_unsloth_decode_floor" in swapper.__dict__:
+        return 2 * _FLOOR_BYTES
+    # Recording one row took 184 MiB, 8 rows 750 to 880: a chat's first answer keeps its larger cache.
+    return _HOST_FLOOR_BYTES if rows == 1 else _FLOOR_BYTES
+
+
+def _card_free(device):
+    from unsloth.models._utils import cuda_mem_get_info
+    return cuda_mem_get_info(device)[0]
+
+
+class _Beside:
+    def __init__(self, experts, device, spare):
+        self.experts, self.device, self.room = experts, device, spare
+        self.free = self.low = None
+        self.cache = self.forwards = 0
+
+    def spare(self, device):
+        if device == self.device:
+            free = _card_free(device)
+            held = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+            self.free, self.low, self.forwards = free + held, None, 0
+        return self.room(device)
+
+    def sample(self):
+        if self.free is None:
+            return
+        free = _card_free(self.device)
+        if self.low is None:
+            # Not after the generate: the reader's `rest` empties a cache of borrowed stacks.
+            self.low, experts = free, self.experts
+            spill = getattr(experts.first, "spill", None) or ()
+            self.cache = experts.slots.get(self.device, 0) * experts.per_slot.get(self.device, 0)
+            self.cache += sum(t.numel() * t.itemsize for t in spill)
+        self.low = min(self.low, free)
+        self.forwards += 1
+
+    def keep(self, swapper, rows, kv):
+        if self.low is None or self.forwards < _BESIDE_FORWARDS:
+            return
+        table = swapper.__dict__.setdefault(_BESIDE, {})
+        table[rows] = max(table.get(rows, 0), self.free - self.cache - self.low - kv)
 
 
 def _print_experts_once(swapper, layers):
@@ -563,6 +645,7 @@ def whole_layers_for_export(model):
 
 def _after_out_of_memory(swapper):
     """Host RAM layers first retry with the larger floor; otherwise promotion stays off for the process."""
+    swapper.__dict__.pop(_BESIDE, None)
     if (
         getattr(swapper, "_disk_tier", None) is None
         and _floor_bytes(swapper) < _FLOOR_BYTES
@@ -574,9 +657,27 @@ def _after_out_of_memory(swapper):
     return "leaves them there from here on."
 
 
-def _eager_redos():
+@contextlib.contextmanager
+def _more_room_later(on):
     from . import _decode_graphs as G
-    return G.EAGER_REDOS
+    before, G.MORE_ROOM[0] = G.MORE_ROOM[0], on
+    try:
+        yield
+    finally:
+        G.MORE_ROOM[0] = before
+
+
+def _drop_graphs(model):
+    from . import _decode_graphs as G, _generic_decode_graphs as generic
+
+    G.release_for_training(model, force = True)
+    generic.release(model)
+    model.__dict__.pop("_unsloth_generic_call_cache", None)
+
+
+def _eager_redos(generic = True):
+    from . import _decode_graphs as G, _generic_decode_graphs as other
+    return G.EAGER_REDOS + (other.EAGER_REDOS if generic else 0)
 
 
 def _demote_on_train(model):
@@ -598,6 +699,11 @@ def _demote_on_train(model):
 def _checkpointing_mode():
     from ._utils import generation_checkpointing_mode
     return generation_checkpointing_mode
+
+
+def _output_len(output):
+    ids = getattr(output, "sequences", output)
+    return int(ids.shape[-1]) if isinstance(ids, torch.Tensor) else 0
 
 
 def _replayable(kwargs):
@@ -685,7 +791,13 @@ def generate_with_decode_promote(generate, for_training = None):
             demote_for_training(self)
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
-        if getattr(swapper, "lent_ram_is_needed", bool)():
+        borrows = _borrows(swapper, rows, new_tokens)
+        lend = borrows and _reads_in_place(self, rows, kwargs)
+        before = getattr(swapper, "_experts", None)
+        # A loan is made only while the reader is built.
+        if getattr(swapper, "lent_ram_is_needed", bool)() or (
+            lend and getattr(before, _NO_LOAN, False)
+        ):
             demote_for_training(self)
         key = (rows, _bucket(prompt_len))
         working = _working_set(self, key, _floor_bytes(swapper))
@@ -703,7 +815,6 @@ def generate_with_decode_promote(generate, for_training = None):
         swapper.__dict__[_CALL] = (working, kept_rows + all_rows)
         if _caches_experts(swapper):
             swapper._experts.prepare(rows * prompt_len)
-        lend = _borrows(swapper, rows, new_tokens)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need, lend)
         returned = swapper.__dict__.get(_RETURN) or {}
         if "began" in returned:
@@ -718,12 +829,21 @@ def generate_with_decode_promote(generate, for_training = None):
                 "back to disk when training resumes. UNSLOTH_DECODE_PROMOTE = 0 turns this off."
             )
         experts = getattr(swapper, "_experts", None)
+        beside = None
+        if borrows and not lend and experts is not None and experts is not before:
+            setattr(experts, _NO_LOAN, True)
+        before = None
         if hasattr(experts, "lending"):
             experts.lending(lend)
         if experts is not None:
-            experts.spare = _expert_cache_room(
-                self, rows, prompt_len, new_tokens, _floor_bytes(swapper)
+            beside = _Beside(
+                experts,
+                device,
+                _expert_cache_room(
+                    self, rows, prompt_len, new_tokens, _beside_floor(swapper, rows)
+                ),
             )
+            experts.spare = beside.spare
             experts.prompt_peak = 0
             sample = _park_for_expert_cache(swapper, experts, rows, new_tokens)
         base = torch.cuda.memory_allocated(device)
@@ -737,6 +857,8 @@ def generate_with_decode_promote(generate, for_training = None):
             peak[0] = max(peak[0], torch.cuda.memory_allocated(device))
             if grows is not None:
                 held[0] = max(held[0], _held_rows(self))
+            if beside is not None:
+                beside.sample()
 
         # Read now: a generate called in training mode gives the layers back before it returns.
         promoted = _demotable(swapper)
@@ -744,9 +866,19 @@ def generate_with_decode_promote(generate, for_training = None):
         rng = _rng_state(device) if promoted else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
-        redos = _eager_redos()
+        # Elsewhere a redo of the generic graphs must not end the promotion for the process.
+        generic = experts is not None and getattr(swapper, "_disk_tier", None) is None
+        redos = _eager_redos(generic)
+        again = (
+            experts is not None
+            and _demotable(swapper)
+            and _floor_bytes(swapper) < _FLOOR_BYTES
+            and "_unsloth_decode_floor" not in swapper.__dict__
+            and _replayable(kwargs)
+        )
         try:
-            output = generate(self, *args, **kwargs)
+            with _more_room_later(again):
+                output = generate(self, *args, **kwargs)
         except RuntimeError as error:
             # The model runs its experts past their module, so the retry needs whole layers.
             whole_layers = getattr(error, "_unsloth_needs_whole_layers", False)
@@ -768,6 +900,8 @@ def generate_with_decode_promote(generate, for_training = None):
                     experts.rest()
         if out_of_memory:
             # Outside the handler: its traceback keeps the failed call's frames alive.
+            if again and not whole_layers:
+                _drop_graphs(self)
             demote_for_training(self)
             torch.cuda.empty_cache()
             later = None if whole_layers else _after_out_of_memory(swapper)
@@ -781,6 +915,16 @@ def generate_with_decode_promote(generate, for_training = None):
                     "Unsloth: this model cannot read single experts from offload_layers layers: the generate runs again "
                     "with whole layers."
                 )
+            elif again:
+                # Whole layers would cross PCIe for every token: once more with a smaller cache of experts.
+                print(
+                    "Unsloth: generate ran out of memory beside the experts it kept in spare GPU memory: it runs again "
+                    "and keeps fewer of them."
+                )
+                if rng is not None:
+                    _set_rng_state(rng)
+                experts = beside = None
+                return promoting(self, *args, **kwargs)
             else:
                 print(
                     "Unsloth: generate ran out of memory beside offload_layers layers moved into GPU memory: they are back "
@@ -791,10 +935,19 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         if waits is not None:
             returned["waited"] += time.perf_counter() - waits
-        if promoted and _eager_redos() > redos:
+        if promoted and _eager_redos(generic) > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
         if experts is not None:
+            if _eager_redos(generic) == redos:
+                length = _output_len(output)
+                beside.keep(
+                    swapper,
+                    rows,
+                    _kv_bytes(self, rows, length) - _kv_bytes(self, rows, prompt_len)
+                    if length > prompt_len
+                    else 0,
+                )
             if sample is not None:
                 # Discount a full prefill. Keep only scalars, never the reader or an optimizer reference.
                 shape, start_bytes = sample
