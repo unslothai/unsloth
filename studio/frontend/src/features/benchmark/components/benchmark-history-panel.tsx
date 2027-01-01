@@ -524,6 +524,14 @@ export function BenchmarkHistoryPanel() {
     return runs.filter((r) => selectedIds.has(r.id));
   }, [runs, selectedIds]);
 
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareDetails, setCompareDetails] = useState<BenchmarkRunDetail[]>(
+    [],
+  );
+  const [loadingCompare, setLoadingCompare] = useState(false);
+
+  // An open or in-flight comparison is tied to all of its runs.
+  const navigation = useRef<string[] | null>(null);
   // Only the latest refresh owns the list. Its snapshot can predate a deletion.
   const pendingList = useRef<Set<string> | null>(null);
   const fetchRuns = useCallback(async () => {
@@ -534,7 +542,18 @@ export function BenchmarkHistoryPanel() {
     try {
       const data = await listBenchmarkRuns();
       if (pendingList.current !== deleted) return;
-      setRuns(data.runs.filter((run) => !deleted.has(run.id)));
+      const visible = data.runs.filter((run) => !deleted.has(run.id));
+      const ids = new Set(visible.map((run) => run.id));
+      setRuns(visible);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => ids.has(id))));
+      if (navigation.current?.some((id) => !ids.has(id))) {
+        navigation.current = null;
+        setSelectedRun(null);
+        setLoadingDetail(false);
+        setCompareDetails([]);
+        setLoadingCompare(false);
+        setCompareMode(false);
+      }
     } catch (err) {
       if (pendingList.current !== deleted) return;
       setError(
@@ -558,11 +577,21 @@ export function BenchmarkHistoryPanel() {
     fetchRuns();
   }, [fetchRuns, running]);
 
-  // Back invalidates pending reads even if another view has already opened.
-  const navigation = useRef(0);
+  const bumpRunsVersion = useBenchmarkRuntimeStore((s) => s.bumpRunsVersion);
+  const refresh = useCallback(() => {
+    void fetchRuns();
+    bumpRunsVersion();
+  }, [fetchRuns, bumpRunsVersion]);
+  useEffect(() => {
+    // Another tab may have deleted a result or finished while this tab was away.
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [refresh]);
+
   const handleSelect = useCallback(
     async (runId: string) => {
-      const request = ++navigation.current;
+      const request = [runId];
+      navigation.current = request;
       setError(null);
       setLoadingDetail(true);
       setSelectedRun(null);
@@ -583,7 +612,6 @@ export function BenchmarkHistoryPanel() {
     [t],
   );
 
-  const bumpRunsVersion = useBenchmarkRuntimeStore((s) => s.bumpRunsVersion);
   const deleteRuns = useCallback(
     async (ids: string[]) => {
       const { deleted, failed } = await deleteEach(ids, deleteBenchmarkRun);
@@ -603,15 +631,9 @@ export function BenchmarkHistoryPanel() {
     [deleteRuns, selectedIds],
   );
 
-  const [compareMode, setCompareMode] = useState(false);
-  const [compareDetails, setCompareDetails] = useState<BenchmarkRunDetail[]>(
-    [],
-  );
-  const [loadingCompare, setLoadingCompare] = useState(false);
-
   const startCompare = useCallback(async () => {
-    const request = ++navigation.current;
     const ids = Array.from(selectedIds);
+    navigation.current = ids;
     setError(null);
     setLoadingCompare(true);
     const details: BenchmarkRunDetail[] = [];
@@ -620,12 +642,12 @@ export function BenchmarkHistoryPanel() {
         const d = await getBenchmarkRunDetail(id);
         details.push(d);
       } catch (err) {
-        if (navigation.current !== request) return;
+        if (navigation.current !== ids) return;
         setError(err instanceof Error ? err.message : t("benchmark.history.failedToLoadDetail"));
         setLoadingCompare(false);
         return;
       }
-      if (navigation.current !== request) return;
+      if (navigation.current !== ids) return;
     }
     setCompareDetails(details);
     setLoadingCompare(false);
@@ -639,7 +661,7 @@ export function BenchmarkHistoryPanel() {
         details={compareDetails}
         loading={loadingCompare}
         onBack={() => {
-          navigation.current++;
+          navigation.current = null;
           setLoadingCompare(false);
           setCompareMode(false);
           setCompareDetails([]);
@@ -654,7 +676,7 @@ export function BenchmarkHistoryPanel() {
         details={selectedRun ? [selectedRun] : []}
         loading={loadingDetail}
         onBack={() => {
-          navigation.current++;
+          navigation.current = null;
           setSelectedRun(null);
           setLoadingDetail(false);
         }}
@@ -729,7 +751,7 @@ export function BenchmarkHistoryPanel() {
                 </Action>
               </>
             ) : (
-              <Action onClick={() => void fetchRuns()} disabled={loading}>
+              <Action onClick={refresh} disabled={loading}>
                 <HugeiconsIcon
                   icon={RefreshIcon}
                   strokeWidth={1.75}
