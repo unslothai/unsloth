@@ -57096,13 +57096,14 @@ class LlamaCppBackend:
                             int(g[0]) for g in gpus if gpu_indices is None or g[0] in gpu_indices
                         ]
 
-                    _count_scores = _score_table_plan is not None and _score_table_plan.counted
-
                     # Macs: added to the price of the context, without a second plan.
                     _mac_scores = (
                         self._architecture in _SCORE_TABLE_ARCHS
                         and _moe_switch(_SCORE_TABLE_ENV) != "off"
                         and self._apple_metal_memory_budget_bytes() > 0
+                    )
+                    _count_scores = _mac_scores or (
+                        _score_table_plan is not None and _score_table_plan.counted
                     )
 
                     def _shared_host_room() -> Optional[int]:
@@ -57121,7 +57122,7 @@ class LlamaCppBackend:
                         ubatch: Optional[int],
                         drafter: bool = False,
                     ) -> int:
-                        if _mac_scores:
+                        if _mac_scores and _count_scores:
                             # macOS can keep the host copy outside of Metal's limit.
                             gpu, _ = self._score_table_bytes(ctx, ubatch, planned_flash_attn)
                             return max(0, gpu - _METAL_SCORES_IN_RESERVE_BYTES)
