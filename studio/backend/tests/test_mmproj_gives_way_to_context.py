@@ -341,7 +341,6 @@ def test_more_chats_never_cost_context_drafter_or_kv_bits():
     from core.inference.llama_cpp import _ProjectorInRamPlan
 
     today, more = Plan(262144, 1, True, True, True), Plan(262144, 4, True, True, False)
-    # The saved chats keep at least 1 GiB of RAM, or what they have.
     for before, after in ((1964, 1095), (900, 900)):
         _ProjectorInRamPlan(today, cache_mib = before, for_chats = True).settle(
             more, spilled = False, cache_mib = after
