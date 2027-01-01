@@ -626,6 +626,15 @@ def _adapters_fit(A, B, scale, N, K, dtype, device):
     )
 
 
+def _float_table(t, need):
+    return (
+        isinstance(t, torch.Tensor)
+        and t.is_contiguous()
+        and t.dtype is torch.float32
+        and t.numel() >= need
+    )
+
+
 def _checked(X, config, W, quant_state, A, B, scale, bias):
     """The launch for this weight, these adapters and these tiles, or None where the kernel does not apply."""
     if (
@@ -639,6 +648,8 @@ def _checked(X, config, W, quant_state, A, B, scale, bias):
     dtype, device = X.dtype, X.device
     N, K = (int(n) for n in quant_state.shape)
     tensors = _tensors(quant_state)
+    nested = tensors[1] is not None
+    blocks = N * (K // 64)
     if (
         X.shape[-1] != K
         or (A is not None and not _adapters_fit(A, B, scale, N, K, dtype, device))
@@ -648,10 +659,18 @@ def _checked(X, config, W, quant_state, A, B, scale, bias):
         or W.data_ptr() & 15
         or not isinstance(tensors[0], torch.Tensor)
         or not tensors[0].is_contiguous()
-        or (tensors[1] is None and tensors[0].dtype is not torch.float32)
+        or tensors[0].dtype is not (torch.uint8 if nested else torch.float32)
+        or tensors[0].numel() < blocks
         or not (W.is_contiguous() or W.t().is_contiguous())
-        or not isinstance(tensors[4], torch.Tensor)
-        or (tensors[1] is not None and not isinstance(tensors[3], torch.Tensor))
+        or not _float_table(tensors[4], 16)
+        or (
+            nested
+            and not (
+                _float_table(tensors[1], 256)
+                and _float_table(tensors[2], (blocks + 255) // 256)
+                and _float_table(tensors[3], 1)
+            )
+        )
         or any(t is not None and t.device != device for t in tensors)
     ):
         return None

@@ -1228,3 +1228,59 @@ def test_most_rows_per_card_and_layer_size(monkeypatch):
         [256, 256, 200, 128, 96, 96],
         [256, 256, 64, 64, 200, 200],
     ]
+
+
+@needs_gpu
+@pytest.mark.parametrize(
+    "nested, case",
+    [
+        (False, "strided_code"),
+        (False, "fp16_code"),
+        (False, "short_code"),
+        (False, "short_absmax"),
+        (True, "strided_code2"),
+        (True, "fp16_code2"),
+        (True, "short_code2"),
+        (True, "strided_absmax2"),
+        (True, "fp16_absmax2"),
+        (True, "short_absmax2"),
+        (True, "fp16_offset"),
+        (True, "empty_offset"),
+        (True, "nested_float_absmax"),
+    ],
+)
+def test_malformed_quant_state_is_refused(everywhere, nested, case):
+    w = _weight(250, 1536, nested, torch.float16)
+    g = torch.Generator("cuda").manual_seed(0)
+    X = torch.randn(4, 1536, generator = g, device = "cuda", dtype = torch.float16)
+    A = torch.randn(16, 1536, generator = g, device = "cuda", dtype = torch.float16)
+    B = torch.randn(250, 16, generator = g, device = "cuda", dtype = torch.float16)
+    assert L.nf4_lora_linear(X[:, None], w, w.quant_state, A, B, 0.01) is not None
+    qs = w.quant_state
+    if case == "strided_code":
+        qs.code = torch.stack((qs.code, qs.code), 1)[:, 0]
+    elif case == "fp16_code":
+        qs.code = qs.code.to(torch.float16)
+    elif case == "short_code":
+        qs.code = qs.code[:15].contiguous()
+    elif case == "short_absmax":
+        qs.absmax = qs.absmax[:-1].contiguous()
+    elif case == "strided_code2":
+        qs.state2.code = torch.stack((qs.state2.code, qs.state2.code), 1)[:, 0]
+    elif case == "fp16_code2":
+        qs.state2.code = qs.state2.code.to(torch.float16)
+    elif case == "short_code2":
+        qs.state2.code = qs.state2.code[:255].contiguous()
+    elif case == "strided_absmax2":
+        qs.state2.absmax = torch.stack((qs.state2.absmax, qs.state2.absmax), 1)[:, 0]
+    elif case == "fp16_absmax2":
+        qs.state2.absmax = qs.state2.absmax.to(torch.float16)
+    elif case == "short_absmax2":
+        qs.state2.absmax = qs.state2.absmax[:-1].contiguous()
+    elif case == "fp16_offset":
+        qs.offset = qs.offset.to(torch.float16)
+    elif case == "empty_offset":
+        qs.offset = qs.offset.reshape(1)[:0]
+    elif case == "nested_float_absmax":
+        qs.absmax = qs.absmax.float()
+    assert L.nf4_lora_linear(X[:, None], w, qs, A, B, 0.01) is None
