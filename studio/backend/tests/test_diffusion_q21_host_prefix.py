@@ -301,7 +301,7 @@ def test_a_guided_edit_without_ram_is_refused_only_when_the_card_cannot_hold_it(
     from core.inference import diffusion_q21_host_prefix as hp
 
     monkeypatch.setattr(hp, "_driver_spills", lambda: spills)
-    monkeypatch.setattr(hp, "_own_card_mib", lambda: own)
+    monkeypatch.setattr(hp, "_own_card_mib", lambda device = None: own)
     backend = on_card(free + 1_000, ram = 2_000)
     if own:
         card = lambda target, **kw: DeviceMemory("cuda", "cuda", "discrete_vram", free, 32_000)  # noqa: E731
@@ -847,9 +847,25 @@ def test_a_store_that_stays_whole_never_moves_an_entry_to_system_memory():
 def test_what_studio_holds_on_the_card_counts_the_recorded_graphs(monkeypatch):
     from core.inference import diffusion_q21_host_prefix as hp
 
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 300 << 20)
-    monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda: 200 << 20)
+    held = {None: 300, 0: 300, 1: 4_000}
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda card = None: held[card] << 20)
+    monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda card = None: 200 << 20)
     assert hp._own_card_mib() == 500
+    assert hp._own_card_mib("cuda:1") == 4_200  # the model is there, this thread is not
+
+
+@pytest.mark.parametrize("card, refused", [("cuda:0", True), ("cuda:1", False)])
+def test_an_edit_is_judged_by_the_card_that_holds_the_model(monkeypatch, card, refused):
+    """A chat model on the first card made no room on the second one, nor did an empty first card take it away."""
+    from core.inference import diffusion_q21_host_prefix as hp
+
+    monkeypatch.setattr(hp, "_driver_spills", lambda: False)
+    monkeypatch.setattr(dm, "_graph_held_cache_bytes", lambda card = None: 0)
+    monkeypatch.setattr(
+        torch.cuda, "memory_allocated", lambda card = None: (6_000 if card == 1 else 0) << 20
+    )
+    memory = DeviceMemory("cuda", card, "discrete_vram", 10_000, 16_000)
+    assert hp._card_cannot_hold(12_000, {"device_memory": memory}) is refused
 
 
 def test_no_room_for_the_buffer_leaves_the_entries_as_they_are(fast_forward, monkeypatch):

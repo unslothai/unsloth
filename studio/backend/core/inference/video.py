@@ -19345,7 +19345,9 @@ class VideoBackend:
                     if token is not None and token != self._load_token:
                         raise RuntimeError("Video load was cancelled or superseded.")
                     current = self._state is state
-                yield current
+                # A load thread starts on the first card: the sizes and waits below are for the model's own.
+                with diffusion_device_scope(getattr(state, "placed_ordinal", None)):
+                    yield current
         finally:
             with self._lock:
                 self._teardown_waiters -= 1
