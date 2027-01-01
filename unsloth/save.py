@@ -3440,6 +3440,27 @@ def _record_gemma_linear_rope_in_gguf(
         os.replace(staged, path)
 
 
+def _quantize_ggufs_on_card(source, methods, directory, model_name, quantizer):
+    """{method: file} of those the graphics card made, the same bytes as llama-quantize. It makes the others."""
+    from .models.gguf_card_quantize import CARD_METHODS, quantize_on_card
+
+    methods = [method for method in methods if method in CARD_METHODS]
+    if not methods or not torch.cuda.is_available():
+        return {}
+    finals = {
+        method: os.path.join(directory, f"{model_name}.{method.upper()}.gguf") for method in methods
+    }
+    partials = {method: _partial_gguf_path(final) for method, final in finals.items()}
+    reason = quantize_on_card(source, partials, quantizer)
+    if reason:
+        logger.info(f"Unsloth: llama-quantize runs instead of the graphics card: {reason}")
+        return {}
+    for method, final in finals.items():
+        _place_gguf_output(partials[method], final)
+    print(f"Unsloth: [2] Quantized to {methods} on the graphics card.")
+    return finals
+
+
 def save_to_gguf(
     model_name: str,
     model_type: str,
@@ -3731,6 +3752,13 @@ def save_to_gguf(
                     ) from e  # keep the cause: the OOM check walks it for the returncode
             finally:
                 Path(partial_location).unlink(missing_ok = True)
+
+        if not has_imatrix:
+            on_card = _quantize_ggufs_on_card(
+                base_gguf, methods_to_quantize, gguf_directory, model_name, quantizer_location
+            )
+            already_made = {**already_made, **on_card}
+            methods_to_quantize = [m for m in methods_to_quantize if m not in on_card]
 
         # Outputs already on disk pre-date this run; never delete them on a failure.
         preexisting_outputs = {

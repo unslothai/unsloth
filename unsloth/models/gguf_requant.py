@@ -51,7 +51,23 @@ def _fp16_bytes(x):
     return x.to(torch.float16).contiguous().view(torch.uint8).reshape(*x.shape, 2)
 
 
+def _card_searches(x):
+    """The Triton searches, for a card that has their instructions; else None and the ones below run."""
+    if x.device.type != "cuda" or torch.version.hip is not None:
+        return None
+    try:
+        from ..kernels import gguf_quantize
+    except Exception:
+        return None
+    return gguf_quantize
+
+
 def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
+    card = _card_searches(x)
+    if card is not None:
+        first = [_f32(_f32(rmin + _f32(_f32(rdelta) * step)) + nmax) for step in range(nstep + 1)]
+        scale, lo, L = card.make_qkx2_quants(x, weights, nmax, first)
+        return scale, -lo, L.to(torch.float32)
     lo = torch.clamp(x.min(dim = -1).values, max = 0.0)
     hi = x.max(dim = -1).values
     sum_w = _sum(weights)
@@ -99,6 +115,11 @@ def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
 
 def _make_qx_quants_rmse1(x, nmax):
     """ggml's make_qx_quants (rmse_type = 1) per row; L holds l + nmax."""
+    card = _card_searches(x)
+    if card is not None:
+        first = [-float(nmax)] + [-_f32(nmax + _f32(_f32(0.1) * s)) for s in range(-9, 10) if s]
+        scale, L = card.make_qx_quants_rmse1(x, nmax, first, _GROUP_MAX_EPS)
+        return scale, L.to(torch.float32)
     absx = x.abs()
     amax, index = absx.max(dim = -1)
     signed_max = torch.gather(x, -1, index[:, None]).squeeze(-1)

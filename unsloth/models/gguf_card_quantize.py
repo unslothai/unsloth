@@ -11,22 +11,20 @@ import subprocess
 import torch
 
 from .gguf_requant import REQUANT_TYPES, quantize_rows
-from .gguf_stream_merge import _METHOD_FTYPE, _tensor_nbytes, read_gguf_layout
+from .gguf_stream_merge import _tensor_nbytes, read_gguf_layout
 
-__all__ = ["quantize_on_card", "card_quantize_device"]
+__all__ = ["CARD_METHODS", "quantize_on_card", "card_quantize_device"]
 
 CARD_QUANTIZE_ENV = "UNSLOTH_GGUF_QUANTIZE_ON_CARD"
 # From about this many threads on, llama-quantize is as fast as a card.
 _MANY_THREADS = 32
-_METHODS = (
+CARD_METHODS = (
     "q4_0", "q4_1", "q4_k", "q4_k_s", "q4_k_m", "q5_k", "q5_k_s", "q5_k_m", "q6_k", "q8_0",
 )  # fmt: skip
 _TYPE_IDS = {
     "f32": 0, "f16": 1, "q4_0": 2, "q4_1": 3, "q8_0": 8, "q4_k": 12, "q5_k": 13, "q6_k": 14, "bf16": 30,
 }  # fmt: skip
 _FLOATS = {0: torch.float32, 1: torch.float16, 30: torch.bfloat16}
-_SPLIT_KEYS = ("split.no", "split.count", "split.tensors.count")
-_VERSION, _FILE_TYPE = "general.quantization_version", "general.file_type"
 _LINE = re.compile(r"^\[\s*\d+/\s*\d+\]\s+(\S+)\s+- \[[^\]]*\], type =\s*(\S+), size = .*?(?:MiB \((\w+)\))?\s*$")
 _SLICE_BYTES = 64 << 20
 
@@ -64,27 +62,52 @@ def _plan(quantizer, source, method):
     return plan
 
 
-def _u32_kv(key, value):
-    key = key.encode("utf-8")
-    return struct.pack("<Q", len(key)) + key + struct.pack("<II", 4, value)
+def _keys_of(quantizer, layout, method, beside):
+    """(version, number of keys, their bytes, all four dims written?) as llama-quantize puts them into its files.
+
+    It gets the keys of the source with one small tensor, so new keys or another order need no change here."""
+    name = b"token_embd.weight"
+    head = layout["header"][: layout["tensor_info_start"]]
+    head = head[:8] + struct.pack("<Q", 1) + head[16:]
+    head += struct.pack("<Q", len(name)) + name + struct.pack("<IQQIQ", 2, 32, 2, 1, 0)
+    head += bytes(-len(head) % layout["alignment"]) + bytes(32 * 2 * 2)
+    small, made = (f"{beside}.keys{end}" for end in ("-in", "-out"))
+    try:
+        with open(small, "wb") as file:
+            file.write(head)
+        run = subprocess.run([quantizer, small, made, method], capture_output = True)
+        if run.returncode:
+            raise _NotOnCard("llama-quantize did not take the keys of the source")
+        out = read_gguf_layout(made)
+        with open(made, "rb") as file:
+            file.seek(out["tensor_info_start"])
+            table = file.read(12 + len(name))
+        dims = struct.unpack("<I", table[-4:])[0]
+        if [info["name"] for info in out["tensors"]] != [name.decode()] or dims not in (2, 4):
+            raise _NotOnCard("llama-quantize writes its header in another way")
+        return out["version"], len(out["kvs"]), out["header"][24 : out["tensor_info_start"]], dims == 4
+    finally:
+        for path in (small, made):
+            if os.path.exists(path):
+                os.unlink(path)
 
 
-def _header(layout, plan, infos, ftype):
-    dropped = {_VERSION, _FILE_TYPE, *_SPLIT_KEYS}
-    kvs = [layout["header"][start:end] for key, _, start, end in layout["kvs"] if key not in dropped]
-    kvs += [_u32_kv(_VERSION, 2), _u32_kv(_FILE_TYPE, ftype)]
+def _header(keys, plan, infos):
+    version, n_keys, raw_keys, all_dims = keys
     table, offset, places = [], 0, []
     for name, kind in plan:
-        info = infos[name]
+        dims = [int(dim) for dim in infos[name]["ne"]]
+        if all_dims:
+            dims += [1] * (4 - len(dims))
         raw = name.encode("utf-8")
         table.append(
-            struct.pack("<Q", len(raw)) + raw + struct.pack("<I", len(info["ne"]))
-            + struct.pack(f"<{len(info['ne'])}Q", *info["ne"]) + struct.pack("<IQ", kind, offset)
+            struct.pack("<Q", len(raw)) + raw + struct.pack(f"<I{len(dims)}Q", len(dims), *dims)
+            + struct.pack("<IQ", kind, offset)
         )  # fmt: skip
-        size = _tensor_nbytes(info, kind)
+        size = _tensor_nbytes(infos[name], kind)
         places.append((offset, size))
         offset += -(-size // 32) * 32
-    head = b"GGUF" + struct.pack("<IQQ", 3, len(plan), len(kvs)) + b"".join(kvs) + b"".join(table)
+    head = b"GGUF" + struct.pack("<IQQ", version, len(plan), n_keys) + raw_keys + b"".join(table)
     return head + bytes(-len(head) % 32), places
 
 
@@ -153,13 +176,13 @@ def quantize_on_card(source, outputs, quantizer, device = None):
         if any(info["type"] not in _FLOATS for info in infos.values()):
             return "the source is quantized"
         plans, headers, kinds = {}, {}, set()
-        for method in outputs:
-            if method not in _METHODS:
+        for method, path in outputs.items():
+            if method not in CARD_METHODS:
                 return f"{method} is not made on the card"
             plan = _plan(quantizer, source, method)
             if len(plan) != len(infos) or {name for name, _ in plan} != infos.keys():
                 return "llama-quantize names other tensors"
-            headers[method] = _header(layout, plan, infos, _METHOD_FTYPE[method])
+            headers[method] = _header(_keys_of(quantizer, layout, method, path), plan, infos)
             plans[method] = dict(plan)
             kinds |= {
                 kind for name, kind in plan
@@ -178,8 +201,8 @@ def quantize_on_card(source, outputs, quantizer, device = None):
         _write_all(source, layout, infos, files, wanted, device)
         done = True
         return None
-    except (_NotOnCard, torch.OutOfMemoryError) as error:
-        return str(error).splitlines()[0]
+    except Exception as error:
+        return (str(error).splitlines() or [type(error).__name__])[0]
     finally:
         for path, out in opened.items():
             out.close()
