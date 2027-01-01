@@ -439,6 +439,8 @@ test("preview and full run stop at preflight for an empty transform", async () =
       { a: gaussian }, [gaussianNode], [],
       [{ ...buildDefaultSchemaTransform(), name: "out", template }],
     );
+    assert.deepEqual(result.payload.recipe.processors, []);
+    assert.deepEqual(result.errors, ["Schema transform out template: required."]);
     rejectJob = true;
     const page = studio({}, result);
     await page.open("preflight");
@@ -457,6 +459,8 @@ test("a disabled transform permits preview and full run requests", async () => {
   resetJob();
   rejectJob = true;
   const result = buildRecipePayload({ a: gaussian }, [gaussianNode], [], []);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual(result.payload.recipe.processors, []);
   const page = studio({}, result);
   await page.open("disabled-transform");
   await act(async () => page.hook.setFullRunName("run"));

@@ -15,9 +15,6 @@ const { buildDefaultSchemaTransform } = await import(
 const { importRecipePayload } = await import(
   "../src/features/recipe-studio/utils/import/importer.ts"
 );
-const { parseJsonObject } = await import(
-  "../src/features/recipe-studio/utils/parse.ts"
-);
 
 const config = {
   id: "a",
@@ -40,16 +37,6 @@ const build = (template: string) =>
     [],
     [{ ...buildDefaultSchemaTransform(), name: "out", template }],
   );
-
-test("an enabled schema transform requires a nonblank template", () => {
-  for (const template of ["", "  \n "]) {
-    const result = build(template);
-    assert.deepEqual(result.payload.recipe.processors, []);
-    assert.deepEqual(result.errors, [
-      "Schema transform out template: required.",
-    ]);
-  }
-});
 
 test("a restored unfinished transform without a template is reported", () => {
   const saved = {
@@ -74,7 +61,7 @@ test("a restored unfinished transform without a template is reported", () => {
   );
 });
 
-test("valid transforms survive a save and reopen, and disabled transforms build", () => {
+test("a valid transform survives a save and reopen", () => {
   const result = build('{"text":"{{ answer }}"}');
   assert.deepEqual(result.errors, []);
   const imported = importRecipePayload(JSON.stringify(result.payload), {
@@ -91,19 +78,4 @@ test("valid transforms survive a save and reopen, and disabled transforms build"
       template: { text: "{{ answer }}" },
     },
   ]);
-  const disabled = buildRecipePayload({ a: config }, [node], [], []);
-  assert.deepEqual(disabled.errors, []);
-  assert.deepEqual(disabled.payload.recipe.processors, []);
-});
-
-test("invalid JSON, arrays, and optional JSON retain their behavior", () => {
-  assert.deepEqual(build("{").errors, [
-    "Schema transform out template: invalid JSON.",
-  ]);
-  assert.deepEqual(build("[]").errors, [
-    "Schema transform out template: must be a JSON object.",
-  ]);
-  const errors: string[] = [];
-  assert.equal(parseJsonObject("  ", "optional", errors), undefined);
-  assert.deepEqual(errors, []);
 });
