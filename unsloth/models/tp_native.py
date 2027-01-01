@@ -2114,13 +2114,18 @@ def _head_rows(
     if rows is None:
         return t
     held = base.__dict__.setdefault("_unsloth_tp_head_cache", {}).get(name)
-    if (
-        held is not None
-        and held[0].data_ptr() == t.data_ptr()
-        and held[0].device == t.device
-        and held[1] == _version_of(t)
-    ):
-        return held[2]
+    compiling = torch.compiler.is_compiling()
+    if held is not None:
+        if compiling:  # the eager checks break the graph
+            same = not base.__dict__["_unsloth_tp_head_swapped"]
+        else:
+            same = (
+                held[0].data_ptr() == t.data_ptr()
+                and held[0].device == t.device
+                and held[1] == _version_of(t)
+            )
+        if same:
+            return held[2]
     if block > 1:
         rows = (
             tuple(r // block for r in rows)
@@ -2128,8 +2133,9 @@ def _head_rows(
             else rows.view(-1, block)[:, 0] // block
         )
     mine = _kv_rows(t, rows)
-    # Not `t` itself: offload_layers points its `.data` at another buffer.
-    base.__dict__["_unsloth_tp_head_cache"][name] = (t.detach(), _version_of(t), mine)
+    if not compiling:
+        # Not `t` itself: offload_layers points its `.data` at another buffer.
+        base.__dict__["_unsloth_tp_head_cache"][name] = (t.detach(), _version_of(t), mine)
     return mine
 
 
@@ -2222,6 +2228,7 @@ def _follow_moves(base):
 
 def _set_head_rows(base, rows):
     base.__dict__["_unsloth_tp_head_rows"] = rows
+    base.__dict__["_unsloth_tp_head_swapped"] = False  # set here so that compiled code guards on it
     _follow_moves(base)
 
 
@@ -2231,6 +2238,8 @@ def follow_swapped_shards(layer):
 
     out = []
     for base in layer.modules():
+        if isinstance(base.__dict__.get("_unsloth_tp_head_rows"), tuple):  # picked rows are a copy
+            base.__dict__["_unsloth_tp_head_swapped"] = True
         held = base.__dict__.get(_LOCAL_BASE)
         if held is None:
             continue

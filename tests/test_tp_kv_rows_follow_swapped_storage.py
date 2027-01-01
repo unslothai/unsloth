@@ -50,3 +50,68 @@ def test_rows_of_an_inference_tensor():
         scale = torch.arange(6.0).view(-1, 1)
         first = tp_native._head_rows(base, "weight_scale", scale)
         assert tp_native._head_rows(base, "weight_scale", scale) is first
+
+
+class _Proj(torch.nn.Module):
+    def __init__(self, rows):
+        super().__init__()
+        self.weight_scale = torch.nn.Parameter(torch.arange(6.0).view(-1, 1), requires_grad = False)
+        tp_native._set_head_rows(self, rows)
+
+    def forward(self, x):
+        return x + 1, tp_native._head_rows(self, "weight_scale", self._parameters["weight_scale"])
+
+
+@pytest.mark.parametrize("warm", [True, False], ids = ["eager call first", "compiled first"])
+@pytest.mark.parametrize("rows", ROWS.values(), ids = ROWS)
+def test_compiled_rows_stay_in_one_graph_and_follow_a_swap(rows, warm):
+    torch._dynamo.reset()
+    proj, x = _Proj(rows), torch.ones(2)
+    first = proj(x)[1] if warm else None
+    compiled = torch.compile(proj, backend = "eager", fullgraph = True)
+    for _ in range(2):
+        got = compiled(x)[1]
+        assert torch.equal(got, tp_native._kv_rows(proj.weight_scale, rows))
+        assert got is first or not warm
+    tp_native.follow_swapped_shards(proj)
+    whole = torch.arange(6.0).view(-1, 1)
+    for _ in range(2):
+        old, proj.weight_scale.data = proj.weight_scale.data, whole.clone()
+        old.fill_(-1)
+        assert torch.equal(compiled(x)[1], tp_native._kv_rows(whole, rows))
+
+
+def test_compiled_rows_follow_a_moved_model():
+    torch._dynamo.reset()
+    proj, x = _Proj((2, 2)), torch.ones(2)
+    proj(x)
+    compiled = torch.compile(proj, backend = "eager", fullgraph = True)
+    compiled(x)
+    proj._apply(lambda t: t + 10)
+    assert torch.equal(compiled(x)[1], proj(x)[1])
+    assert torch.equal(compiled(x)[1], proj.weight_scale[2:4])
+
+
+def test_a_compiled_chain_keeps_the_rows_of_every_layer_that_stays_on_the_card():
+    class Chain(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList(_Proj((2, 2)) for _ in range(6))
+
+        def forward(self, x):
+            held = []
+            for layer in self.layers:
+                x, rows = layer(x)
+                held.append(rows)
+            return held
+
+    torch._dynamo.reset()
+    chain, x = Chain(), torch.ones(2)
+    first = chain(x)
+    compiled = torch.compile(chain, backend = "eager", fullgraph = True)
+    for _ in range(3):
+        assert all(a is b for a, b in zip(compiled(x), first, strict = True))
+    for layer in chain.layers[1::2]:
+        tp_native.follow_swapped_shards(layer)
+    for _ in range(3):
+        assert [a is b for a, b in zip(compiled(x), first, strict = True)] == [True, False] * 3
