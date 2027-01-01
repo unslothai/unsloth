@@ -67342,6 +67342,8 @@ class LlamaCppBackend:
                         and not _extra_args_set_any_flag(intent.extra_args, ("--mlock", "-mlock"))
                         # Short of commit, more video memory costs the cache or the saved chats.
                         and not _within_commit
+                        # After a crash for lack of video memory, the reserve must grow.
+                        and not _oom_headroom_mib
                     ):
                         _others_mib = _windows_cuda_others_mib(_windows_fit_probe[1])
                         if _others_mib is not None:

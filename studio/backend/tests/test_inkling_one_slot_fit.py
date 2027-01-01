@@ -247,7 +247,7 @@ WINDOWS_ROOM = [(10439, 742, 1926), (10439, 230, 1414), (10439, 0, 1184), (9500,
 
 def test_windows_gives_the_cache_what_the_buffers_never_use(tmp_path):
     if sys.platform != "linux":
-        pytest.skip("Linux launch harness")
+        pytest.skip(reason = "the launch harness runs only on Linux")
     cell = "cuda-win|inkling2_mini_q4kxl|v12|g4|r64|{}".format
     room = [*WINDOWS_ROOM, (10439, 400, None)]
     profiles = {
@@ -278,6 +278,8 @@ def test_windows_gives_the_cache_what_the_buffers_never_use(tmp_path):
             "commit_mib": (commit, 48768),
             "pagefile_growth": 0,
         }
+    for oom in (1024, 2048):
+        profiles[f"ink_win_oom_{oom}"] = {**typed, "oom_headroom_mib": oom}
     small = "cuda-win|inkling2_mini_q4kxl|v10|g3|r64|ink_win_9500_0"
     profiles["ink_win_9500_0"] = {"disable_vision": True, "free_mib": 9500, "cuda_free_mib": 9500}
     ids = [cell(name) for name in profiles if name != "ink_win_9500_0"] + [small]
@@ -301,5 +303,8 @@ def test_windows_gives_the_cache_what_the_buffers_never_use(tmp_path):
         short = cell(f"ink_win_commit_{commit}")
         assert on[short][2] == off[short][2] and _num(on[short][2], "--fit-target") == 1536
     assert _num(off[cell("ink_win_10439_742")][2], "--fit-target") == 1536
+    for oom in (1024, 2048):
+        again = cell(f"ink_win_oom_{oom}")
+        assert _num(on[again][2], "--fit-target") >= 1536 + 742 + oom
     assert on[cell("ink_win_chats")][2] != on[cell("ink_win_10439_742")][2]
     assert _num(on[cell("ink_win_chats")][2], "--fit-target") > 1926
