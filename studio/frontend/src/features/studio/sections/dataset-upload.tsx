@@ -20,7 +20,7 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Suspense, lazy, useId, useRef } from "react";
+import { type RefObject, Suspense, lazy, useId, useRef } from "react";
 import { DocumentUploadRedirectDialog } from "./document-upload-redirect-dialog";
 import {
   type DatasetUploads,
@@ -81,6 +81,30 @@ function DatasetImportOption({
       />
       {label}
     </label>
+  );
+}
+
+/** Over an SSH tunnel the server looks local, but the file is on the computer with the browser. */
+function UploadInstead({
+  uploads,
+  input,
+}: {
+  uploads: DatasetUploads;
+  input: RefObject<HTMLInputElement | null>;
+}) {
+  const t = useT();
+  if (!uploads.inPlace || uploads.nativePicker) {
+    return null;
+  }
+  return (
+    <button
+      type="button"
+      disabled={uploads.isUploading}
+      onClick={() => input.current?.click()}
+      className="shrink-0 cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
+    >
+      {t("studio.wizard.uploadLocalLabel")}
+    </button>
   );
 }
 
@@ -156,6 +180,7 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
             {t("studio.dataset.chooseFolder")}
           </button>
         )}
+        <UploadInstead uploads={uploads} input={fileInputRef} />
       </div>
       <DatasetImportOption
         label={t("studio.dataset.importPandasJson")}
@@ -264,6 +289,9 @@ export function EvaluationDatasetUpload({
           <p className="text-ui-10 text-muted-foreground/80">
             {t("studio.dataset.evalDatasetDescription")}
           </p>
+          <div className="text-ui-10 text-muted-foreground empty:hidden">
+            <UploadInstead uploads={uploads} input={evalFileInputRef} />
+          </div>
           <DatasetImportOption
             label={t("studio.dataset.importPandasJson")}
             checked={uploads.pandasEvalJson}
