@@ -22725,14 +22725,6 @@ class DiffusionBackend:
                 ),
             )
 
-    def _compile_again_without_loras(self, state: _LoadState) -> None:
-        target = self._state_device_target(state)
-        again = lora_uncompiled.resume(state, target, logger)
-        if again["short_sums"]:
-            self._serve_dense_short_sums_on_idle(state, target)
-        if again["background"]:
-            self._arm_background_compile(state, target)
-
     def _lora_pauses_the_compile(self, state: Optional[_LoadState], loras: Any) -> bool:
         return (
             state is not None
@@ -23055,7 +23047,6 @@ class DiffusionBackend:
             float_seeds = None
             aux_pass = bg_compile.auxiliary()
             restore_eager_gate: Optional[Callable[[], None]] = None
-            lora_refused = False
             try:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
@@ -23115,7 +23106,12 @@ class DiffusionBackend:
                         lora_uncompiled.pause(state, logger)
                 elif lora_uncompiled.paused(state) and not aux_pass:
                     self._apply_loras_with_tp_view(state, None, cancel)
-                    self._compile_again_without_loras(state)
+                    target = self._state_device_target(state)
+                    again = lora_uncompiled.resume(state, target, logger)
+                    if again["short_sums"]:
+                        self._serve_dense_short_sums_on_idle(state, target)
+                    if again["background"]:
+                        self._arm_background_compile(state, target)
                 elif getattr(state.bg_compile, "stopped", False) and not aux_pass:
                     # The picture that stopped it was cancelled before its LoRA came on.
                     state.bg_compile.close()
@@ -23140,11 +23136,7 @@ class DiffusionBackend:
                     )
 
                 # from_pipe pipes share the transformer, so apply LoRA before picking the workflow pipe.
-                try:
-                    self._apply_loras_with_tp_view(state, loras, cancel)
-                except BaseException:
-                    lora_refused = lora_requested and not aux_pass
-                    raise
+                self._apply_loras_with_tp_view(state, loras, cancel)
 
                 pipe = state.pipe
                 fam = state.family
@@ -25298,12 +25290,6 @@ class DiffusionBackend:
                     size_render.close()
                 if restore_eager_gate is not None:
                     restore_eager_gate()
-                if lora_refused and not getattr(state.pipe, "_unsloth_loras", ()):
-                    try:
-                        if lora_uncompiled.paused(state):
-                            self._compile_again_without_loras(state)
-                    except Exception as exc:  # noqa: BLE001 - the next picture without a LoRA does it
-                        logger.warning("diffusion.speed: the compile stays off: %s", exc)
                 if static_skip_pipe is not None:
                     try:
                         reset_static_step_skip(static_skip_pipe, None)

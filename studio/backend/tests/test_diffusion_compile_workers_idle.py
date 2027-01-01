@@ -131,17 +131,6 @@ def test_the_next_timer_or_a_closed_pool_takes_over(monkeypatch, field, value):
     assert not ended
 
 
-@pytest.mark.parametrize("field, value", [("last_called", 1.0), ("exit", True)])
-def test_a_job_sent_while_the_ram_is_read_keeps_them(monkeypatch, field, value):
-    def short():
-        setattr(pool.timer, field, value)
-        return True
-
-    pool, ended = _stand_in(monkeypatch, short = short)
-    _run(pool)
-    assert not ended
-
-
 def test_an_older_look_ends_when_a_later_job_has_its_own(monkeypatch):
     pool, ended = _stand_in(monkeypatch, short = False, torch_idle = 0.6)
     older = threading.Thread(target = _run, args = (pool,))

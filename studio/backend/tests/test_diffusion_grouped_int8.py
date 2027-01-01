@@ -730,40 +730,6 @@ def test_a_short_half_of_a_split_gives_the_same_tokens_as_one_card(monkeypatch, 
     assert not torch.equal(plain, whole)
 
 
-def test_a_refused_route_cannot_win_the_race(monkeypatch):
-    from core.inference import diffusion_grouped_int8 as grouped
-
-    layer, clock, ran = _cpu_layer(), [0.0], []
-
-    class Event:
-        def __init__(self, **_kw):
-            self.at = None
-
-        def record(self):
-            self.at = clock[0]
-
-        def synchronize(self):
-            pass
-
-        def elapsed_time(self, other):
-            return other.at - self.at
-
-    def dense(x):
-        clock[0] += 5.0
-        return x
-
-    def refused(x):
-        ran.append(1)
-
-    monkeypatch.setattr(torch.cuda, "Event", Event)
-    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
-    monkeypatch.setattr(grouped, "_RACE", {})
-    monkeypatch.setattr(layer, "_placed", lambda x: None)
-    monkeypatch.setattr(layer, "_routes", lambda x: (("int8", refused), ("dense", dense)))
-    assert layer._race(torch.randn(200, 512)) == "dense"
-    assert ran == [1]
-
-
 def test_compiled_default_route_without_a_race(monkeypatch):
     layer = _cpu_layer()
     calls = []

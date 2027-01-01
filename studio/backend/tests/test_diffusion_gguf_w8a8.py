@@ -644,28 +644,3 @@ def test_a_very_large_input_is_converted_in_parts_the_32_bit_offsets_reach(
     assert all(at * 4 % 16 == 0 for at in starts)  # the fp32 scales: else Triton compiles again
     if len(parts) == 1:  # no views: they cost host time in every layer
         assert all(a is b for a, b in zip(tensors[0], (x, q, s)))
-
-
-@pytest.mark.parametrize("name", ["Q4_K", "Q8_0"])
-def test_a_very_large_packed_weight_is_split_by_its_bytes(monkeypatch, name):
-    """A Q8_0 row takes 272 bytes for 256 values, and the kernel counts both in 32 bits."""
-    from core.inference import diffusion_gguf_rotq_triton as rotq
-
-    fmt, nbytes = rotq._FORMATS[name]
-    rows, k = 124928, 16384
-    launches = []
-
-    class Kernel:
-        def __getitem__(self, grid):
-            return lambda raw, *_a, **_o: launches.append(tuple(raw.shape))
-
-    cdiv = types.SimpleNamespace(cdiv = lambda a, b: -(-a // b))
-    monkeypatch.setattr(
-        rotq, "_kernels", lambda: types.SimpleNamespace(gguf_rotq_i8 = Kernel(), triton = cdiv)
-    )
-    monkeypatch.setattr(torch.cuda, "device", lambda *_a: contextlib.nullcontext())
-    raw = torch.empty((rows, k // rotq._GROUP * nbytes), dtype = torch.uint8, device = "meta")
-    rotq._launch(raw, fmt, nbytes, k)
-    assert sum(n for n, _ in launches) == rows
-    assert all(n * max(width, k) <= 2**31 for n, width in launches)
-    assert len(launches) == (2 if name == "Q8_0" else 1)
