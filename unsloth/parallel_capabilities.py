@@ -2472,8 +2472,8 @@ _PP_MOE_SHARED_CELLS = tuple(
         ("fsdp2", "fsdp2_pp2", ("sft",)),
     )
     for mode, trainers, families, aux, case in (
-        ("lora", kinds, ("gemma4",), False, f"{layout}-mm:gemma4_moe-*-lora"),
-        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4"), False, f"{layout}-*-qlora"),
+        ("lora", kinds, ("gemma4", "nemochonk"), False, f"{layout}-*-lora"),
+        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk"), False, f"{layout}-*-qlora"),
         (
             "lora",
             tuple(k for k in kinds if k != "grpo"),

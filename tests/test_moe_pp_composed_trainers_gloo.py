@@ -33,20 +33,22 @@ def _cases():
 
 @pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize(
-    "arch", ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe"]
+    "arch",
+    ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe", "nemochonk"],
 )
 @pytest.mark.parametrize("layout,run", list(_cases()))
 def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(launch, tmp_path, layout, arch, kind, run):
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
-    if not hasattr(transformers, CLASSES[arch]):
+    if CLASSES[arch] and not hasattr(transformers, CLASSES[arch]):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if layout == "fsdp2_pp2" and kind != "sft":
         pytest.skip(reason = "refused: the last stage of these trainers takes no FSDP2 replicas")
     router_loss = run.endswith("router_loss")
-    if router_loss and (kind == "grpo" or arch == "mm:gemma4_moe"):
-        pytest.skip(reason = "GRPO trains without a router loss, and Gemma 4 has none")
-    if run == "lora" and arch != "mm:gemma4_moe":
+    no_router_loss = arch in ("mm:gemma4_moe", "nemochonk")
+    if router_loss and (kind == "grpo" or no_router_loss):
+        pytest.skip(reason = "GRPO, Gemma 4 and NemoChonk train without a router loss")
+    if run == "lora" and not no_router_loss:
         pytest.skip(reason = "without the router loss these are checked in 4-bit only")
     trl = pytest.importorskip("trl")
     if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
