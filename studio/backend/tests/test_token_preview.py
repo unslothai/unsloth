@@ -684,11 +684,13 @@ class _WordTokenizer(_IdTokenizer):
         tokenize = False,
         add_generation_prompt = False,
         tools = None,
+        chat_template = None,
         **kwargs,
     ):
         head = [f"<tools> {len(tools)}"] if tools else []
-        body = [f"<{m['role']}> {m['content']}" for m in messages]
-        return " ".join(head + body + ["<assistant>"] * add_generation_prompt)
+        opening = "[{}]" if (chat_template or self.chat_template) == "swapped" else "<{}>"
+        body = [f"{opening.format(m['role'])} {m['content']}" for m in messages]
+        return " ".join(head + body + [opening.format("assistant")] * add_generation_prompt)
 
 
 def _turns(*words):
@@ -697,10 +699,11 @@ def _turns(*words):
     ]
 
 
+@pytest.mark.parametrize("template", ["roles", "swapped"])
 @pytest.mark.parametrize("masks_found", [True, False])
 @pytest.mark.parametrize("train_on_completions", [True, False])
 def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
-    monkeypatch, train_on_completions, masks_found
+    monkeypatch, train_on_completions, masks_found, template
 ):
     import utils.datasets as datasets_pkg
     from utils.datasets import chat_templates
@@ -711,11 +714,14 @@ def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
     plain["completion"] = "Paris."
 
     def formatted(dataset, **kwargs):
+        kwargs["tokenizer"].chat_template = template
+
         def text(row):
             whole = row["prompt"] + row["completion"]
             if isinstance(whole, str):
                 return {"text": f"{row['prompt']} {row['completion']}"}
-            return {"text": tokenizer.apply_chat_template(whole, tools = row.get("tools"))}
+            tools = row.get("tools") if isinstance(row.get("tools"), list) else None
+            return {"text": kwargs["tokenizer"].apply_chat_template(whole, tools = tools)}
 
         return {"dataset": dataset.map(text), "final_format": "chatml_conversations"}
 
@@ -744,13 +750,14 @@ def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
         words = sample["text"].split()[: len(sample["tokens"])]
         shown = [word for word, token in zip(words, sample["tokens"]) if token[2]]
         assert len(shown) == sample["num_trained"]
-        return " ".join(word for word in shown if word[0] != "<" and word[-1] == ".")
+        return " ".join(word for word in shown if word[0] not in "<[" and word[-1] == ".")
 
     everything = not (train_on_completions)
     pair = {"prompt": chat[:3], "completion": chat[3:]}
     assert trained(pair) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
-    with_tools = {**pair, "tools": [{"name": "x"}]}
-    assert trained(with_tools) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
+    for tools in ([{"name": "x"}], "not JSON"):
+        shown = trained({**pair, "tools": tools})
+        assert shown == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
     assert trained(pair, max_seq_length = 5) == ("Rome." if everything else "")
     # Plain text trains from its joined text, so every answer in it counts.
     assert trained(plain) == "Rome. Paris."

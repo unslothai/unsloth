@@ -181,13 +181,23 @@ def _mask(
     return list(trainer.train_dataset["labels"]), masking
 
 
-def _chat_prompts(dataset) -> list:
+def _chat_prompts(dataset, template) -> list:
+    from utils.datasets.chat_templates import _row_tools
     from utils.datasets.format_detection import without_columns_read_before_text
 
     dataset = without_columns_read_before_text(dataset, True)
     if not {"prompt", "completion"} <= set(dataset.column_names):
         return [None] * len(dataset)
-    return [(row["prompt"], row.get("tools"), row.get("chat_template_kwargs")) for row in dataset]
+    # Formatting can replace the model's template, and training then renders the prompt with the new one.
+    shared = {"chat_template": template} if template else {}
+    return [
+        (
+            row["prompt"],
+            _row_tools(row.get("tools")),
+            {**shared, **(row.get("chat_template_kwargs") or {})},
+        )
+        for row in dataset
+    ]
 
 
 def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_tokens) -> list:
@@ -195,10 +205,8 @@ def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_
 
     prompt, tools, options = chat
     prompt = [{k: v for k, v in turn.items() if v is not None} for turn in prompt]
-    if isinstance(tools, str):
-        tools = json.loads(tools) if tools.strip() else None
     prompt_text = tokenizer.apply_chat_template(
-        prompt, tokenize = False, add_generation_prompt = True, tools = tools or None, **(options or {})
+        prompt, tokenize = False, add_generation_prompt = True, tools = tools, **options
     )
     prompt_ids = tokenizer([prompt_text], add_special_tokens = add_special_tokens)["input_ids"][0]
     whole_ids = tokenizer([text], add_special_tokens = add_special_tokens)["input_ids"][0]
@@ -240,7 +248,8 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
     if final_format == PRETOKENIZED_FORMAT:
         return info["dataset"].to_list(), final_format, None, [None] * len(info["dataset"])
     texts = list(info["dataset"]["text"])
-    return texts, final_format, info.get("dataset_template"), _chat_prompts(info["dataset"])
+    prompts = _chat_prompts(info["dataset"], getattr(tokenizer, "chat_template", None))
+    return texts, final_format, info.get("dataset_template"), prompts
 
 
 def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, request: dict):
