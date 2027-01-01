@@ -202,6 +202,7 @@ from core.inference.llama_server_args import (
     _flag_name,
     _last_flag_value,
     _tensor_parallel_matches_loaded,
+    CTX_CHECKPOINTS_FOR_EDITS,
     CTX_CHECKPOINTS_MIN_USEFUL,
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
@@ -7244,6 +7245,10 @@ def _plan_again_whole_on_card(load: Callable):
     return wrapped
 
 
+# For context alone the projector may take RAM from the saved chats, but not below this.
+_SMALL_MMPROJ_KEEPS_PROMPT_CACHE_MIB = 1024
+
+
 class _SmallMmprojPlan(Exception):
     """Plan with a drafter beside the small projector; ``in_ram``: the projector waits in RAM, still on the card."""
 
@@ -7252,11 +7257,13 @@ class _SmallMmprojPlan(Exception):
         today: _one_card.Plan,
         on: bool = True,
         in_ram: bool = False,
+        cache_mib: int = 0,
     ):
         super().__init__(today)
         self.today = today
         self.on = on
         self.in_ram = in_ram
+        self.cache_mib = cache_mib
 
     @property
     def keeps_full_kv(self) -> bool:
@@ -7264,17 +7271,23 @@ class _SmallMmprojPlan(Exception):
         return self.in_ram and self.today.full_kv
 
     def least_ctx(self, chat_tokens: Optional[int]) -> int:
-        # Beside 16-bit K/V the drafter may cost context, unless the projector waits in RAM already.
-        shorter = self.keeps_full_kv and self.today.gpu_projector
+        # Beside 16-bit K/V a new drafter may cost context, unless the projector waits in RAM already.
+        shorter = self.keeps_full_kv and self.today.gpu_projector and not self.today.drafter
         return max(
             _DFLASH_MMPROJ_FULL_KV_MIN_CTX if shorter else _DFLASH_MMPROJ_SIBLING_MIN_CTX,
-            self.today.ctx
+            # A launch that has the drafter already only changes for more context.
+            self.today.ctx + int(self.today.drafter)
             if self.in_ram and not shorter
             else math.ceil(self.today.ctx * _DFLASH_MMPROJ_SIBLING_KEEP),
             chat_tokens + _DFLASH_MMPROJ_SIBLING_CHAT_ROOM if chat_tokens else 0,
         )
 
-    def settle(self, plan: _one_card.Plan, chat_tokens: Optional[int]) -> None:
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        chat_tokens: Optional[int],
+        cache_mib: int = 0,
+    ) -> None:
         # Settings the first look knows nothing of change the context too, so the finished plans are compared.
         if self.on and not (
             plan.drafter
@@ -7282,6 +7295,10 @@ class _SmallMmprojPlan(Exception):
             and plan.ctx >= self.least_ctx(chat_tokens)
             and plan.slots >= self.today.slots
             and (self.in_ram or plan.gpu_projector >= self.today.gpu_projector)
+            and (
+                not (self.in_ram and self.today.drafter)
+                or cache_mib >= min(self.cache_mib, _SMALL_MMPROJ_KEEPS_PROMPT_CACHE_MIB)
+            )
         ):
             raise _SmallMmprojPlan(self.today, on = False)
 
@@ -14464,6 +14481,20 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
+# Where RAM allows, the prompt cache makes room for the saved states that an edit of the last message needs: at most this
+# share of the RAM, and the prompt cache keeps half of its size and at least this much.
+_STATES_FOR_EDITS_ENV = "UNSLOTH_STATES_FOR_EDITS"
+_STATES_FOR_EDITS_RAM_SHARE = 1 / 8
+_STATES_FOR_EDITS_MIN_CACHE_MIB = 1024
+# Where the GPU works in the computer's own RAM, Windows charges each saved state of a chat to the same commit as the
+# model. Auto saves fewer of them, so that Windows can still give this much to all programs.
+_SHARED_MEMORY_STATES_ENV = "UNSLOTH_SHARED_MEMORY_STATES"
+# What llama-server took beside the planned buffers on an RTX Spark: at most 3,557 MiB with Qwen4, 1,791 with NemoChonk.
+_SHARED_MEMORY_SERVER_MIB = 3584
+_NEMOCHONK_SHARED_MEMORY_SERVER_MIB = 2304
+_SHARED_MEMORY_COMMIT_KEEP_MIB = 4160
+# With fewer states an edit of the last message reads more of the chat again than with llama-server's 32.
+_SHARED_MEMORY_STATES_MIN = 15
 # Per model. Up to this size the reserves of the plan hold the scores on a Mac: measured on an M5 Max up to 524,288 tokens.
 _METAL_SCORES_IN_RESERVE_BYTES = 1024**3
 
@@ -18374,11 +18405,13 @@ _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
 # Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
 _QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
-# 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
+# 32 GB PCs: grown in small steps so the expert cache stays. An RTX 3060 with 10,300 MiB free kept 544 MiB.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
-_QWEN4_LEAN_RAM_MIN_FREE_MIB = 11520
+_QWEN4_LEAN_RAM_MIN_FREE_MIB = 10241  # the prompt switches need more than 10 GiB
+# WSL2 was not measured below this. A context set by hand also keeps the launch it had there.
+_QWEN4_LEAN_RAM_OLD_FREE_MIB = 11520
 _QWEN4_LEND_STEPS = (131072, 98304, 65536)
 _QWEN4_LEND_STEP_MAX_CARD_MIB = 11 * 1024 + 512  # 12 GB cards have no run
 _QWEN4_LEND_STEP_MIN_FREE_MIB = 8 * 1024
@@ -18470,6 +18503,7 @@ def _qwen4_long_context(
     lib_dir: Optional[Path] = None,
     host_peak_bytes: Optional[int] = None,
     windows_mapped: bool = False,
+    typed_ctx: int = 0,
 ) -> Optional[tuple[int, int]]:
     """Returns (context, cells the KV cache starts with), or None to launch the argv as it is."""
     card = _qwen4_lend_card(total_mib)
@@ -18499,7 +18533,12 @@ def _qwen4_long_context(
         if (
             now == _KV_RESIDENT_MIN_CTX
             and (available_mib or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
-            and (free_mib or 0) >= _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            and (free_mib or 0)
+            >= (
+                _QWEN4_LEAN_RAM_OLD_FREE_MIB
+                if _is_wsl() or typed_ctx not in (0, _QWEN4_LEAN_RAM_CTX)
+                else _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            )
             and _qwen4_lean_ram_launch(cmd, env, lib_dir)
         ):
             return _QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START
@@ -27171,10 +27210,12 @@ _SPILL_MTP_CACHE_ALL_ENV = "UNSLOTH_SPILL_MTP_CACHE_ALL"
 _SPILL_MTP_CACHE_DEFAULT_ARCHS = frozenset({"nemochonk"})
 # 16 GB class: 24 / 32 GB keep the cache beside the drafter.
 _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB = (15872, 17408)
-# A 12 GB card: only UD-IQ2_XXS was timed (RTX 3080 Ti, 2026-12-31), and UD-Q4_K_XL would lose a quarter of its context.
-_SPILL_MTP_CACHE_12GB_VRAM_MIB = (11776, 12544)
-# The smallest cache timed, as planned before the margins of the start: 206,336 tokens with 11,200 MiB free.
-_SPILL_MTP_CACHE_12GB_LEAST_BYTES = 4300 * 1024**2
+# 10 and 12 GB cards: only UD-IQ2_XXS was timed (2026-12-31), and UD-Q4_K_XL would lose a quarter of its context on 12 GB.
+_SPILL_MTP_CACHE_12GB_CARDS = ((9728, 10752), (11776, 12544))
+# The smallest cache timed, as planned before the margins of the start: 168,192 tokens with 9,872 MiB free.
+_SPILL_MTP_CACHE_12GB_LEAST_BYTES = 3350 * 1024**2
+# A larger file gets here only by the switch.
+_SPILL_MTP_CACHE_12GB_LARGE_FILE_LEAST_BYTES = 4300 * 1024**2
 _SPILL_MTP_CACHE_12GB_MAX_BYTES = 28 * 1024**3
 # With 1536 there is no room for the context: 45,824 instead of 220,160 tokens.
 _SPILL_MTP_CACHE_12GB_UBATCH = 1024
@@ -27212,17 +27253,26 @@ def _spill_mtp_cache_all_wanted(
 
 
 def _spill_mtp_cache_12gb_card(
-    architecture: Optional[str], detected_gpus, total_by_idx: Optional[Mapping[int, float]]
-) -> bool:
+    architecture: Optional[str],
+    detected_gpus,
+    total_by_idx: Optional[Mapping[int, float]],
+    file_bytes: float,
+) -> Optional[int]:
+    """Smallest expert cache in bytes for which this 10 or 12 GB card trades the drafter, None elsewhere."""
     if (
         architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS
         or len(detected_gpus or ()) != 1
         or not _x86_64_linux()
         or _is_wsl()
     ):
-        return False
-    lo, hi = _SPILL_MTP_CACHE_12GB_VRAM_MIB
-    return lo <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= hi
+        return None
+    total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
+    small, large = (lo <= total <= hi for lo, hi in _SPILL_MTP_CACHE_12GB_CARDS)
+    if small and _moe_switch(_SPILL_MTP_CACHE_ALL_ENV) == "on":
+        return None  # The switch alone gives the cache on less free memory too, with more context.
+    if file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES:
+        return _SPILL_MTP_CACHE_12GB_LEAST_BYTES if small or large else None
+    return _SPILL_MTP_CACHE_12GB_LARGE_FILE_LEAST_BYTES if large else None
 
 
 def _cuda_cache_pin_fallback_timed(
@@ -27250,9 +27300,10 @@ def _spill_mtp_cache_12gb_scope(
     file_bytes: float,
     avail_mib: Optional[float],
 ) -> bool:
-    """The measured 12 GB launch: Linux, and enough RAM to load the experts instead of mapping them."""
+    """The launch measured on 10 and 12 GB: Linux, and enough RAM to load the experts instead of mapping them."""
     return (
-        _spill_mtp_cache_12gb_card(architecture, detected_gpus, total_by_idx)
+        _spill_mtp_cache_12gb_card(architecture, detected_gpus, total_by_idx, file_bytes)
+        is not None
         and 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
         and (avail_mib or 0) * _PINNED_HOST_SAFE_FRAC * 1024**2 >= file_bytes
     )
@@ -33747,15 +33798,18 @@ class LlamaCppBackend:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Auto DFlash context check failed, fetching: %s", exc)
-            elif (
-                not resident
-                and mmproj_file_bytes > 0
+            if (
+                mmproj_file_bytes > 0
                 and plan is not None
                 and fitter_places
                 and len(free) == 1
                 and kind == "cuda"
                 and _moe_switch(_DFLASH_MMPROJ_SIBLING_ENV) != "off"
                 and getattr(getattr(_SMALL_MMPROJ_PLAN, "plan", None), "on", True)
+                # A drafter named in the extra arguments already starts beside the projector.
+                and not (
+                    resident and asked is not None and _extra_args_set_spec_type(asked.extra_args)
+                )
                 and _DFLASH_MMPROJ_IN_RAM_FREE_MIB[0]
                 <= free[0][1]
                 <= _DFLASH_MMPROJ_IN_RAM_FREE_MIB[1]
@@ -33768,7 +33822,11 @@ class LlamaCppBackend:
                 and not (
                     asked.cache_type_kv or _extra_args_main_cache_type_for_budget(asked.extra_args)
                 )
-                and asked.n_parallel_from_default
+                and (
+                    asked.n_parallel_from_default
+                    # Auto's own number set by hand, where the drafter costs nothing.
+                    or (resident and asked.n_parallel == _AS_AUTO_DEFAULT_SLOTS)
+                )
                 and _extra_args_n_parallel(asked.extra_args, {}) is None
                 and _mmproj_q8_mode(_mmproj_drafter_floor_mode())
                 and _extra_args_device(asked.extra_args, {"--mmproj", "-mm"}) is None
@@ -33799,7 +33857,9 @@ class LlamaCppBackend:
                 )
                 if 23 * 1024 <= _card_total <= 25 * 1024 and (
                     _mmproj_in_ram
-                    or _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
+                    or not resident
+                    and asked.n_parallel_from_default
+                    and _DFLASH_MMPROJ_SIBLING_FREE_MIB[0]
                     <= free[0][1]
                     <= _DFLASH_MMPROJ_SIBLING_FREE_MIB[1]
                 ):
@@ -33844,7 +33904,7 @@ class LlamaCppBackend:
                         <= free_bytes
                     ):
                         try:
-                            resident = self._dflash_fits_beside_ctx(
+                            _fits = self._dflash_fits_beside_ctx(
                                 model_path,
                                 kind = kind,
                                 binary = binary,
@@ -33869,13 +33929,13 @@ class LlamaCppBackend:
                                     else 0,
                                 },
                             )
-                            self._dflash_small_mmproj_hit = bool(resident)
-                            self._dflash_mmproj_in_ram = bool(resident and _mmproj_in_ram)
-                            # The first pass plans without the drafter: both finished plans are compared.
-                            resident = bool(
-                                resident and getattr(_SMALL_MMPROJ_PLAN, "plan", None) is not None
+                            self._dflash_small_mmproj_hit = bool(_fits)
+                            self._dflash_mmproj_in_ram = bool(_fits and _mmproj_in_ram)
+                            # The first pass plans today's launch: both finished plans are compared.
+                            self._dflash_small_mmproj_picked = bool(
+                                _fits and getattr(_SMALL_MMPROJ_PLAN, "plan", None) is not None
                             )
-                            self._dflash_small_mmproj_picked = resident
+                            resident = resident or self._dflash_small_mmproj_picked
                         except Exception as exc:  # noqa: BLE001
                             logger.debug("Auto DFlash small-mmproj check failed: %s", exc)
             spill_free, host_mib = free_bytes, self._available_system_memory_mib() or 0
@@ -41576,6 +41636,22 @@ class LlamaCppBackend:
             rest = min(rest, sum(max(0, int(row[1])) for row in load.get("gpus") or ()) * 1024**2)
         return (host + rest) // 1024**2
 
+    def _states_past_commit_bytes(self, load: Mapping[str, Any], states_bytes: int) -> int:
+        """Bytes of the chats' saved states that Windows could not give beside this load on a GPU that uses the RAM."""
+        # Without what the page file could still grow by: that comes late, and not at all on a full drive.
+        room = _windows_host_commit_headroom_mib()
+        if room is None:
+            return 0
+        room -= self._other_sized_cache_mib()
+        need = self._igpu_load_commit_mib({**load, "soft_overhead": 0}, use_fit = False)
+        beside = (
+            _NEMOCHONK_SHARED_MEMORY_SERVER_MIB
+            if self._architecture in _NEMOCHONK_ARCHS
+            else _SHARED_MEMORY_SERVER_MIB
+        )
+        over = need + beside + _SHARED_MEMORY_COMMIT_KEEP_MIB - room
+        return min(states_bytes, max(0, over) * 1024**2)
+
     def _saved_chats_in_commit_mib(
         self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
     ) -> Optional[int]:
@@ -42933,14 +43009,18 @@ class LlamaCppBackend:
 
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
+    _cache_ram_before_states: tuple[str, str] = ("", "")
 
     def _retry_dropped_cache_ram_flags(self) -> list[str]:
         """Cache flags a retry drops with the fit's proof: only a raise above the default; lowered or "auto" stays."""
         flags = list(self._sized_cache_ram_flags or ())
         if not flags:
             return []
+        # A cache that paid for saved states is judged by its size before that.
+        now, before = self._cache_ram_before_states
+        size = before if flags[-1] == now else flags[-1]
         try:
-            raised = int(str(flags[-1]).strip()) > _LLAMA_CACHE_RAM_DEFAULT_MIB
+            raised = int(str(size).strip()) > _LLAMA_CACHE_RAM_DEFAULT_MIB
         except (TypeError, ValueError):
             raised = False
         return flags if raised else []
@@ -53715,6 +53795,53 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _cache_gives_states(
+        self,
+        cmd: list[str],
+        *,
+        n_parallel: int,
+        checkpoint_mib: float,
+        checkpoint_flags: Sequence[str],
+        beside_default_cache: bool,
+    ) -> Optional[int]:
+        """Raises the saved states of each chat to what an edit of the last message needs; the prompt cache gives the RAM.
+        Edits cmd in place; returns the new count or None. checkpoint_mib: one state of one chat."""
+        needed = CTX_CHECKPOINTS_FOR_EDITS
+        kept = int(checkpoint_flags[1]) if len(checkpoint_flags) == 2 else 0
+        if (
+            not 0 < kept < needed
+            or checkpoint_mib <= 0
+            or _moe_switch(_STATES_FOR_EDITS_ENV) == "off"
+        ):
+            return None
+        need = math.ceil((needed - kept) * checkpoint_mib * max(1, n_parallel))
+        if need > (self._host_memory_capacity_mib() or 0) * _STATES_FOR_EDITS_RAM_SHARE:
+            return None
+        sized = list(self._sized_cache_ram_flags or ())
+        at = None
+        if len(sized) == 2 and sized[1].isdigit() and sized[0] in cmd:
+            at = len(cmd) - cmd[::-1].index(sized[0])
+            cache_mib = int(sized[1])
+            if cache_mib - need < max(_STATES_FOR_EDITS_MIN_CACHE_MIB, cache_mib // 2):
+                return None
+        # Another size in cmd is one that Studio chose for want of RAM.
+        elif sized or not beside_default_cache or _extra_args_set_any_flag(cmd, _CACHE_RAM_FLAGS):
+            return None
+        cmd[len(cmd) - cmd[::-1].index(checkpoint_flags[0])] = str(needed)
+        if at is not None:
+            cmd[at] = str(cache_mib - need)
+            self._sized_cache_ram_flags = [sized[0], cmd[at]]
+            self._cache_ram_before_states = (cmd[at], sized[1])
+        logger.info(
+            "Saved states: %d -> %d per chat, so that an edit of the last message does not read the whole chat "
+            "again; the prompt cache gives the %d MiB (%s=0 skips it).",
+            kept,
+            needed,
+            need,
+            _STATES_FOR_EDITS_ENV,
+        )
+        return needed
+
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
         free = getattr(self, "_detected_gpu_free_mib", None)
         others = getattr(self, "_amd_others_ctx_mib", 0)
@@ -56330,6 +56457,8 @@ class LlamaCppBackend:
                         or None,
                     )
 
+                _shared_memory_states: Optional[int] = None
+
                 def _auto_ckpt_count() -> bool:
                     return (
                         bool(server_caps.get("ctx_checkpoints_flag"))
@@ -56697,6 +56826,9 @@ class LlamaCppBackend:
                 _win_all_moe_mtp_dropped = False
                 # A 12 GB card takes the expert cache instead of the drafter, at the context it had with it.
                 self._spill_cache_12gb = False
+                _spill_cache_failed = (
+                    getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False) or _AS_AUTO_PLAN.no_nemochonk
+                )
                 _spill_edge_hits: list[bool] = []
                 _moe_edge = False
                 _moe_edge_max_ctx = _MOE_EDGE_MAX_CTX
@@ -64337,6 +64469,10 @@ class LlamaCppBackend:
                                     if _user_named_batch
                                     or _moe_switch(_MOE_SPILL_UBATCH_ENV) == "off"
                                     or (os.environ.get("LLAMA_ARG_SPEC_TYPE") or "").strip()
+                                    # Auto's launch is tried in place of a typed --spec-type: keep its drafter file.
+                                    or _as_auto_trial
+                                    and _extra_args_set_spec_type(_as_auto_try.extra_args)
+                                    or _spill_cache_failed
                                     else gguf_size,
                                     avail_mib = self._available_system_memory_mib(),
                                 )
@@ -64390,13 +64526,15 @@ class LlamaCppBackend:
                         _gm_all_moe = (
                             getattr(self, "_architecture", None) not in _MOE_PIN_FOR_CACHE_ARCHS
                         )
+                        _gm_least = _spill_mtp_cache_12gb_card(
+                            self._architecture, _detected_gpus, total_by_idx, gguf_size
+                        )
                         _gm_card12 = (
                             _gm_all_moe
                             and not _user_named_batch
                             and _moe_switch(_MOE_SPILL_UBATCH_ENV) != "off"
-                            and _spill_mtp_cache_12gb_card(
-                                self._architecture, _detected_gpus, total_by_idx
-                            )
+                            and _gm_least is not None
+                            and not _spill_cache_failed
                         )
                         if _gm_all_moe:
                             _gm_floor = self._moe_cache_all_min_share(model_path)
@@ -64421,7 +64559,7 @@ class LlamaCppBackend:
                                     (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2] or 0
                                 )
                                 n_ubatch, _effective_ubatch, _compute_buffer_pipeline = _gm_batch
-                                _gm_blocks = _gm_cache >= _SPILL_MTP_CACHE_12GB_LEAST_BYTES
+                                _gm_blocks = _gm_cache >= _gm_least
                         else:
                             _gm_blocks = _drafter_alone_blocks_cache(_gm_with, _gm_without)
                         if _gm_blocks and sys.platform == "win32":
@@ -67627,6 +67765,35 @@ class LlamaCppBackend:
                                 _ckpt_host_bytes -= _ckpt_freed
                                 _fit_load_mode_kwargs["host_only_bytes"] -= _ckpt_freed
                                 _private_host_bytes -= _ckpt_freed
+                    elif (
+                        _ckpt_host_bytes > 0
+                        and _effective_ctx_checkpoints > _SHARED_MEMORY_STATES_MIN
+                        and _auto_ckpt_count()
+                        and gpu_memory_mode != "manual"
+                        and not use_fit
+                        and _moe_switch(_SHARED_MEMORY_STATES_ENV) != "off"
+                    ):
+                        _ckpt_ids = set(_planned_card_ids())
+                        if _ckpt_ids and _ckpt_ids <= _unified_margin_ids:
+                            _ckpt_over = self._states_past_commit_bytes(
+                                _fit_load_mode_kwargs, _ckpt_host_bytes
+                            )
+                            if _ckpt_over > 0:
+                                # Only the number of states changes: load mode, prompt cache and the rest stay planned for all of them.
+                                _shared_memory_states = max(
+                                    _SHARED_MEMORY_STATES_MIN,
+                                    _effective_ctx_checkpoints
+                                    - math.ceil(
+                                        _ckpt_over * _effective_ctx_checkpoints / _ckpt_host_bytes
+                                    ),
+                                )
+                                logger.info(
+                                    "Auto: %d -> %d saved states per chat, so that Windows keeps memory "
+                                    "for other programs (%s=0 skips it).",
+                                    _effective_ctx_checkpoints,
+                                    _shared_memory_states,
+                                    _SHARED_MEMORY_STATES_ENV,
+                                )
                     if _managed_lazy_flags is None:
                         _lazy_prompt_cache = _prompt_cache_host_bytes(
                             cache_ram,
@@ -70426,10 +70593,12 @@ class LlamaCppBackend:
                     ):
                         raise _WholeCardPlan(_this_plan)
                     if _small_mmproj_plan is not None:
-                        _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
+                        _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens, _cache_mib)
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(
-                            _this_plan, in_ram = getattr(self, "_dflash_mmproj_in_ram", False)
+                            _this_plan,
+                            in_ram = getattr(self, "_dflash_mmproj_in_ram", False),
+                            cache_mib = _cache_mib,
                         )
                     _projector_costs_chats = bool(
                         intent.n_parallel_from_default
@@ -71675,6 +71844,10 @@ class LlamaCppBackend:
                         )
                     if cap is not None and _hybrid_keep_checkpoints is not None:
                         cap = min(cap, _hybrid_keep_checkpoints)
+                    if _shared_memory_states is not None:
+                        cap = min(
+                            _shared_memory_states if cap is None else cap, _shared_memory_states
+                        )
                     return cap
 
                 _auto_ctx_checkpoints = _decide_auto_ctx_checkpoints()
@@ -72868,6 +73041,13 @@ class LlamaCppBackend:
                         lib_dir = _llama_lib_dir(binary),
                         host_peak_bytes = self._host_peak_estimate_bytes,
                         windows_mapped = _within_commit,
+                        # Auto's plan, made to compare it with the user's own, starts from that value here.
+                        typed_ctx = _int_or_zero(
+                            _last_flag_value(
+                                intent.extra_args or (), frozenset({"-c", "--ctx-size"})
+                            )
+                        )
+                        or int(intent.n_ctx or 0),
                     )
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
@@ -74078,6 +74258,34 @@ class LlamaCppBackend:
                     for _note in _drive_notes:
                         logger.warning(_note)
                         self._last_load_warning = f"{self._last_load_warning or ''} {_note}".strip()
+
+                if (
+                    _HYBRID_KEEP_ENV not in env
+                    and sys.platform != "darwin"
+                    and self._detected_gpu_count
+                    and not _cpu_ram_only
+                    and not _cache_ram_named
+                    and intent.cache_ram is None
+                    and not _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
+                    and bool(server_caps.get("supports_cache_ram"))
+                    and intent.ctx_checkpoints is None
+                    and parse_ctx_checkpoints_override(intent.extra_args) is None
+                    and _env_ctx_checkpoints_override(env) is None
+                ):
+                    _states_kept = self._cache_gives_states(
+                        cmd,
+                        n_parallel = _extra_args_n_parallel(cmd, env) or n_parallel,
+                        checkpoint_mib = self._ctx_checkpoint_bytes(
+                            cache_type_kv, swa_full = swa_full, flash_attn = planned_flash_attn
+                        )
+                        / 1024**2,
+                        checkpoint_flags = _auto_ckpt_emitted,
+                        # llama-server's own prompt cache gives way when RAM runs short.
+                        beside_default_cache = not _shared_gpu_ids,
+                    )
+                    if _states_kept is not None:
+                        _auto_ctx_checkpoints = _states_kept
+                        _auto_ckpt_emitted = [_auto_ckpt_emitted[0], str(_states_kept)]
 
                 if is_vulkan_backend and _vulkan_qsa_view_off(
                     cmd,
@@ -76159,17 +76367,19 @@ class LlamaCppBackend:
                                 _did_rocm_retry = True
                                 continue
                         if (
-                            _nemochonk_ub_kept
+                            (_nemochonk_ub_kept or self._spill_cache_12gb)
                             and not label
                             and not _spawn_attempt
                             and _startup_crashed
                             and not _capability_crash
                         ):
                             logger.warning(
-                                "llama-server crashed during startup (exit code %s) with the longer context that "
-                                "NemoChonk's smaller micro-batch leaves room for; planning again without it. "
-                                "Crash log: %s",
+                                "llama-server crashed during startup (exit code %s) with %s; planning again "
+                                "without it. Crash log: %s",
                                 _crashed_proc.returncode,
+                                "the longer context that NemoChonk's smaller micro-batch leaves room for"
+                                if _nemochonk_ub_kept
+                                else "the expert cache in the place of the MTP drafter",
                                 self._llama_log_path,
                             )
                             self._kill_process()

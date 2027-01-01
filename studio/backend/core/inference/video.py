@@ -479,6 +479,7 @@ from .stop_pacing import (
 )
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .video_stream_encode import (
     claim_stream,
@@ -22470,8 +22471,15 @@ class VideoBackend:
                 live_preview = False,
             )
 
-        return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        from .gpu_residency import _comparing_speed
 
+        token = _comparing_speed.set(True)
+        try:
+            return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        finally:
+            _comparing_speed.reset(token)
+
+    @chat_makes_room("video")
     @keeps_system_awake
     @holds_inference
     @vram_budget_scope("video")
@@ -23018,7 +23026,8 @@ class VideoBackend:
 
                     shortfall = ask_again(state.device, _split_refusal(), _split_refusal, bool)
                     if shortfall is not None:
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 elif (
                     state.engine == "diffusers"
                     and not fam.modular_workflow
@@ -23384,7 +23393,8 @@ class VideoBackend:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit
                             raise BatchDoesNotFit(shortfall)
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 if (
                     ltx25_fused is not None
                     and ltx25_fused.get("on")
@@ -25231,6 +25241,18 @@ class VideoBackend:
                 return False
             self._gen = {"active": False}
             return True
+
+    def hear_stop_between_tries(self, stop: Any) -> Callable[[], None]:
+        with self._lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+
+        def release() -> None:
+            with self._lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+
+        return release
 
     def cancel_generate(
         self,
