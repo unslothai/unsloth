@@ -14,6 +14,8 @@ import {
 import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { diffusionFileKind } from "@/lib/diffusion-route-pick";
+import { saysPyTorchIsMissing } from "@/lib/full-install-prompt";
+import { LoadRequestError } from "@/lib/multi-model-refusal";
 import { toast } from "@/lib/toast";
 import { useInventoryVersion } from "../stores/inventory-events";
 import { useHfTokenStore } from "../stores/hf-token-store";
@@ -29,7 +31,8 @@ import {
 import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 export type AssetRuntime = "images" | "video" | "audio";
 
-class NoEnginePackageError extends Error {}
+class RefusedHereError extends Error {}
+class NoEnginePackageError extends RefusedHereError {}
 class IncompletePlanError extends Error {}
 
 interface CardPlan {
@@ -44,7 +47,7 @@ function assertRunsHere(plan: DiffusionDownloadPlan): void {
   if (plan.incompatible_reason)
     throw plan.incompatible_code === "no-engine-package"
       ? new NoEnginePackageError(plan.incompatible_reason)
-      : new Error(plan.incompatible_reason);
+      : new RefusedHereError(plan.incompatible_reason);
 }
 
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
@@ -72,6 +75,19 @@ const isUnknownFamily = (e: unknown): boolean =>
   e instanceof Error && UNKNOWN_FAMILY.test(e.message);
 const cannotRunFile = (e: unknown): e is Error =>
   e instanceof NoEnginePackageError || (e instanceof Error && FULL_REPOSITORY_ONLY.test(e.message));
+// The server's memory refusals that hold only while other programs run.
+const SHORT_FOR_NOW = /\bClose other (?:programs|applications)\b/;
+
+function failedRequestTitle(e: unknown, pickedFile: boolean): string {
+  if (e instanceof NoEnginePackageError) return "This file cannot run on this PC";
+  if (cannotRunFile(e)) return "This file cannot run in Unsloth";
+  // The plan routes answer 409 when a check before the plan refuses the model.
+  if (!(e instanceof RefusedHereError || (e instanceof LoadRequestError && e.status === 409)))
+    return "Could not check required files";
+  if (saysPyTorchIsMissing(e.message)) return "This model needs PyTorch";
+  if (SHORT_FOR_NOW.test(e.message)) return "Not enough free memory for this model";
+  return pickedFile ? "This file cannot run on this PC" : "This model cannot run on this PC";
+}
 
 export function useRequiredAssetsDownload({
   repoId,
@@ -267,14 +283,9 @@ export function useRequiredAssetsDownload({
         fallback();
         return;
       }
-      toast.error(
-        e instanceof NoEnginePackageError
-          ? "This file cannot run on this PC"
-          : cannotRunFile(e)
-            ? "This file cannot run in Unsloth"
-            : "Could not check required files",
-        { description: e instanceof Error ? e.message : "Please try again." },
-      );
+      toast.error(failedRequestTitle(e, filename !== undefined), {
+        description: e instanceof Error ? e.message : "Please try again.",
+      });
     } finally {
       if (sequence.current === id) {
         starting.current = false;

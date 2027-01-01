@@ -67,6 +67,8 @@ async function press({ filename, loadedFile, here = false, refused = false, list
     },
     "@/lib/diffusion-pipeline-load-target": { diffusionStagingEntries },
     "@/lib/diffusion-route-pick": { diffusionFileKind },
+    "@/lib/full-install-prompt": { saysPyTorchIsMissing: () => false },
+    "@/lib/multi-model-refusal": { LoadRequestError: class extends Error {} },
     "@/lib/toast": { toast: { success: (text: string) => said.push(text), error: (text: string) => said.push(text) } },
     "../stores/inventory-events": { useInventoryVersion: () => 0 },
     "../stores/hf-token-store": { useHfTokenStore: () => "" },
