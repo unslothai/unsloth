@@ -37,6 +37,21 @@ test("options are normalized like the backend does", () => {
   assert.deepEqual(askUserOptions(undefined), []);
 });
 
+test("long options are kept whole", () => {
+  const shared = "Optimistic sync: ".concat("changes save locally first. ".repeat(5));
+  const options = [`${shared}Last write wins.`, `${shared}Conflicts are merged by hand.`];
+  assert.ok(shared.length > 120);
+  assert.deepEqual(askUserOptions(options), options);
+  assert.equal(askUserChosen(options, options[1]), 1);
+});
+
+test("an answer saved when options were cut at 120 characters still marks its option", () => {
+  const long = `${"a".repeat(118)}\u{1F600} tail that used to be cut`;
+  const options = ["Short", long];
+  assert.equal(askUserChosen(options, `${"a".repeat(118)}\u{1F600}`), 1);
+  assert.equal(askUserChosen(options, "a".repeat(118)), -1);
+});
+
 test("only a shown question is interactive", () => {
   assert.equal(askUserShown("Asked the user: Which? Options: A; B."), true);
   assert.equal(
@@ -74,20 +89,25 @@ test("only interactive chats can opt into follow-up questions", () => {
     "utf8",
   );
   assert.equal(
-    adapter.match(/\.\.\.askUserTool\(rawMessages\),/g)?.length,
+    adapter.match(/\.\.\.askUserTool\(\),/g)?.length,
     1,
   );
   assert.equal(
     adapter.match(
-      /\.\.\.askUserTool\(messages, !options\.pairId && !queuedRunSettings\),/g,
+      /\.\.\.askUserTool\(!options\.pairId\),/g,
     )?.length,
     2,
   );
   assert.match(
     adapter,
-    /!interactive \|\| !useChatPreferencesStore\.getState\(\)\.followUpQuestions/,
+    /interactive && useChatPreferencesStore\.getState\(\)\.followUpQuestions \?/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
+  assert.match(adapter, /if \(!askUserTool\(interactive\)\.length\) return \{\};/);
+  assert.equal(
+    adapter.match(/\.\.\.noQuestionsField\(messages, !!queuedRunSettings, !options\.pairId\),/g)?.length,
+    2,
+  );
 });
 
 test("only a question that was shown takes an answer", () => {
@@ -149,22 +169,11 @@ test("a choice sends only itself and gives the draft back after the reply", () =
   assert.match(thread, /!composerText && choice\.draft[\s\S]*?setText\(choice\.draft\)/);
 });
 
-test("options are cut by code point, never through an emoji", () => {
-  const lone =
-    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-  const [cut] = askUserOptions([`${"a".repeat(119)}\u{1F600}tail`, "B"]);
-  assert.equal(cut, `${"a".repeat(119)}\u{1F600}`);
-  assert.equal(Array.from(cut).length, 120);
-  assert.doesNotMatch(cut, lone);
-  const [fixed] = askUserOptions([`half \uD83D emoji`, "B"]);
-  assert.equal(fixed, "half \uFFFD emoji");
-  for (const option of askUserOptions([
-    `${"a".repeat(118)}\u{1F600}\u{1F600}`,
-    `${"b".repeat(200)}`,
-  ])) {
-    assert.doesNotMatch(option, lone);
-    assert.ok(Array.from(option).length <= 120);
-  }
+test("options never hold half an emoji", () => {
+  assert.deepEqual(askUserOptions(["whole \u{1F600} emoji", "half \uD83D emoji"]), [
+    "whole \u{1F600} emoji",
+    "half \uFFFD emoji",
+  ]);
 });
 
 test("Skip is recognised so the next turn cannot ask again", () => {

@@ -78,7 +78,9 @@ class _JinjaTokenizer:
         def _raise(message):
             raise jinja2.exceptions.TemplateError(message)
 
-        env = sandbox.ImmutableSandboxedEnvironment(trim_blocks = True, lstrip_blocks = True)
+        env = sandbox.ImmutableSandboxedEnvironment(
+            trim_blocks = True, lstrip_blocks = True, extensions = ["jinja2.ext.loopcontrols"]
+        )
         env.filters["tojson"] = lambda value, **opts: json.dumps(value, **opts)
         env.globals["raise_exception"] = _raise
         return env.from_string(self.chat_template).render(

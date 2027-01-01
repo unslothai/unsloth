@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cosmos3-Nano / Cosmos3-Edge: families, video_cosmos3 glue, catalog, and VideoBackend's load and render over
-test_video_backend's fake runtime. Hub metadata: fixtures/cosmos3_checkpoints.json at pinned revisions; card values
-from README.md of nvidia/Cosmos3-Nano@e59a53c2 and nvidia/Cosmos3-Edge@344d602b."""
+"""Card values come from nvidia/Cosmos3-Nano@e59a53c2 and Cosmos3-Edge@344d602b READMEs."""
 
 from __future__ import annotations
 
@@ -14,7 +12,6 @@ import importlib.machinery
 import importlib.util
 import inspect
 import json
-import shutil
 import math
 import sys
 import types
@@ -154,8 +151,7 @@ def _no_guardrail_access_check(monkeypatch):
 
 
 def _set_guardrail(monkeypatch, state):
-    """The safety checker is off by default. "default" (no env, no package), "opted out" (env 0, no package),
-    "installed" (turned on with env 1, package present) or "absent" (turned on, package missing)."""
+    """The safety checker is off by default."""
     if state == "opted out":
         monkeypatch.setenv(_OPT_OUT_ENV, "0")
     elif state == "default":
@@ -466,25 +462,78 @@ def test_is_cosmos3_listing(listing, expected):
     assert vc3.is_cosmos3_listing(iter(sorted(listing))) is expected
 
 
-@pytest.mark.parametrize("repo", [NANO, EDGE])
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
 def test_the_download_plan_stages_every_component_the_pipeline_reads(tmp_path, repo):
     # The root modular_model_index.json once made the planner read it as H3's layout and drop text_tokenizer/.
     planned = _planned_files(repo)
     assert "model_index.json" in planned
     for folder in ("scheduler/", "text_tokenizer/", "transformer/", "vae/"):
-        wanted = {name for name in _listing(repo) if name.startswith(folder)}
+        # modelopt_state.pth is training state.
+        wanted = {n for n in _listing(repo) if n.startswith(folder) and not n.endswith(".pth")}
         assert wanted and wanted <= set(planned), folder
     root = _write_planned_tree(tmp_path / "snapshot", repo)
     assert local_pipeline_components_are_complete(root, "model_index.json")
-    # sound_tokenizer is passed as None, so diffusers' hub-id load skips it too; vision_encoder it still demands.
-    assert not any(name.startswith("sound_tokenizer/") for name in planned)
-    vision = {name for name in _listing(repo) if name.startswith("vision_encoder/")}
-    assert vision <= set(planned)
-    for unused in ("sound_tokenizer", "vision_encoder"):
-        shutil.rmtree(root / unused, ignore_errors = True)
-    assert local_pipeline_components_are_complete(root, "model_index.json")
+    # The video pipeline opens neither; the vision encoder alone is about 1 GB.
+    assert any(name.startswith("vision_encoder/") for name in _listing(repo))
+    assert not any(name.startswith(("sound_tokenizer/", "vision_encoder/")) for name in planned)
     _write_json(root / "sound_tokenizer" / "config.json", {})
     assert local_pipeline_components_are_complete(root, "model_index.json")
+
+
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
+@pytest.mark.parametrize("network", ["offline", "lost"])
+def test_a_planned_download_loads_without_the_hub(tmp_path, monkeypatch, repo, network):
+    """By Hub id, diffusers refuses it: the cached file list names the vision encoder."""
+    import huggingface_hub
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    commit = _pinned(repo)[0]
+    folder = tmp_path / f"models--{repo.replace('/', '--')}"
+    snapshot = _write_planned_tree(folder / "snapshots" / commit, repo)
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(commit)
+
+    def _no_route(*_args, **_kwargs):
+        raise ConnectionError("no route to the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_route)
+    offline = network == "offline"
+    found = VideoBackend()._predownload_base(repo, None, "pipeline", local_files_only = offline)
+    assert found == str(snapshot)
+
+
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
+def test_a_planned_download_counts_as_downloaded_by_name(tmp_path, monkeypatch, repo):
+    import huggingface_hub
+    from core.inference import diffusion, gpu_arbiter, media_locality
+    from core.inference.media_model_index import MediaModelPick
+    from routes.models import _snapshot_can_serve_a_load
+
+    def _no_hub(*_args, **_kwargs):
+        raise AssertionError("a complete download must not be planned against the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_hub)
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    root = _write_planned_tree(Path(_snapshot_path(repo, str(tmp_path))), repo)
+    parts = {
+        name: [
+            *spec,
+            {"pretrained_model_name_or_path": repo.removesuffix("-FP8"), "subfolder": name},
+        ]
+        for name, spec in _ckpt(repo)["model_index"].items()
+        if isinstance(spec, list) and spec[0] and name != "vision_encoder"
+    }
+    _write_json(
+        root / "modular_model_index.json", {"_class_name": "Cosmos3OmniModularPipeline", **parts}
+    )
+    pick = MediaModelPick(repo, str(root))
+    assert media_locality.missing_download_bytes(gpu_arbiter.VIDEO, pick) == 0
+    assert _snapshot_can_serve_a_load(root)
+    (root / "vae").rename(root / "held")
+    assert media_locality.missing_download_bytes(gpu_arbiter.VIDEO, pick) != 0
+    assert not _snapshot_can_serve_a_load(root)
 
 
 class _FakeScheduler:
@@ -1692,8 +1741,8 @@ def test_a_long_timestamp_gap_is_refused_even_when_the_rate_hides_it(monkeypatch
             self._container = container
             self.streams = types.SimpleNamespace(video = [_Stream(container.streams.video[0])])
 
-        def decode(self, **kwargs):
-            return self._container.decode(**kwargs)
+        def demux(self, stream):
+            return self._container.demux(stream._stream)
 
         def __enter__(self):
             return self
@@ -1942,8 +1991,7 @@ def test_an_fp8_build_loads_its_transformer_through_the_modelopt_loader(
 def test_a_lora_load_of_an_fp8_build_dequantizes_and_prices_the_bf16_dit(
     cosmos3_runtime, monkeypatch, tmp_path, runtime
 ):
-    """Adapters bake into dense float weights, so whatever fp8 runtime the card would run, a LoRA load builds (and
-    the planner prices) the dequantized bf16 DiT and the bake gets it."""
+    """Adapters bake into dense float weights, so a LoRA load uses the bf16 DiT."""
     from core.inference import video_lora
 
     calls = _modelopt_fake(monkeypatch, runtime)

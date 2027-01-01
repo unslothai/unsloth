@@ -23,7 +23,7 @@ export function trackedSpeechAdapter(
 ): SpeechSynthesisAdapter {
   return {
     speak: (text) => {
-      // Stop first: system voices share one synthesizer, so a later cancel stops both.
+      // Stop first: a later cancel on a shared synthesizer stops both.
       stopActiveSpeech();
       const utterance = adapter.speak(text);
       if (utterance.status.type === "ended") return utterance;

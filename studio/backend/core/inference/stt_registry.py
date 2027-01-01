@@ -1,19 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One place that knows which dictation models are resident, and loads them.
-
-The sidecars still own their processes: whisper.cpp serves GGML through
-whisper-server, llama.cpp serves mtmd models, and Transformers loads in a spawn
-child of its own. What lives here is the lifecycle above them, so the
-orchestrator has a single view of dictation the way it has one of chat, and
-Voice settings and Model Hub cannot report different things about the same model.
-"""
-
 from __future__ import annotations
 
 import threading
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference
 from loggers import get_logger
@@ -21,15 +12,15 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 
 logger = get_logger(__name__)
 
-# Unload sweep order; only matters for logging.
 STT_ENGINES = ("transformers", "gguf", "mtmd", "audiocpp")
 
 # Serialises load-then-release so two loads on different engines cannot leave both resident.
 _load_lock = threading.Lock()
+# Only models started for temporary requests have owners. A regular load takes over.
+_temporary_users: dict[str, set[object]] = {}
 
 
 def sidecar_for(engine: str) -> Any:
-    """The sidecar serving ``engine``. Transformers is the catch-all."""
     if engine == "mtmd":
         from core.inference.stt_mtmd_sidecar import get_mtmd_stt_sidecar
         return get_mtmd_stt_sidecar()
@@ -53,51 +44,84 @@ def load(
     device: Optional[str] = None,
     *,
     context_length: Optional[int] = None,
+    temporary: bool = False,
     **options,
-) -> None:
-    """Make ``model`` resident on ``engine``, then release every idle other engine.
-
-    ``device`` is the user's audio device preference (``auto``/``cpu``/``gpu``);
-    every engine honours it, on CPU by holding the weights in system RAM instead
-    of the accelerator.
-
-    Dictation is one user-visible choice, so engines are alternatives, not slots:
-    holding two at once doubles VRAM for the whole keep-alive window. An engine serving
-    a request keeps its model and releases it on its own idle timer. Raises what the
-    sidecar raises, before anything is released: a 409 for a model that is not
-    downloaded must not cost the user the engine they were already using.
-    """
-    # This option belongs to the llama.cpp ASR sidecar; other engines do not accept it.
+) -> Optional[Callable[[], None]]:
+    """Return a release callback only for callers sharing a temporary model."""
     if engine == "mtmd" and context_length is not None:
         options["context_length"] = context_length
     others = [name for name in STT_ENGINES if name != engine]
     with _load_lock:
+        sidecar = sidecar_for(engine)
         # Unload others once the checkpoint is on disk: no OOM; a 409 keeps the current engine.
-        if _model_is_downloaded(engine, model):
+        downloaded = _model_is_downloaded(engine, model)
+        if downloaded:
             unload(others, wait = False)
-            sidecar_for(engine).load(
-                model, request_cancel_event = request_cancel_event, device = device, **options
-            )
+        if temporary and engine != "mtmd":
+            temporary = not sidecar.is_loading()
+            before = sidecar.loaded_model
+        transition = sidecar.load(
+            model, request_cancel_event = request_cancel_event, device = device, **options
+        )
+        if not downloaded:
+            unload(others, wait = False)
+        if not temporary:
+            _temporary_users.pop(engine, None)
+            return None
+
+        if engine == "mtmd":
+            before, loaded = transition
         else:
-            sidecar_for(engine).load(
-                model, request_cancel_event = request_cancel_event, device = device, **options
-            )
-            unload(others, wait = False)
+            loaded = sidecar.loaded_model
+        if not loaded:
+            return None
+        if before is None or not _same_model(engine, before, loaded):
+            _temporary_users[engine] = set()
+        users = _temporary_users.get(engine)
+        if users is None:
+            return None  # Borrowed a model already in use outside this workflow.
+        token = object()
+        users.add(token)
+
+    def release(wait: bool = False) -> None:
+        if not _load_lock.acquire(blocking = wait):
+            # A finished transcript must not wait for another model to start.
+            threading.Thread(target = release, args = (True,), daemon = True).start()
+            return
+        try:
+            if _temporary_users.get(engine) is not users or token not in users:
+                return
+            users.remove(token)
+            if not users:
+                del _temporary_users[engine]
+                unload([engine], wait = False, expected_model = loaded)
+        finally:
+            _load_lock.release()
+
+    return release
+
+
+def _same_model(engine: str, before: str, loaded: str) -> bool:
+    if engine == "audiocpp":
+        # A legacy key and a catalog row can refer to the same live server.
+        from core.inference.stt_audiocpp_sidecar import acm_row_id
+        before, loaded = acm_row_id(before), acm_row_id(loaded)
+        if not before or not loaded:
+            return True  # Keep the resident if its identity is uncertain.
+    return before.casefold() == loaded.casefold()
 
 
 def _model_is_downloaded(engine: str, model: str) -> bool:
-    """Any doubt, including an import or lookup failure, answers False, so a resident engine is kept."""
+    """Any doubt answers False, so a resident engine is kept."""
     try:
         if engine == "mtmd":
             from core.inference import stt_mtmd_sidecar
             return bool(stt_mtmd_sidecar.is_model_downloaded(model))
         if engine == "gguf":
             from core.inference import stt_ggml_sidecar
-            return stt_ggml_sidecar._cached_model_path(model) is not None
+            return stt_ggml_sidecar.is_model_downloaded(model)
         if engine == "audiocpp":
             from core.inference import stt_audiocpp_sidecar
-
-            # A missing runtime refuses the load just as surely as missing weights.
             return stt_audiocpp_sidecar.is_available() and stt_audiocpp_sidecar.is_model_downloaded(
                 model
             )
@@ -118,16 +142,7 @@ def unload(
     wait: bool = True,
     expected_model: Optional[str] = None,
 ) -> list[str]:
-    """Release every named engine (all of them by default), reporting refusals.
-
-    Each is attempted even after a failure: more than one can hold memory at
-    once after an engine switch, so stopping early would strand the rest.
-    ``wait=False`` leaves a sidecar that is mid-request resident instead of
-    blocking on it, for callers releasing engines they do not own.
-    ``expected_model`` releases only a sidecar still holding that model, compared
-    under its own lock, so a caller that owns one model cannot tear down another
-    surface's newer one.
-    """
+    """wait=False skips a sidecar that is mid-request."""
     failed: list[str] = []
     for name in STT_ENGINES if engines is None else engines:
         try:
@@ -139,7 +154,6 @@ def unload(
 
 
 def resident() -> dict:
-    """Never raises: a sidecar that cannot be imported reports nothing rather than break status."""
     for engine in STT_ENGINES:
         try:
             sidecar = sidecar_for(engine)

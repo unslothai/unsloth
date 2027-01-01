@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export wait must time out on inactivity; an absolute deadline kills busy exports mid-write."""
-
 from __future__ import annotations
 
 import sys
@@ -23,13 +21,12 @@ READ_SECONDS = 4.0
 
 @pytest.fixture
 def waiting_orchestrator(monkeypatch):
-    """(orchestrator, clock, script) on a fake clock; a read past the end of *script* is a quiet one."""
     import time as real_time
 
     from core.export import orchestrator as orchestrator_module
 
     clock = types.SimpleNamespace(now = 0.0)
-    # swap the module reference: patching time.monotonic would freeze every thread's clock
+    # Patching time.monotonic would freeze every thread's clock.
     fake_time = types.SimpleNamespace(monotonic = lambda: clock.now, time = real_time.time)
     monkeypatch.setattr(orchestrator_module, "time", fake_time)
 
@@ -82,7 +79,7 @@ def test_a_quiet_worker_still_times_out(waiting_orchestrator) -> None:
 
 
 def test_max_wait_caps_a_chatty_wait(waiting_orchestrator) -> None:
-    """Cleanup must fail fast even while the worker keeps logging, since the log gate never closes."""
+    """Cleanup must fail fast while the worker logs; the log gate never closes."""
     orch, clock, script = waiting_orchestrator
     script.extend(
         [
@@ -99,7 +96,6 @@ def test_max_wait_caps_a_chatty_wait(waiting_orchestrator) -> None:
 
 
 def test_cleanup_passes_a_hard_cap(monkeypatch) -> None:
-    """The cap belongs to the cleanup call site, not just to _wait_response."""
     from core.export import orchestrator as orchestrator_module
 
     seen: list = []
@@ -121,10 +117,9 @@ def test_cleanup_passes_a_hard_cap(monkeypatch) -> None:
 
 
 def test_a_multi_quant_export_is_allowed_to_stay_silent_for_the_whole_batch(monkeypatch) -> None:
-    """The silence budget scales with quant count, since a batch export prints nothing while it runs."""
     from core.export import orchestrator as orchestrator_module
 
-    # injected per test: a module-level sys.modules entry would shadow the real one suite-wide
+    # A module-level sys.modules stub would shadow the real one suite-wide.
     tv_stub = types.ModuleType("utils.transformers_version")
     tv_stub.sidecar_swap_in_progress = lambda: False
     tv_stub.SidecarSwapInProgress = type("SidecarSwapInProgress", (RuntimeError,), {})

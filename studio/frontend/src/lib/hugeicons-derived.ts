@@ -15,7 +15,7 @@ export const TestTubeOutlineIcon = TestTube01Icon.slice(
   3,
 ) as typeof TestTube01Icon;
 
-// Spark and bubble only: the last path is the three typing dots.
+// The dropped last path is the three typing dots.
 export const AssistantIcon = BubbleChatSpark01Icon.slice(
   0,
   2,
@@ -39,7 +39,6 @@ export const MessageCircleIcon = BubbleChatIcon.slice(
   1,
 ) as typeof BubbleChatIcon;
 
-// BubbleChatIcon's outline, opened at the top right for MessageAdd01Icon's plus.
 export const BubbleChatAddIcon: IconSvgElement = [
   [
     "path",
@@ -112,7 +111,7 @@ const speechStroke = {
   strokeWidth: "1.5",
 } as const;
 
-// Audio everywhere: ai-speech without its sparkle, the last two bars filled out (5-21, 11-15) into the space it left.
+// ai-speech without its sparkle, with the last two bars lengthened into that space.
 export const AiSpeechIcon: IconSvgElement = [
   ["path", { d: "M12 7V17", ...speechStroke, key: "0" }],
   ["path", { d: "M16 5L16 21", ...speechStroke, key: "1" }],
@@ -121,7 +120,35 @@ export const AiSpeechIcon: IconSvgElement = [
   ["path", { d: "M4 9V15", ...speechStroke, key: "4" }],
 ];
 
-/** `icon` with an accent dot; colours go in `style` because HugeiconsIcon overwrites child stroke attributes. */
+export const UserVoiceIcon: IconSvgElement = [
+  ["circle", { cx: "9", cy: "7.5", r: "3.75", ...speechStroke, key: "0" }],
+  [
+    "path",
+    {
+      d: "M2.5 18.25C2.5 15.75 5.25 14.5 9 14.5C12.75 14.5 15.5 15.75 15.5 18.25C15.5 19.75 14.5 20.5 13 20.5H5C3.5 20.5 2.5 19.75 2.5 18.25Z",
+      ...speechStroke,
+      key: "1",
+    },
+  ],
+  ["path", { d: "M16 5.25C16.9 6.6 16.9 8.4 16 9.75", ...speechStroke, key: "2" }],
+  ["path", { d: "M19 3C21.3 5.7 21.3 9.3 19 12", ...speechStroke, key: "3" }],
+];
+
+export const VoiceIsolatorIcon: IconSvgElement = [
+  [
+    "path",
+    {
+      d: "M2.5 8.19C2.6 6.09 2.92 4.78 3.85 3.85C4.78 2.92 6.09 2.6 8.19 2.5M21.5 8.19C21.4 6.09 21.08 4.78 20.15 3.85C19.22 2.92 17.91 2.6 15.81 2.5M15.81 21.5C17.91 21.4 19.22 21.08 20.15 20.15C21.08 19.22 21.4 17.91 21.5 15.81M8.19 21.5C6.09 21.4 4.78 21.08 3.85 20.15C2.92 19.22 2.6 17.91 2.5 15.81",
+      ...speechStroke,
+      key: "0",
+    },
+  ],
+  ["path", { d: "M8 11.25V12.75", ...speechStroke, key: "1" }],
+  ["path", { d: "M11.5 9.5C12.4 11 12.4 13 11.5 14.5", ...speechStroke, key: "2" }],
+  ["path", { d: "M14.75 7.25C16.75 10 16.75 14 14.75 16.75", ...speechStroke, key: "3" }],
+];
+
+/** Colours go in `style` because HugeiconsIcon overwrites child stroke attributes. */
 export function withNoticeDot(icon: IconSvgElement): IconSvgElement {
   return [
     ...icon,
@@ -143,7 +170,6 @@ export function withNoticeDot(icon: IconSvgElement): IconSvgElement {
   ] as unknown as IconSvgElement;
 }
 
-// Speedometer: open-bottom dial broken where the needle points; HugeIcons' DashboardSpeed icons are framed or half-dial.
 export const SpeedMeterIcon: IconSvgElement = [
   [
     "path",
@@ -249,7 +275,6 @@ export const SiteInfoIcon: IconSvgElement = [
   ],
 ];
 
-// Hugeicons "shield-check" (4.3.5) with "tick-02" at 55%.
 export const ShieldCheckIcon: IconSvgElement = [
   [
     "path",
@@ -383,7 +408,6 @@ export const Album02Icon: IconSvgElement = [
 ];
 
 export {
-  AiSpeechIcon as TextToSpeechIcon,
   Bookmark01Icon as BookmarkIcon,
   ChipIcon,
   HandIcon,
@@ -400,7 +424,7 @@ const wrapStroke = {
   strokeWidth: "1.5",
 } as const;
 
-// Hugeicons line-wrap / line-wrap-disable (MIT), traced until @hugeicons/core-free-icons ships them (not in 4.4.0).
+// Traced from Hugeicons line-wrap (MIT) until core-free-icons ships them; not in 4.4.0.
 export const LineWrapIcon: IconSvgElement = [
   ["path", { d: "M5 3V21", ...wrapStroke, key: "0" }],
   ["path", { d: "M9 12H20", ...wrapStroke, key: "1" }],
@@ -456,3 +480,18 @@ export const PersonalizationIcon: IconSvgElement = [
     },
   ],
 ];
+
+export const UsageIcon: IconSvgElement = [
+  "M6 13V19",
+  "M12 5V19",
+  "M18 10V19",
+].map((d) => [
+  "path",
+  {
+    d,
+    stroke: "currentColor",
+    strokeLinecap: "round",
+    strokeWidth: "1.5",
+    key: d,
+  },
+]);

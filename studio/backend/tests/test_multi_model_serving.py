@@ -6,6 +6,8 @@
 import asyncio
 import inspect
 import threading
+import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -21,7 +23,7 @@ import core.inference.orchestrator as orchestrator
 import routes.inference as inf
 from auth import policy
 from auth.authentication import get_current_subject
-from core.inference import gpu_arbiter
+from core.inference import gpu_arbiter, gpu_residency
 from core.inference.llama_cpp import GpuMemoryShortError
 from hub.services.models import deletion
 from models.inference import (
@@ -89,7 +91,24 @@ def backends(monkeypatch):
     monkeypatch.setattr(inf, "_raise_if_sidecar_swap_in_progress", lambda: None)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
+    monkeypatch.setattr(model_slots, "_claimed", [])
+    monkeypatch.setattr(model_slots, "_saving", [])
     return primary, extra
+
+
+@pytest.fixture
+def kept_saves(monkeypatch):
+    saves = []
+
+    def saver(account = None, _cancelled = None):
+        def save(slot):
+            mid = slot in model_slots.stuck and slot not in model_slots.slots and model_slots.busy()
+            saves.append((slot, account, mid and not slot.generations))
+
+        return save
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.kept_kv_saver", saver)
+    return saves
 
 
 def _routed(requested):
@@ -246,7 +265,26 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
-def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
+def test_dropped_files_with_the_same_name_pick_their_own_slot(backends, monkeypatch):
+    primary, extra = backends
+    primary.model_identifier = "/a/model.gguf"
+    extra.llama.model_identifier = "/b/model.gguf"
+    primary._native_display_label = extra.llama._native_display_label = "model.gguf"
+
+    def verify(path, **kwargs):
+        assert kwargs["operation"] == "load-model" and not kwargs["consume"]
+        return SimpleNamespace(canonical_path = path, display_label = "model.gguf")
+
+    monkeypatch.setattr(inf, "verify_native_path_lease", verify)
+    request = LoadRequest(
+        model_path = "model.gguf", native_path_lease = "/c/model.gguf", alongside = True
+    )
+    assert _selected(request) not in (None, extra)
+    assert _selected(request.model_copy(update = {"native_path_lease": "/b/model.gguf"})) is extra
+    assert request.model_path == "model.gguf"
+
+
+def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
     served = LoadRequest(model_path = "org/B-GGUF", gguf_variant = "Q8_0", alongside = True)
@@ -257,6 +295,21 @@ def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
     extra.refs -= 1
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
+
+
+def test_a_chat_load_saves_and_drops_the_kept_models_it_claimed(backends, kept_saves, monkeypatch):
+    _, extra = backends
+
+    def free_for(*args, **kwargs):
+        gpu_residency.kept_to_save.get().extend(model_slots.claim_to_save([extra]))
+        raise RuntimeError(f"failed; priced until its teardown: {model_slots.holds_vram()}")
+
+    monkeypatch.setattr("core.inference.gpu_residency.free_for", free_for)
+    with pytest.raises(RuntimeError, match = "teardown: True"):
+        asyncio.run(inf._free_for_chat(GpuMemoryShortError("short", gpu_indices = (0,)), []))
+    assert kept_saves == [(extra, inf.current_account_id(), True)] and not extra.llama.is_loaded
+    assert model_slots.stuck == model_slots._claimed == []
 
 
 def test_a_kept_model_with_no_gpu_layers_does_not_hold_the_gpu(backends):
@@ -302,7 +355,36 @@ def test_turning_the_setting_off_saves_first_and_unloads_after_the_reply(backend
     assert model_slots.slots == [] and model_slots.stuck == [extra] and model_slots.holds_vram()
 
 
-def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_a_kept_model_stays_when_the_load_evicting_it_is_cancelled_mid_save(
+    backends, monkeypatch, handoff
+):
+    from core.inference import chat_swap_kv
+
+    _, extra = backends
+    cancelled = threading.Event()
+
+    def save(_should_abort):
+        cancelled.set()
+        if handoff:
+            model_slots.unload_extra_models(strict = True)
+        return {"gguf": "b", "dir": "", "slots": []}
+
+    stashed = []
+    monkeypatch.setattr("core.inference.llama_keepwarm.stash_unload_kv", stashed.append)
+    monkeypatch.setattr(chat_swap_kv, "_keep_kv", lambda origin: True)
+    monkeypatch.setattr(chat_swap_kv, "_chat_saver", lambda: (("b", None, "b"), save))
+    saver = chat_swap_kv.kept_kv_saver(extra.account, cancelled.is_set)
+
+    dropped = model_slots.evict_these([extra], saver)
+
+    assert dropped == ([extra] if handoff else [])
+    assert model_slots.slots == ([] if handoff else [extra])
+    assert extra.llama.is_loaded is not handoff
+    assert stashed == model_slots.stuck == model_slots._saving == []
+
+
+def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch, kept_saves):
     primary, extra = backends
     _hold_chat_claim(monkeypatch)
     released, release = [], inf.release_chat_gpu_claim
@@ -311,6 +393,7 @@ def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
     assert response.status == "unloaded"
     assert primary.is_loaded and not extra.llama.is_loaded and model_slots.slots == []
     assert released == [False] and gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_a_failed_llama_unload_still_cleans_the_orchestrator(backends):
@@ -344,6 +427,66 @@ def test_idle_unload_spares_pinned_and_filling_slots(backends, monkeypatch):
     assert model_slots.slots == [extra] and extra.llama.is_active
     assert model_slots.unload_extra_models(keep = lambda llama: False) == 1
     assert model_slots.slots == []
+
+
+@pytest.mark.parametrize(
+    "primary, extra, shown",
+    [
+        (None, None, None),
+        (False, False, False),
+        (False, True, True),
+        (True, False, True),
+        (None, True, True),
+        (False, None, False),
+    ],
+)
+def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
+    backends, monkeypatch, primary, extra, shown
+):
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        return InferenceStatusResponse(
+            active_model = llama.model_identifier,
+            gpu_memory_squeezed = llama.gpu_memory_squeezed,
+            gpu_memory_squeeze_cause = llama.gpu_memory_squeeze_cause,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    backends[0].gpu_memory_squeezed = primary
+    backends[1].llama.gpu_memory_squeezed = extra
+    backends[0].gpu_memory_squeeze_cause = "other" if primary else None
+    backends[1].llama.gpu_memory_squeeze_cause = "own" if extra else None
+    status = asyncio.run(inf.get_status("s"))
+    assert status.gpu_memory_squeezed is shown
+    assert status.gpu_memory_squeeze_cause == ("own" if extra else "other" if primary else None)
+    named = asyncio.run(inf.get_status("s", model = "org/B-GGUF"))
+    assert named.gpu_memory_squeezed is extra
+
+
+@pytest.mark.parametrize(
+    "primary, extra, shown",
+    [
+        (None, None, None),
+        (None, {}, 0),
+        ({}, None, 0),
+        ({}, {"missing_mib": 13}, 13),
+        ({"missing_mib": 5}, {"missing_mib": 13}, 5),
+        ({"missing_mib": 5}, {}, 5),
+    ],
+)
+def test_the_status_tells_slow_pictures_of_any_loaded_model(
+    backends, monkeypatch, primary, extra, shown
+):
+    async def slot_status(subject):
+        return InferenceStatusResponse(picture_memory = inf._slot_picture_memory())
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    backends[0].picture_memory = primary
+    backends[1].llama.picture_memory = extra
+    told = asyncio.run(inf.get_status("s")).picture_memory
+    assert (told and told.missing_mib) == shown
+    named = asyncio.run(inf.get_status("s", model = "org/B-GGUF")).picture_memory
+    assert (named is None) == (extra is None)
 
 
 def test_status_describes_the_named_slot_and_lists_the_rest(backends, monkeypatch):
@@ -697,8 +840,9 @@ def _short_load_fakes(monkeypatch, errors):
     return seen
 
 
+@pytest.mark.parametrize("cancel", [False, True])
 def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_room(
-    backends, monkeypatch
+    backends, monkeypatch, cancel
 ):
     # B and C alone free 12 of the 14 GB D is short; with A they cover it.
     primary, extra = backends
@@ -708,10 +852,24 @@ def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_ro
     other = _slot("org/C-GGUF", last_used = 2.0)
     other.llama._planned_vram_mib = {0: 6000}
     model_slots.slots.append(other)
+    saves = []
+
+    async def save(*, mlx, counted, cancelled):
+        saves.append((mlx, counted, inf.routed_slot.get(), primary.is_loaded))
+        for attempt in list(inf._pending_load_attempts.values()) if cancel else ():
+            attempt.cancel_event.set()
+        assert cancelled() is cancel
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.save_chat_kv_before_unload", save)
     monkeypatch.setattr(inf, "_unload_primary", lambda: primary.unload_model())
     _short_load_fakes(monkeypatch, [GpuMemoryShortError("short", short_mib = 14000)])
     request = LoadRequest(model_path = "org/D-GGUF", alongside = True)
-    response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    with pytest.raises(HTTPException) if cancel else nullcontext():
+        response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    assert saves == [(False, False, None, True), (True, False, None, True)]
+    if cancel:
+        assert model_slots.slots == [extra, other] and primary.is_loaded
+        return
     assert response.evicted == ["org/B-GGUF", "org/C-GGUF", "org/A-GGUF"]
     assert model_slots.slots == [] and not extra.llama.is_active and not other.llama.is_active
     assert primary.model_identifier == "org/D-GGUF"
@@ -737,6 +895,42 @@ def test_a_host_ram_spill_evicts_an_idle_kept_model_under_when_they_fit(backends
     request = LoadRequest(model_path = "org/C-GGUF", alongside = True)
     assert asyncio.run(inf.load_model_gated(request, None, "s")).evicted == ["org/B-GGUF"]
     assert [s.llama.model_identifier for s in model_slots.slots] == ["org/C-GGUF"]
+
+
+def test_a_short_windows_commit_frees_the_other_model_before_the_kv_cache_shrinks(
+    backends, monkeypatch
+):
+    _, extra = backends
+    extra.request = LoadRequest(model_path = "org/B-GGUF")
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
+    _short_load_fakes(monkeypatch, [])
+    loaded, started = inf._run_tracked_load_model_impl, []
+    argv = ["llama-server", "-m", "m.gguf", "-c", "524288", "--flash-attn", "on", "--fit", "on"]
+
+    async def load(request, *args, **kwargs):
+        # f16 needs 41 GB of commit, q8_0 22 GB; the other model holds 40 of the 63 GB.
+        beside = extra.llama.is_active
+        backend = object.__new__(llama_cpp.LlamaCppBackend)
+        backend._other_servers_running = lambda: beside
+        backend._windows_commit_room_mib = lambda: (23 if beside else 63) * 1024
+        backend._windows_launch_commit_bytes = lambda cmd, *a, **k: (
+            (13 if "q8_0" in cmd else 32) << 30,
+            7 << 30,
+        )
+        cmd, limit = argv, 18 if beside else 58
+        refused = lambda cmd, env = None: None if (13 if "q8_0" in cmd else 32) <= limit else "short"
+        backend._kv_key_length = backend._kv_value_length = 128
+        if refused(cmd):
+            cmd, _ = backend._windows_commit_way_out(cmd, [(0, 8192)], {}, refused, avail_mib = 65536)
+            if cmd is None:
+                raise GpuMemoryShortError("short", host = True)
+        started.append(cmd)
+        return await loaded(request, *args, **kwargs)
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    request = LoadRequest(model_path = "org/C-GGUF", alongside = True)
+    assert asyncio.run(inf.load_model_gated(request, None, "s")).evicted == ["org/B-GGUF"]
+    assert started == [argv]
 
 
 def test_a_host_ram_spill_loads_beside_the_others_under_always(backends, monkeypatch):
@@ -1909,10 +2103,17 @@ def test_a_managed_engine_load_never_lands_in_a_kept_slot(backends):
     assert _selected(kept.model_copy(update = {"alongside": True})) is None
 
 
-def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
+def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends, kept_saves):
     _, extra = backends
     generating = threading.Event()
     extra.generations.add(generating)
+
+    def reply():
+        generating.wait(10)
+        time.sleep(0.1)
+        extra.generations.discard(generating)
+
+    threading.Thread(target = reply, daemon = True).start()
     request = LoadRequest(model_path = "org/C", engine = "vllm")
     with pytest.raises(HTTPException) as excinfo:
         inf._gate_kept_models(request, cancel = False)
@@ -1922,13 +2123,14 @@ def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
     assert not generating.is_set() and model_slots.slots == [extra]
     asyncio.run(inf._retire_kept_models(forced))
     assert generating.is_set() and model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_kept_models_go_only_once_nothing_can_reject_a_managed_load():
     source = inspect.getsource(inf._load_model_impl)
     gate = source.index("_gate_kept_models(request, cancel = False)")
     primary_cancel = source.index("on_reload_confirmed(cancel = True)", gate)
-    retire = source.index("await _retire_kept_models(request)", primary_cancel)
+    retire = source.index("await _retire_kept_models(request, save_scope[", primary_cancel)
     assert source.index("_reject_unsupported_managed_kind(request, config)") < gate
     assert source.index("account_access.require_idle_other_accounts()") < gate < retire
 
@@ -2672,6 +2874,75 @@ def test_status_round_trips_local_build_keys_with_nested_variants(backends, monk
         assert _routed(key)[0] is slot
         assert _selected(LoadRequest(model_path = folder, gguf_variant = variant)) is slot
     assert _routed(f"{folder}:unknown/model-Q4_K_M")[0] is None
+
+
+@pytest.mark.parametrize("dropped_first", [True, False])
+def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatch, dropped_first):
+    primary, extra = backends
+    dropped, other = (primary, extra.llama) if dropped_first else (extra.llama, primary)
+    dropped.model_identifier = "/home/bob/models/my-model.Q4_K_M.gguf"
+    dropped.hf_variant = "Q4_K_M"
+    dropped._native_grant_backed = True
+    label = "my-model.Q4_K_M.gguf"
+    dropped._native_display_label = label
+    dropped._native_load_id = "load-1"
+
+    async def slot_status(subject):
+        llama = inf.get_llama_cpp_backend()
+        active, identifier = inf._llama_status_model_ids(llama)
+        return InferenceStatusResponse(
+            active_model = active,
+            model_identifier = identifier,
+            native_load_id = getattr(llama, "_native_load_id", None),
+            is_gguf = True,
+            gguf_variant = llama.hf_variant,
+        )
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    away = asyncio.run(inf.get_status("s", model = other.model_identifier))
+    back = asyncio.run(inf.get_status("s", model = label))
+    assert away.native_load_id is None
+    assert back.native_load_id == "load-1"
+    assert away.serving_checkpoints == [other.model_identifier, label]
+    assert back.serving_checkpoints == [label, other.model_identifier]
+
+    monkeypatch.setattr(inf, "_native_model_labels", {})
+    assert inf._native_model_label(dropped.model_identifier, label) == label
+    other.model_identifier = f"/other/{label}"
+    other.hf_variant = dropped.hf_variant
+    other._native_grant_backed = True
+    other._native_display_label = inf._native_model_label(other.model_identifier, label)
+    other._native_load_id = "load-2"
+    twins = asyncio.run(inf.get_status("s"))
+    assert len(twins.serving) == len(twins.serving_checkpoints) == 2
+    assert asyncio.run(inf.get_status("s", model = "load-1")).serving_checkpoints[0] == label
+    assert other._native_display_label == "my-model.Q4_K_M (2).gguf"
+    for key, llama in zip(twins.serving_checkpoints, (primary, extra.llama)):
+        assert key == llama._native_display_label
+        assert asyncio.run(inf.get_status("s", model = key)).native_load_id == llama._native_load_id
+        assert inf._names_the_resident_gguf(llama, key)
+    dropped.unload_model()
+    remaining = asyncio.run(inf.get_status("s", model = "load-2"))
+    assert remaining.serving_checkpoints == [other._native_display_label]
+    assert inf._native_model_label(other.model_identifier, label) == other._native_display_label
+    assert not inf._names_the_resident_gguf(other, label)
+    assert model_slots.in_slot(extra if dropped_first else None, inf._monitor_active_model) == (
+        "my-model.Q4_K_M (2):Q4_K_M"
+    )
+
+
+def test_a_picked_hub_cache_file_still_answers_to_its_repo(backends):
+    _, extra = backends
+    llama = extra.llama
+    llama.model_identifier = "/hub/models--org--C-GGUF/snapshots/abc/C-Q4_K_M.gguf"
+    llama.hf_variant = "Q4_K_M"
+    llama._native_grant_backed = True
+    llama._native_display_label = "C-Q4_K_M.gguf"
+    for name in ("org/C-GGUF", "org/C-GGUF:Q4_K_M", "C-Q4_K_M.gguf"):
+        assert _routed(name)[0] is extra
+        assert inf._names_the_resident_gguf(llama, name)
+    _, checkpoints, _ = model_slots.in_slot(extra, inf._slot_entries_and_checkpoints)
+    assert checkpoints == {"org/C-GGUF": "C-Q4_K_M.gguf"}
 
 
 def test_status_reads_embedding_detection_once_per_file():

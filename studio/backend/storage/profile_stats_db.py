@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Read-only usage stats from studio.db; chat and training are install-wide, API receipts per subject"""
+"""Usage stats: chat and training are install-wide, API receipts per subject."""
 
 import csv
 import io
@@ -15,8 +15,8 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from core.inference.model_ids import hf_cache_repo_id
-from storage.api_usage_db import canonical_api_subject
-from storage.studio_db import count_chat_message_attachments, get_connection
+from storage.api_usage_db import APP, canonical_api_subject
+from storage.studio_db import chat_attachment_counts, get_connection
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
 
@@ -24,11 +24,9 @@ logger = get_logger(__name__)
 
 # Gap that ends a session, so a thread reopened a week later is not a week-long chat.
 SESSION_GAP_SECONDS = 30 * 60
-# Cap on the daily activity series handed to the UI (the heatmap draws a year).
 MAX_DAILY_DAYS = 366
 # Widest real UTC offset is 14h; anything beyond that is a bad client value.
 MAX_TZ_OFFSET_MINUTES = 14 * 60
-# Top-N lists returned to the client.
 TOP_MODELS = 8
 RECENT_RUNS = 5
 # TTL even with an unchanged fingerprint, so a mid-stream chat still refreshes.
@@ -45,15 +43,17 @@ USAGE_CSV_COLUMNS = (
     "cached_tokens",
 )
 
-# (created_at_ms, source, model_id, prompt, completion, total, cached) for each counted response.
-UsageSink = Callable[[int, str, str, int, int, int, int], None]
+# ((prompt, completion, total, cached), metadata) of one model call.
+UsageCall = tuple[tuple[int, int, int, int], dict[str, Any]]
+# (created_at_ms, source, model_id, prompt, completion, total, cached, its calls) per response.
+UsageSink = Callable[[int, str, str, int, int, int, int, list[UsageCall]], None]
 
 _cache_lock = threading.Lock()
 _cache: dict[str, dict[str, Any]] = {}
 
 
 def _as_float(value: Any) -> Optional[float]:
-    """float() overflows past ~1e308 on huge JSON ints; one such counter must not 500 the panel."""
+    """float() overflows on huge JSON ints; one such counter must not 500 the panel."""
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
@@ -81,7 +81,7 @@ def _clean_str(value: Any) -> str:
 
 
 def _resolve_zone(tz_name: str, tz_offset_minutes: int):
-    """Prefers the IANA name: a fixed offset is wrong half the year and can shift dates past midnight."""
+    """Prefer the IANA name: a fixed offset is wrong half the year and can shift dates."""
     if tz_name:
         try:
             return ZoneInfo(tz_name)
@@ -91,8 +91,7 @@ def _resolve_zone(tz_name: str, tz_offset_minutes: int):
 
 
 def _local_stamp(created_at_ms: int, zone) -> Optional[datetime]:
-    """Wall-clock time in the caller's timezone, not the server's; a client-supplied created_at
-    outside datetime's range is dropped, not raised"""
+    """A client-supplied created_at outside datetime's range is dropped, not raised."""
     if created_at_ms <= 0:
         return None
     try:
@@ -102,7 +101,7 @@ def _local_stamp(created_at_ms: int, zone) -> Optional[datetime]:
 
 
 def _streaks(days: set[date], today: date) -> dict[str, Any]:
-    """Current streak survives an unused today; rows dated after today are dropped so a skewed client clock cannot pad the longest streak."""
+    """Future-dated days are dropped so a skewed client clock cannot pad the longest streak."""
     days = {day for day in days if day <= today}
     if not days:
         return {"current": 0, "longest": 0, "lastActiveDay": None}
@@ -127,21 +126,18 @@ def _streaks(days: set[date], today: date) -> dict[str, Any]:
 
 
 def _row_model_id(model_id: str) -> str:
-    # Only the snapshot folder itself merges: files and subfolders inside it are other quants or checkpoints.
+    # Only the snapshot folder itself merges: files and subfolders inside are other quants or checkpoints.
     if model_id.replace("\\", "/").rstrip("/").split("/")[-2:-1] == ["snapshots"]:
         return hf_cache_repo_id(model_id) or model_id
     return model_id
 
 
 def _model_label(model_id: str) -> str:
-    """Last path segment of a repo id, e.g. ``unsloth/gpt-oss-20b`` -> ``gpt-oss-20b``."""
     cleaned = model_id.strip().replace("\\", "/").rstrip("/")
     return _row_model_id(cleaned).split("/")[-1] or cleaned
 
 
 class _MessageFold:
-    """Accumulators for the single streaming pass over chat messages."""
-
     def __init__(self) -> None:
         self.threads: set[str] = set()
         self.messages = 0
@@ -184,8 +180,6 @@ class _MessageFold:
 
 
 class _ApiUsageFold:
-    """Scalar-only API receipts folded separately from chat-only metrics."""
-
     def __init__(self) -> None:
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -194,6 +188,9 @@ class _ApiUsageFold:
         self.requests_by_day: dict[date, int] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.requests = 0
+        self.app_prompt_tokens = 0
+        self.app_completion_tokens = 0
+        self.app_tokens = 0
 
 
 def _fold_api_usage(
@@ -205,7 +202,8 @@ def _fold_api_usage(
     fold = _ApiUsageFold()
     rows = conn.execute(
         """
-        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at
+        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at,
+               origin, cached_tokens
         FROM api_usage_events
         WHERE subject = ?
         ORDER BY created_at
@@ -218,34 +216,49 @@ def _fold_api_usage(
         total_tokens = _as_int(row["total_tokens"])
         fold.prompt_tokens += prompt_tokens
         fold.completion_tokens += completion_tokens
-        # Preserve the provider's authoritative total even when it differs from the input/output sum.
+        # Keep the provider's total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
-        fold.requests += 1
+        in_app = row["origin"] == APP
+        if in_app:
+            fold.app_prompt_tokens += prompt_tokens
+            fold.app_completion_tokens += completion_tokens
+            fold.app_tokens += total_tokens
+        else:
+            fold.requests += 1
 
         created_at = _as_int(row["created_at"])
         stamp = _local_stamp(created_at, zone)
         if stamp is not None:
             day = stamp.date()
             fold.by_day[day] = fold.by_day.get(day, 0) + total_tokens
-            fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
+            if not in_app:
+                fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
 
         model_id = _clean_str(row["model"])
         if on_usage is not None:
-            on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
+            on_usage(
+                created_at,
+                APP if in_app else "api",
+                model_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                _as_int(row["cached_tokens"]),
+                [],
+            )
         if model_id:
             model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
                 model_id,
                 {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0},
             )
-            # One terminal API request represents one model response in the combined leaderboard.
+            # One terminal API request counts as one model response.
             model["messages"] += 1
             model["tokens"] += total_tokens
     return fold
 
 
 def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
-    """Merge only combined activity surfaces, leaving chat counters intact."""
     for day, tokens in api.by_day.items():
         bucket = chat.by_day.setdefault(day, {"tokens": 0, "messages": 0, "threads": set()})
         bucket["tokens"] += tokens
@@ -259,43 +272,453 @@ def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
         model["tokens"] += api_model["tokens"]
 
 
-def _fork_keepers(conn) -> dict[tuple[str, int, str], str]:
-    """Elects one clone per message, since a per-fork winner would drop rows only a losing fork has."""
-    rows = conn.execute(
-        """
-        SELECT m.thread_id, m.created_at, m.role,
-               t.forked_from_thread_id AS source_id
-        FROM chat_messages m
-        JOIN chat_threads t ON t.id = m.thread_id
-        WHERE t.forked_from_thread_id IS NOT NULL
-          AND m.created_at < t.created_at
-        """
+def _usage_role(role: str) -> str:
+    return role if role in ("user", "assistant", "system", "tool") else "other"
+
+
+_FORK_ANCESTRY = """
+    WITH RECURSIVE ancestry(tid, mid, source, original) AS (
+        SELECT id, fork_boundary_message_id, forked_from_thread_id, forked_from_message_id
+        FROM chat_threads WHERE fork_boundary_message_id IS NOT NULL
+        UNION
+        SELECT a.tid, m.parent_id, a.source, p.parent_id FROM ancestry a
+        JOIN chat_messages m ON m.id = a.mid AND m.thread_id = a.tid
+        LEFT JOIN chat_messages p ON p.id = a.original AND p.thread_id = a.source
+        WHERE m.parent_id IS NOT NULL
     )
-
-    best: dict[tuple[str, int, str], str] = {}
-    for row in rows:
-        key = (row["source_id"], _as_int(row["created_at"]), row["role"])
-        thread_id = row["thread_id"]
-        current = best.get(key)
-        # Any stable winner works; lowest id keeps the choice reproducible.
-        if current is None or thread_id < current:
-            best[key] = thread_id
-    return best
+"""
 
 
-def _surviving_original_keys(conn) -> set[tuple[str, int, str]]:
-    """Keys (thread_id, created_at, role) for surviving originals, since forked clones get fresh ids."""
-    rows = conn.execute(
+def _fork_origin(mid, clones):
+    seen = set()
+    while mid in clones and mid not in seen:
+        seen.add(mid)
+        mid = clones[mid][0]
+    return mid
+
+
+def _fork_clones(
+    conn,
+    deleting: Optional[set[str]] = None,
+    pruned: Optional[set[str]] = None,
+):
+    # Walking every chat's ancestry is slow, and only forks need it.
+    if not conn.execute(
+        "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
+        "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
+    ).fetchone():
+        return {}, {}
+    clones = {}
+    sources = {}
+    keepers = {}
+    children = {}
+    removed_copies = set()
+    for mid, thread, source, stamp, role, prior, original, archived in conn.execute(
+        _FORK_ANCESTRY
+        + """
+        SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role, c.usage_id,
+               CASE WHEN c.usage_id IS NOT NULL THEN
+                   (SELECT id FROM chat_messages WHERE id = c.usage_id)
+               WHEN p.id IS NOT NULL THEN p.id
+               ELSE
+                   (SELECT s.id FROM chat_messages s WHERE s.thread_id = t.forked_from_thread_id
+                    AND s.created_at = m.created_at AND s.role = m.role ORDER BY s.id LIMIT 1)
+               END,
+               CASE WHEN c.usage_id IS NOT NULL THEN
+                   (SELECT usage_id FROM chat_usage_history WHERE usage_id = c.usage_id)
+               ELSE
+                   (SELECT a.usage_id FROM chat_usage_history a WHERE a.thread_id = t.forked_from_thread_id
+                    AND a.created_at = m.created_at AND a.role = m.role ORDER BY a.usage_id LIMIT 1)
+               END
+        FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
+        LEFT JOIN chat_usage_links c ON c.message_id = m.id
+        LEFT JOIN ancestry f ON f.tid = m.thread_id AND f.mid = m.id
+        LEFT JOIN chat_messages p ON p.id = f.original AND p.thread_id = f.source
+            AND p.created_at = m.created_at AND p.role = m.role
+        WHERE c.usage_id IS NOT NULL OR (t.forked_from_thread_id IS NOT NULL AND (
+            (t.fork_boundary_message_id IS NULL AND m.created_at < t.created_at)
+            OR f.mid IS NOT NULL))
+        ORDER BY m.thread_id
         """
-        SELECT m.thread_id, m.created_at, m.role
-        FROM chat_messages m
-        WHERE m.thread_id IN (
-            SELECT DISTINCT forked_from_thread_id FROM chat_threads
-            WHERE forked_from_thread_id IS NOT NULL
+    ):
+        usage_id = original or archived
+        if not usage_id:
+            owner, usage_id = keepers.setdefault(prior or (source, stamp, role), (thread, mid))
+            if owner == thread:
+                if prior:
+                    sources[mid] = prior
+                continue
+        clones[mid] = (usage_id, not original and bool(archived))
+        if deleting:
+            children.setdefault(usage_id, []).append(mid)
+            if thread in deleting and (pruned is None or mid in pruned):
+                removed_copies.add(mid)
+
+    inherited = [(mid, _fork_origin(mid, clones)) for mid in removed_copies]
+    for mid in list(children):
+        if mid not in children or (pruned is not None and mid not in pruned):
+            continue
+        if mid in clones and mid not in removed_copies:
+            continue
+        origin = _fork_origin(mid, clones)
+        live = conn.execute(
+            "SELECT thread_id, metadata_json FROM chat_messages WHERE id = ?", (origin,)
+        ).fetchone()
+        if mid == origin and (not live or live[0] not in deleting):
+            continue
+        usage_id = (live and _usage_source(live[1])) or sources.get(origin, origin)
+        pending = [mid]
+        while pending:
+            for child in children.pop(pending.pop(), ()):
+                inherited.append((child, usage_id))
+                pending.append(child)
+    if inherited:
+        conn.executemany(
+            "INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id) VALUES (?, ?)",
+            inherited,
         )
-        """
+    return clones, sources
+
+
+_USAGE_FIELDS = {
+    "contextUsage": (
+        "priorToolInput",
+        "priorToolCache",
+        "promptTokens",
+        "completionTokens",
+        "totalTokens",
+        "cachedTokens",
+        "cacheWriteTokens",
+        "cacheWriteHourTokens",
+        "contextTokens",
+        "largestPromptTokens",
+    ),
+    "researchUsage": (
+        "promptTokens",
+        "completionTokens",
+        "totalTokens",
+        "cachedTokens",
+        "cacheWriteTokens",
+        "cacheWriteHourTokens",
+    ),
+    "serverTimings": ("prompt_n", "cache_n", "predicted_n"),
+    "timing": (
+        "tokenCount",
+        "toolCallCount",
+        "tokensPerSecond",
+        "totalStreamTime",
+        "firstTokenTime",
+    ),
+}
+
+
+def _usage_source(raw: Optional[str]) -> Optional[str]:
+    if not raw or "usageSourceId" not in raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return _clean_str(data.get("usageSourceId")) if isinstance(data, dict) else None
+
+
+def _restored_source(conn, raw, clones):
+    source = _usage_source(raw)
+    if not source:
+        return None
+    link = conn.execute(
+        "SELECT usage_id FROM chat_usage_links WHERE message_id = ?", (source,)
+    ).fetchone()
+    return _fork_origin(link[0] if link else source, clones)
+
+
+def _usage_owner(conn, source: str):
+    return conn.execute(
+        """SELECT m.thread_id, t.pair_id, m.created_at FROM chat_messages m
+           JOIN chat_threads t ON t.id = m.thread_id WHERE m.id = ?1
+           UNION ALL SELECT thread_id, pair_id, created_at FROM chat_usage_history
+           WHERE usage_id = ?1 LIMIT 1""",
+        (source,),
+    ).fetchone()
+
+
+def _metadata_dict(metadata: dict[str, Any], name: str) -> dict[str, Any]:
+    found = metadata.get(name)
+    return found if isinstance(found, dict) else {}
+
+
+def _reply_model_id(metadata: dict[str, Any]) -> str:
+    return (
+        _clean_str(_metadata_dict(metadata, "responseDetails").get("responseModelId"))
+        or _clean_str(_metadata_dict(metadata, "contextUsage").get("modelId"))
+        or _clean_str(_metadata_dict(metadata, "modelStamp").get("modelId"))
     )
-    return {(row["thread_id"], _as_int(row["created_at"]), row["role"]) for row in rows}
+
+
+def picked_model_id(metadata: dict[str, Any]) -> str:
+    for name in ("responseDetails", "contextUsage", "modelStamp"):
+        picked = _clean_str(_metadata_dict(metadata, name).get("modelId"))
+        if picked.startswith("external::"):
+            return picked
+    return ""
+
+
+def reply_provider(metadata: dict[str, Any]) -> dict[str, str]:
+    details = {
+        **_metadata_dict(metadata, "modelStamp"),
+        **_metadata_dict(metadata, "responseDetails"),
+    }
+    kind = _clean_str(details.get("providerType"))
+    if kind == "local":
+        return {}
+    found = {key: _clean_str(details.get(key)) for key in ("providerId", "providerName")}
+    if not found["providerId"] and (picked := picked_model_id(metadata)):
+        found["providerId"] = picked.split("::")[1]
+    if not (kind or found["providerId"]):
+        return {}
+    return {key: value for key, value in {"providerType": kind, **found}.items() if value}
+
+
+def _reply_finish(metadata: Any, created_at: int) -> int:
+    details = metadata.get("responseDetails") if isinstance(metadata, dict) else None
+    if not isinstance(details, dict) or created_at <= 0:
+        return 0
+    finish = _as_int(details.get("finishedAt"))
+    # A resumed reply can span an idle break. startedAt can predate a continued reply's row.
+    valid = (
+        0 < finish - created_at <= SESSION_GAP_SECONDS * 1000
+        and _as_int(details.get("startedAt")) <= finish
+    )
+    return finish if valid else 0
+
+
+def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
+    try:
+        metadata = json.loads(raw) if raw else None
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    usage = {}
+    if finish := _reply_finish(metadata, created_at):
+        usage["responseDetails"] = {"finishedAt": finish}
+    for name, fields in _USAGE_FIELDS.items():
+        data = metadata.get(name)
+        if isinstance(data, dict):
+            usage[name] = {k: data[k] for k in fields if _as_float(data.get(k)) is not None}
+    if model := _reply_model_id(metadata):
+        usage.setdefault("contextUsage", {})["modelId"] = model
+    if _metadata_dict(metadata, "contextUsage").get("speed") == "fast":
+        usage["contextUsage"]["speed"] = "fast"
+    if provider := reply_provider(metadata):
+        picked = picked_model_id(metadata)
+        details = usage.setdefault("responseDetails", {})
+        details.update(provider, **({"modelId": picked} if picked else {}))
+    if "researchUsage" in usage:
+        report = metadata["researchUsage"]
+        for key in ("modelId", "providerId", "providerName", "providerType", "speed"):
+            usage["researchUsage"][key] = _clean_str(report.get(key))
+    return json.dumps(usage, separators = (",", ":"))
+
+
+def _token_counts(usage, server, timing):
+    # llama.cpp's prompt_n excludes cache hits, unlike contextUsage.
+    prompt = _as_int(usage.get("promptTokens")) or (
+        _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
+    )
+    completion = (
+        _as_int(usage.get("completionTokens"))
+        or _as_int(server.get("predicted_n"))
+        or _as_int(timing.get("tokenCount"))
+    )
+    total = _as_int(usage.get("totalTokens")) or prompt + completion
+    cached = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
+    prior = _as_int(usage.get("priorToolInput"))
+    return prompt + prior, completion, total + prior, cached + _as_int(usage.get("priorToolCache"))
+
+
+def _usage_parts(metadata: dict[str, Any]) -> list[tuple[str, tuple[int, ...], list[UsageCall]]]:
+    """Calls to one model share a part, but keep their own counts: each is priced by itself."""
+    model = _reply_model_id(metadata)
+    names = ("contextUsage", "serverTimings", "timing", "researchUsage")
+    *reply, report = (_metadata_dict(metadata, name) for name in names)
+    call = (_token_counts(*reply), metadata)
+    if not report:
+        return [(model, call[0], [call])]
+    report_model = _clean_str(report.get("modelId"))
+    details = {"contextUsage": report, "responseDetails": {**report, "modelId": ""}}
+    report_call = (_token_counts(report, {}, {}), details)
+    if _row_model_id(model) == _row_model_id(report_model):
+        counts = tuple(map(sum, zip(call[0], report_call[0])))
+        return [(report_model, counts, [call, report_call])]
+    return [(model, call[0], [call]), (report_model, report_call[0], [report_call])]
+
+
+def _better_usage(first, second):
+    if not first or not second or first == second:
+        return first or second
+
+    def rank(data):
+        usage = data.get("contextUsage", {})
+        server = data.get("serverTimings", {})
+        timing = data.get("timing", {})
+        prompt, completion, total, cached = map(
+            sum, zip(*(counts for _, counts, _ in _usage_parts(data)))
+        )
+        # timing.tokenCount can be a character-based estimate, even on an interrupted reply.
+        reported = _as_int(usage.get("completionTokens")) or _as_int(server.get("predicted_n"))
+        return (
+            bool(reported or _as_int(usage.get("totalTokens"))),
+            bool(prompt),
+            total,
+            completion,
+            cached,
+            bool(usage.get("modelId")),
+            len(timing),
+            bool(reply_provider(data)),
+        )
+
+    # A partial backup may have the finish but lack the best token counters.
+    a, b = json.loads(first), json.loads(second)
+    best = max(a, b, key = rank)
+    finish = max(data.get("responseDetails", {}).get("finishedAt", 0) for data in (a, b))
+    if finish:
+        best.setdefault("responseDetails", {})["finishedAt"] = finish
+    return json.dumps(best, separators = (",", ":"))
+
+
+def archive_chat_usage(
+    conn,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
+    if not thread_ids:
+        return
+    clones, sources = _fork_clones(conn, thread_ids, pruned)
+    kept = {source: mid for mid, source in sources.items()}
+    conn.create_function("better_usage", 2, _better_usage)
+    conn.executemany(
+        "DELETE FROM chat_usage_history WHERE thread_id = ? AND usage_id IS NULL AND EXISTS "
+        "(SELECT 1 FROM chat_threads WHERE id = ?)",
+        ((tid, tid) for tid in thread_ids),
+    )
+
+    def events():
+        timelines = None
+        for tid in sorted(thread_ids):
+            counted = inherited = False
+            for mid, pair, role, stamp, raw, attachments in conn.execute(
+                """
+                SELECT m.id, t.pair_id, m.role, m.created_at, m.metadata_json,
+                       (SELECT COUNT(*) FROM chat_attachment_inventory WHERE message_id = m.id)
+                FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+                WHERE m.thread_id = ?1
+                  AND (?2 IS NULL OR m.id IN (SELECT value FROM json_each(?2)))
+                ORDER BY m.created_at
+                """,
+                (tid, json.dumps(sorted(pruned)) if pruned is not None else None),
+            ):
+                if mid in clones:
+                    inherited |= clones[mid][1]
+                    continue
+                source = _restored_source(conn, raw, clones)
+                timeline = timelines.get(tid) if timelines else None
+                usage = _usage_json(raw, stamp) if role == "assistant" else None
+                if source and source != mid:
+                    if timelines is None:
+                        timelines, _, _, owners = _restored_usage(conn, clones, kept)
+                        conn.executemany(
+                            "UPDATE chat_usage_history SET thread_id = ?, pair_id = ? WHERE thread_id = ?",
+                            ((owner, group, key) for key, (owner, group) in timelines.items()),
+                        )
+                    timeline = timelines.get(tid)
+                    keeper = kept.get(source)
+                    if keeper and keeper != mid and usage:
+                        current = conn.execute(
+                            "SELECT metadata_json FROM chat_messages WHERE id = ?", (keeper,)
+                        ).fetchone()[0]
+                        usage = _better_usage(_usage_json(current, stamp), usage)
+                    if owner := _usage_owner(conn, keeper or source) or owners.get(source):
+                        timeline = timelines.get(owner[0], owner[:2])
+                        stamp = owner[2]
+                counted = True
+                yield (
+                    source or sources.get(mid, mid),
+                    *(timeline or (tid, pair)),
+                    _usage_role(role),
+                    stamp,
+                    usage,
+                    attachments,
+                )
+            if inherited and not counted:
+                yield None, tid, pair, None, 0, None, 0
+
+    conn.executemany(
+        """INSERT INTO chat_usage_history
+           (usage_id, thread_id, pair_id, role, created_at, usage_json, attachments)
+           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(usage_id) DO UPDATE SET
+           usage_json = better_usage(chat_usage_history.usage_json, excluded.usage_json)""",
+        events(),
+    )
+
+
+def _restored_usage(conn, clones, kept):
+    seen = {}
+    timelines = {}
+    duplicates = set()
+    snapshots = {}
+
+    def root(thread, group):
+        while thread in timelines:
+            parent = timelines[thread]
+            timelines[thread] = timelines.get(parent[0], parent)
+            thread, group = timelines[thread]
+        return thread, group
+
+    for mid, tid, pair, role, raw, stamp, inherited in conn.execute(
+        _FORK_ANCESTRY
+        + """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json, m.created_at,
+                  (t.id, m.id) IN (SELECT tid, mid FROM ancestry) AS inherited
+           FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+           WHERE instr(m.metadata_json, '"usageSourceId"') > 0
+           ORDER BY inherited, COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
+    ):
+        if mid in clones or not (source := _restored_source(conn, raw, clones)) or source == mid:
+            continue
+        if role == "assistant":
+            snapshots[source] = _better_usage(snapshots.get(source), _usage_json(raw, stamp))
+        if source in kept and kept[source] != mid:
+            duplicates.add(mid)
+            continue
+        owner = seen.get(source) or _usage_owner(conn, source)
+        if owner:
+            duplicates.add(mid)
+            if inherited:
+                continue
+            current = root(tid, pair)[0]
+            target = root(*owner[:2])
+            if current != target[0]:
+                timelines[current] = target
+        seen.setdefault(source, (tid, pair, stamp))
+    for tid in timelines:
+        timelines[tid] = root(tid, None)
+    return timelines, duplicates, snapshots, seen
+
+
+class _ChatDuration:
+    def __init__(self) -> None:
+        self.previous: Optional[int] = None
+        self.covered_until = 0
+        self.milliseconds = 0
+
+    def add(self, created_at: int, finish: int) -> None:
+        # Sessions still split on creation gaps, even after a long reply.
+        if self.previous is None or created_at - self.previous > SESSION_GAP_SECONDS * 1000:
+            self.covered_until = created_at
+        self.previous = created_at
+        end = max(created_at, finish, self.covered_until)
+        self.milliseconds += end - self.covered_until
+        self.covered_until = end
 
 
 def _fold_messages(
@@ -304,30 +727,37 @@ def _fold_messages(
     on_usage: Optional[UsageSink] = None,
 ) -> _MessageFold:
     fold = _MessageFold()
-    keepers = _fork_keepers(conn)
-    surviving = _surviving_original_keys(conn)
+    clones, sources = _fork_clones(conn)
+    attachments = chat_attachment_counts(conn)
+    kept = {source: mid for mid, source in sources.items()}
+    timelines, duplicates, snapshots, _ = _restored_usage(conn, clones, kept)
     rows = conn.execute(
         """
-        SELECT m.thread_id, m.role, m.content_json, m.metadata_json,
-               m.attachments_json, m.created_at,
-               t.title, t.model_id, t.model_type, t.pair_id,
-               t.created_at AS thread_created_at, t.forked_from_thread_id
-        FROM chat_messages m
-        LEFT JOIN chat_threads t ON t.id = m.thread_id
-        ORDER BY m.thread_id, m.created_at
+        SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
+               t.title, t.pair_id, 0 AS attachments, h.usage_json AS prior, m.id AS usage_id
+        FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
+        LEFT JOIN chat_usage_history h ON h.usage_id = m.id
+        UNION ALL
+        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, NULL, usage_id
+        FROM chat_usage_history
+        WHERE (usage_id IS NOT NULL AND usage_id NOT IN (SELECT id FROM chat_messages))
+           OR (usage_id IS NULL AND thread_id NOT IN (SELECT id FROM chat_threads))
+        ORDER BY thread_id, created_at
         """
     )
 
     current_thread: Optional[str] = None
     thread_title: Optional[str] = None
-    thread_seconds = 0.0
     thread_messages = 0
-    previous_created: Optional[int] = None
+    live = _ChatDuration()
+    lifetime = _ChatDuration()
+    merged = {owner: [] for owner, _ in timelines.values()}
 
     def close_thread() -> None:
         if current_thread is None:
             return
-        fold.session_seconds += thread_seconds
+        fold.session_seconds += lifetime.milliseconds / 1000
+        thread_seconds = live.milliseconds / 1000
         if thread_seconds > fold.longest_chat["seconds"]:
             fold.longest_chat = {
                 "threadId": current_thread,
@@ -342,112 +772,85 @@ def _fold_messages(
         if thread_id != current_thread:
             close_thread()
             current_thread = thread_id
-            thread_title = row["title"]
-            thread_seconds = 0.0
             thread_messages = 0
-            previous_created = None
+            live = _ChatDuration()
+            lifetime = _ChatDuration()
 
         # Compare-mode panes share a pair_id and show as one conversation.
-        conversation_id = row["pair_id"] or thread_id
+        owner, pair = timelines.get(thread_id, (thread_id, row["pair_id"]))
+        conversation_id = pair or owner
 
-        # A fork is its own visible conversation, so it counts toward the chat total as soon as it exists.
-        fold.threads.add(conversation_id)
+        duplicate = row["id"] in duplicates
+        if not duplicate:
+            fold.threads.add(conversation_id)
 
-        # Forks clone ancestry with timestamps; skip clones while the original row still counts.
-        source_id = row["forked_from_thread_id"]
-        if source_id and created_at < _as_int(row["thread_created_at"]):
-            original = (source_id, created_at, row["role"])
-            if original in surviving or keepers.get(original) != thread_id:
-                continue
+        if row["role"] is None or row["id"] in clones:
+            continue
 
-        fold.messages += 1
-        thread_messages += 1
-
-        if previous_created is not None:
-            gap = (created_at - previous_created) / 1000
-            if 0 < gap <= SESSION_GAP_SECONDS:
-                thread_seconds += gap
-        previous_created = created_at
-
-        stamp = _local_stamp(created_at, zone)
         role = row["role"]
-        if role == "user":
-            fold.user_messages += 1
-
-        fold.attachments += count_chat_message_attachments(
-            row["attachments_json"],
-            row["content_json"],
-        )
-
-        message_tokens = 0
         metadata: Any = None
         if role == "assistant":
-            fold.assistant_messages += 1
             raw_metadata = row["metadata_json"]
+            if not duplicate and (row["prior"] or snapshots):
+                source = _restored_source(conn, raw_metadata, clones) or sources.get(
+                    row["id"], row["usage_id"]
+                )
+                alternative = _better_usage(row["prior"], snapshots.get(source))
+                if alternative:
+                    raw_metadata = _better_usage(_usage_json(raw_metadata, created_at), alternative)
             if raw_metadata:
                 try:
                     metadata = json.loads(raw_metadata)
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     metadata = None
 
+        finish = _reply_finish(metadata, created_at)
+        archived = row["id"] is None
+        if not archived:
+            thread_title = row["title"]
+            thread_messages += 1
+            live.add(created_at, finish)
+        if duplicate:
+            continue
+        if owner in merged:
+            merged[owner].append((created_at, finish))
+        else:
+            lifetime.add(created_at, finish)
+        fold.messages += 1
+
+        stamp = _local_stamp(created_at, zone)
+        if role == "user":
+            fold.user_messages += 1
+        elif role == "assistant":
+            fold.assistant_messages += 1
+
+        fold.attachments += row["attachments"] if archived else attachments.get(row["id"], 0)
+
+        message_tokens = 0
         if isinstance(metadata, dict):
-            usage = metadata.get("contextUsage")
             timing = metadata.get("timing")
-            usage = usage if isinstance(usage, dict) else {}
             timing = timing if isinstance(timing, dict) else {}
-
-            # llama.cpp reports serverTimings when no usage chunk is sent.
-            server = metadata.get("serverTimings")
-            server = server if isinstance(server, dict) else {}
-
-            # prompt_n is only what llama.cpp evaluated; the usage chunk's promptTokens includes the cache hits.
-            prompt_tokens = _as_int(usage.get("promptTokens")) or (
-                _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
-            )
-            completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(
-                server.get("predicted_n")
-            )
-            total_tokens = _as_int(usage.get("totalTokens"))
-            if completion_tokens == 0:
-                # Local engines occasionally omit the usage chunk; the adapter's
-                completion_tokens = _as_int(timing.get("tokenCount"))
-            if total_tokens == 0:
-                total_tokens = prompt_tokens + completion_tokens
-
-            cached_tokens = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
-            fold.prompt_tokens += prompt_tokens
-            fold.completion_tokens += completion_tokens
-            fold.total_tokens += total_tokens
-            fold.cached_tokens += cached_tokens
             fold.tool_calls += _as_int(timing.get("toolCallCount"))
-            message_tokens = total_tokens
-
-            # responseDetails names the model that actually answered (provider routing/aliases).
-            details = metadata.get("responseDetails")
-            details = details if isinstance(details, dict) else {}
-            model_id = _clean_str(details.get("responseModelId")) or _clean_str(
-                usage.get("modelId")
-            )
-            if model_id:
-                fold.note_model(model_id, message_tokens)
-            if on_usage is not None:
-                on_usage(
-                    created_at,
-                    "chat",
-                    model_id,
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cached_tokens,
-                )
+            parts = _usage_parts(metadata)
+            for model_id, counts, calls in parts:
+                prompt_tokens, completion_tokens, total_tokens, cached_tokens = counts
+                fold.prompt_tokens += prompt_tokens
+                fold.completion_tokens += completion_tokens
+                fold.total_tokens += total_tokens
+                fold.cached_tokens += cached_tokens
+                message_tokens += total_tokens
+                if model_id:
+                    fold.note_model(model_id, total_tokens)
+                if on_usage is not None:
+                    on_usage(created_at, "chat", model_id, *counts, calls)
 
             speed = _as_float(timing.get("tokensPerSecond"))
-            # llama.cpp reports absurd rates on no-op turns; ignore those.
+            # llama.cpp reports absurd rates on no-op turns.
             if speed is not None and 0 < speed < 100_000:
                 fold.speed_samples.append(speed)
                 if speed > fold.best_speed:
                     fold.best_speed = speed
-                    fold.best_speed_model = _model_label(model_id) if model_id else None
+                    fold.best_speed_model = _model_label(parts[0][0]) if parts[0][0] else None
 
             stream_ms = _as_float(timing.get("totalStreamTime"))
             if stream_ms is not None and stream_ms > 0:
@@ -461,11 +864,16 @@ def _fold_messages(
             fold.note_day(stamp.date(), message_tokens, conversation_id)
 
     close_thread()
+    for stamps in merged.values():
+        duration = _ChatDuration()
+        stamps.sort()
+        for created_at, finish in stamps:
+            duration.add(created_at, finish)
+        fold.session_seconds += duration.milliseconds / 1000
     return fold
 
 
 def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, Any]]:
-    """Dense day-by-day series so the heatmap can index straight into it."""
     start = today - timedelta(days = days - 1)
     series: list[dict[str, Any]] = []
     for offset in range(days):
@@ -484,7 +892,7 @@ def _daily_series(fold: _MessageFold, today: date, days: int) -> list[dict[str, 
 
 
 def _superseded(prefix: str = "r.") -> str:
-    """resume_blocked alone cannot tell resumed from cancelled, so a continuation must exist; prefix must qualify the outer row, not the EXISTS subquery."""
+    """A continuation must exist, as resume_blocked alone also matches cancels; prefix must name the outer row."""
     return f"""
         {prefix}resume_blocked = 1
         AND EXISTS (
@@ -518,7 +926,7 @@ def _training_stats(conn) -> dict[str, Any]:
         """
     ).fetchone()
 
-    # Only runs superseded by a resume are dropped: resume claims keep output_dir while cancels clear it, so cancelled runs keep their work.
+    # Only resume-superseded runs are dropped; cancelled runs keep their work.
     steps = conn.execute(
         f"SELECT COALESCE(SUM(r.final_step), 0) FROM training_runs r WHERE NOT ({_superseded()})"
     ).fetchone()[0]
@@ -559,7 +967,6 @@ def _training_stats(conn) -> dict[str, Any]:
         "recent": [
             {
                 "id": item["id"],
-                # Renamed runs keep the user's name; else use the short model label, not the full repo id.
                 "name": _clean_str(item["display_name"]) or _model_label(item["model_name"] or ""),
                 "modelLabel": _model_label(item["model_name"] or ""),
                 "datasetLabel": _model_label(item["dataset_name"] or ""),
@@ -589,9 +996,11 @@ def _fingerprint(conn, subject: str) -> tuple:
         """,
         (subject,),
     ).fetchone()
+    archived = conn.execute("SELECT COUNT(*) FROM chat_usage_history").fetchone()[0]
     return (
         message_row[0],
         message_row[1],
+        archived,
         run_row[0],
         run_row[1],
         subject,
@@ -607,8 +1016,7 @@ def compute_profile_stats(
     *,
     subject: str = "",
 ) -> dict[str, Any]:
-    """API usage is subject-scoped; an empty subject sees no API receipts, keeping non-route callers
-    fail-closed; legacy chat and training history is install-wide"""
+    """An empty subject sees no API receipts (fail-closed); chat and training history is install-wide."""
     days = max(1, min(int(days), MAX_DAILY_DAYS))
     tz_offset_minutes = max(
         -MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), MAX_TZ_OFFSET_MINUTES)
@@ -669,9 +1077,10 @@ def compute_profile_stats(
                 "chatPromptTokens": fold.prompt_tokens,
                 "chatCompletionTokens": fold.completion_tokens,
                 "chatTokens": fold.total_tokens,
-                "apiPromptTokens": api_fold.prompt_tokens,
-                "apiCompletionTokens": api_fold.completion_tokens,
-                "apiTokens": api_fold.total_tokens,
+                "apiPromptTokens": api_fold.prompt_tokens - api_fold.app_prompt_tokens,
+                "apiCompletionTokens": api_fold.completion_tokens - api_fold.app_completion_tokens,
+                "apiTokens": api_fold.total_tokens - api_fold.app_tokens,
+                "appTokens": api_fold.app_tokens,
                 "cachedTokens": fold.cached_tokens,
                 "toolCalls": fold.tool_calls,
                 "attachments": fold.attachments,
@@ -739,7 +1148,7 @@ def invalidate_profile_stats_cache() -> None:
 
 
 def _csv_text(value: str) -> str:
-    """Model ids are client-supplied; a leading formula character would run as a formula in a spreadsheet."""
+    """Model ids are client-supplied; a leading formula character would run in a spreadsheet."""
     return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
 
 
@@ -749,9 +1158,7 @@ def export_usage_csv(
     *,
     subject: str = "",
 ) -> str:
-    """One CSV row per counted chat response or API request, oldest first, in the caller's timezone.
-    Counted by the same folds as ``compute_profile_stats`` with the same scoping (chat install-wide,
-    API receipts only for ``subject``), so the totals match the Profile tab."""
+    """Same folds and scoping as compute_profile_stats, so totals match the Profile tab."""
     tz_offset_minutes = max(
         -MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), MAX_TZ_OFFSET_MINUTES)
     )
@@ -761,7 +1168,7 @@ def export_usage_csv(
 
     def collect(*row) -> None:
         if row[3] or row[4] or row[5]:
-            rows.append(row)
+            rows.append(row[:7])
 
     conn = get_connection()
     try:

@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 interface SubscriptionModels {
   models: { id: string; vision?: boolean | null }[];
@@ -29,7 +30,7 @@ let resolveCodexPickerModels: Resolve;
 const SAVED = ["gpt-5.4", "gpt-5.7-nova"];
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
   const api = await vite.ssrLoadModule("/src/features/chat/api/providers-api.ts");
   fetchCodexSubscriptionModels = api.fetchCodexSubscriptionModels as Fetch;
   const dialog = await vite.ssrLoadModule("/src/features/chat/chat-providers-dialog.tsx");

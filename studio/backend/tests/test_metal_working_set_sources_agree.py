@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""On a real Apple Silicon Mac, MLX, torch.mps and Metal.framework report the same Metal working set.
-
-torch covers hosts without MLX (macOS 13) and Metal.framework a GGUF-only install with neither,
-so both must be the number the MLX path has always budgeted from. Skipped anywhere MLX and torch
-cannot both be imported.
-"""
-
 import platform
 import sys
 

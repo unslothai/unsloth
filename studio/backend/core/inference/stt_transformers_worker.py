@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Whisper dictation in spawn child (CUDA context dies with it); run_stt_worker must be module-level."""
-
 from __future__ import annotations
 
 import multiprocessing as mp
@@ -18,12 +16,12 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# spawn, never fork: a forked CUDA context is unusable, and Windows/macOS have no fork
+# spawn, never fork: a forked CUDA context is unusable, and Windows has no fork.
 _CTX = mp.get_context("spawn")
 
 _BACKEND_PATH = str(Path(__file__).resolve().parent.parent.parent)
 
-# both bounds only break a hang: a cold-disk large-v3 load and a 30 minute transcription are legitimately slow
+# Both bounds only break a hang: cold-disk loads and long transcriptions are legitimately slow.
 _LOAD_TIMEOUT_SECONDS = 600.0
 _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 # A load inside from_pretrained never sees the cancel, so kill after a grace period.
@@ -32,7 +30,6 @@ _SHUTDOWN_TIMEOUT_SECONDS = 10.0
 _POLL_SECONDS = 0.1
 _TIMESTAMPS_PER_SECOND = 50
 
-# Child errors re-raised as themselves in the parent; other failures become a RuntimeError.
 _FORWARDED_ERRORS = (
     "SttLoadCancelledError",
     "SttTranscriptionCancelledError",
@@ -47,11 +44,7 @@ class SttWorkerError(RuntimeError):
 
 
 class SttWorkerSpawnError(SttWorkerError):
-    """No child could be created at all: this host forbids or cannot spawn.
-
-    Distinct because it says nothing about the model or the device, so the
-    caller answers it by loading in process rather than by giving up.
-    """
+    """This host cannot create a child; the caller loads in process rather than giving up."""
 
 
 def _ensure_backend_on_path() -> None:
@@ -60,8 +53,6 @@ def _ensure_backend_on_path() -> None:
 
 
 class _CancelCriteria:
-    """Stops generation as soon as the parent sets the shared cancel event."""
-
     def __init__(self, cancel_event) -> None:
         self._cancel_event = cancel_event
 
@@ -81,7 +72,6 @@ def load_whisper(
     dtype_name: str,
     cancel_event = None,
 ) -> tuple:
-    """Loads Whisper from the local Hub cache; local_files_only keeps the Model Hub the only download path, and a cache miss raises SttModelNotDownloadedError."""
     import torch
 
     _ensure_backend_on_path()
@@ -89,6 +79,12 @@ def load_whisper(
 
     # No unsloth here; back-ports load before tokenizer files so they cannot name a host file.
     guard_transformers_parsing()
+    from utils.torch_native_fallback import install as keep_torch_bmm_working
+
+    keep_torch_bmm_working()
+    if str(device).startswith("cuda"):
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
     dtype = getattr(torch, dtype_name, None) or torch.float32
@@ -181,7 +177,6 @@ def load_mlx_stt(
 
 
 def _mlx_language(model, code: Optional[str]) -> Optional[str]:
-    """The checkpoint's own name for a Whisper language code, or None to let it detect one."""
     from core.inference.stt_sidecar import QWEN3_ASR_LANGUAGE_NAMES
 
     name = QWEN3_ASR_LANGUAGE_NAMES.get(code or "", "").lower()
@@ -204,7 +199,7 @@ def transcribe_mlx_window(
 
 
 def _complete_segment_indices(tokens: list, generation_config) -> tuple:
-    # whisper's long-form seek decodes a segment cut off by the window again from the next window
+    # Whisper's long-form seek decodes a segment cut off by the window again from the next window.
     timestamp_begin = generation_config.no_timestamps_token_id + 1
     indexed_tokens = [
         (index, token)
@@ -235,7 +230,6 @@ def _error_response(exc: BaseException) -> dict:
     kind = type(exc).__name__
     message = str(exc) or kind
     if kind not in _FORWARDED_ERRORS and _is_missing_local_model_error(exc):
-        # A local-cache miss means the model is not downloaded, not a broken runtime.
         kind = "SttModelNotDownloadedError"
         message = "The dictation model is not downloaded."
     return {"type": "error", "kind": kind, "error": message}
@@ -256,7 +250,7 @@ def run_stt_worker(
     ready_event = None,
     config: Optional[dict] = None,
 ) -> None:
-    """Returning ends the process, the only way to give back the CUDA context; a failed load exits too."""
+    """Returning ends the process, the only way to give back the CUDA context."""
     import os
 
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -270,8 +264,7 @@ def run_stt_worker(
     except Exception as exc:  # noqa: BLE001 - logging setup must not fail dictation
         logger.debug("STT worker logging setup failed: %s", exc)
 
-    # Signal readiness via a shared Event before model work: Queue.put can be lost if the child
-    # crashes, and on Windows exit codes cannot tell a crash from a failed bootstrap.
+    # An Event, because Queue.put can be lost if the child crashes; set it before any model work.
     if ready_event is not None:
         ready_event.set()
 
@@ -357,7 +350,7 @@ def run_stt_worker(
         except BaseException as exc:  # noqa: BLE001 - every failure is reported, then handled
             _send(resp_queue, _error_response(exc))
             if kind == "load":
-                # nothing is resident after a failed load, and the attempt may already have taken a context
+                # A failed load may already have taken a context, so exit.
                 return
 
 
@@ -371,26 +364,20 @@ def _raise_worker_error(response: dict) -> None:
 
 
 class WhisperWorker:
-    """Parent-side handle for one Whisper model living in one child process.
-
-    Stands in for the ``(model, processor)`` pair the sidecar used to hold, so
-    the sidecar keeps its lifecycle, its lock and its idle timer unchanged.
-    Not thread-safe by itself: the sidecar serialises every call under its
-    model lock, exactly as it did for in-process inference.
-    """
+    """Not thread-safe: the sidecar serialises every call under its model lock."""
 
     def __init__(self) -> None:
         self._process = None
         self._cmd_queue = None
         self._resp_queue = None
         self._cancel_event = None
-        # Set by the child before model work: tells a host that cannot start a child from one that failed.
+        # Set by the child before model work.
         self._ready_event = None
         self._answered = False
         # A child that ignored terminate and kill: kept for accounting, never reused.
         self.survived_kill = False
         self.device: Optional[str] = None
-        # Mirrors the model's flag so an English-only checkpoint still drops task/language kwargs it rejects.
+        # Mirrors the model's flag so the sidecar drops task/language for English-only checkpoints.
         self.generation_config = SimpleNamespace(is_multilingual = None)
 
     def start(
@@ -401,7 +388,6 @@ class WhisperWorker:
         cancel_event: Optional[threading.Event] = None,
         runtime: Optional[str] = None,
     ) -> None:
-        """Spawn the child and load the model, or raise having killed it."""
         from utils.hf_cache_settings import child_environment_for_spawn, get_hf_cache_paths
         from utils.native_path_leases import (
             native_path_secret_removed_for_child_start,
@@ -425,7 +411,7 @@ class WhisperWorker:
                 self._cancel_event = _CTX.Event()
                 self._ready_event = _CTX.Event()
                 self._process = _CTX.Process(
-                    # Shared shim binds the child to this process's lifetime and sets the Hub cache env before imports.
+                    # The shim binds the child to this process's lifetime and sets the Hub cache env before imports.
                     target = run_without_native_path_secret,
                     args = ("core.inference.stt_transformers_worker", "run_stt_worker", cache_env),
                     kwargs = {
@@ -446,8 +432,8 @@ class WhisperWorker:
             raise SttWorkerSpawnError(
                 f"Could not start the dictation worker process: {exc}"
             ) from exc
-        adopt_pid(_spawned_proc.pid)  # terminate_all backstop for graceful exits
-        # Recheck after recording the pid: latch may flip after gate; adoption first keeps it in the sweep.
+        adopt_pid(_spawned_proc.pid)
+        # Shutdown may begin after the first check; adopting the pid first keeps the child in the sweep.
         if is_process_shutting_down():
             logger.info("shutdown began during the spawn; reaping the new dictation worker")
             try:
@@ -519,7 +505,7 @@ class WhisperWorker:
         return process is not None and process.is_alive()
 
     def _never_bootstrapped(self, exc: BaseException) -> bool:
-        """A child dying before ready_event means a host that cannot spawn; signal deaths and answered children keep their own error."""
+        """Death before ready_event means the host cannot spawn, unless by signal or the child had already answered."""
         if self._answered or not isinstance(exc, SttWorkerError):
             return False
         ready = self._ready_event
@@ -532,14 +518,13 @@ class WhisperWorker:
         return isinstance(exitcode, int) and exitcode > 0
 
     def cancel(self) -> None:
-        """Ask the child to stop the command it is running."""
         if self._cancel_event is not None:
             self._cancel_event.set()
 
     def close(self, graceful_timeout: float = _SHUTDOWN_TIMEOUT_SECONDS) -> bool:
         """A child surviving kill keeps its handle and pid record for terminate_all to find."""
         process = self._process
-        self.cancel()  # unblock a generation before asking the loop to exit
+        self.cancel()
         if process is not None:
             try:
                 if graceful_timeout > 0 and process.is_alive() and self._cmd_queue is not None:
@@ -596,7 +581,6 @@ class WhisperWorker:
     def _await(
         self, expected: str, timeout: float, cancel_event: Optional[threading.Event], phase: str
     ) -> dict:
-        """Wait for one response, mirroring cancellation and watching for death."""
         deadline = time.monotonic() + timeout
         cancel_deadline: Optional[float] = None
         while True:
@@ -614,7 +598,7 @@ class WhisperWorker:
                     raise SttWorkerError(self._crash_message(phase))
                 if time.monotonic() >= deadline:
                     if cancel_deadline is not None:
-                        # A late cancel still owes the caller the phase's own error (409 load, 499 transcription).
+                        # A late cancel still owes the caller the phase's own cancel error.
                         self.close(graceful_timeout = 0.0)
                         self._raise_cancelled(phase)
                     self.close()
@@ -655,25 +639,13 @@ class WhisperWorker:
                 name = f"SIG{-exitcode}"
             detail = f"signal={name}"
             if name == "SIGKILL":
-                # The usual cause on a busy box, and the one the user can act on.
                 detail += "; the system may have killed it under memory pressure"
         what = "loading the dictation model" if phase == "load" else "transcribing"
         return f"The dictation worker stopped while {what} ({detail})."
 
 
 class InProcessWhisperEngine:
-    """The pre-spawn engine, kept for hosts where no child can be created.
-
-    A sandboxed deployment or a frozen POSIX build may refuse spawn outright,
-    and dictation worked there before this module existed, so it still has to.
-    Presents the same surface as WhisperWorker, so the sidecar cannot tell the
-    two apart.
-
-    CPU only, and deliberately so: the reason the model moved out of process is
-    that an accelerator context is never given back while the process holding
-    it lives. A CPU load in the backend takes no context, so this fallback
-    costs the backend nothing permanent.
-    """
+    """Fallback for hosts that cannot spawn; CPU only, since an accelerator context would stay in the backend."""
 
     def __init__(self) -> None:
         self._model = None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep multiple models loaded set to Always refuses instead of unloading, and every load
-reports what it did unload."""
-
 import asyncio
 import json
 import types
@@ -32,7 +29,7 @@ from .test_media_auto_switch import _switch
 from .test_multi_model_serving import FakeLlama, _gated_load_fakes
 from .test_openai_auto_switch import _FakeBackend, _wired
 from .test_tunnel_safe_long_post import _collect
-from .test_video_routes import _shared_setup_3
+from .test_video_routes import _ample_cpu_host_ram, _shared_setup_3  # noqa: F401 -- fixture
 
 # Shared fixtures, bound by assignment so pytest finds them in this module.
 image_client = _diff.client

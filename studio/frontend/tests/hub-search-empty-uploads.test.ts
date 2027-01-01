@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
+import { hubRepoIsGguf, isGgufLike } from "../src/features/hub/lib/model-identifiers.ts";
 import { classifyUnslothSupport } from "../src/features/hub/lib/unsloth-support.ts";
 import { ggufRepoParams } from "../src/lib/model-size.ts";
 
@@ -15,19 +16,19 @@ const start = source.indexOf("function makeMapModel(");
 assert.notEqual(start, -1);
 const end = source.indexOf("\n}\n", start) + 2;
 const makeMapModel = new Function(
-  "classifyUnslothSupport", "EMBEDDING_TAGS", "isGgufLike", "estimateSizeFromDtypes", "detectBaseModel", "ggufRepoParams",
+  "classifyUnslothSupport", "EMBEDDING_TAGS", "isGgufLike", "hubRepoIsGguf", "estimateSizeFromDtypes", "detectBaseModel", "ggufRepoParams",
   ts.transpileModule(source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText +
     "; return makeMapModel;",
 )(
   classifyUnslothSupport,
   new Set<string>(),
-  (id: string) => /-gguf$/i.test(id),
+  isGgufLike,
+  hubRepoIsGguf,
   () => undefined,
   () => null,
   ggufRepoParams,
 );
 
-// unsloth/MiniMax-M3.1-Flash-GGUF as the listing reported it while only README.md was uploaded.
 const PLACEHOLDER = {
   name: "unsloth/MiniMax-M3.1-Flash-GGUF",
   pipeline_tag: "image-text-to-text",
@@ -37,7 +38,6 @@ const UPLOADED = [
   { name: "unsloth/flint-GGUF", gguf: { total: 39785287456 }, tags: ["gguf", "unsloth"] },
   // A mirror that drops expand=gguf still reports the tag.
   { name: "unsloth/Qwen3-8B-GGUF", tags: ["gguf"] },
-  // A non-GGUF repo is never judged by this rule.
   { name: "unsloth/FLUX.1-dev-FP8", tags: ["diffusers"] },
   { name: "unsloth/MiniMax-M3.1-Flash", safetensors: { total: 220490854016 }, tags: [] },
 ];
@@ -67,16 +67,14 @@ test("every Hub listing in the model picker opts in", () => {
 
 test("a GGUF repo's size is its largest reading, not the drafter the Hub sampled", () => {
   const map = makeMapModel(false, true, "", "cuda", true);
-  // The Hub's gguf.total here comes from a 1.6B DFlash drafter shipped beside the 120B quants.
+  // gguf.total here comes from a 1.6B DFlash drafter, not the 120B quants.
   const nemotron = map({
     name: "unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GGUF",
     gguf: { total: 1632922404, architecture: "dflash" },
     tags: ["gguf"],
   });
   assert.equal(nemotron?.totalParams, 120e9);
-  // Metadata stays when it is the larger, more exact figure, or the name has no size.
   assert.equal(map({ name: "unsloth/Qwen3-30B-A3B-GGUF", gguf: { total: 30.5e9 }, tags: ["gguf"] })?.totalParams, 30.5e9);
   assert.equal(map({ name: "unsloth/flint-GGUF", gguf: { total: 39785287456 }, tags: ["gguf"] })?.totalParams, 39785287456);
-  // Safetensors totals already count every weight and keep precedence.
   assert.equal(map({ name: "unsloth/MiniMax-M3.1-Flash", safetensors: { total: 220490854016 }, tags: [] })?.totalParams, 220490854016);
 });

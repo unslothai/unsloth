@@ -21,7 +21,7 @@ function fenceBody(lines: number): string {
   return body;
 }
 
-// Comfortably past OPEN_FENCE_REPAIR_WINDOW, so the cut cannot land inside it.
+// Past OPEN_FENCE_REPAIR_WINDOW, so the cut cannot land inside it.
 const OVERLONG_BLANK_LINE = 6_000;
 
 const tailOf = (cache: IncrementalMarkdownCache): string =>
@@ -36,7 +36,7 @@ function assertRepairMatches(text: string, chunk = 192): void {
   for (let end = chunk; end < text.length; end += chunk) {
     ends.push(end);
   }
-  // Fed exactly: some divergences only show on a tail ending on a specific character.
+  // Some divergences only show on a tail ending on a specific character.
   ends.push(text.length);
   for (const end of ends) {
     const render = cache.update(text.slice(0, end));
@@ -98,7 +98,7 @@ for (const filler of [" ", "\t"]) {
   }
 }
 
-// Shrunk reproducers kept verbatim: a tidier-looking case silently stops covering the bug.
+// Shrunk reproducers, verbatim: a tidier case can silently stop covering the bug.
 test("an escaped fence in the elided body keeps the whole-tail repair", () => {
   assertRepairMatches(
     `a\`\n\n\`\`\`\`md\n\\\`\`\`\n${"ab".repeat(3000)}\n===\n`,
@@ -111,7 +111,7 @@ test("an escaped fence before two overlong lines keeps the whole-tail repair", (
   );
 });
 
-// Built by concatenation: in a template literal the backslash escapes the backticks.
+// Concatenated: in a template literal the backslash escapes the backticks.
 const BACKTICK = String.fromCharCode(96);
 const ESCAPED_FENCE = `\\${BACKTICK}${BACKTICK}${BACKTICK}`;
 const DANGLING_INLINE_BACKTICK = `${BACKTICK}\n\n`;

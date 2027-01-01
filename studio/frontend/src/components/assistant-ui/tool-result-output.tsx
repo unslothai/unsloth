@@ -5,12 +5,12 @@
 
 import { stripAnsi, tailToolOutput } from "@/lib/strip-ansi";
 import { useMemo, useState } from "react";
+import { ToolOutputText } from "./tool-output-text";
 
 
-/** Renders a ~2000-line tail; the caller's copy buttons still copy the full text. */
 export function ToolResultOutput({ text }: { text: string }) {
   const [showAll, setShowAll] = useState(false);
-  // Strip SGR before tailing so codes neither inflate the budget nor leak into the DOM.
+  // Strip ANSI first: codes would eat the tail budget.
   const cleaned = useMemo(() => stripAnsi(text), [text]);
   const tail = useMemo(() => tailToolOutput(cleaned), [cleaned]);
   const truncated = !showAll && (tail.hiddenLines > 0 || tail.hiddenChars > 0);
@@ -29,7 +29,7 @@ export function ToolResultOutput({ text }: { text: string }) {
         </button>
       )}
       <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
-        {showAll ? cleaned : tail.visible}
+        <ToolOutputText text={showAll ? cleaned : tail.visible} />
       </pre>
     </>
   );

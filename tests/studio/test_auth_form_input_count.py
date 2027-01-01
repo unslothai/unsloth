@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""First boot shows two password inputs; 'Current password' renders only when BOOTSTRAP is absent."""
-
 from __future__ import annotations
 
 import re
@@ -22,7 +20,6 @@ CONDITIONAL_OPENER = "{!hasBootstrapPassword && ("
 
 
 def _conditional_extent(src: str) -> tuple[int, int]:
-    """(start, end) char offsets of the `{!hasBootstrapPassword && (...)}` JSX block."""
     start = src.find(CONDITIONAL_OPENER)
     assert start != -1, (
         "the {!hasBootstrapPassword && (...)} JSX block that hides the "
@@ -44,8 +41,6 @@ def _conditional_extent(src: str) -> tuple[int, int]:
 
 
 def test_hasbootstrappassword_constant_is_derived_from_bootstrap_window_value():
-    """The guard must read from window.__UNSLOTH_BOOTSTRAP__, matching the backend's
-    bootstrap-injection contract in studio/backend/main.py::_inject_bootstrap."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     assert "const hasBootstrapPassword = Boolean(window.__UNSLOTH_BOOTSTRAP__?.password);" in src, (
         "hasBootstrapPassword constant missing or its derivation drifted; "
@@ -54,8 +49,6 @@ def test_hasbootstrappassword_constant_is_derived_from_bootstrap_window_value():
 
 
 def test_exactly_one_hasBootstrapPassword_conditional_exists():
-    """Only one `!hasBootstrapPassword` JSX check is allowed; a second would split
-    rendering into branches and likely hide or duplicate the New / Confirm inputs."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     count = src.count("!hasBootstrapPassword")
     assert count == 1, (
@@ -65,8 +58,6 @@ def test_exactly_one_hasBootstrapPassword_conditional_exists():
 
 
 def test_current_password_input_is_inside_the_hasBootstrapPassword_conditional():
-    """`id="current-password"` must sit inside `{!hasBootstrapPassword && (...)}`,
-    else it renders on first boot too, regressing the pre-#5490 UX that PR #5545 restores."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     s, e = _conditional_extent(src)
     idx = src.find('id="current-password"')
@@ -79,8 +70,6 @@ def test_current_password_input_is_inside_the_hasBootstrapPassword_conditional()
 
 
 def test_new_password_input_is_outside_the_hasBootstrapPassword_conditional():
-    """`id="new-password"` must sit outside `{!hasBootstrapPassword && (...)}`,
-    else it disappears on admin-forced resets, regressing PR #5490."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     s, e = _conditional_extent(src)
     idx = src.find('id="new-password"')
@@ -93,7 +82,6 @@ def test_new_password_input_is_outside_the_hasBootstrapPassword_conditional():
 
 
 def test_confirm_password_input_is_outside_the_hasBootstrapPassword_conditional():
-    """Same as New password, for `id="confirm-password"`."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     s, e = _conditional_extent(src)
     idx = src.find('id="confirm-password"')
@@ -106,9 +94,7 @@ def test_confirm_password_input_is_outside_the_hasBootstrapPassword_conditional(
 
 
 def test_change_password_jsx_declares_exactly_three_password_inputs():
-    """The change-password JSX block (`{!isLoginMode && (...)}`) must declare exactly
-    current/new/confirm; a fourth would break the 2-input first-boot contract (the
-    conditional only hides Current)."""
+    """A fourth password input would break the two-input first boot, since only Current is hidden."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     start = src.find("{!isLoginMode && (")
     assert start != -1, (
@@ -139,8 +125,6 @@ def test_change_password_jsx_declares_exactly_three_password_inputs():
 
 
 def test_login_jsx_declares_exactly_one_password_input():
-    """The login JSX block (`isLoginMode && (...)`) must declare exactly one password
-    input (the bootstrap password pasted from the CLI); a second breaks the per-mode matrix."""
     src = AUTH_FORM.read_text(encoding = "utf-8")
     start = src.find("{isLoginMode && (")
     assert start != -1, "the login JSX subtree marker is missing"
@@ -163,7 +147,6 @@ def test_login_jsx_declares_exactly_one_password_input():
 
 
 def _at_depth_zero(condition: str):
-    """Every character of ``condition`` that sits outside any bracket."""
     depth = 0
     for index, char in enumerate(condition):
         if char in "([{":
@@ -175,7 +158,7 @@ def _at_depth_zero(condition: str):
 
 
 def _leading_disjunct(condition: str) -> str:
-    """The first `||` operand, split at bracket depth zero so a nested `||` stays intact."""
+    """Split at bracket depth zero so a nested `||` stays intact."""
     for index, char in _at_depth_zero(condition):
         if char == "|" and condition[index : index + 2] == "||":
             return condition[:index]
@@ -183,7 +166,6 @@ def _leading_disjunct(condition: str) -> str:
 
 
 def _binds_looser_than_or(condition: str) -> bool:
-    """True if `?:` or `,` binds looser than `||`, so the disjunction's value can be discarded."""
     for index, char in _at_depth_zero(condition):
         if char == ",":
             return True
@@ -196,7 +178,7 @@ def _binds_looser_than_or(condition: str) -> bool:
 
 
 def _blanked(source: str) -> str:
-    """Blanks comment and string bodies, so brackets and tokens inside prose cannot be mistaken for code."""
+    """Blank comments and strings so brackets in prose are not mistaken for code."""
     out, index, end = list(source), 0, len(source)
     while index < end:
         pair = source[index : index + 2]
@@ -217,7 +199,7 @@ def _blanked(source: str) -> str:
 
 
 def _function_body(source: str, name: str) -> str:
-    """Walks past the parameter list first, since a destructured `{ active }` parameter has braces."""
+    """Skip the parameter list first: a destructured `{ active }` parameter has braces."""
     index = source.index("(", source.index(f"export function {name}("))
     depth = 0
     while index < len(source):
@@ -235,7 +217,7 @@ def _function_body(source: str, name: str) -> str:
 
 
 def _inactive_returns_null(body: str) -> bool:
-    """Only a top-level `if` in the component body counts; a return inside a callback leaves it mounted."""
+    """Only a top-level `if` counts; a return inside a callback leaves the component mounted."""
     for match in re.finditer(r"\bif \(", body):
         before = body[: match.start()]
         if before.count("{") - before.count("}") != 1:
@@ -260,7 +242,7 @@ def test_auth_flow_routes_do_not_mount_global_settings():
     mount = (FRONTEND / "features/settings/settings-dialog-mount.tsx").read_text(encoding = "utf-8")
     assert "<SettingsDialogMount active={active && ready} />" in root
     assert "<CredentialBootstrapGate active={!isAuthFlowRoute}>" in root
-    # Only the render-nothing-when-inactive guard is required; the lazy-mount flags changed in #10237.
+    # Require only the inactive guard; lazy-mount flags changed in #10237.
     mount_body = _function_body(_blanked(mount), "SettingsDialogMount")
     assert _inactive_returns_null(mount_body), (
         "SettingsDialogMount no longer returns null while inactive, so the settings "

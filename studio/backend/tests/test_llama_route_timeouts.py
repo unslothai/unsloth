@@ -29,7 +29,6 @@ def test_non_streaming_generation_timeout_has_read_deadline():
 
 
 def test_an_infinite_env_value_does_not_remove_the_deadline(monkeypatch):
-    """Non-finite env values (inf, 1e309) fall back to default, so the deadline still applies."""
     for raw in ("inf", "Infinity", "1e309", "-inf"):
         monkeypatch.setenv(inf_mod._OPENAI_COMPAT_FIRST_TOKEN_TIMEOUT_ENV, raw)
         monkeypatch.setenv(inf_mod._OPENAI_COMPAT_STREAM_KEEPALIVE_ENV, raw)
@@ -73,7 +72,7 @@ def test_stream_first_item_deadline_after_headers():
 
 
 def test_stream_read_is_never_cancelled_to_implement_a_deadline():
-    """A stream read must never be cancelled to enforce a deadline, since cancelling truncates the body."""
+    """Cancelling a stream read to enforce a deadline truncates the body."""
 
     async def _run():
         cancels = []
@@ -113,8 +112,7 @@ def test_stream_read_is_never_cancelled_to_implement_a_deadline():
 
 
 def test_stream_pump_does_not_require_asyncio_timeout(monkeypatch):
-    """The repo floor is 3.9, which has no `asyncio.timeout`. The rewrite needs
-    only `ensure_future` + `wait`, so removing it must change nothing."""
+    """The repo floor is Python 3.9, which has no `asyncio.timeout`."""
     monkeypatch.setattr(inf_mod.asyncio, "timeout", None, raising = False)
 
     async def _run():
@@ -412,7 +410,6 @@ def test_stream_stall_timeout_callable_re_resolved_each_read():
 
 
 def test_stream_stall_timeout_disabled_clears_read_timeout():
-    # Stall guard disabled: the leftover first-token timeout must be cleared.
     async def _run():
         response = SimpleNamespace(request = SimpleNamespace(extensions = {"timeout": {}}))
         seen = []

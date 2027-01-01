@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An On Device quant pinned to a cache snapshot loads by that path, but its Engram tables are only
-// listed by the repo id. Listing by the path answered no tables and hid the Engram Table row.
+// Engram tables are listed by repo id only, not by snapshot path.
 
 import assert from "node:assert/strict";
 import test from "node:test";

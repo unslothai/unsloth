@@ -79,7 +79,7 @@ def test_randomized_svd_adversarial_finite_and_near_optimal(name, rank):
 
 @pytest.mark.parametrize("true_rank", [0, 1, 8])
 def test_randomized_svd_rank_deficient_wide_sketch(true_rank):
-    # q = 128 takes the eigh path, which cuSOLVER refuses on the NaNs a CholeskyQR breakdown leaves.
+    # q = 128 takes the eigh path; cuSOLVER refuses NaNs from a CholeskyQR breakdown.
     g = torch.Generator().manual_seed(2)
     W = torch.randn(512, true_rank, generator = g) @ torch.randn(true_rank, 384, generator = g)
     U, S, Vh = lora_init.randomized_svd(W.to(DEVICE), 64)
@@ -91,7 +91,7 @@ def test_randomized_svd_rank_deficient_wide_sketch(true_rank):
 @pytest.mark.parametrize("name", ["column_scales", "row_scales", "one_huge_entry"])
 @pytest.mark.parametrize("rank", [4, 16])
 def test_randomized_svd_survives_unscaled_solver_norms(monkeypatch, name, rank):
-    # rocSOLVER's geqrf / gesvd return NaN where a squared column norm overflows fp32 (gfx1151).
+    # rocSOLVER's geqrf / gesvd return NaN when a squared column norm overflows fp32 (gfx1151).
     qr, svd = torch.linalg.qr, torch.linalg.svd
 
     def overflows(X):
@@ -131,7 +131,6 @@ def test_mica_basis_matches_fp64_svd(shape):
 
 @pytest.mark.parametrize("shape", [(96, 48), (48, 96)])
 def test_mica_basis_rank_deficient_is_finite(shape):
-    # One dead input / output dimension: a single zero eigenvalue, below the r smallest's largest.
     W = _weight(*shape)
     W[:, 0] = 0
     W[0] = 0
@@ -170,7 +169,7 @@ def test_fast_pissa_preserves_output(init):
         @ layer.lora_A["default"].weight.double().cpu()
     )
     Ue, Se, Vhe = torch.linalg.svd(W, full_matrices = False)
-    # "pissa" stands in for an exact SVD; pissa_niter_N keeps PEFT's svd_lowrank accuracy class.
+    # "pissa" stands in for exact SVD; pissa_niter_N keeps PEFT's svd_lowrank accuracy class.
     bound = 1.001 if init == "pissa" else 1.05
     assert (W - BA).norm() / (W - (Ue[:, :8] * Se[:8]) @ Vhe[:8]).norm() < bound
 
@@ -215,7 +214,7 @@ def test_fast_pissa_marker_lookup_fails_closed_only_when_online(monkeypatch, tmp
 
 
 def test_calibration_patch_does_not_trigger_lazy_module_getattr(monkeypatch):
-    # transformers' lazy module imports submodules (torchvision for aria) on any getattr.
+    # transformers' lazy module imports submodules on any getattr.
     import sys
     import types
 
@@ -354,7 +353,7 @@ def test_packed_quantized_base_is_refused():
 
 
 def test_pissa_niter_width_is_device_independent(monkeypatch):
-    # Loading re-runs the init, possibly on another device: the sketch width must not depend on it.
+    # Loading re-runs the init, maybe on another device, so sketch width must not depend on it.
     seen = []
     real = lora_init.randomized_svd
 
@@ -405,8 +404,7 @@ def test_merge_conversion_matches_the_live_adapter(alpha):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("init", ["pissa", "olora"])
 def test_residual_merge_delta_is_exact_untrained_and_float32_trained(init, dtype):
-    # Before training the relative delta is exactly zero; after, a low-precision adapter's A - A0 / B - B0 must not
-    # be rounded in its own dtype.
+    # A low-precision adapter's A - A0 / B - B0 must not be rounded in its own dtype.
     from peft import LoraConfig, get_peft_model
     from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
@@ -438,7 +436,7 @@ def test_residual_merge_delta_is_exact_untrained_and_float32_trained(init, dtype
 
 @pytest.mark.parametrize("layer", ["linear", "embedding"])
 def test_untrained_residual_init_merges_back_to_the_original_weight(layer):
-    # Factors set by hand: PEFT >= 0.20's Embedding.loftq_init is broken (0.18 / 0.19 reach this).
+    # Factors are set by hand because PEFT >= 0.20's Embedding.loftq_init is broken.
     from peft import LoraConfig, get_peft_model
     from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
@@ -542,7 +540,6 @@ def test_copied_adapter_config_keeps_residual_base(init):
     assert model.peft_config["default"].init_lora_weights == init
     assert model.peft_config["ref"].init_lora_weights is True
 
-    # Control: an adapter with its own config still runs its init on the (already residual) base.
     model.add_adapter("other", LoraConfig(r = 4, target_modules = ["0", "2"], init_lora_weights = init))
     now = dict(model.named_parameters())
     assert any(not torch.equal(now[n], b) for n, b in bases.items())

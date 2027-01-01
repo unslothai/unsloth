@@ -18,6 +18,9 @@ from torch.utils._python_dispatch import TorchDispatchMode  # noqa: E402
 
 from core.inference import diffusion_lora_fuse as lora_fuse  # noqa: E402
 from core.inference import diffusion_manual_cast as mc  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 LORA_ENV = "UNSLOTH_STUDIO_MANUAL_CAST_LORA"
 TARGET = "1"

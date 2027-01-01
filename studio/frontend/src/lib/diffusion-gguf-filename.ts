@@ -4,7 +4,7 @@
 import { listGgufVariants } from "@/features/hub";
 import { isGgufName, pickGgufFilename } from "./gguf-filename-pick";
 
-/** Shares the picker's cached listing. Null when ambiguous or unreadable. */
+/** Null if ambiguous/unreadable. */
 export async function resolveDiffusionGgufFilename(
   repoId: string,
   options?: {
@@ -25,7 +25,6 @@ export async function resolveDiffusionGgufFilename(
       quant,
     );
   } catch {
-    // The caller prompts instead.
     return null;
   }
 }

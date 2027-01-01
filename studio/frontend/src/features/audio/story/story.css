@@ -1,0 +1,130 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+.story-page {
+  --ground: var(--background);
+  --ink: var(--foreground);
+  --sheet: var(--card);
+  --quiet: var(--muted-foreground);
+  background: var(--ground);
+  color: var(--ink);
+}
+.story-sheet {
+  background: var(--sheet);
+  box-shadow: var(--composer-shadow);
+}
+.story-page ::selection {
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.story-said {
+  --tint: var(--ink);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  border-radius: 0.3em;
+  padding: 0.08em 0.24em;
+  margin-inline: -0.04em;
+  background: color-mix(in srgb, var(--tint) 11%, transparent);
+  color: color-mix(in oklab, var(--tint) 58%, var(--ink));
+  cursor: pointer;
+  transition: background-color 120ms;
+}
+.story-said:first-child {
+  margin-inline-start: -0.24em;
+}
+.story-said:hover {
+  background: color-mix(in srgb, var(--tint) 20%, transparent);
+}
+.story-said[data-plain] {
+  background: color-mix(in srgb, var(--tint) 5%, transparent);
+}
+.story-odd {
+  border-radius: 0.4em;
+  padding: 0.02em 0.28em 0.06em;
+  margin-inline: -0.06em;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 46%, transparent);
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.story-odd:hover,
+.story-odd[data-on] {
+  box-shadow: inset 0 0 0 2px currentColor;
+}
+.story-odd[data-known] {
+  box-shadow: none;
+  padding-inline: 0;
+  margin-inline: 0;
+  border-radius: 0;
+  text-decoration: underline dotted 2px;
+  text-underline-offset: 0.22em;
+}
+.story-page :is(.story-said, .story-said *, .story-odd):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 0.3em;
+}
+.story-now {
+  background: color-mix(in srgb, var(--tint, var(--ink)) 20%, transparent);
+  border-radius: 0.3em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  animation: story-now 1.2s ease-in-out infinite;
+}
+.story-bad {
+  text-decoration: underline wavy 1.5px #b3261e;
+  text-underline-offset: 0.24em;
+}
+@keyframes story-now {
+  50% {
+    background: color-mix(in srgb, var(--tint, var(--ink)) 8%, transparent);
+  }
+}
+.story-para {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 5rem;
+  padding-inline: 0.4rem;
+  margin-inline: -0.4rem;
+  transition: opacity 200ms;
+}
+.story-para[data-ahead] {
+  opacity: 0.5;
+}
+.story-para[data-out] {
+  opacity: 0.32;
+}
+.story-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(16, 34, 46, 0.26) transparent;
+}
+.story-write {
+  field-sizing: content;
+  min-height: 12rem;
+}
+@supports not (field-sizing: content) {
+  .story-write {
+    height: 60dvh;
+    overflow-y: auto;
+  }
+}
+.story-bar > span {
+  transition: width 300ms ease-out;
+}
+@keyframes story-waiting {
+  50% {
+    opacity: 0.55;
+  }
+}
+.story-waiting {
+  animation: story-waiting 1.1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .story-now,
+  .story-waiting {
+    animation: none;
+  }
+  .story-para,
+  .story-said,
+  .story-bar > span {
+    transition: none;
+  }
+}

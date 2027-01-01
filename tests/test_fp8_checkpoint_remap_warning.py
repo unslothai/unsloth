@@ -1,4 +1,4 @@
-"""Naming a pre-quantized FP8 repo with load_in_fp8 off loads its 16-bit or 4-bit copy: the loader must say so."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import contextlib
@@ -34,12 +34,12 @@ class TestFp8CheckpointRemapWarning(unittest.TestCase):
     def test_swapped_fp8_repo_warns(self):
         cases = [
             # (requested, load_in_4bit, warns)
-            ("unsloth/Qwen3-4B-FP8", False, True),  # -> unsloth/Qwen3-4B (bf16)
-            ("unsloth/Qwen3-4B-FP8", True, True),  # -> unsloth/Qwen3-4B-unsloth-bnb-4bit
+            ("unsloth/Qwen3-4B-FP8", False, True),
+            ("unsloth/Qwen3-4B-FP8", True, True),
             ("unsloth/Qwen3-4B-Instruct-2507-FP8", False, True),
-            ("Qwen/Qwen3-4B-FP8", True, True),  # -> bnb-4bit
+            ("Qwen/Qwen3-4B-FP8", True, True),
             ("Qwen/Qwen3-4B-FP8", False, False),  # -> unsloth/Qwen3-4B-FP8: still FP8
-            ("Qwen/Qwen3-8B", False, False),  # not an FP8 repo
+            ("Qwen/Qwen3-8B", False, False),
             ("unsloth/Qwen3-4B", True, False),
         ]
         for name, b4, expect in cases:

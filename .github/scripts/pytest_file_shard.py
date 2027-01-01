@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""pytest plugin (``-p pytest_file_shard``): with ``PYTEST_FILE_SHARD=k/n``, collect only test files whose
-``crc32(name) % n + 1 == k``. Name-only, so xdist workers and reruns agree and new files never move others."""
+"""pytest plugin (-p pytest_file_shard): sharding by file name only, so xdist workers and reruns agree."""
 
 from __future__ import annotations
 

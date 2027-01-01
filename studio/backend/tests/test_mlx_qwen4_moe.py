@@ -545,8 +545,7 @@ def test_quantized_pack_round_trip(tmp_path):
 def test_mlx_vlm_logits_match_transformers(tmp_path):
     from mlx_vlm.utils import load_model
 
-    # mlx-vlm's Metal gated-delta kernel keeps Dk / 32 state floats per thread: a 16-wide key head
-    # declares a zero-length array, which Metal refuses to compile (real Qwen4 heads are 128 wide).
+    # mlx-vlm's Metal gated-delta kernel will not compile for a key head under 32 wide.
     hf, torch = _hf_tiny(tmp_path, linear_key_head_dim = 32, linear_value_head_dim = 32)
     ids = np.random.default_rng(4).integers(2, 512, (1, 40))
     with torch.no_grad():
@@ -706,9 +705,7 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     save_weights(tmp_path / "saved_no_ple", no_ple)
     shutil.copy(tmp_path / "lm_no_ple" / "config.json", tmp_path / "saved_no_ple")
     np.testing.assert_array_equal(logits(load_model(tmp_path / "saved_no_ple")), no_ple_ref)
-    # A native checkpoint that quantizes the block inject (default 4-bit affine) apart from its mix down keeps its
-    # own format, even with mlx-lm-style unprefixed quantization keys (mlx-vlm accepts both); mxfp4 packs to the
-    # same widths as the 4-bit affine block inject.
+    # mxfp4 packs to the same widths as the 4-bit affine block inject.
     for name, apart in (
         ("8bit", {"group_size": 32, "bits": 8, "mode": "affine"}),
         ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"}),

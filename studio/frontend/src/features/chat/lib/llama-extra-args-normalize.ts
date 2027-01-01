@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Mirrors llama_server_args.py override parsing; malformed input returns null instead of throwing. */
+/** Mirrors llama_server_args.py; returns null on malformed input. */
 
 const SPLIT_MODE_FLAGS = new Set(["-sm", "--split-mode"]);
 const GPU_LAYER_FLAGS = new Set(["-ngl", "--gpu-layers", "--n-gpu-layers"]);
-/** `_LAYER_OFFLOAD_FLAGS | _MOE_OFFLOAD_FLAGS`, which manual mode owns and strips. */
+/** Matches _LAYER_OFFLOAD_FLAGS | _MOE_OFFLOAD_FLAGS, stripped in manual mode. */
 const OFFLOAD_SHADOWING_FLAGS = new Set([
   ...GPU_LAYER_FLAGS,
   "-fit",
@@ -16,7 +16,6 @@ const OFFLOAD_SHADOWING_FLAGS = new Set([
   "--cpu-moe",
 ]);
 
-/** Shorts start with a letter, so `-1` is a value. Underscores fold as in llama.cpp. */
 function flagName(token: string): string | null {
   const trimmed = token.trim();
   if (!trimmed.startsWith("-") || trimmed === "-" || trimmed === "--") {
@@ -65,7 +64,6 @@ export function resolveTensorParallel(
     : override.trim().toLowerCase() === "tensor";
 }
 
-/** Malformed must stay distinct from no override, or the saved setting is lost silently. */
 export type GpuLayersOverride =
   | { kind: "absent" }
   | { kind: "value"; layers: number }
@@ -90,7 +88,6 @@ export function parseGpuLayersOverride(
     : { kind: "invalid" };
 }
 
-/** Only under manual: in auto an inherited `-ngl` is respected. */
 export function stripManagedOffloadFlags(
   extraArgs: readonly string[] | null | undefined,
 ): string[] | null | undefined {

@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-<#
-    `unsloth studio update` runs setup.ps1 out of site-packages, and the dependency pass
-    in the middle of it upgrades the package that ships that file. PowerShell keeps
-    executing the copy it parsed, so every phase a release added after the dependency
-    step (audio.cpp, for one) was skipped by the very update that installed it, until
-    the user ran the update a second time.
-
-    setup.ps1 now notices the replacement and hands off, once, to the new copy. These
-    tests build an old/new pair from the REAL pieces of setup.ps1 -- the start capture,
-    the helpers, the elevation block and the rerun block, sliced out by literal anchors
-    -- and run it the way the CLI does: powershell.exe and pwsh, `-Command "<prelude>& '<p>'
-    ... *>&1"` with no console window, plus `-File`. A slice that drifts fails loudly.
-#>
+<# The update replaces setup.ps1 mid-run, so it must hand off once to the new copy. #>
 
 BeforeDiscovery {
     $script:Hosts = @()
@@ -37,7 +25,7 @@ BeforeAll {
     if (-not $script:SetupPs1) { throw "Could not locate studio/setup.ps1 (set SETUP_PS1_PATH)." }
     $script:SetupPs1 = (Resolve-Path -LiteralPath $script:SetupPs1).Path
 
-    # Read as UTF-8 on every host, so the anchors below match the same text on 5.1 and 7.
+    # Read as UTF-8 so the anchors match the same text on PowerShell 5.1 and 7.
     $script:SetupText = [System.IO.File]::ReadAllText($script:SetupPs1, [System.Text.Encoding]::UTF8)
     $lines = $script:SetupText -split "`r?`n"
 
@@ -63,16 +51,14 @@ BeforeAll {
         { param($i) $lines[$i].StartsWith('$_UnslothUtf8NoBom = New-Object') } `
         { param($j) $lines[$j] -eq 'try { $script:StudioStdoutRedirected = [Console]::IsOutputRedirected } catch { }' }
 
-    # Up to the closing brace of the DIAG `if`, then the outer `if` is closed by hand: the
-    # rest of that block resolves install roots and has nothing to do with the marker.
+    # The outer `if` is closed by hand: the rest of its block is unrelated to the marker.
     $elevationBlock = (Get-LineSlice 'the elevation report' `
         { param($i) $lines[$i] -eq 'if ($env:SKIP_STUDIO_BASE -ne "1") {' -and
                     $lines[$i + 1] -match '^\s*\$ElevationState = "unknown"' } `
         { param($j) $j -gt 0 -and $lines[$j] -eq '    }' -and
                     ($lines[($j - 3)..($j - 1)] -join "`n").Contains('[TAURI:DIAG] elevated=') }) + "`n}"
 
-    # setup.ps1 is ASCII-only since #19976 (its signature must verify on every locale), so the
-    # section marker spells its rule with two hyphens rather than U+2500.
+    # setup.ps1 must stay ASCII-only (#19976), so the marker uses two hyphens, not U+2500.
     $marker = '# -- Finish with the setup script this update installed --'
     $script:RerunBlock = Get-LineSlice 'the rerun block' `
         { param($i) $lines[$i] -eq $marker } `
@@ -84,7 +70,6 @@ BeforeAll {
     if ($script:RerunBlock -notmatch 'step "setup" "([^"]+)"') { throw "drift: the rerun block lost its handoff step." }
     $script:Handoff = $Matches[1]
 
-    # Complete-FrontendBuildBackground returns at once here: no background build was started.
     $functions = foreach ($name in @('Write-StudioLine', 'Remove-WoaMergedOverrides', 'Exit-SetupFailure',
                                      'Test-SetupScriptReplaced', 'Restore-SetupStartEnvironment',
                                      'Complete-FrontendBuildBackground')) {
@@ -93,8 +78,7 @@ BeforeAll {
         $src
     }
 
-    # One template for every variant. The banner reads $leakProbe before this copy assigns
-    # it, so a non-empty value there can only have come from the run that handed off.
+    # A non-empty $leakProbe at the banner can only have leaked from the run that handed off.
     $head = @'
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -153,8 +137,7 @@ Write-StudioLine "__TAG__: done"
         return $text.Replace('__TAG__', $Tag)
     }
 
-    # Controls: the same block with the module swapped for a bare `&`, and with the module
-    # kept but $PSDefaultParameterValues not handed across.
+    # Controls: a bare `&` instead of the module, and no $PSDefaultParameterValues handoff.
     $moduleFrom = $script:RerunBlock.IndexOf('$_setupRerunner = New-Module')
     $moduleToNeedle = '$_setupRerunCode = & $_setupRerunner { $script:Code }'
     $moduleTo = $script:RerunBlock.IndexOf($moduleToNeedle)
@@ -178,7 +161,7 @@ Write-StudioLine "__TAG__: done"
         [System.IO.File]::WriteAllText((Join-Path $script:Templates $name), $variants[$name], $utf8NoBom)
     }
 
-    # Everything a case sets, cleared first so the runner's own environment cannot steer one.
+    # Cleared first so the runner's own environment cannot steer a case.
     $script:CaseVars = @('MODE', 'MODE_NEW', 'FAIL_DEPS', 'NEW_FAIL', 'NEW_THROW', 'SETUP_ADDED',
         'UNSLOTH_SETUP_RERUN', 'UNSLOTH_TAURI_UPDATE', 'UNSLOTH_TAURI_MODE', 'SKIP_STUDIO_BASE',
         'UNSLOTH_STUDIO_FULL_DEPS')
@@ -200,8 +183,7 @@ Write-StudioLine "__TAG__: done"
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $HostPath
-        # The CLI's argv (studio.py): a prelude that fills $PSDefaultParameterValues, then the
-        # script with every stream folded into stdout.
+        # Mirrors the CLI's argv in studio.py, including the $PSDefaultParameterValues prelude.
         $psi.Arguments = if ($Shape -eq 'Command') {
             "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"`$PSDefaultParameterValues['Get-Date:Format'] = 'yyyy-MM-dd'; & '$setup' --verbose 'a b' *>&1$Suffix`""
         } else {
@@ -266,8 +248,7 @@ Describe 'the rerun block in setup.ps1' {
         $ifs.Count | Should -Be 1
         $p = $ifs[0].Parent
         while ($p) {
-            # A function, or an assignment or pipeline around it, would capture the new copy's
-            # output instead of streaming it.
+            # A function, assignment or pipeline around it would capture the new copy's output.
             $p | Should -Not -BeOfType [System.Management.Automation.Language.FunctionDefinitionAst]
             $p | Should -Not -BeOfType [System.Management.Automation.Language.AssignmentStatementAst]
             $p | Should -Not -BeOfType [System.Management.Automation.Language.PipelineAst]
@@ -392,8 +373,7 @@ Describe 'elevation prompts across the rerun' {
         Should -Invoke Invoke-SetupCommand -Times $Expected -Exactly
     }
 
-    # Resolve-CudaToolkit only runs for a llama.cpp source build, after the handoff, so a first pass
-    # that hands off never reaches this prompt and the rerun must still ask.
+    # The CUDA prompt comes after the handoff, so the rerun must still ask.
     It 'CUDA .targets is only reached after the handoff' {
         $calls = @($script:Ast.FindAll({ param($n)
             $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Resolve-CudaToolkit' }, $true))

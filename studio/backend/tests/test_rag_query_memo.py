@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Query vectors are encoded once per recall or compaction, and archive widening reaches past the hybrid legs."""
-
 import math
 import os
 import sys

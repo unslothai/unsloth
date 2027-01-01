@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm contiguous k/v wrapper (gfx1151 L2 rule, discrete RDNA byte floor). CPU tensors stand in for the card (table
-key is None on CPU)."""
+"""CPU tensors stand in for the card; the table key is None on CPU."""
 
 from types import SimpleNamespace
 
@@ -50,7 +49,6 @@ def _fake_card(
     "arch, rocm",
     [
         ("gfx1100", True),
-        ("gfx1200", True),
         ("gfx1030", True),
         ("gfx942", True),
         ("gfx1201", False),
@@ -124,7 +122,7 @@ def test_wrapper_hands_sdpa_contiguous_kv_and_keeps_outputs(registry, monkeypatc
     assert seen.pop() == (False, False)
 
 
-@pytest.mark.parametrize("arch", ["gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
 def test_discrete_rdna_installs_with_the_byte_floor(registry, monkeypatch, arch):
     _fake_card(monkeypatch, arch = arch)
     native = registry[AttentionBackendName.NATIVE]
@@ -144,7 +142,10 @@ def test_discrete_rdna_kill_switch(registry, monkeypatch):
 
 
 def test_measured_floors():
-    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES == {"gfx1201": (136 * 1024**2, 8 * 1024)}
+    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES == {
+        "gfx1200": (67 * 1024**2, 8 * 1024),
+        "gfx1201": (136 * 1024**2, 8 * 1024),
+    }
 
 
 def test_gfx1151_keeps_the_l2_rule(registry, monkeypatch):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""full_finetuning is per model, but UNSLOTH_ENABLE_FULL_FINETUNING is shared by the whole process."""
-
 import ast
 import os
 import textwrap
@@ -39,8 +37,7 @@ def _top_level_function(src, name):
 
 
 def _is_full_finetuning_impl():
-    """Exec the real _is_full_finetuning from _utils.py, with no package import chain; a stub
-    without it fails only when called, so env-only guards are judged on their answer."""
+    """A missing _is_full_finetuning fails only when called, so env-only guards still run."""
     try:
         node = _top_level_function(UTILS_SRC, "_is_full_finetuning")
     except AssertionError:
@@ -55,7 +52,6 @@ def _is_full_finetuning_impl():
 
 
 def _finetuning_guard(src, class_name):
-    """The `if` in get_peft_model that decides PEFT is a no-op on a full finetuning model."""
     method = _method(src, class_name, "get_peft_model")
     for node in ast.walk(method):
         if not isinstance(node, ast.If):
@@ -67,7 +63,6 @@ def _finetuning_guard(src, class_name):
 
 
 def _guard_returns_early(guard_src, model, env, monkeypatch):
-    """Run the extracted guard against one model and one environment."""
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", env)
     body = (
         "def _guard(model):\n"
@@ -88,7 +83,6 @@ def _guard_returns_early(guard_src, model, env, monkeypatch):
 
 
 def _post_patch_finetuning_answer(model, env, monkeypatch):
-    """Run post_patch_model's `full_finetuning = ...` line against one model and one environment."""
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", env)
     method = _method(VISION_SRC, "FastBaseModel", "post_patch_model")
     for node in ast.walk(method):
@@ -117,21 +111,16 @@ def _loaded_model(full_finetuning):
 
 @pytest.mark.parametrize("class_name", sorted(GUARD_SOURCES))
 def test_peft_guard_follows_the_model_not_the_last_load(class_name, monkeypatch):
-    """Load full_finetuning=True, then a LoRA load flips the env to "0": the first model's
-    get_peft_model must still no-op, or it injects adapters into a model that trains in full."""
     guard = _finetuning_guard(GUARD_SOURCES[class_name], class_name)
     full_model = _loaded_model(True)
     lora_model = _loaded_model(False)
 
-    # The later LoRA load owns the environment now.
     assert _guard_returns_early(guard, full_model, "0", monkeypatch) is True
     assert _guard_returns_early(guard, lora_model, "0", monkeypatch) is False
 
 
 @pytest.mark.parametrize("class_name", sorted(GUARD_SOURCES))
 def test_peft_guard_survives_a_later_full_finetuning_load(class_name, monkeypatch):
-    """The other order: a LoRA model loaded first must still get adapters after a later
-    full_finetuning=True load sets the env to "1"."""
     guard = _finetuning_guard(GUARD_SOURCES[class_name], class_name)
     lora_model = _loaded_model(False)
     full_model = _loaded_model(True)
@@ -143,15 +132,12 @@ def test_peft_guard_survives_a_later_full_finetuning_load(class_name, monkeypatc
 @pytest.mark.parametrize("env", ["0", "1"])
 @pytest.mark.parametrize("class_name", sorted(GUARD_SOURCES))
 def test_peft_guard_preserves_the_env_for_an_unstamped_model(class_name, env, monkeypatch):
-    """A model this process never loaded keeps the explicit environment answer."""
     guard = _finetuning_guard(GUARD_SOURCES[class_name], class_name)
     model = types.SimpleNamespace()
     assert _guard_returns_early(guard, model, env, monkeypatch) is (env == "1")
 
 
 def test_post_patch_model_uses_the_models_own_answer(monkeypatch):
-    """post_patch_model picks float32_mixed_precision from full_finetuning; a stale env
-    would spend float32 memory on a bf16 LoRA model (or skip it for a full finetuning one)."""
     lora_model = _loaded_model(False)
     full_model = _loaded_model(True)
     assert _post_patch_finetuning_answer(lora_model, "1", monkeypatch) is False
@@ -159,8 +145,7 @@ def test_post_patch_model_uses_the_models_own_answer(monkeypatch):
 
 
 def test_every_loader_writes_the_flag_for_its_own_load():
-    """Each from_pretrained declares this load's mode so mid-load readers (packed expert /
-    MXFP4 hooks, expert quantization) do not inherit the previous load's answer."""
+    """Mid-load readers must not see the last load's mode."""
     for node in ast.walk(_method(LLAMA_SRC, "FastLlamaModel", "from_pretrained")):
         if isinstance(
             node, ast.Assign
@@ -174,7 +159,6 @@ def test_every_loader_writes_the_flag_for_its_own_load():
 
 
 def test_the_stamp_helper_is_exported_for_star_imports():
-    """vision.py and llama.py reach _utils names through `from ._utils import *`."""
     tree = ast.parse(UTILS_SRC)
     exported = []
     for node in tree.body:

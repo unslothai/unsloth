@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { type Components, Streamdown, useIsCodeFenceIncomplete } from "streamdown";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 

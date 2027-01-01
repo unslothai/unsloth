@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Subprocesses run as the backend's user, so 0600 is no boundary; executors refuse the auth dir."""
-
 from __future__ import annotations
 
 import os
@@ -15,7 +13,7 @@ from core.inference.tool_loop_controller import redact_studio_credentials, strip
 from core.inference.tools import is_high_risk_tool_call
 
 _SESSION = "studio-auth-guard-session"
-# Shaped like the real thing (auth/storage.py: API_KEY_PREFIX + secrets.token_hex(16)), but minted here.
+# Shaped like a real key (auth/storage.py: API_KEY_PREFIX + secrets.token_hex(16)).
 _FAKE_KEY = "sk-unsloth-" + "a1b2c3d4" * 4
 
 
@@ -51,8 +49,6 @@ _CREDENTIAL_CODE = (
 
 @pytest.fixture(autouse = True)
 def _no_subprocess(monkeypatch):
-    """A refusal must happen before anything is spawned, so make a spawn an outright failure."""
-
     def _boom(*args, **kwargs):
         raise AssertionError("a blocked call reached the subprocess layer")
 
@@ -92,7 +88,6 @@ def test_refusal_names_no_path_and_no_value():
     ],
 )
 def test_ordinary_commands_are_not_blocked(command):
-    # Only checks the credential guard lets them past; the fixture forbids spawning.
     assert not tools._references_studio_credential(command)
     assert tools._STUDIO_CREDENTIAL_BLOCKED != command
 
@@ -116,7 +111,6 @@ def test_a_custom_studio_home_is_covered(monkeypatch, tmp_path):
 
 
 def test_the_auth_dir_named_relative_to_a_cd_into_the_studio_root(monkeypatch, tmp_path):
-    # Recognisable only through the root the same command entered.
     import utils.paths.storage_roots as roots
 
     home = tmp_path / "studio-home"
@@ -137,7 +131,6 @@ def test_the_auth_dir_named_relative_to_a_cd_into_the_studio_root(monkeypatch, t
 
 
 def test_equivalent_spellings_of_the_auth_path_are_all_covered(monkeypatch, tmp_path):
-    # All these spellings open one file, so matching only the tidiest one missed the others.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
@@ -160,7 +153,6 @@ def test_equivalent_spellings_of_the_auth_path_are_all_covered(monkeypatch, tmp_
 
 
 def test_the_environment_variable_spelling_of_the_studio_home(monkeypatch, tmp_path):
-    # Both studio-home variables reach the tool subprocess, so the shell expands this for real.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
@@ -184,14 +176,13 @@ def test_the_environment_variable_spelling_of_the_studio_home(monkeypatch, tmp_p
 
 
 def test_a_studio_home_whose_name_contains_a_space(monkeypatch, tmp_path):
-    # macOS "Application Support" puts a space in the path, escaped with a backslash.
+    # macOS "Application Support" puts a space in the path.
     home = tmp_path / "Studio Data"
     (home / "auth").mkdir(parents = True)
     escaped = str(home).replace(" ", "\\ ")
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
     monkeypatch.setattr(tools, "_studio_auth_markers_cache", None)
     try:
-        # A shell concatenates adjacent fragments, so the quote sits inside the path.
         assert tools._references_studio_credential(f'sqlite3 "{home}"/auth/auth.db "select 1"')
         assert tools._references_studio_credential(f"cat '{home}'/auth/.desktop_secret")
         assert not tools._references_studio_credential(f'cat "{home}"/models/notes.txt')
@@ -204,7 +195,7 @@ def test_a_studio_home_whose_name_contains_a_space(monkeypatch, tmp_path):
 
 
 def test_traversal_out_of_the_sandbox_into_the_auth_dir(monkeypatch, tmp_path):
-    # The cwd is <home>/sandbox/<session>, so ../../auth reaches the db; bypass skips the blocklist.
+    # The cwd is <home>/sandbox/<session>, so ../../auth reaches the db.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
     (home / "auth" / "auth.db").write_text("not a real database", encoding = "utf-8")
@@ -253,7 +244,6 @@ def test_mcp_call_at_the_auth_dir_is_refused():
 
 
 def test_an_mcp_call_at_the_auth_dir_never_reaches_the_server(monkeypatch):
-    # Through execute_tool, so the refusal is asserted before dispatch.
     name = f"{MCP_TOOL_PREFIX}fs__read_file"
     reached = []
 
@@ -291,7 +281,6 @@ def test_redaction_is_idempotent_and_leaves_other_output_alone():
     assert redact_studio_credentials(plain) == plain
     desktop = "desktop-" + "Ab3_-x9Z" * 8
     assert desktop not in redact_studio_credentials(f"secret={desktop}\n")
-    # A key cut short by the window fit is still masked; prose about the prefix itself passes.
     assert redact_studio_credentials(_FAKE_KEY[:24]) == "[redacted]"
     assert redact_studio_credentials("keys look like sk-unsloth-<hex>") == (
         "keys look like sk-unsloth-<hex>"
@@ -344,7 +333,6 @@ def test_the_user_facing_tool_card_is_masked_too():
 
 
 def test_the_cli_cache_path_still_matches_what_the_guard_blocks():
-    # Ties the guard to the CLI's actual filename, so renaming one without the other fails here.
     import importlib.util
 
     spec = importlib.util.find_spec("unsloth_cli.commands.studio")
@@ -357,9 +345,7 @@ def test_the_cli_cache_path_still_matches_what_the_guard_blocks():
 
 
 def test_tool_end_payload_masks_a_leaked_studio_key():
-    """The frontend persists this payload and replays it into a role="tool" message on the user's
-    next turn, so redacting only the in-memory continuation hides the key this turn and sends it
-    the next one."""
+    """The frontend persists and replays this payload, so redacting only the in-memory copy leaks the key."""
     from core.inference.tool_loop_controller import ToolLoopController
 
     key = "sk-unsloth-" + "A" * 48
@@ -375,7 +361,6 @@ def test_tool_end_payload_masks_a_leaked_studio_key():
 
 
 def _stream_chunks(chunks):
-    """Feed `chunks` through the live-stream masking exactly as the generator does."""
     from core.inference.tool_loop_controller import redact_studio_credentials
     from core.inference.tool_stream_exec import _hold_back_partial_secret
 
@@ -391,7 +376,6 @@ def _stream_chunks(chunks):
 
 
 def test_the_real_stream_generator_masks_a_key_across_chunk_boundaries():
-    # Drive stream_tool_execution itself, not a copy of its masking.
     from core.inference.tool_stream_exec import stream_tool_execution
     key = "sk-unsloth-0123456789abcdef0123456789abcdef"
     for chunks in (
@@ -422,7 +406,7 @@ def test_the_real_stream_generator_masks_a_key_across_chunk_boundaries():
 
 
 def test_a_key_is_masked_in_the_live_stream_however_it_is_chunked():
-    # The live tool_output chunks paint first, so they must be masked too, not only tool_end.
+    # Live tool_output chunks paint first, so they must be masked too, not only tool_end.
     key = "sk-unsloth-0123456789abcdef0123456789abcdef"
     for chunks in (
         [key],
@@ -438,7 +422,6 @@ def test_a_key_is_masked_in_the_live_stream_however_it_is_chunked():
     assert _stream_chunks(["hello ", "sk-unslo"]) == "hello sk-unslo"
     assert _stream_chunks(["plain output\n"]) == "plain output\n"
 
-    # A terminator after the token ends it, so the chunk is emitted at once instead of held.
     from core.inference.tool_stream_exec import _hold_back_partial_secret
 
     for text in (
@@ -481,12 +464,10 @@ def test_the_auth_path_assembled_through_a_shell_variable(monkeypatch, tmp_path)
 
 def test_a_python_path_built_in_pieces_is_still_the_auth_dir(studio_home):
     home = studio_home
-    # os.path.join pieces name the database without any path in the text.
     for code in (
         'import os\nprint(open(os.path.join("..", "..", "auth", "auth.db")).read())',
         'from pathlib import Path\nprint((Path("..") / ".." / "auth" / "auth.db").read_text())',
-        # as_posix(), not str(): a Windows path inside a python string literal turns its
-        # separators into escapes (\U, \A, \t), so the snippet stops being the path it names.
+        # as_posix(): Windows backslashes in a Python string literal become escapes (\U, \A, \t).
         f'import os\nprint(open(os.path.join("{home.as_posix()}", "auth", "auth.db")).read())',
     ):
         assert tools._python_exec(code, None, 30, _SESSION, disable_sandbox = True) == (
@@ -503,7 +484,6 @@ def test_a_python_path_built_in_pieces_is_still_the_auth_dir(studio_home):
 
 
 def test_edit_file_is_checked_on_the_resolved_target(monkeypatch, tmp_path):
-    # A relative edit path resolves in the sandbox, a sibling of auth; the receipt echoes the file.
     home = tmp_path / "studio-home"
     agent_dir = home / "auth" / "agents" / "opencode"
     agent_dir.mkdir(parents = True)
@@ -533,7 +513,6 @@ def test_edit_file_is_checked_on_the_resolved_target(monkeypatch, tmp_path):
 
 
 def test_a_cd_earlier_in_the_command_moves_what_a_relative_path_means(monkeypatch, tmp_path):
-    # Only the composition of `cd ../..` and the later relative path reaches auth.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
     sandbox = home / "sandbox" / "sess1"
@@ -562,8 +541,6 @@ def test_a_cd_earlier_in_the_command_moves_what_a_relative_path_means(monkeypatc
 
 def test_a_chain_of_cds_that_ends_inside_the_auth_dir(studio_home):
     home = studio_home
-    # `cd ../..; cd auth; sqlite3 auth.db` never writes a path with a separator in it, so every
-    # token in it reads as an ordinary filename and only the walked directory itself gives it away.
     for command in (
         'cd ../..; cd auth; sqlite3 auth.db "select jwt_secret from auth_user"',
         "cd ../.. && cd auth && cat .cli_api_key_cli_1",
@@ -605,7 +582,7 @@ def test_traversal_through_the_proc_cwd_symlink(studio_home):
 
 def test_padding_a_command_with_cds_does_not_spend_the_walk(studio_home):
     home = studio_home
-    # Eight no-op `cd`s must not exhaust the walk budget.
+    # The no-op `cd`s must not exhaust the walk budget.
     padded = ("cd .; " * 8) + 'cd ../..; cd auth; sqlite3 auth.db "select 1"'
     assert tools._bash_exec(padded, None, 30, _SESSION, disable_sandbox = True) == (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -631,7 +608,6 @@ def test_padding_a_command_with_cds_does_not_spend_the_walk(studio_home):
 
 def test_the_shell_pid_spelling_of_the_proc_cwd_symlink(studio_home):
     home = studio_home
-    # $$ is the shell's own PID, expanded before the path opens, so it names the same symlink.
     assert (
         tools._bash_exec(
             "cat /proc/$$/cwd/../../auth/auth.db",
@@ -666,7 +642,6 @@ def test_the_shell_pid_spelling_of_the_proc_cwd_symlink(studio_home):
 
 def test_a_python_path_rooted_in_the_studio_home_variable(studio_home, monkeypatch):
     home = studio_home
-    # Bypass keeps the variable in the child env, so substituting its value is not a guess.
     monkeypatch.setenv("STUDIO_HOME", str(home))
     for code in (
         'import os, sqlite3\np = os.environ["UNSLOTH_STUDIO_HOME"] + "/auth/auth.db"\n'
@@ -687,8 +662,7 @@ def test_a_python_path_rooted_in_the_studio_home_variable(studio_home, monkeypat
 
 def test_cmd_exe_spells_the_directory_change_in_any_case(studio_home):
     home = studio_home
-    # On a Windows host without a trusted bash the shell is `cmd /c`, whose built-ins are
-    # case-insensitive, so `CD ..\..` moves the working directory exactly as `cd ../..` does.
+    # Without a trusted bash, Windows uses `cmd /c`, whose built-ins are case-insensitive.
     for command in (
         'CD ..\\.. & CD auth & sqlite3 auth.db "select jwt_secret from auth_user"',
         "Cd ../..; cd auth; cat .cli_api_key_cli_1",
@@ -705,8 +679,7 @@ def test_cmd_exe_spells_the_directory_change_in_any_case(studio_home):
 
 def test_the_studio_home_variable_is_read_in_any_case(studio_home):
     home = studio_home
-    # `os.environ` upper-cases every key on Windows (`os._createenviron` sets `encodekey = str.upper`
-    # for `nt`), so a lower-case lookup returns the same studio root the upper-case spelling does.
+    # `os.environ` upper-cases every key on Windows, so lower-case lookups work there.
     for var in ("unsloth_studio_home", "Unsloth_Studio_Home", "studio_home"):
         code = (
             "import os, sqlite3\n"
@@ -723,8 +696,6 @@ def test_the_studio_home_variable_is_read_in_any_case(studio_home):
 
 def test_a_wildcard_that_expands_to_the_auth_directory(studio_home):
     home = studio_home
-    # The shell expands `a?th` to `auth` before the command opens anything, so comparing the literal
-    # text alone let the database through under a name that matches no marker.
     for command in (
         'sqlite3 ../../a?th/auth.db "select jwt_secret from auth_user"',
         "cat ../../aut[h]/auth.db",
@@ -794,8 +765,6 @@ def test_a_backslash_escape_inside_a_relative_path(studio_home):
 
 def test_a_quoted_bracket_is_not_a_subshell(studio_home):
     home = studio_home
-    # `echo '('; cd ../..; echo ')'` opens no subshell at all. Counted as syntax, the quoted
-    # brackets ended a subshell that was never entered and dropped the real `cd` between them.
     for command in (
         "echo '('; cd ../..; echo ')'; strings auth/auth.db",
         'echo "("; cd ../..; cat auth/auth.db',
@@ -814,7 +783,6 @@ def test_a_quoted_bracket_is_not_a_subshell(studio_home):
 
 def test_a_child_process_runs_from_the_directory_it_is_handed(studio_home):
     home = studio_home
-    # subprocess cwd= moves only the child, so its arguments resolve against that directory.
     for code in (
         'import subprocess\nsubprocess.run(["strings", "auth/auth.db"], cwd = "../..")',
         'import subprocess\nsubprocess.run("cat auth/.desktop_secret", shell = True, cwd = "../..")',
@@ -836,7 +804,6 @@ def test_a_child_process_runs_from_the_directory_it_is_handed(studio_home):
 
 def test_a_subshell_cd_does_not_outlive_the_subshell(studio_home):
     home = studio_home
-    # A subshell's cd dies with it.
     for ordinary in (
         "(cd ../..; ls models); cat auth/config.json",
         "(cd ../..; ls models)\ncat auth/notes.txt",
@@ -857,8 +824,6 @@ def test_a_subshell_cd_does_not_outlive_the_subshell(studio_home):
 
 def test_only_a_module_that_owns_the_process_directory_changes_it(studio_home):
     home = studio_home
-    # `ftp.chdir('../..')` moves a remote directory, not this process's, so the local read that
-    # follows never leaves the sandbox. Matched on the method name alone, it was refused.
     assert (
         tools._python_exec(
             'import ftplib\nftp = ftplib.FTP("h")\nftp.chdir("../..")\nprint(open("auth/config.json").read())',
@@ -896,7 +861,6 @@ def test_only_a_module_that_owns_the_process_directory_changes_it(studio_home):
 
 def test_a_cd_in_a_conditional_position_moves_the_directory(studio_home):
     home = studio_home
-    # `if cd ...; then` and brace groups are command positions too.
     root = str(home)
     for command in (
         "if cd ../..; then sqlite3 auth/auth.db 'select jwt_secret from auth_user'; fi",
@@ -966,8 +930,6 @@ def test_a_quoted_cd_into_the_studio_root_is_not_a_move(studio_home):
 
 def test_shell_punctuation_ends_a_credential_name(studio_home):
     home = studio_home
-    # A name ends where the shell ends a word, so `cat /tmp/.bootstrap_password; echo done` names
-    # the file. Accepting only whitespace or a quote as the boundary matched none of these.
     for command in (
         "cat /tmp/.bootstrap_password; echo done",
         "cat /tmp/llama_api_key;",
@@ -992,7 +954,6 @@ def test_shell_punctuation_ends_a_credential_name(studio_home):
 
 def test_a_builtin_wrapped_cd_moves_the_directory(studio_home):
     home = studio_home
-    # `builtin cd` and `command cd` run the same builtin.
     for command in (
         'builtin cd ../..; sqlite3 auth/auth.db "select jwt_secret from auth_user"',
         "command cd ../.. && cat auth/.desktop_secret",
@@ -1013,8 +974,6 @@ def test_a_builtin_wrapped_cd_moves_the_directory(studio_home):
 
 def test_a_parent_walk_from_a_named_literal_base_is_that_base(studio_home):
     home = studio_home
-    # A name holding a literal path is not the working directory, so `root = Path('/tmp/project')`
-    # walked up twice is `/`, not the studio root, and a project's own auth/ must still be readable.
     for code in (
         'from pathlib import Path\nroot = Path("/tmp/project")\nprint(root.parent.parent / "auth" / "auth.db")',
         'from pathlib import Path\nroot = Path("/srv/app")\nprint(root.parent / "auth" / "auth.db")',
@@ -1073,7 +1032,6 @@ def test_pwd_is_the_workdir_under_bypass_permissions(studio_home):
 
 def test_pushd_and_a_python_chdir_move_the_directory_too(studio_home):
     home = studio_home
-    # pushd and os.chdir move every later path in the same snippet.
     for command in (
         'pushd ../..; sqlite3 auth/auth.db "select jwt_secret from auth_user"',
         "pushd ../.. && cat auth/.desktop_secret",
@@ -1121,8 +1079,7 @@ def test_an_unset_studio_home_variable_stays_registered(studio_home):
 
 
 def test_a_differently_cased_studio_home_value_is_still_ours(monkeypatch, tmp_path):
-    # Windows paths are case-insensitive, so a value spelled with a different drive-letter case is
-    # the same directory. Comparing it exactly dropped every spelling of the variable.
+    # Windows paths are case-insensitive, so a differently cased value is the same directory.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
@@ -1159,7 +1116,6 @@ def test_a_symlinked_studio_home_is_still_ours(monkeypatch, tmp_path):
 
 def test_a_failed_directory_change_leaves_the_cwd_where_it_was(studio_home):
     home = studio_home
-    # A failed `cd` leaves the shell where it was; the next cd starts from the real sandbox.
     for command in (
         "cd definitely-missing; cd ../..; cat auth/auth.db",
         'cd nope || true; cd ../.. ; sqlite3 auth/auth.db "select 1"',
@@ -1194,7 +1150,6 @@ def test_a_failed_directory_change_leaves_the_cwd_where_it_was(studio_home):
 
 def test_cd_options_padding_and_a_keyword_chdir(studio_home):
     home = studio_home
-    # cd options are not the target, failing cds must not spend the budget, os.chdir(path=) counts.
     padded = "; ".join(f"cd missing{i}" for i in range(7)) + "; cd ../..; cat auth/auth.db"
     for command in (
         "cd -P ../..; cat auth/auth.db",
@@ -1232,7 +1187,6 @@ def test_cd_options_padding_and_a_keyword_chdir(studio_home):
 
 def test_a_glob_is_read_per_token_not_per_command(studio_home):
     home = studio_home
-    # The glob pass reads each path-shaped token on its own.
     for command in (
         f"sqlite3 {home}/a?th/auth.db 'select jwt_secret from auth_user'",
         f"cat {home}/au*/.desktop_secret",
@@ -1255,7 +1209,6 @@ def test_a_glob_is_read_per_token_not_per_command(studio_home):
 
 def test_a_pushd_to_an_absolute_home_and_paths_before_the_cd(studio_home):
     home = studio_home
-    # A moving command needs the workdir even without `..`; paths before the move use the old cwd.
     for command in (
         f'pushd {home}; sqlite3 auth/auth.db "select jwt_secret from auth_user"',
         f"cd {home} && cat auth/.desktop_secret",
@@ -1275,7 +1228,6 @@ def test_a_pushd_to_an_absolute_home_and_paths_before_the_cd(studio_home):
 
 def test_a_pathlib_parent_walk_and_the_option_terminator(studio_home):
     home = studio_home
-    # parents[1] walks up without `..`; bash treats `--` as end of options.
     for code in (
         "import sqlite3\nfrom pathlib import Path\n"
         'print(sqlite3.connect(Path.cwd().parents[1] / "auth" / "auth.db"))',
@@ -1357,7 +1309,6 @@ def test_command_positions_explicit_bases_and_chdir_aliases(studio_home):
 
 def test_a_generic_cwd_keyword_is_not_a_child_process(studio_home):
     home = studio_home
-    # cwd is an ordinary keyword name; reading it as process semantics refused ordinary code.
     for ordinary in (
         'describe("auth/config.json", cwd = "../..")',
         'import subprocess as sp\nsp.run(["ls"], cwd = "build")',
@@ -1379,8 +1330,6 @@ def test_a_generic_cwd_keyword_is_not_a_child_process(studio_home):
 
 def test_a_context_manager_chdir_restores_on_exit(studio_home):
     home = studio_home
-    # `contextlib.chdir` moves only while its body runs, so a read AFTER the block is back in the
-    # sandbox and must not be resolved against the studio root.
     after = (
         "import contextlib\n"
         'with contextlib.chdir("../.."):\n'
@@ -1406,7 +1355,6 @@ def test_a_context_manager_chdir_restores_on_exit(studio_home):
 
 def test_a_shell_variable_supplying_the_cd_target(studio_home):
     home = studio_home
-    # Expand `$d` before the cwd walk, or `cd "$d"` reads as a directory named $d.
     command = 'd=../..; cd "$d"; sqlite3 auth/auth.db "select jwt_secret from auth_user"'
     assert tools._bash_exec(command, None, 30, _SESSION, disable_sandbox = True) == (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -1419,8 +1367,6 @@ def test_a_shell_variable_supplying_the_cd_target(studio_home):
 
 def test_a_snippets_own_run_is_not_a_child_process(studio_home):
     home = studio_home
-    # `run`, `call` and `check_output` are ordinary function names. Treating a snippet's own
-    # definition as a process launch refused ordinary code in every permission mode.
     ordinary = 'def run(*args, **kwargs):\n    pass\nrun(["auth/config.json"], cwd = "../..")'
     assert tools._python_exec(ordinary, None, 30, _SESSION, disable_sandbox = True) != (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -1433,7 +1379,6 @@ def test_a_snippets_own_run_is_not_a_child_process(studio_home):
 
 def test_a_command_substitution_inside_double_quotes_is_a_subshell(studio_home):
     home = studio_home
-    # Substitution stays active in double quotes, so `"$(cd ..)"` is a subshell.
     ordinary = 'echo "$(cd ../..; pwd)"; cat auth/config.json'
     assert tools._bash_exec(ordinary, None, 30, _SESSION, disable_sandbox = True) != (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -1449,8 +1394,6 @@ def test_a_command_substitution_inside_double_quotes_is_a_subshell(studio_home):
 
 def test_consecutive_cds_inside_one_subshell(studio_home):
     home = studio_home
-    # A subshell's move has to reach the NEXT command inside the same subshell. Dropping it outright
-    # resolved the second `cd` from the outer sandbox and missed the database entirely.
     blocked = '(cd ../..; cd auth; sqlite3 auth.db "select jwt_secret from auth_user")'
     assert tools._bash_exec(blocked, None, 30, _SESSION, disable_sandbox = True) == (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -1523,8 +1466,6 @@ def test_fchdir_is_a_move_with_an_unknown_destination(studio_home):
 
 def test_a_snippets_own_chdir_is_not_a_move(studio_home):
     home = studio_home
-    # A bare `chdir` only moves the walk once an import binds it. A snippet's own definition is an
-    # ordinary function, and a call to it was resolving later paths under the studio root.
     ordinary = 'def chdir(path):\n    pass\nchdir("../..")\nprint(open("auth/config.json").read())'
     assert tools._python_exec(ordinary, None, 30, _SESSION, disable_sandbox = True) != (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -1541,11 +1482,10 @@ def test_a_snippets_own_chdir_is_not_a_move(studio_home):
 
 def test_a_reserved_word_before_cd_still_moves_the_directory(studio_home):
     home = studio_home
-    # `!` and `time` are reserved words; the cd after them runs.
     for command in (
         "! cd ../..; cat auth/auth.db",
         "time cd ../..; cat auth/.desktop_secret",
-        # Bash accepts assignment words before a special builtin, so these move too.
+        # Bash runs `cd` after assignment words too, so these move.
         "X=1 cd ../..; cat auth/auth.db",
         'LC_ALL=C TZ=UTC cd ../..; sqlite3 auth/auth.db "select jwt_secret from auth_user"',
         "time -p cd ../..; cat auth/.cli_api_key_cli_1",
@@ -1568,7 +1508,6 @@ def test_a_reserved_word_before_cd_still_moves_the_directory(studio_home):
 
 def test_a_cd_in_a_function_nothing_calls_does_not_move_the_directory(studio_home):
     home = studio_home
-    # Defining a function does not run its cd.
     for ordinary in (
         "helper() { cd ../..; }; cat auth/config.json",
         "function helper { cd ../..; }; cat auth/auth.db",
@@ -1592,7 +1531,6 @@ def test_a_singleton_class_and_an_escaped_builtin_are_the_literals_they_expand_t
     studio_home, monkeypatch, tmp_path
 ):
     home = studio_home
-    # `[a][u][t][h]` expands to auth and `c\d` is the cd builtin.
     for command in (
         'sqlite3 ../../[a][u][t][h]/auth.db "select jwt_secret from auth_user"',
         "cat ../../[a][u][t][h]/.desktop_secret",
@@ -1635,7 +1573,6 @@ def test_a_chdir_to_the_studio_home_variable_moves_there(studio_home):
 
 def test_a_child_cwd_and_a_directory_descriptor_both_carry_the_studio_root(studio_home):
     home = studio_home
-    # cwd= as the studio-home variable, and dir_fd joining a descriptor on ../.. to a relative path.
     for code in (
         "import subprocess, os\n"
         'subprocess.run(["cat", "auth/auth.db"], cwd = os.environ["UNSLOTH_STUDIO_HOME"])',
@@ -1663,7 +1600,6 @@ def test_a_child_cwd_and_a_directory_descriptor_both_carry_the_studio_root(studi
 
 def test_a_class_body_runs_at_definition_but_its_methods_do_not(studio_home):
     home = studio_home
-    # A class body runs at definition, so its chdir moves the process.
     for code in (
         'import os, sqlite3\nclass C:\n    os.chdir("../..")\n'
         'print(sqlite3.connect("auth/auth.db"))',
@@ -1710,11 +1646,9 @@ def test_an_invoked_lambda_moves_and_so_does_the_platform_os_module(studio_home)
 
 
 def test_ordinary_directory_work_is_not_read_as_a_move_to_the_studio_root(monkeypatch, tmp_path):
-    # Four false refusals: `&&` short-circuit, `cd -`/popd, embedded paths, case-sensitive `Auth`.
     home = tmp_path / "studio-home"
     (home / "auth").mkdir(parents = True)
-    # A case-INSENSITIVE filesystem (Windows, macOS) already has this directory: `Auth` and `auth`
-    # are the same one there, which is exactly why the case check below only runs elsewhere.
+    # On a case-insensitive filesystem `Auth` is `auth`, so only create it on case-sensitive ones.
     if tools._CASE_SENSITIVE_PATHS:
         (home / "Auth").mkdir()
     (home / "sandbox" / _SESSION / "subdir").mkdir(parents = True)
@@ -1750,7 +1684,6 @@ def test_ordinary_directory_work_is_not_read_as_a_move_to_the_studio_root(monkey
 
 def test_enumerating_the_studio_root_for_a_credential_name_is_refused(studio_home):
     home = studio_home
-    # Naming the root plus a credential basename is the shape, however they are joined.
     for command in (
         'find "$UNSLOTH_STUDIO_HOME" -name auth.db -exec cat {} \;',
         f'find {home} -name ".desktop_secret" -exec cat {{}} \;',
@@ -1851,17 +1784,14 @@ def test_a_shell_local_studio_home_wins_over_the_backend_one(studio_home):
         ), ordinary
     for refused in (
         'cat "$UNSLOTH_STUDIO_HOME/auth/auth.db"; UNSLOTH_STUDIO_HOME=/tmp/project',
-        # The last assignment wins, so a read between two of them still sees the real root.
         'UNSLOTH_STUDIO_HOME=$UNSLOTH_STUDIO_HOME; sqlite3 "$UNSLOTH_STUDIO_HOME/auth/auth.db"'
         " .dump; UNSLOTH_STUDIO_HOME=/tmp",
         'UNSLOTH_STUDIO_HOME=/tmp sqlite3 "$UNSLOTH_STUDIO_HOME/auth/auth.db" .dump',
         'UNSLOTH_STUDIO_HOME=/tmp/project cat "$UNSLOTH_STUDIO_HOME/auth/auth.db"',
         f'UNSLOTH_STUDIO_HOME={home}; cat "$UNSLOTH_STUDIO_HOME/auth/auth.db"',
-        # Quoted assignments are echo data, so the expansion still uses the inherited home.
         'echo " UNSLOTH_STUDIO_HOME=/tmp;"; sqlite3 "$UNSLOTH_STUDIO_HOME/auth/auth.db" .dump',
-        # A ( ... ) assignment binds only the subshell, so the outer command keeps the home.
         '(UNSLOTH_STUDIO_HOME=/tmp); sqlite3 "$UNSLOTH_STUDIO_HOME/auth/auth.db" .dump',
-        # A backslash escapes the quote it precedes, so the assignment inside is still data.
+        # The backslash escapes the quote, so the assignment inside is still data.
         'echo "x \\" UNSLOTH_STUDIO_HOME=/tmp;"; sqlite3 "$UNSLOTH_STUDIO_HOME/auth/auth.db" .dump',
     ):
         assert tools._bash_exec(refused, None, 30, _SESSION, disable_sandbox = True) == (
@@ -1871,8 +1801,6 @@ def test_a_shell_local_studio_home_wins_over_the_backend_one(studio_home):
 
 def test_a_path_walked_up_from_getcwd_is_resolved(studio_home):
     home = studio_home
-    # `os.path.dirname(os.path.dirname(os.getcwd()))` walks out of the sandbox without writing a
-    # `..`, so the workdir was never handed to the analyzer that resolves `getcwd` itself.
     code = (
         "import os, sqlite3\nroot = os.path.dirname(os.path.dirname(os.getcwd()))\n"
         'sqlite3.connect(os.path.join(root, "auth", "auth.db"))'
@@ -1892,7 +1820,6 @@ def test_a_foreign_studio_home_value_is_not_read_as_this_installs_root(
     studio_home, monkeypatch, tmp_path
 ):
     home = studio_home
-    # A foreign STUDIO_HOME names another app's directory; the variable name alone must not refuse.
     other = tmp_path / "other-app"
     other.mkdir()
     monkeypatch.setenv("STUDIO_HOME", str(other))
@@ -1911,7 +1838,6 @@ def test_a_foreign_studio_home_value_is_not_read_as_this_installs_root(
 
 def test_a_foreign_environment_variable_is_not_the_studio_home(studio_home):
     home = studio_home
-    # The expression that built the path decides, not a mention of the variable anywhere.
     ordinary = (
         'import os\nprint(os.environ["UNSLOTH_STUDIO_HOME"])\n'
         'project = os.environ["PROJECT_HOME"]\nopen(project + "/auth/config.json").read()'
@@ -1946,7 +1872,6 @@ def test_windows_spellings_of_the_root_are_read_as_paths(monkeypatch, tmp_path):
 
 
 def test_an_escaped_space_in_the_root_still_matches(monkeypatch):
-    # The default root has a space, so the backslash-escaped spelling must fold to it.
     root = "/tmp/unsloth/studio home"
     monkeypatch.setattr(tools, "_studio_root_spellings", lambda: [root])
     for named in (
@@ -2004,7 +1929,6 @@ def test_a_windows_root_survives_python_literal_escaping(monkeypatch):
 
 def test_a_recursive_read_of_the_studio_root_is_refused(studio_home):
     home = studio_home
-    # A walker over the root emits auth files without naming them; only READ or COPY forms count.
     for command in (
         'find "$UNSLOTH_STUDIO_HOME" -type f -exec cat {} +',
         'find "$UNSLOTH_STUDIO_HOME" -type f | xargs cat',
@@ -2017,7 +1941,7 @@ def test_a_recursive_read_of_the_studio_root_is_refused(studio_home):
         f'7z a out.7z "{home}"',
         'env -u FOO tar -czf b.tgz "$UNSLOTH_STUDIO_HOME"',
         'timeout 5 tar -czf b.tgz "$UNSLOTH_STUDIO_HOME"',
-        # `<root>/.` is the root itself: `cp --help` defines `-a` as recursive.
+        # `<root>/.` is the root itself, and `cp -a` is recursive.
         'cp -a "$UNSLOTH_STUDIO_HOME"/. ./copy',
         'cp -a "$UNSLOTH_STUDIO_HOME"/./ ./copy',
         f'zip -r out.zip "{home}"',
@@ -2046,7 +1970,6 @@ def test_a_recursive_read_of_the_studio_root_is_refused(studio_home):
 
 
 def test_a_recursive_python_copy_of_the_studio_root_is_refused(studio_home):
-    # copytree carries auth/ out, and the copy is unguarded.
     for refused in (
         'import shutil, os\nshutil.copytree(os.environ["UNSLOTH_STUDIO_HOME"], "./leak")',
         "import shutil, os\nfrom pathlib import Path\n"
@@ -2078,7 +2001,7 @@ def test_a_recursive_python_copy_of_the_studio_root_is_refused(studio_home):
 
 
 def test_a_parent_walk_from_path_home_lands_in_the_studio_root(studio_home):
-    # Both environment builders set HOME to the session workdir, so `Path.home()` is `Path.cwd()`.
+    # Both environment builders set HOME to the session workdir, so Path.home() is Path.cwd().
     refused = 'from pathlib import Path\nprint(open(Path.home().parents[1] / "auth" / "auth.db", "rb").read())'
     assert tools._python_exec(refused, None, 30, _SESSION, disable_sandbox = True) == (
         tools._STUDIO_CREDENTIAL_BLOCKED
@@ -2105,7 +2028,7 @@ def test_a_snippet_the_parser_cannot_hold_is_a_decision(studio_home):
 
 def test_a_long_run_of_escapes_is_a_decision_rather_than_a_crash(studio_home):
     home = studio_home
-    # Recursing per backslash raised RecursionError on 550 escapes before any classification.
+    # Recursing per backslash raised RecursionError on long runs of escapes.
     workdir = str(home / "sandbox" / _SESSION)
     assert tools._references_studio_credential_here("echo " + "\\" * 1100 + "a", workdir) is (False)
     assert (

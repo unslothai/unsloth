@@ -53,7 +53,7 @@ import { useT } from "@/i18n";
 
 const HF_REPO_REGEX = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
-// Module-level so the intro animation plays once per job across remounts.
+// Module-level: intro animation plays once per job across remounts.
 const animatedJobs = new Set<string>();
 
 function formatCachePath(path: string): string {
@@ -64,7 +64,6 @@ function formatCachePath(path: string): string {
 
 type Fetcher = (repoId: string) => Promise<DownloadProgressResponse>;
 
-/** Stops at `progress >= 1.0`; the bar freezes rather than disappearing, as in chat. */
 function useHfDownloadProgress(
   repoId: string | null,
   fetcher: Fetcher,
@@ -94,8 +93,7 @@ function useHfDownloadProgress(
     let finished = false;
     let interval: ReturnType<typeof setInterval> | null = null;
     let latest = EMPTY_DOWNLOAD_STATE;
-    // The tick does not wait for the request, so discard readings older than the latest; a stale one
-    // would revoke a settle and become the next baseline.
+    // Drop stale readings: one would revoke a settle and become baseline.
     let issued = 0;
     let applied = 0;
 
@@ -109,7 +107,7 @@ function useHfDownloadProgress(
         const next = downloadStateFromProgress(prog, latest);
         latest = next;
         setState({ ...next, repoId });
-        // Only a verified snapshot stops the tick; a settled row can still be waiting on files.
+        // Only a verified snapshot stops the tick; a settled row may still await files.
         if (next.completeOnDisk) {
           finished = true;
           if (interval) {
@@ -118,7 +116,7 @@ function useHfDownloadProgress(
           }
         }
       } catch {
-        // Silently swallow; bar freezes at last value (matches chat flow).
+        // Swallow; bar freezes at last value (like chat flow).
       }
     };
 
@@ -131,7 +129,7 @@ function useHfDownloadProgress(
     };
   }, [repoId, shouldPoll, fetcher]);
 
-  // Never show the old repo's Ready state while the new repo starts polling.
+  // Never show the old repo's Ready state for a new repo.
   return state.repoId === repoId ? state : EMPTY_DOWNLOAD_STATE;
 }
 
@@ -167,7 +165,7 @@ type ResourceRowProps = {
   preparation: PreparationProgress | null;
 };
 
-// The caller needs this too: the AnimatedSpan wrapper lays out a line even when the row is null.
+// AnimatedSpan wrapper lays out a line even for a null row.
 export function resourceRowHasContent(
   state: DownloadState,
   preparation: PreparationProgress | null,
@@ -175,7 +173,6 @@ export function resourceRowHasContent(
   return Boolean(preparation) || state.downloadedBytes > 0 || Boolean(state.cachePath);
 }
 
-// One row per resource: the transfer, then its preparation step once bytes stop.
 function ResourceRow({
   label,
   resourceName,
@@ -186,9 +183,9 @@ function ResourceRow({
   const stats = useTransferStats(state.downloadedBytes, state.totalBytes);
 
   if (!resourceRowHasContent(state, preparation)) return null;
-  // `settled` alone can sit below 100% when coerceCachedStateReady declined to rewrite.
+  // `settled` alone can sit below 100%.
   const isComplete = state.settled && state.percent >= 100;
-  // Gated on moving bytes, not `!settled`, since an orphaned `.incomplete` blob never settles.
+  // Not `!settled`: an orphaned `.incomplete` blob never settles.
   const preparing = state.moving ? null : preparation;
   const statusLabel = preparing
     ? preparing.title
@@ -205,7 +202,7 @@ function ResourceRow({
     showRate && state.totalBytes > 0 ? formatEta(stats.etaSeconds) : "--";
   const etaSuffix =
     etaStr !== "--" ? ` • ${t("studio.trainingStart.left", { eta: etaStr })}` : "";
-  // A stall and an orphaned blob look alike, so keep the byte line under the preparation title.
+  // Stall and orphaned blob look alike: keep bytes under preparation title.
   const sizeLabel = preparing
     ? (preparing.detail ??
       (state.settled || state.totalBytes <= 0
@@ -302,9 +299,8 @@ export function TrainingStartOverlay({
   const configuredHfToken = useHfTokenStore((s) => s.token);
   const datasetSource = useTrainingConfigStore((s) => s.datasetSource);
   const dataset = useTrainingConfigStore((s) => s.dataset);
-  // Streaming runs never fully download the dataset, so the bar would look stuck.
+  // Streaming runs never fully download the dataset: bar would look stuck.
   const datasetStreaming = useTrainingConfigStore((s) => s.datasetStreaming);
-  // Uploaded files are already on disk.
   const hfDatasetName = datasetSource === "huggingface" ? dataset : null;
   const hasStartResources = startModelName !== null;
   const useConfiguredResources = !isStarting && !hasStartResources;
@@ -325,7 +321,7 @@ export function TrainingStartOverlay({
     startFromResume && /^download/i.test(message)
       ? t("studio.trainingStart.resumingTraining")
       : message || t("studio.trainingStart.startingTraining");
-  // Resources are loaded once the loop runs; the cache scan's file subset would fake a download.
+  // Once the loop runs, the cache scan's file subset would fake a download.
   const trainingLoopStarted = hasTrainingLoopStarted(message);
   const rawModelDownload = useModelDownloadProgress(
     trainingLoopStarted ? null : modelName,
@@ -337,7 +333,7 @@ export function TrainingStartOverlay({
   );
   const modelDownload = coerceCachedStateReady(rawModelDownload);
   const datasetDownload = coerceCachedStateReady(rawDatasetDownload);
-  // The raw message: a resumed run rewrites statuses to "resuming training".
+  // Use raw message: resumed runs rewrite statuses.
   const preparationProgress = shouldShowPreparationStatus(
     phase,
     currentStep,
@@ -369,7 +365,7 @@ export function TrainingStartOverlay({
     }
   }, [jobId]);
 
-  // my-auto, not items-center, so a tall column never spills above the cancel button.
+  // my-auto, not items-center: tall columns never spill above the cancel button.
   return (
     <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center rounded-2xl bg-background/45 backdrop-blur-[1px]">
       <div className="pointer-events-auto relative my-auto flex w-[calc(860px*var(--ui-space-scale,1))] max-w-[calc(100%-2rem)] flex-col items-center">
@@ -444,7 +440,7 @@ export function TrainingStartOverlay({
           <AnimatedSpan className="my-2">
             <pre className="whitespace-pre text-muted-foreground inline-block">{`==((====))==\n   \\\\   /|\nO^O/ \\_/ \\\n\\        /\n "-____-"`}</pre>
           </AnimatedSpan>
-          {/* Direct children: Terminal sequences by child and a Fragment never reports done. */}
+          {/* Direct children only: a Fragment never reports done to Terminal. */}
           {!trainingLoopStarted && (
             <TypingAnimation duration={44}>
               {t("studio.trainingStart.preparingResources")}
@@ -463,9 +459,6 @@ export function TrainingStartOverlay({
               <AnimatedSpan className="mt-3 text-muted-foreground">
                 {t("studio.trainingStart.datasetStreaming")}
               </AnimatedSpan>
-              {/* streaming has no transfer to show, but it still tokenizes and formats. the
-                  row carries the preparation step on an empty state, so nothing implies a
-                  download. */}
               {datasetPreparation ? (
                 <AnimatedSpan className="mt-3">
                   <ResourceRow

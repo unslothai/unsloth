@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Static packed-row layout on CUDA: padding documents leave outputs and grads bit-identical; one graph per bucket."""
-
 import importlib.util
 import os
 import sys
@@ -110,7 +108,6 @@ def _offsets(lengths):
 
 
 def test_one_cuda_graph_serves_rows_with_the_same_buckets_and_matches_the_plain_layout():
-    """Rows sharing a total and count bucket replay one graph and match the plain layout bit for bit."""
     torch._dynamo.reset()
     total, bucket = 128, 8
 

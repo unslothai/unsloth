@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A split GGUF loaded by repo id: transformers downloads only `gguf_file` (the first shard). The other shards are
-fetched into the same Hub snapshot (same revision) instead of failing with "needs all N shards next to it"."""
+"""A split GGUF loaded by repo id must fetch its other shards from the same revision."""
 
 import os
 
@@ -13,8 +12,7 @@ from unsloth.models import gguf_packed  # noqa: E402
 
 @pytest.fixture(autouse = True)
 def _fresh_hub_options():
-    """Every real load sets gguf_packed._HUB_OPTIONS first; these tests call gguf_split_paths directly, so a
-    load with local_files_only = True earlier in the same xdist worker would otherwise skip the fetch."""
+    """Real loads set _HUB_OPTIONS first; reset it so an earlier local_files_only load cannot skip the fetch."""
     token = gguf_packed._HUB_OPTIONS.set((False, None))
     try:
         yield
@@ -148,3 +146,35 @@ def test_the_load_token_reaches_the_shard_fetch(tmp_path, monkeypatch):
     finally:
         gguf_packed.check_gguf_packed_request({})
     assert tokens == ["hf_private", "hf_private"]
+
+
+@pytest.mark.parametrize("tensors_in_first", [0, 5])
+def test_an_absent_part_is_named_before_the_large_downloads(
+    tmp_path, monkeypatch, tensors_in_first
+):
+    import struct
+    from types import SimpleNamespace
+
+    import huggingface_hub
+
+    calls, asked = [], []
+    folder = "UD-IQ1_S/Model-UD-IQ1_S-0000"
+
+    def get_paths_info(self, repo_id, paths, **kwargs):
+        asked.append((repo_id, paths, kwargs["revision"]))
+        return [SimpleNamespace(path = f"{folder}2-of-00003.gguf")]
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", get_paths_info)
+    absent = f"{folder}3-of-00003.gguf"
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_download(calls, fail = {absent}))
+    hub, revision, first = _snapshot(tmp_path)
+    first.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, tensors_in_first, 0))
+    with pytest.raises(FileNotFoundError, match = "missing Model-UD-IQ1_S-00003-of-00003.gguf"):
+        gguf_packed.gguf_split_paths(str(first))
+    if tensors_in_first:  # its large downloads have begun: no extra request
+        assert (len(calls), asked) == (2, [])
+    else:
+        both = [f"{folder}{i}-of-00003.gguf" for i in (2, 3)]
+        assert (calls, asked) == ([], [("org/Model-GGUF", both, revision)])

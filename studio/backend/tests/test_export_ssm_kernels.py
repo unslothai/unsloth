@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Export installs the SSM kernels a checkpoint needs before Unsloth and its modeling import, as a
-training or chat load does: setup no longer installs them, and Nemotron-H's remote modeling code
-cannot even import without mamba-ssm."""
-
 import json
 import sys
 import types
@@ -45,7 +41,7 @@ def test_a_nemotron_h_export_provisions_kernels_before_the_backend_import(monkey
 def test_a_cpu_or_mlx_export_makes_no_extra_connectivity_probe(
     monkeypatch, tmp_path, device_backend
 ):
-    # 9f5b13325 entered no "installing SSM kernels" window; an export that installs nothing must not.
+    # 9f5b13325 entered no SSM install window; an export installing nothing must not.
     order = _run_export(monkeypatch, tmp_path, {"device_backend": device_backend})
     assert ("window", "installing SSM kernels") not in order
     assert not any(step[0] == "provision" for step in order)
@@ -112,7 +108,7 @@ def _run_export(monkeypatch, tmp_path, extra_config):
     fake_export.__getattr__ = _getattr
     monkeypatch.setitem(sys.modules, "core.export.export", fake_export)
     monkeypatch.setattr(export_worker, "_handle_load", lambda *a, **k: order.append(("load",)))
-    # run_export_process configures its own process; keep that from leaking into this one.
+    # Keep run_export_process's process setup from leaking into this one.
     for key in ("TQDM_MININTERVAL", "TOKENIZERS_PARALLELISM", "PYTHONWARNINGS", "PYTHONUNBUFFERED"):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key)
@@ -135,7 +131,7 @@ def test_a_failed_required_install_stops_the_export_before_the_import(monkeypatc
     (checkpoint / "config.json").write_text(json.dumps({"model_type": "falcon_h1"}))
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
     monkeypatch.setattr(ssm_runtime, "_torch_env", lambda: {"cuda_version": "12.8"})
-    # A transformers without the native Falcon-H1 model cannot load it without mamba-ssm.
+    # Without native Falcon-H1 in transformers, loading needs mamba-ssm.
     monkeypatch.setattr(ssm_runtime, "native_modeling_available", lambda model_type: False)
     queue = _Queue()
     assert export_worker._provision_ssm_kernels(str(checkpoint), None, None, queue, "cuda") is False
@@ -192,8 +188,7 @@ def test_a_lora_export_resolves_its_base(monkeypatch, tmp_path, pinned):
 def test_mlx_cpu_and_macos_exports_install_no_cuda_kernels(
     monkeypatch, tmp_path, platform, device_backend
 ):
-    # causal-conv1d / mamba-ssm are CUDA / ROCm extensions: an MLX or CPU export never loads them,
-    # and a source build there would only delay (or fail) a valid export.
+    # causal-conv1d / mamba-ssm are CUDA / ROCm extensions that MLX and CPU never load.
     checkpoint = tmp_path / "qwen"
     checkpoint.mkdir()
     (checkpoint / "config.json").write_text(json.dumps({"model_type": "qwen3_5"}))
@@ -244,7 +239,7 @@ def test_both_export_provisioning_sites_pass_the_device_backend():
 
 @pytest.mark.parametrize("device_backend", ["xpu", None, ""])
 def test_xpu_or_unspecified_exports_install_no_cuda_kernels(monkeypatch, tmp_path, device_backend):
-    # Only a CUDA / ROCm export provisions: XPU builds none, and an unknown backend is not CUDA.
+    # XPU builds no SSM kernels, and an unknown backend is not CUDA.
     monkeypatch.setattr(export_worker.sys, "platform", "linux")
     monkeypatch.setattr(
         ssm_runtime,
@@ -252,9 +247,6 @@ def test_xpu_or_unspecified_exports_install_no_cuda_kernels(monkeypatch, tmp_pat
         lambda *a, **k: pytest.fail("no SSM kernel provisioning off CUDA / ROCm"),
     )
     assert export_worker._provision_ssm_kernels("acme/hybrid", None, None, _Queue(), device_backend)
-
-
-# ── Security gates run before any SSM kernel is provisioned ──────────────────
 
 
 class _CmdQueue:
@@ -273,6 +265,7 @@ class _Verdict:
         self.reason = "flagged pickle"
         self.model_name = "acme/evil"
         self.max_severity = "CRITICAL"
+        self.code_files = ()
 
     def blocked_message(self, _subject = "Model"):
         return "flagged CRITICAL"
@@ -290,8 +283,7 @@ def _gated_export(
     cmds = (),
     trust = True,
 ):
-    """Run the export worker with the Hub security verdicts stubbed: *malware* / *consent* say
-    whether each gate blocks, *cmds* are fed to the command loop after startup."""
+    """malware / consent say whether each gate blocks; cmds feed the command loop."""
     import contextlib
 
     monkeypatch.setattr(export_worker.sys, "platform", "linux")
@@ -371,7 +363,6 @@ def test_a_malware_blocked_export_provisions_no_kernels(monkeypatch, tmp_path):
     loaded = [r for r in queue if r.get("type") == "loaded"]
     assert loaded and loaded[0]["error_kind"] == "malware_blocked"
     assert loaded[0]["success"] is False
-    # Transformers-free preflight: no subdir scoping.
     assert order[0] == ("malware_scan", "acme/evil", ())
 
 
@@ -392,7 +383,6 @@ def test_an_untrusted_export_skips_the_consent_scan_and_provisions(monkeypatch, 
 
 
 def test_a_blocked_load_command_provisions_no_kernels(monkeypatch, tmp_path):
-    # Startup is clear; the later "load" command names a flagged checkpoint.
     order, queue = _gated_export(
         monkeypatch,
         tmp_path,
@@ -400,7 +390,7 @@ def test_a_blocked_load_command_provisions_no_kernels(monkeypatch, tmp_path):
         consent = False,
         cmds = [{"type": "load", "checkpoint_path": "acme/evil2", "trust_remote_code": True}],
     )
-    assert ("provision", "acme/evil") in order  # startup was clear
+    assert ("provision", "acme/evil") in order
     assert ("load", "acme/evil") in order
     assert ("provision", "acme/evil2") not in order
     assert ("load", "acme/evil2") not in order

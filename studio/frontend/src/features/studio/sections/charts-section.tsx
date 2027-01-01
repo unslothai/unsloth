@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { RlMetricPoint, TrainingSeriesPoint } from "@/features/training";
-import { type ReactElement, Suspense, lazy, useMemo } from "react";
+import { type ReactElement, Suspense, lazy, useMemo, useState } from "react";
+import { createRowAppender } from "./charts/append-rows";
 
 const ChartsContent = lazy(() =>
   import("./charts-content").then((module) => ({
@@ -16,22 +17,34 @@ const SKELETON_KEYS = [
   "chart-skeleton-4",
 ];
 
+const lossRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    loss: value,
+  }));
+const lrRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    lr: value,
+  }));
+const gradNormRows = () =>
+  createRowAppender(({ step, value }: TrainingSeriesPoint) => ({
+    step,
+    gradNorm: value,
+  }));
+
 interface ChartsSectionProps {
-  currentStep: number;
-  totalSteps: number;
   isTraining: boolean;
   evalEnabled: boolean;
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
-  /** GRPO runs: reward / KL / completion length per step. */
+  /** GRPO: reward / KL / completion length per step. */
   rlHistory?: RlMetricPoint[];
 }
 
 export function ChartsSection({
-  currentStep,
-  totalSteps,
   isTraining,
   evalEnabled,
   lossHistory,
@@ -40,29 +53,30 @@ export function ChartsSection({
   evalLossHistory,
   rlHistory,
 }: ChartsSectionProps): ReactElement | null {
-  const series = useMemo(
-    () => ({
-      currentStep,
-      totalSteps,
-      lossHistory: lossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-      lrHistory: lrHistory.map((point) => ({
-        step: point.step,
-        lr: point.value,
-      })),
-      gradNormHistory: gradNormHistory.map((point) => ({
-        step: point.step,
-        gradNorm: point.value,
-      })),
-      evalLossHistory: evalLossHistory.map((point) => ({
-        step: point.step,
-        loss: point.value,
-      })),
-    }),
-    [currentStep, evalLossHistory, gradNormHistory, lossHistory, lrHistory, totalSteps],
+  // One memo per history: a step redraws only charts it changes.
+  const [appendLoss] = useState(lossRows);
+  const [appendLr] = useState(lrRows);
+  const [appendGradNorm] = useState(gradNormRows);
+  const [appendEvalLoss] = useState(lossRows);
+  const lossSeries = useMemo(
+    () => appendLoss(lossHistory),
+    [appendLoss, lossHistory],
   );
+  const lrSeries = useMemo(() => appendLr(lrHistory), [appendLr, lrHistory]);
+  const gradNormSeries = useMemo(
+    () => appendGradNorm(gradNormHistory),
+    [appendGradNorm, gradNormHistory],
+  );
+  const evalLossSeries = useMemo(
+    () => appendEvalLoss(evalLossHistory),
+    [appendEvalLoss, evalLossHistory],
+  );
+  const series = {
+    lossHistory: lossSeries,
+    lrHistory: lrSeries,
+    gradNormHistory: gradNormSeries,
+    evalLossHistory: evalLossSeries,
+  };
 
   if (
     series.lossHistory.length === 0 &&

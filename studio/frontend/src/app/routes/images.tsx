@@ -10,7 +10,6 @@ export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/images",
   staticData: { titleKey: "shell.navigation.images" },
-  // ?model= (+ ?quant= exact filename, ?ggufQuant= label), loaded then cleared by the page.
   validateSearch: (
     search: Record<string, unknown>,
   ): { model?: string; quant?: string; ggufQuant?: string; item?: string } => ({

@@ -49,6 +49,16 @@ def slack_server():
     yield from _consent_server("--slack")
 
 
+@pytest.fixture(scope = "module")
+def address_server():
+    yield from _consent_server("--address-clients")
+
+
+@pytest.fixture(scope = "module")
+def strict_server():
+    yield from _consent_server("--strict-clients")
+
+
 def _consent_server(*options):
     port = _free_port()
     proc = subprocess.Popen(
@@ -66,7 +76,8 @@ def _consent_server(*options):
             time.sleep(0.2)
     else:
         proc.kill()
-        pytest.skip("OAuth fixture server did not start")
+        proc.wait(timeout = 10)
+        pytest.fail("OAuth fixture server did not start")
     yield base
     proc.kill()
     proc.wait(timeout = 10)
@@ -75,6 +86,9 @@ def _consent_server(*options):
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    # Discovery follows these, so a developer's own setting would point it away from the test's home.
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
     monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
     mcp_client._tool_cache.clear()
@@ -124,18 +138,26 @@ def _whoami(url: str, kwargs: dict) -> str:
     return mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
 
 
-def _approve(
+def _consent_redirect(
     authorization_url: str,
     base: str,
     allow: bool = True,
-) -> dict:
+) -> str:
     with httpx.Client(follow_redirects = False, timeout = 10) as client:
         consent = client.get(authorization_url).headers["location"]
         request_id = parse_qs(urlsplit(consent).query)["request"][0]
         answer = client.get(
             f"{base}/consent/answer", params = {"request": request_id, "allow": "1" if allow else "0"}
         )
-    redirect = answer.headers["location"]
+    return answer.headers["location"]
+
+
+def _approve(
+    authorization_url: str,
+    base: str,
+    allow: bool = True,
+) -> dict:
+    redirect = _consent_redirect(authorization_url, base, allow)
     assert redirect.startswith(CALLBACK)
     return {k: v[0] for k, v in parse_qs(urlsplit(redirect).query).items()}
 
@@ -394,6 +416,99 @@ def test_a_server_without_client_registration_asks_for_an_oauth_app(studio, monk
     assert "Create an OAuth app" in flow.error and "Registration failed" not in flow.error
 
 
+def test_a_server_without_registration_signs_in_with_studios_address(studio, address_server):
+    url = f"{address_server}/mcp"
+    server_id = _create(url)
+
+    async def run():
+        flow = await _start(server_id)
+        query = parse_qs(urlsplit(flow["authorization_url"]).query)
+        assert query["client_id"] == ["http://127.0.0.1:8888/"]
+        assert query["redirect_uri"] == [CALLBACK]
+        return await _finish(flow, address_server)
+
+    flow = asyncio.run(run())
+    assert flow.status == "connected" and flow.tool_count == 3
+    assert mcp_servers_db.get_server(server_id)["oauth_client_id"] is None
+    assert "(http://127.0.0.1:8888/)" in _whoami(url, _kwargs(server_id))
+
+    adapter = mcp_client._oauth(url, **_kwargs(server_id)).token_storage_adapter
+    before = asyncio.run(adapter.get_tokens())
+    asyncio.run(adapter.set_tokens(before.model_copy(update = {"expires_in": -60})))
+    assert "(http://127.0.0.1:8888/)" in _whoami(url, _kwargs(server_id))
+    assert asyncio.run(adapter.get_tokens()).access_token != before.access_token
+
+
+def test_a_local_callback_sign_in_uses_its_own_address(studio, address_server, monkeypatch):
+    url = f"{address_server}/mcp"
+
+    async def run():
+        opened = asyncio.Queue()
+        monkeypatch.setattr("webbrowser.open", opened.put_nowait)
+        connect = partial(mcp_client.list_tools_async, url, use_oauth = True, timeout = 30)
+
+        async def sign_in():
+            task = asyncio.create_task(connect())
+            link = await asyncio.wait_for(opened.get(), 20)
+            query = parse_qs(urlsplit(link).query)
+            assert query["client_id"][0] + "callback" == query["redirect_uri"][0]
+            location = await asyncio.to_thread(_consent_redirect, link, address_server)
+            async with httpx.AsyncClient(transport = httpx.AsyncHTTPTransport(retries = 5)) as client:
+                (await client.get(location)).raise_for_status()
+            assert len(await task) == 3
+            return urlsplit(location).port
+
+        async def expire(**changes):
+            adapter = mcp_client._oauth(url).token_storage_adapter
+            tokens = await adapter.get_tokens()
+            await adapter.set_tokens(tokens.model_copy(update = {"expires_in": -60, **changes}))
+
+        port = await sign_in()
+        await expire()
+        assert len(await connect()) == 3 and opened.empty()
+
+        await expire(refresh_token = "revoked")
+        with socket.create_server(("127.0.0.1", port)):
+            assert await sign_in() != port
+        await expire()
+        assert len(await connect()) == 3 and opened.empty()
+
+    asyncio.run(run())
+
+
+def test_a_server_that_refuses_studios_address_asks_for_an_oauth_app(studio, strict_server):
+    flow = asyncio.run(_run_flow(_create(f"{strict_server}/mcp")))
+    assert flow.attempts == 1
+    assert flow.status == "failed" and flow.public()["needs_client"] is True
+    assert "Create an OAuth app" in flow.error
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"client_id_metadata_document_supported": None},
+        {"registration_endpoint": "https://acme.example/register"},
+    ],
+)
+def test_studios_address_is_only_for_servers_that_take_no_registrations(
+    studio, address_server, monkeypatch, fields
+):
+    parse = oauth2.OAuthMetadata.model_validate_json
+    monkeypatch.setattr(
+        oauth2.OAuthMetadata,
+        "model_validate_json",
+        lambda content: parse(content).model_copy(update = fields),
+    )
+    monkeypatch.setattr(
+        oauth2,
+        "create_client_registration_request",
+        lambda *_: HTTP.Request("POST", f"{address_server}/register"),
+    )
+    flow = asyncio.run(_run_flow(_create(f"{address_server}/mcp")))
+    assert flow.attempts == 0
+    assert flow.status == "failed" and flow.public()["needs_client"] is True
+
+
 def test_a_signed_in_chat_keeps_one_connection_and_a_new_sign_in_replaces_it(studio, oauth_server):
     url = f"{oauth_server}/mcp"
     server_id = _create(url)
@@ -603,7 +718,7 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         "name": "files",
         "kind": "command",
         "revision": listed["cursor", "files"]["revision"],
-        "target": "npx",
+        "target": "npx fs-server",
         "auth": "oauth",
     }
     assert not any(
@@ -657,6 +772,40 @@ def test_servers_from_other_apps_are_listed_without_secrets_and_imported(
         assert refused.value.status_code == 403
     monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: False)
     assert routes.list_local_mcp_servers(current_subject = "u") == []
+
+
+def test_a_scanned_server_with_its_token_in_its_own_env_is_offered(studio, monkeypatch, tmp_path):
+    from core.inference import mcp_local_configs
+
+    header = "Authorization: Bearer ${AUTH_TOKEN}"
+    url = "https://remote.example/mcp"
+    server = {"command": "npx", "args": ["mcp-remote", url, "--header", header]}
+    (tmp_path / ".cursor").mkdir()
+    (tmp_path / ".cursor" / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"cursor": {**server, "env": {"AUTH_TOKEN": "own"}}}})
+    )
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text(
+        f"[mcp_servers.codex]\ncommand = 'npx'\nargs = {json.dumps(server['args'])}\n"
+        "env = { AUTH_TOKEN = 'own', OTHER = '1' }\n"
+    )
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising = False)
+    monkeypatch.setenv("AUTH_TOKEN", "studio")
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: True)
+
+    scan = routes.scan_local_servers(current_subject = "u")
+    assert scan["warnings"] == []
+    assert sorted(item["name"] for item in scan["servers"]) == ["codex", "cursor"]
+    for item in scan["servers"]:
+        request = routes.McpLocalImportRequest(
+            source = item["source"], names = [item["name"]], revision = item["revision"]
+        )
+        result = asyncio.run(routes.import_local_mcp_servers(request, current_subject = "u"))
+        row = mcp_servers_db.get_server(result.created[0].id)
+        assert mcp_client.parse_stdio_command(row["url"])[-1] == header
+        assert json.loads(row["headers_json"])["AUTH_TOKEN"] == "own"
+    assert routes.scan_local_servers(current_subject = "u")["servers"] == []
 
 
 def test_pasted_configs_fill_environment_references_only_for_a_local_owner(studio, monkeypatch):
@@ -2087,6 +2236,257 @@ def test_discord_bot_chat_and_access(provider_api):
     assert "turned off" in _chat(row.id, "read_messages", channel_id = "456")
 
 
+def test_discord_files_embeds_and_stickers_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import http
+
+    server = _add(
+        display_name = "Discord",
+        url = mcp_connectors.DISCORD_URL,
+        connector_id = "discord",
+        headers = {"Authorization": "Bot test-bot"},
+    ).id
+    cdn = "https://cdn.discordapp.com/attachments/456/9/q3-report.pdf?ex=6a&is=6b&hm=" + "c" * 64
+
+    def message(
+        i,
+        content = "",
+        **extra,
+    ):
+        return {
+            "id": str(i),
+            "timestamp": f"2026-12-21T10:0{i}:00+00:00",
+            "content": content,
+            "author": {"username": "bob"},
+            "attachments": [],
+            "embeds": [],
+            **extra,
+        }
+
+    report = {
+        "id": "9",
+        "filename": "q3-report.pdf",
+        "size": 182044,
+        "content_type": "application/pdf",
+        "url": cdn,
+        "proxy_url": cdn.replace("cdn.discordapp.com", "media.discordapp.net"),
+    }
+    files = message(6, attachments = [report, {**report, "id": "10", "filename": "chart.png"}])
+    build = "https://ci.example/1?sig=" + "a" * 400
+    embed = message(
+        5,
+        embeds = [
+            {
+                "type": "rich",
+                "title": "Build failed",
+                "description": "x" * 4000,
+                "url": build,
+                "color": 1,
+            }
+        ],
+    )
+    sticker = message(4, sticker_items = [{"id": "7", "name": "Wave", "format_type": 1}])
+    link = message(
+        3,
+        "see https://example.com",
+        embeds = [{"type": "link", "title": "Example", "url": "https://example.com"}],
+    )
+    text = message(2, "here is the report")
+    blank = message(1)
+    pages = {"page": [files, embed, sticker, link, text, blank]}
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path == "/api/v10/channels/456/messages":
+            provider_api.requests.append(request)
+            return http.Response(200, json = pages["page"])
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+
+    def plain(row):
+        return {**{k: row[k] for k in ("id", "timestamp", "content")}, "author": "bob"}
+
+    shown_files = [
+        {"filename": name, "content_type": "application/pdf", "size": 182044}
+        for name in ("q3-report.pdf", "chart.png")
+    ]
+    shown_embed = {
+        "title": "Build failed",
+        "description": "x" * 300,
+        "url": build,
+    }
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(files), "attachments": shown_files},
+        {**plain(embed), "embeds": [shown_embed]},
+        {**plain(sticker), "stickers": ["Wave"]},
+        plain(link),
+        plain(text),
+        plain(blank),
+    ]
+
+    pages["page"] = [files, embed, sticker, blank]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 2,
+        "messages": [
+            {**plain(files), "attachments": shown_files},
+            {**plain(embed), "embeds": [shown_embed]},
+            {**plain(sticker), "stickers": ["Wave"]},
+        ],
+    }
+
+    pages["page"] = [sticker, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 2,
+        "visible_attachments": 0,
+        "messages": [{**plain(sticker), "stickers": ["Wave"]}],
+    }
+
+    alert = message(9, embeds = [{"type": "rich", "fields": [{"name": "Status", "value": "firing"}]}])
+    poll = message(8, poll = {"question": {"text": "Lunch?"}, "answers": []})
+    chart = {"type": "rich", "image": {"url": cdn}}
+    picture = message(7, embeds = [chart, {"type": "rich", "footer": {"text": "v1"}}])
+    pages["page"] = [alert, poll, picture, blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available.",
+        "message_count": 4,
+        "visible_attachments": 0,
+        "messages": [
+            {**plain(alert), "embeds": [{"fields": "Status: firing"}]},
+            {**plain(poll), "poll": "Lunch?"},
+            {**plain(picture), "embeds": [{"type": "image"}, {"type": "rich"}]},
+        ],
+    }
+
+    sent = {"timestamp": "2026-12-20T10:00:00+00:00", "content": "see attached"}
+    forward = message(7, message_snapshots = [{"message": {**sent, "attachments": [report]}}])
+    hidden = message(6, message_snapshots = [{"message": {**sent, "content": ""}}])
+    pages["page"] = [forward, hidden]
+    raw = _chat(server, "read_messages", channel_id = "456")
+    assert "hm=" not in raw and "discordapp" not in raw
+    assert json.loads(raw) == [
+        {**plain(forward), "forwarded": [{**sent, "attachments": shown_files[:1]}]},
+        plain(hidden),
+    ]
+
+    pages["page"] = [blank]
+    assert json.loads(_chat(server, "read_messages", channel_id = "456")) == {
+        "notice": "No text available. Check Message Content Intent and Read Message History.",
+        "message_count": 1,
+        "visible_attachments": 0,
+        "before": "1",
+    }
+
+
+def test_telegram_files_and_media_reach_the_model(provider_api, monkeypatch):
+    from .fixtures.mcp_provider_api import TELEGRAM_TOKEN, http
+
+    server = _add(
+        display_name = "Telegram",
+        url = mcp_connectors.TELEGRAM_URL,
+        connector_id = "telegram",
+        headers = {"Authorization": "Bot " + TELEGRAM_TOKEN},
+    ).id
+    file = {"file_id": "BQACAgQAAxkBAAIBB2", "file_unique_id": "AgADdQ", "file_size": 48213}
+    pdf = {**file, "file_name": "invoice_march.pdf", "mime_type": "application/pdf"}
+    gif = {**file, "file_name": "cat.mp4", "mime_type": "video/mp4", "duration": 3}
+    song = {"duration": 201, "performer": "Nina", "title": "Song", "file_name": "s.mp3"}
+    sizes = [{**file, "width": 90, "height": 67}, {**file, "width": 1280, "height": 960}]
+    place = {"latitude": 52.52, "longitude": 13.4}
+    shown_pdf = {"type": "document", "file_name": "invoice_march.pdf"}
+    kinds = [
+        ({"text": "hi, sending the invoice now"}, None),
+        ({"document": pdf}, shown_pdf),
+        ({"document": pdf, "caption": "March"}, shown_pdf),
+        ({"photo": sizes}, {"type": "photo"}),
+        ({"photo": sizes, "caption": "the receipt"}, {"type": "photo"}),
+        ({"voice": {**file, "duration": 7}}, {"type": "voice", "duration": 7}),
+        (
+            {"video": {**file, "duration": 12, "width": 640, "file_name": "demo.mp4"}},
+            {"type": "video", "file_name": "demo.mp4", "duration": 12},
+        ),
+        (
+            {"video_note": {**file, "length": 240, "duration": 5}},
+            {"type": "video_note", "duration": 5},
+        ),
+        ({"audio": {**file, **song}}, {"type": "audio", **song}),
+        (
+            {"animation": {**gif, "width": 320}, "document": gif},
+            {"type": "animation", "file_name": "cat.mp4", "duration": 3},
+        ),
+        (
+            {"sticker": {**file, "type": "regular", "emoji": "👍"}},
+            {"type": "sticker", "emoji": "👍"},
+        ),
+        (
+            {"contact": {"phone_number": "+15550100", "first_name": "Cy", "user_id": 5}},
+            {"type": "contact", "first_name": "Cy", "phone_number": "+15550100"},
+        ),
+        ({"location": {**place, "horizontal_accuracy": 9.5}}, {"type": "location", **place}),
+        (
+            {
+                "venue": {"location": place, "title": "HQ", "address": "1 Main St"},
+                "location": place,
+            },
+            {"type": "venue", "title": "HQ", "address": "1 Main St"},
+        ),
+        (
+            {"poll": {"id": "9", "question": "Lunch?", "options": [{"text": "Yes"}]}},
+            {"type": "poll", "question": "Lunch?"},
+        ),
+        (
+            {"checklist": {"title": "Launch", "tasks": [{"id": 1, "text": "Ship"}]}},
+            {"type": "checklist", "title": "Launch"},
+        ),
+        (
+            {"game": {"title": "Chess", "description": "d", "photo": sizes}},
+            {"type": "game", "title": "Chess"},
+        ),
+        ({"paid_media": {"star_count": 5, "paid_media": []}}, {"type": "paid_media"}),
+        ({"story": {"chat": {"id": 1, "type": "private"}, "id": 3}}, {"type": "story"}),
+    ]
+    chat = {"id": 4242, "type": "private", "first_name": "Ann", "username": "ann_l"}
+    updates = [
+        {
+            "update_id": i,
+            "message": {"message_id": i, "date": i, "chat": chat, "from": chat, **body},
+        }
+        for i, (body, _) in enumerate(kinds, 1)
+    ]
+    original = provider_api.handle
+
+    def handle(request):
+        if request.url.path.endswith("/getUpdates"):
+            return http.Response(200, json = {"ok": True, "result": updates})
+        return original(request)
+
+    monkeypatch.setattr(provider_api, "handle", handle)
+    assert asyncio.run(routes.refresh_mcp_server_tools(server, current_subject = "u")).ok
+    raw = _chat(server, "read_messages", limit = 50)
+    assert "file_id" not in raw and "BQACAgQAAxkBAAIBB2" not in raw and TELEGRAM_TOKEN not in raw
+    rows = json.loads(raw)[::-1]
+    shown_chat = {k: chat[k] for k in ("id", "type", "username", "first_name")}
+    for i, (row, (body, attachment)) in enumerate(zip(rows, kinds, strict = True), 1):
+        expected = {
+            "message_id": i,
+            "date": i,
+            "chat": shown_chat,
+            "from": "ann_l",
+            "text": body.get("text") or body.get("caption") or "",
+        }
+        if attachment:
+            expected["attachments"] = [attachment]
+        assert row == expected
+    assert list(rows[0]) == ["message_id", "date", "chat", "from", "text"]
+
+
 @pytest.mark.parametrize("cancel_first", [False, True])
 def test_telegram_cancelling_one_reader_keeps_the_other_polling(monkeypatch, cancel_first):
     from core.inference.mcp_providers import _Telegram
@@ -2307,6 +2707,152 @@ def test_provider_file_previews():
     assert asyncio.run(extract(b"hello", 2)) == {"text": "llo", "next_offset": None}
     with pytest.raises(ValueError):
         asyncio.run(extract(b"\x00", 0))
+
+
+def test_dropbox_office_file_is_parsed_once_for_all_its_parts(provider_api, monkeypatch):
+    import io
+    import zipfile
+    from collections import OrderedDict
+    from core.inference import mcp_provider_files as files, tools
+    from .fixtures.mcp_provider_api import http
+
+    def workbook(word):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            cells = "".join(
+                f'<c r="A{n}" t="inlineStr"><is><t>{word} {n}</t></is></c>' for n in range(1, 4001)
+            )
+            archive.writestr("xl/worksheets/sheet1.xml", f"<worksheet>{cells}</worksheet>")
+        return data.getvalue()
+
+    server = _provider_row("dropbox")
+    asyncio.run(_provider_login(server, provider_api))
+    original = provider_api.handle
+    content, status, downloads, parses = workbook("first"), 200, [], []
+
+    def handle(request):
+        if request.url.path.endswith("/files/download"):
+            downloads.append(request)
+            return http.Response(status, content = content)
+        return original(request)
+
+    office_text = files._office_text
+    monkeypatch.setattr(provider_api, "handle", handle)
+    monkeypatch.setattr(files, "_office_text", lambda a: parses.append(1) or office_text(a))
+    monkeypatch.setattr(tools, "_WEB_PDF_TEXTS", OrderedDict())
+
+    def read(offset = 0):
+        return json.loads(_chat(server, "read_file", path = "/book.xlsx", offset = offset))
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = read(offset)
+        text, offset, reads = text + part["text"], part["next_offset"], reads + 1
+    assert text == "sheet1\n" + "".join(f"A{n} first {n}\n" for n in range(1, 4001))
+    # Dropbox decides on every part whether this account may still read the file.
+    assert reads > 3 and len(downloads) == reads and len(parses) == 1
+    status = 403
+    assert "Access denied" in _chat(server, "read_file", path = "/book.xlsx", offset = 0)
+    status, content = 200, workbook("second")
+    assert "A1 second 1" in read()["text"] and len(parses) == 2
+    for n in range(tools._WEB_PDF_TEXTS_MAX + 1):
+        content = workbook(f"file{n}")
+        assert f"A1 file{n} 1" in read()["text"]
+    assert len(tools._WEB_PDF_TEXTS) == tools._WEB_PDF_TEXTS_MAX
+
+
+def test_an_unreadable_office_file_fails_on_every_read():
+    import io
+    import zipfile
+    from core.inference import mcp_provider_files as files
+
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("ppt/presentation.xml", "<p/>")
+    for _ in range(2):
+        with pytest.raises(ValueError, match = "Could not read the file"):
+            asyncio.run(files.extract(data.getvalue(), 0))
+
+
+def test_provider_pdf_reads_pages_past_the_web_fetch_cap(monkeypatch):
+    import fitz
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    parses = []
+    real = parsers.parse_pdf_bytes
+    monkeypatch.setattr(
+        parsers,
+        "parse_pdf_bytes",
+        lambda *a, **k: parses.append(k["first_page"]) or real(*a, **k),
+    )
+
+    doc = fitz.open()
+    for n in range(1, 61):
+        doc.new_page().insert_text((72, 72), [f"Key fact #{n}."] * 30)
+    data = doc.tobytes()
+    doc.close()
+
+    text, offset, reads = "", 0, 0
+    while offset is not None:
+        part = asyncio.run(extract(data, offset))
+        if not reads:
+            assert parses == [0]
+        text += part["text"]
+        offset = part["next_offset"]
+        reads += 1
+    assert reads > 1 and parses == [0, 50]
+    assert all(f"## Page {n}\n" in text and f"Key fact #{n}." in text for n in (1, 50, 51, 60))
+    assert "capped" not in text
+
+    doc = fitz.open()
+    for _ in range(51):
+        doc.new_page()
+    scanned = doc.tobytes()
+    doc.close()
+    assert asyncio.run(extract(scanned, 0)) == {
+        "text": "(PDF contains no extractable text)",
+        "next_offset": None,
+    }
+
+
+def test_provider_pdf_without_text_parses_few_batches_and_stops(monkeypatch):
+    import threading
+    from core.inference.mcp_provider_files import extract
+    from core.rag import parsers
+
+    batches = []
+
+    def blank(data, *, first_page, max_pages):
+        batches.append((first_page, max_pages))
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", blank)
+    asyncio.run(extract(b"%PDF-blank", 0))
+    assert len(batches) < 10
+    assert all(a + n == b for (a, n), (b, _) in zip(batches, batches[1:]))
+    assert sum(batches[-1]) >= 5000
+
+    started, release, parses = threading.Event(), threading.Event(), []
+
+    def slow(data, *, first_page, max_pages):
+        parses.append(first_page)
+        started.set()
+        release.wait(10)
+        return [], 5000
+
+    monkeypatch.setattr(parsers, "parse_pdf_bytes", slow)
+
+    async def stop():
+        task = asyncio.create_task(extract(b"%PDF-stopped", 0))
+        await asyncio.to_thread(started.wait, 10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+    asyncio.run(stop())
+    assert parses == [0]
 
 
 @pytest.mark.parametrize("managed", [False, True])
@@ -2707,6 +3253,54 @@ def test_claude_projects_can_share_a_name_and_oauth_endpoint(studio, tmp_path, m
         assert card["source"] not in {c["source"] for c in scan()}
     assert len({r["display_name"] for r in mcp_servers_db.list_servers()}) == 3
     assert not scan()
+
+
+@pytest.mark.parametrize(
+    "present, found",
+    [
+        (["data"], "data"),
+        (["package"], "package"),
+        (["store-data"], "store-data"),
+        (["store-package"], "store-package"),
+        (["roaming"], "roaming"),
+        (["package", "roaming"], "package"),
+        (["data", "package", "roaming"], "data"),
+        (["store-data", "store-package", "roaming"], "store-data"),
+        (["store-data", "package"], "store-data"),
+        (["empty data", "package", "roaming"], None),
+        (["empty data", "store-data"], "store-data"),
+        (["empty package", "roaming"], "roaming"),
+        ([], None),
+    ],
+)
+def test_claude_desktop_servers_are_found_in_every_windows_install(
+    tmp_path, monkeypatch, present, found
+):
+    from core.inference import mcp_local_configs
+
+    folders = {
+        "data": tmp_path / "Local/Claude-Data/Claude_pzs8sxrjxfjjc",
+        "package": tmp_path / "Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude",
+        "store-data": tmp_path / "Local/Claude-Data/AnthropicPBC.Claude_fnn82j28hfe8t",
+        "store-package": tmp_path
+        / "Local/Packages/AnthropicPBC.Claude_fnn82j28hfe8t/LocalCache/Roaming/Claude",
+        "roaming": tmp_path / "Roaming/Claude",
+    }
+    monkeypatch.setattr(mcp_local_configs.sys, "platform", "win32")
+    monkeypatch.setattr(mcp_local_configs.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    for name in present:
+        folders[name.removeprefix("empty ")].mkdir(parents = True)
+        if name.startswith("empty "):
+            continue
+        (folders[name] / "claude_desktop_config.json").write_text(
+            json.dumps({"mcpServers": {name: {"url": f"https://{name}.example/mcp"}}})
+        )
+    warnings = []
+    text = mcp_local_configs.read_sources(warnings).get("claude-desktop")
+    assert (list(json.loads(text)["mcpServers"]) if text else []) == ([found] if found else [])
+    assert not warnings
 
 
 def test_local_profiles_auth_and_mid_probe_change(studio, tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Multi-GPU selection, memory estimate and device_map logic, tested with all hardware mocked."""
 
 import os

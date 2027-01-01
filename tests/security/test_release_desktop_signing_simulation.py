@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs extracted signing steps under pwsh; a change that stops failing closed is caught"""
-
 import functools
 import hashlib
 import http.server
@@ -19,14 +17,13 @@ from unsloth_pwsh_runner import run_pwsh
 from windows_console_stub import console_stub_bytes
 
 
-# Only PATHEXT maps a bare name onto the `.exe` the verify step insists on, so checks needing a *passing* resolution are
-# skipped off Windows rather than faked. The rejecting direction is platform neutral and runs everywhere.
+# Only Windows PATHEXT maps a bare name onto the .exe the verify step insists on.
 needs_pathext = pytest.mark.skipif(
     sys.platform != "win32",
     reason = "needs Windows PATHEXT resolution to map a bare name onto the .exe",
 )
 
-# Opt in, so an offline or rate limited run does not fail on what the digest already pins.
+# Opt in, so an offline or rate limited run does not fail.
 needs_network = pytest.mark.skipif(
     not os.environ.get("UNSLOTH_NETWORK_TESTS"),
     reason = "set UNSLOTH_NETWORK_TESTS=1 to fetch the pinned release asset",
@@ -70,7 +67,6 @@ def write_step_script(directory, name, filename):
 
 
 def run_step(script, env):
-    """Invoke a step script the way the runner does and return (code, output)."""
     full = {**os.environ, **env}
     # An interpreter aborting at startup would look like a step failing closed.
     result = run_pwsh(
@@ -182,7 +178,7 @@ def test_other_platform_integrity_paths_are_untouched():
 
 
 def test_the_install_step_never_interpolates_workflow_expressions():
-    # `${{ }}` in a run body is a shell-injection surface; the pinned values go through `env:`.
+    # `${{ }}` in a run body is a shell-injection surface; pinned values go through `env:`.
     body = step("Install trusted-signing-cli")["run"]
     assert "${{" not in body
 
@@ -285,7 +281,6 @@ def test_a_dead_host_fails_the_release(sandbox):
 
 
 def test_an_empty_digest_pin_cannot_pass(sandbox, asset_server):
-    # A cleared or mistyped pin must not degrade into "accept anything".
     url, _ = asset_server
     code, out = run_step(sandbox["install"], install_env(sandbox, url, ""))
     assert code != 0
@@ -301,7 +296,7 @@ def _fake_on_path(directory, name, script):
 
 
 def _real_exe_on_path(directory, source):
-    """A shebang script cannot stand in, since PATHEXT resolves a bare name only to a real .exe."""
+    """A shebang script cannot stand in: PATHEXT resolves a bare name only to a real .exe."""
     directory.mkdir(parents = True, exist_ok = True)
     target = directory / "trusted-signing-cli.exe"
     shutil.copy2(source, target)
@@ -313,7 +308,6 @@ def _path_with(*directories):
 
 
 def test_verify_rejects_a_binary_that_was_never_digest_checked(sandbox, tmp_path):
-    # The rust-cache scenario: an identically named copy earlier on PATH that no digest gate saw.
     decoy_dir = tmp_path / "cargo_bin"
     _fake_on_path(
         decoy_dir, "trusted-signing-cli", '#!/bin/sh\necho "trusted-signing-cli 0.10.0"\n'
@@ -351,8 +345,7 @@ def test_verify_fails_when_the_binary_cannot_start(sandbox):
 
 @needs_pathext
 def test_verify_fails_when_the_binary_exits_non_zero(sandbox):
-    # A pip-style launcher that starts and exits 3, not a renamed System32 tool: a Microsoft
-    # binary at trusted-signing-cli.exe is an AV heuristic.
+    # Not a renamed System32 tool: a Microsoft binary named trusted-signing-cli.exe is an AV heuristic.
     stub = console_stub_bytes(3)
     if stub is None:
         pytest.skip("no distlib console launcher to build a runnable stub from")
@@ -400,7 +393,7 @@ def test_an_unverified_copy_ahead_on_path_is_rejected(sandbox, tmp_path):
 
 
 def test_the_install_step_publishes_its_directory_for_path_prepending(sandbox, asset_server):
-    # $GITHUB_PATH prepends, so publishing the install dir is what puts the verified copy ahead of ~/.cargo/bin.
+    # $GITHUB_PATH prepends, which puts the verified copy ahead of ~/.cargo/bin.
     url, handler = asset_server
     assert run_step(sandbox["install"], install_env(sandbox, url, good_digest(handler)))[0] == 0
     published = sandbox["github_path"].read_text().strip()

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FSDP2 plan's AdamW4bit state price equals what AdamW4bit allocates on each rank's shard after a step: a
-weight above min_4bit_numel whose shard is below it still gets 4-bit state (the full weight picks the bits)."""
-
 import importlib.util
 import multiprocessing
 import os

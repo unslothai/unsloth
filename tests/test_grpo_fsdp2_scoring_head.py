@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO old / ref scoring under FSDP2 must project with the output head the forward gathered.
-
-Runs the shipped head lookup and padded scoring loop of ``_get_per_token_logps_and_entropies`` on two
-gloo ranks after a training step has resharded the model. A head captured before the scoring forward is
-still the sharded DTensor ("aten.mm.default got mixed torch.Tensor and DTensor").
-"""
-
 from __future__ import annotations
 
 import ast
@@ -34,12 +27,11 @@ from _grpo_dispatch_source import load_dispatch_helpers, load_padded_loop_source
 _SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl_replacements.py"
 
 VOCAB, HIDDEN, BATCH, SEQ, LOGITS_TO_KEEP = 17, 8, 2, 9, 3
-# A pytree node like transformers' ModelOutput: FSDP2 registers its backward hooks through it.
+# A pytree node like ModelOutput, since FSDP2 registers backward hooks through it.
 CausalLMOutput = collections.namedtuple("CausalLMOutput", "logits")
 
 
 def _head_setup_source():
-    """Statements from the output head lookup up to the truncated-support block, in source order."""
     text = _SOURCE_PATH.read_text(encoding = "utf-8")
     (function,) = [
         node
@@ -105,8 +97,6 @@ def _raw_log_softmax(
 
 
 class TinyCausalLM(torch.nn.Module):
-    """Returns hidden states as ``.logits`` while scoring, like Unsloth's generated forwards."""
-
     def __init__(self):
         super().__init__()
         self.embed = torch.nn.Embedding(VOCAB, HIDDEN)
@@ -145,7 +135,7 @@ def _worker(rank, port, separate_head, setup_source, loop_source, errors):
         from torch.distributed.device_mesh import init_device_mesh
         from torch.distributed.fsdp import fully_shard
 
-        # Default mesh follows CUDA when visible, moving the model off the CPU inputs.
+        # The default mesh follows visible CUDA, moving the model off the CPU inputs.
         mesh = init_device_mesh("cpu", (2,))
         torch.manual_seed(0)
         model = TinyCausalLM()
@@ -185,6 +175,7 @@ def _worker(rank, port, separate_head, setup_source, loop_source, errors):
             ],
             "logits_to_keep": LOGITS_TO_KEEP,
             "max_left_pad": 0,
+            "kwargs": {},
             "multiplier": 1,
             "logit_scale_multiply": 0.0,
             "logit_scale_divide": 0.0,

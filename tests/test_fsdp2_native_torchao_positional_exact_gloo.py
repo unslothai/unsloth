@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Positional optimizer.pt on torchao AdamW8bit/4bit, native FSDP2: exact codes and scales (requantizing moves them)."""
+"""Codes and scales must load exactly: requantizing moves them."""
 
 import multiprocessing
 import os

@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Truthful first-step milestones shared by SFT, vision, audio, decision and embedding callbacks."""
-
 STARTING = "Starting training loop..."
 ACTIVE = "Training in progress..."
 WAITING_FOR_LOSS = "First training step finished. Waiting for the first loss measurement..."
 
 
 def retire_substep_hook(callback) -> None:
-    """After the first optimizer step a callback's substep_end milestones are done. Core's layer-major gradient
-    accumulation (offload_layers) runs no window while any callback defines on_substep_end, so the instance gets
-    TrainerCallback's no-op in its place; on_train_begin puts the class method back with restore_substep_hook."""
+    """After the first optimizer step, use the base no-op: an on_substep_end override stops offload_layers windows."""
     import types
 
     from transformers import TrainerCallback

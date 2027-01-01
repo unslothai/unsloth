@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""HTML constructs the fast copy path is proven against, grouped as answered, refused or no-copy."""
-
 from __future__ import annotations
 
-# A 1x1 GIF left unclosed so a caller appends its own `alt="..."`.
+# Unclosed 1x1 GIF tag, so a caller appends `alt`.
 IMG = '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" '
 
 CONSTRUCTS = {
@@ -17,7 +15,7 @@ CONSTRUCTS = {
     "img_alt_empty": f'<p>{IMG}alt=""></p>',
     "img_no_alt": f"<p>{IMG}></p>",
     "img_alt_inline": f'<p>before{IMG}alt="Tool result 1">after</p>',
-    # An image the native iterator skips: inserting its alt text would add text the clipboard lacks.
+    # The native iterator skips these images, so adding their alt text would add text.
     "img_alt_display_none": f'<p>before {IMG}alt="SVG preview" style="display:none"> after</p>',
     "img_alt_hidden": f'<p>before {IMG}alt="SVG preview" style="visibility:hidden"> after</p>',
     "img_alt_unselectable": f'<p>before {IMG}alt="SVG preview" style="user-select:none"> after</p>',
@@ -48,14 +46,10 @@ CONSTRUCTS = {
     "collapse_ws": "<p>trailing   whitespace   collapse</p>",
 }
 
-#: The only constructs the serialiser is allowed to refuse on a mapped engine. Everything else
-#: must be answered AND must match the clipboard byte for byte.
 MUST_REFUSE = frozenset({"input_text", "input_password", "input_checkbox", "textarea", "select"})
 
-#: Constructs where the engine copies nothing, so there is no clipboard to compare.
 NO_COPY = frozenset({"user_select_none", "display_none", "visibility_hidden"})
 
-# A selection wholly inside a transformed element needs the element itself in scope.
 INSIDE_SCOPE = {
     "inside a transformed span": (
         '<p><span style="text-transform:uppercase" id="t">transformed heading</span></p>',

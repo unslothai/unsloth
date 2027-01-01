@@ -15,7 +15,7 @@ import {
 export const CHAT_IMPORT_ACCEPT = ".json,.jsonl,.ndjson,.csv,.md,.markdown,.zip";
 
 export interface ChatImportTarget {
-  projectId: string | null;
+  projectId?: string | null;
   sectionId?: string;
   name?: string;
 }
@@ -27,7 +27,7 @@ export async function runChatImport(source: ImportSource, target: ChatImportTarg
   const toastId = toast.loading("Importing chats...");
   try {
     const threadIds: string[] = [];
-    const { imported, failed } = await importConversationsFromSource(
+    const { imported, failed, updated = 0, unchanged = 0 } = await importConversationsFromSource(
       source,
       target.projectId,
       {
@@ -40,8 +40,14 @@ export async function runChatImport(source: ImportSource, target: ChatImportTarg
         },
       },
     );
+    const known =
+      updated > 0
+        ? `${updated} of the chats already here got new messages.`
+        : unchanged > 0
+          ? "These chats are already in Unsloth, with nothing new to add."
+          : undefined;
     if (imported === 0 && failed === 0) {
-      toast.info("No conversations found in file.", { id: toastId });
+      toast.info(known ?? "No conversations found in file.", { id: toastId });
       return;
     }
     if (imported === 0) {
@@ -69,10 +75,6 @@ export async function runChatImport(source: ImportSource, target: ChatImportTarg
   } finally {
     running = false;
   }
-}
-
-export function isChatImportRunning(): boolean {
-  return running;
 }
 
 export async function pickAndImportChats(target: ChatImportTarget): Promise<void> {

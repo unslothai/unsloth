@@ -13,7 +13,7 @@ export interface RepairRecommendation {
 
 type Translate = (key: never, values?: Record<string, string>) => string;
 
-/** The hint under the Repair row, or null when nothing is recommended or the reason is unknown. */
+/** Null for no recommendation or unknown reason. */
 export function repairRecommendationText(
   rec: RepairRecommendation | null | undefined,
   t: Translate,

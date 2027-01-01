@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The race measures batch size 3, and a seeded request joins only at sizes measured seeded-exact."""
-
 from __future__ import annotations
 
 import sys
@@ -82,7 +80,7 @@ def test_a_three_row_race_runs_and_promotes_a_real_win():
 
 
 def test_a_graphed_three_row_win_never_claims_a_batch_graph_that_was_not_recorded():
-    """Graphs exist only at BATCH_GRAPH_SIZES (2, 4), so a size-3 verdict serves only via the eager arm."""
+    """Graphs exist only at BATCH_GRAPH_SIZES (2, 4), so size 3 serves only via the eager arm."""
     handle = types.SimpleNamespace(
         cache = {"k2": object(), "k4": object()},
         _batched = {"k2": 2, "k4": 4},
@@ -122,7 +120,7 @@ def test_a_streamed_load_names_the_sizes_a_seeded_request_may_join_at(monkeypatc
 
 
 def test_a_seeded_size_must_also_pass_the_quality_gate(monkeypatch):
-    # Bit-exact rows would pass the gate alone; switch that off so a seeded size needs a G2c verdict.
+    # Bit-exact rows pass the gate alone; off, so a seeded size needs a G2c verdict.
     monkeypatch.setenv(quality.BIT_EXACT_ENV, "0")
     streamed = _engine(offload_policy = "sequential", device_name = CARD)
     _verdicts(monkeypatch, {2: dict(EXACT, arm = "batched")})
@@ -138,7 +136,7 @@ def test_a_stored_seeded_quality_verdict_admits_a_neighbour_exact_size(monkeypat
     monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path, size = None: False)
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset()
     monkeypatch.setattr(quality, "seeded_quality_ok", lambda state, path, size = None: True)
-    # same per-size rule as coalesce_seeded_ok: a G2c verdict with ``seeded`` admits a neighbour-exact win
+    # A G2c verdict with `seeded` admits a neighbour-exact win.
     assert streamed.coalesce_seeded_sizes(1024, 1024, 4.0, 1) == frozenset({2})
 
 

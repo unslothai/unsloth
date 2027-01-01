@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The fused Wan kernels take the sequence length L unspecialized: L only splits the row id into (sample, token), so
-a new resolution or clip length whose L % 16 differs reuses the binary instead of compiling another. CPU only (the
-kernels are built, not launched)."""
-
 from __future__ import annotations
 
 import inspect
@@ -47,7 +43,7 @@ def test_length_is_not_specialized(kernels):
     assert _unspecialized(ks["modnorm"]) == ["L"]
     assert _unspecialized(ks["gate_residual"]) == ["L"]
     assert _unspecialized(ks["rope"]) == ["L"]
-    # D bounds the vectorized hidden axis and the strides set load alignment: those stay specialized
+    # D and the strides stay specialized for vectorization.
     assert _unspecialized(ks["affine_norm"]) == []
 
 

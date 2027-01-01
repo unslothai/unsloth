@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 unified editing: the reference / edit dispatch, image order and alpha, output
-geometry, count limits and the localized-edit layers, against the real generate() with a pipeline
-double whose signature matches QwenImage21Pipeline's."""
+"""The pipeline double's signature must match QwenImage21Pipeline's."""
 
 from __future__ import annotations
 
@@ -19,6 +17,7 @@ from core.inference.diffusion import DiffusionBackend, _compile_shape_dims
 from core.inference.diffusion_families import detect_family, default_generation_params
 from core.inference.diffusion_memory import estimate_image_runtime_mib
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401
     _FakeImage,
     _FakePipe,
@@ -29,7 +28,7 @@ from .test_diffusion_backend import (  # noqa: F401
 
 
 class _Fake21Pipe(_FakePipe):
-    """QwenImage21Pipeline's call signature: ``image`` list, explicit size, ``output_resolution``."""
+    """Signature must match QwenImage21Pipeline's."""
 
     def __call__(
         self,
@@ -66,7 +65,7 @@ class _Fake21Pipeline:
 
 
 def _images(call) -> list:
-    """The ``image`` argument as a list: one image goes to the pipeline bare, as upstream accepts."""
+    """One image goes to the pipeline bare, as upstream accepts."""
     image = call["image"]
     return image if isinstance(image, list) else [image]
 
@@ -90,7 +89,7 @@ def backend21(fake_runtime, tmp_path):
 
     diffusers.QwenImage21Pipeline = _Fake21Pipeline
     diffusers.QwenImage21Transformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, family_override = "qwen-image-2.1")
     return backend
@@ -104,7 +103,7 @@ def _flux2(fake_runtime, tmp_path):
     diffusers.Flux2KleinPipeline = _FakePipeline
     diffusers.Flux2KleinInpaintPipeline = _FakeInpaintPipeline
     diffusers.Flux2Transformer2DModel = _FakeTransformer
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, family_override = "flux.2-klein")
     return backend
@@ -235,8 +234,8 @@ def test_omitted_size_matches_image_1_not_the_last_reference(backend21):
         reference_images = [_png(size = (100, 400))],
     )
     call = backend21._state.pipe.last_kwargs
-    # 3:2 at the 1024 area on the 32 px grid, as upstream's calculate_dimensions rounds it.
-    assert (call["width"], call["height"]) == (1248, 832)
+    # 3:2 at the processor's 512 area; 1024 rounds to the 32 px grid as upstream's calculate_dimensions does.
+    assert (call["width"], call["height"]) == (640, 416)
     assert cond.match_source_size(detect_family("Qwen/Qwen-Image-2.1"), (300, 200), 1024) == (
         1248,
         832,
@@ -248,7 +247,7 @@ def test_unified_edit_registers_the_requested_shape_not_the_source(backend21):
     src = Image.new("RGBA", (96, 64))
     assert _compile_shape_dims("edit", src, 1024, 768, fam) == (1024, 768)
     kontext = detect_family("black-forest-labs/FLUX.1-Kontext-dev")
-    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1248, 832)
+    assert _compile_shape_dims("edit", src, 1024, 768, kontext) == (1024, 768)
 
 
 @pytest.mark.parametrize("extras,ok", [(0, True), (3, True), (9, True), (10, False)])
@@ -479,14 +478,12 @@ def test_condition_images_count_toward_working_memory():
     four = estimate_image_runtime_mib(
         width = 1024, height = 1024, condition_pixels = int(4 * 1024 * 1024 * weight)
     )
-    # Measured: about 2.5 GiB per 1024-square reference on top of the output's own.
+    # About 2.5 GiB per 1024-square reference on top of the output's own.
     assert 4 * 2400 <= four - base <= 4 * 2900
 
 
 def test_offloaded_vision_tower_builds_position_embeddings_on_the_compute_device():
-    """Under leaf-level group offload Qwen3-VL read ``pos_embed.weight.device`` while the weight was
-    still on the CPU, so every image-conditioned call on a streamed encoder died with a device
-    mismatch. The pin moves the result to ``grid_thw``'s device, per instance."""
+    """Qwen3-VL under leaf-level group offload read pos_embed.weight.device while the weight was on CPU."""
     from core.inference.diffusion_memory import _pin_vision_embedding_device
 
     class _Out:
@@ -518,8 +515,7 @@ def test_offloaded_vision_tower_builds_position_embeddings_on_the_compute_device
     [((4096, 256), 512), ((256, 4096), 512), ((20000, 10), 1024), ((4096, 256), 2048)],
 )
 def test_an_elongated_source_matches_to_a_size_the_request_accepts(source, resolution):
-    """4096x256 at the 512 tier rounded to 2048x128, which the API refuses (both sides >= 256).
-    The short side now stays at the minimum and the long side is capped at the family's bound."""
+    """The short side stays at the 256 minimum and the long side is capped at the family's bound."""
     for name in ("Qwen/Qwen-Image-2.1", "Tongyi-MAI/Z-Image-Turbo"):
         fam = detect_family(name)
         w, h = cond.match_source_size(fam, source, resolution)

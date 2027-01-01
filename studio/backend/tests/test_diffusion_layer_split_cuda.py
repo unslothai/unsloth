@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A layer split on two real CUDA cards against one card, bitwise. Skipped below two cards."""
-
 from __future__ import annotations
 
 import pytest
 import torch
 
 from core.inference import diffusion_layer_split as ls
+
+import test_diffusion_layer_split as small
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2, reason = "needs two CUDA cards"
@@ -127,7 +127,7 @@ def _flux2():
     flux2 = pytest.importorskip("diffusers.models.transformers.transformer_flux2")
     from diffusers.hooks._helpers import TransformerBlockMetadata, TransformerBlockRegistry
 
-    # The metadata diffusers main registers (Studio's pin); older releases ship FLUX.2 without it.
+    # diffusers main (Studio's pin) registers this metadata; older releases lack it for FLUX.2.
     for cls, hidden, encoder in (
         (flux2.Flux2TransformerBlock, 1, 0),
         (flux2.Flux2SingleTransformerBlock, 0, None),
@@ -161,7 +161,7 @@ def _flux2():
 
 
 class _CachePipe:
-    """A denoise loop that opens the cache context the way diffusers' pipelines do (FBCache reads it)."""
+    """Opens the cache context as diffusers pipelines do; FBCache reads it."""
 
     def __init__(self, transformer):
         self.transformer = transformer
@@ -184,7 +184,7 @@ class _CachePipe:
 
 
 def _fb_steps():
-    """Near-identical inputs (the cache skips) with one large jump in the middle (it computes again)."""
+    """Near-identical inputs (cache skips) with one large jump (computes again)."""
     g = torch.Generator().manual_seed(2)
     x0 = torch.randn(1, 64, 16, generator = g)
     jump = torch.randn(1, 64, 16, generator = g)
@@ -225,7 +225,6 @@ def _count_skips(monkeypatch):
 
 
 def test_first_block_cache_on_a_flux2_split_matches_one_card_bitwise(monkeypatch):
-    """FBCache with the head block on card 0 and the single-stream tail on card 1: same skips, same outputs."""
     from core.inference import diffusion_cache as dc
 
     seen = _count_skips(monkeypatch)
@@ -248,11 +247,53 @@ def test_first_block_cache_on_a_flux2_split_matches_one_card_bitwise(monkeypatch
         out = pipe(_fb_steps())
         assert {str(p.device) for p in pipe.transformer.parameters()} == {"cuda:0", "cuda:1"}
         assert seen == ref_seen
-        assert (
-            False in ref_seen and ref_seen.count(True) >= 2
-        )  # some steps skip, the jump recomputes
+        assert False in ref_seen and ref_seen.count(True) >= 2
         for a, b in zip(out, reference):
             assert torch.equal(a, b)
         assert ls.layer_split_stats(pipe.transformer)["calls"] == _FB_STEPS
+    finally:
+        ls.undo_layer_split(pipe)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        small._small_moss,
+        small._small_moss_batch,
+        small._small_chroma,
+        small._small_anima,
+        small._small_ideogram46,
+        small._small_cosmos3,
+    ],
+    ids = lambda f: f.__name__[7:],
+)
+def test_a_cut_denoiser_draws_what_one_card_draws(build):
+    from core.inference.diffusion_multigpu import move_to_device
+
+    torch.manual_seed(0)
+    dit, call = build()
+    pipe = _Pipe()
+    pipe.transformer = dit.eval().to("cuda:0")
+    call = move_to_device(call, torch.device("cuda:0"), objects = False)
+
+    def draw():
+        with torch.inference_mode():
+            out = dit(**call, return_dict = False)[0]
+        return out[0] if isinstance(out, list) else out
+
+    reference = draw()
+    blocks = [q for q, _, _ in ls.find_blocks(dit)]
+    half = len(blocks) // 2
+    ls.place_layer_split(
+        pipe,
+        primary = 0,
+        assignment = {q: "cuda:0" if i < half else "cuda:1" for i, q in enumerate(blocks)},
+    )
+    try:
+        out = draw()
+        stats = ls.layer_split_stats(dit)
+        assert {str(p.device) for p in dit.parameters()} == {"cuda:0", "cuda:1"}
+        assert stats["lazy_calls"] == 1 and stats["eager_calls"] == 0
+        assert torch.equal(out, reference)
     finally:
         ls.undo_layer_split(pipe)

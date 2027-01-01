@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO picks the int8 W8A8 transformer for Krea-2 on gfx1151 once the resident build cache can serve it back.
-
-Krea-2 has no hosted int8 file, so its W8A8 build quantises the dense shards on the card at load. That cold build is
-why AUTO kept bf16 (AMD CI Dec 13: 3-8 s slower cold). The resident ROCm build cache now reads the build back on later
-launches, and the W8A8 transformer is 14-20% faster per image with a lower peak, so AUTO takes it on gfx1151 while the
-cache is on. Every other arch, host and family resolves as before. CPU only: ROCm, the card's gfx arch and the kernel
-readiness are monkeypatched."""
-
 from __future__ import annotations
 
 import types
@@ -54,7 +46,6 @@ def test_gfx1151_auto_picks_w8a8_for_krea2(monkeypatch, platform):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), "krea-2")
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 request takes there (W8A8, compiled tier)
     assert tq.rdna_explicit_w8a8_reason(_target(), "krea-2") is not None
 
 
@@ -74,14 +65,13 @@ def test_kill_switch_keeps_bf16(monkeypatch, value):
     _rocm(monkeypatch)
     monkeypatch.setenv(SWITCH, value)
     assert tq.rdna_auto_w8a8_reason(_target(), "krea-2") is None
-    # only the cached-build row: Klein and the Qwen rows do not move
     for family in ("flux.3-klein", "qwen-image", "qwen-image-2.1"):
         assert tq.rdna_auto_w8a8_reason(_target(), family) is not None
 
 
 @pytest.mark.parametrize("env", [RESIDENT, pc.ENV_MODE])
 def test_a_disabled_build_cache_keeps_bf16(monkeypatch, env):
-    # without the cache every launch quantises again: the cold-start loss the row was blocked on
+    # Without the cache every launch quantises again.
     _rocm(monkeypatch)
     monkeypatch.setenv(env, "0")
     assert tq.rdna_auto_w8a8_reason(_target(), "krea-2") is None
@@ -117,8 +107,7 @@ def test_nvidia_and_cpu_never_take_it(monkeypatch):
 
 
 def test_krea2_takes_the_quantise_at_load_row_not_the_hosted_file_row():
-    # the hosted-file AUTO route is for MEASURED_ARCH_ONLY rows; Krea-2 has no hosted file, so it must stay out of it
-    # and go through the loader's quantise-at-load AUTO row, which the resident cache then serves back
+    # No hosted file: Krea-2 must use the loader's quantise-at-load AUTO row.
     assert "krea-2" not in tq.RDNA_AUTO_W8A8_MEASURED_ARCH_ONLY
     assert "krea-2" in tq.RDNA_AUTO_W8A8_CACHED_BUILD
     assert tq.RDNA_AUTO_W8A8_CACHED_BUILD <= set(tq._FAMILY_RDNA_AUTO_W8A8)
@@ -126,7 +115,7 @@ def test_krea2_takes_the_quantise_at_load_row_not_the_hosted_file_row():
 
 
 def _loader_auto_row(monkeypatch, family, loras):
-    # Evaluates load_pipeline's real AUTO W8A8 assignment (the one `rdna_auto_w8a8 = ... if <guard> else None`).
+    # Evaluates load_pipeline's real AUTO W8A8 assignment.
     import ast
     import inspect
 
@@ -179,9 +168,8 @@ def test_loader_auto_row_builds_w8a8_for_krea2_and_the_cache_serves_it(monkeypat
 
 
 def test_loader_auto_row_keeps_bf16_for_krea2_with_a_lora(monkeypatch):
-    # the resident cache never serves a LoRA load, so the cached-build row would quantise on every load
+    # The resident cache never serves a LoRA load.
     _rocm(monkeypatch)
     assert _loader_auto_row(monkeypatch, "krea-2", [("lora", 1.0)]) is None
     assert _loader_auto_row(monkeypatch, "krea-2", [("lora", 0.0)]) is not None
-    # rows that do not rely on the cache keep their LoRA behaviour
     assert _loader_auto_row(monkeypatch, "qwen-image", [("lora", 1.0)]) is not None

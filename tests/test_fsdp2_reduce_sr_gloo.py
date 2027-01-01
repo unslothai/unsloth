@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FSDP2_REDUCE_SR: float32 gradients FSDP2 accumulated over micro-batches are sent as 16-bit with
-unbiased stochastic rounding. The rounding itself is checked per element, and on two gloo ranks the mean of many
-stochastically rounded reduces converges to FSDP2's own float32 reduce-scatter while a single draw does not."""
-
 from __future__ import annotations
 
 import datetime
@@ -43,7 +39,7 @@ def test_stochastic_rounding_is_unbiased_per_element(dtype):
     sr = _reduce_module()._sr_torch
     g = torch.Generator().manual_seed(0)
     finfo = torch.finfo(dtype)
-    # bfloat16 rounds on a 2^-126 grid below 2^-119 (unbiased, coarser): its neighbours are checked above that
+    # bfloat16 rounds on a coarser 2^-126 grid below 2^-119, so neighbours are checked above that.
     tiny = finfo.tiny if dtype == torch.float16 else 2.0**-100
     base = torch.tensor(
         [1.0, -1.0, 3.0, -0.0071, 1e-3, tiny, 2.0**-20, 1000.0], dtype = torch.float32
@@ -51,16 +47,15 @@ def test_stochastic_rounding_is_unbiased_per_element(dtype):
     base = base.to(dtype).float()
     ulp = (base.to(dtype).view(torch.int16) + 1).view(dtype).float().abs() - base.abs()
     frac = torch.tensor([0.0, 0.3, 0.7, 0.1, 0.9, 0.5, 0.25, 0.6])
-    x = base + torch.sign(base + 1e-30) * frac * ulp  # between two 16-bit neighbours
+    x = base + torch.sign(base + 1e-30) * frac * ulp
     draws = 4096
     out = torch.empty(draws, x.numel(), dtype = dtype)
     sr(x.expand(draws, -1).contiguous(), out, g)
-    # every draw is one of the two neighbours
     assert torch.all((out.float() == base) | (out.float() == base + torch.sign(base + 1e-30) * ulp))
     mean = out.float().mean(0)
     sigma = ulp * (frac * (1 - frac)).sqrt() / draws**0.5
     assert torch.all((mean - x).abs() <= 5 * sigma + 1e-12 * ulp), (mean - x) / ulp
-    nearest = x.to(dtype).float()  # round-to-nearest is biased for the same inputs
+    nearest = x.to(dtype).float()
     assert ((nearest - x).abs() > 10 * sigma).sum() >= 5
 
 
@@ -108,7 +103,7 @@ def test_sr_kernel_compiles_once_across_steps():
     scales = torch.rand(4, device = "cuda") + 0.5
     m._stochastic_round_(dst, src, g, scales)
     before = _kernel_variants(fn)
-    for _ in range(64):  # 64 fresh seeds, four rows each
+    for _ in range(64):
         m._stochastic_round_(dst, src, g, scales)
     assert m._sr_kernel is kernel
     assert _kernel_variants(fn) == before
@@ -177,9 +172,9 @@ def _worker(rank, world, rendezvous, dtype_name, out, repeats):
         new, counts = _run_grads(rank, world, dtype, True, repeats, 3)
         ref = ref[0]
         scale = ref.abs().max()
-        single = (new[0] - ref).abs().max() / scale  # one stochastic draw: rounding noise
-        mean_err = (new.mean(0) - ref).abs().max() / scale  # many draws: the bias
-        signed = ((new - ref).mean() / scale).abs()  # mean signed error over all elements and draws
+        single = (new[0] - ref).abs().max() / scale
+        mean_err = (new.mean(0) - ref).abs().max() / scale
+        signed = ((new - ref).mean() / scale).abs()
         metrics = torch.tensor([single, mean_err, signed], dtype = torch.float64)
         dist.all_reduce(metrics, op = dist.ReduceOp.MAX)
         if rank == 0:
@@ -199,17 +194,13 @@ def test_accumulated_gradients_carried_with_unbiased_rounding(tmp_path, dtype_na
     rendezvous = (tmp_path / "store").resolve().as_uri()
     mp.spawn(_worker, args = (2, rendezvous, dtype_name, str(out), repeats), nprocs = 2, join = True)
     ref_counts, counts, (single, mean_err, signed) = eval(out.read_text())  # noqa: S307
-    assert ref_counts == [0, 3, 0]  # SR off: the float32 sums take the stock collective
-    assert counts == [
-        3 * repeats,
-        0,
-        3 * repeats,
-    ]  # SR on: every accumulated reduce carried, rounded
-    assert single > 0  # a single draw is not exact
+    assert ref_counts == [0, 3, 0]
+    assert counts == [3 * repeats, 0, 3 * repeats]
+    assert single > 0
     assert mean_err < single / 4, (
         single,
         mean_err,
-    )  # the error averages out over draws (~1/16 expected)
+    )  # ~1/16 expected
     assert signed < single / 50, (single, signed)
 
 
@@ -219,7 +210,7 @@ def test_row_scales_keep_large_float16_sums_finite():
         [[9.0e4, -1.2e5, 3.0, 1e-3], [1e-6, 2e-6, -3e-6, 0.0], [0.0, 0.0, 0.0, 0.0]]
     )
     scales = m._row_scales(rows)
-    assert torch.all(torch.frexp(scales).mantissa == 0.5)  # powers of two
+    assert torch.all(torch.frexp(scales).mantissa == 0.5)
     assert torch.all((rows * scales[:, None]).abs().amax(1) < 2**15)
     assert scales[2] == 1
     out = torch.empty(rows.shape, dtype = torch.float16)
@@ -228,7 +219,7 @@ def test_row_scales_keep_large_float16_sums_finite():
     back = out.float() / scales[:, None]
     assert torch.isfinite(back).all()
     assert torch.allclose(back, rows, rtol = 2e-3, atol = 0)
-    m._stochastic_round_(out, rows, g)  # unscaled: the sums above 65504 overflow
+    m._stochastic_round_(out, rows, g)
     assert out[0, :2].isinf().all()
 
 
@@ -238,7 +229,7 @@ def test_row_scales_reduce_without_a_float32_magnitude_copy():
     full = torch.randn(4, 300, generator = g) * torch.logspace(-40, 30, 300)
     full[1, 47], full[2, 111], full[3] = float("nan"), -float("inf"), 0.0
     full[0, 43] = 1e-45
-    piece = full[:, 40:200]  # a column slice, as the transport loop takes it
+    piece = full[:, 40:200]
 
     def reference(rows):
         amax = rows.abs().amax(dim = 1)
@@ -265,9 +256,7 @@ def _overflow_worker(rank, world, rendezvous, out):
     )  # fmt: skip
     try:
         dtype = torch.float16
-        micro = (
-            12  # many small float16 micro-batch gradients whose float32 sum leaves float16's range
-        )
+        micro = 12  # Small float16 micro-batch gradients whose float32 sum leaves float16's range.
         probe, _ = _run_grads(rank, world, dtype, False, 1, micro, mult = 1.0)
         peak = probe.abs().max().reshape(1)
         dist.all_reduce(peak, op = dist.ReduceOp.MAX)
@@ -307,11 +296,11 @@ def test_float16_sums_above_65504_stay_finite(tmp_path):
     text = out.read_text()
     counts, rows = eval(text.replace("nan", 'float("nan")').replace("inf", 'float("inf")'))  # noqa: S307
     assert counts == [3, 0, 3]
-    assert max(r[0] for r in rows) > 65504  # the float32 reduce really exceeds float16's range
+    assert max(r[0] for r in rows) > 65504
     for peak, ref_finite, new_finite, rel, unscaled_inf in rows:
         assert ref_finite == 1 and new_finite == 1, rows
         assert rel < 1e-2, rows
-    assert max(r[4] for r in rows) == 1  # without the row scales the same reduce sends inf
+    assert max(r[4] for r in rows) == 1
 
 
 class _CutBlock(torch.nn.Sequential):
@@ -341,7 +330,7 @@ def _mixed_grads(rank, world, sr):
     g = torch.Generator().manual_seed(100 + rank)
     for i in range(3):
         model.set_requires_gradient_sync(i == 2)
-        # rank 1's middle block gets no gradient before the last micro-batch: fresh there, float32 sums on rank 0
+        # Rank 1's middle block gets no gradient before the last micro-batch.
         model[1].cut = rank == 1 and i < 2
         x = torch.randn(8, 32, generator = g).half()
         model(x).float().square().mean().backward()

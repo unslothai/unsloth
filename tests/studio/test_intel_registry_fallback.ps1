@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Tests Get-IntelRegistryAdapterNames, AST-extracted from both installers (must be
-# identical) with the registry mocked. Oracle: windows_intel_gpu_in_registry().
-# Run: pwsh -NoProfile -File tests/studio/test_intel_registry_fallback.ps1
+# AST-extracted from both installers; oracle: windows_intel_gpu_in_registry().
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -30,12 +28,12 @@ function Check($name, $cond) {
     else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
 
-# install.ps1 nests its copy in a function, so compare with indentation normalised.
+# install.ps1 nests its copy, so ignore indentation.
 function Normalize($text) { (($text -replace "`r", "") -split "`n" | ForEach-Object { $_.Trim() }) -join "`n" }
 
 Write-Host "$fnName is identical in both installers"
 Check "install.ps1 and studio/setup.ps1 agree" ((Normalize $installText) -eq (Normalize $setupText))
-# An empty extraction would make every case pass vacuously.
+# An empty extraction passes vacuously.
 Check "extraction kept the display class key" ($installText -match '4d36e968-e325-11ce-bfc1-08002be10318')
 Check "extraction kept the PCI vendor id"     ($installText -match 'ven_8086')
 
@@ -68,18 +66,16 @@ function Get-ItemProperty {
 $installText
 @($fnName)
 "@)
-    # The caller wraps this in try/catch, so a throw means "no adapters".
     try { return , @(& $sb $Adapters $RootThrows) } catch { return @() }
 }
 
-# Verbatim from install.ps1 and studio/setup.ps1.
+# Copy of the installers' Test-Xpu.
 function Test-Xpu { param([object[]] $Names)
     [bool]($Names | Where-Object { $_ -match "(?i)Intel.*(Arc|Data Center GPU)" } | Select-Object -First 1)
 }
 
 $VEN = "PCI\VEN_8086&DEV_56A0"
 $ARC = "Intel(R) Arc(TM) A770 Graphics"
-# Localized brand strings leave the vendor id as the only ASCII anchor.
 $ARC_JP = [char]0x30A4 + [char]0x30F3 + [char]0x30C6 + [char]0x30EB + "(R) Arc(TM) A770"
 
 Write-Host "Intel adapters are found and classified"
@@ -100,7 +96,6 @@ Check "NVIDIA only"                    ((Get-AdapterNames @(New-Adapter "0000" "
 Check "AMD only"                       ((Get-AdapterNames @(New-Adapter "0000" "AMD Radeon RX 7900 XTX" "PCI\VEN_1002&DEV_744C")).Count -eq 0)
 Check "empty class key"                ((Get-AdapterNames @()).Count -eq 0)
 Check "class key unreadable"           ((Get-AdapterNames @(New-Adapter "0000" $ARC $VEN) -RootThrows).Count -eq 0)
-# "Properties" is ACL-restricted on every install; only numeric subkeys are adapters.
 Check "non-numeric subkey ignored"     ((Get-AdapterNames @(New-Adapter "Configuration" $ARC $VEN)).Count -eq 0)
 
 Write-Host "One unreadable subkey does not hide the rest"
@@ -115,16 +110,14 @@ $installText2 = Get-Content -Raw (Join-Path $repo "install.ps1")
 $manifestPy = Get-Content -Raw (Join-Path $repo "studio/install_manifest.py")
 
 Write-Host "constants the installers hard-code stay in step with their source of truth"
-# setup.ps1 joins this onto $VenvDir itself, so a rename would break the Triton swap.
 $manifestName = if ($manifestPy -match '(?m)^MANIFEST_NAME\s*=\s*"([^"]+)"') { $Matches[1] } else { "" }
 Check "install_manifest exposes MANIFEST_NAME"   ($manifestName -ne "")
 Check "setup.ps1 uses that exact file name"      ($manifestName -and $setupText.Contains("`"$manifestName`""))
 
-# Key off the XPU match: hybrids report ASCII "Intel UHD" next to a localized Arc.
 foreach ($pair in @(@("install.ps1", $installText2), @("studio/setup.ps1", $setupText))) {
     Check "$($pair[0]) gates reconciliation on the XPU regex" ($pair[1] -match '\$_xpuNameRe\s*=\s*"\(\?i\)Intel\.\*\(Arc\|Data Center GPU\)"')
     Check "$($pair[0]) reuses it for the gate"                ($pair[1] -match 'Where-Object \{ \$_ -match \$_xpuNameRe \}')
-    # @() must wrap the WHOLE if, or a one-element array unrolls to a String and += concatenates.
+    # @() must wrap the WHOLE if, or one element unrolls to a String and += concatenates.
     Check "$($pair[0]) forces an array for the WMI names" ($pair[1] -match '\$_gpuNames = @\(if \(\$_gpuScan\.Ok\)')
 }
 

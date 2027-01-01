@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Long chats on a cloud connection are summarised, not cut: the summary fit, its fallback,
-/compact, the per-connection trigger and the retry after a provider's overflow refusal."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 import routes.inference as ri
@@ -34,7 +32,7 @@ from test_external_auto_compaction import (  # noqa: E402
     _SummaryRefusingHandler,
     _truncations,
 )
-from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler, _Server  # noqa: E402
 
 _SUMMARY = "## Goal\nThe user asked twelve questions about words."
 
@@ -56,7 +54,7 @@ class _SummarisingHandler(_Handler):
     overflow_chars: int | None = None
     summary_finish_reason = "stop"
     summary_text = _SUMMARY
-    summary_delay_s = 0.0
+    summary_stalls = False
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -80,8 +78,10 @@ class _SummarisingHandler(_Handler):
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
         else:
-            if summary:
-                time.sleep(self.summary_delay_s)
+            if summary and self.summary_stalls:
+                self.rfile.read(1)  # returns once the client hangs up
+                self.close_connection = True
+                return
             payload = _sse(self.summary_text, self.summary_finish_reason) if summary else _sse("ok")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -111,7 +111,7 @@ class _LongSummaryAfterCutOff(_CutOffOnce):
 
 
 class _StalledSummary(_SummarisingHandler):
-    summary_delay_s = 1.0
+    summary_stalls = True
 
 
 class _SlowlyStreamedSummary(_SummarisingHandler):
@@ -338,20 +338,27 @@ def test_a_cut_off_summary_is_not_asked_for_again_until_compact():
     assert studio_db.list_chat_thread_summaries(thread)
 
 
-def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_IDLE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
+def _limit_first_line(monkeypatch) -> None:
+    """Keep 3 s: the limit also covers delivering the request, so a tighter one flakes on a busy machine."""
+    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 3.0)
     monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+
+
+def test_a_timed_out_summary_is_not_asked_for_again_until_compact(monkeypatch):
     thread = _saved_thread("thread-timed-out-summary")
     chat = _long_chat()
     options = dict(thread_id = thread, **_SMALL_TRIGGER)
-    chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, _ = _bodies(_StalledSummary, messages = chat, **options)
     assert summaries
     [truncation] = _truncations(chunks)
     assert truncation["summary_failed"] is True and "summarized" not in truncation
 
     later = [*chat, {"role": "assistant", "content": "ok"}, {"role": "user", "content": "next"}]
-    chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
+    with monkeypatch.context() as limit:
+        _limit_first_line(limit)
+        chunks, summaries, [sent] = _bodies(_StalledSummary, messages = later, **options)
     assert summaries == []
     assert sent["messages"][-1]["content"] == "next"
     [truncation] = _truncations(chunks)
@@ -677,8 +684,8 @@ _COMPACT_CUSTOM = dict(
 )
 def test_a_failed_compact_tells_the_client_why(handler, reason, monkeypatch):
     monkeypatch.setattr(ri, "_ui_stream_events_enabled", lambda request: True)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_FIRST_LINE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(cloud_compaction, "SUMMARY_MIN_PREFILL_TOKENS_PER_S", 1e9)
+    if reason == "timed_out":
+        _limit_first_line(monkeypatch)
     thread = _saved_thread(f"thread-compact-fails-{reason}")
     chat = _long_chat()
     chunks, summaries, [sent] = _bodies(handler, messages = chat, thread_id = thread, **_COMPACT_CUSTOM)
@@ -1498,8 +1505,7 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Native Anthropic, OpenAI and Claude Agent (local CLI) have their own tests; Lemonade is a managed
-# engine. Subscription logins (`auth_kind`) route to a fixed host this fake server cannot stand in for.
+# Native and managed engines are excluded; subscription logins use fixed hosts.
 _NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name
@@ -1829,6 +1835,48 @@ def test_a_summarised_plain_chat_gets_the_room_its_fitted_prompt_leaves(monkeypa
         None,
     )
     assert abs(sent["max_tokens"] - room) < 256
+
+
+def test_video_request_stops_if_the_saved_address_changed_before_send(monkeypatch):
+    with _Server() as other:
+        saved = dict(id = "one", provider_type = "vllm", base_url = other.base_url, is_enabled = True)
+        monkeypatch.setattr(ri.providers_db, "get_provider", lambda _: saved)
+        monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **kw: None)
+        chat = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}}
+                ],
+            },
+            {"role": "assistant", "content": "OK"},
+            {"role": "user", "content": "What colour?"},
+        ]
+        with pytest.raises(HTTPException) as error:
+            _proxy("vllm", chat, provider_id = "one", reaches_provider = False)
+        assert error.value.status_code == 409
+        assert not other.bodies
+
+
+@pytest.mark.parametrize("too_long", [False, True])
+def test_a_clip_on_an_earlier_turn_is_summarised_only_if_the_server_refuses_it(too_long):
+    class Handler(_SummarisingHandler):
+        overflow_chars = 100_000 if too_long else None
+
+    clip = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + "AAAA" * 50_000}}
+    chat = [
+        {"role": "user", "content": [{"type": "text", "text": "Which colour is it?"}, clip]},
+        {"role": "assistant", "content": "Red."},
+        {"role": "user", "content": "Light or dark?"},
+    ]
+    chunks, summaries, chats = _bodies(
+        Handler, provider_type = "vllm", messages = chat, **_SMALL_TRIGGER
+    )
+    assert not [chunk for chunk in chunks if "error" in chunk]
+    assert ["video_url" in json.dumps(sent["messages"]) for sent in chats] == (
+        [True, False] if too_long else [True]
+    )
+    assert bool(summaries) == too_long
 
 
 def test_a_prompt_the_fit_cannot_shrink_below_the_threshold_still_fits_with_its_reply(monkeypatch):

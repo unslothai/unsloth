@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request integer sqlite cannot store is a refused request, not an OverflowError (a 500)."""
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -17,7 +15,7 @@ LARGEST = 2**63 - 1
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    # A regressed project create makes its folder before it fails: keep that out of ~/Documents.
+    # A regressed project create makes its folder before failing; keep it out of ~/Documents.
     monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "projects"))
     app = FastAPI()
     app.include_router(chat_history.router, prefix = "/api/chat")
@@ -25,9 +23,8 @@ def client(tmp_path, monkeypatch):
     app.include_router(scheduled_tasks.router, prefix = "/api/scheduled-tasks")
     app.dependency_overrides[get_current_subject] = lambda: "owner"
     app.dependency_overrides[authenticated_via_api_key] = lambda: False
-    # A handler that raises must show as a 500 here, not as an exception out of the client.
+    # A raising handler must show here as a 500, not as a client exception.
     client = TestClient(app, raise_server_exceptions = False)
-    # A fork reads its source thread and tip message before it binds anything from the request.
     assert client.post("/api/chat/threads", json = _thread()).status_code == 200
     assert client.put("/api/chat/threads/t1/messages/m1", json = _message()).status_code == 200
     return client

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as paddedReply from "../src/lib/padded-reply.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 function setup() {
@@ -30,6 +31,7 @@ function setup() {
     typeof import("../src/features/settings/api/vram-budget")
   >(new URL("../src/features/settings/api/vram-budget.ts", import.meta.url), {
     "@/features/auth": { authFetch },
+    "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
     "@/lib/format-fastapi-error": {
       readFastApiError: async () => "Budget save failed",
     },
@@ -49,7 +51,12 @@ function setup() {
           run: () => unknown,
         ) => run(),
       },
+      "@/lib/download-folder": {
+        requestPlan: (send: (url: string, init: object) => unknown, url: string, body: object) =>
+          send(url, { method: "POST", body: JSON.stringify(body) }),
+      },
       "@/lib/format-fastapi-error": {},
+      "@/lib/padded-reply": paddedReply,
       "@/lib/multi-model-refusal": {
         parseLoadJson: (response: Response) => response.json(),
       },

@@ -19,7 +19,7 @@ import {
 } from "../src/lib/gguf-fit.ts";
 
 const GIB = 1024 ** 3;
-// 24 GB card + 48 GB RAM: Flash-Next without the table (54.6 GiB) clears 23.28 + 48; with it (85.5) it does not.
+// 24 GB card + 48 GB RAM: Flash-Next fits without the table, not with it.
 const HOST_24_48 = { gpuGb: 24, systemRamGb: 48 };
 
 const flashNext = {

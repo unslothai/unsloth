@@ -18,9 +18,9 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-# Long enough to type between edits, short enough that an abandoned dialog does not keep torch in memory.
+# An abandoned dialog must not keep torch in memory for long.
 IDLE_TIMEOUT_S = 300
-# A token list this long already fills the dialog; the counts below still cover the whole row.
+# Cap on tokens shown; the token counts still cover the whole row.
 MAX_TOKENS_SHOWN = 4096
 PRETOKENIZED_FORMAT = "pretokenized"  # utils.datasets.pretokenized, kept import-free here
 
@@ -30,13 +30,18 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
-def _load_gguf_tokenizer(gguf_file: str):
-    """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
+def _load_gguf_tokenizer(gguf_file: str, token = None):
+    """The folder's own tokenizer, else the GGUF's metadata, as in training."""
     from transformers import AutoTokenizer
-    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
+    from unsloth._gguf_load import (
+        _packed_config_scope,
+        cache_original_tokenizer,
+        load_gguf_tokenizer_if_missing,
+    )
 
     folder, name = os.path.split(gguf_file)
-    # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
+    cache_original_tokenizer(gguf_file, token)
+    # Training's packed loader builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
     with _packed_config_scope() or contextlib.nullcontext():
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
     if tokenizer is None:
@@ -48,7 +53,7 @@ def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
     if config.get("gguf_file"):
-        return _load_gguf_tokenizer(config["gguf_file"])
+        return _load_gguf_tokenizer(config["gguf_file"], config.get("hf_token"))
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:
@@ -72,7 +77,7 @@ def _load_tokenizer(config: dict):
 
 
 def _byte_level_decoder() -> dict:
-    """GPT-2's byte-to-unicode table, inverted: byte-level BPE vocabularies spell every byte as one of these."""
+    """GPT-2's byte-to-unicode table, inverted."""
     printable = list(range(ord("!"), ord("~") + 1)) + list(range(ord("¡"), ord("¬") + 1))
     printable += list(range(ord("®"), ord("ÿ") + 1))
     chars, extra = {}, 0
@@ -89,8 +94,7 @@ _BYTE_LEVEL = _byte_level_decoder()
 
 
 def _token_text(tokenizer, token_id: int, raw: str) -> str:
-    """The token as text. A piece holding part of a multi-byte character decodes to U+FFFD on its
-    own, so its bytes are spelled out instead: Llama's "ű" after a space is "Ġ" + 0xC5, then 0xB1."""
+    """A piece with part of a multi-byte character decodes alone to U+FFFD, so its bytes are spelled out."""
     text = tokenizer.decode([token_id])
     # Legacy SentencePiece decoding (Mistral, Llama 2) drops the word-initial space of a lone "▁" piece.
     if raw.startswith("▁") and not text.startswith(" "):
@@ -133,7 +137,6 @@ def _mask(
     encoded: dict,
     dataset_template: str | None = None,
 ) -> tuple[list, dict]:
-    """Labels for each row via apply_completion_masking, the call the training worker makes."""
     from datasets import Dataset
     from unsloth.chat_templates import train_on_responses_only
     from utils.datasets.completion_masking import apply_completion_masking, resolved_markers
@@ -178,7 +181,40 @@ def _mask(
     return list(trainer.train_dataset["labels"]), masking
 
 
-def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+def _chat_prompts(dataset, template) -> list:
+    from utils.datasets.chat_templates import _row_tools
+    from utils.datasets.format_detection import without_columns_read_before_text
+
+    dataset = without_columns_read_before_text(dataset, True)
+    if not {"prompt", "completion"} <= set(dataset.column_names):
+        return [None] * len(dataset)
+    # Formatting can replace the model's template, and training then renders the prompt with the new one.
+    shared = {"chat_template": template} if template else {}
+    return [
+        (
+            row["prompt"],
+            _row_tools(row.get("tools")),
+            {**shared, **(row.get("chat_template_kwargs") or {})},
+        )
+        for row in dataset
+    ]
+
+
+def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_tokens) -> list:
+    from unsloth_zoo.dataset_utils import _prompt_completion_boundary
+
+    prompt, tools, options = chat
+    prompt = [{k: v for k, v in turn.items() if v is not None} for turn in prompt]
+    prompt_text = tokenizer.apply_chat_template(
+        prompt, tokenize = False, add_generation_prompt = True, tools = tools, **options
+    )
+    prompt_ids = tokenizer([prompt_text], add_special_tokens = add_special_tokens)["input_ids"][0]
+    whole_ids = tokenizer([text], add_special_tokens = add_special_tokens)["input_ids"][0]
+    end = min(_prompt_completion_boundary(prompt_ids, whole_ids), len(input_ids))
+    return [-100] * end + list(input_ids if labels is None else labels)[end:]
+
+
+def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None, list]:
     from datasets import Dataset
     from utils.datasets import format_and_template_dataset
     from utils.datasets.raw_text import prepare_raw_text_dataset
@@ -192,7 +228,7 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
             eos_token = getattr(tokenizer, "eos_token", None),
             append_eos = True,
         )
-        return list(result.dataset["text"]), "raw_text", None
+        return list(result.dataset["text"]), "raw_text", None, [None] * len(result.dataset)
 
     info = format_and_template_dataset(
         dataset,
@@ -203,20 +239,21 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
         dataset_name = config.get("dataset_name"),
         custom_format_mapping = config.get("custom_format_mapping"),
         prefer_native_alpaca = True,
-        # In-process: a pool for three rows costs seconds and changes nothing in the output.
+        # A worker pool for three rows costs seconds.
         num_proc = 1,
     )
     if not info.get("success", True):
         raise ValueError("; ".join(info.get("errors") or []) or "Dataset formatting failed")
     final_format = str(info.get("final_format", "")).lower()
     if final_format == PRETOKENIZED_FORMAT:
-        return info["dataset"].to_list(), final_format, None
-    return list(info["dataset"]["text"]), final_format, info.get("dataset_template")
+        return info["dataset"].to_list(), final_format, None, [None] * len(info["dataset"])
+    texts = list(info["dataset"]["text"])
+    prompts = _chat_prompts(info["dataset"], getattr(tokenizer, "chat_template", None))
+    return texts, final_format, info.get("dataset_template"), prompts
 
 
 def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, request: dict):
-    """IDs, labels, full lengths and masking for pre-tokenized rows, as training prepares them: truncated by
-    prepare_pretokenized_dataset, trained where the rows' own labels say, else masked from input_ids."""
+    """As in training: the rows' own labels decide what is trained, else masking from input_ids."""
     from datasets import Dataset
     from utils.datasets.pretokenized import (
         _checked_masks,
@@ -286,7 +323,7 @@ def _format_memo_key(config: dict, rows: list) -> str | None:
     return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None, list]:
     key = _format_memo_key(config, rows)
     hit = _FORMAT_MEMO.get(key) if key is not None else None
     if hit is not None and hit[0] is tokenizer:
@@ -314,8 +351,9 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     from utils.datasets.online_tokenization import resolve_add_special_tokens
 
     model_name = config["model_name"]
+    chats: list = [None]
     if request.get("text") and request.get("raw_text"):
-        texts, final_format, dataset_template = _format_rows(
+        texts, final_format, dataset_template, _ = _format_rows(
             tokenizer, request, [{"text": request["text"]}]
         )
         first_text = texts[0]
@@ -329,11 +367,13 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         first_text = texts[0]
     else:
         # The pool decides raw-text and BOS rules.
-        texts, final_format, dataset_template = _format_pool(
+        texts, final_format, dataset_template, chats = _format_pool(
             tokenizer, {**config, **request}, request["rows"]
         )
         first_text = texts[0] if texts else None
-        texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
+        # Sampling picks by position, so both lists give the same rows.
+        count, seed = int(request.get("num_samples") or 3), request.get("seed") or 0
+        texts, chats = _sample(texts, count, seed), _sample(chats, count, seed)
     if not getattr(tokenizer, "chat_template", None):
         tokenizer = copy.deepcopy(tokenizer)
     tokenizer = get_training_chat_template(tokenizer, model_name, final_format)
@@ -358,6 +398,12 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         labels = [None] * len(texts)
         if request.get("train_on_completions") and final_format != "raw_text" and any(texts):
             labels, masking = _mask(tokenizer, model_name, dict(encoded), dataset_template)
+            labels = [
+                _leave_out_the_prompt(tokenizer, text, ids, row_labels, chat, add_special_tokens)
+                if chat
+                else row_labels
+                for text, ids, row_labels, chat in zip(texts, all_ids, labels, chats)
+            ]
 
     samples = []
     for text, input_ids, row_labels, full_length in zip(texts, all_ids, labels, full_lengths):
@@ -402,8 +448,6 @@ def _skip_fingerprint_hashing() -> None:
 
 
 def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None:
-    """Subprocess entrypoint. ``config`` names the model; each command on ``cmd_queue`` is a preview
-    request answered on ``resp_queue`` with the same ``id``."""
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     os.environ["PYTHONWARNINGS"] = "ignore"
     backend_path = str(Path(__file__).resolve().parent.parent.parent)
@@ -412,6 +456,7 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -436,12 +481,17 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         load_error = f"Could not load the tokenizer for {config['model_name']}: {exc}"
     if tokenizer is not None:
         try:
-            # Paid once here rather than on the first preview; both are needed by most requests.
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
+            _skip_fingerprint_hashing()
+            # Last: a Mac without torch cannot import these.
             import unsloth.chat_templates  # noqa: F401
             import unsloth_zoo.dataset_utils  # noqa: F401
-            _skip_fingerprint_hashing()
         except Exception:  # noqa: BLE001 - the request that needs them reports the failure
             pass
+        finally:
+            restore_after_unsloth_import()
 
     while True:
         try:

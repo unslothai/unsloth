@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Expiry enforcement for API keys (tz-aware ``expires_at``) and JWT access
-tokens (``exp`` claim). Both must surface as 401 on protected routes."""
-
 from __future__ import annotations
 
 import asyncio
@@ -215,7 +212,8 @@ def test_create_api_key_route_stores_tz_aware_expiry():
     assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
 
 
-def test_desktop_key_after_password_reset(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sealed", [False, True])
+def test_desktop_key_after_password_reset(tmp_path, monkeypatch, sealed):
     from unsloth_cli.commands import studio
     from routes import claude_desktop as route
 
@@ -228,7 +226,19 @@ def test_desktop_key_after_password_reset(tmp_path, monkeypatch):
     )
     key_id = int(row["id"])
     proof = storage.desktop_key_proof(key_id, raw)
-    route.desktop.connect("http://127.0.0.1:8888", raw, "model", key_id = key_id, key_proof = proof)
+    route.desktop.connect(
+        "http://127.0.0.1:8888",
+        raw,
+        "model",
+        key_id = key_id,
+        key_created_at = row["created_at"],
+        key_proof = proof,
+        key_row_proof = storage.desktop_key_proof(key_id, row["created_at"]),
+    )
+    if sealed:
+        profile = route.desktop._paths()[0]
+        profile.write_text(profile.read_text("utf-8").replace(raw, "__sealed__:v1:opaque"), "utf-8")
+        route.desktop.disconnect(keep_key = True)
     conn = storage.get_connection()
     try:
         studio._cli_update_password(
@@ -240,6 +250,7 @@ def test_desktop_key_after_password_reset(tmp_path, monkeypatch):
     with monkeypatch.context() as foreign:
         foreign.setattr(storage, "_identity_secret_cache", secrets.token_bytes(32))
         assert not storage.revoke_matching_api_key(key_id, raw, proof)
+        assert not route._revoke(route.desktop.state())
     assert not storage.revoke_matching_api_key(key_id, raw + "changed", proof)
     route._disconnect(False)
     assert not route.desktop.connected()

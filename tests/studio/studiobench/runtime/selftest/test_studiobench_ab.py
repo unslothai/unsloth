@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The balance check must differ between a plan where drift cancels and one where it does not."""
-
 from __future__ import annotations
 
 import sys
@@ -49,7 +47,6 @@ def test_the_order_flips_between_reps():
 
 
 def test_each_arm_gets_its_own_cell_id():
-    """Two arms sharing a cell_id would collide in the payload and in --resume."""
     plan = interleave(_cells(1), _targets())
     ids = [c.cell_id for _t, c, _p in plan]
     assert len(set(ids)) == len(ids)
@@ -61,7 +58,6 @@ def test_two_reps_are_balanced():
 
 
 def test_one_rep_is_NOT_balanced():
-    """The regression that mattered: base always runs first, so nothing cancels."""
     assert order_is_balanced(interleave(_cells(1), _targets())) is False
 
 
@@ -81,7 +77,7 @@ def test_origin_gate_names_the_exact_origin_and_strips_the_slash():
     assert "return" in script
 
 
-# window.location.origin is the canonical origin, not the typed URL; values verified in chromium.
+# window.location.origin is the canonical origin, not the typed URL.
 
 
 @pytest.mark.parametrize(
@@ -110,8 +106,6 @@ def test_browser_origin_is_what_the_browser_reports(spelled, origin):
 
 @pytest.mark.parametrize("junk", ["", "studio:5401", "not a url", "/relative/path"])
 def test_a_string_that_is_not_an_absolute_url_is_left_alone(junk):
-    """Guessing at a malformed `--attach` would turn a typo into a silently different origin. The
-    caller sees it at `wait_for_healthz` instead, which is where a URL that reaches nothing
-    belongs."""
+    """Guessing at a malformed `--attach` would silently change the origin on a typo."""
 
     assert browser_origin(junk) == junk.rstrip("/")

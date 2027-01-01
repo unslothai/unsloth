@@ -266,8 +266,7 @@ def test_the_worker_loads_no_tokenizer_without_the_transformers_backports(monkey
 
 
 def test_a_quit_that_races_the_spawn_reaps_the_new_worker(monkeypatch):
-    """The latch is checked before the spawn, but a quit can land between that check and adopt_pid,
-    after the shutdown sweep took its snapshot. The worker must not outlive it."""
+    """A quit can land between the latch check and adopt_pid."""
     import multiprocessing as mp_module
 
     from core.training import account_jobs
@@ -335,7 +334,9 @@ def test_the_worker_env_hides_every_accelerator_only_in_the_child(monkeypatch):
     service._spawn_locked(("k",), {})
     assert envs, "the worker was not spawned"
     env = envs[0]
-    assert env["CUDA_VISIBLE_DEVICES"] == "" and env["HIP_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda() and env["HIP_VISIBLE_DEVICES"] == ""
     assert env["ONEAPI_DEVICE_SELECTOR"] == "opencl:cpu"
     assert env.get("ZE_AFFINITY_MASK") != ""
     assert "ONEAPI_DEVICE_SELECTOR" not in os.environ
@@ -517,14 +518,15 @@ def test_viewer_is_not_asked_offline_or_behind_a_mirror(monkeypatch):
     assert calls == []
 
 
-def test_only_the_token_preview_asks_the_viewer(monkeypatch):
+def test_only_the_token_preview_takes_viewer_rows_unchecked(monkeypatch):
     import inspect
 
     from hub.services.datasets import formatting
     from routes import training as training_routes
 
     assert "viewer_rows = True" in inspect.getsource(training_routes._token_preview_rows)
-    assert "viewer_rows" not in inspect.getsource(formatting.check_format_response)
+    check = inspect.getsource(formatting.check_format_response)
+    assert "viewer_rows" not in check and "viewer_if_same = True" in check
 
 
 def _scripted_service(monkeypatch, alive_key = None):
@@ -666,6 +668,99 @@ def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkey
     args["train_on_completions"] = True
     result = token_preview_worker._preview(Tokenizer(), {"model_name": "test/model"}, args)
     assert result["samples"][0]["num_trained"] == 1
+
+
+class _WordTokenizer(_IdTokenizer):
+    chat_template = "roles"
+
+    def __call__(self, texts, **kwargs):
+        ids = [[sum(map(ord, word)) for word in text.split()] for text in texts]
+        cut = kwargs.get("max_length") if kwargs.get("truncation") else None
+        return {"input_ids": [row[:cut] for row in ids]}
+
+    def apply_chat_template(
+        self,
+        messages,
+        tokenize = False,
+        add_generation_prompt = False,
+        tools = None,
+        chat_template = None,
+        **kwargs,
+    ):
+        head = [f"<tools> {len(tools)}"] if tools else []
+        opening = "[{}]" if (chat_template or self.chat_template) == "swapped" else "<{}>"
+        body = [f"{opening.format(m['role'])} {m['content']}" for m in messages]
+        return " ".join(head + body + [opening.format("assistant")] * add_generation_prompt)
+
+
+def _turns(*words):
+    return [
+        {"role": "assistant" if i % 2 else "user", "content": word} for i, word in enumerate(words)
+    ]
+
+
+@pytest.mark.parametrize("template", ["roles", "swapped"])
+@pytest.mark.parametrize("masks_found", [True, False])
+@pytest.mark.parametrize("train_on_completions", [True, False])
+def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
+    monkeypatch, train_on_completions, masks_found, template
+):
+    import utils.datasets as datasets_pkg
+    from utils.datasets import chat_templates
+
+    tokenizer = _WordTokenizer()
+    chat = _turns("Italy?", "Rome.", "France?", "Paris.", "Spain?", "Madrid.")
+    plain = {"prompt": "<user> Italy? <assistant> Rome. <user> France? <assistant>"}
+    plain["completion"] = "Paris."
+
+    def formatted(dataset, **kwargs):
+        kwargs["tokenizer"].chat_template = template
+
+        def text(row):
+            whole = row["prompt"] + row["completion"]
+            if isinstance(whole, str):
+                return {"text": f"{row['prompt']} {row['completion']}"}
+            tools = row.get("tools") if isinstance(row.get("tools"), list) else None
+            return {"text": kwargs["tokenizer"].apply_chat_template(whole, tools = tools)}
+
+        return {"dataset": dataset.map(text), "final_format": "chatml_conversations"}
+
+    def every_answer(tokenizer, model_name, encoded, template):
+        if not masks_found:
+            return [None] * len(encoded["input_ids"]), {"applied": False, "notes": []}
+        answers = {
+            tokenizer([word])["input_ids"][0][0]: word for word in ("Rome.", "Paris.", "Madrid.")
+        }
+        labels = [[i if i in answers else -100 for i in row] for row in encoded["input_ids"]]
+        return labels, {"applied": True, "notes": []}
+
+    monkeypatch.setattr(datasets_pkg, "format_and_template_dataset", formatted)
+    monkeypatch.setattr(chat_templates, "get_training_chat_template", lambda tok, *args: tok)
+    monkeypatch.setattr(token_preview_worker, "_mask", every_answer)
+    boundary = types.ModuleType("unsloth_zoo.dataset_utils")
+    boundary._prompt_completion_boundary = lambda prompt, whole: (
+        len(prompt) if whole[: len(prompt)] == prompt else 0
+    )
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.dataset_utils", boundary)
+
+    def trained(row, **settings):
+        request = {"rows": [row], "train_on_completions": train_on_completions, **settings}
+        [sample] = token_preview_worker._preview(tokenizer, {"model_name": "m"}, request)["samples"]
+        words = sample["text"].split()[: len(sample["tokens"])]
+        shown = [word for word, token in zip(words, sample["tokens"]) if token[2]]
+        assert len(shown) == sample["num_trained"]
+        return " ".join(word for word in shown if word[0] not in "<[" and word[-1] == ".")
+
+    everything = not (train_on_completions)
+    pair = {"prompt": chat[:3], "completion": chat[3:]}
+    assert trained(pair) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
+    for tools in ([{"name": "x"}], "not JSON"):
+        shown = trained({**pair, "tools": tools})
+        assert shown == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
+    assert trained(pair, max_seq_length = 5) == ("Rome." if everything else "")
+    # Plain text trains from its joined text, so every answer in it counts.
+    assert trained(plain) == "Rome. Paris."
 
 
 @pytest.mark.parametrize(

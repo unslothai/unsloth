@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Edge cases for the /v1/models servability cache: concurrency, catalog swaps and deletes."""
-
 from __future__ import annotations
 
 import sys
@@ -89,7 +87,7 @@ def test_a_replaced_catalog_is_never_served_from_the_old_entry(stub):
 
 
 def test_the_zero_stamp_of_a_fresh_process_does_not_pin_the_cache(stub):
-    # _CATALOG_CACHE['at'] only advances in _cached_local_catalog; an external catalog keeps 0.0.
+    # An external catalog keeps stamp 0.0, which must not pin the cache.
     first, second = _catalog(1, "a"), _catalog(1, "b")
     assert inf._servable_catalog_rows(first, 0.0)[0][0].id == "repo/a0"
     assert inf._servable_catalog_rows(second, 0.0)[0][0].id == "repo/b0"
@@ -161,7 +159,7 @@ def test_a_raising_resolver_is_not_cached_as_an_empty_catalog(monkeypatch):
 
 
 def test_the_cache_entry_is_published_atomically(stub):
-    # The fast path reads without the lock, so separate fields could be seen half-replaced.
+    # The fast path reads without the lock, so the entry must be one tuple.
     first, second = _catalog(2, "a"), _catalog(3, "b")
     inf._servable_catalog_rows(first, 111.0)
     entry = inf._SERVABLE_SCAN_CACHE["entry"]
@@ -180,7 +178,7 @@ def test_the_cache_entry_is_published_atomically(stub):
 
 
 def test_residency_resolves_the_current_snapshot_each_call(monkeypatch):
-    # A download can move the snapshot pointer within the catalog TTL; do not cache the dir.
+    # A download can move the snapshot within the catalog TTL.
     monkeypatch.setattr(
         "core.inference.local_model_resolver.local_servable_model",
         lambda info: (False, ()),
@@ -217,7 +215,7 @@ def test_large_catalog_stays_correct(stub):
 
 
 def test_a_deleted_model_leaves_the_listing_within_the_catalog_ttl(monkeypatch):
-    """A delete bumps the resolver generation, not the catalog cache, so the listing must key on it."""
+    """A delete bumps the resolver generation, not the catalog cache."""
     catalog = _catalog(2, "d")
     gone: set[str] = set()
 
@@ -235,8 +233,6 @@ def test_a_deleted_model_leaves_the_listing_within_the_catalog_ttl(monkeypatch):
 
 
 def test_an_additions_only_invalidation_also_refreshes_the_scan(monkeypatch):
-    """A finished download invalidates additions-only, and a new quant must appear
-    without waiting out the catalog TTL."""
     catalog = _catalog(1, "q")
     quants = {"/models/q0": ("Q4_K_M",)}
 
@@ -254,8 +250,7 @@ def test_an_additions_only_invalidation_also_refreshes_the_scan(monkeypatch):
 
 
 def test_an_invalidation_during_a_scan_is_not_stamped_in(monkeypatch):
-    """The generation is read before the scan, so an invalidation that lands while the
-    scan runs makes the stored entry stale rather than being cached as already seen."""
+    """The generation is read before the scan, so mid-scan invalidation leaves it stale."""
     catalog = _catalog(1, "r")
     state = {"racing": True}
 
@@ -276,7 +271,6 @@ def test_an_invalidation_during_a_scan_is_not_stamped_in(monkeypatch):
 
 
 def test_the_generation_only_moves_on_invalidation(monkeypatch):
-    """The generation changes only on invalidation, else every request rescans the filesystem."""
     before = resolver.index_generation()
     catalog = _catalog(3, "s")
     monkeypatch.setattr(
@@ -298,8 +292,7 @@ def test_the_generation_only_moves_on_invalidation(monkeypatch):
 
 
 def test_a_hub_cache_deletion_leaves_the_listing(monkeypatch):
-    """deletion.py invalidates the HF cache scans and nothing else, so the resolver
-    generation alone would keep advertising a deleted cached repo for the catalog TTL."""
+    """deletion.py invalidates only the HF cache scans, not the resolver generation."""
     from hub.utils import inventory_scan
 
     catalog = _catalog(2, "h")
@@ -318,8 +311,7 @@ def test_a_hub_cache_deletion_leaves_the_listing(monkeypatch):
 
 
 def test_a_hardware_redetect_reveals_newly_servable_checkpoints(monkeypatch):
-    """hardware.DEVICE drives non-GGUF servability and an Apple MLX self-repair flips CPU to MLX
-    after startup, so an early /v1/models must not pin 'unservable' for the catalog TTL."""
+    """An Apple MLX self-repair can flip CPU to MLX after startup."""
     from utils.hardware import hardware as hw
 
     catalog = _catalog(1, "k")
@@ -338,7 +330,6 @@ def test_a_hardware_redetect_reveals_newly_servable_checkpoints(monkeypatch):
 
 
 def test_the_generation_key_names_all_three_signals():
-    """A missing counter would pin the key and undo invalidation, so all three are asserted."""
     from core.inference.local_model_resolver import index_generation
     from hub.utils.inventory_scan import hf_cache_scans_epoch
     from utils.hardware import hardware as hw
@@ -351,13 +342,11 @@ def test_the_generation_key_names_all_three_signals():
 
 
 def test_every_delete_branch_invalidates_the_scan():
-    """A model deleted via delete_finetuned_model must invalidate the scan on every successful branch."""
     import inspect
 
     from routes import models as models_route
 
     lines = inspect.getsource(models_route.delete_finetuned_model).split("\n")
-    # The variant branch returns a multi-line dict: match the status, not a one-line prefix.
     successes = [
         n
         for n, line in enumerate(lines)
@@ -377,7 +366,6 @@ def test_every_delete_branch_invalidates_the_scan():
 
 
 def test_a_generation_bump_while_waiting_for_the_lock_is_not_accepted(monkeypatch):
-    """A generation bump during the lock wait must reject the scan, which started before the delete."""
     catalog = _catalog(1, "w")
     scanned = {"n": 0}
 
@@ -393,8 +381,6 @@ def test_a_generation_bump_while_waiting_for_the_lock_is_not_accepted(monkeypatc
     stale_rows = [("scanned-before-the-delete",)]
 
     class _LockThatLosesTheRace:
-        """Stands in for the wait: the other scanner publishes and a delete lands here."""
-
         def __enter__(self):
             inf._SERVABLE_SCAN_CACHE["entry"] = (
                 777.0,
@@ -416,8 +402,7 @@ def test_a_generation_bump_while_waiting_for_the_lock_is_not_accepted(monkeypatc
 
 
 def test_the_invalidation_helper_stays_off_the_event_loop():
-    """invalidate_index takes the resolver lock that _index() holds across a full filesystem scan,
-    so an async route calling it inline would stall requests and inference streams."""
+    """invalidate_index takes a lock held across full scans."""
     import asyncio as _asyncio
     import inspect
 
@@ -435,8 +420,7 @@ def test_the_invalidation_helper_stays_off_the_event_loop():
 
 
 def test_a_hit_is_rejected_when_the_generation_moves_mid_read(monkeypatch):
-    """Seqlock: generation, entry, generation. A delete completing between the first two
-    reads was accepted anyway, and the lock-free path is where most requests land."""
+    """Seqlock order is generation, entry, generation, to catch a delete mid-read."""
     catalog = _catalog(1, "s")
     scanned = {"n": 0}
 
@@ -473,8 +457,7 @@ def test_a_hit_is_rejected_when_the_generation_moves_mid_read(monkeypatch):
 
 
 def test_an_out_of_band_file_change_is_picked_up_within_the_scan_ttl(monkeypatch):
-    """No counter moves when a file is removed from a scan folder by hand, and the
-    per-request scan used to notice immediately. The entry's own TTL bounds that."""
+    """No counter moves on manual file removal; the entry's TTL bounds staleness."""
     catalog = _catalog(2, "o")
     gone: set[str] = set()
     monkeypatch.setattr(

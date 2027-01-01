@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Asked once per store write (every keystroke), so it is cached; correctness gates deep research.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -28,7 +26,6 @@ test("a thread with no research reply answers false", () => {
 });
 
 test("only a string run id counts, which is what the composer's gate meant", () => {
-  // A non-string run id is a half-written metadata blob and must not count.
   for (const id of [undefined, null, 0, 1, true, {}, ["run_1"]]) {
     assert.equal(messageHasResearchRunId(withRun(id)), false, String(id));
     assert.equal(threadHasResearchMessage([withRun(id)]), false, String(id));

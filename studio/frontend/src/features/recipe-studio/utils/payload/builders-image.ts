@@ -5,12 +5,10 @@ import type { ImageConfig } from "../../types";
 
 export function buildImageColumn(config: ImageConfig): Record<string, unknown> {
   return {
-    // biome-ignore lint/style/useNamingConvention: api schema
     column_type: "image",
     name: config.name,
     drop: config.drop ?? false,
     prompt: config.prompt,
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_alias: config.model_alias,
   };
 }

@@ -6,7 +6,6 @@
 import { Loader2Icon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** Spinner in current text color; `label` overrides the "loading" announcement. */
 function Spinner({
   className,
   label = "Loading",

@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 pub(crate) const PORT_ENV: &str = "UNSLOTH_DESKTOP_PORT";
 pub(crate) const SETTING_FILE: &str = "desktop-port-v1";
+pub(crate) const DEFAULT_PORT: u16 = 8888;
 static LAUNCH_SAVED_PORT: OnceLock<Option<u16>> = OnceLock::new();
 // Fetch forbids these HTTP ports: https://fetch.spec.whatwg.org/#port-blocking
 const BROWSER_BLOCKED_PORTS: &[u16] = &[
@@ -72,7 +73,7 @@ pub(crate) fn fallback_ports(start: u16) -> std::ops::RangeInclusive<u16> {
 
 pub(crate) fn discovery_ports(configured: Option<u16>) -> Vec<u16> {
     let mut ports: Vec<u16> = configured.into_iter().flat_map(fallback_ports).collect();
-    for port in fallback_ports(8888) {
+    for port in fallback_ports(DEFAULT_PORT) {
         if !ports.contains(&port) {
             ports.push(port);
         }

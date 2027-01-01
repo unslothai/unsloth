@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unreal MCP call_tool adapter, against error texts and schemas captured from Epic's Unreal MCP plugin (UE 5.8.4)."""
+"""Error texts and schemas were captured from Epic's Unreal MCP plugin (UE 5.8.4)."""
 
 import json
 
@@ -13,8 +13,7 @@ URL = "http://127.0.0.1:8000/mcp"
 APP = "EditorToolset.EditorAppToolset"
 SCENE = "editor_toolset.toolsets.scene.SceneTools"
 
-# Trimmed describe_toolset answers from a live editor: CaptureViewport requires nothing; find_actors requires
-# name, tag and collision_channels.
+# Trimmed describe_toolset answers from a live editor.
 _DESCRIBE = {
     APP: {
         "name": APP,
@@ -78,8 +77,6 @@ class _Server:
 
 
 def test_dotted_tool_name_is_split_into_toolset_and_tool():
-    # Logged: {"tool_name": "editor_toolset.toolsets.asset.AssetTools.list_folders", "arguments": {...}} ->
-    # "Error: Tool '...list_folders' not found".
     sent = {
         "tool_name": "editor_toolset.toolsets.asset.AssetTools.list_folders",
         "arguments": {"root_path": "/Game"},

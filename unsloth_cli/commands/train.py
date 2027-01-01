@@ -51,15 +51,15 @@ def _create_cli_trainer(model_name: str, hf_token: Optional[str]):
 
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
+        from utils.subprocess_compat import run_without_science_packages
+        run_without_science_packages()
         from studio.backend.core.training.trainer import UnslothTrainer
 
     return UnslothTrainer()
 
 
 def _optimizer_for_host(requested: Optional[str] = None) -> str:
-    """The CLI has no --optim, so trainer.py's adamw_8bit default cannot finish a step on Intel XPU;
-    resolve the Studio device policy here, keep adamw_8bit elsewhere, and normalize any requested
-    name."""
+    """trainer.py's adamw_8bit default cannot finish a step on Intel XPU."""
     ensure_studio_backend_path()
     with studio_backend_imports("unsloth train"):
         from studio.backend.core.training.training import (
@@ -94,7 +94,9 @@ def _dataset_modalities(
         from utils.models import detect_audio_type_checked, is_vision_model_checked
         from utils.models.unsloth_mirror import unsloth_public_mirror
         from utils.paths import resolve_dataset_path
+        from utils.security.fsspec_reference import install as guard_fsspec_references
 
+    guard_fsspec_references()
     model_name = unsloth_public_mirror(cfg.model, load_in_4bit) or cfg.model
     audio_type, audio_type_known = detect_audio_type_checked(model_name, hf_token)
     if audio_type is None and audio_type_known:
@@ -144,6 +146,8 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         _holds_images,
         _is_audio_value,
         _is_image_value,
+        only_empty_image_lists,
+        rows_with_images,
     )
 
     features = getattr(dataset, "features", None) or {}
@@ -200,6 +204,15 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
             for value in values(column)
         )
 
+    def image_after_text_chats():
+        values("images")
+        if not only_empty_image_lists(rows):
+            return False
+        # A local preview holds only the first rows; training looks into the later ones.
+        return len(dataset) == _MEDIA_SNIFF_ROWS or any(
+            True for _ in rows_with_images(dataset, len(rows))
+        )
+
     def audio(column):
         return isinstance(features.get(column), Audio) or any(
             _is_audio_value(value)
@@ -209,7 +222,9 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         )
 
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])),
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", []))
+        or ("images" in detected.get("multimodal_columns", []) and image_after_text_chats()),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 
@@ -232,8 +247,7 @@ _RUN_DIR_STORE = None
 
 
 def _torch_launch_store(rank: int):
-    # torchrun's agent hosts a store at MASTER_ADDR:MASTER_PORT; a plain env:// launch has rank 0 host it, and
-    # multi_tenant lets init_process_group reuse this same server instead of failing to bind the port.
+    # multi_tenant lets init_process_group reuse this store.
     global _RUN_DIR_STORE
     if (
         "RANK" not in os.environ

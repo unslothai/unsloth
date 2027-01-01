@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Stacked ROCm masks re-index each other, so the probe declines rather than guess a physical id."""
-
 from __future__ import annotations
 
 import subprocess
@@ -17,7 +15,6 @@ from utils.hardware import amd
 
 
 def _payload(*gpus: tuple[int, int, int]):
-    """amd-smi ``metric`` output for (amd-smi gpu id, used MiB, total MiB) triples."""
     return [
         {
             "gpu": idx,
@@ -31,8 +28,6 @@ def _payload(*gpus: tuple[int, int, int]):
 
 
 def _fake_amd_smi(metric, hip_by_gpu = None):
-    """Stub amd-smi: ``metric`` returns the VRAM rows, ``list -e`` the id mapping."""
-
     def _run(*args, **kwargs):
         if args and args[0] == "list":
             if hip_by_gpu is None:
@@ -48,8 +43,6 @@ def _hip_sees(
     count,
     totals = None,
 ):
-    """Declare HIP's own inventory, which is not this host's: how many devices it
-    opens, and the total memory it reports per physical id."""
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_device_count", staticmethod(lambda: count))
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -60,7 +53,7 @@ def _hip_sees(
 
 @pytest.fixture
 def three_identical_cards(monkeypatch):
-    """Three same-model cards, so the total-memory check cannot tell the wrong card from the right one."""
+    """Same-model cards: the total-memory check cannot tell them apart."""
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(LlamaCppBackend, "_torch_is_rocm", staticmethod(lambda torch: True))
     monkeypatch.setattr(LlamaCppBackend, "_rocm_hip_is_reachable", staticmethod(lambda: True))
@@ -86,33 +79,27 @@ def three_identical_cards(monkeypatch):
 
 
 class TestStackedMasksAreNotResolvable:
-    """Both layers filtering means the resolved ids are not the ids HIP opened."""
-
     def test_a_rocr_mask_under_a_hip_mask_defers_to_torch(self, three_identical_cards, monkeypatch):
-        """Under ROCR 1,2, HIP 0 is physical GPU 1, so reading the HIP mask alone reports the wrong card."""
+        """Under ROCR 1,2, HIP 0 is physical GPU 1."""
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,2")
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         _hip_sees(monkeypatch, 1, {0: 24576})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_the_cuda_twin_stacks_the_same_way(self, three_identical_cards, monkeypatch):
-        """CUDA_VISIBLE_DEVICES is a HIP-layer twin on AMD, so it indexes the post-ROCr list too."""
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,2")
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
         _hip_sees(monkeypatch, 1, {0: 24576})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_an_empty_rocr_mask_under_a_hip_mask_defers(self, three_identical_cards, monkeypatch):
-        """``ROCR_VISIBLE_DEVICES=""`` hides every agent (case A1 in ROCR-Runtime's
-        ``amd_filter_device.h``), so the HIP mask indexes an empty list. Set is set:
-        the value is not what makes the two stack."""
+        """An empty ROCR mask hides every agent and still stacks."""
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "")
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         _hip_sees(monkeypatch, 0, {})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == []
 
     def test_the_load_still_gets_torchs_figures(self, three_identical_cards, monkeypatch):
-        """Deferring must not drop the GPU; torch reports devices HIP opened, in HIP indices."""
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,2")
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         _hip_sees(monkeypatch, 1, {0: 24576})
@@ -138,30 +125,24 @@ class TestStackedMasksAreNotResolvable:
 
 
 class TestOneMaskIsStillAnswerable:
-    """The guard targets two stacked filters; a single mask still maps to physical ids."""
-
     def test_a_lone_rocr_mask_still_answers(self, three_identical_cards, monkeypatch):
-        """No HIP layer above it, so the ROCR ids ARE the physical ids
-        ``_resolve_visible_physical_ids`` reads."""
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,2")
         _hip_sees(monkeypatch, 2, {1: 24576, 2: 24576})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(1, 1024, 24576), (2, 1024, 24576)]
 
     def test_a_lone_hip_mask_still_answers(self, three_identical_cards, monkeypatch):
-        """Nothing filtered below it, so its ordinals are physical ids too."""
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         _hip_sees(monkeypatch, 1, {0: 24576})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(0, 20480, 24576)]
 
     def test_hip_and_cuda_together_are_one_layer(self, three_identical_cards, monkeypatch):
-        """HIP and CUDA masks: one layer, first set wins, so the HIP value is the whole mask."""
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
         _hip_sees(monkeypatch, 1, {0: 24576})
         assert LlamaCppBackend._get_gpu_memory_amd_smi() == [(0, 20480, 24576)]
 
     def test_windows_has_no_rocr_layer_to_stack(self, three_identical_cards, monkeypatch):
-        """Windows has no ROCr layer, so a stray ROCR variable must not disable the branch there."""
+        """Windows has no ROCr layer, so a stray ROCR variable must not disable the branch."""
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "1,2")
         monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")

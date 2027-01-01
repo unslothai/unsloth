@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-checkpoint preview endpoints: /p/{run}[/{checkpoint}]/v1/..."""
-
 from __future__ import annotations
 
 import asyncio
@@ -295,7 +293,6 @@ async def preview_asset(asset_path: str):
     return FileResponse(target, media_type = media_type)
 
 
-# Self-contained public page; only the title is interpolated.
 _PREVIEW_PAGE_HTML = (
     Path(__file__).resolve().parent.parent / "assets" / "preview_page.html"
 ).read_text(encoding = "utf-8")

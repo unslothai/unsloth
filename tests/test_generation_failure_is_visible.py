@@ -1,4 +1,4 @@
-"""A trainer that fails to build must be reported, not swallowed into a silent trl fallback."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 from pathlib import Path
@@ -10,8 +10,6 @@ SRC = (ROOT / "unsloth" / "models" / "rl.py").read_text(encoding = "utf-8")
 
 
 def _handler():
-    """The except block of `_patch_trl_rl_trainers`, by AST rather than by
-    line offsets, which drift."""
     for node in ast.walk(ast.parse(SRC)):
         if isinstance(node, ast.FunctionDef) and node.name == "_patch_trl_rl_trainers":
             return ast.get_source_segment(SRC, node)
@@ -25,8 +23,6 @@ def test_generation_failure_warns_rather_than_whispers():
 
 
 def test_the_message_says_what_the_user_loses():
-    """'Could not patch X' reads like a no-op. The user needs to know training
-    silently changed."""
     body = _handler()
     assert "trl's own trainer" in body
 
@@ -37,16 +33,13 @@ def test_the_message_carries_the_exception():
 
 
 def test_it_still_swallows():
-    """Raising would break TRL versions that rename a trainer, so swallow and make it visible."""
+    """Raising would break TRL versions that rename a trainer."""
     body = _handler()
     assert "except Exception" in body
     assert "raise" not in body
 
 
 def test_the_benign_case_never_reaches_the_handler():
-    """`_patch_trl_rl_trainers_impl` returns early when the trainer module is
-    absent, so a missing trainer cannot trigger the new warning and spam it for
-    every trainer this TRL does not ship."""
     for node in ast.walk(ast.parse(SRC)):
         if isinstance(node, ast.FunctionDef) and node.name == "_patch_trl_rl_trainers_impl":
             body = ast.get_source_segment(SRC, node)

@@ -23,6 +23,7 @@ import {
 import { useTrainingParallelStore } from "@/features/training/stores/training-parallel-store";
 import { useGpuInfo } from "@/hooks";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { useHfEndpoint } from "@/lib/hf-endpoint";
 import { cn } from "@/lib/utils";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -175,8 +176,7 @@ function ResourceNoticeList({
   );
 }
 
-/** The method row is what the user picked: a model routed to the latest-transformers sidecar
- * always loads 16-bit, and with custom code only one dialog path keeps 4-bit. */
+/** The latest-transformers sidecar always loads 16-bit. */
 function TransformersUpgradeNotice(): ReactElement | null {
   const t = useT();
   const { installVersion, fourBitUnavailable, installSwitchesTo16Bit } =
@@ -408,6 +408,7 @@ export function RunPreviewCard({
         }
       : hostGpuInfo;
   const hfToken = useHfTokenStore((s) => s.token);
+  useHfEndpoint(); // hfApiToken depends on it
   const hasToken = hfApiToken(hfToken) !== undefined;
   const { isReady, hasModel, hasDataset } = useTrainingReadiness();
   const resourceNotices = useTrainingResourceNotices();

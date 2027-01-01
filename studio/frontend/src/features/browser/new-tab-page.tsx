@@ -8,18 +8,26 @@ import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Cancel01Icon,
+  MoreHorizontalIcon,
   Telescope02Icon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useContext, useId, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
 import { displayAddress, hostOf } from "./address";
 import { useBrowserAgentStore } from "./agent/agent-store";
 import { useBrowserAgentDisabled } from "./agent/composer-toggle";
 import { type HistoryItem, useBrowserHistoryStore } from "./history-store";
-import { LinkContextMenu, MenuRow } from "./link-context-menu";
+import { CONTEXT_MENU, LinkContextMenu, MenuRow, useLinkActions } from "./link-context-menu";
 import { useNativeBrowser } from "./native-support";
 import { usePanelPrefs } from "./panel-prefs";
 import { useBrowserPrefsStore } from "./prefs-store";
@@ -156,7 +164,7 @@ function SuggestedSite({ site, tabId }: { site: Site; tabId: string }) {
           aria-label={t("browser.suggestedMenu.remove")}
           title={t("browser.suggestedMenu.remove")}
           onClick={remove}
-          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100"
+          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon
             icon={Cancel01Icon}
@@ -164,6 +172,100 @@ function SuggestedSite({ site, tabId }: { site: Site; tabId: string }) {
             className="size-3.5"
           />
         </button>
+      </div>
+    </LinkContextMenu>
+  );
+}
+
+function RecentPage({
+  item,
+  tabId,
+  when,
+  onRemove,
+}: {
+  item: HistoryItem;
+  tabId: string;
+  when: string;
+  onRemove: () => void;
+}) {
+  const t = useT();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dotsFocused, setDotsFocused] = useState(false);
+  const groups = useLinkActions(item.url, tabId);
+  const title = item.title || hostOf(item.url);
+  return (
+    <LinkContextMenu
+      url={item.url}
+      tabId={tabId}
+      extra={
+        <MenuRow icon={TrashIcon} onSelect={onRemove}>
+          {t("browser.pages.removeFromHistory")}
+        </MenuRow>
+      }
+    >
+      <div
+        data-active={menuOpen || dotsFocused || undefined}
+        className="group/recent relative min-w-0 rounded-md transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] data-active:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]"
+      >
+        <button
+          type="button"
+          title={item.url}
+          onClick={() => useBrowserStore.getState().navigate(tabId, { url: item.url })}
+          className="flex w-full min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring in-data-browser-floating:py-1.5 pointer-coarse:pe-12"
+        >
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)]">
+            <SiteFavicon
+              url={item.url}
+              className="size-5 rounded-[4px]"
+              fallbackClassName="size-5 text-muted-foreground"
+            />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-ui-15 text-foreground">
+              {title}
+            </span>
+            <span className="block truncate text-ui-13 text-muted-foreground">
+              {displayAddress(item.url, true)}
+            </span>
+          </span>
+          <span className="shrink-0 text-ui-13 tabular-nums text-muted-foreground pointer-fine:group-hover/recent:opacity-0 pointer-fine:group-data-active/recent:opacity-0">
+            {when}
+          </span>
+        </button>
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label={t("browser.pages.pageActions", { title })}
+              onFocus={(event) => setDotsFocused(event.currentTarget.matches(":focus-visible"))}
+              onBlur={() => setDotsFocused(false)}
+              className="absolute inset-y-0 end-2 my-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/recent:opacity-100 data-[state=open]:text-foreground data-[state=open]:opacity-100 pointer-coarse:opacity-100"
+            >
+              <HugeiconsIcon
+                icon={MoreHorizontalIcon}
+                strokeWidth={2}
+                className="size-4"
+              />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className={CONTEXT_MENU}>
+            {groups.map((group) => (
+              <Fragment key={group[0].label}>
+                {group.map(({ icon, label, onSelect }) => (
+                  <DropdownMenuItem key={label} onSelect={onSelect}>
+                    <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-icon" />
+                    {label}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+              </Fragment>
+            ))}
+            <DropdownMenuItem onSelect={onRemove}>
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
+              {t("browser.pages.removeFromHistory")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </LinkContextMenu>
   );
@@ -277,12 +379,11 @@ function PageButton({
   );
 }
 
-export function NewTabPage({ tabId }: { tabId: string }) {
+export function NewTabPage({ tabId, web = false }: { tabId: string; web?: boolean }) {
   const t = useT();
   const Search = useContext(NewTabSearchContext);
   const locale = useLocale();
   const history = useBrowserHistoryStore((state) => state.history);
-  const { navigate } = useBrowserStore.getState();
   const [page, setPage] = useState(0);
   const hidden = useBrowserPrefsStore((state) => state.hiddenSuggestions);
   const showSuggested = useBrowserPrefsStore((state) => state.showSuggestedSites);
@@ -362,68 +463,40 @@ export function NewTabPage({ tabId }: { tabId: string }) {
         </SectionTitle>
         <div className="flex flex-col gap-1">
           {shown.map((item) => (
-            <LinkContextMenu
+            <RecentPage
               key={item.id}
-              url={item.url}
+              item={item}
               tabId={tabId}
-              extra={
-                <MenuRow
-                  icon={TrashIcon}
-                  onSelect={() => removeFromHistory(item.url)}
-                >
-                  {t("browser.pages.removeFromHistory")}
-                </MenuRow>
-              }
-            >
-              <button
-                type="button"
-                title={item.url}
-                onClick={() => navigate(tabId, { url: item.url })}
-                className={cn(
-                  "flex min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 in-data-browser-floating:py-1.5 text-start transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]",
-                )}
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)]">
-                  <SiteFavicon
-                    url={item.url}
-                    className="size-5 rounded-[4px]"
-                    fallbackClassName="size-5 text-muted-foreground"
-                  />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-ui-15 text-foreground">
-                    {item.title || hostOf(item.url)}
-                  </span>
-                  <span className="block truncate text-ui-13 text-muted-foreground">
-                    {displayAddress(item.url, true)}
-                  </span>
-                </span>
-                <span className="shrink-0 text-ui-13 tabular-nums text-muted-foreground">
-                  {when(item.visitedAt)}
-                </span>
-              </button>
-            </LinkContextMenu>
+              when={when(item.visitedAt)}
+              onRemove={() => removeFromHistory(item.url)}
+            />
           ))}
         </div>
       </section>
     ) : null;
   const visited = recentsSection !== null;
+  // The floating window has no toolbar.
+  const underAddressBar = useBrowserStore((state) => web && !state.floating);
 
   return (
     <div className="size-full overflow-auto">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10 pt-[clamp(2rem,22vh,12rem)] in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4">
-        <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
-          {Search ? <Search tabId={tabId} /> : null}
-          <SurfaceLaunchers
-            tabId={tabId}
-            title={t("browser.surfaces.open")}
-          />
-        </div>
+      <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10", web ? "pt-10" : "pt-8", "in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4")}>
+        {underAddressBar ? null : (
+          <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
+            {Search ? <Search tabId={tabId} /> : null}
+            {web ? null : (
+              <SurfaceLaunchers
+                tabId={tabId}
+                title={t("browser.surfaces.open")}
+              />
+            )}
+          </div>
+        )}
         {visited ? recentsSection : suggestedSection}
         {visited ? suggestedSection : null}
         <div className="flex flex-col gap-2">
           <BrowserUseToggle />
-          <OpenResearchToggle />
+          {web ? null : <OpenResearchToggle />}
         </div>
       </div>
     </div>
