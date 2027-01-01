@@ -202,6 +202,9 @@ def test_metal_reports_images_only_for_families_it_serves_them_for(metal, model_
     config = metal({"model_type": model_type, "vision_config": {"depth": 16}})
     config.is_vision = True
     assert managed_engine.validate_model(config)["is_vision"] is images
+    fp8 = {"quant_method": "fp8"}
+    metal({"model_type": model_type, "vision_config": {"depth": 16}, "quantization_config": fp8})
+    assert managed_engine.validate_model(config)["is_vision"] is False
 
 
 def test_metal_renders_qwen4_with_the_chat_template_when_the_repo_has_no_tokenizer_code(
@@ -216,6 +219,7 @@ def test_metal_renders_qwen4_with_the_chat_template_when_the_repo_has_no_tokeniz
             "/env/bin/python", "org/model", 45678, "key", 4096, 0.8, 1, options = options
         )
         assert ("--tokenizer-mode" in argv) is (mode is not None)
+        assert mode is None or argv[argv.index("--tokenizer-mode") + 1] == mode
     (tmp_path / "tokenizer_config.json").write_text("{}")
     (tmp_path / "config.json").write_text(json.dumps({"architectures": ["Qwen3ForCausalLM"]}))
     assert "tokenizer_mode" not in managed_engine.validate_model(config)

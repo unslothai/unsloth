@@ -4371,8 +4371,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         platform.deviceType,
         platform.chatOnlyReason,
         platform.mlxInference,
-        // Background loads never send an engine, so they always load with Default.
-        "auto",
+        engine,
       ),
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
@@ -4472,7 +4471,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       platform.deviceType,
       platform.chatOnlyReason,
       platform.mlxInference,
-      "auto",
+      engine,
     );
     // MLX uses the saved preference; the live store may be another model's.
     const standingSpec = candidateIsMlx
@@ -4564,7 +4563,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         platform.deviceType,
         platform.chatOnlyReason,
         platform.mlxInference,
-        "auto",
+        engine,
       ),
       requestedContextLength: fitMaxSeqLength,
     });
