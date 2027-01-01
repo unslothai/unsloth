@@ -116,3 +116,10 @@ def test_what_is_missing(monkeypatch, ram, commit, env, want):
     assert short(((0, 1), (1, 1))) == short(vulkan = True) == short(()) == 0
     monkeypatch.setattr(B, "_integrated_cuda_gpu_ids", staticmethod(lambda: set()))
     assert short() == 0, "a discrete card keeps its own rule"
+
+
+def test_without_pytorch_the_plans_are_skipped_and_not_wrong(monkeypatch):
+    monkeypatch.setattr(H.importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(pytest.skip.Exception, match = "PyTorch"):
+        H.needs_torch_for_shared_memory([SPARK])
+    H.needs_torch_for_shared_memory([{"avail_mib": 1}])
