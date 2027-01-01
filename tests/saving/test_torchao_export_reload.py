@@ -30,10 +30,34 @@ def test_only_a_class_that_knows_the_config_loads_it(config, classes):
     assert save._reload_classes(model, None, *TEXT) == TEXT
 
 
-@pytest.mark.parametrize("card, device_map", [(True, "auto"), (False, "cpu")])
-def test_without_a_card_the_copy_is_not_split(monkeypatch, card, device_map):
-    monkeypatch.setattr(getattr(torch, "accelerator", torch.cuda), "is_available", lambda: card)
-    assert save._torchao_reload_device_map() == device_map
+class _Processor(transformers.ProcessorMixin):
+    def __init__(self):
+        pass
+
+
+def test_a_vision_model_of_the_text_class_keeps_its_processor():
+    model = SimpleNamespace(
+        config = transformers.Phi4MultimodalConfig.__new__(transformers.Phi4MultimodalConfig)
+    )
+    assert save._reload_classes(model, _Processor(), *PICTURES) == (TEXT[0], PICTURES[1])
+
+
+@pytest.mark.parametrize("card", [None, "cuda", "mps", "xpu", "accelerator"])
+def test_without_a_card_the_copy_is_not_split(monkeypatch, card):
+    backends = {"cuda": torch.cuda, "mps": torch.backends.mps, "xpu": torch.xpu}
+    if hasattr(torch, "accelerator"):
+        backends["accelerator"] = torch.accelerator
+    for name, backend in backends.items():
+        monkeypatch.setattr(backend, "is_available", lambda name = name: name == card)
+    if card not in (None, *backends):
+        pytest.skip("this torch has no torch.accelerator")
+    assert save._torchao_reload_device_map() == ("auto" if card else "cpu")
+
+
+def test_torch_accelerator_is_not_asked_beside_a_cuda_card(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "accelerator", None, raising = False)
+    assert save._torchao_reload_device_map() == "auto"
 
 
 def test_deepseek_v41_is_loaded_as_a_text_model():

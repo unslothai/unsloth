@@ -11538,27 +11538,34 @@ def _classifier_auto_class(model):
 def _reload_classes(model, tokenizer, auto_model, auto_processor):
     import transformers
 
-    # A text model whose config also describes the vision part of its release, as DeepSeek-V4.1's.
+    name = _classifier_auto_class(model)
     config, causal = type(getattr(model, "config", None)), transformers.AutoModelForCausalLM
-    if (
+    if name is not None:
+        auto_model = getattr(transformers, name)
+    # A model only the text class knows although its config has a vision part, as DeepSeek-V4.1's.
+    elif (
         auto_model is not causal
         and config not in getattr(auto_model, "_model_mapping", (config,))
         and config in causal._model_mapping
     ):
-        auto_model, auto_processor = causal, transformers.AutoTokenizer
-    name = _classifier_auto_class(model)
-    if name is None:
+        auto_model = causal
+    else:
         return auto_model, auto_processor
     if not isinstance(tokenizer, ProcessorMixin):
         auto_processor = transformers.AutoTokenizer
-    return getattr(transformers, name), auto_processor
+    return auto_model, auto_processor
 
 
 def _torchao_reload_device_map():
     """Without a card "auto" can still split a model, all of it on the CPU. Transformers takes that for offloading and
     quantizes each layer on a card."""
-    accelerator = getattr(torch, "accelerator", torch.cuda)
-    return "auto" if accelerator.is_available() else "cpu"
+    # torch.accelerator last: in torch 2.6 asking it starts CUDA.
+    backends = (
+        torch.cuda,
+        torch.backends.mps,
+        *(getattr(torch, x, None) for x in ("xpu", "accelerator")),
+    )
+    return "auto" if any(x is not None and x.is_available() for x in backends) else "cpu"
 
 
 def _torchao_reload_config(model, quant_type):
@@ -12567,7 +12574,6 @@ def _unsloth_save_torchao(
         model_restore = _offload_model_for_quantize_subprocess(model)
         _collect_garbage(after = clean_gpu_cache)
 
-        # device_map="auto" falls back to CPU, so this needs no GPU.
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
         _reload_qconfig = _torchao_reload_config(model, quant_type)
