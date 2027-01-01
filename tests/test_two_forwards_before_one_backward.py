@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import copy
+import gc
 import importlib.util
 import os
 import pickle
@@ -149,6 +150,47 @@ def test_only_a_second_forward_runs_uncompiled(forwards, monkeypatch, capsys):
     assert ("more than once" in capsys.readouterr().out) == any(traced)
     for layer in model.model.layers:
         pickle.dumps(layer)
+
+
+@pytest.mark.parametrize(
+    "between, stock",
+    [("backward", False), ("nothing", True), ("retain_graph", True)],
+)
+def test_a_forward_is_pending_only_while_its_graph_can_still_run(
+    between, stock, monkeypatch, capsys
+):
+    if M._set_lru_cache is not None:
+        pytest.skip("this torch tells the graphs of two forwards apart")
+    model, layer_class = _model("qwen3")
+    original, compile_ = layer_class.forward, torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn, **kw: compile_(fn, backend = "aot_eager"))
+    monkeypatch.setattr(M, "_WARNED_CAUSES", set())
+    traced = []
+    monkeypatch.setattr(
+        M, "_second_forward_runs_stock", _recorded(M._second_forward_runs_stock, traced)
+    )
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    if between == "retain_graph":
+        monkeypatch.setattr(torch._functorch.config, "donated_buffer", False)
+    # Hold the records: nothing may depend on when Python collects them.
+    records = []
+    gc.disable()
+    try:
+        M._wrap(layer_class, {})
+        loss = model(**_batch(FULL, 0)).logits.sum()
+        records += [M._PENDING_FORWARD[layer]() for layer in model.model.layers]
+        if between != "nothing":
+            loss.backward(retain_graph = between == "retain_graph")
+        traced.clear()
+        model(**_batch(FULL, 1)).logits.sum().backward()
+    finally:
+        gc.enable()
+        layer_class.forward = original
+        torch._dynamo.reset()
+    assert len(records) == 2 and all(record is not None for record in records)
+    assert traced and all(x is stock for x in traced), traced
+    assert ("more than once" in capsys.readouterr().out) == stock
 
 
 def _recorded(function, results):

@@ -501,6 +501,13 @@ _PENDING_FORWARD = weakref.WeakKeyDictionary()
 _SECOND_FORWARD = "_unsloth_second_forward"
 
 
+def _awaits_backward(call):
+    """False once a backward used the call up: its record lives on until Python collects it."""
+    saved = [holder() is not None for holder in call.weak_holders]
+    # retain_graph keeps all of them; a traceback can keep a few.
+    return all(saved) if any(call.is_recomputed.values()) else any(saved)
+
+
 def _second_forward_runs_stock(layer):
     """Stock from a second forward before backward: torch < 2.10 tries the last graph first."""
     call, recompute = _checkpoint_call()
@@ -509,7 +516,9 @@ def _second_forward_runs_stock(layer):
     if not recompute and _SECOND_FORWARD not in call.__dict__:
         pending = _PENDING_FORWARD.get(layer)
         pending = pending() if pending is not None else None
-        call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
+        call.__dict__[_SECOND_FORWARD] = (
+            pending is not None and pending is not call and _awaits_backward(pending)
+        )
         if not call.__dict__[_SECOND_FORWARD]:
             _PENDING_FORWARD[layer] = weakref.ref(call)
         else:
