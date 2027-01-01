@@ -43,7 +43,7 @@ def test_ci_does_the_listed_four_card_runs_and_no_others():
         assert _run_by(expression)[1] == sorted("-".join(run) for run in FOUR_CARD_RUNS_IN_CI)
 
 
-@pytest.mark.parametrize("expression", ["slow or not slow", "gpu or slow"])
+@pytest.mark.parametrize("expression", ["slow or not slow", "gpu or slow", "on_request"])
 def test_every_run_can_be_asked_for(expression):
     found, run = _run_by(expression)
     assert found == len(run) > len(FOUR_CARD_RUNS_IN_CI)
