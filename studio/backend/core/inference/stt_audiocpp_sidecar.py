@@ -272,6 +272,15 @@ def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) ->
     def moved(time: float, part: int) -> float:
         return time + parts[part][0] / rate - begins[part]
 
+    # A short final word can lie entirely within the tolerance used for segment ends.
+    # Rebuild word-derived lines on the original clock even when no end looks late.
+    words = result.get("words")
+    regroup = (
+        len(parts) > 1
+        and words
+        and result.get("segments")
+        and result["segments"] == stt_details.group_words(words)
+    )
     crossed = False
     for key in ("segments", "words", "speaker_turns"):
         for span in result.get(key) or ():
@@ -284,8 +293,8 @@ def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) ->
             # Parakeet lets a word last until the next one, here across the silence.
             end = max(start, min(end, stop) if start < stop else end)
             span["start"], span["end"] = round(start, 3), round(end, 3)
-    if crossed and result.get("words"):
-        result["segments"] = stt_details.group_words(result["words"])
+    if (regroup or crossed) and words:
+        result["segments"] = stt_details.group_words(words)
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
