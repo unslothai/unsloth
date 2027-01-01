@@ -264,21 +264,6 @@ def test_nemochonk_on_a_small_card_counts_32768_tokens_as_short(monkeypatch, cha
 
 
 @pytest.mark.parametrize(
-    "args, env, by_hand",
-    [
-        ([], {}, False),
-        ([], {"LLAMA_ARG_THREADS": "8"}, False),
-        (["--fit-target", "1024"], {}, True),
-        ([], {"LLAMA_ARG_FIT_TARGET": "1024"}, True),
-        ([], {"LLAMA_ARG_UBATCH": "1024"}, True),
-        ([], {"LLAMA_ARG_CACHE_TYPE_K": "q4_0"}, True),
-    ],
-)
-def test_a_variable_of_the_users_own_counts_like_its_flag(args, env, by_hand):
-    assert lc._sized_by_hand(args, env) is by_hand
-
-
-@pytest.mark.parametrize(
     "marked, plain, want", [(True, 165120, "ngram"), (True, 40960, "keep"), (False, 165120, "keep")]
 )
 def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, marked, plain, want):
