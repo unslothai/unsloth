@@ -6,6 +6,7 @@ import { authFetch } from "@/features/auth/api";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import type { ModelCatalogSnapshotEntry } from "../model-catalog-snapshot";
 import type { CustomReasoningConfig } from "../custom-reasoning";
+import type { ServerModels } from "../server-models";
 import type { ProviderCompactionMode } from "../utils/auto-compaction";
 
 
@@ -69,6 +70,7 @@ export interface ProviderConfig {
   shared?: boolean;
   request_usage?: boolean;
   remote_tools_only?: boolean;
+  hold_mcp_tools?: boolean;
   shared_by_owner?: boolean;
   created_at: string;
   updated_at: string;
@@ -92,6 +94,13 @@ export interface ProviderModelReasoningInfo {
   default_effort?: string | null;
   default_enabled?: boolean | null;
   preserve_thinking_default?: boolean | null;
+  supports_preserve_thinking?: boolean | null;
+}
+
+export interface CustomEngineInfo {
+  engine: string | null;
+  style: string | null;
+  reasoning: boolean;
 }
 
 export interface ProviderModelCapabilityInfo {
@@ -256,6 +265,7 @@ export async function createProviderConfig(payload: {
   shared?: boolean;
   requestUsage?: boolean;
   remoteToolsOnly?: boolean;
+  holdMcpTools?: boolean;
   apiKey?: string;
 }): Promise<ProviderConfig> {
   return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
@@ -303,6 +313,9 @@ export async function createProviderConfig(payload: {
         ...(payload.remoteToolsOnly === undefined
           ? {}
           : { remote_tools_only: payload.remoteToolsOnly }),
+        ...(payload.holdMcpTools === undefined
+          ? {}
+          : { hold_mcp_tools: payload.holdMcpTools }),
         encrypted_api_key: encryptedApiKey,
       }),
     });
@@ -343,6 +356,7 @@ export async function updateProviderConfig(
     shared?: boolean;
     requestUsage?: boolean;
     remoteToolsOnly?: boolean;
+    holdMcpTools?: boolean;
     apiKey?: string;
     clearApiKey?: boolean;
   },
@@ -394,6 +408,9 @@ export async function updateProviderConfig(
         ...(payload.remoteToolsOnly === undefined
           ? {}
           : { remote_tools_only: payload.remoteToolsOnly }),
+        ...(payload.holdMcpTools === undefined
+          ? {}
+          : { hold_mcp_tools: payload.holdMcpTools }),
         ...(payload.apiKey === undefined ? {} : { encrypted_api_key: encryptedApiKey }),
         ...(payload.clearApiKey === undefined ? {} : { clear_api_key: payload.clearApiKey }),
       }),
@@ -562,6 +579,54 @@ export async function listProviderModelCapabilities(payload: {
   });
 }
 
+export async function detectCustomEngine(payload: {
+  providerId?: string | null;
+  apiKey: string;
+  baseUrl: string | null;
+  extraHeaders?: Record<string, string>;
+}): Promise<CustomEngineInfo> {
+  return withApiKeyEncryptionRetry(payload.apiKey, async (encryptedApiKey) => {
+    const response = await authFetch("/api/providers/custom-engine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider_type: "custom",
+        provider_id: payload.providerId ?? null,
+        encrypted_api_key: encryptedApiKey,
+        base_url: payload.baseUrl,
+        api_type: "chat_completions",
+        ...(payload.extraHeaders ? { extra_headers: payload.extraHeaders } : {}),
+      }),
+    });
+    return parseJsonOrThrow<CustomEngineInfo>(response);
+  });
+}
+
+
+export async function listServerModels(
+  providerId: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models`,
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
+
+export async function changeServerModel(
+  providerId: string,
+  action: "load" | "unload",
+  model: string,
+): Promise<ServerModels> {
+  const response = await authFetch(
+    `/api/providers/${encodeURIComponent(providerId)}/server-models/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model }),
+    },
+  );
+  return parseJsonOrThrow<ServerModels>(response);
+}
 
 export interface CodexUsageWindow {
   used_percent: number;

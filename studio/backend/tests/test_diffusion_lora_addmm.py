@@ -12,6 +12,9 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("peft")
 
 from core.inference import diffusion_lora_addmm as la  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 
 def _model(

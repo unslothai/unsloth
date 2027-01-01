@@ -34,8 +34,12 @@ ZOO_SUITE_INPUTS = (
     ".github/actions/pip-cache-restore/",
     ".github/actions/pip-cache-save/",
     ".github/scripts/core_ci_plan.py",
+    ".github/scripts/distributed_ci_plan.py",
     ".github/scripts/pytest_file_shard.py",
     ".github/scripts/retry-with-apt-lock.sh",
+    ".github/scripts/zoo_ci_plan.py",
+    ".github/scripts/zoo_files.py",
+    ".github/scripts/zoo_ran_record.py",
     ".github/workflows/consolidated-tests-ci.yml",
     # The fused lm_head step and the llama.cpp smoke use this repo's conftest and CUDA spoof.
     "tests/_shared/",
@@ -122,14 +126,25 @@ def check(name: str, workflow: str, pyproject: str) -> list[str]:
     ]
 
 
-def zoo_suite(event: str, changed: list[str]) -> bool:
+def zoo_inputs(event: str, changed: list[str]) -> set[str]:
+    """The ZOO_SUITE_INPUTS a run may change; all of them when it is not a pull request."""
     if event != "pull_request" or not changed:
-        return True
-    return any(
-        path.startswith(entry) if entry.endswith("/") else path == entry
+        return set(ZOO_SUITE_INPUTS)
+    return {
+        entry
         for path in changed
         for entry in ZOO_SUITE_INPUTS
-    )
+        if (path.startswith(entry) if entry.endswith("/") else path == entry)
+    }
+
+
+ZOO_ANSWERS = {
+    "--zoo-suite": bool,
+    # zoo_ci_plan.py can pick the test files: nothing but unsloth/ changes.
+    "--zoo-affected": lambda inputs: inputs == {"unsloth/"},
+    # The llama.cpp build imports unsloth_zoo alone.
+    "--llama-cpp": lambda inputs: bool(inputs - {"unsloth/"}),
+}
 
 
 def _changed() -> list[str]:
@@ -169,19 +184,19 @@ def main(argv: list[str]) -> int:
             )
             print("[]")
         return 0
-    if argv[:1] == ["--zoo-suite"] and len(argv) == 2:
+    if len(argv) == 2 and argv[0] in ZOO_ANSWERS:
         try:
-            run = zoo_suite(argv[1], _changed() if argv[1] == "pull_request" else [])
+            inputs = zoo_inputs(argv[1], _changed() if argv[1] == "pull_request" else [])
         except Exception as e:  # noqa: BLE001 - no parent commit, git missing: run everything
             print(
                 f"::warning::could not read what this pull request changes, running the unsloth_zoo suite: {e}",
                 file = sys.stderr,
             )
-            run = True
-        print("true" if run else "false")
+            inputs = set(ZOO_SUITE_INPUTS)
+        print("true" if ZOO_ANSWERS[argv[0]](inputs) else "false")
         return 0
     print(
-        "usage: core_ci_plan.py --plan | --check EXCLUDE_JSON | --zoo-suite EVENT",
+        "usage: core_ci_plan.py --plan | --check EXCLUDE_JSON | --zoo-suite | --zoo-affected | --llama-cpp EVENT",
         file = sys.stderr,
     )
     return 2

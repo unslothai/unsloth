@@ -42,6 +42,38 @@ def test_only_the_text_model_is_quantized(family):
     assert {n for n in linear if not _matches(n, ignore)} == text
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Qwen3ForSequenceClassification",
+        "Qwen3ForTokenClassification",
+        "RobertaForSequenceClassification",
+        "DebertaV2ForSequenceClassification",
+        "DistilBertForSequenceClassification",
+        "ModernBertForSequenceClassification",
+        "XLNetForSequenceClassification",
+        "T5ForSequenceClassification",
+        "BertForQuestionAnswering",
+    ],
+)
+def test_the_whole_head_of_a_classifier_stays_in_16_bits(name):
+    cls = getattr(transformers, name)
+    config = cls.config_class()
+    with torch.device("meta"):
+        model = cls(config)
+    text = {id(m) for m in getattr(model, model.base_model_prefix).modules()}
+    linear = {n: m for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
+    ignore = child._ignored_layers(config, model, "FP8_DYNAMIC")
+    left = {n for n in linear if _matches(n, ignore)}
+    assert left and left == {n for n, m in linear.items() if id(m) not in text}
+
+
+def test_a_text_model_has_no_task_head():
+    with torch.device("meta"):
+        model = transformers.Qwen3ForCausalLM(transformers.Qwen3Config())
+    assert child.task_head(model) == []
+
+
 def test_a_name_counts_only_as_a_whole():
     ignore = child.compressed_ignore_patterns(None)
     for name in (

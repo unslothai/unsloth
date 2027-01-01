@@ -43,6 +43,11 @@ _ENV_IGNORED = frozenset(
         "TORCHINDUCTOR_CACHE_DIR",
         # Compile-pool lifetime only; never changes a verdict.
         "TORCHINDUCTOR_QUIESCE_ASYNC_COMPILE_POOL",
+        # Studio's own messages suggest these; no check reads them.
+        "UNSLOTH_DIFFUSION_ENGINE",
+        "UNSLOTH_DIFFUSION_LORA_FUSE",
+        "UNSLOTH_DIFFUSION_AUTO_STEP_SKIP",
+        "UNSLOTH_DIFFUSION_GGUF_MMAP",
     }
 )
 # Any edit to these invalidates every entry.

@@ -342,6 +342,7 @@ def _start_env(
     monkeypatch.setattr(srv, "forget_pid", lambda pid: None)
     monkeypatch.setattr(srv, "child_popen_kwargs", lambda: {})
     monkeypatch.setattr(srv, "windows_hidden_subprocess_kwargs", lambda: {})
+    monkeypatch.setattr(srv, "listener_is_ours", lambda *a, **k: (True, ""))
     monkeypatch.delenv("SD_COND_CACHE_STRICT", raising = False)
     seen = {}
     popen = _Popen()

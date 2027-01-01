@@ -65,6 +65,7 @@ def _fast_generate(autocasts):
         "_set_generate_param": _load_function(
             "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
+        "_own_pad_token_id": lambda model, eos: eos,
         "_is_text_seq2seq_config": lambda config: False,
     }
     return _load_function("unsloth_base_fast_generate", namespace), fake_torch

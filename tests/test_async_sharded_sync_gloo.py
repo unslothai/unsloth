@@ -49,9 +49,108 @@ def _trl_trainer_modules():
     return out
 
 
-def _model(peft):
+# fmt: off
+class _TRL121:
+    def _streaming_iter(self):
+        device = self.accelerator.device
+        model = self.accelerator.unwrap_model(self.model)
+        lora_layers = {}
+        if is_peft_model(model):  # noqa: F821
+            lora_layers = {
+                module.get_param() if isinstance(module, ParamWrapper) else module.get_base_layer().weight: module  # noqa: F821
+                for module in model.modules()
+                if isinstance(module, LoraLayer)  # noqa: F821
+            }
+        base_model = model.get_base_model() if is_peft_model(model) else model  # noqa: F821
+        for name, param in _iter_vllm_named_params(model):  # noqa: F821
+            if param in lora_layers:
+                with implicit_replication():  # noqa: F821
+                    param = _merge_lora(lora_layers[param], param)  # noqa: F821
+            if param.is_cpu:
+                param = param.to(device)
+            full = param.full_tensor() if isinstance(param, DTensor) else param.detach()  # noqa: F821
+            yield from revert_weight_conversion(base_model, {name: full}).items()  # noqa: F821
+# fmt: on
+
+
+def _with_trl_1_21():
+    out = [(cls.__name__, module, cls) for module, cls in _trl_trainer_modules()]
+    try:
+        from transformers.core_model_loading import revert_weight_conversion
+    except ImportError:
+        return out
+    if not out or not hasattr(out[0][1], "_merge_lora"):
+        return out
+    _, module, cls = out[0]
+    shim = types.ModuleType("unsloth_test_trl_1_21_async_grpo")
+    vars(shim).update({k: v for k, v in vars(module).items() if not k.startswith("__")})
+    shim.revert_weight_conversion = revert_weight_conversion
+    sys.modules[shim.__name__] = shim
+    walk = types.FunctionType(_TRL121._streaming_iter.__code__, vars(shim), "_streaming_iter")
+    walk.__module__ = shim.__name__
+    sync_cls = type(
+        cls.__name__,
+        (),
+        {"_streaming_iter": walk, "_sync_weight_merged": cls._sync_weight_merged},
+    )
+    return out + [("TRL121", shim, sync_cls)]
+
+
+def _moe_model():
     import transformers
 
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 37,
+        hidden_size = 32,
+        intermediate_size = 48,
+        moe_intermediate_size = 16,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        tie_word_embeddings = False,
+    )
+    torch.manual_seed(0)
+    return transformers.Qwen3MoeForCausalLM(config).to(torch.bfloat16)
+
+
+def _computed_model():
+    from transformers.core_model_loading import ConversionOps, WeightConverter
+
+    class Compute(ConversionOps):
+        def convert(self, input_dict, source_patterns, target_patterns, **kwargs):
+            tensor = next(iter(input_dict.values()))
+            tensor = tensor[0] if isinstance(tensor, list) else tensor
+            return {target_patterns[0]: (tensor * 3 + 1) / 7}
+
+        @property
+        def reverse_op(self):
+            return self
+
+    model = _model(False)
+    model._weight_conversions = [
+        WeightConverter("mlp.up_ckpt.weight", "mlp.up_proj.weight", [Compute()])
+    ]
+    return model
+
+
+def _reverted(module, base, name, tensor):
+    if hasattr(module, "_revert_weight_conversion"):
+        return list(module._revert_weight_conversion(base, name, tensor))
+    if hasattr(module, "revert_weight_conversion"):
+        return list(module.revert_weight_conversion(base, {name: tensor}).items())
+    return [(name, tensor)]
+
+
+def _model(peft, kind = None):
+    import transformers
+
+    if kind == "moe":
+        return _moe_model()
+    if kind == "computed":
+        return _computed_model()
     config = transformers.LlamaConfig(
         vocab_size = 37,  # odd: rank 1 holds one row less of the embedding and lm_head
         hidden_size = 32,
@@ -224,21 +323,27 @@ def _cases(rank, world):
     load_models_module("rl_replacements")
     install = _rl_function("_async_grpo_gguf_merged_sync")
     out = {}
-    for module, cls in _trl_trainer_modules():
+    for label, module, cls in _with_trl_1_21():
         client_module = importlib.import_module(module.WeightTransferClient.__module__)
         module.logger = client_module.logger = logging.getLogger("trl_sync_test")
-        for peft in (False, True):
-            case = f"{cls.__name__}_{'lora' if peft else 'full'}"
+        for kind in ("full", "lora", "moe", "computed"):
+            peft = kind == "lora"
+            if kind in ("moe", "computed") and _transformers_major() < 5:
+                continue
+            case = f"{label}_{kind}"
             try:
                 arms = {}
                 for arm in ("trl", "unsloth"):
-                    model = _model(peft)
+                    model = _model(peft, kind)
                     # TRL builds its manifest in __init__, before Accelerate's prepare upcasts to fp32.
                     manifest = {"names": [], "dtype_names": [], "shapes": []}
-                    for name, p in module._iter_vllm_named_params(model):
-                        manifest["names"].append(name)
-                        manifest["dtype_names"].append(str(p.dtype).split(".")[-1])
-                        manifest["shapes"].append(list(p.shape))
+                    base = model.get_base_model() if peft else model
+                    for own_name, p in module._iter_vllm_named_params(model):
+                        meta = torch.empty(p.shape, dtype = p.dtype, device = "meta")
+                        for name, entry in _reverted(module, base, own_name, meta):
+                            manifest["names"].append(name)
+                            manifest["dtype_names"].append(str(entry.dtype).split(".")[-1])
+                            manifest["shapes"].append(list(entry.shape))
                     model = _prepare(model, world)
                     trainer = _trainer(module, cls, model, manifest, rank, client_module)
                     if arm == "unsloth":
@@ -253,6 +358,7 @@ def _cases(rank, world):
                         dtypes = sorted({str(d) for _, d, _, _ in sent}),
                         preserved_sent = any(n == PRESERVED for n, _, _, _ in sent),
                         n_manifest = len(manifest["names"]),
+                        experts = sum(".experts." in n for n in manifest["names"]),
                         has_sent_mask = rank == 0 and hasattr(trainer.weight_transfer, "_sent"),
                     )
                 out[case] = arms
@@ -261,6 +367,11 @@ def _cases(rank, world):
                     "crash": f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1500:]}"
                 }
     return out
+
+
+def _transformers_major():
+    import transformers
+    return int(transformers.__version__.split(".")[0])
 
 
 def _worker(rank, world, port, queue):
@@ -327,7 +438,11 @@ def test_sharded_async_sync_gathers_less_and_sends_the_same():
         if trl0["has_sent_mask"]:
             assert not trl0["preserved_sent"] and not uns0["preserved_sent"]
             assert uns0["full_tensor_calls"] + uns0["gather_calls"] == trl0["full_tensor_calls"] - 1
-        if case.endswith("_full"):
+        if case == "TRL121_moe":
+            assert uns0["experts"] == 24, uns0
+        if case == "TRL121_computed":
+            assert uns0["bytes"] > 0.9 * trl0["bytes"], (uns0, trl0)
+        if case.endswith(("_full", "_moe")):
             # fp32 masters sent as bf16: about half the bytes, plus the odd vocab's padding row.
             assert uns0["bytes"] < 0.55 * trl0["bytes"], (uns0, trl0)
 
@@ -371,3 +486,26 @@ def test_kill_switch_and_adapter_sync_keep_trl_walk(monkeypatch):
     monkeypatch.delenv("UNSLOTH_ASYNC_SHARDED_SYNC")
     trainer = Trainer()
     assert sync.install_sharded_stream(trainer) and "_streaming_iter" in vars(trainer)
+
+
+def test_an_unknown_walk_says_so_in_one_line(capsys):
+    sync = _load_sync_module()
+    modules = _trl_trainer_modules()
+    if not modules:
+        pytest.skip(reason = "this TRL has no AsyncGRPOTrainer / AsyncDistillationTrainer")
+    _, cls = modules[0]
+
+    class Reworded(cls):
+        def __init__(self):
+            self.accelerator = types.SimpleNamespace(is_main_process = True)
+
+        def _streaming_iter(self):
+            yield from super()._streaming_iter()
+
+    assert not sync.install_sharded_stream(Reworded())
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "Reworded's weight sync is not one Unsloth knows" in out, out
+    other_rank = Reworded()
+    other_rank.accelerator.is_main_process = False
+    assert not sync.install_sharded_stream(other_rank)
+    assert capsys.readouterr().out == ""

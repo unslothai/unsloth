@@ -79,12 +79,14 @@ export function ConnectionRow({
   source,
   modelSummary,
   badges,
+  usage,
   busy,
   checking,
   onEdit,
   onCheck,
   onDelete,
   onEnabledChange,
+  footer,
 }: {
   provider: ExternalProviderConfig;
   enabled: boolean;
@@ -93,12 +95,14 @@ export function ConnectionRow({
   source: string;
   modelSummary: string;
   badges?: ReactNode;
+  usage?: ReactNode;
   busy: boolean;
   checking: boolean;
   onEdit: () => void;
   onCheck: () => void;
   onDelete: () => void;
   onEnabledChange: (enabled: boolean) => void;
+  footer?: ReactNode;
 }) {
   const readOnly = provider.sharedByOwner === true;
   // One description line, as other settings rows have: the fix when something is wrong, else the models.
@@ -159,6 +163,7 @@ export function ConnectionRow({
         </button>
       )}
       <div className="flex shrink-0 items-center justify-end gap-0.5 text-muted-foreground">
+        {usage}
         {enabled ? (
           <Button
             type="button"
@@ -217,6 +222,7 @@ export function ConnectionRow({
           </>
         )}
       </div>
+      {footer}
     </div>
   );
 }

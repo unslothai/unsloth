@@ -39,17 +39,22 @@ fi
 
 # Resolve refs to commits: docker caches RUN layers by command string, so main never rebuilds.
 resolve_git_ref() {
-    local repo="$1" ref="$2" ls_out sha
+    local repo="$1" ref="$2" ls_out sha tag head
     printf '%s' "$ref" | grep -Eq '^[0-9a-f]{40}$' && { printf '%s' "$ref"; return 0; }
     command -v git >/dev/null 2>&1 || { printf '%s' "$ref"; return 0; }
-    # Also ask for ${ref}^{}: an annotated tag's own sha is not a commit, so uv refuses it.
-    if ! ls_out="$(git ls-remote "$repo" "$ref" "${ref}^{}" 2>/dev/null)"; then
+    # Full names: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
+    tag="refs/tags/$ref" head="refs/heads/$ref"
+    case "$ref" in refs/*) tag="$ref" head="$ref" ;; esac
+    if ! ls_out="$(git ls-remote "$repo" "$tag" "${tag}^{}" "$head" 2>/dev/null)"; then
         echo "warning: ${repo} unreachable; passing mutable ref '${ref}' (docker may reuse a cached layer)" >&2
         printf '%s' "$ref"
         return 0
     fi
-    sha="$(printf '%s\n' "$ls_out" | awk 'NR==1{s=$1; r=$2} $2==r"^{}"{s=$1} END{print s}')"
-    [ -n "$sha" ] || sha="$ref"
+    sha="$(printf '%s\n' "$ls_out" | awk -v t="$tag" -v h="$head" '{s[$2]=$1} END{p=t "^{}"; print s[p] ? s[p] : s[t] ? s[t] : s[h]}')"
+    if [ -z "$sha" ]; then
+        echo "error: ${repo} has no tag or branch named '${ref}'; give a tag, a branch or a full 40-character sha" >&2
+        return 1
+    fi
     printf '%s' "$sha"
 }
 UNSLOTH_REF="$(resolve_git_ref https://github.com/unslothai/unsloth "$UNSLOTH_REF")"

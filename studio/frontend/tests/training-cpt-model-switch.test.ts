@@ -1378,6 +1378,28 @@ test("user opt-outs survive capability refresh and reset returns to enabled defa
   assert.equal(useTrainingConfigStore.getState().trainOnCompletions, true);
 });
 
+test("a model's own defaults end an earlier warmup edit", async () => {
+  const encoder = (id: string) => Response.json({
+    id,
+    config: { training: { warmup_ratio: 0.03, max_steps: 30 } },
+    is_vision: false, is_embedding: true, is_audio: false, audio_type_known: true,
+    is_lora: false, model_type: "embeddings", model_size_bytes: null,
+  });
+  useTrainingConfigStore.getState().reset();
+  for (const id of ["example/encoder-a", "example/encoder-b"]) {
+    setAuthFetchHandler(() => encoder(id));
+    useTrainingConfigStore.getState().selectTrainingModel(id, "embeddings");
+    await waitForModelDefaults(id);
+    assert.equal(useTrainingConfigStore.getState().warmupSteps, 1);
+    assert.equal(useTrainingConfigStore.getState().warmupRatio, 0.03);
+    useTrainingConfigStore.getState().setWarmupSteps(0);
+    assert.equal(useTrainingConfigStore.getState().warmupRatio, null);
+  }
+  useTrainingConfigStore.getState().resetToModelDefaults();
+  await waitForModelDefaults("example/encoder-b");
+  assert.equal(useTrainingConfigStore.getState().warmupRatio, 0.03);
+});
+
 test("YAML opt-outs survive a raw-text or streaming round trip", async () => {
   useTrainingConfigStore.getState().reset();
   useTrainingConfigStore.getState().applyConfigPatch({ training: { packing: false, train_on_completions: false } });

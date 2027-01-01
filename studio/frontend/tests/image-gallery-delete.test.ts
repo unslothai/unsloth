@@ -17,10 +17,13 @@ test("gallery delete accepts an externally removed image but still reports real 
   }).outputText;
 
   for (const status of [200, 404, 401, 403, 500]) {
+    const urls: string[] = [];
     const context = {
-      exports: {} as { deleteGalleryImage: (id: string) => Promise<void> },
+      exports: {} as {
+        deleteGalleryImage: (id: string, keepalive?: boolean, scope?: "archive") => Promise<void>;
+      },
       authFetch: async (url: string, init: RequestInit) => {
-        assert.equal(url, "/api/inference/images/gallery/missing-png");
+        urls.push(url);
         assert.equal(init.method, "DELETE");
         return new Response(null, { status });
       },
@@ -28,7 +31,10 @@ test("gallery delete accepts an externally removed image but still reports real 
     };
     runInNewContext(code, context);
     const deletion = context.exports.deleteGalleryImage("missing-png");
+    assert.deepEqual(urls, ["/api/inference/images/gallery/missing-png"]);
     if (status === 200 || status === 404) {
+      await context.exports.deleteGalleryImage("picture", false, "archive");
+      assert.equal(urls[1], "/api/inference/images/gallery/picture?archived_only=true");
       await assert.doesNotReject(deletion);
     } else {
       await assert.rejects(deletion, new RegExp(`HTTP ${status}`));

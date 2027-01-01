@@ -10,7 +10,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import type { PromptKind } from "@/features/chat/api/prompts-api";
+import type { PromptEntry, PromptKind } from "@/features/chat/api/prompts-api";
 import type { LibraryItem } from "@/features/library";
 import { BookmarkIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -25,10 +25,17 @@ import {
 export function SavePromptButton({
   text,
   kind,
-  itemId,
+  item,
+  savedEntry,
   className,
-}: { text: string; kind: PromptKind; itemId?: string; className?: string }) {
-  const { saved, toggle } = useSavedPrompt(text);
+}: {
+  text: string;
+  kind: PromptKind;
+  item?: LibraryItem;
+  savedEntry?: PromptEntry;
+  className?: string;
+}) {
+  const { saved, toggle } = useSavedPrompt(text, item, savedEntry);
   const loaded = useSavedPrompts((s) => s.loaded);
   useEffect(() => {
     if (!loaded) void useSavedPrompts.getState().load();
@@ -40,10 +47,10 @@ export function SavePromptButton({
         <button
           type="button"
           aria-label={label}
-          aria-pressed={saved}
-          onClick={() => void toggle(kind, itemId)}
+          data-saved={saved || undefined}
+          onClick={() => void toggle(kind)}
           className={cn(
-            "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:text-control-accent",
+            "grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-wash-8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-saved:text-control-accent",
             className,
           )}
         >

@@ -17,6 +17,8 @@ def spies(monkeypatch):
     drop_rocm_tag(monkeypatch, torch)
     monkeypatch.setattr(F8, "_fp8_rowwise_backend", lambda device: "scaled_mm")
     monkeypatch.setattr(F8, "_FP8_ROWWISE_DIRECT", True)
+    # The routes of a card with FP8 kernels, whatever card runs the test.
+    monkeypatch.setattr(F8, "_FP8_DEVICE_LACKS_KERNEL", ())
     monkeypatch.setattr(
         F8, "_fp8_rowwise_direct", lambda X, w, s, b, route: calls.append(route) or "direct"
     )

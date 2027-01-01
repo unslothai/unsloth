@@ -77,7 +77,7 @@ test("every other PC keeps the pinned order, and Video keeps it everywhere", () 
 test("both image lists take their order from pinnedGroupsFor", () => {
   const src = (path: string) => readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
   assert.match(src("model-picker/components/model-selector/pickers.tsx"), /pinnedGroupsFor\(catalog, hostClass, smallSharedGpu\)/);
-  assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*smallSharedGpu,\s*\),\s*\];/);
+  assert.match(src("chat/create-image-model-picker.tsx"), /host,\s*smallSharedGpu,\s*mediaOffers,\s*\),\s*\];/);
 });
 
 test("the server's size limit marks the files that do not load there, and clears the ones that do", () => {

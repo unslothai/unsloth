@@ -236,6 +236,41 @@ def test_pass_changes_only_inside_the_feathered_masks():
     assert "prompt" not in record["detections"][0]
 
 
+@pytest.mark.parametrize("boxes", [[], [(40, 30, 80, 80)]])
+def test_a_transparent_picture_stays_transparent(boxes):
+    image = _scene().convert("RGBA")
+    image.putalpha(Image.linear_gradient("L").resize(image.size))
+    out = det.detail_image(
+        image,
+        [_face(box) for box in boxes],
+        det.DetailerSettings(),
+        base_seed = 1,
+        prompt = "p",
+        negative_prompt = None,
+        inpaint = _FakeInpaint(),
+    ).image
+    assert out.mode == "RGBA"
+    assert out.getchannel("A").tobytes() == image.getchannel("A").tobytes()
+    # Flattened colours under the old alpha would apply the transparency twice.
+    moved = (np.asarray(out) != np.asarray(image)).any(-1)
+    assert moved.any() == bool(boxes)
+    assert not moved[:, 150:].any() and not moved[140:].any()
+
+
+def test_a_see_through_part_the_model_leaves_alone_keeps_its_colour():
+    image = Image.new("RGBA", (256, 192), (200, 40, 40, 128))
+    out = det.detail_image(
+        image,
+        [_face((40, 30, 80, 80))],
+        det.DetailerSettings(),
+        base_seed = 1,
+        prompt = "p",
+        negative_prompt = None,
+        inpaint = lambda crop, *_: crop,
+    ).image
+    assert out.tobytes() == image.tobytes()
+
+
 def test_pass_is_deterministic():
     image = _scene()
     detections = [_face((40, 30, 80, 80)), _face((150, 60, 200, 120))]
@@ -1271,6 +1306,26 @@ def test_route_passes_sd_controls_submitted_negative_and_account(monkeypatch):
     assert (controls.prompt_weighting, controls.clip_skip, controls.cfg_rescale) == (False, 2, 0.7)
     assert controls.variation_seed is None and not controls.variation_strength
     assert captured["negative_prompt"] == "blurry" and captured["account"] == "acct-1"
+    result["negative_prompt"] = "smudges"
+    for named, sent in ((None, "smudges"), ("", "")):
+        asked = request.model_copy(update = {"negative_prompt": named})
+        routes._run_detailer(_Backend(), asked, result, enhancement, det.DetailerSettings())
+        assert captured["negative_prompt"] == sent
+    status = {
+        **_Backend().status(),
+        "default_negative_prompt": "text, watermark",
+        "default_negative_prompt_workflows": ["txt2img"],
+    }
+    monkeypatch.setattr(_Backend, "status", lambda self: status)
+    unnamed = request.model_copy(update = {"negative_prompt": None})
+    for made, sent in (
+        ({"workflow": "txt2img"}, "text, watermark"),
+        ({"workflow": "img2img"}, ""),
+        ({"workflow": "txt2img", "hires": {"scale": 2}}, ""),
+    ):
+        picture = {**result, "negative_prompt": None, **made}
+        routes._run_detailer(_Backend(), unnamed, picture, enhancement, det.DetailerSettings())
+        assert captured["negative_prompt"] == sent
 
 
 def test_a_low_denoise_still_schedules_one_inpaint_timestep(monkeypatch):

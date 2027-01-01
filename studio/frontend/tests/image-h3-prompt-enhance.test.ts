@@ -54,7 +54,7 @@ test("status, download and cancel name the family; no family keeps the old URL",
     assert.match(api, new RegExp(`upsamplerRouteFor\\(PROMPT_UPSAMPLER_ROUTES\\.${route}, family\\)`), route);
   }
   const panel = readSrc("features/images/prompt-enhance-panel.tsx");
-  assert.match(panel, /getPromptUpsamplerStatus\(controller\.signal, family\)[\s\S]{0,200}\[active, tick, family\]/);
+  assert.match(panel, /getPromptUpsamplerStatus\(controller\.signal, family\)[\s\S]{0,200}\[active, tick, family, readKey\]/);
   assert.match(panel, /startPromptUpsamplerDownload\(hfApiToken\(getHfToken\(\)\), family\)/);
   assert.match(panel, /cancelPromptUpsamplerDownload\(family\)/);
   assert.match(panel, /<InfoHint>\{enhancePromptHint\(family\)\}<\/InfoHint>/);

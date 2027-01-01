@@ -5,12 +5,12 @@
 
 from __future__ import annotations
 
-import weakref
-
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -23,6 +23,17 @@ from test_export_gguf_discovery import _backend, _gguf  # noqa: E402
 
 
 _HF_TOKENIZER = {"added_tokens": [{"id": 7, "content": "<|im_end|>"}], "model": {"vocab": {}}}
+
+
+@pytest.fixture(autouse = True)
+def reap(monkeypatch):
+    """_backend() puts a core.export without submodules in place."""
+    spec = importlib.util.spec_from_file_location(
+        "core.export.reap", _TESTS_DIR.parent / "core/export/reap.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setitem(sys.modules, "core.export.reap", module)
 
 
 class _Tokenizer:
@@ -614,15 +625,6 @@ def test_existing_gguf_without_tokenizer_config_fails_before_converting(monkeypa
 @pytest.mark.parametrize("pruned", [True, False])
 def test_q4nx_folder_carries_the_current_reap_report(monkeypatch, tmp_path, pruned):
     # A stale report must not survive an unpruned run.
-    import importlib.util
-    import sys
-
-    spec = importlib.util.spec_from_file_location(
-        "core.export.reap", Path(__file__).resolve().parents[1] / "core/export/reap.py"
-    )
-    reap = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(reap)
-    monkeypatch.setitem(sys.modules, "core.export.reap", reap)
     model = _Model()
     model._unsloth_reap_report = {"model.layers.0.mlp": [0, 2]}
     export_mod, backend, save_dir, _cwd = _backend(monkeypatch, tmp_path, model)

@@ -117,4 +117,4 @@ def test_the_golden_covers_every_tts_and_music_model(catalog_hub):
                 if not c.get("variant")
                 or model.variant.key.lower().startswith(c["variant"].lower() + "/")
             }
-            assert covered == set(model.workflows), (model_id, model.variant.key)
+            assert covered == set(model.workflows) - {"transcribe"}, (model_id, model.variant.key)

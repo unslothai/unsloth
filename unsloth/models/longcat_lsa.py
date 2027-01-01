@@ -128,6 +128,7 @@ def _classes():
 
     class LongcatLsaConfig(LongcatFlashConfig):
         model_type = LONGCAT_LSA_MODEL_TYPE
+        auto_map = {}  # no remote code; TRL reads this for a class that transformers lacks
 
         def __init__(
             self,

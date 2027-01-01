@@ -241,8 +241,11 @@ def rope_embedding(
     rope_embedding_indices = None,
 ):
     """Q, K: [batch, heads, seq, head_dim]; cos, sin: a [positions, head_dim] table, leading 1s allowed."""
-    cos, sin = (t.reshape(-1, t.shape[-1]).to(Q.device) for t in (cos, sin))
+    from .kernels.rope_embedding import _check_shared_tables
+
     seq_len, q, k = Q.shape[2], Q, K
+    _check_shared_tables(cos, sin, Q.shape[0], seq_len)
+    cos, sin = (t.reshape(-1, t.shape[-1]).to(Q.device) for t in (cos, sin))
     if rope_embedding_indices is None:
         cos, sin = cos[:seq_len], sin[:seq_len]
         q, k = (

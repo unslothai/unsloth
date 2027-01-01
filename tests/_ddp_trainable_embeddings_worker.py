@@ -41,7 +41,7 @@ def main(out_dir):
     model = _lora(
         _llama(),
         target_modules = ["q_proj", "v_proj", "gate_proj"],
-        modules_to_save = ["embed_tokens", "lm_head"],
+        modules_to_save = ["model.embed_tokens", "lm_head", "input_layernorm", "norm"],
     )
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": True})
     model.enable_input_require_grads()

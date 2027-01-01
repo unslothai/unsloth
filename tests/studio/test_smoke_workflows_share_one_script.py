@@ -12,7 +12,7 @@ SCRIPT = REPO / ".github" / "scripts" / "studio_smoke" / "multi_turn_chat.py"
 LEGS = (
     "studio-inference-smoke.yml",
     "studio-mac-ui-smoke.yml",
-    "studio-windows-inference-smoke.yml",
+    "studio-windows-ui-smoke.yml",
 )
 
 

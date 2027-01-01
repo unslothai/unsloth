@@ -104,6 +104,41 @@ def test_each_change_between_two_generates_is_seen(change, fingerprint, monkeypa
     assert after == fingerprint(model)
 
 
+def test_switch_to_an_adapter_with_fewer_targets(fingerprint):
+    from unsloth.kernels.utils import fast_linear_forward
+
+    model = _model()
+    model.add_adapter("narrow", peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+    attn = model.base_model.model.model.layers[0].self_attn
+    x = torch.randn(2, 1, 32)
+    with torch.no_grad():
+        attn.v_proj.lora_B["default"].weight.fill_(0.25)
+        attn.q_proj.lora_B["narrow"].weight.fill_(0.25)
+        before = fingerprint(model)
+        model.set_adapter("narrow")
+        assert fingerprint(model) != before
+        for proj in (attn.q_proj, attn.v_proj):
+            torch.testing.assert_close(fast_linear_forward(proj, x), proj(x))
+        model.set_adapter("default")
+        torch.testing.assert_close(fast_linear_forward(attn.v_proj, x), attn.v_proj(x))
+
+
+def test_delete_last_local_adapter():
+    from unsloth.kernels.fast_lora import _active_lora_adapter
+    from unsloth.kernels.utils import fast_linear_forward
+
+    model = _model()
+    model.delete_adapter("other")
+    model.add_adapter("narrow", peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+    model.delete_adapter("default")
+    attn = model.base_model.model.model.layers[0].self_attn
+    assert _active_lora_adapter(attn.q_proj) == "narrow"
+    assert _active_lora_adapter(attn.v_proj) is None
+    x = torch.randn(2, 1, 32)
+    with torch.no_grad():
+        torch.testing.assert_close(fast_linear_forward(attn.v_proj, x), attn.v_proj(x))
+
+
 def test_an_optimizer_step_keeps_the_graphs(fingerprint):
     model = _model()
     before = fingerprint(model)

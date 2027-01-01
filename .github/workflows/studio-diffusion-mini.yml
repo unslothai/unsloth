@@ -41,6 +41,8 @@ permissions:
   contents: read
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   PYTHON_VERSION: '3.12'
   HARNESS: .github/scripts/diffusion_mini
   HF_HUB_OFFLINE: '1'

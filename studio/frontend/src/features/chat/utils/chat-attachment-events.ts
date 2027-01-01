@@ -63,17 +63,14 @@ export function chatContentPartAttachmentSignature(
   return stableJson(payload);
 }
 
-/** Must match the backend's content-part id. */
-export async function chatContentPartAttachmentIdFromSignature(
-  signature: string,
-): Promise<string> {
+export async function sha256Hex(text: string): Promise<string> {
   let hex: string | null = null;
   const subtle = globalThis.crypto?.subtle;
   if (subtle) {
     try {
       const digest = await subtle.digest(
         "SHA-256",
-        new TextEncoder().encode(signature),
+        new TextEncoder().encode(text),
       );
       hex = Array.from(new Uint8Array(digest), (byte) =>
         byte.toString(16).padStart(2, "0"),
@@ -85,10 +82,17 @@ export async function chatContentPartAttachmentIdFromSignature(
   if (hex === null) {
     const { default: forge } = await import("node-forge");
     const digest = forge.md.sha256.create();
-    digest.update(signature, "utf8");
+    digest.update(text, "utf8");
     hex = digest.digest().toHex();
   }
-  return `${CONTENT_PART_ID_PREFIX}${hex}`;
+  return hex;
+}
+
+/** Must match the backend's content-part id. */
+export async function chatContentPartAttachmentIdFromSignature(
+  signature: string,
+): Promise<string> {
+  return `${CONTENT_PART_ID_PREFIX}${await sha256Hex(signature)}`;
 }
 
 /** Call before delete, so a failed hasher chunk load aborts it. */

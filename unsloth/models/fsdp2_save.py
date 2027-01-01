@@ -815,6 +815,7 @@ def weights_read_from_the_checkpoint(model):
         from peft.tuners.lora import LoraLayer
         from peft.utils import ModulesToSaveWrapper
 
+        from ..save import base_changed_since_load
         from .gguf_packed import is_gguf_dense_load, is_gguf_packed_model
         from .inkling2 import is_inkling2_config
         from ._qat_lora_merged_experts import MERGED_WEIGHT_HOOK
@@ -828,6 +829,7 @@ def weights_read_from_the_checkpoint(model):
         or is_gguf_dense_load(model)
         or is_inkling2_config(getattr(model, "config", None))
         or getattr(model, "_unsloth_reap_report", None)
+        or base_changed_since_load(model)
         or any({MERGED_WEIGHT_HOOK, _MERGE_BASE_HOOK} & vars(m).keys() for m in model.modules())
     ):
         return frozenset()
@@ -1887,11 +1889,14 @@ def model_mesh(model):
 
 def mesh_all_reduce(tensor, mesh, dist):
     """One all_reduce per mesh dim sums an HSDP mesh whole; a sub-mesh reduces only over its own ranks."""
+    from .tp_native import _collective
+
     if mesh is None:
-        dist.all_reduce(tensor)
+        _collective(tensor, None, dist.all_reduce)
         return dist.get_world_size()
     for dim in range(mesh.ndim):
-        dist.all_reduce(tensor, group = mesh.get_group(dim))
+        group = mesh.get_group(dim)
+        _collective(tensor, group, lambda t: dist.all_reduce(t, group = group))
     return mesh.size()
 
 

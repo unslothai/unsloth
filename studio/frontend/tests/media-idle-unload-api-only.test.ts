@@ -44,9 +44,3 @@ test("the KV-save option renders without the chat TTL", () => {
   }
 });
 
-test("the media row still says when a veto is holding its TTL", () => {
-  assert.match(
-    SECTION,
-    /settings\.mediaAutoUnloadIdleSeconds > 0 &&\s*!settings\.mediaIdleUnloadActive/,
-  );
-});

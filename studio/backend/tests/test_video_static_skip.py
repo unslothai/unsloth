@@ -26,6 +26,11 @@ from .test_video_backend import (  # noqa: F401 - fake_runtime is a fixture
     fake_runtime,
 )
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 WAN_5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 WAN_A14B = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 HV15 = "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v"
@@ -332,7 +337,7 @@ def test_joint_audio_video_family_declines_static_with_a_reason(
     monkeypatch.setattr(
         video_mod, "install_static_step_skip", lambda *a, **k: pytest.fail("static on LTX-2")
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),

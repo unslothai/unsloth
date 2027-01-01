@@ -370,7 +370,14 @@ def hide_xformers_built_for_another_torch() -> None:
     if getattr(found, "_xformers_available", False):
         found._xformers_available = False
     if mismatch is None:
-        _xformers_hidden_reason = _XFORMERS_NEEDS_MSLK
+        from ._triton_guard import triton_off_reason  # noqa: PLC0415
+
+        off = triton_off_reason()
+        _xformers_hidden_reason = (
+            _XFORMERS_NEEDS_MSLK
+            if off is None
+            else f"xformers needs mslk, and mslk needs Triton, which is off here ({off})"
+        )
         return
     xformers_version, requirement, torch_version = mismatch
     print(

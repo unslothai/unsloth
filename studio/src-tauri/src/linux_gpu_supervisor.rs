@@ -218,6 +218,10 @@ pub fn start_control_reader(on_terminate: impl Fn() + Send + 'static) {
         });
 }
 
+pub fn supervised() -> bool {
+    CHANNEL.get().is_some()
+}
+
 pub fn test_hook_requested() -> bool {
     #[cfg(debug_assertions)]
     {

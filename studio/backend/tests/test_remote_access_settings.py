@@ -288,6 +288,7 @@ def test_settings_start_logs_public_url_when_tunnel_is_ready(monkeypatch, trigge
 
     def _start(*_args, **kwargs):
         assert kwargs["origin_host"] == "::1"
+        assert kwargs["address_wait"] == cloudflare_tunnel.ADDRESS_WAIT
         ready.set()
         return "https://example.trycloudflare.com"
 
@@ -592,6 +593,26 @@ def test_streaming_is_not_advertised_while_a_quick_tunnel_carries_the_traffic(mo
         lambda: _status("https://live.trycloudflare.com"),
     )
     assert remote_access.remote_access_status(_state())["streaming_supported"] is False
+
+
+def test_status_says_when_it_waits_for_the_address(monkeypatch):
+    _shared_setup_1(monkeypatch)
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 0))
+    status = {
+        "state": "starting",
+        "url": None,
+        "error": None,
+        "managed_by": "settings",
+        "stop_pending": False,
+        "waiting_for_address": True,
+    }
+    monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_status", lambda: dict(status))
+    shown = remote_access.remote_access_status(_state())
+    assert shown["waiting_for_address"] is True and shown["can_stop"] is True
+    assert routes.RemoteAccessResponse(**shown).waiting_for_address is True
+
+    status["state"] = "error"
+    assert remote_access.remote_access_status(_state())["waiting_for_address"] is False
 
 
 @pytest.fixture

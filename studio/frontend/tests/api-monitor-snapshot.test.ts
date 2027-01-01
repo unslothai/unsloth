@@ -8,6 +8,7 @@ import {
   countByStatus,
   filterEntries,
   mergeMonitorResponse,
+  queuedRequests,
 } from "../src/features/api-monitor/monitor-snapshot.ts";
 import type {
   ApiMonitorEntry,
@@ -157,5 +158,23 @@ test("the floating monitor folds a fresh first snapshot and pauses while hidden"
   assert.match(
     overlay,
     /addEventListener\("visibilitychange", onVisibilityChange\)/,
+  );
+});
+
+test("the queue beside the in-flight count covers every loaded model", () => {
+  const queue = { active: 2, capacity: 2, free: 0 };
+  const api = snapshot([]);
+  assert.equal(queuedRequests(null), 0);
+  assert.equal(queuedRequests(api), 0);
+  assert.equal(
+    queuedRequests({
+      ...api,
+      queue: { ...queue, queued: 1 },
+      additional_models: [
+        { model: "a", queue: { ...queue, queued: 3 } },
+        { model: "b", queue: null },
+      ],
+    }),
+    4,
   );
 });

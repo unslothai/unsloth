@@ -25,6 +25,17 @@ test("side chats are offered only in their own chat, newest first, up to ten, an
   assert.deepEqual(closed("single:a"), Array.from({ length: 9 }, (_, index) => `s${10 - index}`));
 });
 
+test("a failed clear keeps the side chat bound and saved", () => {
+  save("s1", "single:a");
+  bind("tab", "s1");
+  assert.throws(() => history.clearSideChatMessages("tab", () => {
+    assert.equal(store.getState().open.tab, undefined);
+    throw new Error("import failed");
+  }), /import failed/);
+  assert.equal(store.getState().open.tab, "s1");
+  assert.deepEqual(ids(stored().sessions), ["s1"]);
+});
+
 test("a reopened tab takes back its side chat, unless another tab shows it", () => {
   save("s1", "single:a");
   bind("tab1", "s1");

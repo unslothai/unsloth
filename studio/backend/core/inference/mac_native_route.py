@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from core.inference.diffusion_device import resolve_diffusion_device_target
 from core.inference.diffusion_families import (
@@ -53,6 +54,8 @@ _ENGINE_ENCODER_MIB = {
     "flux.3-klein": (4082,),
     "flux.3-klein-base": (4082,),
     "krea-2": (4082,),
+    "minimax-h3-image": (17374,),
+    "moss-image": (9086,),
     "qwen-image": (4466,),
     "qwen-image-2.1": (6015,),
     "qwen-image-edit": (5757,),
@@ -60,15 +63,6 @@ _ENGINE_ENCODER_MIB = {
     "z-image": (2382, 7678),
 }
 
-_LISTED_GGUFS = (
-    "unsloth/FLUX.2-klein-4B-GGUF",
-    "unsloth/FLUX.2-klein-9B-GGUF",
-    "unsloth/Z-Image-Turbo-GGUF",
-    "unsloth/flux-3-image-klein-GGUF",
-    "unsloth/flux-3-image-klein-base-GGUF",
-    "unsloth/Qwen-Image-2.1-GGUF",
-    "unsloth/Qwen-Image-2.1-Turbo-GGUF",
-)
 _LISTED_UP_TO_RAM_MIB = 20480
 
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
@@ -256,42 +250,157 @@ def gguf_outgrows_torch(
         return False
 
 
-_LARGEST: dict[int, dict[str, float]] = {}
+_LARGEST: dict[tuple, Optional[float]] = {}
+
+
+def _mlx_draws(fam: DiffusionFamily) -> bool:
+    from core.inference.diffusion_engine_router import mlx_selection
+    return mlx_selection(fam, model_kind = "gguf", gguf_filename = "model-Q4_K_M.gguf")[0]
+
+
+def _native_engine_allowed() -> bool:
+    from core.inference import diffusion_engine_router as router
+
+    forced, sd_cpp, _mps = router._engine_config()
+    if forced in (router.ENGINE_DIFFUSERS, router.ENGINE_SD_CPP):
+        return forced == router.ENGINE_SD_CPP
+    return sd_cpp not in router._DISABLE_TOKENS
+
+
+def _largest_that_loads(loads: Any, total_mib: int) -> float:
+    low, high = 0, total_mib
+    while high - low > 16:
+        middle = (low + high) // 2
+        low, high = (middle, high) if loads(middle) else (low, middle)
+    return math.floor(low / 1024 * 100) / 100
+
+
+class _Host(NamedTuple):
+    target: Any
+    total: int
+    working_set: Optional[int]
+    best: Any
+    engine: bool
+    engine_when_short: bool
+
+
+def _host(for_the_page: bool) -> Optional[_Host]:
+    from core.inference import diffusion_memory as dm
+
+    target = resolve_diffusion_device_target()
+    mac = target.backend == "mps"
+    total, _free = dm._system_memory_mib()
+    if total is None:
+        return None
+    best = working_set = None
+    if mac:
+        working_set, _in_use = dm._metal_working_set_mib()
+    else:
+        # Above it the page has its own rule, and on Windows the RAM that is free at the moment decides.
+        up_to = _LISTED_UP_TO_RAM_MIB if for_the_page or sys.platform == "win32" else math.inf
+        if target.backend != "rocm" or total > up_to:
+            return None
+        best = dm.apu_memory_at_best(target)
+        if best is None or total + dm.apu_dedicated_mib() > up_to:
+            return None
+        total += dm.apu_dedicated_mib()
+    switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
+    engine = _native_engine_allowed()
+    when_short = os.environ.get(switch, "").strip().lower() not in ("0", "false", "no", "off")
+    return _Host(target, total, working_set, best, engine, engine and when_short)
+
+
+def largest_gguf_gib_of(
+    fam: Optional[DiffusionFamily],
+    base: str,
+    host: Optional[_Host] = None,
+) -> Optional[float]:
+    """The largest GGUF file of this image model that a load with the default options takes here; None where unread."""
+    from core.inference.diffusion_engine_router import native_gguf_only
+
+    host = host or _host(for_the_page = False)
+    if fam is None or host is None or not _published_base(fam, base):
+        return None
+    if host.target.backend == "mps" and _mlx_draws(fam):
+        return None
+    native_only = native_gguf_only(fam, "gguf")
+    engine = host.engine if native_only else host.engine_when_short
+    engine = engine and family_sd_cpp_supported(fam)
+    memory = host.best and (host.best[0].free_mib, host.best[0].total_mib, host.best[1])
+    key = (fam.name, base, host.total, host.working_set, memory, engine)
+    if key not in _LARGEST:
+
+        def loads(mib: int) -> bool:
+            if engine and _native_holds(fam, base, mib << 20, host.target, host.best):
+                return True
+            return not native_only and not _outgrows(fam, base, mib << 20, host.target, host.best)
+
+        # A file as large as the whole memory "loads" only where the companion sizes are unknown.
+        unknown = loads(host.total)
+        _LARGEST[key] = None if unknown else _largest_that_loads(loads, host.total)
+    return _LARGEST[key]
 
 
 def largest_gguf_gib() -> dict[str, float]:
-    from core.inference import diffusion_memory as dm
     from core.inference.diffusion_families import detect_family
+    from core.inference.media_offers import offered_ggufs
+
+    host = _host(for_the_page = True)
+    found = {}
+    for repo in offered_ggufs(video = False) if host else ():
+        fam = detect_family(repo)
+        base = resolve_base_repo(fam, named_variant_base(fam, repo, None)) if fam else ""
+        largest = largest_gguf_gib_of(fam, base, host)
+        if largest is not None:
+            found[repo.lower()] = largest
+    return found
+
+
+def largest_video_gguf_gib_of(fam: Any) -> Optional[float]:
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+    from core.inference.video import _video_seed_plan
 
     target = resolve_diffusion_device_target()
+    memory = dm.mac_memory_at_best(target) if target.backend == "mps" else None
+    # MiniMax-H3 reads a file of any size from the disk; its own check asks for free RAM alone.
+    if memory is None or fam is None or fam.name == "minimax-h3":
+        return None
     total, _free = dm._system_memory_mib()
-    if target.backend != "rocm" or total is None or total > _LISTED_UP_TO_RAM_MIB:
-        return {}
-    best = dm.apu_memory_at_best(target)
-    if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
-        return {}
-    if total in _LARGEST:
-        return _LARGEST[total]
-    native = os.environ.get(APU_NATIVE_WHEN_SHORT_ENV, "").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
-    found = {}
-    for repo in _LISTED_GGUFS:
-        fam = detect_family(repo)
-        if fam is None:
-            continue
-        base = resolve_base_repo(fam, named_variant_base(fam, repo, None))
-        loads = lambda mib: (  # noqa: E731, B023
-            (native and _native_holds(fam, base, mib << 20, target, best))
-            or not _outgrows(fam, base, mib << 20, target, best)
+    key = ("video", fam.name, total, dm._metal_working_set_mib()[0])
+    if key in _LARGEST:
+        return _LARGEST[key]
+
+    def loads(mib: int) -> bool:
+        plan = _video_seed_plan(
+            fam,
+            target = target,
+            scheme = None,
+            memory_mode = None,
+            text_encoder_quant = None,
+            base_repo = fam.base_repo,
+            device_memory_reader = lambda: memory,
+            denoiser_bytes = dm.estimate_gguf_resident_mib(mib) << 20,
+            encoder_from_file = True,
         )
-        low, high = 0, total
-        while high - low > 16:
-            middle = (low + high) // 2
-            low, high = (middle, high) if loads(middle) else (low, middle)
-        found[repo.lower()] = round(low / 1024, 2)
-    _LARGEST[total] = found
-    return found
+        if plan is None:
+            raise RuntimeError(f"no component sizes for {fam.name}")
+        return not dm.unified_memory_shortfall(plan)
+
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        _LARGEST[key] = _largest_that_loads(loads, total)
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+    return _LARGEST[key]
+
+
+def largest_video_gguf_gib() -> dict[str, float]:
+    from core.inference.media_offers import offered_ggufs
+    from core.inference.video_families import detect_video_family
+
+    found = {
+        repo.lower(): largest_video_gguf_gib_of(detect_video_family(repo))
+        for repo in offered_ggufs(video = True)
+    }
+    return {repo: largest for repo, largest in found.items() if largest is not None}

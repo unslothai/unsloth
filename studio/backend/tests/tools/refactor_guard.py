@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import importlib
 import inspect
@@ -336,9 +337,12 @@ def _tool_healing_all_pats():
     return tool_healing._TOOL_ALL_PATS
 
 
+_signature = functools.lru_cache(maxsize = 1024)(inspect.signature)
+
+
 def _drive(func, text: str):
     """A raise returns a marker, so raise changes are seen."""
-    params = inspect.signature(func).parameters
+    params = _signature(func).parameters
     names = list(params)
     kwargs = {}
     if "enabled_tool_names" in params:

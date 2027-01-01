@@ -39,6 +39,25 @@ test("exports a readable markdown transcript in conversation order", () => {
   );
 });
 
+test("exports the source marks of a reply as numbers and leaves code, links and user text alone", () => {
+  const code = [
+    "```py\nprint(values[source:3])\n```",
+    "~~~\n【source:4】\n~~~",
+    "    rows[source:5]",
+    "Use `values[source:3]` or [source:3](https://example.org).",
+  ].join("\n\n");
+  const text = `${code}\n\nSee 【source:2】, [source:1] (【source:12】).\n\n| a |\n| - |\n| Rent【source:1】 |`;
+  const exported = (content: unknown, role?: string) =>
+    renderConversationBlocks(contentBlocksToMarkdownBlocks(content, undefined, role));
+  for (const content of [text, [{ type: "text", text }]]) {
+    assert.equal(
+      exported(content, "assistant"),
+      `${code}\n\nSee [2], [1] ([12]).\n\n| a |\n| - |\n| Rent[1] |`,
+    );
+    for (const role of ["user", "system", undefined]) assert.equal(exported(content, role), text);
+  }
+});
+
 test("omits empty messages without rewriting markdown content", () => {
   assert.equal(
     buildConversationMarkdown([

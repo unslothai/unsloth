@@ -141,8 +141,11 @@ def test_an_edit_of_a_temporary_chats_picture_is_that_chats_too(isolated, monkey
 
 @pytest.mark.parametrize("chat", ["chat-1", ""])
 def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
-    engine, server_loop, isolated, chat
+    engine, server_loop, isolated, chat, monkeypatch
 ):
+    # Jobs that other tests left behind would fail in this queue.
+    monkeypatch.setattr(inference, "_image_queue", None)
+
     def png(color):
         out = io.BytesIO()
         Image.new("RGB", (64, 64), color).save(out, format = "PNG")
@@ -159,9 +162,9 @@ def test_an_edit_made_in_the_viewer_of_a_temporary_chat_is_held_with_it(
         made = await inference.generate_diffusion_image(ask, request, current_subject = "unsloth")
         queue = inference._get_image_queue()
         job = await inference.enqueue_diffusion_image(ask, current_subject = "unsloth")
-        while queue.get("owner", job.id) is None or not queue.jobs("owner")[-1].finished_at:
+        while not queue.get("owner", job.id).finished_at:
             await asyncio.sleep(0.01)
-        return saved, made.images[0], queue.jobs("owner")[-1]
+        return saved, made.images[0], queue.get("owner", job.id)
 
     saved, _, job = asyncio.run_coroutine_threadsafe(edit(temporary_chat = chat), server_loop).result(
         30
@@ -580,3 +583,55 @@ def test_a_temporary_chats_upload_is_not_kept(monkeypatch, tmp_path):
     assert kept == {"init": {"id": "a"}}
     assert not (tmp_path / image_sources.SOURCES_DIR).exists()
     assert routes._record_image_sources(upload)["init"]["key"]
+
+
+@pytest.mark.parametrize("workflow", ["edit", "reference"])
+@pytest.mark.parametrize("gallery_id", [None, "original"])
+def test_viewer_edits_keep_the_model_input_separately_only_outside_temporary_chat(
+    monkeypatch, tmp_path, gallery_id, workflow
+):
+    from core.inference import image_sources
+    from models.inference import DiffusionGenerateRequest
+    from routes import inference as routes
+
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: tmp_path)
+    request = DiffusionGenerateRequest(
+        prompt = "At pin 1: blue",
+        workflow = workflow,
+        init_image = "iVBORw0KGgpw",
+        source_image = None if gallery_id else "iVBORw0KGgo=",
+        source_image_id = gallery_id,
+        init_has_marks = True,
+    )
+    temporary = in_chat(monkeypatch, lambda: routes._record_image_sources(request))
+    assert temporary == ({"init": {"id": gallery_id}} if gallery_id else None)
+    assert not (tmp_path / image_sources.SOURCES_DIR).exists()
+    kept = routes._record_image_sources(request)
+    assert kept["viewer_marked"]
+    assert (
+        image_sources.path_for(tmp_path, kept["marks"]["key"]).read_bytes() == b"\x89PNG\r\n\x1a\np"
+    )
+    if gallery_id:
+        assert kept["init"] == {"id": gallery_id}
+    else:
+        assert (
+            image_sources.path_for(tmp_path, kept["init"]["key"]).read_bytes()
+            == b"\x89PNG\r\n\x1a\n"
+        )
+    image_sources.release(tmp_path, image_sources.keys_of(kept), [])
+    assert not list((tmp_path / image_sources.SOURCES_DIR).iterdir())
+
+
+def test_lost_original_does_not_turn_pins_into_the_clean_picture(monkeypatch, tmp_path):
+    monkeypatch.setattr(image_gallery, "gallery_dir", lambda: tmp_path)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda image_id: None)
+    request = inference.DiffusionGenerateRequest(
+        prompt = "blue",
+        workflow = "edit",
+        init_image = "iVBORw0KGgpw",
+        init_has_marks = True,
+        source_image_id = "deleted",
+    )
+    assert inference._record_image_sources(request) is None
+    assert not list(tmp_path.iterdir())

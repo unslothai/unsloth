@@ -1,8 +1,17 @@
+import type { LocalPick } from "./local-pick";
+
 const DEFAULT_THREAD_ID = "__default";
+
+type SendPicker = {
+  localPick: LocalPick | null;
+  activeThreadId: string | null;
+  activeThreadEpoch: number;
+};
 
 type PreStreamRunReservation = {
   threadIds: Set<string>;
   usesLocalModel: boolean;
+  picker?: SendPicker;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
   cancelled: boolean;
@@ -16,6 +25,7 @@ export interface LocalPreStreamRunReservation {
 
 export interface PreStreamRunReservationOptions {
   usesLocalModel: boolean;
+  picker?: SendPicker;
   cancel?: (threadIds: string[]) => void;
   failed?: () => void;
 }
@@ -76,6 +86,23 @@ export function findPreStreamRunReservation(
   return null;
 }
 
+export function pickerOfPreStreamRun(
+  threadIds: Iterable<string | null | undefined>,
+): SendPicker | undefined {
+  const token = findPreStreamRunReservation(threadIds);
+  return token ? reservations.get(token)?.picker : undefined;
+}
+
+export function ownsLocalPick(
+  pick: LocalPick,
+  threadIds: readonly string[],
+  activeThreadId: string | null,
+): boolean {
+  return pick.threadId === null
+    ? activeThreadId === null || pickerOfPreStreamRun(threadIds)?.localPick?.at === pick.at
+    : threadIds.includes(pick.threadId);
+}
+
 export function hasPreStreamRunReservation(
   threadIds: Iterable<string | null | undefined>,
 ): boolean {
@@ -94,6 +121,7 @@ export function reservePreStreamRun(
   reservations.set(token, {
     threadIds: new Set(ids),
     usesLocalModel: options.usesLocalModel,
+    picker: options.picker,
     cancel: options.cancel,
     failed: options.failed,
     cancelled: false,

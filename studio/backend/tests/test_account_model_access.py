@@ -445,6 +445,17 @@ def test_managed_directory_scans_and_media_companions_are_private(tmp_path):
     assert exc.value.status_code == 403
 
 
+def test_a_plan_for_a_pinned_snapshot_needs_access_to_its_folder(monkeypatch):
+    asked = []
+    monkeypatch.setattr(access, "require_model_access", lambda ref, **_k: asked.append(ref))
+    pinned = "/other/hub/models--org--model/snapshots/rev"
+    request = SimpleNamespace(
+        model_path = "org/model", pinned_path = pinned, base_repo = None, hf_token = None
+    )
+    access.require_media_model_access(request)
+    assert asked == ["org/model", pinned]
+
+
 def test_managed_download_process_never_inherits_ambient_hf_tokens(monkeypatch):
     from utils import hf_cache_settings
 

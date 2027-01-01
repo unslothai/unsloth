@@ -111,6 +111,34 @@ def find(key: str) -> Optional[tuple]:
     return (*tables()[max(found, key = _build_order)], False) if found else None
 
 
+# Windows library sha256 -> the library version it matches: all 509 kernels are byte-identical, so its tables fit.
+_SAME_KERNELS = {"03f720b8c426f5a821aef4716977935b11e628cd5777b19d329904202b30cbe1": "1.0.2"}
+
+
+@lru_cache(maxsize = 2)
+def _file_digest(path: str) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _find_for_same_kernels(key: str) -> Optional[tuple]:
+    """Never the exact build: this system has other drivers, so each choice is timed once here."""
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+
+    lib = cut.library_path()
+    version = _SAME_KERNELS.get(_file_digest(lib)) if lib else None
+    if version is None:
+        return None
+    mine, code = g8._sources_digest(lib), g8._sources_digest(None)
+    for _name, doc in tables().values():
+        if doc.get("library") == version and doc.get("race_code") == code:
+            theirs = doc["key"].removesuffix("|paired_rows").rsplit("|", 1)[1]
+            found = find(key.replace(f"|{mine}", f"|{theirs}"))
+            return None if found is None else (*found[:2], False)
+    return None
+
+
 def mem_gib(total_bytes: int) -> int:
     """CUDA reports less than the label, so rounding up to even GiB keeps one model on one key."""
     return int(math.ceil(int(total_bytes) / 2**31 - 1e-9)) * 2
@@ -271,6 +299,22 @@ def _forget(g8: Any, index: int, skeys: set) -> None:
         held.pop(kp, None)
 
 
+def _unseen_for_pictures(cached: dict, seeded: dict, unchecked: dict) -> set:
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+
+    huge, touched = str(cut._RACE_M_HUGE), set()
+    for skey, points in list(unchecked.items()):
+        if huge not in points or huge not in _seeded_points(cached.get(skey), seeded.get(skey)):
+            continue
+        cached[skey][huge] = seeded[skey][huge] = g8._CUT_UNSEEN
+        unchecked[skey] = [m for m in points if m != huge]
+        if not unchecked[skey]:
+            unchecked.pop(skey)
+        touched.add(skey)
+    return touched
+
+
 def seed(
     index: int,
     logger: Any = None,
@@ -291,7 +335,7 @@ def seed(
             (cut.step_check_enabled() and bool(image_load))
             or (bool(video_load) and video_enabled())
         )
-        state = (ckey, on, enabled())
+        state = (ckey, on, enabled(), bool(image_load))
         if not ckey or g8._CUT_PRERACED.get(index) == state:
             return 0
         g8._CUT_PRERACED[index] = state
@@ -307,7 +351,7 @@ def seed(
                         _forget(g8, i, touched)
             return 0
         mem = _mem_gib(index)
-        found = find(seed_key(ckey, mem))
+        found = find(seed_key(ckey, mem)) or _find_for_same_kernels(seed_key(ckey, mem))
         if found is not None and not _power_ok(ckey, found[1]):
             if logger is not None:
                 logger.info(
@@ -339,6 +383,7 @@ def seed(
         seeded_rows = dict(prov.get("rows") or {})
         unchecked = dict(prov.get("unchecked") or {})
         added = 0
+        touched = set() if video_load else _unseen_for_pictures(cached, seeded, unchecked)
         for skey, hit in doc["race"].items():
             if skey in cached:
                 continue  # this card's own entry wins, complete or not
@@ -359,7 +404,9 @@ def seed(
                 rows[skey] = list(got)
                 seeded_rows[skey] = list(got)
         pkey = provenance_key(ckey)
-        if not added:
+        if touched:
+            _forget(g8, index, touched)
+        if not added and not touched:
             order = list(table)
             if pkey in table and order.index(pkey) < len(order) - g8._CUT_CACHE_MAX // 2:
                 # keep the provenance record clear of the cache's oldest-first trim
@@ -374,7 +421,7 @@ def seed(
         if unchecked:
             table[pkey]["unchecked"] = unchecked
         g8._cut_cache_write(table)
-        if logger is not None:
+        if added and logger is not None:
             logger.info(
                 "diffusion.int8_gemm: %d weight shape(s) on cuda:%d start from the CUTLASS race verdicts pre-raced "
                 "on this card model (%s%s); %s (%s=0 races them here)",

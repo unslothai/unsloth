@@ -74,7 +74,10 @@ test("a read replaced by a refresh stops asking the server", async () => {
 });
 
 /** The hook under a minimal React: state cells by call order, effects re-run on changed deps. */
-function hookHarness(fetchSidebarRows: (request: { limit: number; cursor: string | null }) => unknown) {
+function hookHarness(
+  fetchSidebarRows: (request: { limit: number; cursor: string | null } & rowQuery.SidebarRowQuery) => unknown,
+  slots: Record<string, { query: rowQuery.SidebarRowQuery }> = { recents: { query: rowQuery.sidebarRowQuery({}) } },
+) {
   (globalThis as { window?: unknown }).window = new EventTarget();
   const cells: { v: unknown }[] = [];
   let at = 0;
@@ -108,17 +111,16 @@ function hookHarness(fetchSidebarRows: (request: { limit: number; cursor: string
         settleLegacyChatImport: async () => true,
       },
       "../utils/repair-legacy-chat-titles": { repairLegacyChatTitles: async () => 0 },
-      "../utils/chat-thread-tombstones": { isChatThreadDeleted: () => false },
+      "../utils/chat-thread-tombstones": { isChatThreadDeleted: () => false, noteThreadsListed: () => {} },
       "../utils/remote-history-watch": { watchRemoteHistory: () => () => {} },
       "../utils/sidebar-row-pager": { RowPager },
       "../utils/sidebar-row-query": rowQuery,
       "./use-chat-sidebar-items": { groupThreads: () => [] },
     },
   );
-  const slots = { recents: { query: rowQuery.sidebarRowQuery({}) } };
   const render = () => {
     at = 0;
-    return mod.useSidebarRowPages(slots as never, true).lists.recents;
+    return mod.useSidebarRowPages(slots, true).lists.recents;
   };
   return { render, onSidebarRowsDrawn: mod.onSidebarRowsDrawn };
 }
@@ -244,3 +246,66 @@ for (const outcome of ["answers", "fails"]) {
     assert.deepEqual(calls, ["shown"]);
   });
 }
+
+test("a chat that moves up the list leaves the other rows' objects as they were", async () => {
+  let server = sidebarRows(["a", "b", "c"]);
+  const pager = new RowPager<unknown, Row>(async (_query, limit, cursor) => offsetPage(structuredClone(server), limit, cursor), {}, "q", {
+    initialLimit: 20,
+    pageSize: 20,
+  });
+  await pager.start();
+  const [a, b, c] = pager.getState().rows;
+  server = [{ ...server[2], updatedAt: 9 }, server[0], server[1]];
+  await pager.refresh();
+  const rows = pager.getState().rows;
+  assert.deepEqual(rows.map((row) => row.id), ["c", "a", "b"]);
+  assert.ok(rows[1] === a && rows[2] === b, "an unchanged chat has a new object, so its row is drawn again");
+  assert.ok(rows[0] !== c && rows[0].updatedAt === 9);
+});
+
+test("a saved message asks again only for the lists that can hold its chat", async () => {
+  const chats = [
+    ...sidebarRows(["plain", "pinned", "filed", "napping"]),
+    { ...sidebarRows(["inA"])[0], projectId: "A" },
+    { ...sidebarRows(["inB"])[0], projectId: "B" },
+    { ...sidebarRows(["pair"])[0], type: "compare", threadIds: ["left", "right"] },
+  ].map((row) => (row.id === "napping" ? { ...row, sleepEvent: "run" } : row));
+  const q = rowQuery.sidebarRowQuery;
+  const excludeIds = ["pinned", "filed"];
+  const slots = {
+    recents: { query: q({ unfiledOnly: true, excludeIds }) },
+    pinned: { query: q({ includeIds: ["pinned"] }) },
+    active: { query: q({ includeIds: ["inA"] }) },
+    sleeping: { query: q({ sleeping: true }) },
+    "section:s": { query: q({ includeIds: ["filed"] }) },
+    "folder:A": { query: q({ projectId: "A", excludeIds }) },
+    "folder:B": { query: q({ projectId: "B", excludeIds }) },
+  };
+  const nameOf = new Map(Object.entries(slots).map(([name, { query }]) => [rowQuery.sidebarRowQueryKey(query), name]));
+  let asked: string[] = [];
+  const { render } = hookHarness(async ({ limit, cursor, ...query }) => {
+    asked.push(nameOf.get(rowQuery.sidebarRowQueryKey(query)) ?? "?");
+    return offsetPage(rowQuery.applySidebarRowQuery(chats, query), limit, cursor);
+  }, slots);
+  render();
+  await tick();
+  const after = async (...saved: (string | undefined)[]) => {
+    asked = [];
+    for (const savedMessageThreadId of saved) {
+      window.dispatchEvent(new CustomEvent("history", { detail: { savedMessageThreadId } }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 330));
+    return asked.sort();
+  };
+  const all = [...nameOf.values()].sort();
+  assert.deepEqual(asked.sort(), all);
+  assert.deepEqual(await after("plain"), ["recents"]);
+  assert.deepEqual(await after("inA"), ["active", "folder:A"]);
+  assert.deepEqual(await after("inB", "pinned"), ["folder:B", "pinned"]);
+  assert.deepEqual(await after("filed"), ["section:s"]);
+  assert.deepEqual(await after("napping"), ["recents", "sleeping"], "a message wakes a sleeping chat");
+  // A chat no list holds, a compare pane, and any other change: everything is asked again.
+  for (const saved of [["new"], ["left"], [undefined], ["plain", undefined], [undefined, "plain"]]) {
+    assert.deepEqual(await after(...saved), all, JSON.stringify(saved));
+  }
+});

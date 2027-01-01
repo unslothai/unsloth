@@ -113,6 +113,23 @@ def test_the_lora_sets_steps_shift_and_sampler_and_takes_them_back():
     assert _defaults_of(_pipe(("x/minimax-h3-4step-lora", "lora.safetensors", 1.0)))[0] == 4
 
 
+def test_the_page_is_told_when_the_steps_are_those_of_a_lora(monkeypatch):
+    fam_5b = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    speed = next(e for e in diffusion_lora._CURATED if "TI2V 5B Turbo" in e.display_name)
+    # An uncurated 4-step LoRA sets the steps of MiniMax-H3 by its file name.
+    named = ("x/lora", "minimax_h3_turbo_4step_ema.safetensors")
+    style = ("a/style", "style.safetensors")
+    for fam, fast in ((H3, (SPEC, FOUR)), (H3, named), (fam_5b, (speed.id, speed.weight_name))):
+        assert vid._defaults_from_lora(fam, _pipe((*fast, 0.8)))
+        assert vid._defaults_from_lora(fam, _pipe((*style, 1.0), (*fast, 1.0)))
+        assert not vid._defaults_from_lora(fam, _pipe((*style, 1.0), (*fast, 0.0)))
+        assert not vid._defaults_from_lora(fam, _pipe((*style, 1.0)))
+        assert not vid._defaults_from_lora(fam, _pipe())
+        assert not vid._defaults_from_lora(fam, None)
+    monkeypatch.setenv(turbo.H3_TURBO_RECIPE_ENV, "0")
+    assert not vid._defaults_from_lora(H3, _pipe((SPEC, FOUR, 1.0)))
+
+
 def test_what_the_request_says_wins():
     pipe = _pipe((SPEC, FOUR, 1.0))
     assert vid.VideoBackend._resolve_flow_shifts(H3, "diffusers", 9.0, None, pipe = pipe)[0] == 9.0

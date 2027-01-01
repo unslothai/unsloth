@@ -132,7 +132,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
         getHfEndpoint: () => "https://huggingface.co",
         useHfEndpoint: () => "https://huggingface.co",
       },
-      "@huggingface/hub": { listModels: hub.listModels, modelInfo: hub.modelInfo },
+      "@/lib/hf-hub-client": { listModels: hub.listModels, modelInfo: hub.modelInfo },
       "../lib/hf-cache": {
         // The real cache runs several lookups at a time; one at a time here keeps the test simple.
         cachedModelInfo: hub.modelInfo,
@@ -144,7 +144,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       },
       "../lib/merge-task-iterators": { mergeTaskIterators },
       "../lib/model-capabilities": { detectBaseModel: () => undefined },
-      "../lib/model-identifiers": { isGgufLike: () => false },
+      "../lib/model-identifiers": { isGgufLike: () => false, hubRepoIsGguf: () => false },
       "../lib/fresh-ranking": { rankFresh: (models: unknown[]) => models },
       "../lib/provider-logos": {},
       "../lib/provider-search": { matchProviderByQuery: () => null },

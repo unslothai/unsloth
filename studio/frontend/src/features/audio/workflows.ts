@@ -12,7 +12,7 @@ import {
   SplitIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
-import { TextToSpeechIcon } from "../../lib/hugeicons-derived.ts";
+import { AiSpeechIcon } from "../../lib/hugeicons-derived.ts";
 import { AUDIO_CPP_MUSIC_AUDIO_TYPE } from "./audio-cpp-catalog.ts";
 
 export type AudioWorkflowId =
@@ -29,72 +29,56 @@ export type AudioWorkflowSlot = "speak" | "transcribe";
 export const AUDIO_WORKFLOWS: ReadonlyArray<{
   id: AudioWorkflowId;
   label: string;
-  heading: string;
   icon: IconSvgElement;
-  hint: string;
   slot: AudioWorkflowSlot;
   createTrain: boolean;
 }> = [
   {
     id: "speak",
-    label: "Text to Speech",
-    heading: "Text to Speech",
-    icon: TextToSpeechIcon,
-    hint: "Turn text into speech with a built-in or designed voice",
+    label: "Speech",
+    icon: AiSpeechIcon,
     slot: "speak",
     createTrain: true,
   },
   {
     id: "clone",
-    label: "Clone",
-    heading: "Clone a voice",
+    label: "Copied voice",
     icon: Copy02Icon,
-    hint: "Speak in the voice from a short recording",
     slot: "speak",
     createTrain: true,
   },
   {
     id: "edit",
-    label: "Edit",
-    heading: "Edit speech",
+    label: "Edit words",
     icon: Edit03Icon,
-    hint: "Change words in a recording, same voice",
     slot: "speak",
     createTrain: false,
   },
   {
     id: "convert",
-    label: "Convert",
-    heading: "Convert voice",
+    label: "Change voice",
     icon: ArrowReloadHorizontalIcon,
-    hint: "Make a recording sound like another voice",
     slot: "speak",
     createTrain: false,
   },
   {
     id: "music",
     label: "Music",
-    heading: "Create music",
     icon: MusicThreeIcon,
-    hint: "Songs, instrumentals and sound effects",
     slot: "speak",
     createTrain: false,
   },
   {
     id: "separate",
-    label: "Separate",
-    heading: "Separate audio",
+    label: "Clean & split",
     icon: SplitIcon,
-    hint: "Split, clean or restore a recording",
     slot: "speak",
     createTrain: false,
   },
   {
     id: "transcribe",
     label: "Transcribe",
-    heading: "Transcribe",
     icon: ClosedCaptionIcon,
-    hint: "Turn speech into text",
     slot: "transcribe",
     createTrain: true,
   },
@@ -154,38 +138,4 @@ export function clipWorkflow(clip: {
     return clip.workflow;
   }
   return audioWorkflowForAudioType(clip.audio_type);
-}
-
-export function workflowForLoadedModel({
-  current,
-  audioWorkflows,
-  music,
-}: {
-  current: AudioWorkflowId;
-  audioWorkflows: readonly string[] | null | undefined;
-  music: boolean;
-}): AudioWorkflowId {
-  const runnable = (audioWorkflows ?? []).filter(
-    (id): id is AudioWorkflowId =>
-      isAudioWorkflowId(id) && slotForWorkflow(id) === "speak",
-  );
-  if (runnable.includes(current)) return current;
-  if (runnable.length > 0) return runnable[0];
-  return music ? "music" : "speak";
-}
-
-/** Older backends send no list: the audio type picks Music or Speak, and nothing clones. */
-export function loadedModelRunsWorkflow({
-  workflow,
-  audioWorkflows,
-  music,
-}: {
-  workflow: AudioWorkflowId;
-  audioWorkflows: readonly string[] | null | undefined;
-  music: boolean;
-}): boolean {
-  if (audioWorkflows && audioWorkflows.length > 0) {
-    return audioWorkflows.includes(workflow);
-  }
-  return workflow === (music ? "music" : "speak");
 }

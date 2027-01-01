@@ -11,7 +11,7 @@ import functools
 import os
 import threading
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
@@ -243,8 +243,8 @@ def read_checkpoint_header(checkpoint_path: Path | str) -> dict[str, tuple[int, 
         for tensor in GGUFReader(path).tensors:
             names_shapes[str(tensor.name)] = tuple(int(x) for x in tensor.shape)
     else:
-        from safetensors import safe_open
-        with safe_open(path, framework = "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(path) as handle:
             for name in handle.keys():
                 names_shapes[name] = tuple(handle.get_slice(name).get_shape())
     return names_shapes
@@ -331,6 +331,7 @@ def _to_plain_dtype(state: dict[str, Any], torch_dtype: Any) -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     for key, value in state.items():
+        raise_if_load_stopped()
         if dequantize_gguf_tensor is not None and isinstance(value, GGUFParameter):
             value = dequantize_gguf_tensor(value)
         out[key] = value.to(torch_dtype) if isinstance(value, torch.Tensor) else value
@@ -364,8 +365,8 @@ def _checkpoint_group(key: str) -> tuple[str, str]:
 def _load_checkpoint_without_dit(checkpoint_path: Path | str) -> Optional[dict[str, Any]]:
     if not str(checkpoint_path).lower().endswith(".safetensors"):
         return None
-    from safetensors import safe_open
-    with safe_open(str(checkpoint_path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(checkpoint_path)) as handle:
         return {
             key: handle.get_tensor(key)
             for key in handle.keys()
@@ -498,6 +499,7 @@ def _copy_file_chunks(
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
+                raise_if_load_stopped()
                 read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
@@ -537,6 +539,7 @@ def _copy_file_chunks(
                 pending[index] = pool.submit(_read, index % buffers, offset, size)
             with torch.cuda.stream(stream):
                 for index, (offset, size, flat, at) in enumerate(jobs):
+                    raise_if_load_stopped()
                     slot = index % buffers
                     pending.pop(index).result()
                     flat[at : at + size].copy_(staging[slot][:size], non_blocking = True)
@@ -576,6 +579,7 @@ def _load_checkpoint_without_dit_to_device(
             checkpoint_path, device, keep = lambda key: _checkpoint_group(key)[0] != "dit"
         )
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -595,6 +599,7 @@ def load_checkpoint_to_device(checkpoint_path: Path | str, device: Any) -> Optio
     try:
         return read_safetensors_to_device(checkpoint_path, device)
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -718,6 +723,19 @@ def ltx23_variant_identifier(checkpoint_path: Path | str | None) -> Optional[str
     return f"ltx-2.3-22b-{variant}" if variant else None
 
 
+def ltx23_pipeline_identifier(pipe: Any, *names: Optional[str]) -> Optional[str]:
+    from .video_families import ltx_named_version
+
+    if ltx_named_version(*names) is not None or ltx2_distilled_ids(*names):
+        return None
+    transformer = getattr(getattr(pipe, "transformer", None), "config", None) or {}
+    scheduler = getattr(getattr(pipe, "scheduler", None), "config", None) or {}
+    if not transformer.get("gated_attn"):
+        return None
+    distilled = scheduler.get("use_dynamic_shifting") is False
+    return f"ltx-2.3-22b-{'distilled' if distilled else 'dev'}"
+
+
 def checkpoint_variant(checkpoint_path: Path | str) -> str:
     """The distilled-1.1 refresh only retrained the DiT, so it shares the distilled companions."""
     by_content = ltx23_checkpoint_variant(checkpoint_path)
@@ -726,12 +744,30 @@ def checkpoint_variant(checkpoint_path: Path | str) -> str:
     return "dev" if "dev" in Path(checkpoint_path).name.lower() else "distilled"
 
 
-def ltx23_extras_files(checkpoint_path: Path | str) -> tuple[str, ...]:
+def ltx23_extras_files(
+    checkpoint_path: Path | str, tensor_names: Optional[Iterable[str]] = None
+) -> tuple[str, ...]:
+    """The companions the load opens: a full checkpoint brings its own. ``tensor_names``: for a file not on this disk."""
     variant = checkpoint_variant(checkpoint_path)
-    return tuple(
-        template.format(variant = variant)
-        for template in (_EXTRAS_TEXT_PROJ, _EXTRAS_VIDEO_VAE, _EXTRAS_AUDIO_VAE)
+    if tensor_names is None:
+        from .diffusion_component_sizes import read_safetensors_header, tensor_entries
+
+        header = None
+        if str(checkpoint_path).lower().endswith(".safetensors"):
+            header = read_safetensors_header(checkpoint_path)
+        tensor_names = [name for name, _meta in tensor_entries(header)]
+    held = {
+        "text_embedding_projection"
+        if group == "connectors" and name.startswith("text_embedding_projection")
+        else group
+        for group, name in map(_checkpoint_group, tensor_names)
+    }
+    needs = (
+        (_EXTRAS_TEXT_PROJ, {"text_embedding_projection"}),
+        (_EXTRAS_VIDEO_VAE, {"vae"}),
+        (_EXTRAS_AUDIO_VAE, {"audio_vae", "vocoder"}),
     )
+    return tuple(template.format(variant = variant) for template, parts in needs if not parts <= held)
 
 
 # Upstream ltx_core DISTILLED_SIGMA_VALUES: pass verbatim, the distilled DiT expects this curve.
@@ -1761,18 +1797,20 @@ def load_ltx23_transformer(
     for old, new in _TRANSFORMER_PRERENAME:
         for key in [k for k in dit_state if k.startswith(old)]:
             dit_state[new + key[len(old) :]] = dit_state.pop(key)
+    from .diffusion_families import pinned_revision_kwargs
+    from .diffusion_offline_source import offline_config_source
+
+    pinned = pinned_revision_kwargs(base_repo)
     kwargs: dict[str, Any] = {
-        "config": base_repo,
+        "config": offline_config_source(base_repo, local_files_only = local_files_only, **pinned),
         "subfolder": "transformer",
         "torch_dtype": torch_dtype,
         "token": hf_token,
         # config is the base repo, so this is a hub read.
         "local_files_only": local_files_only,
         **LTX_2_3_TRANSFORMER_CONFIG_OVERRIDES,
+        **pinned,
     }
-    from .diffusion_families import pinned_revision_kwargs
-
-    kwargs.update(pinned_revision_kwargs(base_repo))
     if is_gguf:
         from .diffusion_gguf_exact import install_exact_dequant
         from .diffusion_gguf_lowbit import install_lowbit_iq
@@ -2231,6 +2269,8 @@ def _uncached_bytes(
 
     if not sys.platform.startswith("linux"):
         return 0
+    from utils.large_file_maps import private_view
+
     size = os.path.getsize(path)
     if size == 0:
         return 0
@@ -2238,7 +2278,7 @@ def _uncached_bytes(
     window = max(page, window - window % page)
     stride = max(window, stride - stride % page)
     with open(path, "rb") as handle:
-        mapped = mmap.mmap(handle.fileno(), size, access = mmap.ACCESS_COPY)
+        mapped = private_view(handle.fileno(), size)
     try:
         anchor = ctypes.c_char.from_buffer(mapped)
         try:

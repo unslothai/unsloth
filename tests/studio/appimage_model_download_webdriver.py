@@ -712,15 +712,16 @@ def main() -> None:
         _wait_for(
             base,
             session_id,
-            "return [...document.querySelectorAll('button')].some((b) => (b.innerText || b.getAttribute('aria-label') || '').includes('Select image model'))",
+            "return /Select (image )?model/.test(document.querySelector('[data-tour=images-model]')?.innerText||'')",
+            # The scheduled run drives the last release, which still says "Select image model".
             "the Images model picker",
         )
         clicked = _execute(
             base,
             session_id,
-            "const b=[...document.querySelectorAll('button')].find((e)=>(e.innerText||e.getAttribute('aria-label')||'').includes('Select image model')); if(b)b.click(); return !!b;",
+            "const b=document.querySelector('[data-tour=images-model]'); if(b)b.click(); return !!b;",
         )
-        assert clicked, "Could not click Select image model"
+        assert clicked, "Could not click Select model"
         _wait_for(
             base,
             session_id,
@@ -730,7 +731,8 @@ def main() -> None:
         clicked = _execute(
             base,
             session_id,
-            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows[0]; if(row)row.click(); return row?.innerText||false;",
+            # A release may have one row for the model, without "GGUF".
+            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows.find((b)=>/GGUF/i.test(b.innerText||''))||rows[0]; if(row)row.click(); return row?.innerText||false;",
         )
         assert clicked, "Could not click the seeded FLUX model row"
 
@@ -765,6 +767,12 @@ def main() -> None:
         while time.monotonic() < deadline and not _request_log_contains(
             request_log, "/api/hub/download"
         ):
+            # Older releases start without asking when the model file is all they need.
+            _execute(
+                base,
+                session_id,
+                "const b=[...document.querySelectorAll('[role=dialog] button')].find((e)=>/^Download/.test((e.innerText||'').trim())); if(b)b.click(); return !!b;",
+            )
             time.sleep(0.25)
         assert _request_log_contains(
             request_log, "/api/hub/download"

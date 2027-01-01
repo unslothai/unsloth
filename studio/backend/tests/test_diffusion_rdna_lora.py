@@ -19,6 +19,9 @@ from core.inference import diffusion_lora_addmm as addmm  # noqa: E402
 from core.inference import diffusion_native_quant as nq  # noqa: E402
 from core.inference import diffusion_native_w8a8_rdna as rdna  # noqa: E402
 from core.inference import diffusion_rdna_lora as rl  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 BACKEND = Path(__file__).resolve().parents[1]
 K, NAMES = 512, ("to_q", "to_k", "to_v", "ff")

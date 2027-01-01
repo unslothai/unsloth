@@ -1021,6 +1021,7 @@ def _tag_decompressed_chunks(model):
                 f"but its '{name}' {tuple(q.shape)} lost the row tag after the load; load this model in full "
                 "(UNSLOTH_FSDP2_SHARDED_LOAD_PREQUANTIZED=0 or no sharded loading)."
             )
+        del module.__dict__[_CT_CHUNK]  # only now: a retry after the error above must raise again
 
 
 def begin_shard(model, mesh, config):

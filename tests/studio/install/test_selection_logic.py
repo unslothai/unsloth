@@ -1351,8 +1351,14 @@ class TestLinuxCudaChoiceFromRelease:
             ]
         )
 
-        assert linux_cuda_choice_from_release(host, release) is None
-        assert "UNSLOTH_TORCH_INDEX_FAMILY=cu126" in capsys.readouterr().err
+        INSTALL_LLAMA_PREBUILT._LEFT_OUT_CARDS_LOGGED.clear()
+        # Until then the newer card works alone.
+        result = linux_cuda_choice_from_release(host, release)
+        assert result is not None
+        assert result.primary.name == "bundle-cuda13-older.tar.gz"
+        warning = capsys.readouterr().err
+        assert "sm_70 stays unused" in warning
+        assert "UNSLOTH_TORCH_INDEX_FAMILY=cu126" in warning
 
     @pytest.mark.parametrize(
         "case,driver,caps,artifacts",
@@ -1555,7 +1561,11 @@ class TestLinuxCudaChoiceFromRelease:
         art = make_artifact("bundle.tar.gz", supported_sms = ["75", "89"], min_sm = 75, max_sm = 89)
         release = make_release([art])
         result = linux_cuda_choice_from_release(host, release)
-        assert result is None
+        # The newer card gets its build, the GTX 900 stays unused.
+        assert result is not None
+        assert result.primary.name == "bundle.tar.gz"
+        host = make_host(compute_caps = ["50", "120"])
+        assert linux_cuda_choice_from_release(host, release) is None
 
     def test_narrowest_sm_range_wins(self, monkeypatch):
         mock_linux_runtime(monkeypatch, ["cuda12"])
@@ -2747,6 +2757,21 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
         )
         assert preferred.runtime_line == "cuda12"
         assert any("hidden by CUDA_VISIBLE_DEVICES" in line for line in preferred.selection_log)
+
+    @pytest.mark.parametrize("driver, line", [((13, 0), "cuda13"), ((12, 8), None)])
+    def test_an_unloaded_torch_is_read_from_its_version_file(
+        self, monkeypatch, tmp_path, driver, line
+    ):
+        (tmp_path / "torch").mkdir()
+        (tmp_path / "torch" / "__init__.py").write_text("raise ImportError('imported')")
+        (tmp_path / "torch" / "version.py").write_text("cuda: Optional[str] = '13.0'\n")
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "torch", raising = False)
+        host = make_host(
+            has_physical_nvidia = True, has_usable_nvidia = True, driver_cuda_version = driver
+        )
+        found = INSTALL_LLAMA_PREBUILT.detect_torch_cuda_runtime_preference(host)
+        assert found.runtime_line == line and "torch" not in sys.modules
 
     def test_the_masked_branch_asks_for_the_masked_preference(self):
         source = inspect.getsource(INSTALL_LLAMA_PREBUILT._linux_published_attempts)

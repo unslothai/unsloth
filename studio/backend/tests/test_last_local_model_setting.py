@@ -48,6 +48,7 @@ def test_get_with_nothing_stored(client):
     assert r.status_code == 200
     body = r.json()
     assert isinstance(body.pop("server_now"), int)
+    assert body.pop("restoreId") is None
     assert body == {"id": None, "kind": None, "gguf_variant": None, "loaded_at": None}
 
 
@@ -58,6 +59,7 @@ def test_put_then_get_round_trips(client):
     assert r.status_code == 200
     body = r.json()
     body.pop("server_now")
+    assert body.pop("restoreId") is None
     assert body == {**payload, "loaded_at": None}
     assert store[settings._last_local_model_key("admin")] == {**payload, "loaded_at": None}
 
@@ -65,6 +67,7 @@ def test_put_then_get_round_trips(client):
     assert r.status_code == 200
     body = r.json()
     body.pop("server_now")
+    assert body.pop("restoreId") is None
     assert body == {**payload, "loaded_at": None}
 
 
@@ -92,6 +95,7 @@ def test_put_without_variant(client):
     assert r.status_code == 200
     body = r.json()
     body.pop("server_now")
+    assert body.pop("restoreId") is None
     assert body == {
         "id": "unsloth/Qwen3-4B",
         "kind": "model",
@@ -181,6 +185,7 @@ def test_get_tolerates_corrupt_stored_value(client):
     assert r.status_code == 200
     body = r.json()
     body.pop("server_now")
+    assert body.pop("restoreId") is None
     assert body == {"id": None, "kind": None, "gguf_variant": None, "loaded_at": None}
 
     store[settings.LAST_LOCAL_MODEL_SETTING_KEY] = "not-a-dict"
@@ -188,6 +193,7 @@ def test_get_tolerates_corrupt_stored_value(client):
     assert r.status_code == 200
     body = r.json()
     body.pop("server_now")
+    assert body.pop("restoreId") is None
     assert body == {"id": None, "kind": None, "gguf_variant": None, "loaded_at": None}
 
 
@@ -280,3 +286,19 @@ def test_a_re_issued_old_shadow_stays_old(client):
         json = {"id": "stale", "kind": "model", "loaded_at": now - 30_000, "client_now": now},
     )
     assert c.get("/last-local-model").json()["id"] == "newer"
+
+
+@pytest.mark.parametrize("previous", [None, "first"])
+def test_delayed_sync_cannot_cross_a_restore(client, previous):
+    c, store = client
+    store["client_preferences"] = {"restoreId": "second"}
+    empty = c.get("/last-local-model").json()
+    assert empty["id"] is None
+    assert empty["restoreId"] == "second"
+
+    alpha = {"id": "Alpha", "kind": "model", "loaded_at": 1000, "restoreId": "second"}
+    assert c.put("/last-local-model", json = alpha).json()["restoreId"] == "second"
+    assert "restoreId" not in store[settings._last_local_model_key("admin")]
+    beta = {**alpha, "id": "Beta", "loaded_at": 2000, "restoreId": previous}
+    assert c.put("/last-local-model", json = beta).json()["id"] == "Alpha"
+    assert c.get("/last-local-model").json()["id"] == "Alpha"

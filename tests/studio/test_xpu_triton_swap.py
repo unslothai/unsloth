@@ -85,6 +85,7 @@ def _load(
     install_ok = True,
     pinned = True,
     torch_label = "2.9.1+xpu",
+    rocm_pin = None,
 ):
     log: list[str] = []
     counted: list[int] = []
@@ -195,6 +196,7 @@ def _load(
         "_explicit_xpu_torch_index_url": (
             (lambda: "https://download.pytorch.org/whl/xpu") if pinned else (lambda: None)
         ),
+        "_explicit_rocm_torch_index_url": lambda: rocm_pin,
         "pip_install_try": fake_pip_install_try,
         "pip_install": fake_pip_install,
         "_count_install_action": lambda: counted.append(1),
@@ -285,6 +287,39 @@ class TestXpuTritonSwap:
             drops_wheel = False,
         )
         assert "UNINSTALL" not in log and "INSTALL" not in log
+
+
+class TestRocmTritonSwap:
+    def _run(self, monkeypatch, tmp_path, **kw):
+        kw = {"torch_label": "2.11.0+rocm7.2", "pinned": False, "generic": "3.9.0", **kw}
+        mod, log = _load(monkeypatch, tmp_path, **kw)
+        mod.__dict__["_ensure_xpu_triton"]()
+        return log, mod.__dict__["_test_index_urls"]
+
+    def test_puts_back_the_build_torch_requires(self, monkeypatch, tmp_path):
+        log, urls = self._run(monkeypatch, tmp_path, spec = "triton-rocm==3.6.0")
+        assert log == ["DOWNLOAD", "UNINSTALL", "INSTALL"]
+        assert urls == ["https://download.pytorch.org/whl/rocm7.2"]
+
+    def test_downloads_from_the_pinned_mirror(self, monkeypatch, tmp_path):
+        mirror = "https://mirror.example/whl/rocm7.2"
+        _, urls = self._run(monkeypatch, tmp_path, spec = "triton-rocm==3.6.0", rocm_pin = mirror)
+        assert urls == [mirror]
+
+    @pytest.mark.parametrize(
+        "kw",
+        [
+            {"spec": "triton-rocm==3.6.0", "generic": ""},
+            {
+                "spec": "triton==3.8.0+rocm7.14.0",
+                "generic": "3.8.0+rocm7.14.0",
+                "torch_label": "2.11.0+rocm7.14.0",
+            },
+            {"spec": "triton==3.6.0", "generic": "3.6.0", "torch_label": "2.11.0+cu130"},
+        ],
+    )
+    def test_leaves_every_other_install_alone(self, monkeypatch, tmp_path, kw):
+        assert self._run(monkeypatch, tmp_path, **kw) == ([], [])
 
 
 class TestFailedSwapIsNotSurvivable:

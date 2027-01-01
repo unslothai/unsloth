@@ -1148,6 +1148,25 @@ def test_no_child_runs_beside_a_clip_that_only_just_fits(cold, monkeypatch):
         assert R._kick() is True
 
 
+def test_a_child_that_starts_as_a_tight_clip_begins_is_ended(cold, monkeypatch):
+    from core.inference import diffusion_vae_prebuild as VP
+
+    stopped = []
+    monkeypatch.setattr(VP, "cancel_all", lambda owner = None: stopped.append(owner) or 0)
+    hold = R.hold_builds(True)
+
+    def spawn(*_args, **_kw):
+        hold.__enter__()
+        stopped.clear()
+        return True
+
+    monkeypatch.setattr(VP, "_spawn", spawn)
+    R._PENDING["k"] = {"device": 0, "x": [1]}
+    assert R._kick() is True
+    assert stopped == ["video"]
+    hold.__exit__(None, None, None)
+
+
 def test_a_failed_clip_ends_the_hold(cold):
     with pytest.raises(RuntimeError), R.hold_builds(True):
         raise RuntimeError("stopped")

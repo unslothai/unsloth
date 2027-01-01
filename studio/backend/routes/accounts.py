@@ -24,11 +24,15 @@ from models.auth import (
     OwnerLoginAliasRequest,
 )
 from hub.services.models import account_access
+from loggers import get_logger
 from state import active_generations
 from storage import sqlite_gate
+from storage.api_usage_db import rename_usage_subject
 from utils.account_context import OWNER, AccountContext, run_as
 from utils.personalization_settings import PERSONALIZATION_SETTING_KEY
 from utils.paths import storage_roots
+
+logger = get_logger(__name__)
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
@@ -269,7 +273,13 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
 @router.put("/{account_id}/username", response_model = AccountResponse)
 def rename_account(account_id: str, payload: CreateAccountRequest):
     with _account_errors():
-        return storage.rename_account(account_id, payload.username)
+        result = storage.rename_account(account_id, payload.username)
+    account = AccountContext(result["account_id"], result["username"], result["role"])
+    try:
+        run_as(account, rename_usage_subject, result["username"])
+    except sqlite3.Error as exc:
+        logger.warning("usage of a renamed account keeps its old name: %s", exc)
+    return result
 
 
 @router.put("/{account_id}/model-access", response_model = AccountResponse)

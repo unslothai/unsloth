@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { memo, useCallback, useEffect } from "react";
 import { create } from "zustand";
 
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
@@ -66,7 +66,7 @@ export function useLibraryExamples(
 
 export const exampleSelectKey = (id: string) => `example:${id}`;
 
-function LibraryExampleTile({
+const LibraryExampleTile = memo(function LibraryExampleTile({
   example,
   onUse,
 }: {
@@ -97,36 +97,52 @@ function LibraryExampleTile({
       }
     />
   );
+});
+
+async function takeElsewhere(
+  example: WallExample,
+  how: ExampleUse,
+  navigate: ReturnType<typeof useNavigate>,
+) {
+  if (how === "prompt" || how === "style") {
+    useExampleHandoff.setState({ pending: { example, use: how } });
+    return void navigate({ to: "/images" });
+  }
+  try {
+    const answer = await fetch(example.src);
+    if (!answer.ok) throw new Error(answer.statusText);
+    // Named here: some systems serve .webp without a type.
+    const dataUrl = await blobToDataUrl(
+      new Blob([await answer.blob()], { type: "image/webp" }),
+    );
+    if (how === "edit") useImageEditHandoffStore.getState().offer(dataUrl);
+    else useVideoStartHandoffStore.getState().offer({ dataUrl });
+    void navigate({ to: how === "edit" ? "/images" : "/video" });
+  } catch {
+    toast.error("Could not open the example");
+  }
+}
+
+export function useExampleElsewhere() {
+  const navigate = useNavigate();
+  return useCallback(
+    (example: WallExample, how: ExampleUse) => {
+      const { setFavorites, setViewing } = useCreateView.getState();
+      setViewing(null);
+      setFavorites(false);
+      void takeElsewhere(example, how, navigate);
+    },
+    [navigate],
+  );
 }
 
 export function LibraryExamples({
   examples,
   pictures,
 }: { examples: readonly WallExample[]; pictures: boolean }) {
-  const navigate = useNavigate();
   const setViewing = useCreateView((s) => s.setViewing);
   useEffect(() => () => setViewing(null), [setViewing]);
-  const use = async (example: WallExample, how: ExampleUse) => {
-    if (how === "prompt" || how === "style") {
-      useExampleHandoff.setState({ pending: { example, use: how } });
-      return void navigate({ to: "/images" });
-    }
-    try {
-      const answer = await fetch(example.src);
-      if (!answer.ok) throw new Error(answer.statusText);
-      // Named here: some systems serve .webp without a type.
-      const dataUrl = await blobToDataUrl(
-        new Blob([await answer.blob()], { type: "image/webp" }),
-      );
-      if (how === "edit") useImageEditHandoffStore.getState().offer(dataUrl);
-      else useVideoStartHandoffStore.getState().offer({ dataUrl });
-      void navigate({ to: how === "edit" ? "/images" : "/video" });
-    } catch {
-      toast.error("Could not open the example");
-    }
-  };
-  const onUse = (example: WallExample, how: ExampleUse) =>
-    void use(example, how);
+  const onUse = useExampleElsewhere();
   return (
     <div className="mt-6" data-testid="library-examples">
       <Masonry

@@ -26,7 +26,7 @@ test("a Chat only desktop install is offered the full install on the Video page"
   );
   assert.match(
     VIDEO_PAGE,
-    /<FullInstallDialog[\s\S]*?onConfirm=\{\(\) => void fullInstall\.repairInstall\(\)\}/,
+    /<FullInstallDialog[\s\S]*?onConfirm=\{\(\) => void fullInstall\.upgradeToFull\(\)\}/,
     "the Video page does not reuse the full install dialog and repair",
   );
   // The full install is the route that records PyTorch; an in-place torch install would leave it Chat only.
@@ -36,7 +36,7 @@ test("a Chat only desktop install is offered the full install on the Video page"
   );
 });
 
-const repair = { repairInstall: async () => {}, isExternalServer: false };
+const repair = { repairInstall: async () => {}, upgradeToFull: async () => {}, isExternalServer: false };
 const MLX_HINT = "Training on this Mac needs MLX, which requires macOS 14 or later.";
 
 test("the full install is not offered for video on a GPU-less host", () => {

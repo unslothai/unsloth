@@ -30,12 +30,18 @@ export interface RagDocument {
   createdAt?: string | null;
 }
 
+export interface ListedDocument extends RagDocument {
+  /** Only while the file is read; older servers omit it. */
+  job?: { stage: string | null; progress: number };
+}
+
 export function isLinkedFolderManaged(document: RagDocument): boolean {
   return Boolean(document.managed || document.linkedFolderId);
 }
 
 export interface UploadedDocument extends RagDocument {
   sizeBytes?: number | null;
+  sha256?: string | null;
   kbName?: string | null;
   projectName?: string | null;
 }

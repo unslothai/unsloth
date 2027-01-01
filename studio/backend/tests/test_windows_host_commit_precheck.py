@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import re
 import sys
 
 import pytest
@@ -359,6 +360,32 @@ class TestPreLaunch:
             cmd, _CARD, {}, commit_headroom_mib = 21 * _MIB, **kwargs
         )
 
+    @pytest.mark.parametrize(
+        "pagefile, refused",
+        [(None, True), (("system", 0), True), (("system", 12 * _MIB), False)],
+    )
+    def test_page_file_growth_counts_as_free_commit(self, windows, monkeypatch, pagefile, refused):
+        state = pagefile and llama_cpp_module._WindowsPagefile(*pagefile)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 96 * _MIB
+        )
+        assert bool(msg) is refused
+
+    def test_page_file_growth_does_not_raise_the_ram_limit(self, windows, monkeypatch):
+        state = llama_cpp_module._WindowsPagefile("system", 64 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 30 * _MIB
+        )
+        msg = _backend(kv_gb = 0)._windows_host_commit_refusal(
+            _cmd("--no-mmap"), _CARD, {}, avail_mib = 41 * _MIB
+        )
+        assert msg and "system RAM" in msg
+
     def test_a_looped_model_places_weights_by_physical_layers(self, windows):
         # 24 physical layers visited twice (48 cache slots): -ngl 25 offloads every weight.
         backend = _backend(model_gb = 20, kv_gb = 8)
@@ -500,3 +527,294 @@ def test_load_model_refuses_before_the_spawn():
     assert check < src.index("launched_with_mmproj = ")
     assert check < src.index("_last_spawn_cmd = list(cmd)")
     assert src.index("self._page_an_oversized_unmapped_load(") < check
+
+
+class TestWayOut:
+    """Before a refusal: a q8_0 KV cache where that fits, else the context and page file that would."""
+
+    def _run(
+        self,
+        monkeypatch,
+        room_gb,
+        *extra,
+        free_mib = 8 * _MIB,
+        others_mib = 0,
+        env = None,
+        ctx = 524288,
+        head_dim = 128,
+        sidecar_gb = 0,
+        ram_gb = 64,
+        commit_gap_mib = 0,
+        card_mib = None,
+        shared = (),
+        own_cache_ram = True,
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            LlamaCppBackend, "_integrated_cuda_gpu_ids", staticmethod(lambda: set())
+        )
+        monkeypatch.setattr(
+            LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
+        )
+        backend = _backend(model_gb = 16)
+        backend._amd_others_fit_mib = others_mib
+        backend._context_length = 524288
+        backend._kv_key_length = backend._kv_value_length = head_dim
+        backend._gguf_read_bytes = lambda path, **_: int(
+            (16 if path == "model.gguf" else sidecar_gb) * _GB
+        )
+        backend._windows_commit_room_mib = lambda: int(room_gb * _MIB)
+        backend._estimate_compute_buffer_bytes = lambda **k: 0
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        sizes = {"q8_0": 17, None: 32, "f16": 32}
+        backend._estimate_kv_cache_bytes = lambda n, kind = None, **k: int(
+            sizes[kind] * _GB * n / 524288
+        )
+        cmd = [
+            "llama-server",
+            "-m",
+            "model.gguf",
+            "-c",
+            str(ctx),
+            "--flash-attn",
+            "on",
+            "--fit",
+            "on",
+        ]
+        cmd += extra
+        env = env or {}
+
+        def refusal(argv, child_env):
+            return backend._windows_host_commit_refusal(
+                argv,
+                [(0, free_mib)],
+                child_env,
+                avail_mib = int(ram_gb * _MIB),
+                commit_headroom_mib = int(room_gb * _MIB),
+            )
+
+        refused = refusal(cmd, env)
+        way_out = backend._windows_commit_way_out(
+            cmd,
+            [(0, free_mib)],
+            env,
+            refusal,
+            avail_mib = int(ram_gb * _MIB),
+            commit_gap_mib = commit_gap_mib,
+            card_mib = card_mib,
+            integrated_gpu_ids = shared,
+            own_cache_ram = own_cache_ram,
+        )
+        self.load_note = backend._load_commit_note
+        return way_out, refused
+
+    def test_a_smaller_kv_cache_starts_where_f16_is_refused(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 23, ram_gb = 17.8)
+        assert refused and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "524,288-token context" in note and "q8_0" in note
+
+    @pytest.mark.parametrize(
+        "extra, env",
+        [
+            (("--cache-type-k", "f16"), {}),
+            ((), {"LLAMA_ARG_CACHE_TYPE_V": "f16"}),
+            (("--flash-attn", "off"), {}),
+        ],
+    )
+    def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
+        (cmd, note), _ = self._run(monkeypatch, 23, *extra, ram_gb = 17.8, env = env)
+        assert cmd is None and "tokens would fit" in note
+
+    @pytest.mark.parametrize(
+        "extra, env, head_dim",
+        [
+            (("--split-mode", "tensor"), {}, 128),
+            ((), {"LLAMA_ARG_SPLIT_MODE": "tensor"}, 128),
+            (("--no-kv-offload",), {}, 128),
+            ((), {}, 100),
+        ],
+    )
+    def test_q8_0_is_not_used_where_the_planner_would_not(self, monkeypatch, extra, env, head_dim):
+        (cmd, _), refused = self._run(
+            monkeypatch, 23, *extra, ram_gb = 17.8, env = env, head_dim = head_dim
+        )
+        assert refused and cmd is None
+
+    @pytest.mark.parametrize("flag", ["--mmproj", "--model-draft"])
+    def test_the_projector_and_the_drafter_count_too(self, monkeypatch, flag):
+        assert self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8)[0][0] is not None
+        assert (
+            self._run(monkeypatch, 23, flag, "side.gguf", ram_gb = 17.8, sidecar_gb = 2)[0][0] is None
+        )
+
+    def test_the_context_llama_cpp_reads_is_the_one_named(self, monkeypatch):
+        assert "524,288-token" in self._run(monkeypatch, 23, ctx = 0, ram_gb = 17.8)[0][1]
+        (cmd, note), _ = self._run(monkeypatch, 17, "-c", "524288", ctx = 8192)
+        assert cmd is None and "context of 262,144 tokens would fit" in note
+
+    @pytest.mark.parametrize(
+        "mode, card_gb, ram_gb, need_gb",
+        [((), 8, 17.8, 22.3), (("--load-mode", "none"), 4, 35, 34.9)],
+    )
+    def test_what_the_card_cannot_take_counts_in_ram(
+        self, monkeypatch, mode, card_gb, ram_gb, need_gb
+    ):
+        for room, fits in ((need_gb - 0.2, False), (need_gb + 0.2, True)):
+            (cmd, _), refused = self._run(
+                monkeypatch, room, *mode, free_mib = card_gb * _MIB, ram_gb = ram_gb
+            )
+            in_ram = cmd is not None and (not mode or "none" in cmd)
+            assert refused and in_ram is fits
+
+    def test_what_the_card_cannot_take_must_fit_in_free_ram(self, monkeypatch):
+        for ram, fits in ((12, False), (15.2, False), (15.6, True)):
+            (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
+            assert refused and (cmd is not None) is fits
+
+    @pytest.mark.parametrize("layers, fits", [("99", False), ("8", True)])
+    def test_without_fit_the_card_must_hold_the_layers_asked_for(self, monkeypatch, layers, fits):
+        monkeypatch.setattr(LlamaCppBackend, "_n_layers", 32, raising = False)
+        card = {"free_mib": (4 if layers == "99" else 12) * _MIB, "ram_gb": 20}
+        extra = ("--fit", "off", "-ngl", layers)
+        (cmd, note), refused = self._run(monkeypatch, 40, *extra, **card)
+        assert refused and (cmd is not None) is fits and "page file" not in note
+
+    def test_beside_another_model_the_kv_cache_stays_f16(self, monkeypatch):
+        monkeypatch.setattr(LlamaCppBackend, "_other_servers_running", lambda self: True)
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
+
+    def test_the_switch_keeps_f16(self, monkeypatch):
+        monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
+        assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
+
+    def test_the_card_memory_counts_too(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 17)
+        assert refused and cmd is None
+        assert "context of 262,144 tokens would fit" in note and "Virtual memory" in note
+        fit = ("--fit-target", str(8 * _MIB + 1024))
+        assert self._run(monkeypatch, 17, *fit, others_mib = 8 * _MIB)[0] == (None, note)
+        assert self._run(monkeypatch, 17, *fit, commit_gap_mib = 8 * _MIB)[0] == (None, note)
+
+    def test_the_context_named_starts_and_fits(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            (cmd, note), refused = self._run(monkeypatch, room)
+            tokens = re.search(r"context of ([\d,]+) tokens would fit", note)
+            if not refused or not tokens:
+                continue
+            named += 1
+            ctx = int(tokens[1].replace(",", ""))
+            (cmd, note), refused = self._run(monkeypatch, room, ctx = ctx)
+            assert note == "" if cmd is None else "q8_0" in cmd
+            assert cmd is not None or refused is None
+        assert named
+
+    def test_the_page_file_named_is_enough(self, monkeypatch):
+        named = 0
+        for room in range(6, 34):
+            for card in (None, {0: 16 * _MIB}):
+                (_cmd_q8, note), refused = self._run(monkeypatch, room, card_mib = card)
+                more = re.search(r"by about (\d+) GB, under", note)
+                if not refused or not more:
+                    continue
+                named += 1
+                free = (card or {0: 8 * _MIB})[0]
+                (cmd, note), refused = self._run(monkeypatch, room + int(more[1]), free_mib = free)
+                assert note == "" if cmd is None else "q8_0" in cmd
+                assert cmd is not None or refused is None
+        assert named
+
+    def test_a_launch_that_only_passes_the_check_of_the_ram(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, 17, ctx = 262144)
+        assert refused is None and cmd[-4:] == ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+        assert "262,144-token context" in note
+        assert self.load_note == ""
+        kv = ("--cache-type-k", "f16")
+        (cmd, note), refused = self._run(monkeypatch, 17, *kv, ctx = 262144)
+        assert refused is None and cmd is None
+        assert self.load_note.startswith("This load needs about 4.4 GB more than Windows had left.")
+        assert "A context of 131,072 tokens would fit. Or " in self.load_note
+        assert re.search(r"by about \d+ GB, under", self.load_note)
+        for room, stepped in ((21.6, False), (21, False), (20.5, True)):
+            (cmd, _), refused = self._run(monkeypatch, room, ctx = 262144)
+            assert refused is None and (cmd is not None) is stepped, room
+        assert self._run(monkeypatch, 17, ctx = 262144, shared = {0}) == ((None, ""), None)
+
+    def test_other_models_hold_all_the_commit_and_ram_is_short(self, monkeypatch):
+        (cmd, note), refused = self._run(monkeypatch, -1, ram_gb = 3)
+        assert refused and cmd is None and "page file" not in note
+
+    def test_a_larger_page_file_is_no_advice_where_ram_is_short(self, monkeypatch):
+        assert "page file" in self._run(monkeypatch, 17)[0][1]
+        assert "page file" not in self._run(monkeypatch, 17, ram_gb = 12)[0][1]
+
+    def _unmapped(
+        self,
+        monkeypatch,
+        room_gb,
+        *extra,
+        moe_flags = (),
+        **k,
+    ):
+        monkeypatch.setattr(LlamaCppBackend, "_moe_cache_flags", list(moe_flags), raising = False)
+        k = {"ctx": 65536, "own_cache_ram": False, "free_mib": 4 * _MIB, **k}
+        return self._run(monkeypatch, room_gb, "--load-mode", "none", *extra, **k)[0]
+
+    def test_the_file_is_mapped_where_a_smaller_kv_cache_is_not_enough(self, monkeypatch):
+        cmd, note = self._unmapped(monkeypatch, 16)
+        assert "none" not in cmd and "--cache-type-k" not in cmd
+        assert note == llama_cpp_module._COMMIT_MAPPED_NOTE
+        assert cmd[-2:] == ["--cache-ram", "5095"]
+
+    def test_both_steps_together(self, monkeypatch):
+        cmd, note = self._unmapped(monkeypatch, 26, ctx = 524288)
+        assert "none" not in cmd and "q8_0" in cmd
+        cmd, note_q8 = self._unmapped(monkeypatch, 36, ctx = 524288, ram_gb = 40)
+        assert "none" in cmd and "q8_0" in cmd and "mapping" not in note_q8
+        assert note.startswith(llama_cpp_module._COMMIT_MAPPED_NOTE) and "q8_0" in note
+
+    def test_a_prompt_cache_the_user_set_stays(self, monkeypatch):
+        assert "--cache-ram" not in self._unmapped(monkeypatch, 16, own_cache_ram = True)[0]
+        cmd, _ = self._unmapped(monkeypatch, 16, "--cache-ram", "8000")
+        assert cmd[-2:] == ["--cache-ram", "5095"] and cmd.count("--cache-ram") == 1
+
+    def test_a_chosen_mode_stays_where_the_load_starts(self, monkeypatch):
+        cmd, note = self._unmapped(monkeypatch, 18)
+        assert cmd is None
+        assert (
+            "more than Windows had left. It would fit with Mmap/Mlock set to mmap."
+            in self.load_note
+        )
+
+    def test_a_mode_from_the_environment_is_dropped_too(self, monkeypatch):
+        env = {"LLAMA_ARG_LOAD_MODE": "none"}
+        cmd, note = self._run(monkeypatch, 16, ctx = 65536, env = env, free_mib = 4 * _MIB)[0]
+        assert cmd and note == llama_cpp_module._COMMIT_MAPPED_NOTE and env == {}
+
+    def test_an_expert_cache_goes_only_where_studio_added_it(self, monkeypatch):
+        own = ("--moe-cache-mib", "auto")
+        cmd, note = self._unmapped(monkeypatch, 16, *own, moe_flags = own)
+        assert "--moe-cache-mib" not in cmd and note == llama_cpp_module._COMMIT_MAPPED_NOTE
+        assert self._unmapped(monkeypatch, 16, "--moe-cache-mib", "4096")[0] is None
+
+    def test_beside_another_model_nothing_changes(self, monkeypatch):
+        monkeypatch.setattr(LlamaCppBackend, "_other_servers_running", lambda self: True)
+        cmd, note = self._unmapped(monkeypatch, 16)
+        assert cmd is None and "page file" in note
+
+    def test_without_a_reading_nothing_is_advised(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        backend = _backend()
+        backend._windows_commit_room_mib = lambda: None
+        assert backend._windows_commit_way_out(_cmd(), _CARD, {}, lambda argv, env: "no") == (
+            None,
+            "",
+        )
+
+    @pytest.mark.parametrize("mode", ["system", "custom", "none"])
+    def test_a_page_file_that_windows_manages_is_not_suggested_again(self, monkeypatch, mode):
+        state = llama_cpp_module._WindowsPagefile(mode, 0)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+        note = self._run(monkeypatch, 17)[0][1]
+        assert ("let Windows manage" in note) is (mode != "system")
+        assert "raise" in note and "Virtual memory" in note

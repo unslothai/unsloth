@@ -7,7 +7,7 @@ export function exportUnsupportedText(
   canUpgrade: boolean,
 ): string {
   if (reason === "no_torch" && canUpgrade)
-    return "Export was left out of this install (Chat only). Use Upgrade to full install in Settings to add it.";
+    return "Export was left out of this install. Use Upgrade to full install in Settings to add it.";
   return (
     message ??
     "Export requires a supported accelerator (NVIDIA, AMD, or Intel GPU, or Apple Silicon) with PyTorch or MLX installed."

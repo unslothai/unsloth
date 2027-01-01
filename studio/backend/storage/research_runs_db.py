@@ -13,8 +13,18 @@ import threading
 import time
 from typing import Any
 
-from core.inference.web_access_policy import check_url_access, normalize_website_policy
-from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
+from core.inference.message_content import content_to_text
+from core.inference.web_access_policy import (
+    check_url_access,
+    normalize_website_policy,
+    selected_sites,
+)
+from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
+from storage.studio_db import (
+    get_connection as _studio_connection,
+    insert_server_chat_message,
+)
+from utils.valid_unicode import valid_unicode
 
 ACTIVE_STATUSES = frozenset(
     {"planning", "awaiting_approval", "queued", "running", "paused", "cancelling"}
@@ -164,9 +174,9 @@ def _bind_assistant_locked(
     plan_revision: int,
     created: int,
     recovered_generation_id: str | None = None,
-) -> None:
+) -> bool:
     if not assistant_message_id:
-        return
+        return False
     message = conn.execute(
         "SELECT * FROM chat_messages WHERE id=?", (assistant_message_id,)
     ).fetchone()
@@ -190,7 +200,7 @@ def _bind_assistant_locked(
     generation = None
     if isinstance(stored_id, str) and stored_id:
         generation = conn.execute(
-            """SELECT last_event_seq, status FROM chat_generation_runs
+            """SELECT last_event_seq, status, request_json FROM chat_generation_runs
                WHERE id=? AND thread_id=? AND user_message_id=? AND assistant_message_id=?
                  AND status IN ('completed','failed') AND cancel_requested=0""",
             (stored_id, thread_id, user_message_id, assistant_message_id),
@@ -220,7 +230,7 @@ def _bind_assistant_locked(
             "UPDATE chat_threads SET updated_at=MAX(COALESCE(updated_at, created_at), ?) WHERE id=?",
             (created, thread_id),
         )
-        return
+        return False
     existing_metadata = _loads(message["metadata_json"], {})
     existing_run_id = (
         existing_metadata.get("researchRunId") if isinstance(existing_metadata, dict) else None
@@ -262,6 +272,25 @@ def _bind_assistant_locked(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
         (json.dumps(merged_metadata, ensure_ascii = False), assistant_message_id),
     )
+    return verified and bool(_loads(generation["request_json"], {}).get(API_MONITOR_ORIGIN_FIELD))
+
+
+def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key):
+    if handoff_via_api_key:
+        config = {**config, "viaApiKey": True}
+    # A previous turn's one-time selection cannot authorize a new request.
+    row = conn.execute(
+        """SELECT content_json, metadata_json FROM chat_messages
+           WHERE thread_id=? AND id=? AND role='user'""",
+        (thread_id, user_message_id),
+    ).fetchone()
+    text, metadata = "", {}
+    if row:
+        text = content_to_text(_loads(row[0], [])).strip()
+        metadata = _loads(row[1], {}) or {}
+    if not config.get("viaApiKey"):
+        config = {**config, "namedSites": sorted(selected_sites(text, metadata))}
+    return json.dumps(config, ensure_ascii = False)
 
 
 def create_run(
@@ -293,7 +322,7 @@ def create_run(
             if claim is not None:
                 raise ResearchConflictError("This thread already has a Deep Research run") from exc
             raise
-        _bind_assistant_locked(
+        handoff_via_api_key = _bind_assistant_locked(
             conn,
             recovered_generation_id = recovered_generation_id,
             run_id = run_id,
@@ -316,7 +345,7 @@ def create_run(
                 thread_id,
                 user_message_id,
                 assistant_message_id,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key),
                 created,
                 created,
             ),
@@ -431,7 +460,7 @@ def rebind_cancelled(
         revision = int(run["plan_revision"]) + 1
         now = now_ms()
         _unbind_assistant_locked(conn, run["assistant_message_id"], assistant_message_id)
-        _bind_assistant_locked(
+        handoff_via_api_key = _bind_assistant_locked(
             conn,
             recovered_generation_id = recovered_generation_id,
             run_id = run_id,
@@ -455,7 +484,7 @@ def rebind_cancelled(
                 revision,
                 now,
                 now,
-                json.dumps(config, ensure_ascii = False),
+                _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key),
                 now,
                 run_id,
             ),
@@ -737,6 +766,7 @@ def set_plan(
     expected_revision: int | None = None,
     worker_id: str | None = None,
 ) -> dict:
+    plan = valid_unicode(plan)
     raw, digest = canonical_plan(plan)
     steps = plan.get("steps") or []
     conn = get_connection()
@@ -888,6 +918,7 @@ def retry(
     model_timeout_seconds: int | None = None,
     website_policy: dict[str, list[str]] | None = None,
     inference_request: dict | None = None,
+    via_api_key: bool = False,
 ) -> str:
     conn = get_connection()
     try:
@@ -942,9 +973,13 @@ def retry(
             config.setdefault("budgets", {})["modelTimeoutSeconds"] = int(model_timeout_seconds)
         if website_policy is not None:
             config["websitePolicy"] = website_policy
+            if not via_api_key and not config.get("viaApiKey"):
+                config.setdefault("namedSites", [])
         if inference_request is not None:
             config["model"] = inference_request["model"]
             config["inferenceRequest"] = inference_request
+        if via_api_key:
+            config["viaApiKey"] = True
         conn.execute(
             "UPDATE research_runs SET status = ?, cancel_requested = 0, retry_count = retry_count + 1, "
             "error_message = NULL, report_text = NULL, completed_at = NULL, lease_owner = NULL, "
@@ -979,7 +1014,7 @@ _CLAIMABLE_SQL = """SELECT r.id FROM research_runs r
 
 
 def _has_claimable(now: int) -> bool:
-    """Read-only so the twice-a-second idle poll never takes the writer lock; BEGIN IMMEDIATE here turned slow writers elsewhere into database is locked errors."""
+    """Read-only: a writer lock here made other writers fail with "database is locked"."""
     conn = get_connection()
     try:
         return conn.execute(_CLAIMABLE_SQL, (now,)).fetchone() is not None
@@ -1069,6 +1104,22 @@ def is_cancel_requested(run_id: str) -> bool:
         conn.close()
 
 
+def _save_report_usage_locked(
+    conn: sqlite3.Connection, message_id: str | None, usage: dict[str, Any]
+) -> None:
+    message = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    if message is None:
+        return
+    # Not contextUsage: the report prompt is not the chat context.
+    metadata = {**_loads(message["metadata_json"], {}), "researchUsage": usage}
+    conn.execute(
+        "UPDATE chat_messages SET metadata_json=? WHERE id=?",
+        (json.dumps(metadata, ensure_ascii = False), message_id),
+    )
+
+
 def finish(
     run_id: str,
     worker_id: str,
@@ -1076,6 +1127,7 @@ def finish(
     error: str | None = None,
     event_payload: dict[str, Any] | None = None,
     allow_expired: bool = False,
+    report_usage: dict[str, Any] | None = None,
 ) -> str | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(status)
@@ -1084,7 +1136,7 @@ def finish(
         conn.execute("BEGIN IMMEDIATE")
         now = now_ms()
         row = conn.execute(
-            "SELECT status, cancel_requested, lease_expires_at "
+            "SELECT status, cancel_requested, lease_expires_at, assistant_message_id "
             "FROM research_runs WHERE id=? AND lease_owner=?",
             (run_id, worker_id),
         ).fetchone()
@@ -1115,6 +1167,8 @@ def finish(
             "lease_owner=NULL, lease_expires_at=NULL WHERE id=? AND lease_owner=?",
             (actual_status, actual_error, report_text, now, now, run_id, worker_id),
         )
+        if actual_status == "completed" and report_usage:
+            _save_report_usage_locked(conn, row["assistant_message_id"], report_usage)
         payload = {"status": actual_status, "error": actual_error}
         if event_payload and actual_status == status:
             payload.update(event_payload)

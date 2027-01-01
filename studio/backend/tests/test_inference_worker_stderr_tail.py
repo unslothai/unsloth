@@ -11,6 +11,7 @@ import multiprocessing as mp
 import os
 import signal
 import sys
+import threading
 
 import pytest
 
@@ -295,6 +296,49 @@ def test_the_sink_is_bounded_even_when_nobody_drains_the_operators_stderr(tmp_pa
     assert size <= 2 * MIRROR_FILE_CAP_BYTES + 65536, size
     assert "the last line before the worker died" in capture.tail(max_lines = 200)
     capture.close()
+
+
+def test_a_trim_that_raced_the_worker_is_repeated_once_it_is_quiet(tmp_path):
+    from utils import worker_stderr
+
+    cap = 65536
+    path = str(tmp_path / "sink")
+    Path(path).write_bytes(b"a" * (3 * cap))
+    append = worker_stderr._open_sink_for_append(path)
+
+    class _WorkerWritesDuringTheTrim:
+        def __init__(self, sink):
+            self._sink = sink
+            self._writes = 3
+
+        def read(self, *size):
+            data = self._sink.read(*size)
+            if self._writes:
+                self._writes -= 1
+                os.write(append, b"b" * (2 * cap) + b"the last line\n" * (self._writes == 0))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._sink, name)
+
+    sink = _WorkerWritesDuringTheTrim(worker_stderr._open_existing_sink(path))
+    relayed = []
+    stop = threading.Event()
+    stop.set()
+    try:
+        worker_stderr._tail_sink_to_stderr(
+            worker_stderr._open_sink_for_reading(path),
+            SimpleNamespace(emit = relayed.append),
+            sink,
+            cap,
+            stop,
+        )
+    finally:
+        os.close(append)
+    assert sink._writes == 0, "the trim never ran beside a write"
+    assert os.path.getsize(path) <= 2 * cap
+    assert Path(path).read_bytes().endswith(b"the last line\n")
+    assert b"".join(relayed).endswith(b"the last line\n")
 
 
 def test_a_caller_that_passes_no_mirror_is_unchanged(tmp_path):

@@ -8,6 +8,7 @@ export type DiffLine = { kind: " " | "+" | "-"; text: string };
 export type FileEdit = {
   id: string;
   messageId: string;
+  turnId: string;
   created: boolean;
   everywhere: boolean;
   hunks: DiffLine[][];
@@ -27,6 +28,17 @@ export type EditedFile = {
   removed: number;
   edits: FileEdit[];
   madeIn?: number;
+  net?: NetChange;
+};
+
+export type NetChange = {
+  path: string;
+  status: "added" | "modified" | "deleted" | "unchanged";
+  added: number;
+  removed: number;
+  /** null: changed, but there are no lines to show. */
+  diff: string | null;
+  truncated: boolean;
 };
 
 type PartLike = {
@@ -37,7 +49,7 @@ type PartLike = {
   result?: unknown;
   isError?: unknown;
 };
-type MessageLike = { id: string; content: readonly unknown[] };
+type MessageLike = { id: string; role?: string; content: readonly unknown[] };
 type Args = Record<string, unknown>;
 
 export const EDIT_TOOLS: ReadonlySet<string> = new Set([
@@ -243,6 +255,7 @@ export type FoundEdit = { path: string; session?: string; folder?: number; edit:
 function callEdit(
   id: string,
   messageId: string,
+  turnId: string,
   tool: string,
   args: Args,
   result: unknown,
@@ -288,6 +301,7 @@ function callEdit(
     edit: {
       id,
       messageId,
+      turnId,
       created,
       everywhere: pairs.some((pair) => pair.all),
       hunks,
@@ -302,7 +316,7 @@ const settled = new WeakMap<object, FoundEdit[]>();
 // A streamed token makes a new message out of the same parts, so each part is diffed once.
 const known = new WeakMap<object, FoundEdit>();
 
-function messageEdits(message: MessageLike): FoundEdit[] {
+function messageEdits(message: MessageLike, turnId: string): FoundEdit[] {
   const found: FoundEdit[] = [];
   message.content.forEach((raw, index) => {
     const part = raw as PartLike;
@@ -324,7 +338,7 @@ function messageEdits(message: MessageLike): FoundEdit[] {
     const args = (
       part.args && typeof part.args === "object" ? part.args : {}
     ) as Args;
-    const entry = callEdit(id, message.id, part.toolName, args, part.result);
+    const entry = callEdit(id, message.id, turnId, part.toolName, args, part.result);
     if (!entry) return;
     known.set(part, entry);
     found.push(entry);
@@ -332,12 +346,12 @@ function messageEdits(message: MessageLike): FoundEdit[] {
   return found;
 }
 
-export function editsOfMessage(
+export function editsOfTurn(
   files: readonly EditedFile[],
-  messageId: string,
+  turnId: string,
 ): EditedFile[] {
   return files.flatMap((file) => {
-    const edits = file.edits.filter((edit) => edit.messageId === messageId);
+    const edits = file.edits.filter((edit) => edit.turnId === turnId);
     if (!edits.length) return [];
     return [
       {
@@ -351,15 +365,23 @@ export function editsOfMessage(
   });
 }
 
+export function replyIds(messages: readonly MessageLike[], turnId: string): string[] {
+  const after = messages.slice(messages.findIndex(({ id }) => id === turnId) + 1);
+  const next = after.findIndex(({ role }) => role === "user");
+  return (next < 0 ? after : after.slice(0, next)).map(({ id }) => id);
+}
+
 export function foundEdits(
   messages: readonly MessageLike[],
   live?: MessageLike,
 ): FoundEdit[] {
+  let turnId = "";
   return messages.flatMap((message) => {
-    if (message === live) return messageEdits(message);
+    if (message.role === "user") turnId = message.id;
+    if (message === live) return messageEdits(message, turnId);
     let found = settled.get(message);
     if (!found) {
-      found = messageEdits(message);
+      found = messageEdits(message, turnId);
       settled.set(message, found);
     }
     return found;
@@ -408,7 +430,25 @@ export function chatEdits(
   return editsByFile(foundEdits(messages, live), session);
 }
 
+export function withNetChanges(
+  files: readonly EditedFile[],
+  changes: readonly NetChange[],
+): EditedFile[] {
+  const byPath = new Map(changes.map((change) => [change.path, change]));
+  return files.map((file) => {
+    const net = byPath.get(file.path);
+    if (!net) return file;
+    const { status, added, removed } = net;
+    return { ...file, created: status === "added", added, removed, net };
+  });
+}
+
+export function stillChanged(files: readonly EditedFile[]): EditedFile[] {
+  return files.filter((file) => file.net?.status !== "unchanged");
+}
+
 export function unifiedDiff(file: EditedFile): string {
+  if (file.net) return file.net.diff ?? "";
   const out = [
     `--- ${file.created ? "/dev/null" : `a/${file.path}`}`,
     `+++ b/${file.path}`,

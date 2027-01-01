@@ -13,14 +13,12 @@ test("the card is read from the tool's own result, never from an error", () => {
   assert.equal(connectAppShown("Error: X is not a built-in app."), null);
 });
 
-test("connect_app is offered with apps on, or once the user asks for one", () => {
-  assert.deepEqual(connectAppTool(true, true, []), ["connect_app"]);
-  assert.deepEqual(connectAppTool(true, false, ["Connect Linear for me", "thanks"]), ["connect_app"]);
-  assert.deepEqual(connectAppTool(true, false, ["hello"]), []);
-  assert.deepEqual(connectAppTool(false, false, ["connect Linear"]), []);
+test("connect_app is offered from the first message while a tool is on", () => {
+  assert.deepEqual(connectAppTool(true), ["connect_app"]);
+  assert.deepEqual(connectAppTool(false), []);
 });
 
 test("a suggested server never connects by itself", () => {
-  const box = readSrc("features/connectors/add-box.tsx");
-  assert.match(box, /if \(started\.current \|\| suggested \|\|/);
+  const card = readSrc("features/connectors/draft-card.tsx");
+  assert.match(card, /suggested \? suggestedConfig\(draft\)/);
 });

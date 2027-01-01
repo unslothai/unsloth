@@ -39,6 +39,17 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${s}s`;
 }
 
+/** Step a run in History resumed from: its steps count from the first session, its elapsed time from this one.
+ * Undefined when the saved path does not tell it. */
+export function historicalSessionStartStep(
+  resumedFrom: unknown,
+): number | undefined {
+  if (resumedFrom == null || resumedFrom === "") return 0;
+  if (typeof resumedFrom !== "string") return undefined;
+  const step = Number(/(?:^|[\\/])checkpoint-(\d+)[\\/]*$/.exec(resumedFrom)?.[1]);
+  return Number.isSafeInteger(step) ? step : undefined;
+}
+
 export function sessionStepsPerSecond(
   currentStep: number,
   sessionStartStep: number,

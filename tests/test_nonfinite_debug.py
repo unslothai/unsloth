@@ -26,9 +26,21 @@ def _load():
 nfd = _load()
 
 
-def _tiny_llama(poison_layer = 2, gradient_checkpointing = False):
-    from transformers import LlamaConfig, LlamaForCausalLM
+def _stock_llama():
+    """transformers' own Llama: an Unsloth load earlier in the process swaps the layers of the shared one."""
+    name = "transformers.models.llama._stock_modeling_llama"
+    if name not in sys.modules:
+        origin = importlib.util.find_spec("transformers.models.llama.modeling_llama").origin
+        spec = importlib.util.spec_from_file_location(name, origin)
+        sys.modules[name] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
+
+def _tiny_llama(poison_layer = 2, gradient_checkpointing = False):
+    from transformers import LlamaConfig
+
+    LlamaForCausalLM = _stock_llama().LlamaForCausalLM
     torch.manual_seed(0)
     config = LlamaConfig(
         vocab_size = 128,

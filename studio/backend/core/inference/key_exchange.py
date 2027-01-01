@@ -11,6 +11,7 @@ import logging
 import threading
 from typing import TYPE_CHECKING
 
+from utils import native_parts
 from utils.encryption_support import EncryptionUnavailable, require_encryption
 
 if TYPE_CHECKING:
@@ -44,6 +45,10 @@ def _generate_private_key() -> rsa.RSAPrivateKey:
 
 def start_key_pair():
     """The returned step must be called: it joins the thread, re-raises and installs the key."""
+    global _waits_for_encryption
+    if native_parts.on_first_use:
+        _waits_for_encryption = True
+        return lambda: None
     result = {}
 
     def _generate():

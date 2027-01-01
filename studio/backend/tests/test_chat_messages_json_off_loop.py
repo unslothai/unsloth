@@ -206,7 +206,8 @@ REQUESTS = [
 
 def _exchange(client, method, path, body):
     r = client.request(method, path, json = body)
-    headers = {k: v for k, v in r.headers.items() if k.lower() not in ("date",)}
+    skipped = ("date", "x-unsloth-chat-revision", "x-unsloth-chat-source")
+    headers = {k: v for k, v in r.headers.items() if k.lower() not in skipped}
     return r.status_code, headers, r.content
 
 
@@ -267,7 +268,9 @@ def test_openapi_response_schemas_unchanged():
         o, n = old["paths"][path][method], new["paths"][path][method]
         assert n["responses"] == o["responses"]
         assert n.get("requestBody") == o.get("requestBody")
-        assert n.get("parameters") == o.get("parameters")
+        added = [p for p in n.get("parameters", []) if p["name"] in ("pageBytes", "after")]
+        assert not any(p["required"] for p in added)
+        assert [p for p in n.get("parameters", []) if p not in added] == o.get("parameters", [])
     for name in ("ChatMessage", "ChatMessageListResponse", "ChatMessagesBatchResponse"):
         assert new["components"]["schemas"][name] == old["components"]["schemas"][name]
 

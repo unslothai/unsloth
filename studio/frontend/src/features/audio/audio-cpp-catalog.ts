@@ -21,7 +21,7 @@ export type AudioCppTask = "tts" | "music" | "asr" | "sep";
 export type SeparationGoal = "stems" | "speakers" | "voice" | "restore";
 
 export const SEPARATION_GOAL_LABELS: Readonly<Record<SeparationGoal, string>> = {
-  stems: "Split stems",
+  stems: "Split into parts",
   voice: "Isolate voice",
   restore: "Restore or upscale",
   speakers: "Split speakers",
@@ -37,15 +37,24 @@ export type AudioCppWorkflow =
   | "separate"
   | "transcribe";
 
+export const JOB_WORKFLOW = {
+  sounds: "music",
+  clean: "separate",
+  design: "speak",
+} as const satisfies Readonly<Record<string, AudioCppWorkflow>>;
+
+/** Mirrors AUDIO_TOOL_IDS in audio_cpp_models.py. */
+export type AudioCppTool = AudioCppWorkflow | keyof typeof JOB_WORKFLOW;
+
 export interface AudioCppModel {
   id: string;
   task: AudioCppTask;
-  workflows?: readonly AudioCppWorkflow[];
+  workflows?: readonly AudioCppTool[];
+  sings?: boolean;
   /** ASR only; absent means multilingual. */
   languages?: readonly string[];
   /** eSpeak-ng is absent from upstream runtime bundles. */
   needsEspeak?: boolean;
-  stems?: readonly string[];
   /** Absent means stems. */
   goal?: SeparationGoal;
   keywords?: readonly string[];
@@ -147,34 +156,34 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   { id: folder("MOSS-TTS-Nano-100M-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Supertonic-3-GGUF"), task: "tts" },
   { id: folder("Chatterbox-Turbo-GGUF"), task: "tts" },
-  { id: folder("VoxCPM2-GGUF"), task: "tts", workflows: ["speak", "clone"] },
+  { id: folder("VoxCPM2-GGUF"), task: "tts", workflows: ["speak", "clone", "design"] },
   { id: folder("Qwen3-TTS-12Hz-0.6B-Base-GGUF"), task: "tts", workflows: ["clone"] },
   { id: folder("Chatterbox-GGUF"), task: "tts", workflows: ["clone", "convert"] },
   { id: folder("IndexTTS2-GGUF"), task: "tts", workflows: ["clone"] },
-  { id: folder("CosyVoice3-GGUF"), task: "tts", workflows: ["clone"] },
+  { id: folder("CosyVoice3-GGUF"), task: "tts", workflows: ["clone", "convert"] },
   { id: folder("Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF"), task: "tts" },
-  { id: folder("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), task: "tts" },
+  { id: folder("Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF"), task: "tts", workflows: ["design"] },
   { id: folder("DotTTS-Edit-GGUF"), task: "tts", workflows: ["speak", "clone", "edit"] },
   { id: folder("Vevo2-GGUF"), task: "tts", workflows: ["clone", "edit", "convert"] },
-  { id: folder("FireRedAudio-GGUF"), task: "tts", workflows: ["clone", "edit"] },
+  { id: folder("FireRedAudio-GGUF"), task: "tts", workflows: ["clone", "edit", "transcribe"] },
   { id: folder("SeedVC-MLX-GGUF"), task: "tts", workflows: ["convert"] },
   { id: folder("RVC-GGUF"), task: "tts", workflows: ["convert"] },
   { id: folder("MeanVC2-GGUF"), task: "tts", workflows: ["convert"] },
   { id: folder("Tone-Color-VC-GGUF"), task: "tts", workflows: ["convert"] },
-  { id: folder("Breeze-TTS-2-GGUF"), task: "tts", workflows: ["speak", "clone"] },
+  { id: folder("Breeze-TTS-2-GGUF"), task: "tts", workflows: ["speak", "clone", "design"] },
   { id: folder("DotTTS-MF-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("DotTTS-SOAR-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   // Speak only: short-clip cloning may not keep the voice.
   { id: folder("DramaBox-GGUF"), task: "tts" },
   { id: folder("Higgs-Audio-v3-TTS-4B-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Irodori-TTS-500M-v3-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  { id: folder("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  { id: folder("Irodori-TTS-v4-Small-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  { id: folder("KugelAudio-0-Open-GGUF"), task: "tts" },
+  { id: folder("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), task: "tts", workflows: ["speak", "clone", "design"] },
+  { id: folder("Irodori-TTS-v4-Small-GGUF"), task: "tts", workflows: ["speak", "clone", "design"] },
+  { id: folder("KugelAudio-0-Open-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("MOSS-TTS-Local-v1.5-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  { id: folder("MOSS-VoiceGenerator-GGUF"), task: "tts" },
+  { id: folder("MOSS-VoiceGenerator-GGUF"), task: "tts", workflows: ["design"] },
   { id: folder("MagpieTTS-Multilingual-357M-GGUF"), task: "tts" },
-  { id: folder("Maya1-GGUF"), task: "tts" },
+  { id: folder("Maya1-GGUF"), task: "tts", workflows: ["design"] },
   { id: folder("NeuTTS-2E-GGUF"), task: "tts" },
   { id: folder("OmniVoice-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   {
@@ -192,91 +201,79 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   { id: folder("IndexTTS2.5-GGUF"), task: "tts", workflows: ["clone"] },
   { id: folder("MioTTS-1.7B-GGUF"), task: "tts", workflows: ["clone"] },
   { id: folder("Qwen3-TTS-12Hz-1.7B-Base-GGUF"), task: "tts", workflows: ["clone"] },
+  { id: "audio-cpp/Ming-3.0-TTS-0.5B-GGUF", task: "tts", workflows: ["speak", "clone", "design"] },
+  { id: "audio-cpp/ACE-Music-V1-Flash-GGUF", task: "music" },
   { id: "audio-cpp/MiniMax-Music3-GGUF", task: "music" },
   { id: "audio-cpp/Yue2-3B-GGUF", task: "music" },
   { id: folder("ACE-Step1.5-GGUF"), task: "music" },
-  { id: folder("Stable-Audio-3-Small-Music-GGUF"), task: "music" },
-  { id: folder("Stable-Audio-3-Small-SFX-GGUF"), task: "music" },
-  { id: folder("ControlFoley-GGUF"), task: "music" },
+  { id: folder("Stable-Audio-3-Small-Music-GGUF"), task: "music", sings: false },
+  { id: folder("Stable-Audio-3-Small-SFX-GGUF"), task: "music", workflows: ["sounds"] },
+  { id: folder("ControlFoley-GGUF"), task: "music", workflows: ["sounds"] },
   { id: folder("HeartMuLa-GGUF"), task: "music" },
-  { id: folder("MiDashengLM-Gen-GGUF"), task: "music" },
-  { id: folder("Stable-Audio-3-Medium-GGUF"), task: "music" },
+  { id: folder("MiDashengLM-Gen-GGUF"), task: "music", workflows: ["music", "sounds"], sings: false },
+  { id: folder("Stable-Audio-3-Medium-GGUF"), task: "music", workflows: ["music", "sounds"], sings: false },
   {
     id: folder("HTDemucs-GGUF"),
     task: "sep",
-    workflows: ["separate"],
-    stems: ["vocals", "drums", "bass", "other"],
   },
   {
     id: folder("BS-RoFormer-ep368-GGUF"),
     task: "sep",
-    workflows: ["separate"],
-    stems: ["vocals", "instrumental"],
   },
   {
     id: folder("HTDemucs-6stems-GGUF"),
     task: "sep",
-    workflows: ["separate"],
-    stems: ["vocals", "drums", "bass", "guitar", "piano", "other"],
   },
   {
     id: folder("Mel-Band-RoFormer-GGUF"),
     task: "sep",
-    workflows: ["separate"],
-    stems: ["vocals", "instrumental"],
   },
   {
     id: "Etherll/voice-isolator-GGUF",
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["clean"],
     goal: "voice",
-    stems: ["voice"],
     keywords: ["noise", "denoise", "clean", "enhance"],
   },
   {
     id: folder("Sidon-GGUF"),
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["clean"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["noise", "denoise", "clean", "speech"],
   },
   {
     id: folder("Apollo-GGUF"),
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["clean"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["music", "mp3", "compression"],
   },
   {
     id: folder("UniverSR-GGUF"),
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["clean"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["upscale", "super-resolution", "48 kHz"],
   },
   {
     id: folder("AudioSR-GGUF"),
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["clean"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["upscale", "super-resolution", "48 kHz"],
   },
   // SS splits two speakers; SE and SR clean and upscale speech.
   {
     id: folder("MossFormer2-GGUF"),
     task: "sep",
-    workflows: ["separate"],
+    workflows: ["separate", "clean"],
     goal: "speakers",
     keywords: ["speakers", "enhance", "upscale"],
   },
   {
     id: folder("TF-GridNet-GGUF"),
     task: "sep",
-    workflows: ["separate"],
     goal: "speakers",
     keywords: ["speakers"],
   },
@@ -292,6 +289,11 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   },
   { id: folder("MOSS-Transcribe-Diarize-GGUF"), task: "asr" },
   { id: folder("Citrinet-ASR-GGUF"), task: "asr", languages: ENGLISH },
+  {
+    id: folder("Cohere-Transcribe-2-GGUF"),
+    task: "asr",
+    languages: COHERE_TRANSCRIBE_LANGUAGES,
+  },
   {
     id: folder("Cohere-Transcribe-GGUF"),
     task: "asr",
@@ -341,33 +343,6 @@ export const AUDIO_CPP_UNOFFERED_FOLDERS: Readonly<Record<string, string>> = {
   "MuScriptor-Small-GGUF": "music transcription has no page",
   "Samsone-GGUF": "describes audio rather than transcribing it",
 };
-
-// Mirrors speaks=False in audio_cpp_models.FAMILIES.
-const CLONE_ONLY_FAMILY_HINT =
-  /miotts|vevo-?2|fireredtts-?3|firered-?audio|indextts-?2|cosyvoice-?3|confucius-?4|echo-?tts|f5-?tts|chatterbox(?!-?turbo)|qwen3-?tts[^/]*-base/i;
-
-export function isCloneOnlyFamilyId(id: string | null | undefined): boolean {
-  return CLONE_ONLY_FAMILY_HINT.test(id ?? "");
-}
-
-const SPEAK_AND_CLONE_FAMILY_HINT =
-  /fish-?(audio|speech)|openaudio|vibevoice(?!-?asr)/i;
-
-export function isSpeakAndCloneFamilyId(id: string | null | undefined): boolean {
-  return SPEAK_AND_CLONE_FAMILY_HINT.test(id ?? "");
-}
-
-// Matches repo names the way the backend's family_from_names does.
-const CLONE_AND_CONVERT_FAMILY_HINT = /vevo[-_]?2|chatterbox(?![-_]?turbo)/i;
-const CONVERT_ONLY_FAMILY_HINT = /rvc|seed[-_]?vc|meanvc[-_]?2|tone[-_]?color/i;
-
-export function isCloneAndConvertFamilyId(id: string | null | undefined): boolean {
-  return CLONE_AND_CONVERT_FAMILY_HINT.test(id ?? "");
-}
-
-export function isConvertOnlyFamilyId(id: string | null | undefined): boolean {
-  return CONVERT_ONLY_FAMILY_HINT.test(id ?? "");
-}
 
 export interface AudioCppDictationModel {
   key: string;
@@ -484,16 +459,33 @@ const TASK_WORKFLOW: Record<AudioCppTask, AudioCppWorkflow> = {
   sep: "separate",
 };
 
-export function audioCppWorkflowsFor(
-  model: AudioCppModel,
-): readonly AudioCppWorkflow[] {
+export function audioCppToolsFor(model: AudioCppModel): readonly AudioCppTool[] {
   return model.workflows ?? [TASK_WORKFLOW[model.task]];
 }
 
-export function audioCppModelSpeaks(id: string | null | undefined): boolean {
-  const model = audioCppModelFor(id);
-  return !model || audioCppWorkflowsFor(model).includes("speak");
-}
+export const isJob = (id: string): id is keyof typeof JOB_WORKFLOW => id in JOB_WORKFLOW;
+
+export const workflowOfTool = (tool: AudioCppTool): AudioCppWorkflow =>
+  isJob(tool) ? JOB_WORKFLOW[tool] : tool;
+
+export const audioCppWorkflowsFor = (model: AudioCppModel): readonly AudioCppWorkflow[] => [
+  ...new Set(audioCppToolsFor(model).map(workflowOfTool)),
+];
 
 export const AUDIO_CPP_MUSIC_MIN_SECONDS = 5;
-export const AUDIO_CPP_MUSIC_MAX_SECONDS = 240;
+export const AUDIO_CPP_MUSIC_MAX_SECONDS = 600;
+
+interface VariantListing {
+  variants: readonly { quant: string; audio_tools?: readonly string[] | null }[];
+  default_variant?: string | null;
+  audio_tool_variants?: Readonly<Record<string, string>> | null;
+}
+
+export function listingForTool<L extends VariantListing>(listing: L, tool: AudioCppTool): L {
+  if (!listing.variants.some(({ audio_tools }) => audio_tools != null)) return listing;
+  const variants = listing.variants.filter(({ audio_tools }) => audio_tools?.includes(tool));
+  const start = [listing.audio_tool_variants?.[tool], listing.default_variant].find((key) =>
+    variants.some(({ quant }) => quant === key),
+  );
+  return { ...listing, variants, default_variant: start ?? variants[0]?.quant ?? null };
+}

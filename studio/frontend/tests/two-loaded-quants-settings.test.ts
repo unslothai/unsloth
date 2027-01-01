@@ -76,6 +76,10 @@ test("only a model's own quant is taken off its name", () => {
   assert.equal(withoutNamedQuant(OLLAMA, null), OLLAMA);
   assert.equal(withoutNamedQuant(OLLAMA, "Q4_K_M"), OLLAMA);
   assert.equal(withoutNamedQuant(EXTERNAL, null), EXTERNAL);
+  const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
+  assert.equal(withoutNamedQuant(`${moss}:sr-48k/F16`, "sr-48k/F16"), moss);
+  assert.equal(withoutNamedQuant(`${moss}:se-48k/F32`, "sr-48k/F16"), `${moss}:se-48k/F32`);
+  assert.equal(pinnedCheckpoint(moss, "sr-48k/F16"), `${moss}:sr-48k/F16`);
   for (const name of [
     "ollama/llama3:Q8_0:Q8_0",
     "ollama-manifest:library/qwen3:Q8_0",

@@ -2,9 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
+import numpy as np
 import pytest
 from core.inference import stt_mtmd_sidecar as mtmd_mod
 from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -21,7 +23,7 @@ def _shared_setup_1(monkeypatch, spawned):
 
 def _shared_setup_2(monkeypatch):
     monkeypatch.setattr(
-        mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: b"\x00\x00" * 16000
+        mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: b"\x01\x00" * 16000
     )
     monkeypatch.setattr(mtmd_mod, "_pcm_to_wav_bytes", lambda pcm: b"RIFFwav")
     monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", staticmethod(lambda *a, **k: 20))
@@ -74,6 +76,8 @@ def spawned(monkeypatch):
     monkeypatch.setattr(mtmd_mod, "ensure_engine_available", lambda: "/bin/llama-server")
     monkeypatch.setattr(mtmd_mod, "_llama_server_child_env", lambda binary: {})
     monkeypatch.setattr(mtmd_mod, "_training_active", lambda: False)
+    # Looking for a chat model probes the GPU, and those processes would land in ``made``.
+    monkeypatch.setattr("core.inference.audio_device.stt_auto_yields_gpu", lambda *a: False)
     monkeypatch.setattr(
         MtmdSttSidecar, "_ensure_model_downloaded", lambda self, model_id: ("m.gguf", "p.gguf")
     )
@@ -301,19 +305,10 @@ def test_a_prompt_becomes_qwen3_asr_context_in_the_system_turn():
 
 
 def test_the_engine_is_unavailable_without_pyav(monkeypatch):
-    import builtins
-
     monkeypatch.setattr(mtmd_mod, "find_llama_server_binary", lambda: "/bin/llama-server")
     assert mtmd_mod.is_available() is True
 
-    real_import = builtins.__import__
-
-    def no_av(name, *args, **kwargs):
-        if name == "av":
-            raise ImportError("No module named 'av'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", no_av)
+    monkeypatch.setitem(sys.modules, "av", None)
     assert mtmd_mod.is_available() is False
 
 
@@ -1397,3 +1392,118 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     assert result["text"] == expected
     # Any other turns would miss the prompt cache.
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]
+
+
+@pytest.mark.parametrize("overlap", ["borrow", "startup", "after-load", "decode"])
+def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, overlap):
+    from concurrent.futures import ThreadPoolExecutor
+    from core.inference import stt_registry
+
+    made, _, _ = spawned
+    side = MtmdSttSidecar(keep_alive_seconds = 0)
+    model = "qwen3-asr-0.6b"
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("mtmd",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda _: side)
+    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda *_: True)
+    _shared_setup_2(monkeypatch)
+    # Without a token counter, Auto restarts with the full context.
+    monkeypatch.setattr(side, "_count_prompt_tokens", lambda *a, **k: None)
+    monkeypatch.setattr(side, "_post_transcribe", lambda *a, **k: "hello")
+    monkeypatch.setattr(side, "_hears_speech", lambda *a, **k: True)
+    contexts = iter([4096, 65536])
+    monkeypatch.setattr(side, "_read_server_context", lambda *a, **k: next(contexts))
+    resizing, joining = threading.Event(), threading.Event()
+
+    def ready(*args):
+        if len(made) == 2:
+            resizing.set()
+            assert joining.wait(5)
+        return True
+
+    monkeypatch.setattr(side, "_wait_for_server", ready)
+    preloaded = overlap == "borrow"
+    first = stt_registry.load(model, "mtmd", temporary = not preloaded)
+    load = side.load
+
+    start = threading.Event()
+
+    def transcribe():
+        assert start.wait(5)
+        return side.transcribe(b"audio", model, preloaded = True)
+
+    def join(*args, **kwargs):
+        if overlap in ("after-load", "decode"):
+            result = load(*args, **kwargs)
+            start.set()
+            assert resizing.wait(5)
+            return result
+        start.set()
+        assert resizing.wait(5)
+        joining.set()
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(side, "load", join)
+    with ThreadPoolExecutor(max_workers = 2) as pool:
+        worker = pool.submit(transcribe)
+        if preloaded:
+            # Start the resize immediately after a lock-free loading check, if made.
+            is_loading = side.is_loading
+
+            def check():
+                result = is_loading()
+                start.set()
+                assert resizing.wait(5)
+                return result
+
+            monkeypatch.setattr(side, "is_loading", check)
+        elif overlap == "startup":
+            start.set()
+            assert resizing.wait(5)
+        second = stt_registry.load(model, "mtmd", temporary = True)
+        if overlap == "decode":
+            # The worker is intentionally absent until the resize finishes.
+            from concurrent.futures import TimeoutError
+
+            edit = pool.submit(side.transcribe, b"audio", model, preloaded = True)
+            try:
+                with pytest.raises(TimeoutError):
+                    edit.result(timeout = 0.2)
+            finally:
+                joining.set()
+            assert edit.result(timeout = 5)["text"] == "hello"
+        else:
+            joining.set()
+        assert worker.result(timeout = 5)["text"] == "hello"
+    if first is not None:
+        first()
+    assert side.loaded_model == model
+    assert side.transcribe(b"audio", model, preloaded = True)["text"] == "hello"
+    if second is not None:
+        second()
+    assert side.loaded_model == (model if preloaded else None)
+
+
+@pytest.mark.parametrize("dtype", [np.int16, np.float32])
+def test_long_silence_is_not_sent_to_the_model(spawned, monkeypatch, dtype):
+    audio = np.zeros(60 * 16000, dtype)
+    decoded = memoryview(audio) if dtype == np.int16 else audio
+    monkeypatch.setattr(mtmd_mod, "_decode_audio_bounded", lambda *_a: decoded)
+    monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", lambda *a, **k: 10)
+    monkeypatch.setattr(MtmdSttSidecar, "_hears_speech", lambda *a, **k: True)
+    sidecar, sent = MtmdSttSidecar(keep_alive_seconds = 0), []
+
+    def post(_port, _model, wav, seconds, **_kwargs):
+        sent.append((len(wav) - 44, seconds))
+        return "Hello."
+
+    monkeypatch.setattr(sidecar, "_post_transcribe", post)
+    try:
+        result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
+        assert (result["text"], result["duration"]) == ("", 60.0) and not sent
+        audio[20 * 16000 : 22 * 16000] = audio[45 * 16000 : 46 * 16000] = 1
+        result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
+        assert (result["text"], result["duration"]) == ("Hello.", 60.0)
+        assert sent == [(3 * 32000, 3.0)]
+    finally:
+        sidecar.unload()

@@ -4,6 +4,8 @@
 """Repairs for chat templates that lose text silently. Keep it import-free: Studio loads it by path."""
 
 import functools
+import hashlib
+import os
 import re
 
 
@@ -34,11 +36,23 @@ _PHI4_TESTS_FIRST_ROLE = (
 )
 # LLaVA 1.6 Mistral: a mistyped `</s>`.
 _LLAVA_MISTYPED_END = "+ '<\\s> '}}"
+# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. Recognised by their exact
+# text: Qwen3.5, Qwen3-Coder, Nemotron 3, MiMo and Ornith write True on purpose, Ornith in nearly the same template.
+_QWEN36_SHA256 = "55d4931433fe502b794226ee7f4d206a6bdd436ac9f80eb7d8ebb4c639f9ea0c"
+_QWEN36_PYTHON_ARGUMENT = (
+    "args_value | tojson | safe if args_value is mapping or "
+    "(args_value is sequence and args_value is not string) else args_value | string"
+)
+_QWEN36_JSON_ARGUMENT = (
+    "args_value | string if args_value is string else args_value | tojson | safe"
+)
 
 
 @functools.lru_cache(maxsize = 64)
 def repaired_prompt_template(template):
     """Only the repairs a chat needs."""
+    if hashlib.sha256(template.encode("utf-8", "replace")).hexdigest() == _QWEN36_SHA256:
+        return template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
     template = _mistral_system_in_last_user_turn(template)
     template = template.replace(_LLAVA_MISTYPED_END, "+ '</s> '}}")
     return template.replace(
@@ -139,3 +153,87 @@ def repaired_chat_template(template):
         if repaired not in template:
             template = template.replace(text, repaired)
     return template
+
+
+# GLM-5.3-Flash was online for a few hours with the template of a model that sees no pictures.
+_GLM53_FLASH = re.compile(r"glm-5\.3-flash", re.IGNORECASE)
+_GLM53_FLASH_SEES_NOTHING = re.compile(
+    r"\{%- elif item is mapping and item\.type in \['image', 'image_url', 'video', [^]]*\] -%\}\s*"
+    r"\{%- set media_type = [^%]*%\}\s*\{\{- \"<reminder>You are unable to process this [^}]*\}\}\s*(?=\{%- endif -%\})"
+)
+_GLM53_FLASH_MEDIA = (
+    "{%- elif item is mapping and item.type in ['image', 'image_url'] -%}"
+    "{{- '<|begin_of_image|><|image|><|end_of_image|>' -}}"
+    "{%- elif item is mapping and item.type in ['video', 'video_url'] -%}"
+    "{{- '<|begin_of_video|><|video|><|end_of_video|>' -}}"
+    "{%- elif item is mapping and item.type in ['audio', 'audio_url', 'input_audio'] -%}"
+    "{{- '<|begin_of_audio|><|end_of_audio|>' -}}"
+)
+# A tool call without text has the content None.
+_GLM53_FLASH_WRITES_NONE = "{%- endfor -%}\n    {%- else -%}\n        {{- content }}"
+_GLM53_FLASH_SKIPS_NONE = _GLM53_FLASH_WRITES_NONE.replace("else", "elif content is not none")
+# Results are written call by call: one with an unknown id was lost, one with a repeated id came twice.
+_GLM53_FLASH_SORTS = "{%- if ns_chk.can_sort -%}"
+_GLM53_FLASH_KEEPS_RESULTS = (
+    "{%- set ns_ids = namespace(calls=[], results=[]) -%}"
+    "{%- for tc in ns_a.tool_calls or [] -%}"
+    "{%- if id_of(tc) in ns_ids.calls -%}{%- set ns_chk.can_sort = false -%}{%- endif -%}"
+    "{%- set ns_ids.calls = ns_ids.calls + [id_of(tc)] -%}"
+    "{%- endfor -%}"
+    "{%- for k in range(block_start, ns_blk.end + 1) -%}"
+    "{%- for entry in (messages[k].content if is_list_of_outputs(messages[k]) else [messages[k]]) -%}"
+    "{%- if id_of(entry) not in ns_ids.calls or id_of(entry) in ns_ids.results -%}"
+    "{%- set ns_chk.can_sort = false -%}{%- endif -%}"
+    "{%- set ns_ids.results = ns_ids.results + [id_of(entry)] -%}"
+    "{%- endfor -%}{%- endfor -%}"
+)
+
+
+_QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
+
+
+def repaired_model_template(
+    template,
+    name_or_path,
+    loaded = None,
+):
+    """Also the repairs that depend on the model. `loaded`: what was loaded, if the tokenizer has another name."""
+    template = repaired_chat_template(template)
+    loaded = str(loaded or name_or_path or "")
+    names = f"{name_or_path} {loaded}"
+    if _GLM53_FLASH.search(names):
+        template, first = _GLM53_FLASH_SEES_NOTHING.subn(lambda _: _GLM53_FLASH_MEDIA, template)
+        if first:
+            template = template.replace(_GLM53_FLASH_WRITES_NONE, _GLM53_FLASH_SKIPS_NONE)
+            template = template.replace(
+                _GLM53_FLASH_SORTS, _GLM53_FLASH_KEEPS_RESULTS + _GLM53_FLASH_SORTS
+            )
+        # Earlier answers keep their reasoning, but a saved LoRA learned without it.
+        if _GLM53_FLASH.search(loaded) and not os.path.isfile(
+            os.path.join(loaded, "adapter_config.json")
+        ):
+            template = template.replace(
+                "(clear_thinking is defined and not clear_thinking)",
+                "(clear_thinking is not defined or not clear_thinking)",
+            )
+    if _QWEN3_INSTRUCT_2507.search(names):
+        template = template.replace(
+            "{%- if loop.last or (not loop.last and reasoning_content) %}",
+            "{%- if reasoning_content %}",
+        )
+    return template
+
+
+def repair_mlx_tokenizer(model, tokenizer, loaded):
+    """For Macs: tokenizer_utils needs TRL and PEFT. There the tokenizer of a LoRA has the name of its base."""
+    # A text load returns only the tokenizer, but saves write the processor.
+    for owner in (tokenizer, getattr(model, "_processor", None)):
+        # mlx-lm's wrapper or a processor, and the tokenizer inside.
+        inner = getattr(owner, "_tokenizer", None) or getattr(owner, "tokenizer", None)
+        name = getattr(inner or owner, "name_or_path", None)
+        for obj in (owner, inner):
+            template = getattr(obj, "chat_template", None)
+            if isinstance(template, str):
+                repaired = repaired_model_template(template, name, loaded)
+                if repaired != template:
+                    obj.chat_template = repaired

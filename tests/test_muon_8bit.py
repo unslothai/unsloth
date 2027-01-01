@@ -10,7 +10,7 @@ import types
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, has_real_nvidia
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -490,7 +490,7 @@ def test_late_param_groups_resume_exactly():
         assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
 
 
-@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "CUDA graphs")
+@pytest.mark.skipif(not has_real_nvidia(), reason = "CUDA graphs")
 def test_capture_is_refused():
     grad = torch.randn(4, 300, device = "cuda")
     codes, absmax = Q8.q8_state(grad)
@@ -607,7 +607,7 @@ def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not has_real_cuda() or torch.version.hip is not None,
+    not has_real_nvidia(),
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):

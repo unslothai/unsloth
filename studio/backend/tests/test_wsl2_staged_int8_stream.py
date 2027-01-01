@@ -584,7 +584,7 @@ def test_a_registered_buffer_is_counted_until_it_is_released(monkeypatch):
     assert not dm._REGISTERED_HOST_BYTES
 
 
-def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
+def test_a_refused_pin_keeps_the_weight_pageable_and_ends_pinning_on_wsl2_only(monkeypatch):
     hooks = pytest.importorskip("diffusers.hooks")
     from core.inference.diffusion_pinned_arena import pinned_arena_for_group_offload
 
@@ -596,10 +596,10 @@ def test_a_refused_pin_keeps_the_weight_pageable_on_wsl2_only(monkeypatch):
     group = hooks.group_offloading.ModuleGroup
     x = torch.arange(8.0)
     _kernel(monkeypatch, NATIVE)
-    with pinned_arena_for_group_offload(enabled = True), pytest.raises(RuntimeError):
-        group._to_cpu(x, False)
-    with pytest.raises(RuntimeError):
-        op._pin_or_pageable(x)
+    with pinned_arena_for_group_offload(enabled = True):
+        assert torch.equal(group._to_cpu(x, False), x)
+    assert op._pin_or_pageable(x) is x
+    assert dm._pinned_memory_capped() is False
     _kernel(monkeypatch, WSL2)
     with pinned_arena_for_group_offload(enabled = True):
         assert torch.equal(group._to_cpu(x, False), x)

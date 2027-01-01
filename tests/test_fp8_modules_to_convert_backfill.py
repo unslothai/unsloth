@@ -80,13 +80,15 @@ def test_forwards_the_checkpoint_locator_options():
     )
     ns = {"re": re, "_load_fp8_weight_map": lambda *a, **k: calls.append((a, k)) or WEIGHT_MAP}
     exec(ast.get_source_segment(SRC, node), ns)
+    config = _config()
     ns["backfill_fp8_modules_to_convert"](
-        _config(), "repo", "tok", "rev", subfolder = "sub", cache_dir = "/c", variant = "fp8"
+        config, "repo", "tok", "rev", subfolder = "sub", cache_dir = "/c", variant = "fp8"
     )
     ((args, kwargs),) = calls
     assert args == ("repo", False, "tok", "rev", "sub", "/c") and kwargs == {
         "variant": "fp8",
         "index_only": True,
+        "config": config,
     }
 
 
@@ -98,7 +100,7 @@ def test_index_only_never_downloads_a_single_file(monkeypatch):
         for n in ast.parse(SRC).body
         if isinstance(n, ast.FunctionDef) and n.name == "_load_fp8_weight_map"
     )
-    ns = {"os": os}
+    ns = {"os": os, "_load_memo": lambda: None}
     exec(ast.get_source_segment(SRC, node), ns)
     fetched = []
 

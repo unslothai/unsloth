@@ -21,6 +21,7 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    training_dropout,
 )
 from .llama import (
     LlamaRotaryEmbedding,
@@ -111,15 +112,18 @@ def Qwen3Attention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
     # Extend RoPE dynamically to fit in VRAM; useful for LongRoPE.
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
         rotary_emb.extend_rope_embedding(V, seq_len = rope_seq_len)
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     if _qk_norm_rope.QK_NORM_ROPE_ENABLED:
         Q, K = fast_qk_norm_rope(self.q_norm, self.k_norm, Q, K, cos, sin, rope_position_ids)
     else:
@@ -138,8 +142,11 @@ def Qwen3Attention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
     attention_config = AttentionConfig(
         backend = backend,
@@ -151,7 +158,7 @@ def Qwen3Attention_fast_forward(
             "causal": True,
             "softmax_scale": getattr(self, "softmax_scale", None),
         },
-    )
+    ).with_dropout(dropout_p)
     # PrefixGrouper seg table rides in **kwargs; misuse (KV cache or padding mask) raises; None is default
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
@@ -160,7 +167,7 @@ def Qwen3Attention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,

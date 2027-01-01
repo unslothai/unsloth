@@ -215,6 +215,7 @@ async def start_load(
     options: Any = None,
     hub_token: Optional[str] = None,
     attach: bool = True,
+    h3_task: Optional[str] = None,
 ) -> LoadResult:
     """Run a load as a job and wait for it until ``deadline``. A repeat call for the same load while it runs follows it; one with another Hub token (a retry with a fixed token, say) starts its own."""
     token = hub_token or caller.hf_token
@@ -249,7 +250,7 @@ async def start_load(
             variant = variant,
             budget_s = model_downloads.MAX_LOAD_WAIT_S,
         )
-        await place.refuse_partial_variant(caller, model, slot, variant)
+        await place.refuse_partial_variant(caller, model, slot, variant, h3_task = h3_task)
         return await run(job, before)
 
     job = _in_flight(caller, asked) or LOADS.start(asked, drive)
@@ -672,12 +673,17 @@ def _resident_matches(
     return h3_task.lower() == h3_transformer_task(wanted).lower()
 
 
-async def _gguf_filename(caller: Caller, model: str, variant: Optional[str]) -> Optional[dict]:
+async def _gguf_filename(
+    caller: Caller,
+    model: str,
+    variant: Optional[str],
+    h3_task: Optional[str] = None,
+) -> Optional[dict]:
     """The variant to load from a GGUF repo (the named one, else the repo's default), with its filename, size_bytes, downloaded and partial."""
     listing = await route_json(
         "GET", "/api/hub/gguf-variants", caller = caller, params = {"repo_id": model}, hub_header = True
     )
-    entry = place.pick_variant(listing, variant)
+    entry = place.pick_variant(listing, variant, h3_task)
     if entry is not None and opt_text(entry.get("filename")):
         return entry
     if variant:
@@ -705,9 +711,9 @@ async def load_media(
     if token:
         body["hf_token"] = token
 
-    async def prepare() -> None:
+    async def prepare(job: LoadJob) -> None:
         if variant or "gguf" in model.lower():
-            entry = await _gguf_filename(caller, model, variant)
+            entry = await _gguf_filename(caller, model, variant, knobs.get("h3_task"))
             if entry:
                 body["gguf_filename"] = entry["filename"]
                 body["model_kind"] = "gguf"
@@ -724,9 +730,16 @@ async def load_media(
                     ):
                         body["gguf_filename"] = entry["gguf_filename"]
                         break
+            from studio_mcp import model_downloads
+
+            staged = [] if plan.get("plan_failed") else model_downloads.plan_files(plan)
+            if staged:
+                await model_downloads.fetch_before_load(
+                    caller, job, model = model, kind = kind, staged = staged
+                )
 
     async def run(job: LoadJob, before: dict[str, list[str]]) -> LoadResult:
-        await prepare()
+        await prepare(job)
         # Wait for this process's sent unloads for the slot: run later, they could cancel this load.
         while unloading := {u for u in _MEDIA_UNLOADING.get(kind, ()) if not u.done()}:
             await asyncio.wait(unloading)
@@ -758,6 +771,7 @@ async def load_media(
         deadline = deadline or deadline_after(None),
         run = run,
         options = tuple(sorted(knobs.items())),
+        h3_task = knobs.get("h3_task"),
     )
 
 

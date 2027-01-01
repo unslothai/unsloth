@@ -919,6 +919,23 @@ def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
     assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
 
 
+@pytest.mark.parametrize("arch, dense", [("gfx1151", 0), ("gfx1201", 4)])
+def test_krea2_with_16_bit_weights_takes_the_kernel_only_where_that_was_measured(
+    monkeypatch, arch, dense
+):
+    from diffusers import WanTransformer3DModel
+
+    dits = [_wan_dit(), _wan_dit()]
+    for dit in dits:
+        dit.__class__ = type("Krea2Transformer2DModel", (WanTransformer3DModel,), {})
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, arch)
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(_Pipe(dits[0]), _TARGET) == dense
+    monkeypatch.setattr(D, "quantized_weights", lambda dit: True)
+    assert D.install(_Pipe(dits[1]), _TARGET) == 4
+
+
 def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
     pipe = _Pipe(_wan_dit())
 

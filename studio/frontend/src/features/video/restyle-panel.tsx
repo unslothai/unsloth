@@ -100,6 +100,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const loadedFor = useRef<string | null>(null);
   // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
+  const failedBefore = useRef<string | null | undefined>(undefined);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
   const clipsFor = useRef(0);
@@ -120,7 +121,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       const next = await fetchVideoRestyleProgress();
       if (next.id) lastJob.current = next.id;
       setProgress(next);
-      if (next.phase === "error") {
+      if (next.phase === "error" && next.id !== failedBefore.current) {
         setError(next.error ?? "Restyle failed.");
       }
       if (ticket !== clipsFor.current) {
@@ -260,6 +261,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
     setSubmitting(true);
     setOutcomeStale(false);
     setError(null);
+    failedBefore.current = lastJob.current ?? undefined;
     setPreviewError(null);
     clipsFor.current += 1;
     setInputClip(null);
@@ -306,7 +308,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
 
   return (
     <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-y-auto @[50rem]:flex-row @[50rem]:overflow-hidden">
-      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(376px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
+      <div className="flex w-full shrink-0 flex-col gap-4 border-b border-border/60 px-10 pt-9 pb-6 max-sm:px-5 @[50rem]:w-[min(var(--media-rail-width,calc(336px*var(--ui-space-scale,1))),calc(100%-var(--media-header-min-width)))] @[50rem]:overflow-y-auto @[50rem]:border-r @[50rem]:border-b-0">
         <div className="grid gap-1.5">
           <h2 className="font-heading text-xl font-medium leading-none text-foreground">
             Restyle a video

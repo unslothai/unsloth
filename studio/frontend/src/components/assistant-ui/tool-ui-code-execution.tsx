@@ -23,6 +23,7 @@ import {
 import { useToolActivityOpen } from "./use-tool-activity-open";
 import { ScrollPane } from "./scroll-pane";
 import { CopyBtn } from "./tool-code-cell";
+import { ToolOutputText } from "./tool-output-text";
 
 /** Backend folds code_execution sub-tools into `arguments.kind`; `result` is preformatted text. */
 interface CodeExecutionArgs {
@@ -73,7 +74,7 @@ export function CodeExecutionResultOutput({ result }: { result: unknown }) {
         className="mt-1 rounded-lg bg-muted/50 p-2"
         scrollerClassName="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs"
       >
-        {displayedResult}
+        <ToolOutputText text={displayedResult} />
       </ScrollPane>
     </div>
   );

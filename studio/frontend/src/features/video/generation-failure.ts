@@ -10,6 +10,26 @@ export interface VideoFailureToast {
   detail: string | null;
 }
 
+// The server repeats its last outcome to every page that opens, so a failure already told is remembered here.
+const TOLD_KEY = "unsloth_video_failure_told";
+
+export function rememberFailureTold(videoId: string): void {
+  try {
+    localStorage.setItem(TOLD_KEY, videoId);
+  } catch {
+    // Without storage the notice can come again.
+  }
+}
+
+export function failureTold(videoId: string | null | undefined): boolean {
+  if (!videoId) return false;
+  try {
+    return localStorage.getItem(TOLD_KEY) === videoId;
+  } catch {
+    return false;
+  }
+}
+
 export function videoFailureToast(error: string | null | undefined): VideoFailureToast | null {
   const msg = error?.trim() || VIDEO_GENERATION_FAILED;
   if (!msg.startsWith(VIDEO_GENERATION_FAILED)) {

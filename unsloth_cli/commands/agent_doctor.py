@@ -124,6 +124,15 @@ def inspect_agent(agent, as_json, check_tools):
             report["studio"] = "loopback" if start.is_loopback_url(base) else "remote"
             key, status = _status(base)
             model = status.get("active_model")
+            if key and status.get("is_audio"):
+                models = start._loaded_models_response(base, key).get("data", [])
+                resident = start._loaded_chat_model(models)
+                model = resident and resident.get("id")
+                if model and model != status.get("active_model"):
+                    status = start._model_status(base, key, model)
+                    # Older servers ignore the query and return the speech model again.
+                    if not status.get("active_model") or status.get("is_audio"):
+                        model = None
             if not key:
                 report["error"] = "Set UNSLOTH_API_KEY for this Studio server."
             elif (

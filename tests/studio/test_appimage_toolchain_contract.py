@@ -85,6 +85,8 @@ HOOK_VARIABLES = (
     "GST_PLUGIN_PATH_1_0",
     "GST_PLUGIN_SCANNER_1_0",
     "GST_PTP_HELPER_1_0",
+    # Set by AppRun itself, for the bundled plugins only.
+    "GST_REGISTRY_1_0",
 )
 
 

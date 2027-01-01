@@ -996,6 +996,10 @@ def _kick(logger: Any = None) -> bool:
         )
         if not ok:
             _child_exit(None)
+        elif _PB.get(
+            "held"
+        ):  # a tight clip began while this child started and could not see it yet
+            diffusion_vae_prebuild.cancel_all("video")
         return ok
     except Exception as exc:  # noqa: BLE001 - a prebuild, never a failed decode
         with _PB_LOCK:
@@ -1275,6 +1279,12 @@ def _child_abort(rc: int) -> None:
             stream.flush()
         except Exception:  # noqa: BLE001
             pass
+    # Windows ROCm: os._exit hangs on a faulted HIP context.
+    try:
+        from utils.gpu_exit_drain import drain_gpu_before_exit
+        drain_gpu_before_exit(rc)
+    except Exception:  # noqa: BLE001
+        pass
     os._exit(rc)
 
 

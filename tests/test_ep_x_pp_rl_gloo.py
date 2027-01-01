@@ -7,9 +7,10 @@ import pathlib
 import pytest
 import torch
 from tests import pp_gloo_train
-from tests.pp_gloo_train import train
+from tests.pp_gloo_train import moe_layer_modes, ran_compiled, train
 
 pytest.importorskip("trl")
+pytestmark = pytest.mark.timeout(900)
 
 GRPO = dict(
     num_generations = 4, max_completion_length = 12, max_prompt_length = 64, temperature = 1.0, learning_rate = 1e-3,
@@ -93,20 +94,22 @@ def _compare(
     kw = dict(trainer = trainer, save = True, rows = 24, **kw)
     args = args or {}
     [one] = train(str(tmp_path), "one", path, args = dict(args, gradient_accumulation_steps = 2), **kw)
-    four = train(str(tmp_path), "four", path, "ep=2,pp=2", 4, args = args, **kw)
-    # Every rank refuses to rebuild the whole model, or the others wait for it.
-    assert all("UNSLOTH_EP_SIZE" in (r["refusal"] or "") for r in four)
-    drivers = [r for r in four if "stage 1 / 2" in r["stage"]]
-    assert len(drivers) == 2 and drivers[0]["driver"]["backwards"] > 0
-    for got in drivers:
-        assert got["loss"] == pytest.approx(one["loss"], abs = 10 * limit)
-        norms = [[x["grad_norm"] for x in r["log"]] for r in (got, one)]
-        assert norms[0] == pytest.approx(norms[1], rel = 10 * limit)
-    want, have = _adapter(tmp_path, "one"), _adapter(tmp_path, "four")
-    assert set(want) == set(have) and any("experts" in k for k in want)
-    size = sum(float(v.double().square().sum()) for v in want.values()) ** 0.5
-    apart = sum(float((have[k].double() - v.double()).square().sum()) for k, v in want.items())
-    assert apart**0.5 <= limit * size, apart**0.5 / size
+    for on in moe_layer_modes():
+        four = train(str(tmp_path), f"four{on}", path, "ep=2,pp=2", 4, args = args, compile = on, **kw)
+        ran_compiled(four, on)
+        # Every rank refuses to rebuild the whole model, or the others wait for it.
+        assert all("UNSLOTH_EP_SIZE" in (r["refusal"] or "") for r in four)
+        drivers = [r for r in four if "stage 1 / 2" in r["stage"]]
+        assert len(drivers) == 2 and drivers[0]["driver"]["backwards"] > 0
+        for got in drivers:
+            assert got["loss"] == pytest.approx(one["loss"], abs = 10 * limit)
+            norms = [[x["grad_norm"] for x in r["log"]] for r in (got, one)]
+            assert norms[0] == pytest.approx(norms[1], rel = 10 * limit)
+        want, have = _adapter(tmp_path, "one"), _adapter(tmp_path, f"four{on}")
+        assert set(want) == set(have) and any("experts" in k for k in want)
+        size = sum(float(v.double().square().sum()) for v in want.values()) ** 0.5
+        apart = sum(float((have[k].double() - v.double()).square().sum()) for k, v in want.items())
+        assert apart**0.5 <= limit * size, apart**0.5 / size
     return one, drivers
 
 

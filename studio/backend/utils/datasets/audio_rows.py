@@ -7,6 +7,8 @@ import os
 import uuid
 from typing import Any
 
+from utils.datasets.cells import cell_text
+
 
 class ArrowRows:
     """Writes rows to Arrow in batches to save RAM; dataset() equals Dataset.from_list(rows)."""
@@ -93,6 +95,19 @@ def require_audio_columns(dataset, custom_format_mapping, label: str) -> tuple:
             f"{label} dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
         )
     return audio_col, text_col, resolved["speaker_col"]
+
+
+def has_speaker_besides_zero(dataset, custom_format_mapping = None) -> bool:
+    """A column of only 0 is a single-speaker placeholder; naming it would not match the plain text Studio speaks."""
+    speaker_col = resolve_audio_columns(dataset, custom_format_mapping)["speaker_col"]
+    return speaker_col in dataset.column_names and any(
+        speaker and cell_text(speaker) for speaker in dataset[speaker_col]
+    )
+
+
+def text_with_speaker(text, speaker, name_zero: bool):
+    named = cell_text(speaker) and (speaker or name_zero)
+    return f"{speaker}: {text}" if named else text
 
 
 def image_slot_count(row_images: Any) -> int:

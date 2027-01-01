@@ -265,6 +265,13 @@ test("pasted A1111 Clip skip, CFG Rescale and Variation seed restore into the SD
   assert.doesNotMatch(src, /notApplied\.unshift\(`CLIP skip|notApplied\.unshift\(`CFG rescale|notApplied\.unshift\("variation seed"\)/);
 });
 
+test("Vary makes the selected image's recipe once, and How many stays for the next Generate", () => {
+  const src = readSrc("features/images/images-page.tsx");
+  assert.match(src, /if \(!submitted && formRuns !== count\) setCount\(formRuns\);[^;]*\n\s+const runs = vary \? 1 : formRuns;/);
+  assert.match(src, /if \(via !== "vary"\) setBatchSize\(image\.batch_size \?\? 1\);/);
+  assert.match(src, /const batchSize = Math\.min\(vary\?\.batchSize \?\? pickedBatchSize, maxBatch\);/);
+});
+
 test("Vary runs the selected image's recipe, not the current form", async () => {
   const { canVaryImage } = await import("../src/features/images/lib/sd-controls.ts");
   assert.equal(canVaryImage({ model: "sdxl", workflow: "txt2img" }, "sdxl"), true);
@@ -275,7 +282,7 @@ test("Vary runs the selected image's recipe, not the current form", async () => 
   assert.equal(canVaryImage({ model: "sdxl", workflow: "controlnet" }, "sdxl"), false);
   const src = readSrc("features/images/images-page.tsx");
   const vary = src.slice(src.indexOf("const handleVary = useCallback("));
-  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+setVaryQueued\(true\);/);
+  assert.match(vary, /^[\s\S]*?restoreSettings\(image, true, "vary"\);\n\s+setViewing\(null\);\n\s+startRun\("image"\);\n\s+setVaryQueued\(true\);/);
   assert.doesNotMatch(vary.slice(0, vary.indexOf("[busy, lora")), /void handleGenerate\(\)/);
   assert.match(src, /if \(!varyQueued \|\| busy !== null\) return;\n\s+setVaryQueued\(false\);\n\s+void handleGenerate\(\);/);
   assert.match(src, /canVaryImage\(image, status\?\.display_repo_id \?\? status\?\.repo_id \?\? null\)/);
@@ -412,7 +419,11 @@ test("Create with an SDXL ControlNet engaged sends no CFG rescale, and the contr
   const src = readSrc("features/images/images-page.tsx");
   assert.match(
     src,
-    /const controlnetEngaged =\n\s+controlnetCapable && Boolean\(controlnetId && controlImage\) && workflow === "create" && controlStrength > 0;/,
+    /controlnetCapable && controlnetOffered\(form\.controlnetId\) && Boolean\(form\.controlImage\) && form\.workflow === "create" && form\.controlStrength > 0,/,
+  );
+  assert.match(
+    src,
+    /const controlnetEngaged = controlnetRuns\(form\);/,
   );
   assert.match(src, /varying,\n\s+!controlnetEngaged,\n\s+\),/);
   assert.match(src, /disabled=\{controlnetEngaged\}/);
@@ -469,7 +480,7 @@ test("a gallery restore names the SD controls the current load drops or clamps",
   assert.deepEqual(sdControlsNotRestored(recipe, narrow), ["CLIP skip 3 (clamped to 2)", "CFG rescale 0.7 (clamped to 0.5)"]);
   const src = readSrc("features/images/images-page.tsx");
   assert.match(src, /via === "restore" && status\?\.loaded \? sdControlsNotRestored\(image, sdCaps\) : \[\]/);
-  assert.match(src, /description: `Not applied: \$\{notApplied\.join\(", "\)\}\./);
+  assert.match(src, /description: notAppliedNote\(notApplied\),/);
 });
 
 test("an imported CFG rescale outside the accepted range is named with its clamp", async () => {

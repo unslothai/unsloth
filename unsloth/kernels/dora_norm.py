@@ -149,6 +149,23 @@ def _config(N, K, blocksize):
     return block_n, block_k, split, 4, 16
 
 
+@functools.lru_cache(maxsize = None)
+def _rows_per_program(index):
+    """64 rows ran up to 6x slower than the factored norm on a V100 (T4: 3x), 32 faster; 0: never timed."""
+    capability = torch.cuda.get_device_capability(index)
+    return 64 if capability[0] >= 8 else 32 if capability in ((7, 0), (7, 5)) else 0
+
+
+@functools.lru_cache(maxsize = None)
+def _least_inner_size():
+    """Least float32 tl.dot inner size on NVIDIA: 16 up to Triton 3.7, 8 from 3.8 on."""
+    try:
+        from triton.backends.nvidia.compiler import min_dot_size
+        return max(8, min_dot_size(None)(tl.float32, tl.float32)[2])
+    except Exception:
+        return 16
+
+
 _TYPES = {torch.float16: tl.float16, torch.bfloat16: tl.bfloat16}
 
 
@@ -198,9 +215,14 @@ def dora_row_norm(
     block_n, block_k, split, num_warps, block_r = _FORCED or _config(N, K, blocksize)
     block_k = max(block_k, blocksize)
     device = weight.device
+    if _FORCED is None and device.type == "cuda":
+        rows = _rows_per_program(device.index)
+        if not rows:
+            return None
+        block_n = min(block_n, rows)
     out = torch.empty((N,), dtype = dtype, device = device)
     partial = torch.empty((split, N), dtype = torch.float32, device = device) if split > 1 else out
-    block_r = min(block_r, max(4, 1 << (R - 1).bit_length()))
+    block_r = min(block_r, max(_least_inner_size(), 1 << (R - 1).bit_length()))
     steps = -(-K // (block_k * split))
     args = (weight, lora_A_weight, lora_B_weight, absmax, code2, absmax2, offset, code, partial)
     constexprs = dict(

@@ -118,7 +118,7 @@ test("the browser keeps the last good folder on screen when a path fails", async
   assert.match(source, /disabled=\{!current \|\| loading\}/);
   assert.match(
     source,
-    /browseFolders\(target, hidden, ctrl\.signal, showModelHints\)/,
+    /browseFolders\(target, hidden, ctrl\.signal, showModelHints, files\)/,
   );
   assert.match(source, /role="listbox"/);
 });

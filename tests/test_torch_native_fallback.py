@@ -140,6 +140,16 @@ def test_a_refusal_of_the_starting_process_is_not_asked_again(setup, monkeypatch
     assert condition(1, 1) is False and driver.asked == 0
 
 
+def test_a_driver_that_is_built_at_its_first_attribute_is_asked_for_one(setup):
+    class Proxy:
+        def __getattr__(self, name):
+            raise RuntimeError("Failed to find C compiler.")
+
+    module, *_ = setup()
+    sys.modules["triton.runtime"].driver = SimpleNamespace(active = Proxy())
+    assert module._driver_ready() is False
+
+
 def test_a_working_driver_keeps_the_kernel_and_says_nothing(setup, caplog):
     module, registry, driver, _ = setup()
     module.fix_torch_native_triton_fallback()

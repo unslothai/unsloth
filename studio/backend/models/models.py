@@ -3,7 +3,7 @@
 
 """Pydantic schemas for Model Management API"""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional, List, Dict, Any, Literal
 
 from hub.schemas.inventory import (
@@ -11,6 +11,7 @@ from hub.schemas.inventory import (
     GgufVariantDetail as HubGgufVariantDetail,
     GgufVariantsResponse as HubGgufVariantsResponse,
 )
+from utils.lazy_model import BaseModel
 
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 
@@ -197,6 +198,9 @@ class LoRAInfo(BaseModel):
         False,
         description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
     )
+    is_embedding: bool = Field(
+        False, description = "A Sentence Transformers run or export in safetensors, not a chat model"
+    )
     gguf_base: Optional[str] = Field(
         None,
         description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "
@@ -256,6 +260,9 @@ class LocalModelInfo(BaseModel):
 
     is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
+    inventory_id: Optional[str] = Field(
+        None, description = "Names one format of a folder that holds two, e.g. for a delete"
+    )
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     source: LocalModelSource = Field(
@@ -351,6 +358,11 @@ class BrowsePlace(BaseModel):
     )
 
 
+class BrowseFile(BaseModel):
+    name: str
+    size_bytes: int
+
+
 class BrowseFoldersResponse(BaseModel):
     """Response schema for the folder browser endpoint."""
 
@@ -376,6 +388,10 @@ class BrowseFoldersResponse(BaseModel):
             "Handy starting points (home, HF cache, already-registered "
             "scan folders). Rendered as quick-pick chips above the list."
         ),
+    )
+    files: List[BrowseFile] = Field(
+        default_factory = list,
+        description = "Files of the types asked for with `files`, by name.",
     )
     places: List[BrowsePlace] = Field(
         default_factory = list,

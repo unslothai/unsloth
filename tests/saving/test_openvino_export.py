@@ -65,6 +65,29 @@ def test_exports_the_merge_in_a_child_process(run, tmp_path, quantization_type):
     assert os.path.dirname(os.path.dirname(cmd[6])) == str(tmp_path) and not run.left()
 
 
+@pytest.mark.parametrize(
+    "name, config, task",
+    [
+        ("Qwen3ForSequenceClassification", {}, "text-classification"),
+        ("Qwen3ForTokenClassification", {}, "token-classification"),
+        ("Gemma3ForSequenceClassification", {"vision_config": {}}, "text-classification"),
+        ("T5ForSequenceClassification", {"is_encoder_decoder": True}, "text-classification"),
+        ("Qwen3ForQuestionAnswering", {}, "question-answering"),
+        ("Qwen3ForCausalLM", {}, "text-generation-with-past"),
+    ],
+)
+def test_a_classifier_is_exported_as_one(run, name, config, task):
+    model = type(name, (), {"config": SimpleNamespace(model_type = "x", **config)})()
+    run(model)
+    run(SimpleNamespace(config = model.config, get_base_model = lambda: model), out = "peft")
+    run(model, out = "given", task = "feature-extraction")
+    assert [cmd[cmd.index("--task") + 1] for cmd in run.seen.cmds] == [
+        task,
+        task,
+        "feature-extraction",
+    ]
+
+
 def test_options_vlm_task_remote_code_token_and_missing_tokenizer(run, monkeypatch):
     vlm = SimpleNamespace(config = SimpleNamespace(model_type = "qwen2_vl", vision_config = {}))
     monkeypatch.setattr(save_mod, "_loaded_via_remote_code", lambda obj: obj is vlm)
@@ -118,7 +141,8 @@ def test_push_checks_the_repo_first_and_forwards_hub_arguments(run, monkeypatch)
     calls = []
     create = lambda **kw: calls.append((kw, len(run.seen.merges)))
     upload = lambda **kw: calls.append((kw, os.listdir(kw["folder_path"])))
-    api = SimpleNamespace(create_repo = create, upload_folder = upload)
+    info = lambda **kw: SimpleNamespace(private = True)
+    api = SimpleNamespace(create_repo = create, repo_info = info, upload_folder = upload)
     monkeypatch.setattr(save_mod, "HfApi", lambda token: api)
     hub = dict(private = True, commit_message = "mine", create_pr = True, revision = "dev")
     assert save_mod.unsloth_push_to_hub_openvino(_llama(), "me/m", token = False, **hub) == "me/m"

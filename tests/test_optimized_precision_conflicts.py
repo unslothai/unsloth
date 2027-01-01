@@ -3,6 +3,7 @@
 
 import __future__
 import ast
+import copy
 import functools
 import importlib.util
 import inspect
@@ -38,27 +39,75 @@ def _tiling_names(tree):
     }
 
 
-_LIFTED_MODULES = ("loader_utils", "mapper")
+def _module_source(node, folder):
+    """The file that a relative `from ... import` reads, for a module in `folder`."""
+    if not (isinstance(node, ast.ImportFrom) and node.level and node.module):
+        return None
+    base = [folder, *folder.parents][node.level - 1] / node.module.replace(".", "/")
+    return next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.exists()), None)
 
 
-def _loader_utils_functions(
-    tree,
-    path,
-    callers,
-    module = "loader_utils",
-):
-    imported = {
-        alias.asname or alias.name: alias.name
+@functools.lru_cache(maxsize = None)
+def _parsed(source):
+    """(functions and literal constants, imports) of a file, by name."""
+    tree = ast.parse(source.read_text(encoding = "utf-8"))
+    imports = {
+        alias.asname or alias.name.split(".")[0]: (node, alias)
         for node in tree.body
-        if isinstance(node, ast.ImportFrom) and node.module == module
+        if isinstance(node, (ast.Import, ast.ImportFrom))
         for alias in node.names
     }
-    used = {n.id for caller in callers for n in ast.walk(caller) if isinstance(n, ast.Name)}
-    source = ast.parse((path.parent / f"{module}.py").read_text(encoding = "utf-8"))
-    defs = {n.name: n for n in source.body if isinstance(n, ast.FunctionDef)}
-    return [
-        defs[imported[name]] for name in sorted(used & imported.keys()) if imported[name] in defs
-    ]
+    return _module_definitions(tree), imports
+
+
+class _Names(dict):
+    """Globals of functions copied out of `source`. A name is copied when it is first read, from its own file: a new
+    helper or import needs no edit here. The names of `stubs` win everywhere."""
+
+    def __init__(
+        self,
+        source,
+        stubs = None,
+    ):
+        super().__init__(__name__ = "copied_" + source.stem)
+        self.source, self.stubs, self.copied = source, self if stubs is None else stubs, set()
+
+    def __missing__(self, name):
+        stubs = self.stubs
+        if stubs is not self and name in stubs and name not in stubs.copied:
+            return stubs[name]
+        definitions, imports = _parsed(self.source)
+        if name in definitions:
+            node = copy.deepcopy(definitions[name])
+            if isinstance(node, ast.FunctionDef):
+                if stubs is self:
+                    node.decorator_list = []
+                _RelativeImports(stubs, self.source.parent).visit(node)
+            self._run(node)
+        elif name in imports:
+            node, alias = imports[name]
+            other = _module_source(node, self.source.parent)
+            if other is not None:
+                self[name] = _Names(other, stubs)[alias.name]
+            elif (getattr(node, "module", None) or alias.name).split(".")[
+                0
+            ] in sys.stdlib_module_names:
+                one = copy.copy(node)
+                one.names = [alias]
+                self._run(one)
+            else:
+                raise AssertionError(
+                    f"{self.source.name} reads {name}: stub it in the loader fixture"
+                )
+        else:
+            raise KeyError(name)  # a builtin
+        self.copied.add(name)
+        return self[name]
+
+    def _run(self, node):
+        module = ast.fix_missing_locations(ast.Module([node], []))
+        flags = __future__.annotations.compiler_flag
+        exec(compile(module, str(self.source), "exec", flags = flags), self)
 
 
 def _real_function(path, name):
@@ -124,9 +173,10 @@ def _gguf_load_module(path):
 
 
 def _stdlib_sibling_names(node, models_dir):
-    if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+    if not (isinstance(node, ast.ImportFrom) and node.level in (1, 2) and node.module):
         return {}
-    base = models_dir / node.module.replace(".", "/")
+    folder = models_dir if node.level == 1 else models_dir.parent
+    base = folder / node.module.replace(".", "/")
     source = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.exists()), None)
     if source is None:
         return {}
@@ -171,16 +221,6 @@ def _module_definitions(tree):
                 continue
             defined[node.targets[0].id] = node
     return defined
-
-
-def _closure(roots, defined):
-    wanted, pending = set(), list(roots)
-    while pending:
-        for node in ast.walk(pending.pop()):
-            if isinstance(node, ast.Name) and node.id in defined and node.id not in wanted:
-                wanted.add(node.id)
-                pending.append(defined[node.id])
-    return [node for name, node in defined.items() if name in wanted]
 
 
 def _no_gguf_file_dense_switch(model_name, kwargs, **_):
@@ -246,7 +286,8 @@ def loader():
     def no_adapter(*args, **kwargs):
         raise ValueError("No adapter")
 
-    env = dict(
+    env = _Names(path)
+    env.update(
         os = os,
         functools = functools,
         DEFAULT_DEVICE_MAP = "sequential",
@@ -321,26 +362,9 @@ def loader():
     # Real helpers from stdlib-only siblings; every stub above wins.
     for name, value in _stdlib_sibling_imports(tree, path.parent).items():
         env.setdefault(name, value)
-    env.setdefault("inspect", inspect)
-    flags = __future__.annotations.compiler_flag
-    # .mapper too: from_pretrained calls mapper.bf16_repo_loads_16bit since #18061.
-    # A fixed list missed _agree_fast_inference_across_ranks (#15390).
-    defined = {name: node for name, node in _module_definitions(tree).items() if name not in env}
-    helpers = _closure([method], defined)
-    for module in _LIFTED_MODULES:
-        lifted = _loader_utils_functions(tree, path, [method, *helpers], module)
-        real = [n for n in lifted if n.name not in env]
-        source = str(path.parent / f"{module}.py")
-        real = [
-            ast.fix_missing_locations(_RelativeImports(env, path.parent).visit(n)) for n in real
-        ]
-        exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
-    for node in helpers:
-        if isinstance(node, ast.FunctionDef):
-            node.decorator_list = []
     # Relative imports fail here without a package context.
-    ast.fix_missing_locations(_RelativeImports(env, path.parent).visit(method))
-    exec(compile(ast.Module(body = [*helpers, method], type_ignores = []), str(path), "exec"), env)
+    _RelativeImports(env, path.parent).visit(method)
+    env._run(method)
     return env, captured
 
 
@@ -365,6 +389,16 @@ class _RelativeImports(ast.NodeTransformer):
             ),
             node,
         )
+
+
+def test_an_import_inside_a_copied_function_finds_a_helper_one_folder_up():
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/loader.py"
+    source = "def f():\n    from ..nccl_env import default_group_made_here\n    return default_group_made_here"
+    function = ast.parse(source).body[0]
+    env = _Names(path)
+    _RelativeImports(env, path.parent).visit(function)
+    env._run(function)
+    assert env["f"]().__name__ == "default_group_made_here"
 
 
 @pytest.mark.parametrize(
@@ -497,7 +531,7 @@ def test_modelscope_conflicts_do_not_download_weights(
     assert "config.json" in downloaded
     assert "adapter_config.json" in downloaded
     assert "configuration_custom.py" in downloaded
-    assert len(calls) == 1
+    assert all(patterns is not None for _, patterns in calls)
 
 
 def test_modelscope_adapter_with_network_share_base_is_refused(

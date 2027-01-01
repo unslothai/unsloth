@@ -33,6 +33,7 @@ export interface UnsafeFile {
 export type RemoteCodeBlockCause =
   | "unsafe_files"
   | "critical_findings"
+  | "gguf_flagged"
   | "unscanned_weights"
   | "managed_refused"
   | "not_on_source"
@@ -48,6 +49,8 @@ export interface RemoteCodeScan {
   fingerprint: string | null;
   findings: RemoteCodeFinding[];
   findingsSummary: string;
+  // False when the owner turned the custom code check off.
+  scanned: boolean;
   codeSources: RemoteCodeSource[];
   modelName: string;
   createdByScan: boolean;

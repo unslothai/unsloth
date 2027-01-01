@@ -78,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -104,9 +105,12 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
+import { resetVoicePreferences } from "../stores/voice-settings-store";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
@@ -209,20 +213,31 @@ const PREFS_KEYS: string[] = [
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
-  "unsloth_voice_settings",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
 ];
 
 // Set by resetAllPrefs so the unmount commit skips writing back the in-memory draft.
 let resetInProgress = false;
+// Bumped to cancel a reset that is still reading preferences.
+let resetRun = 0;
 
-async function resetAllPrefs() {
+async function resetAllPrefs(cancelled: () => boolean) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      if (!cancelled()) toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs || cancelled()) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
   if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
@@ -236,15 +251,18 @@ async function resetAllPrefs() {
       // ignore
     }
   }
+  try {
+    resetVoicePreferences();
+  } catch {
+    // Leave the original history intact if storage is unavailable.
+  }
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }
@@ -261,12 +279,27 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
   const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const closeReset = () => {
+    resetRun++;
+    setResetting(false);
+    setConfirmOpen(false);
+  };
+  const confirmReset = async () => {
+    const run = resetRun;
+    const switched = accountWatch();
+    setResetting(true);
+    await resetAllPrefs(() => run !== resetRun || switched());
+    if (run === resetRun) setResetting(false);
+  };
   const uploadLimit = useServerSetting({
     enabled: isOwner,
     load: loadUploadLimitSettings,
@@ -338,6 +371,7 @@ export function GeneralTab() {
 
   useEffect(() => {
     return () => {
+      resetRun++;
       if (resetInProgress || !tokenEditedRef.current) return;
       const credential = useHfTokenStore.getState();
       if (
@@ -440,7 +474,8 @@ export function GeneralTab() {
       return;
     }
     const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
-    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
+    const max =
+      uploadLimit.settings?.maxAllowedUploadSizeMb ?? Number.MAX_SAFE_INTEGER;
     if (parsed < min || parsed > max) {
       uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
@@ -606,6 +641,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 
@@ -786,7 +827,7 @@ export function GeneralTab() {
                   <Input
                     type="number"
                     min={uploadLimit.settings?.minUploadSizeMb ?? 1}
-                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}
@@ -903,7 +944,7 @@ export function GeneralTab() {
         <DesktopRepairControl />
       </SettingsSection>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={closeReset}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -914,11 +955,12 @@ export function GeneralTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+            <Button variant="outline" onClick={closeReset}>
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={resetAllPrefs}
+              onClick={confirmReset}
+              disabled={resetting}
               variant="destructive"
             >
               {t("settings.general.resetPreferences.confirmAction")}

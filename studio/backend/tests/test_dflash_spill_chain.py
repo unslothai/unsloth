@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -231,7 +230,6 @@ def _plan(tmp_path_factory, cells, env_extra):
     H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
-    H.materialize(str(models_dir))
     rows = [
         dict(
             id = name,
@@ -253,19 +251,13 @@ def _plan(tmp_path_factory, cells, env_extra):
         )
         env = {k: v for k, v in os.environ.items() if k not in (SWITCH, CHAIN_SWITCH)}
         env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
-        res = subprocess.run(
+        H.run(
             [
-                sys.executable,
-                str(_TESTS_DIR / "_launch_plan_harness.py"),
                 *("--group", group, "--cells", str(cdir / "cells.json")),
                 *("--models", str(models_dir), "--workdir", str(cdir), "-j", "3"),
             ],
-            capture_output = True,
-            text = True,
             env = env,
-            timeout = 900,
         )
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)

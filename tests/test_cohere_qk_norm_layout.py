@@ -54,6 +54,7 @@ def _load(attention_stubs):
         "AttentionConfig": lambda **kwargs: kwargs,
         "AttentionContext": lambda **kwargs: kwargs,
         "fast_rope_embedding": lambda Q, K, cos, sin, position_ids: (Q, K),
+        "sequence_rope_tables": lambda *args: None,
         "fast_linear_forward": lambda proj, X, out = None: proj(X),
         "scaled_dot_product_attention": F.scaled_dot_product_attention,
         "torch_nn_functional_softmax": F.softmax,

@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
+import functools
 import inspect
 import math
 import os
@@ -25,6 +26,12 @@ _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
     r"(?P<suffix>weight_packed|weight_scale_2|weight_scale|weight_global_scale|weight|input_scale|weight_shape)$"
 )
+# NVIDIA's FP4-Local checkpoints compress the NVFP4 scales ("weight_scale_encoding": "csf").
+_CSF_KEY = re.compile(
+    r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
+    r"weight_scale\.nvfp4_csf_(?P<part>fixed|exceptions)$"
+)
+_CSF_EXCEPTIONS = "weight_scale_exceptions"
 # Muse-Spark: a whole layer's experts in one packed tensor, its scales beside it (gate_up_proj holds gate, then up).
 _FUSED_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<stack>gate_up_proj|down_proj)"
@@ -101,6 +108,15 @@ def _scan(checkpoint_files) -> dict:
                 m = _EXPERT_KEY.match(key)
                 one = m or _FUSED_KEY.match(key)
                 if one is None:
+                    csf = _CSF_KEY.match(key) if ".nvfp4_csf_" in key else None
+                    if csf is not None:
+                        shape, dtype = tuple(f.get_slice(key).get_shape()), None
+                        kind = _CSF_EXCEPTIONS
+                        if csf["part"] == "fixed" and len(shape) == 2:
+                            shape, dtype = _csf_shape(shape), torch.float8_e4m3fn
+                            kind = "weight_scale"
+                        slot = (int(csf["idx"]), csf["proj"], kind)
+                        found.setdefault(csf["prefix"], {})[slot] = (path, shape, dtype, key)
                     continue
                 piece = f.get_slice(key)
                 dtype = _ST_DTYPES.get(piece.get_dtype())
@@ -122,6 +138,25 @@ def _scan(checkpoint_files) -> dict:
         if prefix not in found:
             found[prefix] = _entries_of_fused(stacks)
     return found
+
+
+def _csf_shape(shape):
+    """Shape of the NVFP4 scales in a CSF stream: 16 rows each hold a base byte and 4 bits per scale."""
+    return (shape[0] * 16, (shape[1] // 16 - 1) * 2)
+
+
+def _csf_scales(fixed, exceptions):
+    import numpy as np
+
+    rows, cols = _csf_shape(tuple(fixed.shape))
+    raw = fixed.numpy()
+    base, codes = raw[:, :16].reshape(rows, 1), raw[:, 16:].reshape(rows, cols // 2)
+    out = np.empty((rows, cols), dtype = np.uint8)
+    out[:, 0::2] = base + (codes & 15)
+    out[:, 1::2] = base + (codes >> 4)
+    words = exceptions.numpy().astype(np.int64).reshape(-1)
+    out.reshape(-1)[words & 0xFFFFFF] = words >> 24
+    return torch.from_numpy(out)
 
 
 def _entries_of_fused(stacks) -> dict:
@@ -231,7 +266,23 @@ def _match_prefix(module_name, prefixes):
         if not hits:
             continue
         return None
+    return _match_renamed_block(module_name, prefixes)
+
+
+def _match_renamed_block(module_name, prefixes):
+    """Mixtral and MiniMax files say ``layers.0.block_sparse_moe`` where transformers 5 says ``layers.0.mlp``."""
+    layer = module_name.rsplit(".", 2)[0]
+    if not layer.rpartition(".")[2].isdigit():
+        return None
+    for tail in _tails(layer)[:-1]:
+        hits = [p for p in prefixes if ("." + p.rpartition(".")[0]).endswith("." + tail)]
+        if hits:
+            return hits[0] if len(hits) == 1 else None
     return None
+
+
+def _renamed(item):
+    return item["prefix"].rpartition(".")[2] != item["name"].split(".")[-2]
 
 
 _GATED = ("gate_up_proj", "down_proj")
@@ -467,6 +518,12 @@ class _Shards:
         from ._windows_safetensors import pread_backend_kwargs
 
         path, _, _, key, *part = entries[(idx, proj, suffix)]
+        if key.endswith(".nvfp4_csf_fixed") and suffix == "weight_scale":
+            csf = {
+                (idx, proj, "fixed"): entries[(idx, proj, suffix)],
+                (idx, proj, "rest"): entries[(idx, proj, _CSF_EXCEPTIONS)],
+            }
+            return _csf_scales(self.get(csf, idx, proj, "fixed"), self.get(csf, idx, proj, "rest"))
         if path not in self.files:
             # each expert is read once into a preallocated buffer: pread where mmap -> GPU is slow
             self.files[path] = safe_open(
@@ -621,7 +678,7 @@ def _mark_cut(module, stack, packed, cut):
 
 
 def _drop_idle_decompress_hook(model):
-    """With nothing left to decompress, newer compressed-tensors' hook still breaks expert parallel's sharded stacks."""
+    """With nothing left to decompress, newer compressed-tensors' hook still breaks sharded stacks and offloaded layers."""
     hook = getattr(model, "ct_decompress_hook", None)
     if hook is None:
         return
@@ -649,9 +706,10 @@ def finalize_packed_experts(model) -> int:
     with torch.no_grad():
         for item in plan:
             _fill(item, shards)
-    _drop_idle_decompress_hook(model)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
+    if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
+        restore_expert_merges(model)
     names = {
         "nvfp4": "NVFP4",
         "nvfp4_modelopt": "ModelOpt NVFP4",
@@ -663,10 +721,21 @@ def finalize_packed_experts(model) -> int:
         print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
     elif packed_experts_enabled():
         print(
-            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed ({PACKED_EXPERTS_ENV}=0 dequantizes "
-            "them to 16 bit)."
+            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed"
+            + (f": {plan[0]['why']}" if "why" in plan[0] else "")
+            + f" ({PACKED_EXPERTS_ENV}=0 dequantizes them to 16 bit)."
         )
     return len(plan)
+
+
+def restore_expert_merges(model) -> None:
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    conversions = vars(base).get("_weight_conversions")
+    if conversions is None or not getattr(base, "_unsloth_per_expert_checkpoint", False):
+        return
+    from .quantized_base_export import with_expert_merges
+
+    base._weight_conversions = with_expert_merges(base, conversions)
 
 
 def _offloads(device_map, names) -> bool:
@@ -698,6 +767,29 @@ def _refuse_random_experts(formats):
         )
 
 
+def _refuse_unscaled_experts(entries):
+    """Before 5.13 transformers joins the codes of experts that are not read here and drops their scales."""
+    if _transformers_release() >= (5, 13):
+        return
+    if any(kind == "weight_scale" and (e, proj, "weight") in entries for e, proj, kind in entries):
+        raise _ExpertsWouldBeRandom(
+            "Unsloth: this transformers release drops the scales of this checkpoint's routed experts, so they "
+            "would be wrong. Update transformers, or load a 16-bit version of this model."
+        )
+
+
+def _refuse_unscaled_layers(model, checkpoint_files):
+    if _transformers_release() >= (5, 13):
+        return
+    scanned = _scan(checkpoint_files)
+    layers = [p for p in scanned if "mtp" not in p.split(".")]
+    for name, _ in _fused_experts(model):
+        prefix = _match_prefix(name, list(scanned))
+        # A layer not found by name can still be one that transformers renames and joins.
+        for found in [prefix] if prefix is not None else layers:
+            _refuse_unscaled_experts(scanned[found])
+
+
 def _checkpoint_formats(checkpoint_files):
     try:
         return {_format_of(entries) for entries in _scan(checkpoint_files).values()}
@@ -705,14 +797,112 @@ def _checkpoint_formats(checkpoint_files):
         return set()
 
 
-def _transformers_joins_experts(model, stack) -> bool:
+def _transformers_joins_experts(
+    model,
+    stack,
+    since = (5, 15),
+) -> bool:
     """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
+    if _transformers_release() < since:
+        return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
         found = _converter_order(get_model_conversion_mapping(model), stack)
     except Exception:
         return True
     return found is None or found[1] is not None
+
+
+def _transformers_scales_experts() -> bool:
+    """Before 5.13 transformers joins bare FP8 codes without their scales; 5.13 and 5.14 fail without a base prefix."""
+    return _transformers_release() >= (5, 15)
+
+
+def _transformers_release() -> tuple:
+    import transformers
+    from packaging.version import Version
+    return Version(transformers.__version__).release
+
+
+# RTX 5060 Ti: packed FP8 is as fast or faster with 128 experts per layer, 2 to 11% slower with Mixtral's 8.
+_FP8_ROWS_MIN_EXPERTS = 64
+_FREE_AFTER_LOADING = 0.2
+
+
+def _target_cards(device_map) -> list:
+    if isinstance(device_map, str):
+        return list(range(torch.cuda.device_count()))
+    cards = set()
+    for place in device_map.values() if isinstance(device_map, dict) else ():
+        try:
+            device = torch.device("cuda", place) if isinstance(place, int) else torch.device(place)
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        if device.type != "cuda":
+            return []
+        cards.add(torch.cuda.current_device() if device.index is None else device.index)
+    return sorted(cards)
+
+
+def _sizes_in_16bit_and_packed(plan, model) -> tuple:
+    dense = sum(p.numel() * max(p.element_size(), 2) for p in model.parameters())
+    packed = dense
+    for item in plan:
+        for stack in item["stacks"]:
+            p = item["module"]._parameters[stack]
+            rows = p.shape[2] if item["transposed"] else p.shape[1]
+            packed += p.numel() + 4 * p.shape[0] * rows - p.numel() * max(p.element_size(), 2)
+    return dense, packed
+
+
+def _fp8_rows_stay_packed(plan, model, device_map) -> bool:
+    if (
+        not torch.cuda.is_available()
+        or not packed_experts_enabled()
+        or not _runs_row_scaled_fp8()
+        or not all(item["runs_packed"] for item in plan)
+    ):
+        return False
+    places = {str(v) for v in device_map.values()} if isinstance(device_map, dict) else set()
+    if os.environ.get(PACKED_EXPERTS_ENV, "").strip():
+        return not places & {"cpu", "disk", "meta"}
+    from ._utils import usable_cuda_bytes
+
+    cards = _target_cards(device_map)
+    if not cards or not all(_runs_fused_fp8(card) for card in cards):
+        return False
+    reasons = {
+        _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda", c)) for c in cards
+    }
+    many = all(
+        len({idx for idx, _, _ in item["entries"]}) >= _FP8_ROWS_MIN_EXPERTS
+        and item["module"]._parameters[item["stacks"][0]].dtype
+        == torch.bfloat16  # the fused kernel's
+        for item in plan
+    )
+    free = sum(usable_cuda_bytes(card) for card in cards)
+    dense, packed = _sizes_in_16bit_and_packed(plan, model)
+    room = free * (1 - _FREE_AFTER_LOADING)
+    sizes = f"{packed / 2**30:.1f} GiB instead of {dense / 2**30:.1f}, {free / 2**30:.1f} free"
+    # An unmade device map may move packed experts off the card: leave them to transformers.
+    if isinstance(device_map, str) and packed > room:
+        return False
+    if (many and reasons == {None}) or dense > room:
+        plan[0]["why"] = f"the model needs {sizes}"
+        return True
+    print(
+        "Unsloth: loading the FP8 routed experts in 16 bit, which fits and is the faster choice here. "
+        f"{PACKED_EXPERTS_ENV}=1 keeps them packed (the model needs {sizes})."
+    )
+    return False
+
+
+def _runs_fused_fp8(card) -> bool:
+    try:
+        from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
+    except ImportError:
+        return False
+    return torch.version.hip is None and bool(fp8_fused_enabled(torch.device("cuda", card)))
 
 
 def _before_loading(
@@ -736,18 +926,27 @@ def _before_loading(
     if not plan:
         if _fused_experts(model):
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
+            _refuse_unscaled_layers(model, checkpoint_files)
         return
-    joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
-    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
-        return
+    stack = plan[0]["stacks"][0]
+    joins = _transformers_joins_experts(model, stack)
+    formats = {item["fmt"] for item in plan}
+    if joins and formats == {"fp8_row"}:
+        if not _fp8_rows_stay_packed(plan, model, device_map):
+            return
+        plan[0]["transformers_can"] = True
+    # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
+    if formats == {"nvfp4"} and _renamed(plan[0]):
+        if _transformers_joins_experts(model, stack, since = (5, 13)):
+            return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
         _refuse_random_experts({item["fmt"] for item in plan})
         if not joins:
             raise _ExpertsWouldBeRandom(
                 "Unsloth: the device_map offloads routed experts, and transformers cannot load this model's experts "
-                "from this checkpoint: they would be random. Use a device_map that keeps the experts on the GPU, or "
-                "load the whole model on the CPU."
+                "from this checkpoint: they would be random, or wrong before transformers 5.15. Use a device_map that "
+                "keeps the experts on the GPU, or load the whole model on the CPU."
             )
         print(
             "Unsloth: the device_map offloads routed experts, so transformers loads them its own way instead of "
@@ -871,6 +1070,8 @@ def _filter_conversions(quantizer, conversions):
         _restore(plan, model)
         model.__dict__.pop(_PLAN_ATTR, None)
         _refuse_random_experts({item["fmt"] for item in plan})
+        for item in plan:
+            _refuse_unscaled_experts(item["entries"])
         return conversions
     for item in plan:
         item["order"] = order
@@ -880,11 +1081,106 @@ def _filter_conversions(quantizer, conversions):
 _INSTALLED = False
 
 
+def _ask_quantizer_for_conversions():
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(
+        model,
+        key_mapping = None,
+        hf_quantizer = None,
+        *args,
+        **kwargs,
+    ):
+        conversions = mapping(model, key_mapping, hf_quantizer, *args, **kwargs)
+        ask = getattr(hf_quantizer, "update_weight_conversions", None)
+        return conversions if ask is None else ask(conversions)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+
+
+def _unpack_experts_an_automatic_map_offloads():
+    """max_memory or uneven cards: transformers makes the map after the choice, and can put layers on the CPU or disk."""
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+    placing = getattr(modeling_utils, "_get_device_map", None)
+    if placing is None:
+        return
+
+    def choice(model):
+        plan = model.__dict__.get(_PLAN_ATTR)
+        return plan[0] if plan and plan[0].get("transformers_can") else None
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(model, *args, **kwargs):
+        conversions = mapping(model, *args, **kwargs)
+        chosen = choice(model)
+        if chosen is not None:
+            again = lambda: modeling_utils.get_model_conversion_mapping(model, *args, **kwargs)
+            chosen["conversions"] = conversions, again
+        return conversions
+
+    @functools.wraps(placing)
+    def _get_device_map(model, device_map, max_memory, *args, **kwargs):
+        chosen = choice(model) if isinstance(device_map, str) else None
+        if chosen is None or "conversions" not in chosen:
+            return placing(model, device_map, max_memory, *args, **kwargs)
+        # transformers changes max_memory in place
+        budget = dict(max_memory) if isinstance(max_memory, dict) else max_memory
+        made = placing(model, device_map, budget, *args, **kwargs)
+        if _target_cards(made):
+            return made
+        conversions, again = chosen["conversions"]
+        _restore(model.__dict__.pop(_PLAN_ATTR), model)
+        conversions[:] = again()
+        print(
+            "Unsloth: the device_map offloads a part of the model, so transformers loads the routed experts in 16 bit."
+        )
+        return placing(model, device_map, max_memory, *args, **kwargs)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+    modeling_utils._get_device_map = _get_device_map
+
+
+def _refuse_per_expert_files_on_transformers_4():
+    """transformers 4 has fused experts for Qwen3-VL-MoE and joins no per-expert file: they stay random."""
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    update = CompressedTensorsHfQuantizer.update_missing_keys
+    if getattr(update, "_unsloth_packed_experts", False):
+        return
+
+    @functools.wraps(update)
+    def update_missing_keys(self, model, missing_keys, *args, **kwargs):
+        missing_keys = update(self, model, missing_keys, *args, **kwargs)
+        if any(re.search(r"\.experts\.(gate_up|down)_proj$", key) for key in missing_keys):
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: this checkpoint has one tensor per expert, and transformers 4 cannot load them into this "
+                "model: its experts would be random. Update transformers to version 5, or load a 16-bit version of "
+                "this model."
+            )
+        return missing_keys
+
+    update_missing_keys._unsloth_packed_experts = True
+    CompressedTensorsHfQuantizer.update_missing_keys = update_missing_keys
+
+
 def install_packed_expert_loading() -> bool:
     """Patch the compressed-tensors quantizer (transformers 5 weight converters only); idempotent."""
     global _INSTALLED
     if _INSTALLED:
         return True
+    # On 4.x core_model_loading may be the stub import_fixes gives PEFT.
+    if _transformers_release() < (5,):
+        _refuse_per_expert_files_on_transformers_4()
+        return False
     try:
         from transformers.quantizers.quantizer_compressed_tensors import (
             CompressedTensorsHfQuantizer,
@@ -898,7 +1194,12 @@ def install_packed_expert_loading() -> bool:
     after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
     update = getattr(CompressedTensorsHfQuantizer, "update_weight_conversions", None)
     if update is None:
-        return False
+        # transformers before 5.8 never asks the quantizer.
+        update = lambda self, conversions, *args, **kwargs: conversions
+        _ask_quantizer_for_conversions()
+
+    if _transformers_scales_experts():
+        _unpack_experts_an_automatic_map_offloads()
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
@@ -934,7 +1235,9 @@ def install_packed_expert_loading() -> bool:
         finalize_packed_experts(model)
         drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
         self._unsloth_loading_model = None
-        return after(self, model, **kwargs)
+        result = after(self, model, **kwargs)
+        _drop_idle_decompress_hook(model)
+        return result
 
     _process_model_before_weight_loading._unsloth_packed_experts = True
     CompressedTensorsHfQuantizer._process_model_before_weight_loading = (

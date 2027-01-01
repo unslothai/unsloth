@@ -174,6 +174,9 @@ def survive_refused_windows_libraries(
     """Call before the first native import. Loads unsloth modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
+    from utils.native_parts import skip_optional_native_parts
+
+    skip_optional_native_parts()
     try:
         import importlib.util
         import os

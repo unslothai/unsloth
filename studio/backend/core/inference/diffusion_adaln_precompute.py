@@ -828,11 +828,17 @@ def install(
             return False
     stands = []
     moved = 0
-    pin = _host_pinner(
-        [
-            parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
-            for _n, parent, attr, _k in sites
-        ]
+    from .diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    pin = (
+        _pageable
+        if getattr(model, MODULATION_IN_FILE_ATTR, False)
+        else _host_pinner(
+            [
+                parent._modules[attr] if attr in parent._modules else getattr(parent, attr)
+                for _n, parent, attr, _k in sites
+            ]
+        )
     )
     try:
         for name, parent, attr, kind in sites:
@@ -897,9 +903,17 @@ def _group_host_copy(go: Any, t: Any, low_cpu_mem_usage: bool) -> Any:
     """``ModuleGroup._to_cpu``; diffusers 0.36 (the Python < 3.10 pin) inlines it in ``_init_cpu_param_dict``."""
     to_cpu = getattr(go.ModuleGroup, "_to_cpu", None)
     if to_cpu is not None:
-        return to_cpu(t, low_cpu_mem_usage)
+        try:
+            return to_cpu(t, low_cpu_mem_usage)
+        except RuntimeError as exc:
+            from .diffusion_memory import pin_refused
+            if low_cpu_mem_usage or not pin_refused(exc):
+                raise
+            return to_cpu(t, True)
+    from .diffusion_offload_prefetch import _pin_or_pageable
+
     host = t.data.cpu()
-    return host if low_cpu_mem_usage else host.pin_memory()
+    return host if low_cpu_mem_usage else _pin_or_pageable(host)
 
 
 def _rebuild_streamed(model: Any, restored: list) -> set:
@@ -926,6 +940,9 @@ def _rebuild_streamed(model: Any, restored: list) -> set:
                 owner.setdefault(id(sub), group)
     owned: set = set()
     touched: dict = {}
+    from .diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    in_file = bool(getattr(model, MODULATION_IN_FILE_ATTR, False))
     for orig in restored:
         group = owner.get(id(orig))
         if group is None:
@@ -940,7 +957,7 @@ def _rebuild_streamed(model: Any, restored: list) -> set:
         for t in list(orig.parameters()) + list(orig.buffers()):
             if getattr(group, "stream", None) is not None:
                 group.cpu_param_dict[t] = _group_host_copy(
-                    go, t, bool(getattr(group, "low_cpu_mem_usage", False))
+                    go, t, in_file or bool(getattr(group, "low_cpu_mem_usage", False))
                 )
             if isinstance(top_host, dict) and t not in top_host:
                 # onload uploads the install-time host copy

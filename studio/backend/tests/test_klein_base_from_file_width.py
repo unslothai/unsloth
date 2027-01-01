@@ -10,6 +10,7 @@ import pytest
 from core.inference import diffusion as d
 from core.inference import diffusion_compat as compat
 from core.inference.diffusion_families import detect_family, detect_family_for_pick
+from core.inference.diffusion_file_recipe import apply_file_recipe
 
 FOUR = "black-forest-labs/FLUX.2-klein-4B"
 NINE = "black-forest-labs/FLUX.2-klein-9B"
@@ -61,6 +62,43 @@ def test_a_file_gets_the_base_of_its_width(tmp_path, name, width, base):
     resolved = d._resolve_base_repo(folder, None, fam, None, name)
     assert resolved == base
     compat.assert_flux2_pick_compatible(fam, folder, name, resolved)
+
+
+@pytest.mark.parametrize("width", [3072, 4096])
+@pytest.mark.parametrize(
+    ("name", "steps", "guidance"),
+    [
+        ("someMix_Flux2Klein_v4_Base_fp8.safetensors", 20, 5.0),
+        ("flux.2-klein-mix-base.safetensors", 20, 5.0),
+        ("klein-base-merge.safetensors", 20, 5.0),
+        ("mix-base-turbo-8steps.safetensors", 8, 1.0),
+        ("someMix_Flux2Klein_v4_fp8.safetensors", 4, 1.0),
+        ("myDatabase_klein4.safetensors", 4, 1.0),
+    ],
+)
+def test_a_file_made_from_the_undistilled_model_gets_its_steps_and_guidance(
+    tmp_path, name, width, steps, guidance
+):
+    folder, name = _file(tmp_path / "base", name, width)
+    base = d._resolve_base_repo(folder, None, KLEIN, None, name)
+    found = d._generation_defaults_for(folder, name, base, family = KLEIN)
+    assert found == {"steps": steps, "guidance": guidance}
+    pipe = SimpleNamespace(config = {"is_distilled": "klein-base" not in base})
+    pipe.register_to_config = pipe.config.update
+    apply_file_recipe(pipe, KLEIN, base, name, None, folder)
+    assert pipe.config["is_distilled"] is (steps == 4)
+
+
+@pytest.mark.parametrize(
+    ("folder", "name"),
+    [
+        ("someone/FLUX.2-klein-base-4B-GGUF", "flux-2-klein-4b-Q4_K.gguf"),
+        ("/models/x", "klein-base/flux2-klein-4b.safetensors"),
+    ],
+)
+def test_a_folder_called_base_does_not_change_a_distilled_file(folder, name):
+    found = d._generation_defaults_for(folder, name, FOUR, family = KLEIN)
+    assert found == {"steps": 4, "guidance": 1.0}
 
 
 def test_a_packed_4_bit_layer_with_half_the_columns_still_names_the_size(tmp_path):

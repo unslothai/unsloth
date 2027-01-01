@@ -26,13 +26,11 @@ export function useConnectionVoices(
   providerId: string,
   model: string,
 ): ConnectionVoice[] {
-  const enabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const revision = useExternalProvidersStore((s) => {
     const c = s.providers.find((p) => p.id === providerId);
     return c ? `${c.updatedAt}\n${c.baseUrl}\n${c.hasApiKey}` : "";
   });
-  const key =
-    enabled && providerId ? `${providerId}\n${model}\n${revision}` : "";
+  const key = providerId ? `${providerId}\n${model}\n${revision}` : "";
   return (
     useKeyed(key, () =>
       fetchConnectionVoices(providerId, model).catch(() => []),

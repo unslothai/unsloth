@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { bumpInventoryVersion } from "@/features/hub";
+import { ForeignFilesNote, bumpInventoryVersion } from "@/features/hub";
 import type { TrainingRunSummary } from "@/features/training";
 import {
   HistoryRequestError,
@@ -23,6 +23,7 @@ import {
   emitTrainingRunDeleted,
   getTrainingRunDisplayTitle,
   getTrainingRunModelSubtitle,
+  listNewestTrainingRuns,
   listTrainingRuns,
   onTrainingRunDeleted,
   onTrainingRunUpdated,
@@ -276,7 +277,9 @@ export function HistoryCardGrid({
       setLoading(true);
       setError(null);
       try {
-        const result = await listTrainingRuns(limit, offset, controller.signal);
+        const result = append
+          ? await listTrainingRuns(limit, offset, controller.signal)
+          : await listNewestTrainingRuns(limit, controller.signal);
         if (fetchIdRef.current !== id) return;
         setRuns((prev) => (append ? [...prev, ...result.runs] : result.runs));
         setTotal(result.total);
@@ -339,7 +342,7 @@ export function HistoryCardGrid({
       const pid = ++pollIdRef.current;
       try {
         const limit = Math.max(PAGE_SIZE, visibleCount);
-        const result = await listTrainingRuns(limit, 0, controller.signal);
+        const result = await listNewestTrainingRuns(limit, controller.signal);
         if (pollIdRef.current !== pid) return;
         setRuns(result.runs);
         setTotal(result.total);
@@ -733,6 +736,9 @@ export function HistoryCardGrid({
                 )}
               </span>
             </label>
+          )}
+          {!deleteTargetShared && deleteArtifacts && (
+            <ForeignFilesNote path={deleteTargetRun?.output_dir} />
           )}
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>

@@ -223,6 +223,11 @@ FACTORIES = {
         {"turn_ids": [FORK_MESSAGE_ID], "dry_run": True},
         fragment = '"has_changes":false',
     ),
+    "routes.chat_history:POST:/threads/{thread_id}/net-changes": Factory(
+        "chat-fork-source",
+        {"edits": []},
+        fragment = '"files":[]',
+    ),
     "routes.chat_history:GET:/threads/{thread_id}/forks": Factory(
         "chat-fork-tree",
         fragment = f'"{FORK_MESSAGE_ID}":1',

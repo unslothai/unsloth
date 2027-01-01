@@ -170,6 +170,7 @@ export function fitsDevice(opts: {
   gpuCount?: number;
   mediaLoad?: boolean;
   hostPooledMemory?: boolean;
+  largestMediaGb?: number;
 }): boolean {
   const {
     sizeBytes,
@@ -181,6 +182,7 @@ export function fitsDevice(opts: {
     gpuCount,
     mediaLoad,
     hostPooledMemory,
+    largestMediaGb,
   } = opts;
   const anyBudget =
     Math.max(0, gpuGb ?? 0) > 0 || Math.max(0, systemRamGb ?? 0) > 0;
@@ -193,6 +195,7 @@ export function fitsDevice(opts: {
           sizeBytes,
           gpuGb ?? 0,
           hostPooledMemory ? 0 : (systemRamGb ?? 0),
+          largestMediaGb,
         ) !== "oom"
       );
     }
@@ -254,6 +257,7 @@ export function hfModelFitsDevice(
     mediaLoad?: boolean;
     hostPooledMemory?: boolean;
     audioCppCardGb?: number;
+    mediaGgufMaxGb?: Readonly<Record<string, number>>;
   } = {},
 ): boolean {
   if (
@@ -294,6 +298,7 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
+    largestMediaGb: isGguf ? opts.mediaGgufMaxGb?.[model.id.toLowerCase()] : undefined,
     // llama.cpp free RAM excludes the GPU pool; an iGPU can use the rest.
     hostPooledMemory:
       isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
@@ -386,6 +391,7 @@ export function searchRowFitsDevice<
     budgetFraction?: number;
     gpuCount?: number;
     hostPooledMemory?: boolean;
+    mediaGgufMaxGb?: Readonly<Record<string, number>>;
   },
 ): boolean {
   const source = loadScopedGpu(
@@ -404,6 +410,7 @@ export function searchRowFitsDevice<
       gpuCount: source.deviceCount ?? opts.gpuCount,
       mediaLoad: opts.diffusionLoad,
       hostPooledMemory: opts.hostPooledMemory,
+      mediaGgufMaxGb: opts.mediaGgufMaxGb,
     },
   );
 }
@@ -610,4 +617,20 @@ export function chatGgufFit(
       : gpu.unifiedLoadBudgetGb,
   });
   return fit === "fits" ? null : fit;
+}
+
+export function leadRows<T extends { id: string }>(
+  leadIds: readonly string[] | undefined,
+  rows: T[],
+): T[] {
+  if (!leadIds?.length) return rows;
+  const place = new Map(leadIds.map((id, i) => [id.toLowerCase(), i]));
+  const lead = rows
+    .filter(({ id }) => place.has(id.toLowerCase()))
+    .sort(
+      (a, b) =>
+        (place.get(a.id.toLowerCase()) ?? 0) -
+        (place.get(b.id.toLowerCase()) ?? 0),
+    );
+  return [...lead, ...rows.filter(({ id }) => !place.has(id.toLowerCase()))];
 }

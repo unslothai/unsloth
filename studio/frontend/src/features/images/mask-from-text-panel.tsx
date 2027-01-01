@@ -15,6 +15,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import { formatBytes, getHfToken, hfApiToken } from "@/features/hub";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { submitsOnEnter } from "@/lib/second-click";
 
 import {
   MASK_FROM_TEXT_HINT,
@@ -281,10 +282,7 @@ export function MaskFromTextPanel({
           disabled={!ready}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              void run();
-            }
+            if (submitsOnEnter(e)) void run();
           }}
           className="h-8 flex-1 text-xs"
         />

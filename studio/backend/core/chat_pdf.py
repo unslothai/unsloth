@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import html
 import io
 import itertools
@@ -645,6 +646,10 @@ def main() -> int:
     # PyMuPDF prints its warnings on stdout, in front of the PDF.
     sys.stdout = sys.stderr
     request = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    gc.disable()  # a tenth of the import's time
+    import pymupdf  # noqa: F401
+
+    gc.enable()
     try:
         pdf = render_chat_pdf(
             str(request.get("title") or ""), str(request["html"]), request.get("model")

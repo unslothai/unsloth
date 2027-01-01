@@ -76,3 +76,13 @@ def test_the_listing_carries_the_key_per_variant():
     assert field.default is None
     detail = GgufVariantDetail(filename = "a.gguf", quant = "Q4_K_M")
     assert detail.dependency_key is None
+
+
+def test_h3_q2_files_do_not_share_the_larger_text_encoder_of_the_others():
+    def key(quant):
+        return _variant_dependency_key(
+            "unsloth/MiniMax-H3-GGUF", f"minimax_h3_fl2va_pruned-{quant}.gguf"
+        )
+
+    assert key("UD-Q2_K_XL") and key("UD-Q2_K_XL") == key("Q2_K")
+    assert key("Q3_K") == key("Q8_0") != key("Q2_K")

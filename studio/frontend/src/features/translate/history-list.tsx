@@ -83,7 +83,8 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [newestFirst, setNewestFirst] = useState(true);
-  const [confirmingClear, setConfirmingClear] = useState(false);
+  // Snapshot the ids when asked: the list refreshes behind the question.
+  const [clearing, setClearing] = useState<string[] | null>(null);
   // History is stored newest first.
   const shown = useMemo(() => {
     const found = searchHistory(history, deferredQuery);
@@ -185,7 +186,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
               <IconAction
                 icon={TrashIcon}
                 label={t("translate.history.clearAll")}
-                onClick={() => setConfirmingClear(true)}
+                onClick={() => setClearing(history.map(({ id }) => id))}
               />
             </div>
           </>
@@ -314,8 +315,8 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
           </section>
         ))
       )}
-      <AlertDialog open={confirmingClear} onOpenChange={setConfirmingClear}>
-        <AlertDialogContent onOverlayClick={() => setConfirmingClear(false)}>
+      <AlertDialog open={clearing !== null} onOpenChange={(open) => !open && setClearing(null)}>
+        <AlertDialogContent onOverlayClick={() => setClearing(null)}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               {t("translate.history.clearTitle")}
@@ -326,7 +327,7 @@ export const TranslateHistoryList = memo(function TranslateHistoryList() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={clearHistory}>
+            <AlertDialogAction variant="destructive" onClick={() => clearing && clearHistory(clearing)}>
               {t("translate.history.clearAll")}
             </AlertDialogAction>
           </AlertDialogFooter>

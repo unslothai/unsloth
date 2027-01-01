@@ -20,18 +20,20 @@ def tokenize_prompts(
     add_special_tokens = None,
     **kwargs,
 ):
-    """Per-row BOS dedup, as SFT does; add_special_tokens is only forwarded when UNSLOTH_RL_SINGLE_BOS = 0."""
-    if os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") == "0":
+    """Per-row BOS dedup, as SFT does; a caller's add_special_tokens is honored only with pictures or UNSLOTH_RL_SINGLE_BOS = 0."""
+    single = os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") != "0"
+    tokenizer = getattr(processing_class, "tokenizer", None)
+    if not hasattr(tokenizer, "bos_token_id"):
+        tokenizer = processing_class
+    bos = getattr(tokenizer, "bos_token", None)
+    rendered = [isinstance(x, str) and x.startswith(bos) for x in prompts] if bos else []
+    if not single or kwargs.get("images") is not None:
+        # One call: rows tokenized apart would lose their pictures.
+        if single and add_special_tokens is None and rendered and all(rendered):
+            add_special_tokens = False if _doubles_bos(tokenizer, tokenizer) else None
         if add_special_tokens is not None:
             kwargs["add_special_tokens"] = add_special_tokens
         return processing_class(text = prompts, **kwargs)
-    tokenizer = (
-        processing_class
-        if hasattr(processing_class, "bos_token")
-        else getattr(processing_class, "tokenizer", None)
-    )
-    bos = getattr(tokenizer, "bos_token", None)
-    rendered = [isinstance(x, str) and x.startswith(bos) for x in prompts] if bos else []
     if not any(rendered) or not _doubles_bos(processing_class, tokenizer):
         return processing_class(text = prompts, **kwargs)
     if all(rendered):

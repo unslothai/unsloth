@@ -526,3 +526,20 @@ test("deleting the selected connection preserves another chat's tool run", async
   assert.equal(after.toolFullOutput["earlier-call"], "completed output");
   assert.equal(after.liveGenerationByThreadId[otherChat]?.compacting, true);
 });
+
+test("a chat begun while no model is loaded saves no Thinking choice of its own", async () => {
+  const { awaitThreadScopedSettingsWrite, useChatRuntimeStore } = await import(
+    "../src/features/chat/stores/chat-runtime-store.ts"
+  );
+  const store = () => useChatRuntimeStore.getState();
+  localStorage.removeItem("unsloth_chat_reasoning_enabled");
+  store().applyThreadScopedSettings(null, null);
+  useChatRuntimeStore.setState({ activeThreadId: null, reasoningEnabled: false });
+  store().clearCheckpoint();
+  useChatRuntimeStore.setState({ activeThreadId: "begun" });
+  store().applyThreadScopedSettings("begun", null);
+  await awaitThreadScopedSettingsWrite("begun");
+  const saved = threadRows.writesFor("begun").at(-1)?.settingsDefaults;
+  assert.equal(typeof saved?.toolsEnabled, "boolean");
+  assert.equal(saved?.reasoningEnabled, undefined);
+});

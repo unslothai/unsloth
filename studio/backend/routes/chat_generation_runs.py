@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from auth.authentication import get_current_subject
 from auth import policy
@@ -23,6 +23,7 @@ from state import active_generations, run_subscribers, unattended_runs
 from utils.account_context import current_account, current_account_id, run_as
 from core.inference.chat_generation_runs import detach_embedded_media
 from core.inference.llama_keepwarm import inference_lifecycle_gate
+from core.inference.message_content import verified_inline_pastes
 from models.inference import ChatCompletionRequest
 from core.inference.providers import answers_decisions_only
 from hub.services.models import account_access
@@ -35,6 +36,7 @@ from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
     CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
@@ -88,8 +90,9 @@ _MEDIA_FIELDS = {
 }
 _SQLITE_MAX_INTEGER = 9_223_372_036_854_775_807
 _ENVELOPE_MAX_DEPTH = 64
-_ENVELOPE_MAX_NODES = 20_000
-_ENVELOPE_MAX_JSON_CHARS = 1_000_000
+# Past either limit a chat counts as holding credentials.
+_ENVELOPE_MAX_NODES = 100_000
+_ENVELOPE_MAX_JSON_CHARS = 8_000_000
 
 
 class AssistantRoleplay(BaseModel):
@@ -116,6 +119,7 @@ class CreateChatGenerationRun(BaseModel):
     stopWhenUnattended: bool = False
     # Stored on the reply at run creation, so it survives stops and reloads.
     assistantRoleplay: Optional[AssistantRoleplay] = None
+    assistantClaudeParent: Optional[str] = Field(default = None, pattern = r"^[0-9a-f]{64}$")
 
 
 def _normalized_key(key: object) -> str:
@@ -127,8 +131,14 @@ def _is_sensitive_key(key: object) -> bool:
     return normalized in _SENSITIVE_KEYS or normalized.endswith(_SENSITIVE_SUFFIXES)
 
 
+# Matches non-key strings too: requiring the colon is quadratic on a cut-off script.
+_JSON_TEXT_STRING = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("\s*:)?')
+
+
 def _contains_sensitive_json_key_text(value: str) -> bool:
-    for match in re.finditer(r'"((?:\\.|[^"\\])*)"\s*:', value):
+    for match in _JSON_TEXT_STRING.finditer(value):
+        if match.group(2) is None:
+            continue
         try:
             key = json.loads(f'"{match.group(1)}"')
         except (json.JSONDecodeError, TypeError):
@@ -339,7 +349,8 @@ def _sanitize_request(
     sanitized["cancel_id"] = payload.runId
     sanitized["generation_run_id"] = payload.runId
     if payload.researchSettings is not None:
-        settings = payload.researchSettings
+        settings = payload.researchSettings.copy()
+        pastes = settings.pop("inlinePastes", [])
         allowed = {
             "inferenceRequest",
             "instructions",
@@ -348,14 +359,21 @@ def _sanitize_request(
             "budgets",
             "websitePolicy",
             "stopWhenUnattended",
+            "pastedText",
         }
         if (
             not request.deep_research_armed
             or set(settings) - allowed
+            or not isinstance(pastes, list)
+            or len(pastes) > 100
+            or not all(isinstance(text, str) for text in pastes)
             or not isinstance(settings.get("instructions"), (str, type(None)))
             or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
         ):
             raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
+        if pastes and not external and request.messages:
+            if verified := verified_inline_pastes(sanitized["messages"][latest_user], pastes):
+                settings["inlinePastes"] = verified
         sanitized["research_handoff"] = settings
     return sanitized
 
@@ -471,8 +489,7 @@ async def create_chat_generation_run(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    sanitized = _sanitize_request(payload, request)
-    # Hashing large attachments on the event loop can stall other requests.
+    sanitized = await asyncio.to_thread(_sanitize_request, payload, request)
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
     from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 
@@ -503,6 +520,7 @@ async def create_chat_generation_run(
                     if payload.assistantRoleplay
                     else None
                 ),
+                claude_parent = payload.assistantClaudeParent,
             )
         except db.ChatGenerationConflictError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from exc

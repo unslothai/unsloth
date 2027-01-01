@@ -1,5 +1,6 @@
 import type { ExportedMessageRepository } from "@assistant-ui/react";
 import { saveChatMessage } from "../api/chat-api";
+import { withoutClaudeSteps } from "../claude-steps";
 import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import { exportedItemToRecord } from "./delete-thread-message";
@@ -222,7 +223,7 @@ export async function updateThreadMessage(args: {
         metadata:
           unchanged
             ? withoutGeminiContinuationReplay(m.message.metadata)
-            : withMessageRevision(withoutGeminiContinuationReplay(m.message.metadata)),
+            : withMessageRevision(withoutClaudeSteps(withoutGeminiContinuationReplay(m.message.metadata))),
       },
     };
   }) as typeof currentExport.messages;

@@ -131,10 +131,13 @@ def other_request_count(
 _TRACKED_PATHS = {
     "/api/inference/images/generate": DIFFUSION,
     "/api/inference/images/load": DIFFUSION,
+    "/api/inference/images/peer-models/load": DIFFUSION,
     "/api/inference/video/generate": VIDEO,
     "/api/inference/video/load": VIDEO,
     "/api/inference/images/generations": DIFFUSION,
     "/v1/images/generations": DIFFUSION,
+    "/api/inference/images/edits": DIFFUSION,
+    "/v1/images/edits": DIFFUSION,
     "/api/inference/videos": VIDEO,
     "/v1/videos": VIDEO,
 }

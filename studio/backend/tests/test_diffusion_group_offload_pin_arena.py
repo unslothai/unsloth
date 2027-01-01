@@ -129,6 +129,33 @@ def test_packed_apply_packs_only_an_up_front_pin(monkeypatch, unpinned_slabs, kw
         assert not unpinned_slabs
 
 
+@pytest.mark.parametrize("text", ["HIP error: out of memory", "HIP error: hipErrorOutOfMemory"])
+def test_a_lock_refused_half_way_leaves_the_rest_in_ordinary_ram(monkeypatch, text):
+    pytest.importorskip("diffusers.hooks.group_offloading")
+    monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: True)
+    slabs = []
+
+    def alloc(nbytes):
+        if slabs:
+            raise RuntimeError(text)
+        slabs.append(nbytes)
+        return torch.empty(nbytes, dtype = torch.uint8)
+
+    def refuse(self, *args):
+        raise RuntimeError(text)
+
+    monkeypatch.setattr(arena_mod, "_alloc_slab", alloc)
+    monkeypatch.setattr(torch.Tensor, "pin_memory", refuse)
+    net = torch.nn.Sequential(*(torch.nn.Linear(300, 500, bias = False) for _ in range(5)))
+    before = [(lin.weight.data_ptr(), lin.weight.detach().clone()) for lin in net]
+    dm._apply_group_offloading_packed(
+        _recording_apply([]), net, {"use_stream": True, "low_cpu_mem_usage": False}
+    )
+    moved = [lin.weight.data_ptr() != ptr for lin, (ptr, _w) in zip(net, before)]
+    assert moved[0] and not moved[-1]
+    assert all(torch.equal(lin.weight, w) for lin, (_ptr, w) in zip(net, before))
+
+
 def test_packed_apply_respects_integrated_gpus(monkeypatch, unpinned_slabs):
     pytest.importorskip("diffusers.hooks.group_offloading")
     monkeypatch.setattr(dm, "host_pinning_allowed", lambda *a, **k: False)

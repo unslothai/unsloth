@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import ast, contextlib, os, types
+import contextlib, os, types
 import pytest
+from source_segments import top_level_code
 
 torch = pytest.importorskip("torch")
 peft = pytest.importorskip("peft")
@@ -10,20 +11,21 @@ transformers = pytest.importorskip("transformers")
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
-NAMES = ("_block_swap_targets", "block_swap_shaped", "_block_swap_shaped_fallback")
+NAMES = (
+    "_block_swap_targets",
+    "_dora_reads_offloaded_weights",
+    "_holds_swapped",
+    "_shaped_between_reads",
+    "block_swap_shaped",
+    "_block_swap_shaped_fallback",
+)
 
 
 def _ns():
     src = open(UTILS, encoding = "utf-8").read()
-    tree = ast.parse(src)
     ns = {"contextlib": contextlib, "torch": torch}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", None) == "RESIDUAL_INIT_LORA_WEIGHTS" for t in node.targets
-        ):
-            exec(ast.get_source_segment(src, node), ns)
-        if isinstance(node, ast.FunctionDef) and node.name in NAMES:
-            exec(ast.get_source_segment(src, node), ns)
+    for _, code in top_level_code(src, ("RESIDUAL_INIT_LORA_WEIGHTS", *NAMES)):
+        exec(code, ns)
     assert "block_swap_shaped" in ns
     return ns
 

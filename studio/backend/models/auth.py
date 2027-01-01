@@ -3,7 +3,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from auth.storage import (
     MIN_PASSWORD_LENGTH,
@@ -11,6 +11,7 @@ from auth.storage import (
     normalize_model_allowlist,
     validate_account_username,
 )
+from utils.lazy_model import BaseModel
 
 
 class AuthLoginRequest(BaseModel):
@@ -24,6 +25,12 @@ class DesktopLoginRequest(BaseModel):
     """Desktop-only local secret exchange payload."""
 
     secret: str = Field(..., description = "Desktop local auth secret")
+
+
+class DesktopPathKeyResponse(BaseModel):
+    """The key a Desktop app signs its file and folder grants with."""
+
+    key: str = Field(..., description = "URL-safe base64 key, valid while this server runs")
 
 
 class RefreshTokenRequest(BaseModel):

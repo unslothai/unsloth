@@ -117,3 +117,25 @@ test("a connected pick hides ControlNet without clearing the local setup", async
   assert.match(effect.slice(0, 160), /if \(!controlnetSupported\) \{/);
   assert.match(page, /\}, \[controlnetSupported, status\?\.family\]\);/);
 });
+
+test("a local run names the model the page shows, so another window's model never draws it", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const { enqueueDiffusionImage } = await import("../src/features/images/api.ts");
+  const { generateVideo } = await import("../src/features/video/api.ts");
+  const model = "unsloth/FLUX.2-klein-4B:a&b.gguf";
+  await generateDiffusionImage({ prompt: "a sloth" }, undefined, model);
+  await enqueueDiffusionImage({ prompt: "a sloth" }, model);
+  await generateVideo({ prompt: "a sloth" }, model);
+  await generateDiffusionImage({ prompt: "a sloth" }, undefined, null);
+  const named = "?expect_model=unsloth%2FFLUX.2-klein-4B%3Aa%26b.gguf";
+  assert.deepEqual(urls, [
+    `/api/inference/images/generate${named}`,
+    `/api/inference/images/queue${named}`,
+    `/api/inference/video/generate${named}`,
+    "/api/inference/images/generate",
+  ]);
+});

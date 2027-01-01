@@ -4,14 +4,31 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
+import struct
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
 import os
 
 from core.inference.lookup_tables import is_per_layer_embedding
 
 logger = logging.getLogger(__name__)
+
+_SCALAR_CODES = {
+    0: "B",
+    1: "b",
+    2: "H",
+    3: "h",
+    4: "I",
+    5: "i",
+    6: "f",
+    7: "?",
+    10: "Q",
+    11: "q",
+    12: "d",
+}
+_MAX_LAYERS = 1 << 16
 
 _NEMOTRON_H_ARCHS = frozenset({"nemotron_h", "nemotron_h_moe"})
 _UNIFORM_KV_ARCHS = frozenset({"llama", "qwen2", "qwen2moe", "qwen3", "qwen3moe"})
@@ -117,6 +134,83 @@ def split_shard_paths(path: str) -> Optional[list[str]]:
     ]
 
 
+class _HeaderValue:
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def contents(self):
+        return self.value
+
+
+class _HeaderTensor(NamedTuple):
+    name: str
+    n_bytes: int
+
+
+class _HeaderReader:
+    def __init__(self, path: str):
+        from utils.models.gguf_metadata import (
+            iter_gguf_kv,
+            iter_gguf_tensors,
+            read_gguf_counts,
+            read_gguf_string,
+        )
+        from utils.native_parts import gguf_constants
+
+        sizes = gguf_constants().GGML_QUANT_SIZES
+        self.fields: dict[str, _HeaderValue] = {}
+        self.tensors: list[_HeaderTensor] = []
+        names = set()
+        with open(path, "rb") as f:
+            n_tensors, n_kv = read_gguf_counts(f)
+            alignment = 32
+            for key, vtype in iter_gguf_kv(f, n_kv):
+                if vtype == 8:
+                    self.fields[key] = _HeaderValue(
+                        read_gguf_string(f, 1 << 30).decode("utf-8", "replace")
+                    )
+                elif vtype == 9:
+                    at = f.tell()
+                    itype, count = struct.unpack("<IQ", f.read(12))
+                    code = _SCALAR_CODES.get(itype)
+                    if code is None or count > _MAX_LAYERS:
+                        # A vocabulary or a chat list: iter_gguf_kv skips it.
+                        f.seek(at)
+                        continue
+                    fmt = f"<{count}{code}"
+                    self.fields[key] = _HeaderValue(
+                        list(struct.unpack(fmt, f.read(struct.calcsize(fmt))))
+                    )
+                elif vtype in _SCALAR_CODES:
+                    fmt = "<" + _SCALAR_CODES[vtype]
+                    value = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
+                    self.fields[key] = _HeaderValue(value)
+                    if key == "general.alignment":
+                        alignment = max(1, int(value))
+            end = 0
+            for (raw, dims, ggml_type), offset in _with_offsets(f, iter_gguf_tensors(f, n_tensors)):
+                block, size = sizes[ggml_type]
+                n_bytes = math.prod(dims) * size // block
+                name = raw.decode("utf-8", "replace")
+                if name in names:
+                    raise ValueError(f"tensor {name} is there twice")
+                names.add(name)
+                self.tensors.append(_HeaderTensor(name, n_bytes))
+                end = max(end, offset + n_bytes)
+            data = -(-f.tell() // alignment) * alignment
+        if self.tensors and data + end > os.path.getsize(path):
+            raise ValueError("GGUF tensor data is cut off")
+
+
+def _with_offsets(f, tensors):
+    for tensor in tensors:
+        # The offset is the last field of the entry that was just read.
+        f.seek(-8, 1)
+        yield tensor, struct.unpack("<Q", f.read(8))[0]
+
+
 def layout_from_gguf(
     path: str,
     *,
@@ -125,43 +219,17 @@ def layout_from_gguf(
 ) -> ModelLayout:
     """Never raises; may return an incomplete layout. all_shards needs every shard; files (path first) names the set."""
     try:
-        import struct
-
-        import numpy as np
-        from gguf import GGUFEndian, GGUFReader, GGUFValueType
-
-        class _LayoutReader(GGUFReader):
-            # GGUFReader makes a numpy view per array element, slow for a vocabulary.
-            def _get_field_parts(self, orig_offs, raw_type):
-                if raw_type != GGUFValueType.ARRAY:
-                    return super()._get_field_parts(orig_offs, raw_type)
-                raw_itype = self._get(orig_offs, np.uint32)
-                alen = self._get(orig_offs + 4, np.uint64)
-                itype = GGUFValueType(raw_itype[0])
-                types = [GGUFValueType.ARRAY, itype]
-                nptype = self.gguf_scalar_to_np.get(itype)
-                if nptype is not None:
-                    items = self._get(orig_offs + 12, nptype, alen[0])
-                    return 12 + int(items.nbytes), [raw_itype, alen, items], [2], types
-                if itype != GGUFValueType.STRING:
-                    return super()._get_field_parts(orig_offs, raw_type)
-                length = struct.Struct("<Q" if self.endianess == GGUFEndian.LITTLE else ">Q")
-                offs = orig_offs + 12
-                for _ in range(int(alen[0])):
-                    offs += 8 + length.unpack_from(self.data, offs)[0]
-                return offs - orig_offs, [raw_itype, alen], [], types
-
-        readers = [_LayoutReader(path)]
+        readers = [_HeaderReader(path)]
         if all_shards and files:
             return _layout_from_readers(
-                readers + [_LayoutReader(p) for p in files[1:]], complete = True
+                readers + [_HeaderReader(p) for p in files[1:]], complete = True
             )
         if all_shards and int(_field(readers[0], "split.count") or 0) > 1:
             shards = split_shard_paths(path)
             if not shards or not all(os.path.isfile(p) for p in shards):
                 logger.debug("offload layout: split %s is missing a shard", path)
                 return ModelLayout()
-            readers = [_LayoutReader(p) for p in shards]
+            readers = [_HeaderReader(p) for p in shards]
     except Exception as exc:
         logger.debug("offload layout: cannot read %s (%s)", path, exc)
         return ModelLayout()

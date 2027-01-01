@@ -28,6 +28,7 @@ def _run_worker(
     per_device,
     *extra,
     env_extra = None,
+    world = 2,
 ):
     env = dict(
         os.environ,
@@ -58,7 +59,7 @@ def _run_worker(
             "-m",
             "torch.distributed.run",
             "--nproc-per-node",
-            "2",
+            str(world),
             "--master-port",
             str(_free_port()),
             WORKER,
@@ -110,6 +111,12 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
                 failures.append(
                     ("rewards/reward/std", step, peer, got["reward_func_std"], want_std)
                 )
+        for peer, got in (("rank 0", sa), ("rank 1", sb)):
+            # The completion table holds each answer of this step once, with the reward it was given.
+            if got["table"][0] != sa["asked"] or len(got["table"][1]) != per_device:
+                failures.append(("completion table", step, peer, got["table"], sa["asked"]))
+            if got["table_rewards"] != pytest.approx(draw["scores"], rel = 1e-5):
+                failures.append(("table rewards", step, peer, got["table_rewards"], draw["scores"]))
         seen += sum(draw["tokens"])
         for peer, got in (("rank 0", sa), ("rank 1", sb)):
             if got["tokens_seen"] != seen:
@@ -118,6 +125,29 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         if got["total_batch"] != per_device:
             failures.append(("get_total_train_batch_size", peer, got["total_batch"], per_device))
     assert not failures, failures
+
+
+def test_cp_grpo_completion_table_keeps_every_replica_once(tmp_path):
+    for name in ("trl", "datasets", "torch"):
+        pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+    if not _trl_has_split_generate():
+        pytest.skip("GRPO context parallelism needs TRL >= 0.24")
+    proc = _run_worker(tmp_path, 2, world = 4)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
+    ranks = [
+        json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
+        for rank in range(4)
+    ]
+    first, second = ranks[0], ranks[2]
+    for step in range(2):
+        asked = [run["steps"][step]["asked"] for run in ranks]
+        assert asked[0] == asked[1] != asked[2] == asked[3], asked
+        scores = first["draws"][step]["scores"] + second["draws"][step]["scores"]
+        for run in ranks:
+            got = run["steps"][step]
+            assert got["table"][0] == asked[0] + asked[2], (step, got["table"], asked)
+            assert len(got["table"][1]) == len(scores)
+            assert got["table_rewards"] == pytest.approx(scores, rel = 1e-5)
 
 
 def test_cp_grpo_num_iterations_keeps_the_stored_old_logps(tmp_path):

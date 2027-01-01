@@ -11,7 +11,7 @@ import os
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
+from pydantic import ConfigDict, Field, FiniteFloat, ValidationError
 
 from core.inference.mcp_client import call_tool_sync
 from integrations.editor_preview.thread_scope import thread_scope
@@ -19,6 +19,7 @@ from models.mcp_servers import McpServerProbeResult
 from state.tool_policy import get_tool_policy
 from utils.account_context import current_account
 from utils.host_policy import loopback_bind_active, tunnel_connector_active
+from utils.lazy_model import BaseModel
 
 ADDRESS = "builtin:hosted-unreal"
 ORIGIN = "http://127.0.0.1:8000"

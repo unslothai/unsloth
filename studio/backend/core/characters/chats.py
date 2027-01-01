@@ -11,6 +11,7 @@ from typing import Optional
 
 from core.characters.cards import MAX_FIELD_CHARS, MAX_GREETINGS, assistant_config, card_data
 from storage import characters_db as db
+from storage import studio_db
 from storage.studio_db import now_ms
 from utils.reasoning_levels import closest_effort
 
@@ -239,6 +240,9 @@ def create_character_chat(
             ],
         }
         return {**opened, "scene": scene, "chatSettings": chat_settings, "messages": messages}
+    if project_id is None and assistant:
+        saved = assistant.get("projectId")
+        project_id = saved if saved and studio_db.get_chat_project(saved) else None
     db.create_character_chat(
         thread = {
             "id": thread_id,

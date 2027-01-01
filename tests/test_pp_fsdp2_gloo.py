@@ -261,11 +261,11 @@ def _case_compose(
         losses.append(float(loss))
     moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
     if arch in MOE_ARCHS:
-        # Turned on after the split (TRL >= 1.x does): refused, as pp does not carry it on a dp x pp mesh.
-        inner = pp.ctx.uncarried_moe
-        inner.config.output_router_logits, inner.router_aux_loss_coef = True, 0.01
-        moe["refused"] = _raised(lambda: ppn._refuse_uncarried_router_aux(pp.ctx, {}))
-        inner.config.output_router_logits, inner.router_aux_loss_coef = False, 0.0
+        owner = pp.ctx.moe.owner
+        owner.config.output_router_logits, owner.router_aux_loss_coef = True, 0.01
+        on = float(pp.eval_loss(ids[mine], labels[mine]))
+        owner.config.output_router_logits, owner.router_aux_loss_coef = False, 0.0
+        moe["with_router_loss"] = on - float(pp.eval_loss(ids[mine], labels[mine]))
     pp.save_adapter(os.path.join(tmp, "pp"))
     dist.barrier()
     placements = {
@@ -443,7 +443,35 @@ def _case_eval_mid_accumulation(
     return {"once": once, "kept": kept, "twice": grads()}
 
 
+def _case_one_rank_cannot_select(rank, world, tmp):
+    import peft
+    from torch.distributed.device_mesh import init_device_mesh
+
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "tp"))
+    model = build(*ALL_ARCHS["llama"])
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    first, again = os.path.join(tmp, "first"), os.path.join(tmp, "again")
+    pp.save_adapter(first)
+    select = peft.get_peft_model_state_dict
+
+    def broken(*args, **kwargs):
+        raise MemoryError("no room")
+
+    if rank == 3:
+        peft.get_peft_model_state_dict = broken
+    refused = _raised(lambda: pp.save_adapter(os.path.join(tmp, "failed")))
+    peft.get_peft_model_state_dict = select
+    pp.save_adapter(again)
+    torch.distributed.barrier()
+    files = [
+        open(os.path.join(d, "adapter_model.safetensors"), "rb").read() for d in (first, again)
+    ]
+    return refused is not None, files[0] == files[1]
+
+
 CASES = {
+    "one_rank_cannot_select": _case_one_rank_cannot_select,
     "compose": _case_compose,
     "scaler": _case_scaler,
     "order": _case_order_refusals,
@@ -631,13 +659,13 @@ def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
 
 
 def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
-    """Split for pp x dp, an aux-off MoE carries nothing and refuses aux being turned on later."""
+    """Split for pp x dp with the router loss off, and turned on later: the stages carry it."""
     dims = {"pp": 2, "dp": 2}
     results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
     _check(results, dims)
     for rank, res in enumerate(results):
-        assert res["moe"]["ctx_moe"] is False and res["moe"]["guarded"] is True, (rank, res["moe"])
-        assert "pp-only mesh" in (res["moe"]["refused"] or ""), (rank, res["moe"])
+        assert res["moe"]["ctx_moe"] is True and res["moe"]["guarded"] is False, (rank, res["moe"])
+        assert res["moe"]["with_router_loss"] > 1e-3, (rank, res["moe"])
 
 
 def test_pp2_x_fsdp2_dp2_1f1b_sharded_layout_matches_one_process():
@@ -664,6 +692,10 @@ def test_pp2_x_tp2_matches_one_process(arch):
 def test_pp2_x_size_one_dp_or_tp_matches_one_process(other):
     dims = {"pp": 2, other: 1}
     _check(_spawn("compose", world = 2, arch = "llama", dims = dims), dims)
+
+
+def test_pp2_x_tp2_a_rank_that_cannot_save_stops_every_rank():
+    assert _spawn("one_rank_cannot_select", 4) == [(True, True)] * 4
 
 
 def test_pp2_x_dp2_x_tp2_matches_one_process():

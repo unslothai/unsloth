@@ -20,6 +20,9 @@ on:
       - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
+      - 'studio/backend/tests/test_diffusion_zimage_text_length.py'
+      - 'studio/backend/tests/test_generation_gallery_availability.py'
+      - 'studio/backend/routes/gallery_write.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -30,6 +33,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_layer_split.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
@@ -52,6 +56,9 @@ on:
       - 'studio/backend/tests/test_diffusion_load_stop_quantize.py'
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
+      - 'studio/backend/tests/test_diffusion_zimage_text_length.py'
+      - 'studio/backend/tests/test_generation_gallery_availability.py'
+      - 'studio/backend/routes/gallery_write.py'
       - 'studio/backend/core/inference/**'
       - 'studio/backend/requirements/diffusers-*.txt'
       - 'studio/backend/requirements/studio.txt'
@@ -62,6 +69,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_layer_split.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
@@ -77,6 +85,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   seam-guard:
@@ -163,6 +175,12 @@ jobs:
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
 
+      - name: A tiny Z-Image pipeline keeps long prompts and refuses a gallery folder whose drive is away
+        working-directory: studio/backend
+        env:
+          UNSLOTH_TINY_Z_IMAGE_REQUIRE: '1'
+        run: python -m pytest tests/test_diffusion_zimage_text_length.py tests/test_generation_gallery_availability.py -q -rxXs --tb=short --timeout=600
+
       # Last: diffusers' group offloading needs the accelerate the Ideogram step installs.
       - name: MiniMax-H3 Stop during prompt and reference encoding
         working-directory: studio/backend
@@ -179,6 +197,15 @@ jobs:
         run: |
           python -m pip install torchao
           python -m pytest tests/test_diffusion_load_stop_quantize.py tests/test_diffusion_te_fp32.py -q -rxXs --tb=short --timeout=600
+
+      - name: Denoisers split between two cards pass block results straight on
+        working-directory: studio/backend
+        env:
+          UNSLOTH_LAYER_SPLIT_REQUIRE_DIFFUSERS: '1'
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torchvision \
+            "torch==$(python -c 'import torch; print(torch.__version__)')"
+          python -m pytest tests/test_diffusion_layer_split.py -q -rxXs --tb=short --timeout=600
 
   seam-matrix-full:
     if: github.event_name != 'pull_request'

@@ -28,6 +28,7 @@ export interface FormSettings {
   guidance: number;
   width?: number;
   height?: number;
+  fromLora?: boolean;
 }
 
 export interface ModelSettings {

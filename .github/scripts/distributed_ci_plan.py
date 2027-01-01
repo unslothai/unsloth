@@ -11,6 +11,7 @@ import builtins
 import collections
 import contextlib
 import fnmatch
+import functools
 import glob
 import gzip
 import hashlib
@@ -83,8 +84,13 @@ class Everything(Exception):
     """The change can affect any test."""
 
 
-def units(source: str, layout = None) -> dict:
-    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement"""
+def units(
+    source: str,
+    layout = None,
+    harmless = None,
+) -> dict:
+    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement.
+    With harmless, a: an attribute of a class body; b: the rest of it, without its methods' names."""
     out, place = {}, []
     ready = {
         *dir(builtins),
@@ -93,6 +99,8 @@ def units(source: str, layout = None) -> dict:
     }
 
     def known(rule, n):
+        if harmless is not None and harmless(rule, n):
+            return True
         used = {
             x.id for x in ast.walk(n) if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Load)
         }
@@ -170,6 +178,20 @@ def units(source: str, layout = None) -> dict:
         for x in (*n.decorator_list, *n.bases, *n.keywords, *_without_docstring(n.body)):
             walk(x, parts, names, name + ".")
         put("c:" + name, parts, names)
+        if harmless is not None:
+            whole, names = ["class"], set()
+            fields = [d for d in n.decorator_list if not known(_pure_decorator, d)]
+            fields += [b for b in n.bases if not known(_plain_base, b)]
+            for x in (*n.decorator_list, *n.bases, *n.keywords, *_without_docstring(n.body)):
+                bound = _binds(x) if not fields and not n.decorator_list else ()
+                if bound:
+                    parts, used = [], set()
+                    walk(x, parts, used, name + ".")
+                    for attribute in bound:
+                        put(f"a:{name}.{attribute}", parts, used)
+                elif not isinstance(x, (*FUNCTION, ast.ClassDef)):
+                    walk(x, whole, names, name + ".")
+            put("b:" + name, whole, names, ("!fields",) if fields else ())
         parts, names = [], set()
         for x in (n, *(m for m in n.body if isinstance(m, FUNCTION))):
             for d in x.decorator_list:
@@ -177,12 +199,13 @@ def units(source: str, layout = None) -> dict:
                     walk(d, parts, names, name + ".")
             for d in _signature(x, lazy, known) if x is not n else ():
                 walk(d, parts, names, name + ".")
-        bases = (b for b in n.bases if isinstance(b, ast.Constant) or not known(_plain_type, b))
+        decorated = [
+            d for d in n.decorator_list if harmless is None or not known(_pure_decorator, d)
+        ]
+        bases = (b for b in n.bases if isinstance(b, ast.Constant) or not known(_plain_base, b))
         for x in (*bases, *n.keywords, *_without_docstring(n.body)):
             # A class decorator such as dataclass reads the body, so its statements count.
-            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (
-                n.decorator_list or not known(_pure, x)
-            ):
+            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (decorated or not known(_pure, x)):
                 walk(x, parts, names, name + ".")
         if parts:
             put("s:!class " + name, parts, names)
@@ -432,6 +455,10 @@ def _plain_type(n) -> bool:
     return _builtin(n) or isinstance(n, ast.Constant)
 
 
+def _plain_base(n) -> bool:
+    return _plain_type(n)
+
+
 def _pure_decorator(d) -> bool:
     if isinstance(d, ast.Call) and ast.unparse(d.func) == "functools.lru_cache" and not d.args:
         sizes = [k.value for k in d.keywords if k.arg == "maxsize"]
@@ -474,10 +501,44 @@ def _binds(n) -> tuple:
     return (target.id,) if constant else ()
 
 
+class Layout:
+    folders = ("unsloth/", "tests/")
+    conftest = "tests/conftest.py"
+    helpers = ("tests/_",)
+    kinds = ()
+    own_errors = False
+    harmless_at_load = None
+
+    def source(self, path: str) -> bool:
+        return path.startswith("unsloth/")
+
+    def test(self, path: str) -> bool:
+        return path.startswith("tests/")
+
+    def loads(self, word: str) -> bool:
+        return True
+
+    def recorded(self, path: str) -> bool:
+        return self.source(path)
+
+    def moved(self, path: str, record) -> set:
+        if path.startswith(EVERYTHING):
+            raise Everything(f"{path}, merged after the record")
+        return _loaders(path, record)
+
+    def select(self, *change, suite: str) -> set:
+        return select(*change, suite)
+
+
 class Git:
-    def __init__(self, repo = None):
+    def __init__(
+        self,
+        repo = None,
+        layout = None,
+    ):
         self.repo, self._units, self._names, self._trees = str(repo or REPO), {}, {}, {}
-        self._words = {}
+        self.layout = layout or Layout()
+        self._words, self._batch = {}, None
 
     def run(self, *args: str) -> str:
         return subprocess.run(
@@ -488,10 +549,24 @@ class Git:
             errors = "replace",
         ).stdout
 
+    def text(self, blob: str) -> str:
+        if self._batch is None:
+            self._batch = subprocess.Popen(
+                ["git", "-C", self.repo, "cat-file", "--batch"],
+                stdin = subprocess.PIPE,
+                stdout = subprocess.PIPE,
+            )
+        self._batch.stdin.write(f"{blob}\n".encode())
+        self._batch.stdin.flush()
+        found, kind, size = self._batch.stdout.readline().split()
+        text = self._batch.stdout.read(int(size) + 1)[:-1]
+        if found.decode() != blob or kind != b"blob" or len(text) != int(size):
+            raise RuntimeError(f"git cat-file: {blob}")
+        return text.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
     def tree(self, commit: str) -> dict:
-        """{path: blob} of unsloth/ and tests/."""
         if commit not in self._trees:
-            rows = self.run("ls-tree", "-r", "-z", commit, "unsloth/", "tests/").split("\0")
+            rows = self.run("ls-tree", "-r", "-z", commit, *self.layout.folders).split("\0")
             self._trees[commit] = {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
         return self._trees[commit]
 
@@ -502,21 +577,21 @@ class Git:
         if blob is None:
             return {}
         if blob not in self._units:
-            self._units[blob] = units(self.run("cat-file", "blob", blob))
+            self._units[blob] = units(self.text(blob), harmless = self.layout.harmless_at_load)
         return self._units[blob]
 
     def moved(self, before: str, after: str) -> bool:
         """Whether module statements in both versions changed order or moved under another if / try."""
         old, new = [], []
         for blob, layout in ((before, old), (after, new)):
-            units(self.run("cat-file", "blob", blob), layout)
+            units(self.text(blob), layout, self.layout.harmless_at_load)
         both = {key for key, _ in old} & {key for key, _ in new}
         return [x for x in old if x[0] in both] != [x for x in new if x[0] in both]
 
     def words(self, blob: str) -> set:
         """The words of a file of tests/; another test file only where it is imported or a string."""
         if blob not in self._words:
-            text = self.run("cat-file", "blob", blob)
+            text = self.text(blob)
             words = {word for word in re.findall(r"\w+", text) if not word.startswith("test_")}
             self._words[blob] = words.union(*map(re.compile(r"\w+").findall, LOADED.findall(text)))
         return self._words[blob]
@@ -549,8 +624,9 @@ class Record:
             words,
             {},
         )
+        self.seconds = {name: record["seconds"] for name, record in data["files"].items()}
         table = data["names"]
-        kinds = ("ran", "modules", "reads", "lists", "source", "programs")
+        kinds = ("ran", "modules", "reads", "lists", "source", "programs", "called")
         for kind in (*kinds, "imported"):
             setattr(self, kind, collections.defaultdict(set))
         for name, record in data["files"].items():
@@ -580,6 +656,7 @@ class Record:
         for path, tests in self.modules.items():
             self.of_module[path] |= tests
         # A function that runs while its module loads was recorded only for the first test file in the process.
+        self.at_load = {table[i] for functions in data["loads"].values() for i in functions}
         for path, functions in data["loads"].items():
             for i in functions:
                 self.ran[table[i]] |= self.of_module[path]
@@ -613,6 +690,7 @@ def _bound(units: dict) -> set:
     return names | {key[2:] for key in units if key[0] in "fc" and "." not in key}
 
 
+@functools.lru_cache(maxsize = None)
 def _module(path: str) -> str:
     return Path(path).parent.name if path.endswith("/__init__.py") else Path(path).stem
 
@@ -705,7 +783,7 @@ def select(
         elif path in record.of_module:
             tests |= record.of_module[path] | record.named(_module(path), path)
     # What a program the test starts on the checkout reads (git, a shell, a linter) is not recorded.
-    tests |= set().union(*record.programs.values())
+    tests |= set().union(*(ran for name, ran in record.programs.items() if name != "python -S"))
     if not queue and not names:
         return tests
     # Functions merged after the record may call what this change touches, and no test is known to run them.
@@ -838,20 +916,20 @@ def select(
 
 def _with_helpers(git: Git, commit: str, record: Record) -> None:
     """Adds to each test file's words those of the tests/ helpers it takes, transitively."""
-    files, of = collections.defaultdict(list), git.tree(commit)
+    files, of, layout = collections.defaultdict(list), git.tree(commit), git.layout
     for path, blob in of.items():
-        if path.startswith("tests/") and path.endswith(".py"):
+        if layout.test(path) and path.endswith(".py"):
             files[_module(path)].append(blob)
 
     def spread(path, helper):
         words, seen = set(git.words(of[path])) if path in of else set(), set()
         todo, taken = words, {of.get(path)}
         while todo:
-            for stem in [w for w in todo if w in files and w not in seen and helper(w)]:
+            for stem in [w for w in files.keys() & todo if w not in seen and helper(w)]:
                 seen.add(stem)
                 words |= set().union(*(git.words(blob) for blob in files[stem]))
                 taken.update(files[stem])
-            todo = {w for w in words if w in files and w not in seen and helper(w)}
+            todo = {w for w in files.keys() & words if w not in seen and helper(w)}
         return words, taken - {None}
 
     record.own, record.takes = dict(record.words), {}
@@ -859,8 +937,9 @@ def _with_helpers(git: Git, commit: str, record: Record) -> None:
         words, record.takes[test] = spread(test.rpartition(":")[2], lambda _: True)
         record.words[test] = record.words[test] | words
     record.texts = {blob: git.words(blob) for blob in set().union(*record.takes.values())}
-    own = {_module(path) for path in of if path.startswith("tests/_")}
-    record.conftest = spread("tests/conftest.py", own.__contains__)[0]
+    own = {_module(path) for path in of if path.startswith(layout.helpers)}
+    words = spread(layout.conftest, own.__contains__)[0]
+    record.conftest = {word for word in words if layout.loads(word)}
 
 
 def _loaders(changed: str, record: Record) -> set:
@@ -1032,6 +1111,22 @@ def pack_files(
     ]
 
 
+def affected(data: dict, git: Git, current: dict, base: str, head: str, suite: str) -> tuple:
+    of = git.tree(head)
+    text = {path: set(re.findall(r"\w+", git.text(of[path]))) for path in set(current.values())}
+    record = Record(data, {name: text[path] for name, path in current.items()})
+    moved = {
+        path
+        for path, blob in data["blobs"].items()
+        if git.layout.test(path) and of.get(path) != blob
+    }
+    stale = {name for name, path in current.items() if name not in record.files or path in moved}
+    tests = git.layout.select(git, base, head, record, suite = suite)
+    for path in moved:
+        stale |= git.layout.moved(path, record)
+    return tests, stale
+
+
 def plan(
     event: str,
     record_path: str,
@@ -1060,31 +1155,15 @@ def plan(
     if data.get("format") != FORMAT or age > OLDEST_DAYS:
         print(f"record of format {data.get('format')}, {age:.1f} days old", file = sys.stderr)
         return everything
-    git, legs = Git(), shards(suite)
+    legs = shards(suite)
     current = {
         prefix + path: path
         for leg, prefix in (("main", ""), ("floor", "floor:"))
         for entry in legs.get(leg, ())
         for path in entry["files"]
     }
-    text = {
-        path: set(re.findall(r"\w+", (REPO / path).read_text(encoding = "utf-8")))
-        for path in set(current.values())
-    }
-    record = Record(data, {name: text[path] for name, path in current.items()})
-    now = git.tree(head)
-    moved = {
-        path
-        for path, blob in data["blobs"].items()
-        if path.startswith("tests/") and now.get(path) != blob
-    }
-    stale = {name for name, path in current.items() if name not in record.files or path in moved}
     try:
-        tests = select(git, base, head, record, suite)
-        for path in moved:
-            if path.startswith(EVERYTHING):
-                raise Everything(f"{path}, merged after the record")
-            stale |= _loaders(path, record)
+        tests, stale = affected(data, Git(), current, base, head, suite)
     except Everything as e:
         print(f"every test: {e}", file = sys.stderr)
         return everything
@@ -1117,7 +1196,11 @@ def plan(
     return {"all": "false", "jobs": json.dumps(jobs), "floor": json.dumps(pinned)}
 
 
-def merge(folder: str, out: str) -> None:
+def merge(
+    folder: str,
+    out: str,
+    layout = None,
+) -> None:
     """A test file counts only when all of it ran and passed in every part, in jobs whose recorder had no error."""
     packs = []
     for path in sorted(glob.glob(f"{folder}/**/*.json.gz", recursive = True)):
@@ -1132,7 +1215,8 @@ def merge(folder: str, out: str) -> None:
         return names[name]
 
     files, seen, bad = {}, collections.Counter(), set()
-    kinds = ("ran", "modules", "reads", "lists", "source", "programs", "imports")
+    git = Git(layout = layout)
+    kinds = ("ran", "modules", "reads", "lists", "source", "programs", *git.layout.kinds, "imports")
     for p in packs:
         prefix = "floor:" if p["leg"] == "floor" else ""
         parts = int(p["part"].partition("/")[2] or 1)
@@ -1144,7 +1228,12 @@ def merge(folder: str, out: str) -> None:
             loads.setdefault(module, set()).update(map(index, functions))
         for path, r in p["files"].items():
             name = "-" if path == "-" else prefix + path
-            if p["errors"] or r["failed"] or r["done"] != r["tests"]:
+            errors = p["errors"]
+            if (
+                git.layout.own_errors
+            ):  # a sandboxed child process may not start it, nor know its test
+                errors = [e for e in r["errors"] if path != "-" or not e.startswith("start: ")]
+            if errors or r["failed"] or r["done"] != r["tests"]:
                 bad.add(name)
             mine = files.setdefault(name, {**{k: set() for k in kinds}, "seconds": 0})
             mine["seconds"] += r["seconds"]
@@ -1153,7 +1242,6 @@ def merge(folder: str, out: str) -> None:
     whole = {n for n, share in seen.items() if abs(share - 1) < 1e-6} - bad
     keep = {n: r for n, r in files.items() if n in whole or n == "-"}
     number = {i: str(k) for k, i in enumerate(sorted(imports))}
-    git = Git()
     tree = git.tree("HEAD")
     data = {
         "format": FORMAT,
@@ -1174,7 +1262,7 @@ def merge(folder: str, out: str) -> None:
         "units": {
             p: {k: u[0] for k, u in git.units(b).items()}
             for p, b in tree.items()
-            if p.startswith("unsloth/") and p.endswith(".py")
+            if git.layout.recorded(p) and p.endswith(".py")
         },
     }
     with gzip.open(out, "wt", encoding = "utf-8") as f:

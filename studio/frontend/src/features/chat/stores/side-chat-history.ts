@@ -510,6 +510,19 @@ export function bindSideChatTab(tabId: string, sessionId: string | null): void {
   });
 }
 
+export function clearSideChatMessages(tabId: string, clear: () => void): void {
+  const id = useSideChatHistory.getState().open[tabId];
+  if (!id) return clear();
+  bindSideChatTab(tabId, null);
+  try {
+    clear();
+  } catch (error) {
+    bindSideChatTab(tabId, id);
+    throw error;
+  }
+  deleteSideChat(id);
+}
+
 const lastShown = new Map<string, string>();
 
 export function releaseSideChatTab(tabId: string): void {

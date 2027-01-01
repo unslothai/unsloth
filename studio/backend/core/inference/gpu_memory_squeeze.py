@@ -27,6 +27,8 @@ _INSTANCE = re.compile(r"pid_(\d+)_luid_(0x[0-9a-f]+_0x[0-9a-f]+)", re.IGNORECAS
 class CardUse:
     server_shared: int
     others_dedicated: int
+    server_dedicated: int = 0
+    own_dedicated: int = 0
 
 
 def should_watch(
@@ -34,14 +36,17 @@ def should_watch(
     platform: str,
     backends: Iterable[str],
     cpu_only: bool = False,
+    unified: bool = False,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     value = str((os.environ if env is None else env).get(SQUEEZE_NOTICE_ENV) or "")
     if value.strip().lower() in ("0", "off", "false", "no"):
         return False
-    backends = frozenset(backends)
     return (
-        platform.startswith("win") and not cpu_only and "cuda" in backends and "hip" not in backends
+        platform.startswith("win")
+        and not cpu_only
+        and not unified
+        and not {"cuda", "hip", "vulkan"}.isdisjoint(backends)
     )
 
 
@@ -66,15 +71,21 @@ def card_use(
     if not cards:
         return None
     own = {server_pid, *own_pids}
+
+    def on(pids_wanted: Callable[[int], bool]) -> int:
+        return sum(
+            used for (pid, luid), used in on_card.items() if luid in cards and pids_wanted(pid)
+        )
+
     return CardUse(
         server_shared = sum(
             used
             for (pid, luid), used in _by_process(shared).items()
             if pid == server_pid and luid in cards
         ),
-        others_dedicated = sum(
-            used for (pid, luid), used in on_card.items() if pid not in own and luid in cards
-        ),
+        others_dedicated = on(lambda pid: pid not in own),
+        server_dedicated = on(lambda pid: pid == server_pid),
+        own_dedicated = on(lambda pid: pid in own and pid != server_pid),
     )
 
 
@@ -143,7 +154,8 @@ class MemorySqueezeMonitor:
         read_use: Callable[[], Optional[CardUse]],
         read_slots: Callable[[], Any],
         alive: Callable[[], bool],
-        free_mib: Callable[[Sequence[int]], Optional[int]] = lowest_free_mib,
+        # None where only a GPU context of our own could answer (Radeon).
+        free_mib: Optional[Callable[[Sequence[int]], Optional[int]]] = lowest_free_mib,
         interval_s: float = _CHECK_INTERVAL_S,
         hold_s: float = _HOLD_S,
     ):
@@ -157,7 +169,13 @@ class MemorySqueezeMonitor:
         self._stop = threading.Event()
         self._base: Optional[CardUse] = None
         self._busy_checks = 0
-        self.squeezed = False
+        self._was_moved = False
+        self._seen: Optional[str] = None
+        self.cause: Optional[str] = None
+
+    @property
+    def squeezed(self) -> bool:
+        return self.cause is not None
 
     def start(self) -> "MemorySqueezeMonitor":
         threading.Thread(target = self.run, daemon = True, name = "gpu-memory-squeeze").start()
@@ -166,27 +184,40 @@ class MemorySqueezeMonitor:
     def stop(self) -> None:
         self._stop.set()
 
-    def _grown(self, use: CardUse) -> bool:
+    def _find_cause(self, use: CardUse) -> Optional[str]:
         base = self._base or use
         # The lowest reading counts: a program that was there before the load may have ended since.
         self._base = base = CardUse(
             min(base.server_shared, use.server_shared),
             min(base.others_dedicated, use.others_dedicated),
+            max(base.server_dedicated, use.server_dedicated),
+            min(base.own_dedicated, use.own_dedicated),
         )
-        return (
-            use.server_shared - base.server_shared >= _GROWTH_BYTES
-            and use.others_dedicated - base.others_dedicated >= _GROWTH_BYTES
-        )
+        if use.server_shared - base.server_shared < _GROWTH_BYTES:
+            self._was_moved = False
+            return None
+        moved = base.server_dedicated - use.server_dedicated >= _GROWTH_BYTES
+        others = use.others_dedicated - base.others_dedicated
+        own = use.own_dedicated - base.own_dedicated
+        if max(others, own) < _GROWTH_BYTES:
+            return "left_over" if moved and self._was_moved else None
+        self._was_moved = self._was_moved or moved
+        return "own" if own >= others else "other"
+
+    def _card_is_full(self) -> bool:
+        free = self._free_mib(self._gpu_ids) if self._free_mib is not None else None
+        return free is not None and free < _CARD_FULL_FREE_MIB
 
     def step(self) -> None:
         use = self._read_use()
         if use is None:
             raise RuntimeError("no GPU Process Memory counters")
-        if not self._grown(use):
-            self._busy_checks = 0
-            self.squeezed = False
-            return
-        if self.squeezed:
+        cause = self._find_cause(use)
+        if cause != self._seen:
+            self._seen, self._busy_checks = cause, 0
+        if cause is None:
+            self.cause = None
+        if cause == self.cause:
             return
         try:
             busy = is_busy(self._read_slots())
@@ -194,17 +225,19 @@ class MemorySqueezeMonitor:
             busy = False
         if not busy:
             return
-        free = self._free_mib(self._gpu_ids)
-        if free is None or free >= _CARD_FULL_FREE_MIB:
+        if not self._was_moved and not self._card_is_full():
             self._busy_checks = 0
             return
         self._busy_checks += 1
         if self._busy_checks >= self._needed:
-            self.squeezed = True
+            self.cause = cause
             logger.warning(
-                "Another program took graphics memory after the model loaded (%d MiB since then); Windows moved %d MiB "
-                "of the model into system RAM. Set %s=0 to turn this check off.",
-                (use.others_dedicated - self._base.others_dedicated) // _MIB,
+                "%s; Windows keeps %d MiB of the model in system RAM. Set %s=0 to turn this check off.",
+                {
+                    "other": "Another program took graphics memory after the model loaded",
+                    "own": "Another Unsloth model took graphics memory after the model loaded",
+                    "left_over": "The graphics memory is free again, but the model did not move back; reload it",
+                }[cause],
                 (use.server_shared - self._base.server_shared) // _MIB,
                 SQUEEZE_NOTICE_ENV,
             )
@@ -219,7 +252,7 @@ class MemorySqueezeMonitor:
                 failures += 1
                 logger.debug("GPU memory check failed: %s", exc)
                 if failures >= _MAX_READ_FAILURES:
-                    self.squeezed = False
+                    self.cause = None
                     return
             if self._stop.wait(self._interval_s):
                 return

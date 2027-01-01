@@ -9,7 +9,7 @@ import time
 import pytest
 
 from core.inference import gen_stepper
-from core.inference.gen_stepper import ThreadStepper
+from core.inference.gen_stepper import ThreadStepper, close_generator, stepper
 
 _VAR = contextvars.ContextVar("_VAR", default = "unset")
 
@@ -165,3 +165,44 @@ def test_dropping_a_stepper_frees_its_thread_before_the_idle_timeout():
         t.join(max(0.0, deadline - time.monotonic()))
     alive = [t for t in started if t.is_alive()]
     assert not alive, len(alive)
+
+
+def test_stepper_and_close_keep_a_sync_generator_off_the_loop_thread():
+    seen = []
+
+    def gen():
+        try:
+            seen.append(threading.current_thread())
+            yield 1
+            yield 2
+        finally:
+            seen.append(threading.current_thread())
+
+    async def main():
+        stream = gen()
+        assert await stepper(stream)(None) == 1
+        await close_generator(stream)
+
+    asyncio.run(main())
+    assert len(seen) == 2 and threading.main_thread() not in seen
+
+
+def test_stepper_and_close_drive_an_async_generator():
+    closed = []
+
+    async def gen():
+        try:
+            yield 1
+            yield 2
+        finally:
+            closed.append(True)
+
+    async def main():
+        stream = gen()
+        step = stepper(stream)
+        assert await step(None) == 1
+        await close_generator(stream)
+        assert closed == [True]
+        assert await step("end") == "end"
+
+    asyncio.run(main())

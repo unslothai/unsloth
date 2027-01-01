@@ -7,6 +7,7 @@ import types
 import pytest
 import torch
 from torch import nn
+from transformers5_loading import require_core_model_loading
 
 from unsloth.models import gguf_packed as gp
 
@@ -55,6 +56,9 @@ def test_derived_and_non_persistent_buffers_are_not_required():
 
 
 def test_arch_folded_patterns_exempt_buffers(monkeypatch):
+    require_core_model_loading()  # the load hooks need the real module
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
     model = _Model("expert_bias")
     hooks = gp._arch_load_hooks("qwen4exp")
     assert hooks is not None

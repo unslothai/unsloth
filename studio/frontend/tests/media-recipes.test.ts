@@ -138,3 +138,14 @@ test("the loaded model corrects a recipe its name only hinted at, never one its 
     null,
   );
 });
+
+test("a speed LoRA sets its own steps where the model has published settings", () => {
+  publish([{ scope: "video", model: "unsloth/Wan2.2-TI2V-5B-GGUF", steps: 20, guidance: 5 }]);
+  const model = { repoId: "unsloth/Wan2.2-TI2V-5B-GGUF", filename: "Wan2.2-TI2V-5B-Q4_K_M.gguf" };
+  const steps = (reported: { steps: number; guidance: number; fromLora?: boolean }) => {
+    const recipe = recommendedRecipe("video", model, reported);
+    return [recipe.steps, recipe.guidance];
+  };
+  assert.deepEqual(steps({ steps: 4, guidance: 1, fromLora: true }), [4, 1]);
+  assert.deepEqual(steps({ steps: 50, guidance: 5 }), [20, 5]);
+});

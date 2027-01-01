@@ -16,7 +16,9 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "chatExtras.projectSwitcher.loadingRow",
   ],
   folderBrowser: [],
-  messageActions: [],
+  messageActions: [
+    "messageActions.toast.chatDeleted",
+  ],
   notifications: [],
   permissionMenu: [],
   promptQueue: [],
@@ -28,6 +30,7 @@ export const LAZY_SURFACES: Readonly<Record<string, readonly string[]>> = {
     "composerModelPicker.npu",
   ],
   modelConfigPage: [
+    "modelConfigPage.actions.reloadModel",
     "modelConfigPage.batch",
     "modelConfigPage.chatTemplate",
     "modelConfigPage.checkpoints",

@@ -106,6 +106,7 @@ test("an answer cut off while it is read counts as unanswered, and a refusal doe
     new URL("../src/features/video/api.ts", import.meta.url),
     {
       "@/features/auth": { authFetch: async () => response },
+      "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
       "@/lib/format-fastapi-error": { readFastApiError: async () => "no credit" },
       "@/lib/api-base": {},
       "@/lib/model-lifecycle-events": {},

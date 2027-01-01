@@ -41,6 +41,8 @@ permissions:
 
 # Retries only; no integrity check is relaxed.
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   PIP_RETRIES: "10"
   PIP_DEFAULT_TIMEOUT: "60"
   # Disabling HTTP/2 multiplexing mitigates crates.io curl-56 connection resets.
@@ -59,7 +61,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true
@@ -78,6 +80,9 @@ jobs:
             static.crates.io:443
             crates.io:443
             semgrep.dev:443
+            api.osv.dev:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -417,16 +422,18 @@ jobs:
 
       # No Trivy: its action tags were hijacked.
 
-      # Verified secrets only; PRs scan base..head.
       - name: TruffleHog (secrets in diff)
         continue-on-error: true
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71  # v3.100.1
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47  # v3.101.0
         with:
           path: ./
-          base: ${{ github.event.pull_request.base.sha || '' }}
+          base: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           head: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The action's SHA does not pin its image; bump both together.
+          version: 3.101.0@sha256:690ced359cf0dbb746e191ec3e418e0624aeb7af919944128137ce5220e0bdbf
           # The action already passes --no-update; repeating it is an error.
-          extra_args: --only-verified
+          # Egress is blocked, so most checks end as `unknown`; --only-verified would hide those leaks.
+          extra_args: --results=verified,unknown --log-level=2
 
       - name: Generate CycloneDX SBOM
         continue-on-error: true
@@ -592,7 +599,7 @@ jobs:
             files: 'audio-torch280'
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true
@@ -753,7 +760,7 @@ jobs:
     needs: []
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true
@@ -815,7 +822,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: audit
           disable-sudo: true

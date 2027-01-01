@@ -37,6 +37,7 @@ import {
 import {
   deleteGalleryImage,
   fetchGalleryObjectUrl,
+  galleryThumbnailUrl,
   getGallery,
   setGalleryImageFlags,
 } from "@/features/images/api";
@@ -309,7 +310,7 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
         try {
           if (isImages || kind === "videos") {
             const { url, bytes } = isImages
-              ? await fetchGalleryObjectUrl(row.url)
+              ? await fetchGalleryObjectUrl(galleryThumbnailUrl(row.url))
               : await videoThumbnailQueue.run(() =>
                   fetchGalleryVideoThumbnail(row.id),
                 );
@@ -404,9 +405,9 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
     mutations.current += 1;
     pendingMutations.current += 1;
     try {
-      if (isImages) await deleteGalleryImage(row.id);
-      else if (isAudio) await deleteAudioClip(row.id);
-      else await deleteGalleryVideo(row.id);
+      if (isImages) await deleteGalleryImage(row.id, false, "archive");
+      else if (isAudio) await deleteAudioClip(row.id, "archive");
+      else await deleteGalleryVideo(row.id, false, "archive");
       dropRow(row.id);
       pendingMutations.current -= 1;
       return true;

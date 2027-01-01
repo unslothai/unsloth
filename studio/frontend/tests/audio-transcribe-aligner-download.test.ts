@@ -83,7 +83,7 @@ test("only a timestamped Transcribe waits for the aligner download", () => {
   );
   assert.match(
     page,
-    /const alignerBlocks =\s*!transcribeConnection &&\s*alignerDownload\.staging &&\s*transcribeOptions\.request\.timestamps;\s*const transcribeBlocker: GenerateBlocker \| null = alignerBlocks\s*\?\s*\{ reason: "Downloading the timing aligner…" \}/,
+    /const alignerBlocks =\s*!transcribeConnection &&\s*alignerDownload\.staging &&\s*transcribeOptions\.request\.timestamps;\s*const transcribeBlocker: GenerateBlocker \| null = alignerBlocks\s*\?\s*\{ reason: "Downloading what the times for subtitles need…" \}/,
   );
   // The run must read the page at download end, and only start while it still shows.
   assert.match(
@@ -92,11 +92,11 @@ test("only a timestamped Transcribe waits for the aligner download", () => {
   );
   assert.match(
     page,
-    /alignerDownload\.runWithAligner\(transcribeOptions\.request\.timestamps, \(\) => \{[\s\S]*?!activeRef\.current \|\|\s*modeRef\.current !== "transcribe" \|\|\s*useAudioTranscribeStore\.getState\(\)\.source\?\.id !== source\.id \|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;[\s\S]*?startTranscriptionRef\.current\(source\);/,
+    /alignerDownload\.runWithAligner\(transcribeOptions\.request\.timestamps, \(\) => \{[\s\S]*?modeRef\.current !== "transcribe" \|\|\s*useAudioTranscribeStore\.getState\(\)\.source\?\.id !== source\.id \|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;[\s\S]*?startTranscriptionRef\.current\(source\);/,
   );
   assert.match(
     page,
-    /if \(busyRef\.current !== null\) \{\s*toast\.info\("The timing aligner is ready"[\s\S]*?return;\s*\}\s*startTranscriptionRef\.current\(source\);/,
+    /if \(!activeRef\.current \|\| busyRef\.current !== null\) \{\s*toast\.info\("Times for subtitles are ready"[\s\S]*?return;\s*\}\s*startTranscriptionRef\.current\(source\);/,
   );
 });
 
@@ -114,5 +114,5 @@ test("a session reset drops a staged plan so Transcribe is not left blocked", ()
   const hook = readSrc("features/audio/hooks/use-aligner-download.ts");
   assert.match(hook, /onReset: \(\) => \{\s*pendingRun\.current = null;\s*\}/);
   const slot = readSrc("features/audio/hooks/use-audio-model-slot.ts");
-  assert.match(slot, /onReset: invalidatePendingStagedTts,/);
+  assert.match(slot, /onReset: forgetStagedTts,/);
 });

@@ -48,6 +48,10 @@ RATE_LIMITED_ERROR = "Cloudflare rate limited the request"
 _PUBLIC_PROBE_TIMEOUT = 90.0
 _PUBLIC_PROBE_ATTEMPT_TIMEOUT = 5.0
 _PUBLIC_PROBE_RETRY_DELAY = 1.0
+# Cloudflare can need many minutes to publish a new name (cloudflare/cloudflared#1835).
+ADDRESS_WAIT = 30 * 60.0
+_ADDRESS_POLL_DELAY = 10.0
+_ADDRESS_MAX_UNREACHABLE = 6
 
 # Resolve via DoH first: an early OS lookup negative-caches the NXDOMAIN for up to 30 min.
 _DNS_POLL_DELAY = 2.0
@@ -311,10 +315,19 @@ def ensure_cloudflared() -> Optional[str]:
         return None
 
 
-def _wait_for_dns(host: str, deadline: float) -> None:
+def _name_exists(host: str) -> bool:
     import json
     import urllib.request
 
+    req = urllib.request.Request(
+        _DOH_URL.format(host = host),
+        headers = {"Accept": "application/dns-json", "User-Agent": "unsloth-studio"},
+    )
+    with urllib.request.urlopen(req, timeout = 5) as response:
+        return bool(json.loads(response.read(65536)).get("Answer"))
+
+
+def _wait_for_dns(host: str, deadline: float) -> None:
     now = time.monotonic()
     deadline = min(deadline, now + _DNS_WAIT_MAX)
     if deadline > now:
@@ -323,12 +336,7 @@ def _wait_for_dns(host: str, deadline: float) -> None:
     while True:
         answered = False
         try:
-            req = urllib.request.Request(
-                _DOH_URL.format(host = host),
-                headers = {"Accept": "application/dns-json", "User-Agent": "unsloth-studio"},
-            )
-            with urllib.request.urlopen(req, timeout = 5) as response:
-                answered = bool(json.loads(response.read(65536)).get("Answer"))
+            answered = _name_exists(host)
             errors = 0
         except Exception:
             errors += 1
@@ -428,9 +436,37 @@ def _verify_through_edge(host: str, deadline: float) -> bool:
         time.sleep(min(_EDGE_PROBE_RETRY_DELAY, remaining))
 
 
-def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
-    import json
+def _probe_hostname(url: str) -> Tuple[Optional[bool], str]:
+    import urllib.error
     import urllib.request
+    try:
+        req = urllib.request.Request(
+            f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}", headers = {"User-Agent": "unsloth-studio"}
+        )
+        with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
+            body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+        if _is_studio_health(body):
+            return True, ""
+        return False, f"HTTP {response.status} without Studio's health reply"
+    except Exception as exc:
+        # A proxy reports a name it cannot resolve yet as a 5xx, and a blocked one as a 403.
+        if isinstance(exc, urllib.error.HTTPError):
+            waiting = exc.code >= 500
+        else:
+            waiting = "connection failed: 5" in str(exc)
+        return (False if waiting else None), _describe_error(exc)
+
+
+def _probe_through_proxy(url: str, host: str) -> Optional[bool]:
+    """Only with a proxy: without one the lookup would cache the missing name locally."""
+    import urllib.request
+
+    if not urllib.request.getproxies().get("https") or urllib.request.proxy_bypass(host):
+        return None
+    return _probe_hostname(url)[0]
+
+
+def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
     from urllib.parse import urlsplit
 
     deadline = time.monotonic() + timeout
@@ -444,17 +480,10 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
-    probe_url = f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}"
     while True:
-        try:
-            req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
-            with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
-                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-            if _is_studio_health(body):
-                return True
-            hostname_detail = f"HTTP {response.status} without Studio's health reply"
-        except Exception as exc:
-            hostname_detail = _describe_error(exc)
+        served, hostname_detail = _probe_hostname(url)
+        if served:
+            return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             logging.getLogger(__name__).warning(
@@ -659,6 +688,7 @@ _shutdown_requested = False
 # Set on shutdown so a pending retry delay, which holds _start_lock, ends at once.
 _cancel_retry = threading.Event()
 _tunnel_generation = 0
+_address_wait_generation: Optional[int] = None
 _tunnel_lifecycle = 0
 _accepting_starts = True
 _tunnel_state = "off"
@@ -763,6 +793,9 @@ def get_studio_tunnel_status() -> dict:
             "error": _tunnel_error,
             "port": _tunnel_port,
             "stop_pending": bool(_tunnels_pending_stop_snapshot()),
+            "waiting_for_address": (
+                _tunnel_state == "starting" and _address_wait_generation == _tunnel_generation
+            ),
         }
 
 
@@ -825,6 +858,56 @@ def _wait_before_retry(delay: float) -> bool:
     return _cancel_retry.wait(delay)
 
 
+def _wait_for_address(
+    tunnel: CloudflareTunnel,
+    url: str,
+    generation: int,
+    seconds: float,
+    on_wait: Optional[Callable[[], None]],
+) -> Optional[bool]:
+    global _address_wait_generation
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname
+    if seconds <= 0 or not host or not tunnel.is_running():
+        return False
+    with _active_lock:
+        if _shutdown_requested or generation != _tunnel_generation:
+            return False
+        _address_wait_generation = generation
+    logging.getLogger(__name__).warning(
+        "Cloudflare has not published %s yet; keeping the tunnel open for up to %.0f minutes",
+        url,
+        seconds / 60,
+    )
+    if on_wait is not None:
+        on_wait()
+    deadline = time.monotonic() + seconds
+    unreachable = 0
+    served = False
+    while time.monotonic() < deadline and unreachable < _ADDRESS_MAX_UNREACHABLE:
+        _cancel_retry.wait(_ADDRESS_POLL_DELAY)
+        with _active_lock:
+            if generation != _tunnel_generation:
+                return None
+        if not tunnel.is_running():
+            return False
+        # Asking the edge for a name that does not exist yet makes it answer 530 for a while after it does.
+        try:
+            asked = host if _name_exists(host) else _EDGE_HOST
+        except Exception:
+            asked = host
+        answers = [_probe_edge(address, asked) for address in _edge_addresses()]
+        if True not in answers and False not in answers:
+            answers = [_probe_through_proxy(url, host)]
+        # A new name still answers 530 now and then for a few seconds, so one good answer is not enough.
+        if served and True in answers:
+            return True
+        served = True in answers
+        unreachable = 0 if served or False in answers else unreachable + 1
+    return False
+
+
 def start_studio_tunnel(
     port: int,
     timeout: float = _READY_TIMEOUT,
@@ -832,6 +915,8 @@ def start_studio_tunnel(
     managed_by: str = "launch",
     admission: Optional[Tuple[int, int]] = None,
     origin_host: str = "localhost",
+    address_wait: float = 0.0,
+    on_address_wait: Optional[Callable[[], None]] = None,
 ) -> Optional[str]:
     """Returns the URL only after /api/health answers over it, so no dead link is advertised."""
     global _active_tunnel, _shutdown_requested, _tunnel_generation
@@ -914,7 +999,12 @@ def start_studio_tunnel(
                 url = tunnel.wait_for_ready(timeout)
                 registered = url is not None
                 if url and not verify_public_url(url):
-                    url = None
+                    served = _wait_for_address(
+                        tunnel, url, generation, address_wait, on_address_wait
+                    )
+                    if served is None:
+                        return None
+                    url = url if served else None
             except Exception:
                 url = None
             if url:
@@ -967,6 +1057,9 @@ def start_studio_tunnel(
                 f":\n{tail}" if tail else "",
             )
             with _active_lock:
+                # A stop took over and closes the tunnel; a second closer would report a failed stop.
+                if generation != _tunnel_generation:
+                    return None
                 was_active = _active_tunnel is tunnel
                 if was_active:
                     _tunnel_state = "stopping"
@@ -1136,6 +1229,7 @@ def stop_studio_tunnel(*, admission: Optional[Tuple[int, int]] = None) -> None:
                 _active_tunnel = None
                 _tunnel_state = "off"
                 _tunnel_owner = None
+                _tunnel_error = None
                 _tunnel_port = None
 
 
