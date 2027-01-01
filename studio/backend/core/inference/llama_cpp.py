@@ -9889,17 +9889,8 @@ def _metal_short_context(
                 return saved(goal, n, quant, copies, n * size, need)
             if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
                 # A second live chat beats the last few hundred MiB of saved chats, unless an earlier layout fits.
-                plan = saved(goal, n, quant, copies, n * size, need)
-                if not copies or plan.checkpoints >= points:
-                    return plan
+                return saved(goal, n, quant, copies, n * size, need)
             layouts.append((n, quant, price, copies, n * size))
-
-    # With too few points the turn after a long thinking reply reads the whole chat again: the same chats at Q8 may hold more.
-    fits = [layout for layout in layouts if layout[2](goal) <= limit]
-    for n, quant, price, copies, per in fits:
-        plan = saved(goal, n, quant, copies, per, price(goal))
-        if n == fits[0][0] and (not copies or plan.checkpoints >= points):
-            return plan
 
     for n, quant, price, copies, per in layouts:
         lo = max(floor, (best.ctx if best else current) + 1)

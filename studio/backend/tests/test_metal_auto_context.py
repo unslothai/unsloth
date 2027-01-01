@@ -212,13 +212,12 @@ def _gemma_12b(n, q):
     "host, before, now",
     [
         (11900, (2, False, 2), (2, False, 3)),
-        (10700, (2, False, 1), (2, True, 3)),
-        (10035, (2, False, 0), (2, True, 3)),
-        (9300, (1, False, 0), (1, True, 3)),
-        (9100, (2, True, 0), (2, True, 0)),  # only one chat would hold them: both chats stay
+        (11300, (2, False, 2), (2, False, 2)),
+        (10700, (2, False, 1), (2, False, 1)),
+        (20000, (2, False, 2), (2, False, 3)),
     ],
 )
-def test_the_same_chats_keep_three_rewind_points(host, before, now):
+def test_a_third_rewind_point_where_there_is_room(host, before, now):
     def start(points):
         plan = choose(current = 3328, budget = 9400, host = host, layout = _gemma_12b, points = points)
         assert plan.ctx == 32768 and plan.cache >= 256
