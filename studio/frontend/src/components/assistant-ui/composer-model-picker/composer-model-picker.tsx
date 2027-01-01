@@ -4705,7 +4705,13 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
   const effortTip = !ownModel && showEffort && !(modelLoading || pending);
-  const chipTip = effortTip || chipDetail !== undefined;
+  const chipTipText = [
+    chipOriginalName,
+    effortTip ? t("composerModelPicker.chip.selectEffort") : chipDetail,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const chipTip = chipTipText !== "";
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
     return label instanceof HTMLElement && getComputedStyle(label).display === "none";
@@ -6487,7 +6493,6 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 monoIcons && "picker-mono",
               )}
               data-pill-label={chipLabel}
-              title={chipOriginalName ?? undefined}
               data-pill-detail={chipDetail}
               data-tour={pane ? undefined : "chat-model-selector"}
               aria-label={
@@ -6574,7 +6579,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           side="top"
           className="tooltip-compact flex items-center gap-1.5"
         >
-          {effortTip ? t("composerModelPicker.chip.selectEffort") : chipDetail}
+          {chipTipText}
           {effortTip && modelPickerShortcut ? (
             <ShortcutKbd>
               {modelPickerShortcut}

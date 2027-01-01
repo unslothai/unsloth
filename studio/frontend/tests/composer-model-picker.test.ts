@@ -2380,6 +2380,15 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
   );
 });
 
+test("the chip of a renamed model carries the original name in its own tooltip, a character's model included", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /\(ownModel \? namesOf\(ownRow, ownModel\.id\) : chosenNames\) \?\? \{\}/);
+  assert.match(picker, /const chipTipText = \[\s*chipOriginalName,\s*effortTip \? t\("composerModelPicker\.chip\.selectEffort"\) : chipDetail,/);
+  assert.match(picker, /\{chipTipText\}\s*\{effortTip && modelPickerShortcut/);
+});
+
 test("hovering the Effort slider shows the chip's Select effort hint", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
