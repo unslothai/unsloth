@@ -23,10 +23,11 @@ import weakref
 import numpy as np
 import torch
 from datasets import Dataset
+from tokenizers.pre_tokenizers import ByteLevel
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 2
+_VERSION = 3
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 # The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
@@ -43,6 +44,7 @@ _NORMALIZERS = (
     _SPACES,
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
+_SPACES_IN_BYTES = "\u0120\u010a\u0109\u010d"  # as a byte level vocabulary writes them
 _ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
 _BYTES_TO_COUNT = 40_000_000  # about 5 s on two cores, once
 _DATA_METHODS = (
@@ -490,6 +492,7 @@ class _SureAnswers:
         added = [] if backend.encode_special_tokens else backend.get_added_tokens_decoder().values()
         self.added = {token.content: token for token in added}
         self.added_sizes, self.ends = sorted({*map(len, self.added)}, reverse = True), {}
+        self.joins = {}
         self.reads = (preparation.asked, self.limit, self.field)
 
     def _token_at_the_end(self, word):
@@ -510,6 +513,36 @@ class _SureAnswers:
             splits &= not any(r.startswith(text) or text.startswith(r) for r in rests)
         self.ends[text] = splits
         return text if splits else None
+
+    def _joins_the_word(self, space):
+        """If a token can hold the end of the marker and two letters of the answer: "YES" then hides the marker, "Y" not."""
+        if not space and self._token_at_the_end(self.answer):
+            return False
+        if space not in self.joins:
+            marker = self.answer + space
+            in_bytes = ByteLevel(add_prefix_space = False, use_regex = False).pre_tokenize_str(marker)
+            # A vocabulary writes spaces in one of these three ways.
+            spellings = {
+                marker,
+                marker.replace(" ", "\u2581"),
+                "".join(part for part, _ in in_bytes),
+            }
+            ends = tuple({spelling[i:] for spelling in spellings for i in range(len(spelling))})
+
+            def joins(token):
+                if not token.startswith(ends):
+                    return any(spelling in token for spelling in spellings)
+                words = (token[len(end) :] for end in ends if token.startswith(end))
+                return any(
+                    len(w) > 1 and w[0].isalnum() and w[0] not in _SPACES_IN_BYTES for w in words
+                )
+
+            lasts = {
+                spelling[-1] for spelling in spellings
+            }  # a quick look first: most tokens have none of them
+            tokens = (token for token in self.tokenizer.get_vocab() if not lasts.isdisjoint(token))
+            self.joins[space] = not self.known or any(map(joins, tokens))
+        return self.joins[space]
 
     def _most_tokens(self, text):
         """No text has more tokens than bytes, once it is normalized."""
@@ -553,7 +586,9 @@ class _SureAnswers:
             before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
         answer = after.lstrip()
         if self.short and answer[:1].isalnum():
-            after = after[: len(after) - len(answer) + 1]
+            space = after[: len(after) - len(answer)]
+            letters = len(answer.split(None, 1)[0]) if self._joins_the_word(space) else 1
+            after = space + answer[:letters]
         return before + self.answer + after
 
     def __call__(self, batch):
