@@ -858,7 +858,6 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
         folder = tmp_path / str(i)
         folder.mkdir()
         assert _run(_build(folder, dict(libs)), args, **card) == off
-    # RTX 50, 32 GB, whole model on the card: timed with one and four slots and a build that drafts every row.
     rtx50 = {
         **card,
         "cuda_sm": 120,
@@ -871,13 +870,11 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
     alone.remove("--kv-unified")
     want = ([tree], {tree: "32", compact: "1"})
     assert _run(repaired, alone, **rtx50) == want
-    assert (
-        _run(binary, alone, **rtx50) == off
-    )  # a build whose trees read rows that were not drafted
+    assert _run(binary, alone, **rtx50) == off
     assert _run(repaired, args, **rtx50) == want
     pictures = ["--mmproj", "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"]
     assert _run(repaired, args + pictures, **rtx50) == want
-    assert _run(repaired, alone + pictures, **rtx50) == off  # not timed
+    assert _run(repaired, alone + pictures, **rtx50) == off
     for name in ("LLAMA_ARG_MMPROJ", "LLAMA_ARG_MMPROJ_URL"):
         done, env = _run(repaired, alone, env = {name: pictures[1]}, **rtx50)
         assert tree not in done and tree not in env
@@ -896,7 +893,7 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
         assert _run(repaired, alone, **{**rtx50, **change}) == off
     for extra in (["--spec-draft-n-max", "10"], ["--fit", "on"], ["--cache-type-k", "q8_0"]):
         assert _run(repaired, alone + extra, **rtx50) == off
-    typed = [arg.removeprefix("ngram-mod,") for arg in alone]  # a drafter type typed by hand
+    typed = [arg.removeprefix("ngram-mod,") for arg in alone]
     assert "draft-dflash" in typed and _run(repaired, typed, **rtx50) == off
     with monkeypatch.context() as windows:
         windows.setattr(lc.sys, "platform", "win32")
