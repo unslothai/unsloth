@@ -9624,6 +9624,7 @@ _METAL_CONTEXT_SPLIT = os.environ.get("UNSLOTH_METAL_CONTEXT_SPLIT") == "1"
 # lose their drafter or chats for it: that trade is not timed on a Mac yet.
 _METAL_CONTEXT_EDGE = 8192
 _METAL_SAVED_CHATS_MIB = 640
+_METAL_REWIND_POINTS = 5
 
 
 def _metal_q8_shape(key: Optional[int], value: Optional[int]) -> bool:
@@ -9691,10 +9692,11 @@ def _metal_short_context(
         if left < _CACHE_RAM_MIN_USEFUL_MIB:
             return None
         if per > 0:
-            # Saved chats before rewind points, but one of these per chat.
-            room = left >= _METAL_SAVED_CHATS_MIB + min(copies, 1) * per
-            keep = _METAL_SAVED_CHATS_MIB if room else _CACHE_RAM_MIN_USEFUL_MIB
-            copies = min(copies, int((left - keep) // per))
+            # Saved chats before rewind points, but not before the first five of a chat: with fewer,
+            # an edit of the last message reads the whole chat again.
+            copies = min(copies, int((left - _CACHE_RAM_MIN_USEFUL_MIB) // per))
+            beside = int((left - _METAL_SAVED_CHATS_MIB) // per)
+            copies = min(copies, max(beside, _METAL_REWIND_POINTS))
         cache = min(_LLAMA_CACHE_RAM_DEFAULT_MIB, left - math.ceil(copies * per))
         return _MetalContext(ctx, n, quant, copies, cache, spilling)
 

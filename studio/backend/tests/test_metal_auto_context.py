@@ -206,6 +206,17 @@ def test_selection_order_and_reserves():
     for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
         plan = choose(host = host)
         assert (plan.cache, plan.checkpoints) == (cache, copies), host
+    # But the first five rewind points of a chat come before these 640 MiB. All four chats take 100 MiB for one each.
+    small = lambda n, q: (lambda c: 10000 + 100 * n + c / (32 if q else 16), 24, 25)
+    for left, cache, copies in (
+        (2024, 724, 13),
+        (1140, 640, 5),
+        (1100, 600, 5),
+        (756, 256, 5),
+        (656, 256, 4),
+    ):
+        plan = choose(host = 11424 + left, layout = small)
+        assert (plan.cache, plan.checkpoints) == (cache, copies), left
     assert choose(q8 = False, fewer = False).slots == 4
     assert choose(ceiling = 4096).ctx == 4096
     assert choose(current = 65536) is None
