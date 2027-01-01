@@ -86,10 +86,11 @@ def _run_train(
     *args,
     is_vlm = True,
 ):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    output_dir = tmp_path / "studio" / "outputs" / "out"
     config = tmp_path / "config.yaml"
     config.write_text(
-        f"model: x\ndata:\n  dataset: y\ntraining:\n  output_dir: '{tmp_path / 'out'}'\n"
-        + yaml_text,
+        f"model: x\ndata:\n  dataset: y\ntraining:\n  output_dir: '{output_dir}'\n" + yaml_text,
         encoding = "utf-8",
     )
     sent = {}
