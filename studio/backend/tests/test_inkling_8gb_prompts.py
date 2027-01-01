@@ -49,6 +49,7 @@ SAME = {
     "typed_ubatch_2048": ("cuda-linux|" + Q3, _card(extra_args = ["-ub", "2048"])),
     "typed_batch": ("cuda-linux|" + Q3, _card(extra_args = ["-b", "4096"])),
     "typed_kv": ("cuda-linux|" + Q3, _card(extra_args = ["--cache-type-k", "q8_0"])),
+    "after_a_crash": ("cuda-linux|" + Q3, _card(oom_headroom_mib = 1024)),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
 }
 
