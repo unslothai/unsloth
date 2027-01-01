@@ -4271,9 +4271,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if auto.get("detail") and auto["decision"] is None:
             _auto_settle(auto)
     if (
-        auto["passes"] > _AUTO_WARMUP_PASSES
+        not _still_compiling(auto)
+        and auto["passes"] > _AUTO_WARMUP_PASSES
         and len(auto["host"]) < _AUTO_MEASURE_CALLS
-        and not _still_compiling(auto)
     ):
         if auto["moe"] and not _moe_layer(layer):
             return "plain"
