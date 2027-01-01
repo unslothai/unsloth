@@ -133,7 +133,10 @@ def whisper_tokenizer_files(folder, english_only):
 
 @pytest.mark.parametrize("language, task", [("English", "translate"), (None, None)])
 @pytest.mark.parametrize("english_only", [False, True])
-def test_an_export_keeps_the_language_and_task_of_the_run(tmp_path, english_only, language, task):
+@pytest.mark.parametrize("only_in_tokenizer_json", [False, True])
+def test_an_export_keeps_the_language_and_task_of_the_run(
+    tmp_path, only_in_tokenizer_json, english_only, language, task
+):
     from types import SimpleNamespace
 
     transformers = pytest.importorskip("transformers")
@@ -149,6 +152,11 @@ def test_an_export_keeps_the_language_and_task_of_the_run(tmp_path, english_only
         tokenizer.language, tokenizer.task = language, task
         tokenizer.set_prefix_tokens()
         tokenizer.save_pretrained(run)
+    if only_in_tokenizer_json:  # as Transformers 4.57 saves it
+        config = json.loads((run / "tokenizer_config.json").read_text())
+        for name in ("language", "task", "predict_timestamps"):
+            config.pop(name, None)
+        (run / "tokenizer_config.json").write_text(json.dumps(config))
     tokenizer = saved(run)
     keep_or_default_whisper_prefix(SimpleNamespace(tokenizer = tokenizer))
     tokenizer.save_pretrained(export)
