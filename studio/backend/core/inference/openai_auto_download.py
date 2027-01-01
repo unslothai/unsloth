@@ -284,6 +284,14 @@ def _remaining_bytes(repo_id: str, plan, expected_bytes: int) -> int:
         return expected_bytes
 
 
+def _shared_bytes(repo_id: str, plan, hf_token: Optional[str]) -> int:
+    """What the download worker links to another model's files instead of fetching it."""
+    from hub.utils.shared_files import shared_expected_files
+
+    files = getattr(plan, "expected_files", ()) or ()
+    return sum(shared_expected_files(repo_id, files, _hub_token(hf_token)).values())
+
+
 def _enough_disk(need_bytes: int) -> tuple[bool, int]:
     """Fails open on an unreadable cache root; the download worker runs its own preflight."""
     try:
@@ -720,6 +728,10 @@ async def _admit_and_start(
 
     need_bytes = _remaining_bytes(repo_id, plan, expected_bytes)
     fits, free = _enough_disk(need_bytes)
+    if not fits:
+        shared = await asyncio.to_thread(_shared_bytes, repo_id, plan, hf_token)
+        need_bytes = max(0, need_bytes - shared)
+        fits, free = _enough_disk(need_bytes)
     if not fits:
         _release(active)
         return AutoDownloadRefusal(

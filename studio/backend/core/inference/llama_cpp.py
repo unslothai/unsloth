@@ -750,6 +750,7 @@ from core.tool_healing import (
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.cpu_threads import _cpu_quota
+from hub.utils.common_store import link_files_for_a_load, unlink_stored_files
 from utils.download_capacity import download_free_bytes
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 from utils.prebuilt.runtime_libs import oneapi_lib_dirs as _oneapi_lib_dirs
@@ -47796,6 +47797,13 @@ class LlamaCppBackend:
             if total_download_bytes > 0:
                 Path(download_cache_dir).mkdir(parents = True, exist_ok = True)
                 free_bytes = download_free_bytes(download_cache_dir)
+                if total_download_bytes > free_bytes and not force:
+                    linked = link_files_for_a_load(
+                        hf_repo, all_gguf_files, Path(download_cache_dir), hf_token
+                    )
+                    total_download_bytes -= sum(blob.stat().st_size for blob in linked)
+                    if total_download_bytes > free_bytes:
+                        unlink_stored_files(linked, Path(download_cache_dir))
 
                 total_gb = total_download_bytes / 1e9
                 free_gb = free_bytes / 1e9
@@ -48367,7 +48375,9 @@ class LlamaCppBackend:
             return cached
         Path(cache_dir).mkdir(parents = True, exist_ok = True)
         free_bytes = download_free_bytes(cache_dir)
-        if table.size_bytes > free_bytes:
+        if table.size_bytes > free_bytes and not link_files_for_a_load(
+            hf_repo, [table.filename], Path(cache_dir), hf_token
+        ):
             raise RuntimeError(
                 f"Not enough disk space to download the {table.precision} Engram table "
                 f"({table.size_bytes / 1e9:.1f} GB needed, {free_bytes / 1e9:.1f} GB free "
