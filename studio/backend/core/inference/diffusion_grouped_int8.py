@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_slow_half import half_is_slow
@@ -119,6 +120,26 @@ def pack_codes(codes: Any, bits: int) -> Any:
     top = (c >> 4) & 0x3
     hi = top[:, 0::4] | (top[:, 1::4] << 2) | (top[:, 2::4] << 4) | (top[:, 3::4] << 6)
     return torch.cat((low, hi.to(torch.uint8)), dim = 1).view(torch.int8).contiguous()
+
+
+def plain_int4_group(k: int) -> int:
+    """Weights per step for plain int4 codes of ``k`` columns: 64 is the widest a tile of the fused GEMM takes."""
+    return math.gcd(int(k), 64)
+
+
+def plain_int4_parts(codes: Any) -> tuple:
+    """ConvRot W4A4 codes as W4A8 ``(codes, steps, codebook)``: every step 1.0, signed levels. The codes stay as stored."""
+    import torch
+
+    k = int(codes.shape[1]) * 2
+    steps = torch.full(
+        (int(codes.shape[0]), k // plain_int4_group(k)),
+        0x38,  # 1.0 as float8_e4m3fn
+        dtype = torch.uint8,
+        device = codes.device,
+    )
+    book = torch.tensor([*range(8), *range(-8, 0)], dtype = torch.float32, device = codes.device)
+    return codes, steps, book
 
 
 def level_table(
@@ -441,7 +462,10 @@ def grouped_form_note(model: Any) -> str:
     if not form:
         return ""
     names = (
-        "/".join("W4A8" if f == ASYM_W4A8 else "W6A8" for f in form.get("formats") or ())
+        "/".join(
+            {ASYM_W4A8: "W4A8", "convrot_w4a4": "W4A4"}.get(f, "W6A8")
+            for f in form.get("formats") or ()
+        )
         or "W4A8/W6A8"
     )
     how = {"packed": "kept packed", "decoded_at_load": "decoded to int8 at load"}.get(

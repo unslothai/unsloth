@@ -435,6 +435,140 @@ def test_text_encoder_loader_decodes_grouped_layers(tmp_path):
     assert C.resident_bytes(path) > 0
 
 
+def _int4(weight, group = GROUP):
+    """ConvRot W4A4 as published: rotated, one scale per row, two signed codes per byte."""
+    h = build_convrot_hadamard(group)
+    w = (weight.float().reshape(weight.shape[0], -1, group) @ h.T).reshape(weight.shape)
+    scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-10) / 7.0
+    q = torch.round(w / scale).clamp(-8, 7).to(torch.int8)
+    q[0, :16] = torch.arange(-8, 8, dtype = torch.int8)
+    packed = (q[:, 0::2] & 0x0F) | ((q[:, 1::2] & 0x0F) << 4)
+    return packed.contiguous(), scale.reshape(-1), q
+
+
+def _int4_conf(group = GROUP):
+    return _conf(format = "convrot_w4a4", convrot_groupsize = group)
+
+
+@pytest.mark.parametrize("k, group", [(2688, 64), (5376, 64), (512, 64), (48, 16), (72, 8)])
+def test_plain_int4_codes_decode_the_same_as_a_packed_layer(k, group):
+    codes = torch.randint(-128, 128, (9, k // 2), dtype = torch.int8)
+    qdata, steps, book = gi.plain_int4_parts(codes)
+    assert qdata is codes and steps.shape == (9, k // group) and gi.plain_int4_group(k) == group
+    assert torch.equal(
+        gi.decode_int8_torch(qdata, steps, book, group, 4), cq.unpack_int4_rows(codes)
+    )
+
+
+def test_plain_int4_fits_every_tile_of_the_fused_gemm_that_takes_4_bits():
+    from core.inference import diffusion_grouped_int8_gemm as fg
+    for k in (2688, 5376, 7168, 14336):
+        qdata, steps, book = gi.plain_int4_parts(torch.zeros(4, k // 2, dtype = torch.int8))
+        xq = torch.zeros(20, k, dtype = torch.int8)
+        for _rows, tile, bits in (*fg._FALLBACK_TILES, *fg._ARCH_TILES[(8, 9)]):
+            if 4 in bits:
+                assert fg.covered(xq, qdata, steps, book, 4, gi.plain_int4_group(k), tile)
+
+
+@pytest.fixture
+def int4_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
+    torch.manual_seed(11)
+    dense, tensors, codes = _Tiny(), {}, {}
+    for b, block in enumerate(dense.blocks):
+        qkv = torch.cat([block.to_q.weight, block.to_k.weight, block.to_v.weight]).detach()
+        for name, weight, bias in (
+            (
+                f"blocks.{b}.qkv",
+                qkv,
+                torch.cat([block.to_q.bias, block.to_k.bias, block.to_v.bias]),
+            ),
+            (f"blocks.{b}.out", block.to_out.weight.detach(), block.to_out.bias),
+            (
+                f"blocks.{b}.adaLN_modulation.0",
+                block.adaLN_modulation[0].weight.detach(),
+                block.adaLN_modulation[0].bias,
+            ),
+        ):
+            tensors[f"{name}.weight"], tensors[f"{name}.weight_scale"], codes[name] = _int4(weight)
+            tensors[f"{name}.bias"] = bias.detach().clone()
+            tensors[f"{name}.comfy_quant"] = _int4_conf()
+    tensors["norm.weight"] = dense.norm.weight.detach().clone()
+    tensors["norm.bias"] = dense.norm.bias.detach().clone()
+    return _save(tmp_path / "tiny_int4.safetensors", tensors), tensors, codes
+
+
+def test_an_int4_file_has_the_same_weights_packed_and_unpacked(int4_file):
+    path, tensors, codes = int4_file
+    packed = _load(path, int8_backend = "native", grouped_packed = True)
+    plain = _load(path, int8_backend = "native", grouped_packed = False)
+    info = packed._unsloth_comfy_quant
+    assert info["grouped_packed"] == 8 and info["dequantized"] == 2
+    assert plain._unsloth_comfy_quant["int8"] == 8 and gi.grouped_packed_layers(plain) == 0
+    qkv, scale = tensors["blocks.1.qkv.weight"], tensors["blocks.1.qkv.weight_scale"]
+    for i, name in enumerate(("to_q", "to_k", "to_v")):
+        a, b = getattr(packed.blocks[1], name), getattr(plain.blocks[1], name)
+        rows = slice(i * DIM, (i + 1) * DIM)
+        assert gi.is_grouped_linear(a) and torch.equal(a.weight_packed, qkv[rows])
+        assert torch.equal(a.decoded_int8(), codes["blocks.1.qkv"][rows])
+        assert torch.equal(a.decoded_int8(), b.weight_q)
+        assert torch.equal(a.weight_s_channel.view(torch.float32), scale[rows])
+        assert torch.equal(b.weight_scale.view(torch.float32), scale[rows])
+        assert torch.equal(a.bias, b.bias)
+    for a, b in zip(packed.blocks, plain.blocks):
+        assert torch.equal(a.adaLN_modulation[0].weight, b.adaLN_modulation[0].weight)
+    assert gi.grouped_form_note(packed).startswith("; W4A4 kept packed (8 layers")
+    assert "W4A4 decoded to int8 at load" in gi.grouped_form_note(plain)
+
+
+def test_an_int4_file_is_priced_as_it_is_kept(tmp_path):
+    packed, scale, _ = _int4(torch.randn(2048, 2048))
+    path = _save(
+        tmp_path / "big.safetensors",
+        {"a.weight": packed, "a.weight_scale": scale, "a.comfy_quant": _int4_conf()},
+    )
+    kw = dict(keep_int8 = True, keep_fp8 = False)
+    # MiB, rounded up: 2 of codes + 0.06 of steps; 4 of int8; 8 of bf16; row scales each
+    assert cq.comfy_resident_mib(path, grouped_packed = True, **kw) == 3
+    assert cq.comfy_resident_mib(path, **kw) == 5
+    assert cq.comfy_resident_mib(path, keep_int8 = False, keep_fp8 = False) == 9
+
+
+def test_text_encoder_loader_unpacks_int4_layers(tmp_path):
+    transformers = pytest.importorskip("transformers")
+    import core.inference.diffusion_comfy_components as C
+
+    cfg = transformers.Qwen3Config(
+        vocab_size = 64,
+        hidden_size = 256,
+        intermediate_size = 512,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 128,
+    )
+    out = {f"model.{k}": v for k, v in transformers.Qwen3Model(cfg).state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    packed, scale, codes = _int4(out[stem + ".weight"])
+    out.update(
+        {
+            stem + ".weight": packed,
+            stem + ".weight_scale": scale,
+            stem + ".comfy_quant": _int4_conf(),
+        }
+    )
+    enc = C.build_text_encoder(
+        _save(tmp_path / "qwen_3_int4.safetensors", out),
+        encoder_cls = transformers.Qwen3Model,
+        config = cfg,
+        dtype = torch.float32,
+    )
+    x = torch.randn(3, 512)
+    want = nn.functional.linear(x, cq._dequant(codes, scale, GROUP, torch.float32))
+    got = enc.layers[0].mlp.down_proj(x)
+    assert nn.functional.cosine_similarity(got.flatten(), want.flatten(), dim = 0) > 0.9999
+
+
 def test_forced_packed_keep_without_an_int8_runtime(grouped_file):
     path, _dense, tensors = grouped_file
     model = _load(path, int8_backend = None, grouped_packed = True)

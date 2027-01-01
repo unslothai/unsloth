@@ -48,9 +48,12 @@ def is_h3_comfy_name(filename: Optional[str]) -> bool:
         return False
     if any(token in name for token in ("qwen", "vae", "text_encoder", "controlnet", "lora")):
         return False
-    # Packed W6A8 / W4A8 run as int8 ConvRot; nvfp4 / mxfp / W4A4 files have no H3 runtime.
+    # Packed W6A8 / W4A8 / W4A4 run as int8 ConvRot; nvfp4 / mxfp files have no H3 runtime.
     if any(t in name for t in ("w6a8", "w4a8")):
-        return not any(t in name for t in ("nvfp4", "mxfp", "w4a4"))
+        return not any(t in name for t in ("nvfp4", "mxfp"))
+    if "w4a4" in name or ("int4" in name and "convrot" in name):
+        # "int4" alone names several formats; the H3-Image transformer has other output layers
+        return not any(t in name for t in ("nvfp4", "mxfp", "image"))
     return any(t in name for t in ("int8", "fp8", "bf16", "fp16")) and not any(
         t in name for t in ("w4a", "nvfp4", "mxfp")
     )
@@ -79,10 +82,7 @@ def _quantization_runs(_real: str, path: str, _size: int, _mtime_ns: int) -> boo
     scan = scan_comfy_quant(path)
     return scan is None or (
         not scan.problems
-        and all(
-            layer.format in (INT8_TENSORWISE, *FP8_FORMATS) and not layer.packed_int4
-            for layer in scan.layers.values()
-        )
+        and all(layer.format in (INT8_TENSORWISE, *FP8_FORMATS) for layer in scan.layers.values())
     )
 
 

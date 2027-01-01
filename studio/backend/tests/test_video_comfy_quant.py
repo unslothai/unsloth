@@ -97,7 +97,14 @@ def test_h3_keeps_the_pruned_model_float32_tensors():
         ("minimax_h3_fl2va_pruned_nvfp4.safetensors", False, None),
         ("minimax_h3_fl2va_pruned_w6a8.safetensors", True, "fl2va"),
         ("minimax_h3_image_pruned_w4a8.safetensors", True, "fl2va"),
-        ("minimax_h3_fl2va_pruned_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_pruned_w4a4.safetensors", True, "fl2va"),
+        ("minimax_h3_ref2va_pruned_int4_convrot.safetensors", True, "ref2va"),
+        # other 4-bit formats, and the image model
+        ("minimax-h3-fl2va-int4.safetensors", False, None),
+        ("svdq-int4_r32-minimax-h3-t2va.safetensors", False, None),
+        ("minimax_h3_image_pruned_int4_convrot.safetensors", False, None),
+        ("minimax_h3_image_pruned_convrot_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_w4a4_nvfp4_mixed.safetensors", False, None),
     ],
 )
 def test_h3_single_file_names(name, ok, task):
@@ -144,7 +151,7 @@ def _h3_file(
     return _save(path, tensors)
 
 
-@pytest.mark.parametrize("fmt", ["asym_w4a8_int8", "w6a8_int8", "int8_tensorwise"])
+@pytest.mark.parametrize("fmt", ["asym_w4a8_int8", "w6a8_int8", "int8_tensorwise", "convrot_w4a4"])
 def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
     from hub.utils import comfy_models
 
@@ -173,11 +180,10 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
 def test_a_file_of_another_model_or_quantization_is_no_h3_denoiser(tmp_path, monkeypatch):
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
-    for fmt in ("nvfp4", "convrot_w4a4"):
-        path = _h3_file(tmp_path / f"{fmt}.safetensors", fmt)
-        scan = cq.scan_comfy_quant(path)
-        assert scan.layers and not scan.problems, scan.problems
-        assert not h3c.is_h3_comfy_file(path)
+    path = _h3_file(tmp_path / "nvfp4.safetensors", "nvfp4")
+    scan = cq.scan_comfy_quant(path)
+    assert scan.layers and not scan.problems, scan.problems
+    assert not h3c.is_h3_comfy_file(path)
     other = {"patch_embedding.weight": torch.zeros(3072, 48, 1, 2, 2), "blocks.0.x": torch.zeros(1)}
     other["head.head.weight"] = torch.zeros(1)
     path = _h3_file(tmp_path / "wan" / "mine.safetensors", layers = other)
