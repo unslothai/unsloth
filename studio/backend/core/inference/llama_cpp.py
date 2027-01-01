@@ -18171,8 +18171,9 @@ _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
-_QWEN4_LEAN_RAM_MIN_FREE_MIB = 10240
-_QWEN4_LEAN_RAM_WSL_FREE_MIB = 11520  # not measured below this
+_QWEN4_LEAN_RAM_MIN_FREE_MIB = 10241  # the prompt switches need more than 10 GiB
+# WSL2 was not measured below this. A context set by hand also keeps the launch it had there.
+_QWEN4_LEAN_RAM_OLD_FREE_MIB = 11520
 _QWEN4_LEND_STEPS = (131072, 98304, 65536)
 _QWEN4_LEND_STEP_MAX_CARD_MIB = 11 * 1024 + 512  # 12 GB cards have no run
 _QWEN4_LEND_STEP_MIN_FREE_MIB = 8 * 1024
@@ -18264,6 +18265,7 @@ def _qwen4_long_context(
     lib_dir: Optional[Path] = None,
     host_peak_bytes: Optional[int] = None,
     windows_mapped: bool = False,
+    typed_ctx: int = 0,
 ) -> Optional[tuple[int, int]]:
     """Returns (context, cells the KV cache starts with), or None to launch the argv as it is."""
     card = _qwen4_lend_card(total_mib)
@@ -18294,7 +18296,11 @@ def _qwen4_long_context(
             now == _KV_RESIDENT_MIN_CTX
             and (available_mib or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
             and (free_mib or 0)
-            >= (_QWEN4_LEAN_RAM_WSL_FREE_MIB if _is_wsl() else _QWEN4_LEAN_RAM_MIN_FREE_MIB)
+            >= (
+                _QWEN4_LEAN_RAM_OLD_FREE_MIB
+                if _is_wsl() or typed_ctx not in (0, _QWEN4_LEAN_RAM_CTX)
+                else _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            )
             and _qwen4_lean_ram_launch(cmd, env, lib_dir)
         ):
             return _QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START
@@ -71852,6 +71858,13 @@ class LlamaCppBackend:
                         lib_dir = _llama_lib_dir(binary),
                         host_peak_bytes = self._host_peak_estimate_bytes,
                         windows_mapped = _within_commit,
+                        # Auto's plan, made to compare it with the user's own, starts from that value here.
+                        typed_ctx = _int_or_zero(
+                            _last_flag_value(
+                                intent.extra_args or (), frozenset({"-c", "--ctx-size"})
+                            )
+                        )
+                        or int(intent.n_ctx or 0),
                     )
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
