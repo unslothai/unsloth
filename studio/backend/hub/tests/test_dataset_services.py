@@ -1256,6 +1256,8 @@ def test_native_upload_reuses_identical_file(monkeypatch, tmp_path):
         lambda *_a, **_k: SimpleNamespace(canonical_path = source, size_bytes = None),
     )
 
+    # Accounts other than the owner's get a copy.
+    monkeypatch.setattr(local, "is_owner_context", lambda: False)
     first = local._native_upload_dataset_response("lease")
     second = local._native_upload_dataset_response("lease")
 

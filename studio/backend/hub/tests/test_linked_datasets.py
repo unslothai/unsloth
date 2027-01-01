@@ -31,6 +31,8 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr("routes.models._build_browse_allowlist", lambda: [home])
     monkeypatch.setattr(policy, "server_folder_pick_permitted", lambda: True)
+    # macOS keeps its temporary folders under /private/var, a folder of the system.
+    monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda path: False)
     return home
 
 
