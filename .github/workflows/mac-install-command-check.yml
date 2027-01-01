@@ -12,10 +12,16 @@ on:
   schedule:
     - cron: '47 7 * * *'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/mac-install-command-check.yml'
       - '.github/scripts/check_mac_command_lines.py'
       - '.github/scripts/mac_address_lookup.m'
+
+# Called from the release, `github.workflow` is the release: its own group, so that neither cancels the other.
+concurrency:
+  group: mac-install-command-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,6 +29,7 @@ permissions:
 jobs:
   check:
     name: Install on a Mac and look up every command line
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
