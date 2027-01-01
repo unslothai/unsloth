@@ -479,6 +479,7 @@ async def maybe_auto_switch_media_model(
     openai_errors: bool,
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
+    edit: Any = None,
 ) -> None:
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
@@ -521,8 +522,20 @@ async def maybe_auto_switch_media_model(
     if owner == DIFFUSION:
         pick = _retired_copy_as_base(pick)
 
+    if edit is not None and satisfied_by(
+        await asyncio.to_thread(backend_for(owner).status), name, pick
+    ):
+        # Its own status says what it can do; the check below is about the engine a new load would get.
+        return
+    if edit is not None and (why := await asyncio.to_thread(edit.refusal, pick)):
+        raise refuse(
+            why,
+            status_code = 400,
+            openai_errors = openai_errors,
+            code = "invalid_value",
+        )
     # Before anything is evicted: the load would finish and then be refused for lacking txt2img.
-    if owner == DIFFUSION and await asyncio.to_thread(is_edit_only, pick):
+    if owner == DIFFUSION and edit is None and await asyncio.to_thread(is_edit_only, pick):
         raise refuse(
             EDIT_ONLY_MSG.format(model = pick.model_id),
             status_code = 400,

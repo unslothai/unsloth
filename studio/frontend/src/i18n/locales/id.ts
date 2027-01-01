@@ -506,9 +506,15 @@ export const id = {
       "Saat Anda membuka tautan di tab baru dengan ⌘ atau Ctrl, tampilkan tab tersebut alih-alih membukanya di latar belakang.",
     switchToNewTabsNative:
       "Halaman di aplikasi desktop selalu membuka tab baru di depan.",
-    blockAdsSetting: "Blokir iklan",
+    blockAdsSetting: "Blokir iklan dan pelacak",
     blockAdsSettingDescription:
-      "Halaman melewati server iklan, pop-up, dan pengalihan yang dikenal (EasyList). Matikan jika situs tidak berfungsi.",
+      "Halaman di browser bawaan melewati server iklan, pelacak, dan pop-up yang dikenal. Matikan jika situs tidak berfungsi.",
+    blockHarmfulSetting: "Blokir situs berbahaya",
+    blockHarmfulSettingDescription:
+      "Halaman di browser bawaan tidak dapat menjangkau server yang dikenal menyebarkan malware atau halaman login palsu.",
+    blockHarmfulOffTitle: "Matikan pemblokiran situs berbahaya?",
+    blockHarmfulOffDescription:
+      "Halaman di browser bawaan kemudian dapat memuat dari server yang dikenal menyebarkan malware atau halaman login palsu.",
     defaultZoomSetting: "Zoom default",
     defaultZoomSettingDescription:
       "Seberapa besar halaman tampil saat dibuka. Mengatur ulang zoom halaman akan kembali ke nilai ini.",
@@ -2705,6 +2711,7 @@ export const id = {
     },
     sandbox: {
       title: "Keamanan",
+      turnOff: "Matikan",
       description:
         "Apakah panggilan alat Python dan Terminal dijalankan di dalam sandbox OS di komputer ini.",
       docs: "Dokumentasi",
@@ -2813,6 +2820,23 @@ export const id = {
       trustedFoldersAdd: "Tambah folder",
       trustedFoldersChooseTitle: "Pilih folder tepercaya",
       trustedFoldersInvalidPathError: "Folder yang jalurnya berisi jeda baris atau spasi di awal maupun akhir tidak dapat ditambahkan.",
+      modelChecks: {
+        title: "Pemeriksaan model",
+        gguf: {
+          label: "Periksa templat chat GGUF",
+          description: "Sebelum GGUF dimuat, mencari perintah yang tersembunyi di templat chatnya dan file yang tersembunyi di balik bobotnya.",
+          offTitle: "Matikan pemeriksaan GGUF?",
+          offDescription: "File GGUF yang ditandai kemudian akan dimuat tanpa peringatan. Templat chat berbahaya dapat membuat model menjalankan perintah melalui alatnya.",
+        },
+        remoteCode: {
+          label: "Periksa kode khusus model",
+          description: "Memindai kode Python yang dibutuhkan beberapa model safetensors (trust_remote_code) sebelum dapat berjalan.",
+          offTitle: "Matikan pemeriksaan kode khusus?",
+          offDescription: "Kode berbahaya tidak akan lagi ditandai atau diblokir, dan kode itu dapat melakukan apa pun yang dapat Anda lakukan di komputer ini. Unsloth tetap bertanya sebelum menjalankan kode model.",
+        },
+        loadError: "Tidak dapat memuat pemeriksaan model.",
+        saveError: "Tidak dapat menyimpan pemeriksaan model.",
+      },
       network: {
         title: "Jaringan",
         modeLabel: "Yang boleh dijangkau model",
@@ -8290,6 +8314,7 @@ export const id = {
     filesIntro: "File Python yang dapat berjalan di komputer Anda jika Anda melanjutkan:",
     nothingFlagged:
       "Pemindai otomatis kami tidak menandai file yang mengkhawatirkan, tetapi harap periksa kembali.",
+    notChecked: "Kode ini tidak diperiksa karena pemeriksaan kode khusus dimatikan di Pengaturan > Keamanan.",
     unscannedTitle: "File model tidak dapat dipindai",
     unscannedBody: "{model} berisi bobot pickle, yang dapat menjalankan kode saat dimuat, dan tidak ada pemindaian malware yang tersedia untuknya, sehingga tidak dapat dimuat. {note}",
     unscannedIntro: "File yang tidak dapat dipindai:",

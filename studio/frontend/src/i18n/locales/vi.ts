@@ -506,9 +506,15 @@ export const vi = {
       "Khi bạn mở liên kết trong thẻ mới bằng ⌘ hoặc Ctrl, hiển thị thẻ đó thay vì mở ở chế độ nền.",
     switchToNewTabsNative:
       "Trong ứng dụng máy tính, trang luôn mở thẻ mới ở phía trước.",
-    blockAdsSetting: "Chặn quảng cáo",
+    blockAdsSetting: "Chặn quảng cáo và trình theo dõi",
     blockAdsSettingDescription:
-      "Trang bỏ qua các máy chủ quảng cáo, cửa sổ bật lên và chuyển hướng đã biết (EasyList). Tắt nếu một trang web không hoạt động.",
+      "Trang trong trình duyệt tích hợp bỏ qua các máy chủ quảng cáo, theo dõi và cửa sổ bật lên đã biết. Tắt nếu một trang web không hoạt động.",
+    blockHarmfulSetting: "Chặn trang web gây hại",
+    blockHarmfulSettingDescription:
+      "Trang trong trình duyệt tích hợp không thể truy cập các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
+    blockHarmfulOffTitle: "Tắt chặn trang web gây hại?",
+    blockHarmfulOffDescription:
+      "Khi đó, trang trong trình duyệt tích hợp có thể tải từ các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
     defaultZoomSetting: "Mức thu phóng mặc định",
     defaultZoomSettingDescription:
       "Kích thước hiển thị của trang khi mở. Đặt lại mức thu phóng của trang sẽ trở về giá trị này.",
@@ -2709,6 +2715,7 @@ export const vi = {
     },
     sandbox: {
       title: "Bảo mật",
+      turnOff: "Tắt",
       description:
         "Lệnh gọi công cụ Python và Terminal có chạy bên trong sandbox của hệ điều hành trên máy tính này hay không.",
       docs: "Tài liệu",
@@ -2816,6 +2823,23 @@ export const vi = {
       trustedFoldersAdd: "Thêm thư mục",
       trustedFoldersChooseTitle: "Chọn thư mục tin cậy",
       trustedFoldersInvalidPathError: "Không thể thêm các thư mục có đường dẫn chứa ký tự xuống dòng hoặc khoảng trắng ở đầu hoặc cuối.",
+      modelChecks: {
+        title: "Kiểm tra mô hình",
+        gguf: {
+          label: "Kiểm tra mẫu trò chuyện GGUF",
+          description: "Trước khi tải GGUF, tìm các lệnh ẩn trong mẫu trò chuyện và các tệp ẩn phía sau trọng số.",
+          offTitle: "Tắt kiểm tra GGUF?",
+          offDescription: "Khi đó, các tệp GGUF bị gắn cờ sẽ được tải mà không có cảnh báo. Mẫu trò chuyện độc hại có thể khiến mô hình chạy lệnh qua các công cụ của nó.",
+        },
+        remoteCode: {
+          label: "Kiểm tra mã tùy chỉnh của mô hình",
+          description: "Quét mã Python mà một số mô hình safetensors cần (trust_remote_code) trước khi mã có thể chạy.",
+          offTitle: "Tắt kiểm tra mã tùy chỉnh?",
+          offDescription: "Mã độc hại sẽ không còn bị gắn cờ hoặc chặn, và nó có thể làm mọi việc mà bạn làm được trên máy tính này. Unsloth vẫn hỏi trước khi chạy mã của mô hình.",
+        },
+        loadError: "Không thể tải phần kiểm tra mô hình.",
+        saveError: "Không thể lưu phần kiểm tra mô hình.",
+      },
       network: {
         title: "Mạng",
         modeLabel: "Những gì mô hình được truy cập",
@@ -8288,6 +8312,7 @@ export const vi = {
     filesIntro: "Các tệp Python có thể chạy trên máy tính của bạn nếu bạn tiếp tục:",
     nothingFlagged:
       "Trình quét tự động của chúng tôi không phát hiện tệp đáng lo ngại nào, nhưng vui lòng kiểm tra lại.",
+    notChecked: "Mã này chưa được kiểm tra vì kiểm tra mã tùy chỉnh đang tắt trong Cài đặt > Bảo mật.",
     unscannedTitle: "Không thể quét các tệp mô hình",
     unscannedBody: "{model} có trọng số pickle, loại tệp có thể chạy mã khi tải, và không có kết quả quét phần mềm độc hại cho chúng nên không thể tải. {note}",
     unscannedIntro: "Các tệp không thể quét:",

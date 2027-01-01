@@ -484,9 +484,15 @@ export const ja = {
     switchToNewTabsSetting: "新しいタブにすぐ切り替える",
     switchToNewTabsSettingDescription: "⌘ または Ctrl でリンクを新しいタブで開いたとき、バックグラウンドではなくそのタブを表示します。",
     switchToNewTabsNative: "デスクトップアプリでは、ページは新しいタブを常に前面で開きます。",
-    blockAdsSetting: "広告をブロック",
+    blockAdsSetting: "広告とトラッカーをブロック",
     blockAdsSettingDescription:
-      "既知の広告、ポップアップ、リダイレクトのサーバーを読み込みません (EasyList)。サイトが動作しない場合はオフにしてください。",
+      "内蔵ブラウザーのページは、既知の広告、トラッカー、ポップアップのサーバーを読み込みません。サイトが動作しない場合はオフにしてください。",
+    blockHarmfulSetting: "有害なサイトをブロック",
+    blockHarmfulSettingDescription:
+      "内蔵ブラウザーのページは、マルウェアや偽のログインページで知られるサーバーに接続できません。",
+    blockHarmfulOffTitle: "有害なサイトのブロックをオフにしますか？",
+    blockHarmfulOffDescription:
+      "内蔵ブラウザーのページが、マルウェアや偽のログインページで知られるサーバーから読み込まれる可能性があります。",
     defaultZoomSetting: "既定のズーム",
     defaultZoomSettingDescription: "ページを開いたときの表示サイズです。ページのズームをリセットするとこの値に戻ります。",
     newTabPageTitle: "新しいタブページ",
@@ -2551,6 +2557,7 @@ export const ja = {
     },
     sandbox: {
       title: "セキュリティ",
+      turnOff: "オフにする",
       description: "このコンピューターで Python とターミナルのツール呼び出しを OS サンドボックス内で実行するかどうか。",
       docs: "ドキュメント",
       docsLabel: "サンドボックスのドキュメントを開く",
@@ -2639,6 +2646,23 @@ export const ja = {
       trustedFoldersAdd: "フォルダーを追加",
       trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
       trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
+      modelChecks: {
+        title: "モデルのチェック",
+        gguf: {
+          label: "GGUF のチャットテンプレートをチェック",
+          description: "GGUF を読み込む前に、チャットテンプレートに隠されたコマンドと、重みの後ろに隠されたファイルを探します。",
+          offTitle: "GGUF のチェックをオフにしますか？",
+          offDescription: "検出対象の GGUF ファイルも警告なしで読み込まれるようになります。有害なチャットテンプレートは、モデルにツール経由でコマンドを実行させることがあります。",
+        },
+        remoteCode: {
+          label: "モデルのカスタムコードをチェック",
+          description: "一部の safetensors モデルが必要とする Python コード（trust_remote_code）を、実行前にスキャンします。",
+          offTitle: "カスタムコードのチェックをオフにしますか？",
+          offDescription: "有害なコードが検出もブロックもされなくなり、そのコードはこのコンピューターであなたと同じことをすべて実行できます。モデルのコードを実行する前に、Unsloth は引き続き確認します。",
+        },
+        loadError: "モデルのチェックを読み込めませんでした。",
+        saveError: "モデルのチェックを保存できませんでした。",
+      },
       network: {
         title: "ネットワーク",
         modeLabel: "モデルが接続できる範囲",
@@ -7818,6 +7842,7 @@ export const ja = {
     filesIntro: "続行した場合にお使いのコンピューターで実行される可能性がある Python ファイル:",
     nothingFlagged:
       "自動スキャナーは懸念のあるファイルを検出しませんでしたが、念のためご自身でも確認してください。",
+    notChecked: "設定 > セキュリティでカスタムコードのチェックがオフのため、このコードはチェックされていません。",
     unscannedTitle: "モデルファイルをスキャンできませんでした",
     unscannedBody: "{model} には読み込み時にコードを実行できる pickle 重みが含まれており、マルウェアスキャンの結果もないため読み込めません。{note}",
     unscannedIntro: "スキャンできなかったファイル:",
