@@ -112,6 +112,38 @@ def _reset_english_only_whisper_prefix(processor):
     return english_only
 
 
+def _whisper_prefix_in_tokenizer_json(tokenizer) -> Optional[dict]:
+    """Transformers 4.57 may save the prefix only there, where Transformers 5 does not read it."""
+    try:
+        from transformers.models.whisper.tokenization_whisper import LANGUAGES, TASK_IDS
+        from transformers.utils import cached_file
+
+        path = cached_file(tokenizer.name_or_path, "tokenizer.json", local_files_only = True)
+        single = json.loads(Path(path).read_text(encoding = "utf-8"))["post_processor"]["single"]
+        names = [part["SpecialToken"]["id"][2:-2] for part in single if "SpecialToken" in part]
+    except Exception:
+        return None
+    language = next((LANGUAGES[name] for name in names if name in LANGUAGES), None)
+    task = next((name for name in names if name in TASK_IDS), None)
+    if not (language or task):
+        return None
+    return dict(language = language, task = task, predict_timestamps = "notimestamps" not in names)
+
+
+def keep_or_default_whisper_prefix(processor):
+    """A run keeps the language and task it was saved with; one saved without gets Studio's English / transcribe."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if hasattr(tokenizer, "set_prefix_tokens") and tokenizer.eos_token_id != 50256:
+        # The tokens, not the attributes: Transformers 4.57 does not set those from tokenizer.json.
+        prefix = tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)[1:-1]
+        if set(prefix) - {"<|notimestamps|>"}:
+            return
+        saved = _whisper_prefix_in_tokenizer_json(tokenizer)
+        for name, value in (saved or dict(language = "English", task = "transcribe")).items():
+            setattr(tokenizer, name, value)
+    _reset_english_only_whisper_prefix(processor)
+
+
 def _whisper_vocab_size(folder: Path) -> Optional[int]:
     try:
         config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))

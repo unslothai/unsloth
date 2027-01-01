@@ -27,6 +27,7 @@ import {
   needsOnlyAssets,
 } from "@/lib/diffusion-pipeline-load-target";
 import { saysPyTorchIsMissing, upgradeAction } from "@/lib/full-install-prompt";
+import { refusalTitle } from "@/lib/plan-refusal";
 import { type ReactNode, useId, useState } from "react";
 import { DownloadOffers, RadioOption } from "./download-offers";
 
@@ -59,26 +60,33 @@ function DownloadHeading({
   offer,
   listed,
   blocked,
+  pickedFile,
+  checkError,
 }: Pick<ImageDownloadRequest, "model" | "noun" | "plan"> & {
   cached: boolean;
   offer: boolean;
   listed: boolean;
   blocked: boolean;
+  pickedFile: boolean;
+  checkError?: string;
 }) {
   return (
     <DialogHeader>
       <DialogTitle className="break-words">
-        {blocked
-          ? "Can't confirm this download"
-          : offer
-            ? "Choose a text encoder"
-            : cached
-              ? "Download required files?"
-              : "Download model files?"}
+        {plan.incompatible_reason
+          ? refusalTitle(plan, pickedFile)
+          : blocked
+            ? "Can't confirm this download"
+            : offer
+              ? "Choose a text encoder"
+              : cached
+                ? "Download required files?"
+                : "Download model files?"}
       </DialogTitle>
       <DialogDescription className="break-words">
         {blocked
           ? plan.incompatible_reason ||
+            checkError ||
             "Some required files could not be checked. Try again before downloading."
           : offer || listed
             ? listed ? model.replace(/^[^/]+\//, "").replace(/[- ]GGUF(?: \([^)]*\))?$/i, "") : model
@@ -182,14 +190,18 @@ export function ImageDownloadConsentDialog({
   offers: offersRequest,
   onResolve,
   details,
+  pickedFile = false,
+  checkError,
 }: ImageDownloadRequest & {
   onResolve: (choice: ImageDownloadChoice | null) => void;
   details?: ReactNode;
+  pickedFile?: boolean;
+  checkError?: string;
 }) {
   const [upgrade, setUpgrade] = useState(false);
   const [lookup, setLookup] = useState<UpgradeState | null>(null);
   const offer = !!getUpgrade && canChooseImageEncoder(plan);
-  const blocked = !!plan.incompatible_reason || !!plan.plan_failed;
+  const blocked = !!plan.incompatible_reason || !!plan.plan_failed || !!checkError;
   const offers = !offer && !blocked && offersRequest?.offers.length ? offersRequest : null;
   const builds = useOfferPlans(offers, { plan, entries });
   const selected = upgrade
@@ -253,6 +265,8 @@ export function ImageDownloadConsentDialog({
           offer={offer}
           listed={offers !== null}
           blocked={blocked}
+          pickedFile={pickedFile}
+          checkError={checkError}
         />
         {offer && (
           <EncoderOptions

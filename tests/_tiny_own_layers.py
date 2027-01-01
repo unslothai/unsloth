@@ -15,6 +15,7 @@ def save(
     tokenizer,
     vocab_size,
     wide = False,
+    heads = 2,
 ):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path[:0] = [p for p in (os.path.dirname(here), here) if p not in sys.path]
@@ -24,7 +25,7 @@ def save(
         import _nemochonk_reference
         from unsloth.models.nemochonk.convert import convert_checkpoint
 
-        params = _nemochonk_reference.params(idx_topk = 6)
+        params = _nemochonk_reference.params(idx_topk = 6, heads = heads)
         params["vocab_size"] = vocab_size
         if wide:  # tensor parallelism halves whole 4-bit blocks
             params["hidden_dim"] = 128

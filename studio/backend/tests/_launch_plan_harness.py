@@ -3052,6 +3052,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("keep_resident"):
         import utils.model_memory_settings as _memory
         _memory.get_keep_resident = lambda: True
+    if prof.get("no_ram_reserve"):
+        import utils.model_memory_settings as _memory
+        _memory.get_no_ram_reserve = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
