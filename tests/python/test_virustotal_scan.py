@@ -231,6 +231,78 @@ class TestHashLookupFirst:
         assert report.stats.malicious == 0
 
 
+class TestFilesSentEarly:
+    """The release sends each installer as soon as it is signed and waits for all in a later call."""
+
+    DONE = b'{"data":{"attributes":{"status":"completed","stats":{"undetected":70},"results":{}}}}'
+
+    def _main(self, monkeypatch, routes, *args):
+        client, transport = _client(routes)
+        with monkeypatch.context() as patch:
+            patch.setenv("VT_API_KEY", "fake-key")
+            patch.setattr(vt, "VirusTotalClient", lambda *_a, **_k: client)
+            code = vt.main([str(arg) for arg in args])
+        return code, [f"{method} {url.split('/api/v3')[-1]}" for method, url, *_ in transport.calls]
+
+    def _routes(self, new = True):
+        known = b'{"data":{"attributes":{"last_analysis_stats":{"undetected":70}}}}'
+        return {
+            "/files/upload_url": (200, b'{"data":"https://upload.example/x"}'),
+            "upload.example": (200, b'{"data":{"id":"analysis-1"}}'),
+            "/analyses/analysis-1": (200, self.DONE),
+            "/files/": (404, b"") if new else (200, known),
+        }
+
+    def test_a_file_is_sent_once_and_the_scan_only_waits_for_it(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        folder, state = tmp_path / "files", tmp_path / "state.json"
+        folder.mkdir()
+        (folder / "a.exe").write_bytes(b"a")
+        early = (folder, "--state", state, "--submit-only")
+        code, calls = self._main(monkeypatch, self._routes(), *early)
+        assert code == 0 and [call.split()[0] for call in calls] == ["GET", "GET", "POST"]
+        # The next installer arrives; the first one is not asked about again.
+        assert self._main(monkeypatch, self._routes(), *early) == (0, [])
+        code, calls = self._main(monkeypatch, self._routes(), folder, "--state", state)
+        assert code == 0 and calls == ["GET /analyses/analysis-1"]
+        out = capsys.readouterr().out
+        assert "source='uploaded' malicious=0" in out and "fake-key" not in state.read_text()
+
+    def test_a_known_file_is_looked_up_by_the_scan(self, tmp_path, monkeypatch):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        early = (tmp_path / "a.exe", "--state", state, "--submit-only")
+        assert len(self._main(monkeypatch, self._routes(new = False), *early)[1]) == 1
+        scan = (tmp_path / "a.exe", "--state", state, "--fail-threshold", "1")
+        code, calls = self._main(monkeypatch, self._routes(new = False), *scan)
+        assert code == 0 and len(calls) == 1 and calls[0].startswith("GET /files/")
+
+    def test_a_file_that_could_not_be_sent_is_sent_by_the_scan(self, tmp_path, monkeypatch, capsys):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        down = {**self._routes(), "/files/": (403, b"")}
+        early = (tmp_path / "a.exe", "--state", state, "--submit-only")
+        assert self._main(monkeypatch, down, *early)[0] == 0
+        assert not state.exists() and "HTTP 403" in capsys.readouterr().out
+        code, calls = self._main(monkeypatch, self._routes(), tmp_path / "a.exe", "--state", state)
+        assert code == 0 and calls[-1] == "GET /analyses/analysis-1"
+
+    def test_a_detection_in_a_file_sent_early_stops_the_release(self, tmp_path, monkeypatch):
+        (tmp_path / "a.exe").write_bytes(b"a")
+        state = tmp_path / "s" / "state.json"
+        state.parent.mkdir()
+        flagged = self.DONE.replace(
+            b'"results":{}', b'"results":{"Microsoft":{"category":"malicious"}}'
+        )
+        routes = {**self._routes(), "/analyses/analysis-1": (200, flagged)}
+        self._main(monkeypatch, routes, tmp_path / "a.exe", "--state", state, "--submit-only")
+        scan = (tmp_path / "a.exe", "--state", state, "--fail-engines", "Microsoft")
+        assert self._main(monkeypatch, routes, *scan)[0] == 1
+
+
 class TestFailureDegradation:
     def test_transport_failure_degrades_to_a_note_not_an_exception(self, tmp_path):
         bundle = tmp_path / "a.exe"

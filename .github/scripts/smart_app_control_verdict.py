@@ -61,7 +61,13 @@ def new_reports(seen: set[int]) -> Iterator[tuple[str, dict, str]]:
 
 
 def collect(
-    hashes: set[str], machines: int, timeout: float, use: float, grace: float, poll: float
+    hashes: set[str],
+    machines: int,
+    uses: int,
+    timeout: float,
+    use: float,
+    grace: float,
+    poll: float,
 ) -> dict:
     """The `use` limit counts from the last installer answer, because a runner can start minutes late."""
     reports: dict[str, dict] = {}
@@ -75,7 +81,8 @@ def collect(
                 began = attempt_began()
             for name, report, created in new_reports(seen):
                 # A run started again signs new files: a report about the old ones says nothing.
-                if set(report.get("installers", [])) != hashes:
+                about = set(report.get("installers", []))
+                if not about or not about <= hashes:
                     print(f"{name}: not about these files, ignored", flush = True)
                     continue
                 # Microsoft may have cleared the same files since an earlier attempt: ask again first.
@@ -90,12 +97,18 @@ def collect(
             print(f"could not read the reports, trying again: {e}", flush = True)
         now = time.monotonic()
         done = [report for name, report in reports.items() if name.startswith(USE)]
-        if finished is None and sum("use" in report for report in done) >= machines - 1:
+        starts = [report for name, report in reports.items() if name.startswith(STARTS)]
+        answers = {row["sha256"] for report in starts for row in report.get("verdict", [])}
+        if (
+            finished is None
+            and sum("use" in report for report in done) >= uses - 1
+            and hashes <= answers
+        ):
             finished = now
         refused = any(row["refused"] for row in rows_of(reports))
         if (
             refused
-            or len(done) >= machines
+            or (len(done) >= uses and len(starts) >= machines)
             or (finished is not None and now - finished >= grace)
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
@@ -128,7 +141,15 @@ def cell(text) -> str:
     return " ".join(str(text).split()).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
 
 
-def render(reports: dict, installers: dict[str, str], machines: int) -> tuple[str, bool, int]:
+def not_checked(reports: dict, installers: dict[str, str]) -> list[str]:
+    """Installers no machine could tell about; each machine has only some of them."""
+    told = {row["sha256"] for row in rows_of(reports) if row["proven"] or row["refused"]}
+    return sorted(name for sha256, name in installers.items() if sha256 not in told)
+
+
+def render(
+    reports: dict, installers: dict[str, str], machines: int, users: int
+) -> tuple[str, bool, int]:
     """The summary, whether an installer is refused, and how many machines could tell."""
     rows: dict[str, dict] = {}
     for row in rows_of(reports):
@@ -169,7 +190,7 @@ def render(reports: dict, installers: dict[str, str], machines: int) -> tuple[st
         if "use" in report
     }
     if reports:
-        out += ["", f"The app was set up and used on {len(uses)} of {machines} machines."]
+        out += ["", f"The app was set up and used on {len(uses)} of {users} machines."]
     if uses:
         out += ["", "### Real use: set Studio up, load a tiny model, chat", "",
                 "| Machine | Step | Result | Seconds | Detail |", "| --- | --- | --- | ---: | --- |"]  # fmt: skip
@@ -196,6 +217,7 @@ def main(argv = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__)
     parser.add_argument("installers", type = Path)
     parser.add_argument("--machines", type = int, required = True)
+    parser.add_argument("--uses", type = int, required = True, help = "machines that also use the app")
     parser.add_argument("--timeout-seconds", type = float, default = 1200)
     parser.add_argument("--use-seconds", type = float, default = USE_SECONDS)
     parser.add_argument("--grace-seconds", type = float, default = 240)
@@ -213,12 +235,13 @@ def main(argv = None) -> int:
     reports = collect(
         set(installers),
         args.machines,
+        args.uses,
         args.timeout_seconds,
         args.use_seconds,
         args.grace_seconds,
         args.poll_seconds,
     )
-    text, refused, told = render(reports, installers, args.machines)
+    text, refused, told = render(reports, installers, args.machines, args.uses)
     print(text)
     if args.output_markdown:
         args.output_markdown.write_text(text, encoding = "utf-8")
@@ -231,10 +254,12 @@ def main(argv = None) -> int:
         print(
             f"::warning::Only {told} of {args.machines} machines could check the Windows installers."
         )
+        for name in not_checked(reports, installers):
+            print(f"::warning::No machine could tell what Smart App Control does with {name}.")
     used = sum("use" in report for report in reports.values())
-    if reports and used < args.machines and not refused:
+    if reports and used < args.uses and not refused:
         print(
-            f"::warning::Only {used} of {args.machines} machines finished setting the app up and using it."
+            f"::warning::Only {used} of {args.uses} machines finished setting the app up and using it."
         )
     for name, report in reports.items():
         use = report.get("use", {"steps": [], "events": []})

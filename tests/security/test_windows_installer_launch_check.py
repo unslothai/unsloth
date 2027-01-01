@@ -39,18 +39,19 @@ def _load(path):
         ),
     ],
 )
-def test_every_windows_installer_is_started_before_it_is_handed_to_publish(job, scan, launch):
-    steps = _load(RELEASE)["jobs"][job]["steps"]
+def test_every_windows_installer_is_started_before_anything_is_published(job, scan, launch):
+    """The other checks get the file before this one is done; publishing waits for the whole job."""
+    jobs = _load(RELEASE)["jobs"]
+    steps = jobs[job]["steps"]
     names = [step.get("name") for step in steps]
     step = steps[names.index(launch)]
     assert names.index(scan) < names.index(launch)
-    uploads = [
-        i
-        for i, s in enumerate(steps)
-        if "upload-artifact" in s.get("uses", "")
-        and s["with"]["name"].startswith("desktop-release-")
-    ]
-    assert uploads and names.index(launch) < min(uploads)
+    wait = next(s for s in jobs["publish-release"]["steps"] if "LEGS=(" in s.get("run", ""))["run"]
+    legs = jobs[job].get("strategy", {}).get("matrix", {}).get("include", [{}])
+    for leg in legs:
+        name = jobs[job]["name"].replace("${{ matrix.label }}", leg.get("label", ""))
+        assert f"'{name}'" in wait
+    assert "continue-on-error" not in step and "continue-on-error" not in jobs[job]
     assert "Test-InstallerLaunch.ps1" in step["run"]
     assert step["env"]["ARTIFACT_PATHS"] == steps[names.index(scan)]["env"]["ARTIFACT_PATHS"]
     assert re.findall(r"exit \S+", step["run"]) == ["exit 0", "exit $code"]
