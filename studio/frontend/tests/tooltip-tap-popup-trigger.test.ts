@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { opensPopup } from "../src/components/ui/touch-click.ts";
+import { actsOnClick, opensPopup } from "../src/components/ui/touch-click.ts";
 
 const el = (attrs: Record<string, string>) => ({
   getAttribute: (name: string) => attrs[name] ?? null,
@@ -30,6 +30,41 @@ test("the tap pin skips popup triggers before preventDefault", () => {
     "utf8",
   );
   const guard = src.indexOf("opensPopup(e.currentTarget)");
+  const prevent = src.indexOf("e.preventDefault();", guard);
+  assert.ok(guard > 0 && prevent > guard);
+});
+
+const tag = (tagName: string, more: { type?: string; form?: unknown; href?: string } = {}) => ({
+  tagName,
+  type: more.type,
+  form: more.form,
+  getAttribute: (name: string) => (name === "href" ? (more.href ?? null) : null),
+});
+
+// 29491: a tap on Generate only showed its tooltip, the form was never sent.
+test("a tap goes through where the browser acts on the click", () => {
+  const form = {};
+  assert.equal(actsOnClick(tag("BUTTON", { type: "submit", form })), true);
+  assert.equal(actsOnClick(tag("BUTTON", { type: "reset", form })), true);
+  assert.equal(actsOnClick(tag("A", { href: "https://huggingface.co" })), true);
+  assert.equal(actsOnClick(tag("LABEL")), true);
+  assert.equal(actsOnClick(tag("INPUT", { type: "checkbox" })), true);
+});
+
+test("buttons with only a click handler keep the tap-pinned tooltip", () => {
+  assert.equal(actsOnClick(tag("BUTTON", { type: "button", form: {} })), false);
+  assert.equal(actsOnClick(tag("BUTTON", { type: "submit", form: null })), false);
+  assert.equal(actsOnClick(tag("A")), false);
+  assert.equal(actsOnClick(tag("SPAN")), false);
+  assert.equal(actsOnClick(null), false);
+});
+
+test("the tap pin skips those before preventDefault", () => {
+  const src = readFileSync(
+    new URL("../src/components/ui/tooltip.tsx", import.meta.url),
+    "utf8",
+  );
+  const guard = src.indexOf("actsOnClick(e.currentTarget)");
   const prevent = src.indexOf("e.preventDefault();", guard);
   assert.ok(guard > 0 && prevent > guard);
 });
