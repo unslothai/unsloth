@@ -157,6 +157,8 @@ def test_a_lora_on_one_side_of_a_tied_model_stays_there(tmp_path, vocab, shard):
 
 @pytest.mark.parametrize("vocab", [(), ("embed_tokens",), ("lm_head",)])
 def test_a_shared_or_absent_vocab_lora_keeps_the_model_tied(tmp_path, vocab):
+    if vocab and not hasattr(LoraConfig(ensure_weight_tying = True), "target_modules_to_tie"):
+        pytest.skip("this peft ties modules_to_save only")
     reference, logits, config, keys, _ = _train_and_merge(
         tmp_path, (), True, target_modules = ("q_proj", "v_proj", *vocab)
     )
