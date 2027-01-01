@@ -184,7 +184,7 @@ async function card(
       "./record-sound": {
         useItemSound: (one: LibraryItem | null) =>
           one && { id: one.id, seconds: one.audio?.durationS },
-        useBlobSound: (path: string | null) => path && { id: "file", seconds: 4 },
+        useBlobSound: (path: string | null) => path && { id: "file", seconds: 8 },
       },
     }),
     "../records/record-sound": {
@@ -310,8 +310,10 @@ for (const tool of ["sound", "redo"]) {
       await settle();
     };
 
+    // Before can still be playing after the card was closed and opened again.
+    const stopped = ["stop", ["before:audio:edit"]];
     await enter();
-    assert.equal(calls.length, 0);
+    assert.deepEqual(calls.splice(0), [stopped]);
     slider().onValueChange([0, 2]);
     await settle();
     await click("Cancel");
@@ -320,13 +322,13 @@ for (const tool of ["sound", "redo"]) {
     find("Pick", { children: "Before" })[0].props.onClick();
     await settle();
     assert.equal(wave().sound.id, tool === "sound" ? original.id : "file");
-    assert.equal(wave().length, tool === "sound" ? 8 : 4);
+    assert.equal(wave().length, 8);
     await enter();
     assert.equal(wave().sound.id, edited.id);
     assert.equal(wave().length, 4);
     assert.equal(slider().max, 4);
     assert.equal(find("p", { children: "Editing the After clip" }).length, 1);
-    assert.deepEqual(calls, [["stop", ["before:audio:edit"]]]);
+    assert.deepEqual(calls, [stopped]);
 
     assert.deepEqual(slider().value, tool === "sound" ? [0, 4] : [1.2, 1.8]);
     wave().onPick([0, 0.5]);
@@ -346,3 +348,13 @@ for (const tool of ["sound", "redo"]) {
     }
   });
 }
+
+test("opening a tool stops a Before whose original was deleted while it played", async () => {
+  const edited = item("edit", { audio: { workflow: "speak", durationS: 4 } });
+  const clip = { id: "edit", settings: { process: {} }, source_clip_id: "gone" };
+  const { find, settle, calls } = await card([edited], edited, { clip });
+  assert.equal(find("Pick").length, 0);
+  find("button").find(({ key }) => key === "sound")!.props.onClick();
+  await settle();
+  assert.deepEqual(calls, [["stop", ["before:audio:edit"]]]);
+});

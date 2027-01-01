@@ -64,6 +64,7 @@ import { useItemOutline, useItemSound } from "../records/record-sound";
 import {
   type RecordPage,
   type RecordStep,
+  beforeId,
   useBefore,
   useFullText,
 } from "../records/record-page";
@@ -475,7 +476,7 @@ export function ClipDetails({
                 type="button"
                 onClick={() => {
                   if (!TOOLS.has(id)) return run();
-                  if (old) stopLibraryAudioOf([before.track.id]);
+                  stopLibraryAudioOf([beforeId(item.id)]);
                   setSide("after");
                   setTool(id as RangeTool);
                 }}
