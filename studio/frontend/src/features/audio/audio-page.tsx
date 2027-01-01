@@ -2242,16 +2242,17 @@ export function AudioPage({
   takeOpenModel.current = () => {
     const open = status?.active_model;
     if (!open || busy === "loading") return;
-    if (toolKey === "speak") setSpeakConnectionId(null);
+    const tool = toolRef.current;
+    if (tool === "speak") setSpeakConnectionId(null);
     const { models, setModel } = useSimpleMode.getState();
     const known = Object.values(models).find((model) => model?.as === open || model?.id === open);
-    setModel(toolKey, {
+    setModel(tool, {
       ...(known ?? { id: speakLoaded.id ?? open, file: status.gguf_variant ?? null }),
       as: open,
     });
-    setPick(toolKey, null);
+    setPick(tool, null);
     keepOpenModel();
-    if (gettingHere) dropGetting();
+    if (getting && (gettingTool === null || gettingTool === tool)) dropGetting();
   };
   const isOpen = (id: string, { ggufVariant }: Parameters<typeof selectModel>[1]) =>
     mode === "speak" &&

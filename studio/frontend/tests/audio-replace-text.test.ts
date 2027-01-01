@@ -172,3 +172,27 @@ test("Speech Undo is offered when only the voice was replaced, and brings the la
   await page.act(() => page.world.actions.pop()?.onClick());
   assert.deepEqual([values()[voice], values()[language]], [prior, "de"]);
 });
+
+test("Use again from Create a voice speaks with the open model and lets Undo bring the style back", async () => {
+  const [open, other] = [model("VoxCPM2"), model("PocketTTS")];
+  const page = await audioPage({ here: [open, other], opened: open });
+  await page.type("Original script.");
+  await page.act(() => page.find("ToolOptions")[0].props.onPanel("voice-design", { instructions: "Read warmly." }));
+  page.simple.getState().setModel("speak", { id: other, file: "Q8_0" });
+  await page.tool("design");
+  assert.equal(page.toolNow(), "design");
+  const clip = {
+    id: "c", workflow: "speak", model: open, prompt: "Doors open at eight.", settings: { instructions: "Speak slowly." },
+  };
+  await page.act(() => page.find("SimplePage")[0].props.page.steps(null, clip)
+    .find((one: { id: string }) => one.id === "again").run());
+  assert.equal(page.toolNow(), "speak");
+  assert.equal(page.simple.getState().models.design, undefined);
+  await page.press();
+  await page.settle();
+  assert.deepEqual(page.world.loads.map(({ id }) => id), []);
+  const made = page.world.made.at(-1)!;
+  assert.deepEqual([made.model, made.text, made.style], [open, clip.prompt, "Speak slowly."]);
+  await page.act(() => page.world.actions.pop()?.onClick());
+  assert.deepEqual([readLastPrompt("audio"), readLastPrompt("audio:instructions")], ["Original script.", "Read warmly."]);
+});
