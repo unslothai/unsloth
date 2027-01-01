@@ -385,7 +385,8 @@ async def video_download_plan(
             plan = {
                 **plan,
                 "video_limits": video_family_limits(fam),
-                "precision_options": plan_precision_options(
+                "precision_options": await asyncio.to_thread(
+                    plan_precision_options,
                     getattr(fam, "name", None),
                     model_kind = kind,
                     repo_id = request.model_path,
@@ -1235,6 +1236,7 @@ async def _generate_with_connection(
 ) -> VideoGenerateResponse:
     from core.inference import hosted_video_jobs, hosted_videos
     from core.inference.hosted_images import parse_generator
+    from routes.gallery_write import require_gallery_available
     from utils.paths import storage_roots
 
     picked = parse_generator(request.generator)
@@ -1278,6 +1280,7 @@ async def _generate_with_connection(
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
+    await require_gallery_available("videos")
     account = current_account()
     job = hosted_video_jobs.HostedVideoJob(
         id = video_id,
@@ -1581,6 +1584,7 @@ async def _start_page_video(
         VIDEO_NOT_LOADED_MSG,
         VideoShapeError,
     )
+    from routes.gallery_write import require_gallery_available
 
     def _refuse_unservable_request(pick) -> None:
         from core.inference.media_model_index import expected_partition
@@ -1595,6 +1599,7 @@ async def _start_page_video(
         engine = "sd_cpp" if is_h3_native(fam, kind) else None
         _refuse_page_request_for(request, fam, expected_partition(pick), engine)
 
+    await require_gallery_available("videos")
     # Before the backend is resolved: the requested model may be the one this brings up.
     try:
         await maybe_auto_switch_media_model(
@@ -1630,6 +1635,7 @@ async def _start_page_video(
         reference_image_size = request.reference_image_size,
         flow_shift = request.flow_shift,
         audio_flow_shift = request.audio_flow_shift,
+        sampler = request.sampler,
         continuation_video = request.continuation_video,
         continuation_keep = request.continuation_keep,
         live_preview = request.live_preview,
@@ -3032,7 +3038,7 @@ def _audio_ref_data_url(ref) -> str:
 
     from core.inference import audio_inputs
 
-    source = audio_inputs.resolve_source(ref.model_dump(exclude_none = True))
+    source = audio_inputs.resolve_voice(ref.model_dump(exclude_none = True))
     # Stored audio can reach 200 MB, so size it before reading it into memory.
     if source.path.stat().st_size > _VIDEO_REFERENCE_AUDIO_MAX_BYTES:
         raise audio_inputs.AudioInputError(
@@ -3443,8 +3449,10 @@ async def _start_openai_video(
         VIDEO_NOT_LOADED_MSG,
         VideoShapeError,
     )
+    from routes.gallery_write import require_gallery_available
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
+    await require_gallery_available("videos")
     size, seconds, reference_audios = inputs.size, inputs.seconds, inputs.reference_audios
     width, height = size if size is not None else (None, None)
     audio_checked = [False]

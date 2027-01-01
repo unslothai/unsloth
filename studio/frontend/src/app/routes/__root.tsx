@@ -24,7 +24,7 @@ import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { openFullInstall } from "@/lib/full-install-prompt";
-import { noteHardwarePageOpened, routeNeedsHardware } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -468,6 +468,7 @@ export const Route = createRootRoute({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
       confirmTorch: true,
+      loadTorch: routeLoadsTorch(location.pathname),
     });
     // Cold checks take seconds, so these pages open at once and wait for the check themselves.
     const opensCold =

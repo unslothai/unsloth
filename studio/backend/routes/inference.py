@@ -102,7 +102,7 @@ from utils.lazy_model import BaseModel
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
 from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
-from utils.models.checkpoints import is_full_finetune_output
+from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
     ANTHROPIC_TYPE_BY_STATUS,
@@ -4047,6 +4047,7 @@ from models.inference import (
     LoadProgressResponse,
     UnloadResponse,
     InferenceStatusResponse,
+    PictureMemory,
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
@@ -6567,7 +6568,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_cache_of_its_side,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_cache_of_its_side(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -16298,6 +16305,7 @@ def _effective_load_in_4bit(config: ModelConfig, requested: bool) -> bool:
             adapter_cfg = json.load(f)
         if not isinstance(adapter_cfg, dict):
             return load_in_4bit
+        adapter_cfg = with_run_precision(config.path, adapter_cfg)
     except Exception as e:
         logger.warning(f"Could not read adapter_config.json: {e}")
         return load_in_4bit
@@ -27468,8 +27476,12 @@ async def get_api_monitor(
     current_subject: str = Depends(get_current_subject),
     window_seconds: int = 0,
     since: Optional[float] = None,
+    known: Optional[str] = None,
 ):
-    """Return recent OpenAI-compatible API activity for Unsloth."""
+    """Return recent OpenAI-compatible API activity for Unsloth.
+
+    ``known`` is the ``entries_token`` the caller holds; while it matches, ``entries`` is left empty.
+    """
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
@@ -27495,6 +27507,13 @@ async def get_api_monitor(
         operating_status = "ready"
     else:
         operating_status = "idle"
+    entries = api_monitor.snapshot(include_details = False, subject = current_subject)
+    held = {}
+    if known is not None:
+        token = _hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+        held = {"entries_token": token, "entries_unchanged": token == known}
+        if token == known:
+            entries = []
     return {
         "status": operating_status,
         # The browser clock may differ; the monitor dates snapshots against this.
@@ -27505,7 +27524,8 @@ async def get_api_monitor(
         "queue": queue,
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
-        "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        "entries": entries,
+        **held,
         **(
             {"activity": api_monitor.activity(current_subject, window_seconds, since)}
             if window_seconds > 0
@@ -28045,6 +28065,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeeze_cause = model_slots.in_slot(
                             other, _slot_memory_squeeze_cause
                         )
+                    shown = response.picture_memory
+                    if shown is None or not shown.missing_mib:
+                        pictures = model_slots.in_slot(other, _slot_picture_memory)
+                        if pictures or (shown is None and pictures is not None):
+                            response.picture_memory = PictureMemory(**pictures)
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -28171,6 +28196,10 @@ def _slot_memory_squeezed() -> Optional[bool]:
 
 def _slot_memory_squeeze_cause() -> Optional[str]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
+
+
+def _slot_picture_memory() -> Optional[dict]:
+    return getattr(get_llama_cpp_backend(), "picture_memory", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28369,6 +28398,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
+                picture_memory = _slot_picture_memory(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28849,6 +28879,7 @@ async def _generate_tts_wav(
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
+        base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         gen = lambda: llama_backend.generate_audio_response(
             text = text,
             audio_type = llama_backend._audio_type,
@@ -28866,6 +28897,7 @@ async def _generate_tts_wav(
             cancel_event = _audio_cancel,
             stats_holder = stats_holder,
             audio_options = payload.audio_options,
+            **base_fields,
         )
     else:
         backend = await asyncio.to_thread(get_inference_backend)
@@ -29078,6 +29110,9 @@ async def audio_download_plan(
             request.model_path,
             request.hf_token,
         )
+        from hub.utils.shared_files import less_shared_files
+
+        plan = await asyncio.to_thread(less_shared_files, plan, request.hf_token)
         return DiffusionDownloadPlanResponse(**plan)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from exc
@@ -29914,7 +29949,8 @@ async def _run_audio_convert(
             continue
         try:
             resolved[role] = await asyncio.to_thread(
-                audio_inputs.resolve_source, ref.model_dump(exclude_none = True)
+                audio_inputs.resolve_voice if role == "target" else audio_inputs.resolve_source,
+                ref.model_dump(exclude_none = True),
             )
         except audio_inputs.AudioInputError as exc:
             # Names the side so the page marks only the card that expired.
@@ -31000,13 +31036,16 @@ async def openai_audio_transcriptions(
     prompt: Optional[str] = Form(None),
     options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
+    stream: Optional[bool] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """OpenAI-compatible speech-to-text (POST /v1/audio/transcriptions).
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. ``response_format`` supports ``json``, ``text`` and
+    selecting the default. OpenAI's ``gpt-*transcribe*`` names select the loaded model, else the
+    default. ``stream`` sends OpenAI's events once the text is complete (``whisper-1`` ignores it,
+    as at OpenAI). ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -31020,6 +31059,12 @@ async def openai_audio_transcriptions(
                 f"Unsupported response_format '{response_format}'. "
                 "Use 'json', 'text', 'verbose_json' or 'diarized_json'."
             ),
+        )
+    as_events = stream is True and model != "whisper-1"
+    if as_events and fmt == "verbose_json":
+        _raise_unsupported_openai_parameter(
+            "stream",
+            "A streamed transcription is 'json', 'text' or 'diarized_json', not 'verbose_json'.",
         )
     prompt = prompt.strip() or None if isinstance(prompt, str) else None
     runtime_options = _parse_stt_options(options) if isinstance(options, str) else {}
@@ -31052,12 +31097,16 @@ async def openai_audio_transcriptions(
                 prompt = prompt,
             )
             api_monitor.set_reply(monitor_id, _external_transcript_preview(response))
-        return response
+        return _transcript_events(response) if as_events else response
     from core.inference import audio_inputs, stt_capabilities, stt_details
 
     # OpenAI's whisper-1 placeholder means the default model, not a sidecar id.
     sidecar_model = None if model in (None, "", "whisper-1") else model
-    engine = _stt_engine_for_model(sidecar_model)
+    if sidecar_model and _OPENAI_TRANSCRIBE_NAME.fullmatch(sidecar_model.strip()):
+        prompt, language = _openai_transcribe_hints(await request.form(), prompt, language)
+        sidecar_model, engine = await asyncio.to_thread(_loaded_stt_model)
+    else:
+        engine = _stt_engine_for_model(sidecar_model)
     # A direct call passes the raw Form default.
     granularities = timestamp_granularities if isinstance(timestamp_granularities, list) else []
     if granularities and fmt != "verbose_json":
@@ -31143,9 +31192,9 @@ async def openai_audio_transcriptions(
             if path is not None:
                 await asyncio.to_thread(path.unlink, True)
         text = str(result.get("text", ""))
-        # OpenAI's schema requires a language: null fails validation in official clients.
+        # OpenAI's schema requires a language: null fails validation in official clients. Silence has "".
         detected = str(result.get("language") or (language if has_language else "")).strip()
-        if fmt == "verbose_json" and not detected:
+        if fmt == "verbose_json" and not detected and text:
             raise HTTPException(
                 status_code = 501,
                 detail = "This model did not report the language of the audio. Send the "
@@ -31157,14 +31206,15 @@ async def openai_audio_transcriptions(
         api_monitor.set_reply(monitor_id, text)
 
     if fmt == "text":
-        return PlainTextResponse(content = text)
+        response = PlainTextResponse(content = text)
+        return _transcript_events(response) if as_events else response
     _duration = result.get("duration")
     # Not a guess: duration is None only for a clip with no samples.
     duration = float(_duration) if isinstance(_duration, (int, float)) else 0.0
     segments = result.get("segments") or []
     if fmt == "diarized_json":
         labels = {s["id"]: s["label"] for s in result.get("speakers") or ()}
-        return JSONResponse(
+        response = JSONResponse(
             content = {
                 "task": "transcribe",
                 "duration": duration,
@@ -31182,6 +31232,7 @@ async def openai_audio_transcriptions(
                 ],
             }
         )
+        return _transcript_events(response) if as_events else response
     if fmt == "verbose_json":
         content = {"task": "transcribe", "language": detected, "duration": duration, "text": text}
         if segments:
@@ -31209,7 +31260,8 @@ async def openai_audio_transcriptions(
         if result.get("speaker_turns"):
             content["speaker_turns"] = result["speaker_turns"]
         return JSONResponse(content = content)
-    return JSONResponse(content = {"text": text})
+    response = JSONResponse(content = {"text": text})
+    return _transcript_events(response) if as_events else response
 
 
 @router.post("/audio/translations")
@@ -31288,6 +31340,78 @@ async def openai_audio_translations(
             }
         )
     return JSONResponse(content = {"text": text})
+
+
+_OPENAI_TRANSCRIBE_NAME = _re.compile(
+    r"(?:openai/)?gpt-(?:4o-(?:mini-)?)?transcribe(?:-diarize)?(?:-\d{4}-\d{2}-\d{2})?",
+    _re.IGNORECASE,
+)
+
+
+def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_registry import STT_ENGINES
+    for engine in STT_ENGINES:
+        model = _stt_resident_model(engine)
+        if model and not account_access.resident_hidden(f"stt:{engine}", model):
+            return model, engine
+    return None, None
+
+
+def _openai_transcribe_hints(
+    form, prompt: Optional[str], language: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    from core.inference.stt_capabilities import vocabulary_words_prompt
+
+    def sent(name: str) -> list[str]:
+        values = [*form.getlist(name), *form.getlist(f"{name}[]")]
+        return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+    if sent("include"):
+        _raise_unsupported_openai_parameter(
+            "include", "Local transcription returns no log probabilities. Omit include."
+        )
+    for name in ("known_speaker_names", "known_speaker_references"):
+        if sent(name):
+            _raise_unsupported_openai_parameter(
+                name, f"Local transcription cannot match known speakers. Omit {name}."
+            )
+    keywords = vocabulary_words_prompt(", ".join(sent("keywords")))
+    languages = sent("languages")
+    if not (isinstance(language, str) and language.strip()) and len(languages) == 1:
+        language = languages[0]
+    return " ".join(filter(None, (prompt, keywords))) or None, language
+
+
+def _openai_events(events: list[dict]) -> Response:
+    return Response(
+        "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache"},
+    )
+
+
+def _transcript_events(response: Response) -> Response:
+    segments = []
+    if "json" in (response.media_type or "").lower():
+        try:
+            body = json.loads(response.body)
+            text = body["text"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        if not isinstance(text, str):
+            # A connection's error sent with status 200 must not look like an empty transcript.
+            return response
+        if isinstance(body.get("segments"), list):
+            segments = [s for s in body["segments"] if isinstance(s, dict)]
+    else:
+        text = _external_transcript_preview(response)
+    return _openai_events(
+        [
+            {"type": "transcript.text.delta", "delta": text},
+            *({**s, "type": "transcript.text.segment"} for s in segments),
+            {"type": "transcript.text.done", "text": text},
+        ]
+    )
 
 
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
@@ -31710,6 +31834,7 @@ def _audio_cpp_runtime_status() -> dict:
 async def stt_status(
     model: Optional[str] = None,
     check_transformers: bool = True,
+    resident_only: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
@@ -31718,6 +31843,7 @@ async def stt_status(
     custom Hugging Face repository beyond the curated defaults.
     ``check_transformers = false`` leaves out the check that imports PyTorch and
     Transformers: Transformers ``available`` is then null, for not checked.
+    ``resident_only`` answers from memory with only what each engine holds.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -31744,6 +31870,24 @@ async def stt_status(
     ggml = stt_ggml_sidecar.get_ggml_stt_sidecar()
     mtmd = stt_mtmd_sidecar.get_mtmd_stt_sidecar()
     audiocpp = stt_audiocpp_sidecar.get_audio_cpp_stt_sidecar()
+    if resident_only:
+        status = {
+            engine: {
+                "loaded_model": holder.loaded_model,
+                "loading": holder.is_loading(),
+                "device": holder.device,
+            }
+            for engine, holder in (
+                ("transformers", sidecar),
+                ("mtmd", mtmd),
+                ("gguf", ggml),
+                ("audiocpp", audiocpp),
+            )
+        }
+        status.update(status["transformers"])
+        if account_access.managed_account():
+            status = await asyncio.to_thread(_account_stt_status, status)
+        return status
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
@@ -40409,6 +40553,7 @@ async def produce_openai_chat_completions(
     normalized_stop = _normalize_stop_sequences(payload.stop)
 
     if using_gguf:
+        gguf_base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         if "audio" in (payload.modalities or ()):
             raise HTTPException(status_code = 400, detail = "The loaded model cannot answer in speech.")
         # Never expose the absolute .gguf path.
@@ -41674,6 +41819,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **gguf_base_fields,
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -42651,6 +42797,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **gguf_base_fields,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -48215,6 +48362,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         from routes.managed_engine_chat import managed_engine_completions
         return await managed_engine_completions(request, current_subject, engine_backend, body)
     _raise_ignored_completions_params(body)
+    body.update(_gguf_base_model_fields(body.get("use_adapter"), llama_backend))
 
     # No claim here: middleware claims on 2xx, and llama-server may still reject a valid body.
 
@@ -58167,6 +58315,14 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(use_adapter, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    try:
+        return base_model_fields(llama_backend, use_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -58229,6 +58385,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
@@ -61450,6 +61607,8 @@ async def _external_image_generation(
         untrack_current_media_request,
         untrack_current_request,
     )
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     if request is not None:
         untrack_current_request(request.scope)
@@ -61539,6 +61698,7 @@ async def _external_image_generation(
                 detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
             )
 
+    await require_gallery_available("images")
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
@@ -61753,7 +61913,7 @@ async def _external_image_generation(
             records = await asyncio.to_thread(_persist, images)
         except Exception as exc:
             logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+            raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
 
     def _settled(finishing: asyncio.Task) -> None:
@@ -62405,10 +62565,13 @@ async def _generate_diffusion_image_run(
     )
     from core.inference.diffusion_lora import LoraReloadRequiredError
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     backend = get_active_diffusion_engine()
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_adapters, request)
+    await require_gallery_available("images")
     detailer = (
         await asyncio.to_thread(_detailer_settings, backend, request.detailer)
         if request.detailer is not None
@@ -62860,7 +63023,7 @@ async def _generate_diffusion_image_run(
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
         logger.error("diffusion.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 2 if detailer is not None else 1
 
@@ -63545,10 +63708,15 @@ async def transcribe_audio_input(
     }
 
     def _prepare() -> bytes:
-        source = audio_inputs.resolve_source(ref)
         if body.purpose == "convert":
+            source = audio_inputs.resolve_source(ref)
             cap = CONVERT_SOURCE_MAX_SECONDS
         else:
+            source = (
+                audio_inputs.resolve_source(ref)
+                if body.purpose == "edit"
+                else audio_inputs.resolve_voice(ref)
+            )
             cap = None if source.kind == "voice" else audio_inputs.REFERENCE_MAX_SECONDS
         path = audio_inputs.prepared_path(source, 16000, max_seconds = cap)
         return path.read_bytes()
@@ -63688,7 +63856,7 @@ async def create_audio_voice(
     from core.inference import audio_inputs, audio_voices
 
     def _create() -> dict:
-        source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
+        source = audio_inputs.resolve_voice(body.source.model_dump(exclude_none = True))
         return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:
@@ -65452,6 +65620,9 @@ async def mask_segment(
 _IMAGE_SIZE_RE = _re.compile(r"^(\d{1,5})\s*x\s*(\d{1,5})$")
 _IMAGE_DIM_MIN, _IMAGE_DIM_MAX = 256, 2048
 _NO_IMAGE_MODEL_MSG = "No image model loaded. Load an image model first."
+_OPENAI_GPT_IMAGE_NAME = _re.compile(
+    r"(?:openai/)?(?:gpt-image-\d[a-z0-9.-]*|chatgpt-image-latest)", _re.IGNORECASE
+)
 
 
 def _parse_openai_image_size(size: str) -> tuple[int, int]:
@@ -65614,19 +65785,23 @@ async def openai_image_generations(
     """OpenAI-compatible text-to-image (POST /v1/images/generations).
 
     Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
+    returns them as URLs (default) or base64 PNGs per ``response_format``; GPT Image names
+    default to base64. ``stream`` sends OpenAI's events once the images are finished. Steps
     and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
     seed, negative_prompt), else they default per loaded model.
 
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
-    if body.stream:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body(
-                "Streaming image generation is not supported.", status = 400, param = "stream"
-            ),
+    named_format = "response_format" in body.model_fields_set
+    if body.stream and named_format and body.response_format == "url":
+        _raise_unsupported_openai_parameter(
+            "response_format",
+            "A streamed image is always b64_json. Omit response_format or stream.",
         )
+    if body.stream or (
+        not named_format and _OPENAI_GPT_IMAGE_NAME.fullmatch((body.model or "").strip())
+    ):
+        body.response_format = "b64_json"
     if body.output_format != "png":
         # data[].url serves the gallery PNG, so jpeg/webp is returned only as b64_json.
         if "response_format" not in body.model_fields_set or body.response_format is None:
@@ -65679,9 +65854,27 @@ async def openai_image_generations(
         prompt = body.prompt,
         subject = current_subject,
     ) as monitor_id:
-        return await _generate_openai_images(
+        images = await _generate_openai_images(
             body, request, current_subject, hf_token, monitor_id, width, height
         )
+    if not body.stream:
+        return images
+    events = []
+    for index, image in enumerate(images.data):
+        event = {
+            "b64_json": image.b64_json,
+            "created_at": images.created,
+            "size": f"{width}x{height}",
+            "quality": "auto",
+            "background": "auto",
+            "output_format": body.output_format,
+        }
+        if body.partial_images:
+            # OpenAI's own example saves only the partial images, so the finished one is sent as such too.
+            partial = {"type": "image_generation.partial_image", "partial_image_index": index}
+            events.append({**partial, **event})
+        events.append({"type": "image_generation.completed", **event})
+    return _openai_events(events)
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:
@@ -66232,7 +66425,13 @@ async def _generate_openai_images(
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import LocationUnavailable, save_failure
 
+    want_b64 = body.response_format == "b64_json"
+    if not want_b64:
+        # A link leads to the gallery. Base64 is answered without it.
+        await require_gallery_available("images")
     # Before the loaded check: auto-switch may bring up the requested model.
     await maybe_auto_switch_media_model(
         body.model,
@@ -66374,7 +66573,6 @@ async def _generate_openai_images(
     _served_repo = str(result.get("repo_id") or "")
     api_monitor.relabel(monitor_id, public_model_id(_served_repo) or _served_repo)
     created = int(time.time())
-    want_b64 = body.response_format == "b64_json"
     recipe = {
         **({"engine": result["engine"]} if result.get("engine") else {}),
         "prompt": body.prompt,
@@ -66431,6 +66629,18 @@ async def _generate_openai_images(
         return saves
 
     def _persist() -> list[ImageGenerationData]:
+        try:
+            return _saved()
+        except LocationUnavailable as exc:
+            if not want_b64:
+                raise
+            logger.error("openai_images.persist_failed: %s", exc)
+            return [
+                ImageGenerationData(b64_json = image_gallery.png_b64(image, meta))
+                for image, meta in _gallery_saves()
+            ]
+
+    def _saved() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
         _yield_to_next_render(backend)
         with image_gallery.keep_written_bytes() as written:
@@ -66502,7 +66712,7 @@ async def _generate_openai_images(
             data = await asyncio.to_thread(_persist)
     except Exception as exc:  # noqa: BLE001
         logger.error("openai_images.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 1
 

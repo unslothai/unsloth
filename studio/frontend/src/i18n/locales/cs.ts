@@ -1246,6 +1246,13 @@ export const cs = {
       "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
     reloadDescription:
       "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
+    pictureTitle: "Obrázky jsou teď pomalé",
+    pictureDescription:
+      "Paměť grafické karty používá jiný program a ke čtení obrázků na ní chybí {mib} MiB. Zavřete ho a další obrázek bude zase rychlý.",
+    pictureOwnDescription:
+      "Paměť grafické karty používá jiný model Unsloth a ke čtení obrázků na ní chybí {mib} MiB. Uvolněte ho z paměti a další obrázek bude zase rychlý.",
+    pictureNoRoomDescription:
+      "Část modelu, která čte obrázky, se na grafickou kartu vedle modelu nevejde: chybí {mib} MiB. Obrázky čte procesor.",
   },
   chatMenu: {
     more: "Možnosti chatu",
@@ -8982,7 +8989,7 @@ export const cs = {
       mtpPartialOffload:
         "Se zapnutým MTP by část tohoto modelu musela běžet na CPU, kde stav navíc, který MTP potřebuje, stojí víc, než kolik návrhy ušetří. Automatický režim ho proto pro toto načtení vypnul. Uvolněte na GPU místo pro všechny vrstvy, a MTP se vrátí, nebo ho vynuťte volbou MTP v Nastavení.",
       drafterNoVram:
-        "Tento model se do VRAM vejde, ale jeho návrhový model {drafter} ne. Automatický režim proto zachoval kontextové okno a {drafter} pro toto načtení vypnul. Chcete-li ho vynutit za cenu menšího kontextu, zvolte {drafter} v Nastavení.",
+        "Ve VRAM není vedle tohoto modelu a jeho kontextu místo pro návrhový model {drafter}. Automatický režim proto zachoval kontextové okno a {drafter} pro toto načtení vypnul. Chcete-li ho vynutit za cenu menšího kontextu, zvolte {drafter} v Nastavení.",
       drafterMoeSpill:
         "Část expertů tohoto modelu už běží ze systémové RAM a VRAM pro návrhový model {drafter} by jich tam přesunula ještě víc, takže by dekódování bylo pomalejší než bez něj. Automatický režim {drafter} pro toto načtení vypnul. Chcete-li ho vynutit, zvolte {drafter} v Nastavení.",
       runtimeError:

@@ -5230,6 +5230,13 @@ export const it = {
       "Un altro modello di Unsloth, ad esempio quello vocale, sta usando la memoria della scheda grafica. Scaricalo dalla memoria o eseguilo sulla CPU, poi carica di nuovo il modello di chat.",
     reloadDescription:
       "La memoria della scheda grafica è di nuovo libera, ma parte del modello è ancora nella RAM di sistema. Carica di nuovo il modello per tornare alla piena velocità.",
+    pictureTitle: "Le immagini ora sono lente",
+    pictureDescription:
+      "Un altro programma sta usando la memoria della scheda grafica: mancano {mib} MiB per leggervi le immagini. Chiudilo e la prossima immagine sarà di nuovo veloce.",
+    pictureOwnDescription:
+      "Un altro modello di Unsloth sta usando la memoria della scheda grafica: mancano {mib} MiB per leggervi le immagini. Scaricalo dalla memoria e la prossima immagine sarà di nuovo veloce.",
+    pictureNoRoomDescription:
+      "La parte di questo modello che legge le immagini non entra nella scheda grafica accanto al modello: mancano {mib} MiB. Le legge il processore.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -8645,7 +8652,7 @@ export const it = {
       mtpPartialOffload:
         "Con MTP attivo, una parte di questo modello dovrebbe essere eseguita sulla CPU, dove lo stato aggiuntivo di MTP costa più di quanto il drafting faccia guadagnare, quindi Auto lo ha disattivato per questo caricamento. Libera spazio sulla GPU per tutti i layer per riaverlo, oppure scegli MTP nelle Impostazioni per forzarlo.",
       drafterNoVram:
-        "Questo modello entra nella VRAM, ma il suo drafter {drafter} no, quindi Auto ha mantenuto la tua finestra di contesto e ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo, con un contesto più piccolo.",
+        "Nella VRAM non c'è spazio per il drafter {drafter} accanto a questo modello e al suo contesto, quindi Auto ha mantenuto la tua finestra di contesto e ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo, con un contesto più piccolo.",
       drafterMoeSpill:
         "Una parte degli expert di questo modello viene già eseguita dalla RAM di sistema, e la VRAM richiesta dal drafter {drafter} ne sposterebbe lì altri, rendendo la decodifica più lenta che senza. Auto ha disattivato {drafter} per questo caricamento. Scegli {drafter} nelle Impostazioni per forzarlo.",
       runtimeError:

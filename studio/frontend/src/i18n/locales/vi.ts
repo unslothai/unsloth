@@ -1245,6 +1245,13 @@ export const vi = {
       "Một mô hình Unsloth khác, chẳng hạn mô hình giọng nói, đang dùng bộ nhớ của card đồ họa. Hãy gỡ mô hình đó khỏi bộ nhớ hoặc chạy nó trên CPU, rồi tải lại mô hình trò chuyện.",
     reloadDescription:
       "Bộ nhớ của card đồ họa đã trống trở lại, nhưng một phần mô hình vẫn nằm trong RAM hệ thống. Hãy tải lại mô hình để lấy lại tốc độ tối đa.",
+    pictureTitle: "Hình ảnh hiện đang chậm",
+    pictureDescription:
+      "Một chương trình khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy đóng chương trình đó, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureOwnDescription:
+      "Một mô hình Unsloth khác đang dùng bộ nhớ của card đồ họa nên thiếu {mib} MiB để đọc hình ảnh trên đó. Hãy gỡ mô hình đó khỏi bộ nhớ, hình ảnh tiếp theo sẽ nhanh trở lại.",
+    pictureNoRoomDescription:
+      "Phần đọc hình ảnh của mô hình này không vừa trên card đồ họa bên cạnh mô hình: thiếu {mib} MiB. Bộ xử lý đọc hình ảnh thay thế.",
   },
   chatMenu: {
     more: "Tùy chọn cuộc trò chuyện",
@@ -8960,7 +8967,7 @@ export const vi = {
       mtpPartialOffload:
         "Khi bật MTP, một phần mô hình này sẽ phải chạy trên CPU, nơi trạng thái bổ sung của MTP tốn kém hơn lợi ích mà việc tạo nháp mang lại, nên chế độ Tự động đã tắt MTP cho lần nạp này. Hãy dành đủ chỗ trên GPU cho mọi lớp để bật lại, hoặc chọn MTP trong Cài đặt để buộc bật.",
       drafterNoVram:
-        "Mô hình này vừa với VRAM nhưng mô hình nháp {drafter} của nó thì không, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
+        "VRAM không còn chỗ cho mô hình nháp {drafter} bên cạnh mô hình này và ngữ cảnh của nó, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
       drafterMoeSpill:
         "Một phần các expert của mô hình này đã chạy từ RAM hệ thống, và VRAM dành cho mô hình nháp {drafter} sẽ đẩy thêm expert sang đó, khiến việc giải mã chậm hơn so với khi không dùng. Chế độ Tự động đã tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật.",
       runtimeError:

@@ -5,6 +5,7 @@
 
 import ast
 import dataclasses
+import platform
 import re
 import types
 from pathlib import Path
@@ -69,7 +70,7 @@ def h3_plans(monkeypatch):
 
     def answer(image, clip):
         monkeypatch.setattr(diffusion_minimax_h3_image, "planned_dit_scheme", lambda *_a: image)
-        monkeypatch.setattr(video, "_h3_load_schemes", lambda *_a: ("int8", clip))
+        monkeypatch.setattr(video, "_h3_load_schemes", lambda *_a, **_k: ("int8", clip))
 
     answer("int8", "int8")
     return answer
@@ -145,9 +146,22 @@ def test_wan_5b_follows_what_the_size_of_the_card_makes_auto_fetch(card, gib, or
 
 
 @pytest.fixture
-def pc(monkeypatch, card):
-    """The offers of an RTX card of so many GB in a PC with so much RAM."""
+def system(monkeypatch):
+    from utils.paths import path_utils
+    def of(name):
+        shown = types.SimpleNamespace(**vars(platform))
+        shown.system = lambda: "Linux" if name == "WSL2" else name
+        monkeypatch.setattr(video, "platform", shown)
+        monkeypatch.setattr(video_minimax_h3, "platform", shown)
+        monkeypatch.setattr(path_utils, "_is_wsl", lambda: name == "WSL2")
+
+    return of
+
+
+@pytest.fixture
+def pc(monkeypatch, card, system):
     monkeypatch.setattr(diffusion, "sdpa_subquadratic_confirmed", lambda *_a: True)
+    system("Linux")
 
     def of(
         gib,
@@ -212,9 +226,97 @@ def test_converted_weights_that_stay_on_the_card_need_no_ram_to_stream_from(pc):
     assert model in _in_8_bits(_target("cuda"))
 
 
-def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
-    assert pc(12, 24)["minimaxai/minimax-h3"][0] == GGUF
-    assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST
+H3 = "minimaxai/minimax-h3"
+
+
+def _h3_load_refuses(monkeypatch, target):
+    total = video_minimax_h3.h3_host_total_bytes()
+    monkeypatch.setattr(video_minimax_h3, "h3_host_capacity_bytes", lambda *_a: total)
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+    try:
+        video._h3_refuse_host_short_load(
+            video_families.detect_video_family(H3), None, model_kind = "pipeline"
+        )
+    except RuntimeError as exc:
+        assert "of system RAM" in str(exc)
+        return True
+    return False
+
+
+@pytest.mark.parametrize(
+    "name, cards_that_load_with_32_gb, least_card",
+    [("Linux", {8, 10, 12, 16, 24, 32}, 8), ("WSL2", {24, 32}, 10), ("Windows", set(), 10)],
+)
+def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(
+    pc, monkeypatch, system, name, cards_that_load_with_32_gb, least_card
+):
+    system(name)
+    for ram_gib in (16, 24, 32, 48, 64):
+        for gib in (6, 8, 10, 12, 16, 24, 32):
+            order = pc(gib, ram_gib)[H3]
+            loads = ram_gib > 32 or (ram_gib == 32 and gib in cards_that_load_with_32_gb)
+            runs = loads and gib >= least_card
+            assert order == ([FAST, GGUF, FULL] if runs else [GGUF, FAST, FULL]), (gib, ram_gib)
+            assert _h3_load_refuses(monkeypatch, _target("cuda")) is not loads, (gib, ram_gib)
+
+
+@pytest.mark.parametrize(
+    "name, arch, gib, ram_gib, loads",
+    [
+        ("Linux", "gfx1102", 8, 16, False),
+        ("Linux", "gfx1200", 8, 32, False),
+        ("Linux", "gfx1200", 16, 24, False),
+        ("Linux", "gfx1200", 16, 32, True),
+        ("Linux", "gfx1100", 24, 32, False),
+        ("Linux", "gfx1100", 24, 48, True),
+        ("Linux", "gfx1102", 8, 64, None),
+        ("Windows", "gfx1201", 16, 32, False),
+        ("Windows", "gfx1201", 16, 48, True),
+        # A chip that shares the RAM and holds the whole model there.
+        ("Linux", "gfx1151", 48, 64, True),
+    ],
+)
+def test_h3_on_a_radeon_leads_with_what_its_load_accepts(
+    pc, monkeypatch, system, name, arch, gib, ram_gib, loads
+):
+    system(name)
+    pc(gib, ram_gib)
+    kind = "unified_memory" if arch == "gfx1151" else "discrete_vram"
+    memory = diffusion_memory.DeviceMemory("rocm", "cuda", kind, 1024, gib * 1024)
+    props = types.SimpleNamespace(total_memory = gib << 30, gcnArchName = f"{arch}:xnack-")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_a: props)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda *_a: True)
+    monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
+    target = _target("rocm")
+    first = _offers(target)[H3][0][0]
+    assert first == (FAST if loads else GGUF)
+    # None: it loads, and the card is too small for the usual clip.
+    assert _h3_load_refuses(monkeypatch, target) is (loads is False)
+
+
+def test_h3_offers_follow_the_price_of_a_clip_before_it_starts(monkeypatch, system):
+    fits = video_minimax_h3.h3_card_renders_default_clip
+    # RTX 3070, 8 GB, nothing beside it: 8.0 GB free, and "needs about 8.8 GB" where the decode does not stream.
+    for name, renders in (("Linux", True), ("WSL2", False), ("Windows", False)):
+        system(name)
+        assert fits(8.0, 8.0) is renders
+    assert fits(10.0, 9.7) and not fits(6.0, 5.4)
+    system("Linux")
+    assert not fits(6.0, 6.0) and not fits(8.0, 8.0, rocm = True) and fits(16.0, 16.0, rocm = True)
+
+
+def test_the_h3_order_does_not_follow_what_other_programs_hold(pc, monkeypatch):
+    def unread(*_a, **_k):
+        raise AssertionError(
+            "an offer shows no advice, so it must not read the cards and the engine"
+        )
+
+    monkeypatch.setattr(video_minimax_h3, "h3_gguf_host_advice", unread)
+    monkeypatch.setattr(video_minimax_h3, "h3_host_capacity_bytes", lambda *_a: 4 << 30)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 14 * 1024)
+    assert pc(16, 32)[H3][0] == FAST
+    assert pc(16, 24)[H3][0] == GGUF
 
 
 @pytest.mark.parametrize("locks_part", [True, False])
@@ -223,7 +325,8 @@ def test_h3_image_leads_with_the_gguf_where_no_layout_of_its_load_fits_the_ram(p
     for gib in (8, 12):
         assert pc(gib, 16, locks_part)[model] == [GGUF, FAST, FULL]
         assert pc(gib, 32, locks_part)[model] == [FAST, GGUF, FULL]
-    assert pc(16, 16, False)[model] == [FAST, GGUF, FULL]
+    assert pc(16, 16, False)[model] == [GGUF, FAST, FULL]
+    assert pc(24, 16, False)[model] == [FAST, GGUF, FULL]
 
 
 def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):
@@ -314,6 +417,7 @@ def test_a_radeon_follows_what_auto_runs_on_it(monkeypatch, h3_plans):
         tq, "rdna_auto_w8a8_reason", lambda _t, fam: "row" if fam in measured else None
     )
     h3_plans("int8", None)
+    monkeypatch.setattr(video_minimax_h3, "h3_host_total_bytes", lambda: 64 << 30)
     offers = _offers(_target("rocm"))
     assert offers["qwen/qwen-image-2.1"] == ([FAST, GGUF, FULL], False)
     assert offers["qwen/qwen-image"] == ([FULL, GGUF], False)
@@ -329,6 +433,20 @@ def test_a_radeon_that_streams_a_video_model_fetches_our_int8_file(
     monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
     monkeypatch.setattr(video, "_video_rocm_hosted_scheme", lambda *_a, **_k: "int8")
     assert _offers(_target("rocm"))["lightricks/ltx-2.5-diffusers"] == (order, False)
+
+
+def test_an_arc_card_is_offered_only_the_h3_image_file_that_it_runs(monkeypatch):
+    from core.inference.diffusion_device import diffusion_device_target_from_torch_device
+
+    monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
+    target = diffusion_device_target_from_torch_device("xpu", torch.bfloat16)
+    assert diffusion_minimax_h3_image.h3_image_device_refusal(target.device)
+    offers = _offers(target)
+    assert offers["minimaxai/minimax-h3-image"] == ([GGUF], False)
+    assert offers["qwen/qwen-image-2.1"] == ([FULL, GGUF], False)
+    assert FULL in offers["minimaxai/minimax-h3"][0]
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", "1")
+    assert FULL in _offers(target)["minimaxai/minimax-h3-image"][0]
 
 
 def test_without_a_card_only_what_the_load_accepts_is_offered(monkeypatch):

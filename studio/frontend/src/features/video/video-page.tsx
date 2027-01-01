@@ -275,6 +275,7 @@ import {
   videoSizeAspect,
   videoSizeLimits,
 } from "./video-size";
+import { samplerToSend, VIDEO_SAMPLER_LABELS, type VideoSampler } from "./video-sampler";
 import {
   type FpsPick,
   keptNumFrames,
@@ -412,6 +413,7 @@ import {
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { remainingSeed } from "@/lib/remaining-seed";
 import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
@@ -1077,6 +1079,9 @@ function RecipePopover({
               }
             />
           ) : null}
+          {video.sampler ? (
+            <RecipeRow label="Sampler" value={VIDEO_SAMPLER_LABELS[video.sampler as VideoSampler] ?? video.sampler} />
+          ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
         {!video.joined_from && (
@@ -1448,6 +1453,8 @@ function VideoGenerator({
   const [sessionSeed, setSessionSeed] = useState<number | null>(null);
   const [matchSource, setMatchSource] = useState(false);
   const restoredSizeRef = useRef(false);
+  // The clip last restored, for the sampler of the same clip made again.
+  const lastRestored = useRef<VideoFileSettings | null>(null);
   const [resolutionIntent, setResolutionIntent] = useState<[number, number]>(
     FALLBACK_RESOLUTION_PRESETS[0]!,
   );
@@ -2419,6 +2426,7 @@ function VideoGenerator({
       forgetAside();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
+      lastRestored.current = video;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
       const restoredNegative = negativeFromRecord(video.negative_prompt, usesNegativePrompt(video.guidance ?? 0));
@@ -2729,6 +2737,12 @@ function VideoGenerator({
           });
         }
         showSlowerNotice("Videos take longer on this computer", loaded);
+        if (loaded.weights_notice) {
+          toast.warning("The model's own files are used", {
+            description: loaded.weights_notice,
+            duration: 15000,
+          });
+        }
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -2805,8 +2819,17 @@ function VideoGenerator({
     }
   }, []);
 
+  // After a pause of the tab the clips report in any order.
+  const sessionSeedOf = useRef({ at: "", place: -1 });
+  const orderedClips = useRef<string[]>([]);
   const showNewClip = useCallback((clip: GalleryVideo) => {
-    if (typeof clip.seed === "number") setSessionSeed(clip.seed);
+    const last = sessionSeedOf.current;
+    // Clips rendered as one batch share `created_at`.
+    const place = orderedClips.current.indexOf(clip.id);
+    if (typeof clip.seed === "number" && (clip.created_at === last.at ? place >= last.place : clip.created_at > last.at)) {
+      sessionSeedOf.current = { at: clip.created_at, place };
+      setSessionSeed(clip.seed);
+    }
     notifyGalleryChanged("videos");
   }, []);
   const { clips: moreClips, add: addMoreClip, keepLate: keepLateClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
@@ -4464,10 +4487,16 @@ function VideoGenerator({
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
+      const restored = lastRestored.current;
+      if (!hosted && restored && !recipeModelToReload(restored, restoreStatusRef.current, ggufQuantLabel)) {
+        named.sampler = samplerToSend(restored, named, defaultFlowShift);
+      }
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
-        return await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        const answer = await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
+        if (answer.video_id) orderedClips.current.push(answer.video_id);
+        return answer;
       } catch (err) {
         if (isUnanswered(err)) unanswered.current = sent;
         throw err;
@@ -4483,7 +4512,10 @@ function VideoGenerator({
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
-      if (rest) setRuns(runs - taken);
+      if (rest) {
+        setRuns(runs - taken);
+        if (!hosted || hosted.supports_seed) setSeed((now) => remainingSeed(now, seed, seeds[taken]));
+      }
       if (isUnanswered(err)) {
         toast.error("Studio did not answer, so this clip may or may not have started", {
           description: [

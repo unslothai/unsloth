@@ -20,7 +20,11 @@ from core.inference.web_access_policy import (
     selected_sites,
 )
 from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
-from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
+from storage.studio_db import (
+    get_connection as _studio_connection,
+    insert_server_chat_message,
+)
+from utils.valid_unicode import valid_unicode
 
 ACTIVE_STATUSES = frozenset(
     {"planning", "awaiting_approval", "queued", "running", "paused", "cancelling"}
@@ -762,6 +766,7 @@ def set_plan(
     expected_revision: int | None = None,
     worker_id: str | None = None,
 ) -> dict:
+    plan = valid_unicode(plan)
     raw, digest = canonical_plan(plan)
     steps = plan.get("steps") or []
     conn = get_connection()
@@ -1009,7 +1014,7 @@ _CLAIMABLE_SQL = """SELECT r.id FROM research_runs r
 
 
 def _has_claimable(now: int) -> bool:
-    """Read-only so the twice-a-second idle poll never takes the writer lock; BEGIN IMMEDIATE here turned slow writers elsewhere into database is locked errors."""
+    """Read-only: a writer lock here made other writers fail with "database is locked"."""
     conn = get_connection()
     try:
         return conn.execute(_CLAIMABLE_SQL, (now,)).fetchone() is not None

@@ -763,7 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
-    _restart_unfinished_checkpoint_count()
+    _forget_a_stopped_run(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -787,6 +787,51 @@ def _inside_training_step():
     return False
 
 
+def _forget_a_stopped_run(model):
+    _release_last_error_frames()
+    _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
+
+
+def _clean_up_after_a_stop(error):
+    import os
+    import sys
+
+    # Several processes: the reset would wait for a rank that may be gone.
+    if int(os.environ.get("WORLD_SIZE", "1") or 1) != 1 or _inside_training_step():
+        return
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    for _ in range(3):
+        try:
+            # Other errors keep their variables for a debugger until the next train().
+            if isinstance(error, KeyboardInterrupt) or is_out_of_memory(error):
+                from .loader_utils import _release_traceback_locals
+                _release_traceback_locals(error)
+            if zoo_gc is not None:
+                from ._merged_accumulation import _a_graph_needs_the_buffers
+                if not _a_graph_needs_the_buffers(zoo_gc):
+                    zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+            return
+        except KeyboardInterrupt:
+            pass
+        except Exception:
+            return
+
+
+def _release_last_error_frames():
+    """A notebook keeps its last error, whose finished frames can pin a stopped step on the GPU; the error and traceback stay."""
+    import sys
+
+    error = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
+    if not isinstance(error, BaseException):
+        return
+    try:
+        from .loader_utils import _release_traceback_locals
+        _release_traceback_locals(error)
+    except Exception:
+        pass
+
+
 def _restart_unfinished_checkpoint_count():
     """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
     import sys
@@ -795,9 +840,22 @@ def _restart_unfinished_checkpoint_count():
     if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
         return
     try:
-        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+        from ._merged_accumulation import _a_graph_needs_the_buffers
+        if not _a_graph_needs_the_buffers(zoo_gc):
+            zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
+
+
+def _forget_forward_without_backward(model):
+    """Without its backward, a stopped forward looks like a chunked loss and would pin the plan at the stopped batch's count."""
+    planner = getattr(model, "_unsloth_auto_skip", None)
+    if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
+        return
+    if planner.sizing is not None:  # before that, a real chunked loss must still be noticed
+        # One train() can come here more than once: the later calls find backward_seen already set.
+        planner.cut_short = planner.cut_short or not planner.backward_seen
+        planner.backward_seen = True
 
 
 def _smart_gradient_checkpointing_patched():
@@ -5267,7 +5325,7 @@ patch_unified_memory_safetensors_load()
 patch_shared_memory_device_maps()
 
 
-def _all_missing_keys_are_position_ids(record_str):
+def _only_missing(record_str, expected):
     """All missing keys share one record, so a substring test would hide a real missing weight."""
     import ast
     import re
@@ -5279,13 +5337,24 @@ def _all_missing_keys_are_position_ids(record_str):
         keys = ast.literal_eval(match.group(1))
     except Exception:
         return False
-    return bool(keys) and all("position_ids" in str(key) for key in keys)
+    return bool(keys) and all(expected(str(key)) for key in keys)
+
+
+def _all_missing_keys_are_position_ids(record_str):
+    return _only_missing(record_str, lambda key: "position_ids" in key)
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self, unused = True):
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
+        from ._missing_weights import is_output_head
+
         super().__init__()
         self.unused = unused
+        self.is_allowed_head = is_output_head if headless else None
 
     def emit(self, record):
         record_str = str(record)
@@ -5298,6 +5367,7 @@ class _RaiseUninitialized(logging.Handler):
             and ("cls.predictions" not in record_lower)
             and ("predictions.decoder" not in record_lower)
             and not _all_missing_keys_are_position_ids(record_str)
+            and not (self.is_allowed_head and _only_missing(record_str, self.is_allowed_head))
             and (os.environ.get("UNSLOTH_WARN_UNINITIALIZED", "1") == "1")
         ):
             raise Exception(
@@ -5309,16 +5379,19 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self, unused = True):
-        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
+    def __init__(
+        self,
+        unused = True,
+        headless = False,
+    ):
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized(unused)
+        self.error_handler = _RaiseUninitialized(unused, headless)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
-        self.report_check = missing_weight_check().start(sys._getframe(1))
+        self.report_check = missing_weight_check(headless).start(sys._getframe(1))
 
     def remove(self):
         transformers_logger.removeHandler(self.error_handler)
@@ -5433,6 +5506,10 @@ def _patch_trainer_marks_models(Trainer):
 
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
+
+from ._streamed_pictures import keep_streamed_pictures_whole as _keep_streamed_pictures_whole
+
+_keep_streamed_pictures_whole(transformers.trainer.Trainer)
 
 from ._ddp_defaults import patch_trainer_evaluation_before_train
 
@@ -9311,7 +9388,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
-    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args)
+    settle_pipeline_moe_defaults(
+        layout, type(trainer), model, training_args, trainer, cp_backend = backend
+    )
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )
@@ -13543,11 +13622,12 @@ def _prepare_model_for_qat(
                 "QAT trains the base only.",
                 stacklevel = 2,
             )
+    from ._qat_round import honour_enabled, round_frozen_qat_weights
     from ._qat_weight_memo import install_qat_weight_memo
 
+    honour_enabled()
     install_qat_weight_memo(model)
     _record_qat_engagement(model, torchao_config, expert_stacks)
-    from ._qat_round import round_frozen_qat_weights
 
     # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
     if getattr(model, "_unsloth_qat_distill", None) is None:
@@ -14495,6 +14575,8 @@ class _AutoCheckpointSkip:
     RETRY_NO, RETRY_MOSTLY, RETRY_ALWAYS = 0, 1, 2
     _warned_no_cuda = False
     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
+    OWNERS = None
+    POOL_SHARE = 1.25
 
     def __init__(
         self,
@@ -14510,6 +14592,7 @@ class _AutoCheckpointSkip:
         self.dynamic = True
         self.planned = 0
         self.backward_seen = False
+        self.cut_short = False
         self.foreign = None
         self.forwards_seen = -1
         self.forward_count = None
@@ -14536,8 +14619,9 @@ class _AutoCheckpointSkip:
         self.retries = None
         self.trainer = None
         self.oom_seen = False
+        self.beside_graphs = False
         self.recompute_next = False
-        self.given_shape = self.plan_shape = None
+        self.given_shape = self.plan_shape = self.longest_seen = self.sizing_at_start = None
         self.whole = 1
         self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
@@ -14613,7 +14697,7 @@ class _AutoCheckpointSkip:
 
         self = cls(model, layers, quiet = quiet)
         if cls.LIVE is None:
-            cls.LIVE = weakref.WeakSet()
+            cls.LIVE, cls.OWNERS = weakref.WeakSet(), weakref.WeakKeyDictionary()
         cls.LIVE.add(self)
         self.device = next(iter(devices))
         self.handles.append(model.register_forward_pre_hook(self._model_pre_hook, with_kwargs = True))
@@ -15062,14 +15146,14 @@ class _AutoCheckpointSkip:
         self._size_whole_forward()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
-        # Every DDP / TP / FSDP2 rank must vote, or the others hang in the agreement collective.
+        # Every rank must vote, or the others hang in the agreement collective.
         vote_only = False
         if self.quiet and (
             not _default_checkpoint_skip_allowed(distributed_ok = not single)
             or getattr(self.model, "_unsloth_block_swap", None) is not None
             or (not single and not self._default_layout(layout))
         ):
-            if single or not self._default_layout(layout) or layout == "pp":
+            if single or not self._default_layout(layout):
                 self.kept = []
                 return self.kept
             vote_only = True
@@ -15095,7 +15179,8 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         longest = self.target_seq or getattr(self.model, "max_seq_length", None) or rows
-        if layout == "cp":
+        shared = not single and self._cp_size() > 1
+        if shared:
             longest = -(-longest // self._cp_size())
         max_seq = max(rows, longest)
         target = self.target_batch or 0
@@ -15103,7 +15188,7 @@ class _AutoCheckpointSkip:
             target = -(-target // max(1, microbatches))
         batch = max(target, self.layer_batch)
         # Longer than any one row: the batch is packed into one, which `rows` counts already.
-        packed = layout in ("cp", "tp") and self.layer_batch == 1 and rows > longest
+        packed = (layout in ("cp", "tp") or shared) and self.layer_batch == 1 and rows > longest
         full_batch = batch * (longest if packed else max_seq)
         tokens = max(1.0, full_batch / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
@@ -15160,6 +15245,8 @@ class _AutoCheckpointSkip:
                 budget,
                 self.layer_bytes * scale,
             )
+            if vote_only:
+                counts = [0] * len(counts)
             counts = self._agree_within_stage(counts, device)
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
@@ -15178,6 +15265,8 @@ class _AutoCheckpointSkip:
             self.pp_rows = in_flight * batch
             self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
+            # count_for subtracts the graphs, also those an earlier run left.
+            usable += sum(self._graph_bytes())
             self.sizing = dict(
                 usable = usable,
                 step = step_bytes - grad_bytes,
@@ -15187,6 +15276,7 @@ class _AutoCheckpointSkip:
                 batch = self.layer_batch,
                 exponent = self._seq_exponent(),
                 eligible = len(self._eligible()),
+                mixed = self._some_always_recompute(),
                 margin = margin,
                 cap = cap,
                 target = (batch, max_seq),
@@ -15194,6 +15284,7 @@ class _AutoCheckpointSkip:
                 full_shape = None,
                 corrected = full is None,
             )
+            self.sizing_at_start = dict(self.sizing)
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
             shape = getattr(self, "plan_shape", None)
@@ -15335,6 +15426,7 @@ class _AutoCheckpointSkip:
         longest = s["full_shape"]
         longer = longest is not None and new and shape[0] >= longest[0] and shape[1] > longest[1]
         scale, fixed = self._scale(*shape), self._terms(*shape)[0] + s["optimizer"]
+        fixed += self._beside_graphs(*shape, kept)
         measured = self.held[kept] * scale + room + s["margin"] + fixed
         if room < 0:
             s["corrected"] = True
@@ -15387,7 +15479,7 @@ class _AutoCheckpointSkip:
                     planner._apply(planner.planned)
 
         self.handles.append(hook(_seen))
-        self.foreign = _foreign_cuda_bytes(device)
+        self.foreign = _foreign_cuda_bytes(device) - self._graph_bytes()[1]
         self.shared_host = _shares_host_memory(device)
         try:
             from torch.optim.optimizer import register_optimizer_step_post_hook
@@ -15405,11 +15497,13 @@ class _AutoCheckpointSkip:
             planner.forwards_seen = planner.forwards
             planner.sizing["stepped"] = True
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
-            grown = _foreign_cuda_bytes(device) - planner.foreign
+            # The driver's memory for this process's own graphs is not another process.
+            grown = _foreign_cuda_bytes(device) - planner._graph_bytes()[1] - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
                 # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
                 planner.foreign += grown
-                planner.sizing["usable"] = max(0, planner.sizing["usable"] - grown)
+                for sizing in (planner.sizing, planner.sizing_at_start):
+                    sizing["usable"] = max(0, sizing["usable"] - grown)
                 planner.planned = min(planner.planned, planner.count_for(*planner.sizing["target"]))
                 if planner.applied > planner.planned:
                     planner._apply(planner.planned)
@@ -15458,6 +15552,7 @@ class _AutoCheckpointSkip:
     def _fit_to_peak(self):
         """Peaks are never reset, so a peak seen before says nothing new about the last step."""
         s = self.sizing
+        cut_short, self.cut_short = self.cut_short, False
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
         if s is None or device is None or seen is None:
@@ -15476,6 +15571,8 @@ class _AutoCheckpointSkip:
             return
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
+        if cut_short and shortfall <= 0:
+            return  # a stopped step had not reached its peak: the room it left is not free
         if self._use_peak(-shortfall, new) or not new:
             return
         if shortfall <= 0:
@@ -15493,7 +15590,8 @@ class _AutoCheckpointSkip:
                 fit = self._fit(self.held[kept] * scale - shortfall, scale)
                 over = self.held[min(fit + 1, len(self.held) - 1)] * scale + s["margin"]
                 share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
-                usable = min(usable, over / share + activation_peak + s["optimizer"] - 1)
+                graphs = self._beside_graphs(*shape, kept)
+                usable = min(usable, over / share + activation_peak + s["optimizer"] + graphs - 1)
         s["usable"] = max(0, int(usable))
         planned = self.count_for(*s["target"])
         if planned < self.planned:
@@ -15516,7 +15614,7 @@ class _AutoCheckpointSkip:
             return
         base = self._spaced(kept)
         held = self._kept_calls(base) * per_layer
-        estimated = self._loop_free(activation_peak) - held
+        estimated = self._loop_free(activation_peak) - held - self._beside_graphs(*shape, kept)
         s["loop_slack"] = max(0, int(room - estimated))
         s["loop_room"] = (frozenset(base), max(0, int(room)), (int(shape[0]), int(shape[1])))
         planned = self.count_for(*s["target"])
@@ -15584,9 +15682,27 @@ class _AutoCheckpointSkip:
         params = self.__dict__.get("_trainable")
         if params is None:
             params = self._trainable = [p for p in self.model.parameters() if p.requires_grad]
-        return {
-            id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
-        }
+        return _grad_marks(params)
+
+    def step_aborted(self):
+        self.backward_seen, self.cut_short = True, False
+        self.peak_seen = self._reserved_peak(getattr(self, "device", None))
+
+    def _plan_without_graphs(self):
+        """They took the room and are gone: count as before them."""
+        self.sizing = {**self.sizing_at_start, "stepped": self.sizing.get("stepped", False)}
+        self.planned = self.count_for(*self.sizing["target"])
+        self.oom_seen = self.beside_graphs = False
+
+    def graphs_given_back(self):
+        """After an out of memory: the failed step itself recomputes every layer."""
+        if self.sizing is None:
+            return
+        self._plan_without_graphs()
+        self.recompute_next = True
+        self._apply(0)
+        self.forward_count = 0
+        self._recount_offload()
 
     def checkpoint_all(self):
         """After a second failure nothing is kept. True while layers will be kept again."""
@@ -15605,6 +15721,7 @@ class _AutoCheckpointSkip:
                 failed = self.held[kept] * self._scale(*shape) * self.FRACTION
                 share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
                 most = (failed + s["margin"]) / share + self._terms(*shape)[0] + s["optimizer"]
+                most += self._beside_graphs(*shape, kept)
                 s["usable"] = max(0, int(min(s["usable"], most)))
             self.planned = self.count_for(*s["target"])
             # The failed attempt filled the card: its peak says nothing about a later step.
@@ -15626,6 +15743,14 @@ class _AutoCheckpointSkip:
             and not _pipeline_stand_in(layer)
             and not _stores_shared_kv(layer)
         ]
+
+    def _some_always_recompute(self):
+        eligible = set(self._eligible())
+        return any(
+            getattr(layer, "gradient_checkpointing", False)
+            for i, layer in enumerate(self.layers)
+            if i not in eligible
+        )
 
     def _pp_step_rows(self):
         """Activation rows this stage holds at once in its latest schedule step; None when unknown."""
@@ -15820,17 +15945,24 @@ class _AutoCheckpointSkip:
             return None
         if not bool(getattr(stage, "composed", False)):
             return values
-        groups = []
+        groups, seen = [], []
         for mesh in (
             getattr(stage, "tp_mesh", None),
+            getattr(getattr(stage, "cp", None), "mesh", None),
             getattr(stage, "dp_mesh", None) or getattr(stage, "ddp_mesh", None),
+            self._ep_mesh(),
         ):
             if mesh is None:
                 continue
             try:
-                groups.append(mesh.get_group())
+                group = mesh.get_group()
+                ranks = set(dist.get_process_group_ranks(group))
             except Exception:
                 return None
+            if any(ranks <= other for other in seen):
+                continue  # expert ranks are data parallel ranks too
+            groups.append(group)
+            seen.append(ranks)
         covered = 1
         for group in groups:
             covered *= dist.get_world_size(group)
@@ -15853,10 +15985,9 @@ class _AutoCheckpointSkip:
             env = None
         if self._cp_size() > 1 or (env is not None and env.get("cp", 1) != 1):
             # The exchanges of a recompute are collectives: every rank keeps the same layers (MIN agreement).
-            alone = env is not None and all(env.get(key, 1) == 1 for key in ("pp", "ep"))
-            return (
-                "cp" if alone and self._cp_size() > 1 and not _fsdp2_sharded(self.model) else None
-            )
+            if self._cp_size() == 1:
+                return None
+            return self._staged() if env is not None and env.get("pp", 1) != 1 else "cp"
         try:
             from .ep_native import is_expert_parallel
             expert_parallel = is_expert_parallel(self.model)
@@ -15864,19 +15995,11 @@ class _AutoCheckpointSkip:
             expert_parallel = False
         if expert_parallel or (env is not None and env.get("ep", 1) != 1):
             # EP dispatch / combine are per-layer collectives: every rank keeps the same layers (MIN agreement).
-            if not expert_parallel or (
-                env is not None and any(env.get(key, 1) != 1 for key in ("tp", "pp"))
-            ):
-                return None
-            if _fsdp2_sharded(self.model):
-                return None
-            return "ep"
-        try:
-            from .pp_native import is_pipeline_parallel
-            if is_pipeline_parallel(self.model):
-                return "pp"
-        except Exception:
-            pass
+            if env is not None and env.get("pp", 1) != 1:
+                return self._staged()
+            return "ep" if expert_parallel else None
+        if self._staged() == "pp":
+            return "pp"
         try:
             from .tp_native import is_tensor_parallel
             if is_tensor_parallel(self.model):
@@ -15890,6 +16013,20 @@ class _AutoCheckpointSkip:
         if self._plain_ddp():
             return "ddp"
         return None
+
+    def _staged(self):
+        try:
+            from .pp_native import is_pipeline_parallel
+            return "pp" if is_pipeline_parallel(self.model) else None
+        except Exception:
+            return None
+
+    def _ep_mesh(self):
+        try:
+            from .ep_native import _mesh, is_expert_parallel
+            return _mesh(self.model) if is_expert_parallel(self.model) else None
+        except Exception:
+            return None
 
     @staticmethod
     def _cp_size():
@@ -15973,17 +16110,58 @@ class _AutoCheckpointSkip:
         s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
+    def _graph_bytes(self):
+        import sys
+
+        graphs = sys.modules.get("unsloth.models._block_compile")
+        if graphs is None:
+            return 0, 0
+        device = getattr(self, "device", None)
+        return graphs.graph_pool_bytes(device), graphs.graph_driver_bytes(device)
+
+    def _beside_graphs(self, batch, seq, count):
+        import sys
+
+        pool, driver = self._graph_bytes()
+        # Beside a layer that always recomputes (Gemma 3n's K/V writers), kept layers run without graphs.
+        if pool and count >= self.sizing["eligible"] and not self.sizing["mixed"]:
+            graphs = sys.modules["unsloth.models._block_compile"]
+            if graphs.kept_layers_replay(int(batch) * int(seq), self.pool_room()):
+                pool = 0
+        return pool + driver
+
+    def pool_room(self):
+        s = self.sizing
+        if s is None or not self.held[-1]:
+            return None
+        spare = s["usable"] - s["optimizer"] - s["margin"] - self._graph_bytes()[1]
+        longest = s["target"]
+        left = spare - self._terms(*longest)[0]
+        if left <= 0 and self.longest_seen is not None:
+            # No batch of max_seq_length fits, whatever the pool holds: the longest one so far counts.
+            longest = self.longest_seen
+            left = spare - self._terms(*longest)[0]
+        need = self.POOL_SHARE * self.held[-1]
+        if need * self._scale(*longest) <= left:
+            return math.inf
+        return max(0.0, left) / need * s["rows"] * s["batch"]
+
     def count_for(self, batch, seq):
+        count = self._count_beside(batch, seq, self._graph_bytes()[1])
+        beside = self._beside_graphs(batch, seq, count)
+        return self._count_beside(batch, seq, beside) if beside else count
+
+    def _count_beside(self, batch, seq, graphs):
         s = self.sizing
         (activation_peak, per_layer), scale = self._terms(batch, seq), self._scale(batch, seq)
-        fixed, margin = activation_peak + s["optimizer"], s.get("margin", self.MARGIN)
+        fixed, margin = activation_peak + s["optimizer"] + graphs, s.get("margin", self.MARGIN)
         full, shape = s.get("full"), s.get("full_shape")
         if full is not None and shape is not None and (batch > shape[0] or seq > shape[1]):
             full = None
         if full is not None:
             full -= fixed + margin
         count = self._count(s["usable"] - fixed, margin, scale, s.get("cap"), full)
-        free = self._loop_free(activation_peak)
+        free = self._loop_free(activation_peak) - graphs
         # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
         room = s.get("loop_room")
         if room is not None and (int(batch) > room[2][0] or int(seq) > room[2][1]):
@@ -16075,8 +16253,13 @@ class _AutoCheckpointSkip:
             return
         self.backward_seen = False
         self.forwards += 1
+        beside, self.beside_graphs = self.beside_graphs, self._graph_bytes()[0] > 0
+        if beside and not self.beside_graphs and self.oom_seen:
+            self._plan_without_graphs()  # given up for another reason, after they had cost kept layers
         self._fit_to_peak()
         shape = self._input_shape(args, kwargs)
+        if shape is not None:
+            self.longest_seen = max(self.longest_seen or (0, 0), tuple(shape[:2]), key = math.prod)
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
         self.last_forward = (
             (self.sizing["target"] if shape is None else (shape[0], shape[1])),
@@ -16182,6 +16365,35 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _graphs_stay(planner):
+    import sys
+
+    if planner is not None and planner.can_give_back:
+        return not planner.oom_seen
+    cache = sys.modules.get("unsloth.kernels.dequant_cache")
+    return cache is not None and cache.cached_count() > 0
+
+
+def _holds_graph_pool():
+    import sys
+    graphs = sys.modules.get("unsloth.models._block_compile")
+    return graphs is not None and graphs.graph_pool_bytes() > 0
+
+
+def _graphs_after_oom(trainer, planner, marks):
+    if (
+        marks is None
+        or not _holds_graph_pool()
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    if planner is not None:
+        planner.step_aborted()
+    return "graphs"
+
+
 def _gguf_int8_can_leave(trainer):
     import sys
     packed = sys.modules.get("unsloth.models.gguf_packed")
@@ -16190,8 +16402,15 @@ def _gguf_int8_can_leave(trainer):
     )
 
 
+_OOM_SEEN = "_unsloth_ran_out_of_memory"
+
+
 def _set_grads_aside(trainer, marks):
-    if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
+    if marks == {} or _step_runs_once(trainer):
+        return None
+    # After one full card, a backward failure can only be undone for gradients set aside.
+    again = _OOM_SEEN in trainer.__dict__ and _holds_graph_pool()
+    if not again and not _gguf_int8_can_leave(trainer):
         return None
     held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
     for p, _ in held:
@@ -16283,11 +16502,19 @@ def _oom_retry_covers(trainer):
 
 
 def _before_oom_retry(trainer, state, freed):
-    import gc
+    import gc, sys
 
+    trainer.__dict__[_OOM_SEEN] = True
     gc.collect()
     torch.cuda.empty_cache()
     _restore_step_state(trainer, state)
+    if freed == "graphs":
+        dropped = sys.modules["unsloth.models._block_compile"].drop_graphs_after_oom()
+        torch.cuda.empty_cache()
+        planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+        if dropped and isinstance(planner, _AutoCheckpointSkip):
+            planner.graphs_given_back()
+        return
     if freed == "rows":
         if trainer.__dict__.get("_unsloth_rows_alone_said", False):
             return
@@ -16320,6 +16547,17 @@ def _before_oom_retry(trainer, state, freed):
     print("Unsloth: " + note)
 
 
+def _grad_marks(params):
+    return {id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)}
+
+
+def _held_grad_marks(trainer, planner):
+    marks = None if planner is None else planner.grad_marks()
+    if marks is None and _holds_graph_pool():
+        marks = _grad_marks(p for p in trainer.model.parameters() if p.requires_grad)
+    return marks
+
+
 def _retry_step_on_oom(training_step):
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
@@ -16341,19 +16579,22 @@ def _retry_step_on_oom(training_step):
             self.__dict__["_unsloth_last_micro_step"] = step
             marks = {}
         else:
-            marks = None if planner is None else planner.grad_marks()
-        state, freed = _step_state(self), None
+            marks = _held_grad_marks(self, planner)
+        state, freed, graphs = _step_state(self), None, True
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
             adds = marks != {} and not _step_runs_once(self)
             self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
         held, finished = _set_grads_aside(self, marks), False
+        blocks = sys.modules.get("unsloth.models._block_compile")
         marks = marks if held is None else {}
         try:
             while True:
                 try:
                     loss = training_step(self, *args, **kwargs)
+                    if blocks is not None:
+                        blocks.training_pass_ended()
                     finished = True
                     return loss
                 except out_of_memory_errors():
@@ -16361,13 +16602,17 @@ def _retry_step_on_oom(training_step):
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
-                    freed = None if freed else _give_back_after_oom(self, planner, marks)
-                    freed = freed or _gguf_int8_after_oom(self, marks)
-                    freed = freed or _rows_alone_after_oom(self, marks, state)
-                    if freed is None:
+                    gives = None
+                    if graphs and (freed or not _graphs_stay(planner)):
+                        gives, graphs = _graphs_after_oom(self, planner, marks), False
+                    if gives is None:
+                        gives = None if freed else _give_back_after_oom(self, planner, marks)
+                        gives = gives or _gguf_int8_after_oom(self, marks)
+                        gives = freed = gives or _rows_alone_after_oom(self, marks, state)
+                    if gives is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
-                _before_oom_retry(self, state, freed)
+                _before_oom_retry(self, state, gives)
                 state = _step_state(self)
         finally:
             if held is not None:
@@ -16377,6 +16622,31 @@ def _retry_step_on_oom(training_step):
                 self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
+
+
+def graph_pool_room(layer):
+    import weakref
+
+    def installed(planner):
+        return planner is not None and getattr(planner.model, "_unsloth_auto_skip", None) is planner
+
+    owners = _AutoCheckpointSkip.OWNERS
+    if owners is None:
+        return None
+    planner = owners[layer]() if layer in owners else None
+    if not installed(planner):
+        planner = next(
+            (
+                p
+                for p in list(_AutoCheckpointSkip.LIVE)
+                if installed(p) and any(layer is other for other in p.layers)
+            ),
+            None,
+        )
+        if planner is None:
+            return None
+        owners[layer] = weakref.ref(planner)
+    return planner.pool_room()
 
 
 def checkpoint_skip_pending():
@@ -16465,12 +16735,15 @@ patch_gradient_checkpointing_enable_kwargs()
 
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
+    from .._graph_pool import idle_reserved_bytes
+
     free, total = cuda_mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     fraction = _memory_fraction(device)
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return max(0, int(usable))
 
 
@@ -18013,6 +18286,8 @@ def _promote_host_layers_measured(
         "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
     ).strip().lower() in ("0", "false", "no", "off"):
         return 0
+    from .._graph_pool import idle_reserved_bytes
+
     caps = _offload_device_caps(model)
     budgets = {}
     for device in _layer_devices(find_decoder_layers(model)):
@@ -18023,7 +18298,7 @@ def _promote_host_layers_measured(
             # The peak counter covers the step (an earlier, higher peak only makes this safer).
             step_need = max(
                 torch.cuda.max_memory_allocated(device) - held,
-                torch.cuda.memory_reserved(device) - held,
+                idle_reserved_bytes(device, torch.cuda.memory_reserved(device), held),
                 plan["reserve"] // _MEASURED_PROMOTION_FLOOR,
             )
             # Memory this process can address, not the card's total: other tenants' memory is not ours.

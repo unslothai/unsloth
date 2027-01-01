@@ -43,6 +43,7 @@ from core.inference.diffusion_multigpu import (
 )
 from core.inference.sd_cpp_multigpu import split_for_load
 from core.inference import (
+    diffusion_bg_compile,
     finished_images,
     hub_replay,
     media_load_ids,
@@ -3192,6 +3193,9 @@ class _NativeRedraw:
     strength: float
     mask_blur: Optional[int] = None
     sigmas: Optional[list[float]] = None
+    # The picture and its mask at their own size, to put back outside the mask.
+    kept: Any = None
+    kept_mask: Any = None
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3205,10 +3209,12 @@ class _NativeRedraw:
         }
 
     def finish(self, image: Any) -> Any:
-        if self.mask is None:
+        if self.kept is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
-        return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
+
+        soft = blur_mask(self.kept_mask, self.mask_blur)
+        return overlay_with_mask(image, self.kept, soft, self.kept_mask)
 
 
 def _extend_blur(mask: Any) -> int:
@@ -3276,6 +3282,7 @@ def _native_redraw(
         _fit_within,
         _snap_to_multiple,
         decode_b64_image,
+        picture_to_keep,
     )
     from core.inference.diffusion_conditioning import check_output_size
     from core.inference.image_color import condition_srgb
@@ -3284,8 +3291,10 @@ def _native_redraw(
     mask = decode_b64_image(mask_image, mode = "L") if mask_image is not None else None
     multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
     max_side = min(2048, int(getattr(fam, "max_output_side", 2048) or 2048))
+    kept = kept_mask = None
     if mask is not None:
         workflow = "inpaint"
+        kept = _clamp_max_side(picture_to_keep(init_image, source), max_side)
         source = _clamp_max_side(source, max_side)
     elif upscale is not None and upscale > 1:
         workflow = "upscale"
@@ -3302,6 +3311,8 @@ def _native_redraw(
         source = _fit_within(
             source, min(max_side, width or max_side), min(max_side, height or max_side)
         )
+    if mask is not None:
+        kept_mask = mask if mask.size == kept.size else mask.resize(kept.size, Image.NEAREST)
     source = _snap_to_multiple(source, multiple)
     check_output_size(fam, *source.size)
     if mask is not None and mask.size != source.size:
@@ -3312,6 +3323,8 @@ def _native_redraw(
         mask = mask,
         strength = _REDRAW_STRENGTH[workflow] if strength is None else float(strength),
         mask_blur = mask_blur,
+        kept = kept,
+        kept_mask = kept_mask,
     )
 
 
@@ -3690,6 +3703,8 @@ class _SdState:
     # The VRAM Budget this load began with, and the --max-vram it gives this server when lowered.
     vram_fraction: Optional[float] = None
     vram_cap: Optional[str] = None
+    # False once sd.cpp refused a picture under the limit for other programs' memory: Windows then pages.
+    limit_to_room: bool = True
     threads: Optional[int] = None
     sampling_method: Optional[str] = None
     flow_shift: Optional[float] = None
@@ -3900,7 +3915,44 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
     return cap
 
 
+def _order_size(
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int,
+    *,
+    kind: tuple,
+    redraw: Optional[str],
+    references: Sequence[str],
+    scale: float,
+    loras: Any,
+) -> Optional[tuple[tuple, int, int]]:
+    import base64
+    import io
+
+    from PIL import Image
+
+    def pixels(data: str) -> int:
+        raw = data.partition(",")[2] if data.startswith("data:") else data
+        with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+            return head.width * head.height
+
+    try:
+        size = max((width or 0) * (height or 0), pixels(redraw) if redraw else 0)
+        kind = (*kind, redraw is not None, tuple(sorted(name for name, _weight in loras or ())))
+        return kind, int(size * scale * scale) * max(1, batch_size), sum(map(pixels, references))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
+    room_cap = getattr(state.server, "room_cap", None)
+    if room_cap and not state.vram_budget and sd_cpp_args_mod.is_vram_refusal_text(error_text):
+        logger.warning(
+            "sd_cpp.other_programs: the picture does not fit in --max-vram %s; retrying without the limit. Details: %s",
+            room_cap,
+            error_text[:300],
+        )
+        return replace(state, limit_to_room = False)
     if state.device != "vulkan" or not state.vram_cap or state.vram_budget:
         return None
     if not sd_cpp_args_mod.is_vram_refusal_text(error_text):
@@ -4862,6 +4914,21 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
     return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
 
 
+def _only_shares_the_ram(state: Any) -> bool:
+    """An offload on a PC whose every Vulkan device is a chip with the RAM as its memory: the copy per request stays
+    inside the RAM (Ryzen AI Max, FLUX.2 klein: 0.9 to 1.9% for four). Mapped files may be read
+    from the disk again, so they do not count."""
+    flags = tuple(state.offload_flags or ())
+    if state.device != "vulkan" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return False
+    binary, index = getattr(state.server, "binary", None), 0
+    while (uma := sd_cpp_vulkan_device_is_uma(binary, f"Vulkan{index}", probe = False)) is not None:
+        if not uma:
+            return False
+        index += 1
+    return index > 0
+
+
 def _batch_one_by_one(state: Any) -> bool:
     """One request per image is free only while the server's weights stay on their device."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
@@ -4873,12 +4940,17 @@ def _batch_one_by_one(state: Any) -> bool:
         return False
     if state.vram_budget is not None:
         return False
-    if without_device_backend_flags(state.offload_flags) and not _picture_model_resident(state):
+    shares_ram = _only_shares_the_ram(state)
+    if (
+        without_device_backend_flags(state.offload_flags)
+        and not _picture_model_resident(state)
+        and not shares_ram
+    ):
         return False
     # Short of memory, the engine rereads what it dropped or could not place for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    if state.device == "cpu" or _weights_on_card(state.offload_flags):
+    if state.device == "cpu" or shares_ram or _weights_on_card(state.offload_flags):
         # With the encoder in RAM the engine names no placement; it keeps the encoded prompt for the next request.
         return True
     return getattr(state.server, "weights_on_device", None) is True
@@ -6897,7 +6969,23 @@ class SdCppDiffusionBackend:
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 redraw: Optional[_NativeRedraw] = None
+                if getattr(state.server, "watches_room", False) is True:
+                    state.server.order = _order_size(
+                        width,
+                        height,
+                        batch_size,
+                        kind = (workflow, mask_image is not None, extending, live_preview),
+                        redraw = init_image if redrawing else None,
+                        references = [
+                            *([init_image] if conditioned else []),
+                            *(reference_images or []),
+                        ],
+                        scale = max(1.0, float(upscale or 1)) * (hires.scale if hires else 1.0),
+                        loras = loras,
+                    )
                 if server_gone:
+                    state = self._restart_after_stop(state, cancel)
+                elif self._other_programs_changed(state):
                     state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
@@ -6976,7 +7064,10 @@ class SdCppDiffusionBackend:
                         height,
                     )
                     if extending and redraw.mask is not None and mask_blur is None:
-                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
+                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.kept_mask))
+                    if diffusion_bg_compile.auxiliary():
+                        # The Detailer feathers its crops itself.
+                        redraw = replace(redraw, kept = None)
                     width, height = redraw.size
                     if redraw.workflow == "upscale" and not state.sample_sigmas:
                         shift = _request_flow_shift(state, width, height)
@@ -7480,7 +7571,11 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             if server is not None:
-                                state = replace(state, vram_cap = None)
+                                state = replace(
+                                    state,
+                                    vram_cap = None,
+                                    limit_to_room = server.limit_to_room,
+                                )
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -7544,9 +7639,8 @@ class SdCppDiffusionBackend:
                         f"sd-server returned {len(rendered)} of {expected} requested images in the batch."
                     )
                 kept = _keep_layers(rendered, layers or 0)
-                if redraw is not None:
-                    kept = [redraw.finish(im) for im in kept]
-                images.extend(_native_output_image(state.family, im) for im in kept)
+                kept = [_native_output_image(state.family, im) for im in kept]
+                images.extend(kept if redraw is None else (redraw.finish(im) for im in kept))
                 # sd.cpp advances the seed per generation, not per layer.
                 per = len(kept) // count if count else 1
                 seeds.extend(
@@ -7623,6 +7717,8 @@ class SdCppDiffusionBackend:
         watcher = threading.Thread(target = _watch, name = "sd-server-replacement-cancel", daemon = True)
         watcher.start()
         failed = False
+        server.limit_to_room = state.limit_to_room
+        server.order = getattr(state.server, "order", None)
         try:
             server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
             _server_previews(server)
@@ -7756,10 +7852,22 @@ class SdCppDiffusionBackend:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
         return getattr(state.server, "ended_for_job", False) is True
 
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        if state.mode != "server" or self._cpu_backend_forced or self._replicas is not None:
+            return False
+        changed = getattr(state.server, "room_changed", None)
+        return changed is not None and changed() is True
+
     def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
         if self._begin_replacement(state):
-            logger.info("sd-server was ended to stop a render; starting it again")
             old_server = state.server
+            if self._ended_for_job(state):
+                logger.info("sd-server was ended to stop a render; starting it again")
+            else:
+                logger.info(
+                    "Other programs left too little or more room on the graphics card; starting sd-server again"
+                )
+                old_server.stop()
             server = SdCppServer(old_server.binary)
             with self._lock:
                 self._pending_server = server
@@ -8567,6 +8675,14 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _restart_server_without_shared_gpu_cap(
+        self, *_args: Any, **_kwargs: Any
+    ) -> Optional[SdCppServer]:
+        return None
+
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        return False
 
     def _chat_made_room(self, *_args: Any, **_kwargs: Any) -> bool:
         return False

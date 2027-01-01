@@ -78,7 +78,7 @@ def te_family_refusal(
             )
         if name == H3_VIDEO:
             from .diffusion_te_prequant import te_base_equivalent
-            if base and not te_base_equivalent(fam.base_repo, base):
+            if base and not te_base_equivalent(fam.base_repo, base, "text_encoder"):
                 return Refusal(
                     f"the published INT8 text encoder belongs to {fam.base_repo}, not to this copy of the model",
                     "leave it unset (Default) to load the encoder this model brings",
