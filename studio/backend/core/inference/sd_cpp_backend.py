@@ -4394,6 +4394,85 @@ def _vulkan_chip_flags(
     return flags + (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) + tile
 
 
+def _commit_saving_flags(
+    flags: tuple[str, ...],
+    files: Any,
+    binary: Optional[str],
+    device: str,
+    cancel_event: threading.Event,
+    family: Optional[str] = None,
+    ordinal: Optional[int] = None,
+) -> tuple[str, ...]:
+    from . import sd_cpp_windows_room as windows_room
+    from .diffusion_memory import _windows_commit_room_for_blocks_mib
+    from .diffusion_small_host import host_ram_mib
+    from .llama_cpp import _NVIDIA_GPU_NAME_RE
+    from utils.hardware import get_parent_visible_gpu_ids
+    from utils.hardware import hardware as hw
+
+    try:
+        # PyTorch for Radeon also calls its device "cuda".
+        if (device == "cuda" and hw.IS_ROCM) or (
+            room := _windows_commit_room_for_blocks_mib()
+        ) is None:
+            return ()
+        weights = windows_room.weights_of(files, family)
+        beside = windows_room.ENGINE_MIB[device] + windows_room.RESERVE_MIB
+        if room >= windows_room.most(weights) + beside:
+            return ()
+        if not weights.denoiser or (ordinal is None and len(get_parent_visible_gpu_ids()) > 1):
+            return ()
+        if device == "vulkan":
+            row = _vulkan_card_row(binary, _picked_vulkan_device(binary, ordinal))
+            if row is None or row.get("is_igpu"):
+                return ()
+            if not _NVIDIA_GPU_NAME_RE.search(str(row.get("name") or "")):
+                return ()
+            free = int(row["free_mib"])
+        else:
+            free, _total = _unmeasured_card_free_mib("cuda", None, ordinal)
+            if free is None and ordinal is not None:
+                free, _total = _engine_card_free_mib(ordinal)
+        if free is None:
+            return ()
+        if "--offload-to-cpu" in flags:
+            needs = windows_room.offload_needs(weights, flags)
+        elif flags[:3] == _CUDA_RESIDENT_START:
+            needs = windows_room.resident_needs(weights)
+        elif not flags:
+            if (ram := host_ram_mib()[1]) is None:
+                return ()
+            needs = windows_room.own_placement_needs(weights, free, ram)
+        else:
+            return ()
+        needs += beside
+        deadline = time.monotonic() + _RAM_SETTLE_S
+        while room < needs and time.monotonic() < deadline and not cancel_event.wait(0.25):
+            if (room := _windows_commit_room_for_blocks_mib()) is None:
+                return ()
+        if room >= needs:
+            return ()
+        if not flags:
+            offload = _offload_vae_flags(
+                OFFLOAD_MODEL, files, binary, device, ordinal, family = family
+            )
+        else:
+            offload = flags if "--offload-to-cpu" in flags else ("--offload-to-cpu", *flags)
+        saving = windows_room.smallest(weights, offload, room - windows_room.ENGINE_MIB[device])
+        if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, saving):
+            return ()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("sd_cpp.windows_room: not answered (%r)", exc)
+        return ()
+    logger.info(
+        "sd_cpp.placement: RAM plus page file have %s MiB free and this load needs %s MiB; the weights are read "
+        "from their files instead (--mmap)",
+        room,
+        needs,
+    )
+    return saving
+
+
 def _with_mmap_when_ram_short(
     offload: Any,
     files: Any,
@@ -4407,7 +4486,13 @@ def _with_mmap_when_ram_short(
     """Call once the old model is gone, so the RAM reading sees the memory it freed."""
     flags = tuple(offload or ())
     if not flags:
-        return _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
+        shared = _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
+        if shared or not automatic:
+            return shared
+    if automatic and device in ("cuda", "vulkan"):
+        saving = _commit_saving_flags(flags, files, binary, device, cancel_event, family, ordinal)
+        if saving:
+            return saving
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if automatic:
