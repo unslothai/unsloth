@@ -20,6 +20,7 @@ import {
   CUSTOM_SECTION_NAME_MAX,
   normalizeSectionName,
 } from "../stores/sidebar-organization-store";
+import { isImeKey } from "@/lib/ime-key";
 
 export function SectionNameDialog({
   open,
@@ -95,7 +96,7 @@ function SectionNameForm({
         value={name}
         onChange={(event) => setName(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
             event.preventDefault();
             submit();
           }

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test, { beforeEach } from "node:test";
 
 import { type TranscriptContent, fixWord, spokenOf } from "../src/features/audio/transcript/spoken-words.ts";
+import { isImeKey } from "../src/lib/ime-key.ts";
 import { jsxRuntime, open, react as hooks } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -35,8 +36,10 @@ const load = (path: string) =>
     {
       react,
       "react/jsx-runtime": { ...jsxRuntime, jsx, jsxs: jsx },
+      "@/lib/ime-key": { isImeKey },
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "@/features/library/audio-playback": { playbackSeconds: () => 0 },
+      "../simple/source-context": { useAudioPageShown: () => true },
       "@/features/settings": { prefersReducedMotion: () => true },
       "../simple/use-edge-fade": { useEdgeFade: () => undefined },
     },

@@ -157,6 +157,9 @@ def card_limit_mib(
 
     free, total = smi_free_total_mib(int(ordinal))
     if free is None:
+        from .sd_cpp_backend import _torchless_card_mib
+        free, total = _torchless_card_mib(int(ordinal))
+    if free is None:
         return None
     budget_reserve = int(_user_budget_reserve_mib(total or free, fraction) or 0)
     reserve = max(CARD_RESERVE_MIB, budget_reserve)

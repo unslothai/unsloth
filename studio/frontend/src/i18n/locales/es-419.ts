@@ -1252,6 +1252,13 @@ export const es419 = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes están lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ser rápida.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Quítalo de la memoria y la próxima imagen volverá a ser rápida.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   chatMenu: {
     more: "Opciones del chat",

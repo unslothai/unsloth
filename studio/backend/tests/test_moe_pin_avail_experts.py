@@ -189,12 +189,13 @@ def _spilled_fit_retry_load(
 ):
     _rocm_without_torch(monkeypatch, "cuda_lib")
     monkeypatch.setattr(lc, "_llama_lib_reuses_pageable_moe_cache", lambda *a, **k: True)
+    total_gib, avail_gib = (128, 96) if lc.sys.platform == "win32" else (64, 28)
     monkeypatch.setattr(
-        LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: 64 * 1024)
+        LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: total_gib * 1024)
     )
     backend, gguf = h.cuda_backend(tmp_path, memory = [(0, 23_714, 24_109)])
     backend._get_gguf_size_bytes = lambda _p: 34 * GIB
-    backend._available_system_memory_mib = lambda: 28 * 1024
+    backend._available_system_memory_mib = lambda: avail_gib * 1024
     backend._can_estimate_kv = lambda: True
     backend._estimate_kv_cache_bytes = lambda n_ctx, *a, **kw: n_ctx * 1024
     backend._context_length = 1048576

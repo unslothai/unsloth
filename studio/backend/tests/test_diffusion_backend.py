@@ -9493,6 +9493,42 @@ def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
     assert cuda.target == -1
 
 
+def test_h3_image_is_refused_before_the_download_where_its_load_refuses_the_ram(
+    monkeypatch, tmp_path
+):
+    from core.inference import diffusion_memory
+    from core.inference.diffusion_families import detect_family
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    asked_for = {}
+
+    def asked(ram_gib, **kwargs):
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        plan = _h3_image_download_plan(
+            monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1, **kwargs
+        )
+        before_the_unload = DiffusionBackend().precision_refusal_before_unload(
+            detect_family("MiniMaxAI/MiniMax-H3-Image"),
+            "MiniMaxAI/MiniMax-H3-Image",
+            kind = "pipeline",
+            base_repo = None,
+            gguf_filename = None,
+            hf_token = None,
+            gpu_ordinal = 1,
+        )
+        asked_for.update(code = plan["incompatible_code"], entries = plan["entries"])
+        return plan["incompatible_reason"], before_the_unload
+
+    monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda *_a: 8 * 1024)
+    said, before_the_unload = asked(12)
+    assert "this computer has 12.0 GB. Choose the GGUF instead." in said
+    assert asked_for["code"] == "host-ram" and asked_for["entries"]
+    assert before_the_unload == said
+    assert asked(32) == (None, None)
+    assert asked(12, memory_verdict = False)[0] is None
+    assert set(cuda.asked) == {1}
+
+
 def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
     from core.inference.media_plan import media_plan_scope
 

@@ -13,6 +13,8 @@ import sys
 import pytest
 import torch
 
+from tests.pp_gloo_train import moe_layer_modes
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
 # Up to 3 training runs per test may top CI's 330 s.
@@ -64,6 +66,8 @@ def run_worker(
         env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
+        if run.get("compile") and "pp=" in layout and "cp=" not in layout:
+            env["UNSLOTH_BLOCK_COMPILE"] = "1"  # too few steps to compile by default
     args = [
         str(tmp),
         ROOT,
@@ -145,11 +149,16 @@ def same_adapter(tmp, world, near_zero):
     from safetensors.torch import load_file
 
     want, got = (
-        load_file(str(tmp / f"adapter_{n}" / "adapter_model.safetensors")) for n in (1, world)
+        {
+            k: v
+            for f in (tmp / f"adapter_{n}").glob("*.safetensors")
+            for k, v in load_file(f).items()
+        }
+        for n in (1, world)
     )
     assert want and set(got) == set(want), set(got) ^ set(want)
     for key, value in got.items():
-        assert value.shape == want[key].shape and value.any(), (key, value.shape, want[key].shape)
+        assert value.shape == want[key].shape and value.any() == want[key].any(), key
         if near_zero:
             assert float((value - want[key]).norm() / want[key].norm()) < 5e-2, key
         else:
@@ -199,7 +208,8 @@ def check(reference, kind, arch, world, layout, cp, tp, dp, **run):
     assert max(one["seen"]) > 0 and one["cp_group"] is None and one["exchanges"] == 0
     alone, split = COMPILED.get(arch, (LAYERS, LAYERS))
     if arch in _MOE:
-        assert one["ran"]["expert_lora"] != bool(run.get("attention_only")), one["ran"]
+        lora_on_experts = not run.get("attention_only") and not run.get("full")
+        assert one["ran"]["expert_lora"] == lora_on_experts, one["ran"]
     if compiled and alone is not None:
         _, single = reference(kind, arch, rows, compile = True, **alone_run)
         assert single["blocks_compiled"] == alone and single["compile"]["unique_graphs"] > 0
@@ -350,10 +360,6 @@ def check_family_run(reference, arch, kind, run):
             pytest.skip(
                 reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is in test_cp_tp_rl_modes_4bit_gloo.py"
             )
-        if kind == "dpo" and arch.startswith("mm:qwen4") and run.startswith("block"):
-            pytest.skip(
-                reason = "refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused"
-            )
     if run.startswith("eager") and kind != "dpo" and "packed" not in run and arch != "Qwen3Moe":
         pytest.skip(
             reason = "without block compile: DPO, and SFT / GRPO of Qwen3Moe, to save CI time"
@@ -373,6 +379,141 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
                 check(reference, kind, arch, world, layout, 2, 1, dp, **run)
             return
     check(reference, kind, arch, world, layout, 2, 1, dp, **run)
+
+
+def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
+    run = dict(run, gc = "unsloth", save = True)
+    # The router loss is a mean per replica: one process takes each replica's rows as a micro-batch.
+    alone, rows = run, 4
+    if replicas > 1 and kind == "grpo":
+        rows = 4 * replicas
+    elif replicas > 1:
+        alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
+    tmp, one = reference(kind, arch, rows, **alone)
+    full = bool(run.get("full"))
+    for compiled in (False,) if full else moe_layer_modes(arch):
+        ranks = run_worker(tmp, kind, 4, arch, world, axes, compile = compiled, **run)
+        _check_pp_ranks(ranks, one, (axes, arch, kind), compiled, full)
+        same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
+
+
+def _check_pp_ranks(
+    ranks,
+    one,
+    what,
+    compiled,
+    full = False,
+):
+    axes, arch, _ = what
+    whole, owned = dict(ranks[-1], grads = {}, state = {}), {0: set(), 1: set()}
+    for res in ranks:
+        stage = int("stage 1" in res["stage"])
+        assert f"stage {stage}" in res["stage"] and res["is_ep"] == ("ep=" in axes), res["stage"]
+        assert (res["blocks_compiled"] > 0) == compiled, res["blocks_compiled"]
+        ran = dict(one["ran"], compile = "block" if compiled else "eager")
+        assert res["ran"] == ran and res["ran"]["expert_lora"] != full, (res["ran"], one["ran"])
+        owned[stage] |= set(res["grads"])
+        for name, grad in res["grads"].items():
+            if name in whole["grads"]:
+                torch.testing.assert_close(grad, whole["grads"][name], rtol = 1e-4, atol = 1e-7)
+            whole["grads"][name], whole["state"][name] = grad, res["state"][name]
+        assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
+        assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), res["stage"]
+    assert owned[0] and owned[1] and not owned[0] & owned[1], "both stages train their own layers"
+    if full:
+        one = dict(one, state = {name: one["state"][name] for name in one["grads"]})
+    close(whole, one, what, near_zero = arch == "deepseek_v41")
+
+
+PP_LAYOUTS = {
+    "pp2": ("pp=2", 2, 1),
+    "dp2_pp2": ("dp=2,pp=2", 4, 2),
+    "ep2_pp2": ("ep=2,pp=2", 4, 2),
+}
+PP_RUNS = tuple((layout, mode) for layout in PP_LAYOUTS for mode in ("lora", "qlora"))
+PP_WITH_ROUTER_LOSS = (("pp2", "qlora"), ("dp2_pp2", "qlora"), ("ep2_pp2", "lora"))
+
+
+def pp_layout_runs(arch, *kinds):
+    """SFT, DPO and GRPO with two stages alone are in test_moe_pp_trainers_gloo.py."""
+    runs = [
+        (arch, kind, layout, mode)
+        for kind in kinds
+        for layout, mode in PP_RUNS
+        if (layout != "pp2" or kind in ("kto", "orpo"))
+        and (arch != "deepseek_v41" or mode == "qlora")
+    ]
+    return pytest.mark.parametrize("arch, kind, layout, mode", runs, ids = map("-".join, runs))
+
+
+def check_pp_layout_run(reference, arch, kind, layout, mode):
+    needs_transformers(arch)
+    trl = pytest.importorskip("trl")
+    if mode == "qlora":
+        pytest.importorskip("bitsandbytes")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    config = getattr(trl, f"{kind.upper()}Config", None)
+    takes_it = "router_aux_loss_coef" in getattr(config, "__dataclass_fields__", ())
+    if kind == "dpo" or kind == "sft" and not _trl_below_1():
+        takes_it = True
+    router_loss = takes_it and kind != "grpo" and arch in _ROUTER_LOSS
+    args = {}
+    if router_loss and (layout, mode) in PP_WITH_ROUTER_LOSS:
+        args["router_aux_loss_coef"] = 0.5
+    axes, world, replicas = PP_LAYOUTS[layout]
+    check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
+
+
+FULL_RUNS = (
+    ("sft", "pp2"),
+    ("sft", "cp2-block-router_loss"),
+    ("dpo", "pp2-router_loss"),
+    ("dpo", "cp2-eager-router_loss"),
+    ("dpo", "cp2-block"),
+    ("grpo", "pp2"),
+    ("grpo", "cp2-block"),
+)
+
+
+def full_finetuning_runs(arch):
+    runs = [
+        (arch, kind, run if arch in _ROUTER_LOSS else run.removesuffix("-router_loss"))
+        for kind, run in FULL_RUNS
+    ]
+    return pytest.mark.parametrize("arch, kind, run", runs, ids = map("-".join, runs))
+
+
+def check_full_finetuning(reference, arch, kind, run):
+    from unsloth.parallel_capabilities import BLOCK_COMPILE_TORCH
+
+    transformers, needs = needs_transformers(arch)
+    trl = pytest.importorskip("trl")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    compiled, router_loss = "block" in run, run.endswith("router_loss")
+    if arch == "mm:qwen3_5_moe" and transformers.__version__.startswith(("5.5.", "5.6.")):
+        compiled = False
+    if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:
+        compiled = False
+    args = {}
+    if router_loss and not (kind == "sft" and _trl_below_1()):
+        args["router_aux_loss_coef"] = 0.5
+    if run.startswith("pp2"):
+        from unsloth.models.pp_native import _check_torch_pipelining
+
+        try:
+            _check_torch_pipelining()
+        except RuntimeError as too_old:
+            pytest.skip(reason = str(too_old))
+        if kind == "dpo" and "precompute_ref_log_probs" in trl.DPOConfig.__dataclass_fields__:
+            args["precompute_ref_log_probs"] = True
+        check_pp_run(reference, arch, kind, "pp=2", 2, 1, full = True, args = args)
+        return
+    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
+        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
+    full = dict(full = True, compile = compiled, gc = "unsloth", save = True, args = args)
+    check_unless_refused(reference, kind, arch, 2, "cp=2", 1, needs, **full)
 
 
 LAYOUTS = {
@@ -422,10 +563,6 @@ def check_layout_run(reference, arch, kind, layout, run):
         )
     if four:
         pytest.importorskip("bitsandbytes")
-        if kind == "dpo" and arch.startswith("mm:qwen4"):
-            compiled = (
-                False  # refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused
-            )
     if arch == "deepseek_v41":
         compiled = False  # its attention stays eager under cp
     if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:
