@@ -126,9 +126,13 @@ RESULT = "\n<tool_response>\n5\n</tool_response><|im_end|>\n<|im_start|>assistan
 @pytest.mark.parametrize("route", ["tools", "environment"])
 def test_rewards_read_the_turns_of_a_trainer_with_tools(tmp_path, route, calls):
     import transformers
+    import trl
+    from packaging.version import Version
 
     if int(transformers.__version__.split(".")[0]) < 5:
         pytest.skip("TRL runs tools on Transformers 5 only")
+    if Version(trl.__version__) < Version("1.10.0"):
+        pytest.skip(reason = "TRL's own tool loop loses the pictures of the prompt before 1.10")
     pytest.importorskip("jmespath")
     seen = []
 
