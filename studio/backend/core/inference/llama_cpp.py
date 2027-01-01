@@ -20915,6 +20915,13 @@ def _argv_gguf_ints_match(
     return read_gguf_ints(str(model), want) == want
 
 
+def _gemma4_e2b_or_e4b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return not _args_keep_target_on_cpu(cmd, env) and any(
+        _argv_gguf_ints_match(cmd, env, {"gemma4.embedding_length": n_embd})
+        for n_embd in _GEMMA4V_CAUSAL_TEXT_N_EMBD
+    )
+
+
 # Leaves out a prompt pass whose checkpoint saves a later request at most this many tokens.
 _CKPT_MIN_SPAN_ENV = "LLAMA_SERVER_CKPT_MIN_SPAN"
 _CKPT_MIN_SPAN_ARCHS = {
@@ -25578,6 +25585,20 @@ _PIN_OPT_INS = (
         when = _argv_fully_gpu_resident,
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
+    ),
+    # Value 2: E2B and E4B prompts use the matrix cores in the 32 KiB of shared memory AMD's Windows driver has; other cards ignore it.
+    # The marker leaves out builds before b13749-mix-44a481a that read 2 as their default, except b13729-mix-e7aa4c8.
+    _PinOptIn(
+        "GGML_VK_FA_DIRECT_512",
+        "UNSLOTH_VK_FA_DIRECT_512",
+        _GGML_VULKAN_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        single_gpu = False,
+        when = _gemma4_e2b_or_e4b_on_gpu,
+        host = _x86_64_windows,
+        value = "2",
+        markers = (b"GGML_VK_ARGMAX_TOPK",),
     ),
     *_QWEN4_VK_PROMPT_PINS,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
