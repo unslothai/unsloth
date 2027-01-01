@@ -82,7 +82,8 @@ _COSMETIC_ONLY = frozenset(
 )
 _THIRD_PARTY = frozenset(("third-party", "3p"))
 _WHOLE_PAGE = frozenset(("popup", "document", "doc", "all"))
-# Page-only rules are skipped: blocking their loaders (html-load.com) replaces the page with "Please allow ads on this site".
+# `$document,popup` is skipped on purpose: EasyList has it only for ad loaders (html-load.com), and without their script
+# Tom's Guide, PC Gamer and others replace the page with "Please allow ads on this site".
 _PAGES_ONLY = frozenset(("document", "popup"))
 
 

@@ -98,7 +98,8 @@ const BAIT: [&str; 2] = ["tpc.googlesyndication.com", "img.3lift.com"];
 
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
-// Page-only rules are skipped: blocking their loaders (html-load.com) replaces the page with "Please allow ads on this site".
+// `$document,popup` is skipped on purpose: EasyList has it only for ad loaders (html-load.com), and without their script
+// Tom's Guide, PC Gamer and others replace the page with "Please allow ads on this site".
 const PAGES_ONLY: [&str; 2] = ["document", "popup"];
 
 #[derive(Default, PartialEq)]
