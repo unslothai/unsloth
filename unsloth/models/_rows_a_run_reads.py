@@ -14,6 +14,7 @@ import logging
 import operator
 import os
 import random
+import sys
 import threading
 import unicodedata
 import warnings
@@ -208,8 +209,13 @@ def _masking_code():
     """What masks the rows: hashing the masker itself takes about a second, its source and its switches do not."""
     import unsloth_zoo.dataset_utils as zoo
 
-    with open(zoo.__file__, "rb") as file:
-        code = hashlib.sha256(file.read()).hexdigest()
+    # Other modules of Unsloth Zoo tell where a chat stops and what its tokens are.
+    names = {getattr(value, "__module__", None) for value in vars(zoo).values()}
+    names = sorted(n for n in names if isinstance(n, str) and n.startswith("unsloth_zoo."))
+    code = []
+    for name in names:
+        with open(sys.modules[name].__file__, "rb") as file:
+            code.append((name, hashlib.sha256(file.read()).hexdigest()))
     return code, sorted(item for item in os.environ.items() if item[0].startswith("UNSLOTH_TRAIN_"))
 
 
@@ -1019,6 +1025,7 @@ def mask_rows_on_request(mask, trainer, arguments):
         return once.train_dataset
 
     try:
+        code = _masking_code()
         later = {**arguments, "tokenizer": _own_tokenizer(tokenizer)}
         own = _as_it_is_now(trainer)
         with _quiet():
@@ -1044,7 +1051,7 @@ def mask_rows_on_request(mask, trainer, arguments):
             own_ids = getattr(later["tokenizer"], "tokenizer", later["tokenizer"])
             # The markers as they are: a newline more can match other rows.
             asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in given]
-            asked += [given, _masking_code()]
+            asked += [given, code]
             # Markers found in the template can train more than the same ones given by the user.
             asked += [
                 arguments.get(x) for x in ("instruction_part", "response_part", "force_match")

@@ -871,9 +871,12 @@ def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change
         _loaded.clear()
 
 
-@pytest.mark.parametrize("change", ["newline", "zoo", "switch", "found in the template"])
+@pytest.mark.parametrize(
+    "change", ["newline", "zoo", "zoo's chat stops", "switch", "found in the template"]
+)
 def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, change):
     """One row's marker has one newline, the others have two: the marker given last trains all but that one."""
+    import unsloth_zoo.chat_stops as stops
     import unsloth_zoo.dataset_utils as zoo
 
     texts = [_text(i) for i in range(ROWS)]
@@ -883,12 +886,13 @@ def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, ch
     for run in range(2):
         if change == "newline":
             monkeypatch.setitem(PARTS, "response_part", "\n" * (run + 1) + "### Answer:\n")
-        elif run and change == "zoo":
-            newer = tmp_path / "dataset_utils.py"
+        elif run and change.startswith("zoo"):
+            module = zoo if change == "zoo" else stops
+            newer = tmp_path / "newer.py"
             newer.write_bytes(
-                Path(zoo.__file__).read_bytes() + b"\n# a repair of the same version\n"
+                Path(module.__file__).read_bytes() + b"\n# a repair of the same version\n"
             )
-            monkeypatch.setattr(zoo, "__file__", str(newer))
+            monkeypatch.setattr(module, "__file__", str(newer))
         elif run and change == "switch":
             monkeypatch.setenv("UNSLOTH_TRAIN_GPT_OSS_REASONING", "0")
         elif run and change == "found in the template":
@@ -903,6 +907,17 @@ def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, ch
         assert _same(_batches(ours), _batches(theirs))
         assert len(ours.train_dataset) == len(theirs.train_dataset)
         assert _kind(ours) == "RowsOnRequest" and searched
+
+
+@pytest.mark.parametrize("file", [None, "packages.zip/unsloth_zoo/dataset_utils.py"])
+def test_masking_code_that_cannot_be_read_prepares_every_row(monkeypatch, tmp_path, file):
+    import unsloth_zoo.dataset_utils as zoo
+
+    monkeypatch.setattr(zoo, "__file__", file and str(tmp_path / file))
+    rows = {"dataset": _dataset(LOST), "eval_dataset": {"some": _dataset({1}, 20)}}
+    ours, theirs = _both(monkeypatch, tmp_path, **rows)
+    assert _kind(ours) == "Dataset" and ours.train_dataset[:] == theirs.train_dataset[:]
+    assert ours.eval_dataset["some"][:] == theirs.eval_dataset["some"][:]
 
 
 @pytest.mark.parametrize("ties, limit", [(100, 80), (200, 80), (200, 66)])
