@@ -240,6 +240,8 @@ test("Side chat can read a fee in the middle of a tool result when it fits", asy
   assert.ok(text.includes(row));
   assert.ok((await ask({ chat, state: { loadedContextLength: 1024 } })).asUsual);
   assert.ok((await ask({ chat, state: running("another") })).asUsual);
+  const files = await ask({ chat: [...withFile("lease.pdf", lease), ...chat], state: { loadedContextLength: 16_384 } });
+  assert.ok(files.text.includes(lease) && !files.text.includes(row));
   const both = await ask({ chat: [...withFile("lease.pdf", lease), ...chat], state: { loadedContextLength: 65536 } });
   assert.ok(both.text.includes(lease));
   assert.ok(both.text.includes(row));

@@ -124,7 +124,7 @@ const speaks = ({ role }: MessageLike) =>
 export function tokensAtMost(text: string): number {
   let tokens = text.length;
   for (const [run, latin = "", cyrillic = "", rare = "", spaces = ""] of text.matchAll(
-    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\ud800-\udfff]+)|( +)/g,
+    / ?([a-z]+)| ?([\u0400-\u04ff]+)|([\u0530-\u058f\u0700-\u08ff\u0980-\u0dff\u0e80-\u1dff\u2070-\u22ff\u2581-\u2587\u2800-\u28ff\ud800-\udfff]+)|( +)/g,
   ))
     tokens += Math.max(1, latin.length / (latin.length < 10 && /[eiouy]/.test(latin) ? 4 : 2), cyrillic.length / 2, rare.length * 2, spaces.length / 16) - run.length;
   return tokens;
@@ -149,25 +149,22 @@ export function withLongerFiles(
 ): SideChatMessage[] {
   if (tokens <= 0) return context;
   let best = context;
-  const expand = (low: number, longest: number, candidate: (chars: number) => SideChatMessage[]) => {
-    let high = Math.floor(Math.min(longest, tokens * 8));
-    if (high <= low) return low;
-    let chars = high;
-    do {
-      const history = candidate(chars);
-      if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
-      else high = chars;
-      chars = Math.floor((low + high) / 2);
-    } while (high - low > 200);
-    return low;
-  };
-  const longest = Math.max(0, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
-  const fileChars = expand(0, longest, (chars) => sideChatHistory(messages, undefined, chars));
-  // Files have first claim on spare room. Keep their chosen lengths as we try more tool output.
-  if (best.some((turn) => turn.role === "assistant" && turn.content.includes(CUT))) {
-    expand(MAX_TOOL_OUTPUT_CHARS, SIDE_CHAT_HISTORY_CHARS, (chars) =>
-      sideChatHistory(messages, undefined, fileChars, chars),
-    );
+  let low = 0;
+  const longest = Math.max(low, ...messages.flatMap(({ attachments = [] }) => attachments.map((file) => fileText(file).length)));
+  let high = Math.floor(Math.min(longest, tokens * 8));
+  let chars = high;
+  do {
+    const history = sideChatHistory(messages, undefined, chars);
+    if (sentTokens(sideChatTurns(history, seesPictures)) <= tokens) [best, low] = [history, chars];
+    else high = chars;
+    chars = Math.floor((low + high) / 2);
+  } while (high - low > 200);
+  const length = (history: SideChatMessage[]) => history.reduce((sum, { content }) => sum + content.length, 0);
+  const most = length(best) + SIDE_CHAT_HISTORY_CHARS;
+  // Coarse steps: a cut that moves with every side question makes the model read everything after it again.
+  for (let output = SIDE_CHAT_HISTORY_CHARS / 2; output > MAX_TOOL_OUTPUT_CHARS; output = Math.floor(output * 0.8)) {
+    const history = sideChatHistory(messages, undefined, low, output);
+    if (length(history) <= most && sentTokens(sideChatTurns(history, seesPictures)) <= tokens) return history;
   }
   return best;
 }
@@ -197,10 +194,9 @@ export function sideChatHistory(
     if (!fits && left < MIN_PIECE_CHARS) break;
     const usual = cutMiddle(whole, Math.max(left - names, 0));
     left -= usual.length + names;
-    // Only expand a complete retained turn. Never push out prose, files or earlier turns.
-    const expandOutput = outputChars && message.role === "assistant" && !message.attachments?.length &&
-      usual.includes(CUT) && usual.length < most && usual === whole;
-    const text = expandOutput ? typedText(message, outputChars).trim() : lengthened(message, usual);
+    // Once a turn itself was cut, its results stay short.
+    const longerResults = outputChars && !message.attachments?.length && usual === messageText(message);
+    const text = longerResults ? typedText(message, outputChars).trim() : lengthened(message, usual);
     const turn = sideMessage(message, text);
     const next = kept[0];
     // Strict chat templates want user and assistant to alternate.
