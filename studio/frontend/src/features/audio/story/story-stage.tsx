@@ -17,7 +17,6 @@ import { useNativeFileDrop } from "@/features/native-intents/use-native-file-dro
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
-import { useClip } from "../components/with-clip";
 import { formatSeconds } from "../components/waveform-peaks";
 import { clipTitle } from "../records/record-name";
 import { type Pronunciation, readPronunciations, savePronunciations } from "../records/sound-tools-api";
@@ -60,10 +59,9 @@ import {
 } from "./story-run";
 import { type PickedWord, SpeakerMenu, StorySheet } from "./story-sheet";
 import { NARRATOR, type Story, type StoryCharacter, changePodcastSpeaker, readStory } from "./story-text";
-import { OWN_VOICE, castVoices, recordedVoices } from "./story-voices";
+import { OWN_VOICE, castVoices, recordedCast, recordedVoices } from "./story-voices";
 import { suggestSaying, wordSense } from "./story-words";
 import { AddButton } from "../simple/row-buttons";
-import { useAudioClips } from "../simple/source-context";
 import { BARE } from "../simple/tool-boxes";
 import "../simple/simple.css";
 import "./story.css";
@@ -193,8 +191,8 @@ export function StoryStage({
   const choices = useStoryDesk((state) => state.choices);
   const preferences = useStoryDesk((state) => state.picks);
   const episode = useStoryDesk((state) => state.episode);
-  const swaps = episode?.swaps ?? null;
-  const clip = useClip(episode && `audio:${episode.id}`, useAudioClips());
+  const swaps = episode?.swaps;
+  const episodeLines = episode?.lines;
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);
   const kept = useStoryDesk((state) => state.voices);
@@ -243,6 +241,7 @@ export function StoryStage({
   }, [pane]);
 
   const voices = useAudioVoicesStore((state) => state.voices);
+  const voicesAsked = useAudioVoicesStore((state) => state.loaded) || !host.clones;
   const voicesKnown = useAudioVoicesStore((state) => state.loaded && state.error === null);
   useEffect(() => {
     void useAudioVoicesStore.getState().refresh();
@@ -256,28 +255,23 @@ export function StoryStage({
   const saved = useMemo(() => (host.clones ? voices.map(savedCard) : []), [host.clones, voices]);
   const language = useMemo(() => languageOf(read.slice(0, 4000)), [read]);
   const everyone = useMemo(() => [...story.cast, ...waitingIn(story)], [story]);
-  // History can list a long episode before its full lines or the saved voices arrive.
+  const sameModel = episode !== null && episode.model === host.model;
+  const revising = sameModel && (!host.clones || voicesKnown);
   const recorded = useMemo(
-    () => recordedVoices(clip?.settings?.lines, saved, host.ready),
-    [clip, saved, host.ready],
+    () => (revising ? { ...recordedCast(everyone, recordedVoices(episodeLines, saved, host.ready)), ...swaps } : null),
+    [revising, everyone, episodeLines, saved, host.ready, swaps],
   );
-  const restoring = episode !== null && (!clip || clip.settings?.lines === null);
-  const revising = !!clip && clip.model === host.model && (!host.clones || voicesKnown);
-  const checkCast = clip && host.model && !running && (
-    !revising || !recorded.size || everyone.some(({ id, name }) => recorded.get(name) === null && !swaps?.[id])
+  const picks = useMemo(
+    () => ({ ...preferences, ...Object.fromEntries(Object.entries(recorded ?? {}).flatMap(([id, voice]) => (voice ? [[id, voice]] : []))) }),
+    [preferences, recorded],
   );
-  const picks = useMemo(() => {
-    if (!revising) return preferences;
-    const initial = { ...preferences };
-    for (const { id, name } of everyone) {
-      const voice = recorded.get(name);
-      if (voice) initial[id] = voice;
-    }
-    return { ...initial, ...swaps };
-  }, [revising, preferences, everyone, recorded, swaps]);
   const cast = useMemo(
     () => castVoices(everyone, saved, host.ready, picks, language, kept),
     [everyone, saved, host.ready, picks, language, kept],
+  );
+  const checkCast = episode && host.model && voicesAsked && !running && (
+    !recorded || !everyone.some(({ id }) => id in recorded) ||
+    everyone.some(({ id }) => id in recorded && cast.voices.get(id)?.id !== recorded[id])
   );
   const reading = useMemo(
     () => new Map([...cast.voices].filter(([id]) => story.cast.some((one) => one.id === id))),
@@ -303,10 +297,10 @@ export function StoryStage({
   );
   const asked = useRef(false);
   useEffect(() => {
-    if (!asked.current || read !== page) return;
+    if (!asked.current || read !== page || !voicesAsked) return;
     asked.current = false;
     readTheStory(job);
-  }, [read, page, job]);
+  }, [read, page, job, voicesAsked]);
 
   const hear = useHear(host.model, host.voiceOption, sayings, host.onGetVoices);
   const list: VoiceList = {
@@ -325,7 +319,7 @@ export function StoryStage({
   const pick = (one: StoryCharacter, id: string) =>
     useStoryDesk.setState(({ picks: had, episode }) => ({
       picks: { ...had, [one.id]: id },
-      episode: episode && (!clip || clip.model === host.model) ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
+      episode: episode && sameModel ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
     }));
   const addVoice = async (file: File | undefined) => {
     const one = adding.current;
@@ -400,8 +394,8 @@ export function StoryStage({
   const tight = size.width < 1100;
   useEffect(() => {
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
-    if (!writing && !restoring) keepVoices(cast.voices);
-  }, [cast, kept, writing, host.model, voicesKnown, read, page, restoring]);
+    if (!writing) keepVoices(cast.voices);
+  }, [cast, kept, writing, host.model, voicesKnown, read, page]);
   const ours = run.job?.text === page;
   const now = ours && run.now ? run.now.line : null;
   const failed = useMemo(() => {
@@ -754,7 +748,7 @@ export function StoryStage({
                   onRead={() => {
                     setEditing(false);
                     setWord(null);
-                    if (read === page) readTheStory(job);
+                    if (read === page && voicesAsked) readTheStory(job);
                     else asked.current = true;
                   }}
                 />

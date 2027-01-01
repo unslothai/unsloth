@@ -7,9 +7,9 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { guardedLocalStorage } from "@/features/characters/guarded-storage";
 import { settleEach } from "@/lib/settle-each";
-import { audioFileAlive, deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
+import { type AudioGalleryClip, audioFileAlive, deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
 import { sourceFileUrl } from "../audio-run-request";
-import { joinClips } from "../records/sound-tools-api";
+import { type JoinLine, joinClips } from "../records/sound-tools-api";
 import type { VoiceCard } from "../records/voice-cards";
 import { greetNewClip } from "../records/when-ready";
 import { type StoryKind, type StoryLine, type StoryPart, digest, lineKey } from "./story-lines";
@@ -436,7 +436,7 @@ interface StoryDesk {
   skipped: readonly string[];
   added: readonly string[];
   voices: Record<string, string>;
-  episode: { id: string; swaps: Record<string, string> } | null;
+  episode: { model: string | null; lines: readonly object[]; swaps: Record<string, string> } | null;
 }
 const ENOUGH = 20_000;
 
@@ -486,9 +486,14 @@ export function deskFor(text: string) {
   }
 }
 
-export function openEpisode(text: string, id: string | null) {
+export function openEpisode(text: string, clip: Pick<AudioGalleryClip, "model" | "settings"> | null) {
   deskFor(text);
-  useStoryDesk.setState(id === null ? { episode: null } : { episode: { id, swaps: {} }, voices: {} });
+  if (!clip) return useStoryDesk.setState({ episode: null });
+  const all = Array.isArray(clip.settings?.lines) ? (clip.settings.lines as JoinLine[]) : [];
+  const lines = new Map(
+    all.map(({ speaker, voice, voice_id }) => [JSON.stringify([speaker, voice, voice_id]), { speaker, voice, voice_id }]),
+  );
+  useStoryDesk.setState({ episode: { model: clip.model, lines: [...lines.values()], swaps: {} }, voices: {} });
 }
 
 export function backToStory(): string | null {

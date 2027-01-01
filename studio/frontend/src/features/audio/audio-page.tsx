@@ -77,6 +77,7 @@ import {
   type AudioVoice,
   audioInputAlive,
   fetchAudioBlob,
+  getAudioClip,
   onAudioModelRefused,
   setAudioSlotModel,
   uploadAudioInput,
@@ -1115,7 +1116,10 @@ export function AudioPage({
   const restoreRecipe = useRef<((clip: AudioGalleryClip) => void) | null>(null);
   const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
   const handleUseTextAgain = useCallback(
-    (clip: AudioGalleryClip) => {
+    async (picked: AudioGalleryClip) => {
+      // History lists a long episode without its lines.
+      const whole = picked.settings?.lines === null ? await getAudioClip(picked.id).catch(() => null) : null;
+      const clip = whole ?? picked;
       const target = clipWorkflow(clip);
       if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
@@ -1157,7 +1161,7 @@ export function AudioPage({
         return focusText("speak");
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? "")) {
-        openEpisode(clip.prompt, clip.role === "long" ? null : clip.id);
+        openEpisode(clip.prompt, clip.role === "long" ? null : clip);
         setStoryOpen(clip.role === "talk" ? "podcast" : "story");
       } else {
         if (target === "speak") setRemaking(clip);

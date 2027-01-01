@@ -82,6 +82,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     loads: [] as Load[],
     download: null as null | { ids: string[]; finish: () => void; cancel: () => void },
     made: [] as { language?: string; model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
+    detail: null as object | null,
     hold: false,
     release: () => {},
     lookup: null as Promise<void> | null,
@@ -227,6 +228,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     "api.ts": withPlain({
       getAudioDownloadPlan: async () => ({ entries: [] }),
       listAudioGallery: async () => ({ audio: [], has_more: false, next: null }),
+      getAudioClip: async () => world.detail,
       listVoices: async () => [{ id: "mine", name: "Anna", tags: [], transcript: "Hi" }],
       fetchAudioCatalog: async () => ({ models: [] }),
       fetchConnectionVoices: async (_id: string, name: string) => ["alloy", ...(name === "tts-1" ? [] : ["verse"])].map((id) => ({ id, name: id })),

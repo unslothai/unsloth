@@ -493,6 +493,12 @@ class People {
   }
 }
 
+/** Tells people apart by name the way a story is read: "Thomas" is "Thomas Smith". */
+export function personFinder(): (name: string) => string {
+  const people = new People();
+  return (name) => people.find(name);
+}
+
 function guessGenders(paras: readonly Para[], people: People) {
   for (const { pieces } of paras) {
     let near: Known | null = null;

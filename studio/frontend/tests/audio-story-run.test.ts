@@ -247,7 +247,7 @@ test("what was decided for one story stays through an edit and leaves with it", 
 
 test("a reload keeps what was decided for the story, and only for it", () => {
   const story = Array.from({ length: 3000 }, (_, i) => `"Line ${i} of the lamp story," said Tom.`).join("\n\n");
-  const decided = { choices: { "no|#0": "Mina" }, picks: { tom: "w1" }, skipped: ["Chapter 1#0"], added: ["Old man"], voices: { tom: "w1" }, episode: { id: "e1", swaps: { tom: "w1" } } };
+  const decided = { choices: { "no|#0": "Mina" }, picks: { tom: "w1" }, skipped: ["Chapter 1#0"], added: ["Old man"], voices: { tom: "w1" }, episode: { model: "kokoro", lines: [], swaps: { tom: "w1" } } };
   deskFor(story);
   useStoryDesk.setState(decided);
   const again = load();

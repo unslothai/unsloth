@@ -7,7 +7,7 @@ import test from "node:test";
 import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
 import { guessSeconds, lineKey, splitLong, spokenText, storyParts } from "../src/features/audio/story/story-lines.ts";
 import { readStory } from "../src/features/audio/story/story-text.ts";
-import { OWN_VOICE, castVoices, recordedVoices, voiceGender } from "../src/features/audio/story/story-voices.ts";
+import { OWN_VOICE, castVoices, recordedCast, recordedVoices, voiceGender } from "../src/features/audio/story/story-voices.ts";
 import { suggestSaying, wordPieces, wordSense } from "../src/features/audio/story/story-words.ts";
 
 const ready = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: tags.join(", "), tags, saved: null, option: name });
@@ -144,4 +144,14 @@ test("recorded voices prefer stable IDs and never infer saved voices from old la
   assert.deepEqual(Object.fromEntries(voices), {
     Narrator: null, Iris: null, Walter: null, Zoe: null, Tom: "Gran", Sam: BELLA.id, Jo: HEART.id,
   });
+});
+
+test("a chapter read alone keeps the voices its people had in the whole book", () => {
+  const book = readStory("Chapter 1\n\n“Hello,” said Thomas Smith.\n\n“Cold,” said Mary Jones.\n\nChapter 2\n\n“Morning,” said Thomas.\n\n“Hi,” said Mary.");
+  const voices = new Map(book.cast.map(({ id }, i) => [id, [HEART, BELLA, ready("Leo", "Male")][i]]));
+  for (const { prompt, lines } of storyParts(book, voices, "Book").parts) {
+    const recorded = recordedVoices(lines.map(({ speaker, voice }) => ({ speaker, voice_id: voice.id })), [], [...voices.values()]);
+    const { cast } = readStory(`${prompt}\n\n“Yes,” said Zoe.`);
+    assert.deepEqual(cast.map(({ id }) => recordedCast(cast, recorded)[id]), [...[...voices.values()].map(({ id }) => id), undefined]);
+  }
 });

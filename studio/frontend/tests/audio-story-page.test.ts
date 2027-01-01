@@ -36,8 +36,6 @@ const make = (init: (set: any, get: any) => any) => {
   });
 };
 
-let detail: object | null = null;
-let clips: object[] = [];
 const uploaded = { id: "local", name: "Local voice", tags: [] };
 let saved: (typeof uploaded)[] = [];
 let loaded = true;
@@ -108,11 +106,6 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
     "../api": { uploadAudioInput: async () => ({ id: "file" }) },
-    "../components/with-clip": loadWithStubs(
-      new URL("../src/features/audio/components/with-clip.tsx", import.meta.url),
-      { react, "../api": { getAudioClip: async () => detail } },
-    ),
-    "../simple/source-context": { useAudioClips: () => clips },
     "../components/waveform-peaks": { formatSeconds: String },
     "../records/record-name": { clipTitle: (text: string) => text.split("\n")[0] },
     "../records/sound-tools-api": { readPronunciations: async () => [] },
@@ -161,12 +154,9 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
-async function page(text: string, episode?: { id: string } & Record<string, unknown>, clones = false) {
+async function page(text: string, episode?: Parameters<typeof run.openEpisode>[1], clones = false) {
   readStories = [];
-  if (episode) {
-    clips = [episode];
-    run.openEpisode(text, episode.id);
-  }
+  if (episode) run.openEpisode(text, episode);
   Object.assign(globalThis, {
     document: { activeElement: null },
     ResizeObserver: class {
@@ -269,8 +259,6 @@ beforeEach(() => {
   run.startOver();
   run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {}, episode: null });
   requests = [];
-  detail = null;
-  clips = [];
   saved = [];
   loaded = true;
   failing = () => null;
@@ -579,10 +567,9 @@ test("only the original model can restore a narrator from History", async () => 
   assert.equal((await page(prompt, { ...episode, model: "other" })).voices().Narrator, "Heart");
 });
 
-test("an uploaded voice replaces one restored from a long episode's details", async () => {
-  const episode = { id: "old", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines: null } };
+test("an uploaded voice replaces one restored from an episode", async () => {
   const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Leo" }];
-  detail = { ...episode, settings: { lines } };
+  const episode = { model: "kokoro", settings: { lines } };
   const { view, voices } = await page(SHOW, episode, true);
   assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
   const { one, list } = view.find("CastMember")[0].props;
@@ -599,7 +586,7 @@ test("returning to a stopped reading leaves the History cast behind until Undo",
   await until("trouble");
   const prompt = "Host 1: Apples grow in orchards.\nHost 2: I bought a bag.\nHost 1: Shall we make a pie?";
   const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Leo" }];
-  const { view, voices, press } = await page(prompt, { id: "s", role: "talk", model: "kokoro", prompt, settings: { lines } });
+  const { view, voices, press } = await page(prompt, { model: "kokoro", settings: { lines } });
   assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
   await press("Go back to it");
   assert.deepEqual(voices(), { "Host 1": "Heart", "Host 2": "Bella" });
@@ -609,24 +596,37 @@ test("returning to a stopped reading leaves the History cast behind until Undo",
 });
 
 const CAST = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
-const EPISODE = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines: CAST } };
+const EPISODE = { model: "kokoro", settings: { lines: CAST } };
 
-test("a voice swapped before a saved podcast has loaded stays", async () => {
-  for (const waiting of ["clip", "lines", "voices"]) {
-    let arrive!: (clip: object) => void;
-    detail = new Promise<object>((resolve) => (arrive = resolve));
-    loaded = waiting !== "voices";
-    const { view, voices } = await page(SHOW, waiting === "lines" ? { ...EPISODE, settings: { lines: null } } : EPISODE, true);
-    if (waiting === "clip") clips = [];
-    await view.settle();
-    view.find("CastMember")[0].props.onPick(ready[2]);
-    await view.settle();
-    arrive(EPISODE);
-    loaded = true;
-    await view.settle();
-    assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Heart" }, waiting);
-    view.close();
-  }
+test("a saved podcast waits for the saved voices, then is read in its own and the swapped ones", async () => {
+  loaded = false;
+  const lines = [CAST[0], { speaker: "Host 2", voice: "Gran", voice_id: uploaded.id }];
+  const { view, voices } = await page(SHOW, { ...EPISODE, settings: { lines } }, true);
+  view.find("CastMember")[0].props.onPick(ready[2]);
+  await view.settle();
+  view.find("RunArrow")[0].props.onClick();
+  await view.settle();
+  assert.equal(run.useStoryRun.getState().job, null);
+  [loaded, saved] = [true, [uploaded]];
+  await view.settle();
+  await until("done");
+  assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Local voice" });
+  const read = run.useStoryRun.getState().job?.parts[0].lines.map(({ voice }) => voice.name);
+  assert.deepEqual(read?.slice(0, 2), ["Adam", "Local voice"]);
+  view.close();
+});
+
+test("a voice swapped in an episode and deleted since asks to check the cast", async () => {
+  saved = [uploaded];
+  const { view } = await page(SHOW, EPISODE, true);
+  const asks = () => view.find("p").some(({ props }) => String(props.children).includes("Check the cast"));
+  view.find("CastMember")[0].props.onPick(uploaded);
+  await view.settle();
+  assert.equal(asks(), false);
+  saved = [];
+  await view.settle();
+  assert.equal(asks(), true);
+  view.close();
 });
 
 test("a speaker added to a saved podcast keeps their voice when another joins before them", async () => {
@@ -635,16 +635,5 @@ test("a speaker added to a saved podcast keeps their voice when another joins be
   assert.equal(voices().Tom, "Adam");
   await write(`${SHOW.replace("\n", "\nJohn: Hey.\n")}\nTom: Hi.`);
   assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart", John: "Leo", Tom: "Adam" });
-  view.close();
-});
-
-test("voices shown while a saved podcast loads are not kept for it", async () => {
-  let arrive!: (clip: object) => void;
-  detail = new Promise<object>((resolve) => (arrive = resolve));
-  const { view, voices } = await page(SHOW, { ...EPISODE, settings: { lines: null } });
-  assert.deepEqual(voices(), { "Host 1": "Heart", "Host 2": "Bella" });
-  arrive({ ...EPISODE, settings: { lines: [CAST[0], { speaker: "Host 2", voice: "Gone" }] } });
-  await view.settle();
-  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart" });
   view.close();
 });
