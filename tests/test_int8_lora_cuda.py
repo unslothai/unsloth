@@ -573,11 +573,11 @@ def test_fused_lora_negative_view_and_one_binary_per_scale():
     assert IL.INT8_LORA_STATS["fwd_fused_lora"] == 2
     assert torch.equal(out_neg, out_pos)
     # The LoRA scale is a runtime argument: new scales reuse the compiled kernel.
-    kernel = IL._int8_mm_lora_kernel
-    before = sum(len(c[0]) for c in kernel.device_caches.values())
+    kernels = (IL._int8_mm_lora_kernel, IL._int8_mm_tma_kernel)
+    before = sum(len(c[0]) for k in kernels for c in k.device_caches.values())
     for alpha in (0.5, -1.0, 0.25, 3.0):
         state.lora_first(x, lin.weight, XA, Bt, alpha)
-    after = sum(len(c[0]) for c in kernel.device_caches.values())
+    after = sum(len(c[0]) for k in kernels for c in k.device_caches.values())
     assert after == before, (before, after)
 
 
@@ -820,11 +820,11 @@ def test_fused_dgrad_lora_negative_view_and_one_binary_per_scale():
     assert IL.INT8_LORA_STATS["dgrad_fused_lora"] == 2
     assert torch.equal(out_neg, out_pos)
     assert state.dgrad_lora(dy, lin.weight, L, Rm[:, : K // 2], 2.0) is None
-    kernel = IL._int8_dgrad_kernel
-    before = sum(len(c[0]) for c in kernel.device_caches.values())
+    kernels = (IL._int8_dgrad_kernel, IL._int8_dgrad_fast_kernel)
+    before = sum(len(c[0]) for k in kernels for c in k.device_caches.values())
     for alpha in (0.5, -1.0, 0.25, 3.0):
         state.dgrad_lora(dy, lin.weight, L, Rm, alpha)
-    after = sum(len(c[0]) for c in kernel.device_caches.values())
+    after = sum(len(c[0]) for k in kernels for c in k.device_caches.values())
     assert after == before, (before, after)
 
 

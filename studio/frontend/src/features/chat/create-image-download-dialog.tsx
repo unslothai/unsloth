@@ -190,6 +190,7 @@ async function loadPick(
         // The approved plan finished; missing files now need a fresh choice.
         local_files_only: true,
         planned_te_bf16_auto: plan.planned_te_bf16_auto,
+        download_dir: plan.download_dir ?? "",
         ...(encoder && {
           text_encoder_quant: encoder,
           require_cached_text_encoder: encoder,

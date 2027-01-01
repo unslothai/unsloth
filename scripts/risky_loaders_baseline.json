@@ -11,14 +11,6 @@
   ],
   "entries": [
     {
-      "file": "scripts/prequant_probe.py",
-      "rule": "unsafe-deserialize",
-      "sink": "torch.load",
-      "digest": "a9e1e9849ae6234f",
-      "count": 1,
-      "reason": "Maintainer probe script, not shipped; CKPT is a constant path to a locally built checkpoint."
-    },
-    {
       "file": "studio/backend/core/_chat_template_repairs.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -113,6 +105,14 @@
       "digest": "59e72c01edb14c86",
       "count": 1,
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_compile_workers.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 1,
+      "reason": "Module name comes from _PRELOAD, a fixed tuple of torch and triton modules in this file, not from a model, request or download."
     },
     {
       "file": "studio/backend/core/inference/diffusion_digest_gates.py",

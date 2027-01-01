@@ -118,22 +118,8 @@ def test_write_mlx_stop_checkpoint_returns_true_when_current_step_checkpoint_exi
     assert worker._write_mlx_stop_checkpoint(_FakeTrainer(step = 5), object(), out) is True
 
 
-@pytest.mark.parametrize(
-    "limit,best_step,existing_steps,expected_steps",
-    [
-        (2, None, (2, 5), (5, 10)),
-        (0, None, (2, 5), (2, 5, 10)),
-        (1, 2, (2, 5), (2, 10)),
-        (1, None, (2, 5, 20), (10,)),
-    ],
-)
-def test_write_mlx_stop_checkpoint_respects_retention(
-    tmp_path, monkeypatch, limit, best_step, existing_steps, expected_steps
-):
-    out = tmp_path / "outputs" / "run_x"
-    for step in existing_steps:
-        _write_checkpoint(out, step)
-
+@pytest.fixture
+def saved_steps(monkeypatch):
     saved_steps: list[int] = []
 
     def _save_state(_value, path, name):
@@ -153,6 +139,24 @@ def test_write_mlx_stop_checkpoint_respects_retention(
         save_trainer_state = _save_trainer_state,
     )
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx.utils", fake_utils)
+    return saved_steps
+
+
+@pytest.mark.parametrize(
+    "limit,best_step,existing_steps,expected_steps",
+    [
+        (2, None, (2, 5), (5, 10)),
+        (0, None, (2, 5), (2, 5, 10)),
+        (1, 2, (2, 5), (2, 10)),
+        (1, None, (2, 5, 20), (10,)),
+    ],
+)
+def test_write_mlx_stop_checkpoint_respects_retention(
+    tmp_path, saved_steps, limit, best_step, existing_steps, expected_steps
+):
+    out = tmp_path / "outputs" / "run_x"
+    for step in existing_steps:
+        _write_checkpoint(out, step)
 
     trainer = _FakeTrainer(step = 10, save_total_limit = limit, best_step = best_step)
     assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
@@ -161,6 +165,60 @@ def test_write_mlx_stop_checkpoint_respects_retention(
     assert {path.name for path in out.iterdir()} == {
         f"checkpoint-{step}" for step in expected_steps
     }
+
+
+@pytest.mark.parametrize("stopped_at", [10, 9, None])
+def test_the_stop_checkpoint_holds_the_state_of_a_scheduled_one(tmp_path, saved_steps, stopped_at):
+    out = tmp_path / "outputs" / "run_x"
+    trainer = _FakeTrainer(step = 10)
+    trainer._train_loss_history = [2.0, 1.0]
+    state = {"global_step": stopped_at, "best_step": 8, "mlx_rng_keys": [[7, 2**32 - 1]]}
+    if stopped_at is not None:
+        trainer.stopped_state = state
+    assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
+    written = json.loads((out / "checkpoint-10" / "trainer_state.json").read_text())
+    minimal = {"global_step": 10, "train_loss_history": [2.0, 1.0]}
+    assert written == (state if stopped_at == 10 else minimal)
+
+
+class _NotJson:
+    pass
+
+
+@pytest.mark.parametrize(
+    "extra,written_extra",
+    [
+        ({"callback_best_metric": np.float32(0.5)}, {"callback_best_metric": 0.5}),
+        (
+            {"stateful_callbacks": {"C": {"n": np.array(3)}}},
+            {"stateful_callbacks": {"C": {"n": 3}}},
+        ),
+        ({"stateful_callbacks": {"C": {"n": _NotJson()}}}, None),
+        ({"stateful_callbacks": {np.int64(1): 1}}, None),
+    ],
+)
+def test_a_state_json_cannot_hold_still_leaves_a_checkpoint(
+    tmp_path, saved_steps, extra, written_extra
+):
+    out = tmp_path / "outputs" / "run_x"
+    trainer = _FakeTrainer(step = 10)
+    trainer._train_loss_history = [2.0]
+    trainer.stopped_state = {"global_step": 10, "best_step": 8, **extra}
+    assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
+    written = json.loads((out / "checkpoint-10" / "trainer_state.json").read_text())
+    if written_extra is None:
+        assert written == {"global_step": 10, "train_loss_history": [2.0]}
+    else:
+        assert written == {"global_step": 10, "best_step": 8, **written_extra}
+
+
+def test_a_nan_metric_still_leaves_a_checkpoint(tmp_path, saved_steps):
+    out = tmp_path / "outputs" / "run_x"
+    trainer = _FakeTrainer(step = 10)
+    trainer.stopped_state = {"global_step": 10, "best_step": 8, "best_metric": float("nan")}
+    assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
+    written = json.loads((out / "checkpoint-10" / "trainer_state.json").read_text())
+    assert written["best_step"] == 8 and np.isnan(written["best_metric"])
 
 
 def test_write_mlx_stop_checkpoint_returns_false_without_optimizer(tmp_path):

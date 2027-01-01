@@ -13,7 +13,6 @@ export const CUSTOM_REASONING_STYLES = [
 ] as const;
 
 export type CustomReasoningStyle = (typeof CUSTOM_REASONING_STYLES)[number];
-/** Each level the user offers, with the value the server gets for it. */
 export type CustomReasoningLevels = Partial<Record<ThinkingLevel, string>>;
 export type CustomReasoningConfig = {
   enabled: boolean;
@@ -36,7 +35,6 @@ export function styleSendsEffort(style: CustomReasoningStyle): boolean {
   return style === "reasoning_effort" || style === "reasoning";
 }
 
-/** The form's draft as it is saved; throws when an API value is missing. */
 export function customReasoningForSave(
   config: CustomReasoningConfig | null,
 ): CustomReasoningConfig | null {
@@ -74,6 +72,16 @@ export function normalizeCustomReasoningConfig(
     style: config.style as CustomReasoningStyle,
     ...(levels ? { effort_levels: levels } : {}),
   };
+}
+
+export function detectedReasoningConfig(
+  current: CustomReasoningConfig | null,
+  found: { style: string | null; reasoning: boolean },
+  untouched: boolean,
+): CustomReasoningConfig | null {
+  if (!untouched) return current;
+  const style = CUSTOM_REASONING_STYLES.find((known) => known === found.style);
+  return found.reasoning ? { enabled: true, style: style ?? "reasoning_effort" } : null;
 }
 
 export function customSendsEffort(value: unknown): boolean {

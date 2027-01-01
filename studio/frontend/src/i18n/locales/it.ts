@@ -2844,7 +2844,7 @@ export const it = {
           "Scarica un GGUF indicato in una richiesta API se non è ancora presente. Chiunque abbia una chiave API potrà così consumare spazio su disco e banda.",
         idleUnload: "Scaricamento automatico dalla memoria per inattività",
         idleUnloadDescription:
-          "Libera la VRAM dopo il numero indicato di secondi di inattività. 0 mantiene il modello in memoria; il minimo è 60.",
+          "Libera la VRAM dopo il numero indicato di secondi di inattività. Il messaggio successivo ricarica il modello. 0 mantiene il modello in memoria; il minimo è 60.",
         idleSecondsAriaLabel:
           "Secondi di inattività prima dello scaricamento automatico",
         mediaEnable: "Cambia modello di immagini e video in base alla richiesta",
@@ -2858,9 +2858,6 @@ export const it = {
           "Secondi di inattività prima dello scaricamento automatico di immagini e video",
         mediaIdlePaused:
           "In pausa finché «Mantieni il modello nella memoria della GPU» è attivo.",
-        idleNeedsEnable:
-          "Attiva prima «Cambia modello in base alla richiesta».",
-        idleActiveViaEnv: "Attivo tramite UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Caricamento delle impostazioni di cambio automatico del modello non riuscito.",
         saveError:
@@ -3835,7 +3832,7 @@ export const it = {
         title: "Caricamento del modello",
         keepResident: "Mantieni il modello nella memoria della GPU",
         keepResidentDescription: "Resta nella VRAM tra un prompt e l'altro.",
-        keepResidentHint: "Non restituisce i pesi alla RAM di sistema finché il modello resta caricato. Disattiva lo scaricamento automatico in inattività e, quando i pesi risiedono davvero nella RAM host (memoria unificata o offload parziale sulla GPU), passa anche --mlock, così il sistema operativo non li pagina per ricaricarli al prompt successivo.",
+        keepResidentHint: "Non restituisce i pesi alla RAM di sistema finché il modello resta caricato. Disattiva lo scaricamento automatico in inattività e, quando i pesi risiedono davvero nella RAM host (memoria unificata o offload parziale sulla GPU), passa anche --mlock, così il sistema operativo non li pagina per ricaricarli al prompt successivo. Windows può comunque spostare il modello nella RAM quando il PC entra in sospensione.",
         noRamReserve: "Non riservare RAM di sistema per il modello",
         noRamReserveDescription: "Riduce la RAM occupata dai pesi del modello.",
         noRamReserveHint: "Salta il caricamento mappato in memoria sulle build Windows supportate quando il modello è interamente scaricato sulla GPU, così le sue pagine non restano residenti. Altrimenti mantiene il caricamento mappato in memoria. I buffer CPU necessari possono comunque occupare RAM. Rimuove --no-mmap e --mlock.",
@@ -5233,6 +5230,13 @@ export const it = {
       "Un altro modello di Unsloth, ad esempio quello vocale, sta usando la memoria della scheda grafica. Scaricalo dalla memoria o eseguilo sulla CPU, poi carica di nuovo il modello di chat.",
     reloadDescription:
       "La memoria della scheda grafica è di nuovo libera, ma parte del modello è ancora nella RAM di sistema. Carica di nuovo il modello per tornare alla piena velocità.",
+    pictureTitle: "Le immagini ora sono lente",
+    pictureDescription:
+      "Un altro programma sta usando la memoria della scheda grafica: mancano {mib} MiB per leggervi le immagini. Chiudilo e la prossima immagine sarà di nuovo veloce.",
+    pictureOwnDescription:
+      "Un altro modello di Unsloth sta usando la memoria della scheda grafica: mancano {mib} MiB per leggervi le immagini. Scaricalo dalla memoria e la prossima immagine sarà di nuovo veloce.",
+    pictureNoRoomDescription:
+      "La parte di questo modello che legge le immagini non entra nella scheda grafica accanto al modello: mancano {mib} MiB. Le legge il processore.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -6846,6 +6850,7 @@ export const it = {
       descriptionPlaceholder: "{{char}} è un guardiano del faro in pensione che...",
       greetings: "Saluti",
       greetingsHint: "Come si apre una nuova chat.",
+      greetingsOpenWith: "Le nuove chat si aprono con “{greeting}”. Le frecce sotto passano agli altri.",
       mainGreeting: "Principale",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Aggiungi un saluto",

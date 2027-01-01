@@ -1150,6 +1150,13 @@ export const de = {
       "Ein anderes Unsloth-Modell, zum Beispiel das Sprachmodell für die Spracheingabe, nutzt den Speicher der Grafikkarte. Entlade es oder lasse es auf der CPU laufen und lade danach das Chat-Modell neu.",
     reloadDescription:
       "Der Speicher der Grafikkarte ist wieder frei, aber ein Teil des Modells liegt noch im Arbeitsspeicher. Lade das Modell neu, um wieder die volle Geschwindigkeit zu bekommen.",
+    pictureTitle: "Bilder sind gerade langsam",
+    pictureDescription:
+      "Ein anderes Programm nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Schließe es, dann geht das nächste Bild wieder schnell.",
+    pictureOwnDescription:
+      "Ein anderes Unsloth-Modell nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Entlade es, dann geht das nächste Bild wieder schnell.",
+    pictureNoRoomDescription:
+      "Der Teil dieses Modells, der Bilder liest, passt neben dem Modell nicht auf die Grafikkarte: Es fehlen {mib} MiB. Stattdessen liest der Prozessor die Bilder.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3096,7 +3103,7 @@ export const de = {
           "Lädt vor der Verarbeitung einer API-Anfrage ein darin angegebenes, bereits heruntergeladenes Modell. Standardmäßig deaktiviert.",
         idleUnload: "Automatisches Entladen bei Inaktivität",
         idleUnloadDescription:
-          "Gibt VRAM nach der angegebenen Anzahl von Sekunden ohne Aktivität frei. Bei 0 bleibt das Modell geladen; der Mindestwert ist 60.",
+          "Gibt VRAM nach der angegebenen Anzahl von Sekunden ohne Aktivität frei. Die nächste Nachricht lädt das Modell wieder. Bei 0 bleibt das Modell geladen; der Mindestwert ist 60.",
         idleSecondsAriaLabel:
           "Inaktivitätsdauer bis zum automatischen Entladen in Sekunden",
         mediaEnable: "Bild- und Videomodell je Anfrage wechseln",
@@ -3110,9 +3117,6 @@ export const de = {
           "Inaktivitätsdauer bis zum automatischen Entladen von Bild und Video in Sekunden",
         mediaIdlePaused:
           "Pausiert, solange „Modell im GPU-Speicher behalten“ aktiv ist.",
-        idleNeedsEnable: "Aktivieren Sie zuerst „Modell je Anfrage wechseln“.",
-        idleActiveViaEnv:
-          "Automatisches Entladen bei Inaktivität ist über die Umgebungsvariable UNSLOTH_MODEL_IDLE_TTL aktiv.",
         loadError:
           "Einstellungen für automatischen Modellwechsel konnten nicht geladen werden.",
         saveError:
@@ -4087,7 +4091,7 @@ export const de = {
         title: "Modell laden",
         keepResident: "Modell im GPU-Speicher behalten",
         keepResidentDescription: "Zwischen Prompts im VRAM bleiben.",
-        keepResidentHint: "Die Gewichte werden nicht an den System-RAM zurückgegeben, solange das Modell geladen bleibt. Deaktiviert das automatische Entladen im Leerlauf und übergibt zusätzlich --mlock, wenn die Gewichte tatsächlich im Host-RAM liegen (Unified Memory oder teilweises GPU-Offload), damit das Betriebssystem sie nicht auslagert und beim nächsten Prompt neu hochlädt.",
+        keepResidentHint: "Die Gewichte werden nicht an den System-RAM zurückgegeben, solange das Modell geladen bleibt. Deaktiviert das automatische Entladen im Leerlauf und übergibt zusätzlich --mlock, wenn die Gewichte tatsächlich im Host-RAM liegen (Unified Memory oder teilweises GPU-Offload), damit das Betriebssystem sie nicht auslagert und beim nächsten Prompt neu hochlädt. Windows kann das Modell trotzdem in den RAM verschieben, wenn der PC in den Energiesparmodus geht.",
         noRamReserve: "Keinen System-RAM für das Modell reservieren",
         noRamReserveDescription: "Weniger RAM für die Modellgewichte belegen.",
         noRamReserveHint: "Überspringt auf unterstützten Windows-Builds das speicherabgebildete Laden, wenn das Modell vollständig auf die GPU ausgelagert ist, sodass dessen Seiten nicht im Speicher gehalten werden. Andernfalls bleibt das speicherabgebildete Laden erhalten. Erforderliche CPU-Puffer können weiterhin RAM belegen. Entfernt --no-mmap und --mlock.",
@@ -6855,6 +6859,7 @@ export const de = {
       descriptionPlaceholder: "{{char}} ist ein pensionierter Leuchtturmwärter, der...",
       greetings: "Begrüßungen",
       greetingsHint: "So beginnt ein neuer Chat.",
+      greetingsOpenWith: "Neue Chats beginnen mit „{greeting}“. Mit den Pfeilen darunter wechselst du zu den anderen.",
       mainGreeting: "Haupt",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Begrüßung hinzufügen",

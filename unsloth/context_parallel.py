@@ -1973,6 +1973,15 @@ def _composed_layout(size: int):
     return layout if layout is not None and layout.cp == size else None
 
 
+def _settle_and_check(layout, trainer_cls, model, config, backend, peft_config) -> None:
+    from .parallel_capabilities import check_layout, settle_pipeline_moe_defaults
+    if layout.pp <= 1:  # a pipeline settles in Trainer.__init__
+        settle_pipeline_moe_defaults(
+            layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config
+        )
+    check_layout(layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config)
+
+
 def _refuse_model_parallel_cp(
     size: int,
     model,
@@ -1989,7 +1998,6 @@ def _refuse_model_parallel_cp(
         import types
 
         from .fsdp2_launch import unsloth_fsdp2_native_requested
-        from .parallel_capabilities import check_layout
 
         try:
             world = int(os.environ.get("WORLD_SIZE", "1") or 1)
@@ -2012,18 +2020,14 @@ def _refuse_model_parallel_cp(
         )
         # A constructor kwarg overrides the config's value.
         backend = backend or getattr(config, "context_parallel_backend", None)
-        check_layout(alone, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config)
+        _settle_and_check(alone, trainer_cls, model, config, backend, peft_config)
         return
 
     composable = all("UNSLOTH_" in a for a in axes)
     layout = _composed_layout(size) if composable else None
     if layout is not None:
-        from .parallel_capabilities import check_layout
-
         backend = backend or getattr(config, "context_parallel_backend", None) or layout.cp_backend
-        check_layout(
-            layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config
-        )
+        _settle_and_check(layout, trainer_cls, model, config, backend, peft_config)
         return
     env_cp = str(os.environ.get("UNSLOTH_CP_SIZE", "")).strip()
     hint = ""

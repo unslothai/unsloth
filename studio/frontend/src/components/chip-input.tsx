@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isImeKey } from "@/lib/ime-key";
 
 type ChipInputProps = {
   values: string[];
@@ -74,6 +75,7 @@ export function ChipInput({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(event.nativeEvent)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       addValue(draft, true);
