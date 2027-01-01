@@ -153,3 +153,36 @@ def test_experts_are_joined_into_turned_stacks(tmp_path, codes):
             torch.testing.assert_close(
                 got[f"{prefix}.{name}"], want, rtol = 0, atol = 2e-3 if codes is _int8 else 4e-3
             )
+
+
+@pytest.mark.parametrize(
+    "scale, blocks",
+    [
+        ((2, 4), True),
+        ((1, 4), True),
+        ((2, 1), True),
+        ((16, 4), True),
+        ((16, 1), False),
+        ((1, 32), False),
+        ((1, 1), False),
+        ((1,), False),
+        ((), False),
+    ],
+)
+def test_only_scales_per_block_are_decoded_here(scale, blocks):
+    from unsloth.import_fixes import _scaled_in_blocks
+
+    weight, scale = torch.zeros(16, 32), torch.ones(scale)
+    assert _scaled_in_blocks([weight] * 3, [scale] * 3) is blocks
+    assert _scaled_in_blocks(weight, scale) is blocks
+    assert not _scaled_in_blocks(torch.stack([weight] * 3), torch.stack([scale] * 3))
+
+
+def test_only_the_scales_of_decoded_experts_are_kept_back():
+    from unsloth.import_fixes import _belongs_to_decoded
+
+    keys = [f"experts.*.{p}.weight{s}" for p in ("gate_proj", "up_proj") for s in ("", "_scale")]
+    keys.append("experts.*.gate_proj.bias")
+    plain = {"experts.*.gate_proj.weight": None}
+    kept_back = [key for key in keys if _belongs_to_decoded(key, plain, dict.fromkeys(keys))]
+    assert kept_back == ["experts.*.gate_proj.weight_scale"]

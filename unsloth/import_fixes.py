@@ -5010,7 +5010,7 @@ def _scaled_in_blocks(weight, scale):
     weight, scale = (x[0] if isinstance(x, (list, tuple)) and x else x for x in (weight, scale))
     if getattr(weight, "ndim", 0) != 2 or getattr(scale, "ndim", 0) != 2:
         return False
-    return scale.shape[0] not in (1, weight.shape[0]) or scale.shape[1] != 1
+    return any(n not in (1, size) for n, size in zip(scale.shape, weight.shape))
 
 
 def _with_the_experts_scheme(op, input_dict, args, kwargs):
