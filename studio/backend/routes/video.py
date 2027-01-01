@@ -157,6 +157,15 @@ def _derived_h3_task(gguf_filename: Optional[str], kind: str) -> Optional[str]:
         return None
 
 
+def _h3_task_is_open(fam, kind: str, request: VideoLoadRequest) -> bool:
+    """A MiniMax-H3 file whose name names no mode: both modes have the same layers, so the user has to say."""
+    if getattr(fam, "name", None) != "minimax-h3" or kind != "single_file" or request.h3_task:
+        return False
+    from core.inference.video_minimax_h3_comfy import h3_comfy_fixed_task
+
+    return h3_comfy_fixed_task(request.gguf_filename) is None
+
+
 def _guard_video_load_against_training() -> None:
     """Video VRAM cannot be estimated up front: an active training run refuses the load with 409."""
     from core.training import get_training_backend
@@ -385,6 +394,7 @@ async def video_download_plan(
             plan = {
                 **plan,
                 "video_limits": video_family_limits(fam),
+                "h3_task_open": _h3_task_is_open(fam, kind, request),
                 "precision_options": await asyncio.to_thread(
                     plan_precision_options,
                     getattr(fam, "name", None),

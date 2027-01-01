@@ -253,13 +253,14 @@ def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
     assert not any(LM._FP8_MERGED in m.__dict__ for m in merged.modules())
 
 
+@pytest.mark.parametrize("marked", [True, False])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype):
+def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype, marked):
     # A trained LoRA is large enough for PEFT's own merge, which quantizes a float32 sum.
     bnb = pytest.importorskip("bitsandbytes")
     torch.manual_seed(0)
     model = nn.Module()
-    model.is_loaded_in_4bit = True  # PEFT asks the model
+    model.is_loaded_in_4bit = marked
     model.q_proj = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = dtype, quant_type = "nf4")
     model.q_proj.weight = bnb.nn.Params4bit(
         torch.randn(64, 128, dtype = dtype) * 0.05, requires_grad = False, quant_type = "nf4"
@@ -272,6 +273,7 @@ def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype):
     config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], init_lora_weights = False)
     model = peft.get_peft_model(model, config)
     layer = model.base_model.model.q_proj
+    assert isinstance(layer, peft.tuners.lora.Linear) != marked
     with torch.no_grad():
         want = layer.get_delta_weight("default").float()
         want += bnb.functional.dequantize_4bit(
@@ -285,3 +287,56 @@ def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype):
     assert (merged.float() - want).norm() < 0.2 * want.norm()
     layer.unmerge()
     assert layer.base_layer.weight.quant_state.dtype == dtype
+
+
+def _unmarked_4bit(bnb, packed = True):
+    torch.manual_seed(0)
+    model = nn.Module()
+    model.q_proj = bnb.nn.Linear4bit(128, 64, bias = False, quant_type = "nf4")
+    weight = bnb.nn.Params4bit(
+        torch.randn(64, 128, dtype = torch.bfloat16) * 0.05, requires_grad = False, quant_type = "nf4"
+    )
+    if packed:
+        try:
+            weight = weight.to("cpu")
+            assert weight.quant_state is not None
+        except (AssertionError, RuntimeError, AttributeError) as error:
+            pytest.skip(f"bitsandbytes does not quantize on the CPU here: {error}")
+    model.q_proj.weight = weight
+    config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], init_lora_weights = False)
+    return peft.get_peft_model(model, config)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_4bit_weight_from_vllm_merges_with_its_own_to(monkeypatch, fails):
+    bnb = pytest.importorskip("bitsandbytes")
+    layer = _unmarked_4bit(bnb).base_model.model.q_proj
+    weight, params4bit = layer.base_layer.weight, bnb.nn.Params4bit
+    weight.to = own_to = lambda *args, **kwargs: weight
+
+    def strict(data, **kwargs):
+        assert "to" not in kwargs
+        if fails:
+            raise RuntimeError("no room")
+        return params4bit(data, **kwargs)
+
+    monkeypatch.setattr(bnb.nn, "Params4bit", strict)
+    if fails:
+        with pytest.raises(RuntimeError, match = "no room"):
+            layer.merge()
+        assert layer.base_layer.weight is weight and weight.to is own_to
+        assert not layer.merged_adapters
+    else:
+        layer.merge()
+        assert layer.merged_adapters and "to" not in vars(layer.base_layer.weight)
+        layer.unmerge()
+
+
+def test_a_4bit_layer_that_is_not_packed_yet_merges_in_16_bit():
+    bnb = pytest.importorskip("bitsandbytes")
+    layer = _unmarked_4bit(bnb, packed = False).base_model.model.q_proj
+    before = layer.base_layer.weight.data.clone()
+    layer.merge()
+    assert not torch.equal(layer.base_layer.weight.data, before)
+    layer.unmerge()
+    assert torch.allclose(layer.base_layer.weight.data, before, atol = 1e-2)
