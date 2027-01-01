@@ -1582,18 +1582,16 @@ def _ordinal_for_physical(gpu: int) -> int:
 
 
 def _fit_margin_mib(need_mib: dict, row: dict) -> int:
-    """On a card of its own, what the model's own loader keeps free when it is alone there."""
-    total = row.get("total_mib")
+    """For a picture or video model on a card of its own: what its loader keeps free when it is alone there."""
+    total, kind = row.get("total_mib"), getattr(need_mib, "kind", None)
     if not total or row.get("metal") or row.get("apu_pool"):
         return FIT_MARGIN_MIB
-    kind, windows = getattr(need_mib, "kind", None), sys.platform == "win32"
     # A full card on Windows spills into shared memory without an error.
-    if kind == "video" or (windows and kind == "image" and not getattr(need_mib, "streams", False)):
+    if kind == "video" or (
+        kind == "image" and sys.platform == "win32" and not getattr(need_mib, "streams", False)
+    ):
         from core.inference.diffusion_memory import discrete_reserve_mib
         return max(FIT_MARGIN_MIB, discrete_reserve_mib(total))
-    if kind is None and windows:
-        from core.inference.llama_cpp import _windows_sysmem_fit_margin_mib
-        return max(FIT_MARGIN_MIB, int(_windows_sysmem_fit_margin_mib(total)))
     return FIT_MARGIN_MIB
 
 

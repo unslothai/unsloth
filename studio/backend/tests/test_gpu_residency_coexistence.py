@@ -660,7 +660,7 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         self.assertEqual(self._check(need, util = _util((0, 0, 0.0)))[1]["reason"], "unified_memory")
 
     def test_margin_boundary(self):
-        """A video keeps free what its loader keeps when it is alone; a chat model on Windows too."""
+        """A video keeps free what its loader keeps when it is alone."""
         from core.inference.diffusion_memory import discrete_reserve_mib
 
         alone = discrete_reserve_mib(80 * 1024)
@@ -670,7 +670,7 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
             ("linux", arb.VIDEO, lambda mib: _need({0: mib}), alone),
             ("win32", arb.VIDEO, lambda mib: _need({0: mib}), alone),
             ("linux", arb.CHAT, chat, gr.FIT_MARGIN_MIB),
-            ("win32", arb.CHAT, chat, 2048),
+            ("win32", arb.CHAT, chat, gr.FIT_MARGIN_MIB),
         ):
             with self.subTest(platform = platform, owner = owner), patch("sys.platform", platform):
                 fits, info = self._check(need(FREE_80_20 - margin), owner = owner)
@@ -686,10 +686,10 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         picture = _need({0: weights + room}, weights = weights, headroom = room, kind = "image")
         picture.companion_mib, picture.text_encoder_mib = int(7.7 * 1024), int(7.5 * 1024)
         for platform, chat_gb, stays in (
-            ("linux", 3.5, True),
-            ("linux", 4.5, False),
-            ("win32", 2.5, True),
-            ("win32", 3.5, False),
+            ("linux", 3.5, (True, True)),
+            ("linux", 4.5, (False, False)),
+            ("win32", 2.5, (True, True)),
+            ("win32", 3.5, (False, True)),
         ):
             with (
                 self.subTest(platform = platform, chat_gb = chat_gb),
@@ -702,7 +702,7 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
                 self._resident(arb.DIFFUSION, {0}, picture)
                 used = _util((0, 24.0, desktop + 11.4))
                 first_picture = self._check({0: int(chat_gb * 1024)}, owner = arb.CHAT, util = used)
-                self.assertEqual((first_chat[0], first_picture[0]), (stays, stays))
+                self.assertEqual((first_chat[0], first_picture[0]), stays)
 
     def test_one_short_gpu_fails_the_whole_load(self):
         util = _util((0, 80.0, 20.0), (1, 24.0, 20.0))
