@@ -398,8 +398,6 @@ def _vulkan_device_rows(binary: str, retry: bool = True) -> list[tuple[int, str,
 
 
 def vulkan_device(binary: str, launch: bool = True) -> Optional[int]:
-    """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host, and off an integrated GPU beside a
-    real card; None means device 0."""
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
     try:
@@ -411,7 +409,6 @@ def vulkan_device(binary: str, launch: bool = True) -> Optional[int]:
             vendors = host_gpu_vendors()
     except Exception:  # noqa: BLE001 - unknown host: the device list decides
         vendors = None
-    # Without a GPU or with NVIDIA alone there is no integrated GPU beside a card.
     if vendors is not None and vendors <= {"nvidia"}:
         return None
     rows = _vulkan_device_rows(binary, retry = launch)

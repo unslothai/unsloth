@@ -82,7 +82,6 @@ def test_hosts_without_an_integrated_gpu_are_not_listed(host, vendors):
     assert host.listed == 0
 
 
-# The list of a Ryzen 5 5600G with an RX 6700 XT (#13042).
 RYZEN_AND_RADEON = (
     "available_devices=3\n"
     'Vulkan:0 "AMD Radeon(TM) Graphics" [IGPU]\n'

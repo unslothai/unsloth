@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""whisper.cpp takes the first GPU that Vulkan lists, which can be the chip inside the processor (#13042)."""
-
 import types
 
 import pytest
@@ -116,7 +114,6 @@ def test_a_card_chosen_by_the_user_stays(host, monkeypatch, name):
 
 @pytest.mark.parametrize("free, yields", [(300, True), (11000, False)])
 def test_auto_looks_at_the_card_dictation_runs_on(monkeypatch, tmp_path, free, yields):
-    """Without PyTorch there are no GPU ids, and the free memory comes under the card's Vulkan number."""
     import routes.training_vram as training_vram
     import utils.hardware.hardware as hardware
     from core.inference.audio_device import stt_auto_yields_gpu

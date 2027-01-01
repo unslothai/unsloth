@@ -77,8 +77,7 @@ def stt_device_asks_for_gpu(value: Optional[str]) -> bool:
 
 
 def card_instead_of_integrated_gpu(rows: Iterable[tuple[int, bool]]) -> Optional[int]:
-    """Rows are (index, integrated) in ggml's order. Speech programs take the first GPU, which can be the chip
-    inside the processor (#13042); None keeps the first."""
+    """Speech programs take the first GPU: pin a discrete one when the first listed is an iGPU (#13042)."""
     rows = list(rows)
     if not rows or not rows[0][1]:
         return None
