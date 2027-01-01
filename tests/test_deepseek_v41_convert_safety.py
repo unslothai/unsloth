@@ -343,7 +343,9 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
 
 
 @pytest.mark.parametrize("prefix", ["", "model."])
-@pytest.mark.parametrize("one_scale_per", ["row", "tensor", "block", "exponent"])
+@pytest.mark.parametrize(
+    "one_scale_per", ["row", "tensor", "block", "exponent", "int8", "int8 zero"]
+)
 def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
     tmp_path, cache_root, prefix, one_scale_per
 ):
@@ -355,7 +357,8 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
     for expert in range(2):
         for which, shape in (("w1", (6, 4)), ("w3", (6, 4)), ("w2", (4, 6))):
             weight = torch.randn(shape, generator = generator)
-            if one_scale_per == "row":
+            zero = None
+            if one_scale_per in ("row", "int8", "int8 zero"):
                 scale = weight.abs().amax(1, keepdim = True)
             elif one_scale_per == "tensor":
                 scale = weight.abs().max()[None]
@@ -370,10 +373,18 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
             full = scale.float()
             if full.dim() == 2 and full.shape[1] > 1:
                 full = full.repeat_interleave(2, 0).repeat_interleave(2, 1)
-            codes = (weight / full).to(torch.float8_e4m3fn)
-            want[expert, which] = (codes.float() * full).to(torch.bfloat16)
+            if one_scale_per.startswith("int8"):
+                saved = full = saved.float() * 448 / 100
+                zero = torch.full((shape[0], 1), 27 if one_scale_per == "int8 zero" else 0)
+                codes = ((weight / full).round() + zero).to(torch.int8)
+            else:
+                codes = (weight / full).to(torch.float8_e4m3fn)
+            numbers = codes.float() - (0 if zero is None else zero)
+            want[expert, which] = (numbers * full).to(torch.bfloat16)
             name = f"{prefix}layers.0.ffn.experts.{expert}.{which}.weight"
             stored.update({name: codes, name + "_scale": saved})
+            if one_scale_per == "int8 zero":
+                stored[name + "_zero_point"] = zero.to(torch.int8)
     shards = {
         "a.safetensors": {k: v for k, v in stored.items() if k.endswith(".weight")},
         "b.safetensors": {k: v for k, v in stored.items() if not k.endswith(".weight")},
