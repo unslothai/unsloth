@@ -19,9 +19,9 @@ TRL_LOSS = """    def compute_loss(self, model, inputs, return_outputs=False, nu
 """
 
 
-def _trainer(**extra):
+def _trainer(source = TRL_LOSS, **extra):
     ns = {"torch": torch, "_unsloth_gold_share": rl._unsloth_gold_share}
-    exec("class T:\n" + rl.gold_trainer_compute_loss("compute_loss", TRL_LOSS), ns)
+    exec("class T:\n" + rl.gold_trainer_compute_loss("compute_loss", source), ns)
     trainer = ns["T"]()
     trainer.__dict__.update(use_uld_loss = True, teacher_tokenizer = None, lmbda = 0.0, seq_kd = False)
     trainer.args = types.SimpleNamespace(
@@ -119,6 +119,24 @@ def test_evaluation_with_a_count_does_not_use_the_last_update(teacher_tokenizer)
     trainer = _trainer(_buffered_inputs = rows[:2], teacher_tokenizer = teacher_tokenizer)
     with torch.no_grad():
         assert rl._unsloth_gold_share(trainer, rows[2], torch.tensor(3)) is None
+
+
+def test_a_short_prompt_beside_a_long_one_keeps_its_whole_answer():
+    # TRL < 1.7 reads each row from the end of the longest prompt on.
+    cut = TRL_LOSS.replace(
+        'loss = inputs["value"][:, 1:][inputs["labels"][:, 1:] != -100].mean() * model',
+        'prompt_lengths = inputs["prompts"].shape[1]\n'
+        '        kept = inputs["labels"][:, prompt_lengths:] != -100\n'
+        '        loss = inputs["value"][:, prompt_lengths:][kept].mean() * model',
+    )
+    assert "prompt_lengths" in cut
+    rows = _rows()
+    batch = {k: torch.cat([r[k] for r in rows]) for k in ("labels", "value")}
+    batch["prompts"] = torch.zeros(
+        4, 8, dtype = torch.long
+    )  # the longest prompt has an answer of one token
+    loss = _trainer(source = cut).compute_loss(1.0, batch, num_items_in_batch = torch.tensor(13))
+    torch.testing.assert_close(loss, _mean(rows))
 
 
 def test_a_trl_without_compute_loss_keeps_its_own_code():

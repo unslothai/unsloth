@@ -12619,6 +12619,11 @@ def gold_trainer_compute_loss(function_name, function):
     )
     if n != 1:
         return function
+    # TRL < 1.7 cuts every row at the longest prompt: the others lose the first tokens of a longer answer.
+    renamed = renamed.replace(
+        'prompt_lengths = inputs["prompts"].shape[1]',
+        "prompt_lengths = 1  # the labels mask the prompts",
+    )
     indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
     wrapper = textwrap.indent(
         "def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):\n"
