@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -73,30 +75,40 @@ def test_the_weights_are_whole_when_training_has_ended(between_steps):
     assert _whole(lora, factors)
 
 
+def _trainer(model):
+    args = SimpleNamespace(
+        learning_rate = 1e-3,
+        weight_decay = 0.0,
+        adam_beta1 = 0.9,
+        adam_beta2 = 0.999,
+        adam_epsilon = 1e-8,
+        seed = 0,
+    )
+    added = []
+    return SimpleNamespace(model = model, args = args, added = added, add_callback = added.append)
+
+
 @pytest.mark.parametrize("weight_quant", [True, False])
-def test_the_trainer_restores_them_only_with_int8_weights(monkeypatch, weight_quant):
+def test_the_trainer_restores_them_only_with_int8_weights(weight_quant):
     pytest.importorskip("bitsandbytes")
     from unsloth.trainer import QGaloreConfig
 
-    added = []
-
-    class Trainer:
-        model = get_peft_model(_Base(), LoraConfig(r = 8, target_modules = ["q_proj"]))
-        args = type(
-            "Args",
-            (),
-            dict(
-                learning_rate = 1e-3,
-                weight_decay = 0.0,
-                adam_beta1 = 0.9,
-                adam_beta2 = 0.999,
-                adam_epsilon = 1e-8,
-                seed = 0,
-            ),
-        )
-        add_callback = staticmethod(added.append)
-
+    model = get_peft_model(_Base(), LoraConfig(r = 8, target_modules = ["q_proj"]))
+    trainer = _trainer(model)
     UnslothTrainer._create_q_galore_optimizer(
-        Trainer(), QGaloreConfig(rank = 4, weight_quant = weight_quant)
+        trainer, QGaloreConfig(rank = 4, weight_quant = weight_quant)
     )
-    assert [type(c) for c in added] == [_WholeWeightsAfterTraining] * weight_quant
+    assert [type(c) for c in trainer.added] == [_WholeWeightsAfterTraining] * weight_quant
+
+
+def test_a_new_trainer_after_an_interrupted_run_still_finds_them(between_steps):
+    pytest.importorskip("bitsandbytes")
+    from unsloth.trainer import QGaloreConfig
+
+    model, lora, factors = between_steps
+    optimizer = UnslothTrainer._create_q_galore_optimizer(
+        _trainer(model), QGaloreConfig(rank = 4, weight_quant = True)
+    )
+    galore = [p for g in optimizer.param_groups if "rank" in g for p in g["params"]]
+    assert {id(p) for p in galore} == {id(p) for p in lora.values()}
+    assert _whole(lora, factors)

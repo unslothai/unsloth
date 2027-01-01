@@ -1885,8 +1885,11 @@ class UnslothTrainer(SFTTrainer):
             QGaLoreAdamW8bit,
             make_q_galore_param_groups,
             install_weight_quant_hooks,
+            restore_whole_weights,
         )
 
+        # A run interrupted between steps leaves 1-D placeholders, which the 2-D selection skips.
+        restore_whole_weights(model)
         lr = self.args.learning_rate
         weight_decay = self.args.weight_decay
 
