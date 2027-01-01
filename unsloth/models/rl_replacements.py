@@ -7051,6 +7051,15 @@ def _unsloth_bind_adapter_request(model):
         patch_peft_fast_inference(model)
 
 
+def _unsloth_vllm_keeps_expanded_prompts():
+    """An engine TRL builds itself needs this too: TRL's token ids already hold every picture token."""
+    try:
+        from unsloth_zoo.vllm_utils import patch_vllm_expanded_prompts
+    except ImportError:
+        return False  # an older unsloth_zoo
+    return patch_vllm_expanded_prompts()
+
+
 def _unsloth_trl_vllm_engine_check(generation, model):
     """TRL >= 1.19 sends dequantized weights, which a pre-quantized bitsandbytes engine cannot load: record it."""
     llm = getattr(generation, "llm", None)
@@ -11428,6 +11437,7 @@ def vllm_generation_init_patch():
                 f"{indent}    if getattr(self, 'return_sampling_mask', False) and not _unsloth_engine_returns_sampling_mask(self.llm):\n"
                 f"{indent}        self.return_sampling_mask = False\n"
                 f"{indent}else:\n"
+                f"{indent}    _unsloth_vllm_keeps_expanded_prompts()\n"
                 f"{indent}    try:\n"
                 + textwrap.indent(llm_block, indent + "        ")
                 + "\n"
@@ -11449,6 +11459,7 @@ def vllm_generation_init_patch():
         )
         vllm_generation._unsloth_trl_vllm_engine_check = _unsloth_trl_vllm_engine_check
         vllm_generation._unsloth_bind_adapter_request = _unsloth_bind_adapter_request
+        vllm_generation._unsloth_vllm_keeps_expanded_prompts = _unsloth_vllm_keeps_expanded_prompts
         vllm_generation._unsloth_trl_vllm_init_error = _unsloth_trl_vllm_init_error
         return patched_src
 
