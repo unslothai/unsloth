@@ -775,7 +775,7 @@ test("an account switch during a retry blocks the old request before resend", as
   assert.equal(loads().length, 1);
 });
 
-for (const delayed of ["status", "hydration", "unmount"]) {
+for (const delayed of ["status", "hydration", "unmount", "selection"]) {
   test("a stale model poll cannot overwrite Chat after delayed " + delayed, async () => {
     let tick!: () => void;
     let resolve!: () => void;
@@ -795,6 +795,7 @@ for (const delayed of ["status", "hydration", "unmount"]) {
       loose({
         react,
         "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
+        "@/features/chat": chat,
         "./lib/bench-math": math,
         "./stores/benchmarks-store": {
           useBenchmarksStore: (select: (s: Body) => unknown) =>
@@ -814,6 +815,7 @@ for (const delayed of ["status", "hydration", "unmount"]) {
     try {
       await view.settle();
       if (delayed === "unmount") view.close();
+      else if (delayed === "selection") chatState.setCheckpoint("newer");
       else {
         tick();
         await view.settle();

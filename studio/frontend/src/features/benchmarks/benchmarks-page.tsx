@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   type InferenceStatusResponse,
   fetchGgufStagedMetadata,
+  useChatRuntimeStore,
 } from "@/features/chat";
 import { authFetch } from "@/features/auth";
 import { useSystemInfo } from "@/hooks/use-system";
@@ -52,14 +53,22 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
     let received = 0;
     const read = async () => {
       const request = ++sent;
+      const { params, activeGgufVariant } = useChatRuntimeStore.getState();
+      const selected = params.checkpoint;
       const current = () => !controller.signal.aborted && request === received;
+      const selectionUnchanged = () => {
+        const chat = useChatRuntimeStore.getState();
+        return current() && chat.params.checkpoint === selected &&
+          chat.activeGgufVariant === activeGgufVariant;
+      };
       try {
         const next = await getChatModelStatus(controller.signal);
         // Polls can overlap on a slow server. Keep the most recent response,
         // even if a newer request is still in flight.
         if (controller.signal.aborted || request < received) return;
         received = request;
-        await adoptLoadedModel(next, current);
+        // Apply can select a different kept model during a poll or hydration.
+        if (!(await adoptLoadedModel(next, selectionUnchanged))) return;
         if (current()) setStatus(next);
       } catch {
         // Keep the last status until the next poll.
