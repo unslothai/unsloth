@@ -18,6 +18,8 @@ logger = get_logger(__name__)
 # The least a Linear takes, as a part of its values: 4 bits in a pipeline, and a GGUF can be smaller.
 _LEAST_BYTES_PER_VALUE = {"pipeline": 0.5}
 _LEAST_BYTES_IN_A_GGUF = 0.25
+# The denoiser reads their last layer, so no load drops any (see diffusion_te_truncate).
+_READ_TO_THE_LAST_LAYER = ("T5EncoderModel", "UMT5EncoderModel")
 
 
 def part_classes(folder: Path) -> dict[str, tuple[str, Any]]:
@@ -67,7 +69,7 @@ def least_pipeline(
     folder: Path, *, kind: str, torch_dtype: Any, dense_denoiser: bool, unused: Iterable[str]
 ) -> Optional[Any]:
     """Never more than the load holds: a part that cannot be built is left out, the layers of a text encoder count as
-    nothing, as a load can drop them, and those of the denoiser as the smallest format, unless it runs in full size."""
+    nothing where a load can drop them, and those of the denoiser as the smallest format, unless it runs in full size."""
     import torch
 
     from .diffusion_memory import CARD_BYTES_ATTR
@@ -86,7 +88,7 @@ def least_pipeline(
             continue
         components[name] = module = module.to(_component_dtype(name, torch_dtype))
         if name.startswith("text_encoder"):
-            part = 0.0
+            part = _LEAST_BYTES_PER_VALUE["pipeline"] * (cls.__name__ in _READ_TO_THE_LAST_LAYER)
         elif name.startswith("transformer") and not dense_denoiser:
             part = _LEAST_BYTES_PER_VALUE.get(kind, _LEAST_BYTES_IN_A_GGUF)
         else:
