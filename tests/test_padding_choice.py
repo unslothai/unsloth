@@ -353,13 +353,31 @@ def test_without_flash_everything_else_keeps_padding_free(batch, tokens, micro, 
     assert use_pf and reason in why
 
 
-@pytest.mark.parametrize(
-    "flash, steps, padded", [(False, 200, True), (False, 20, False), (True, 200, False)]
-)
-def test_windows_asks_for_flash_attention_and_the_length_of_the_run(
-    monkeypatch, flash, steps, padded
+GB = 2**30
+
+
+def _card(
+    monkeypatch,
+    free,
+    total = 32,
+    allocated = 1,
 ):
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (free * GB, total * GB))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: allocated * GB)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: allocated * GB)
+    monkeypatch.setattr(torch.cuda, "get_per_process_memory_fraction", lambda device = None: 1.0)
+
+
+@pytest.fixture
+def windows_choice(monkeypatch):
+    """The choice for 8 rows of 200 tokens in batches of 2, on native Windows with an RTX 5090."""
     torch = pytest.importorskip("torch")
+    datasets = pytest.importorskip("datasets")
+    pc = pytest.importorskip(
+        "unsloth.utils.padding_choice"
+    )  # in its package, for the memory helpers
     monkeypatch.setenv("UNSLOTH_PADDING_CHOICE", "auto")
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     monkeypatch.setattr(pc.sys, "platform", "win32")
@@ -367,18 +385,74 @@ def test_windows_asks_for_flash_attention_and_the_length_of_the_run(
     monkeypatch.setattr(torch.version, "cuda", "13.0", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (12, 0))
-    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: flash)
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)
     monkeypatch.setattr(pc, "_block_compile_installed", lambda model: True)
-    model = torch.nn.Linear(2, 2)
-    model.config = SimpleNamespace(hidden_size = 8)
-    args = SimpleNamespace(
-        per_device_train_batch_size = 2,
-        gradient_accumulation_steps = 4,
-        max_steps = steps,
-        max_length = 1024,
-    )
-    rows = pytest.importorskip("datasets").Dataset.from_list([{"input_ids": [1] * 200}] * 8)
-    use_pf, why = pc.decide_auto_padding_free(model, args, rows, None)
-    assert use_pf is not padded, why
-    monkeypatch.setattr(pc, "_on_several_cards", lambda model: True)
-    assert pc.decide_auto_padding_free(model, args, rows, None)[0] is True
+    _card(monkeypatch, free = 30)
+    rows = datasets.Dataset.from_list([{"input_ids": [1] * 200}] * 8)
+
+    def padded(steps = 200, trained = 0):
+        model = torch.nn.Linear(2, 2).requires_grad_(False)
+        if trained:
+            model.adapter = torch.nn.Parameter(torch.empty(int(trained * GB) // 4, device = "meta"))
+        model.config = SimpleNamespace(hidden_size = 8)
+        args = SimpleNamespace(
+            per_device_train_batch_size = 2,
+            gradient_accumulation_steps = 4,
+            max_steps = steps,
+            max_length = 1024,
+        )
+        return not pc.decide_auto_padding_free(model, args, rows, None)[0]
+
+    return padded
+
+
+@pytest.mark.parametrize(
+    "flash, steps, padded", [(False, 200, True), (False, 20, False), (True, 200, False)]
+)
+def test_windows_asks_for_flash_attention_and_the_length_of_the_run(
+    monkeypatch, windows_choice, flash, steps, padded
+):
+    import torch
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: flash)
+    assert windows_choice(steps) is padded
+
+
+def test_windows_keeps_a_model_split_over_gpus_padding_free(monkeypatch, windows_choice):
+    monkeypatch.setattr("unsloth.utils.padding_choice._on_several_cards", lambda model: True)
+    assert not windows_choice()
+
+
+@pytest.mark.parametrize(
+    "card, trained, padded",
+    [
+        # Measured on 32 GB; the peak of the whole run stands in for the loaded model.
+        (dict(free = 29.4, allocated = 2.4), 0, True),  # Qwen3 0.6B
+        (dict(free = 27.9, allocated = 3.9), 0, True),  # Qwen3 1.7B
+        (dict(free = 4, allocated = 1), 0, False),
+        (dict(free = 12, allocated = 19), 0, False),
+        (dict(free = 5.1, total = 8, allocated = 3), 0, True),
+        (dict(free = 4.9, total = 8, allocated = 3), 0, False),
+        (dict(free = 23, allocated = 8), 0.1, True),
+        (
+            dict(free = 23, allocated = 8),
+            8,
+            False,
+        ),  # full finetuning: gradients and optimizer come later
+    ],
+)
+def test_windows_pads_only_with_room_on_the_card(
+    monkeypatch, windows_choice, card, trained, padded
+):
+    _card(monkeypatch, **card)
+    assert windows_choice(trained = trained) is padded
+
+
+def test_windows_stays_padding_free_when_free_memory_is_unknown(monkeypatch, windows_choice):
+    import torch
+
+    def unreadable(device = None):
+        raise RuntimeError("simulated")
+
+    assert windows_choice()
+    monkeypatch.setattr(torch.cuda, "mem_get_info", unreadable)
+    assert not windows_choice()

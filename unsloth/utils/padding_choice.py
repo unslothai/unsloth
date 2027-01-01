@@ -155,6 +155,25 @@ def _on_several_cards(model):
     return len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1
 
 
+def _room_for_padded_rows(model, device):
+    """Padded rows take more memory, and a full card on Windows spills into slow shared memory instead of stopping."""
+    import torch
+    try:
+        from ..models._block_compile import _AUTO_FREE_FRACTION, _AUTO_FREE_GB
+        from ..models._utils import usable_cuda_bytes
+
+        margin = max(
+            _AUTO_FREE_GB * 2**30, _AUTO_FREE_FRACTION * torch.cuda.mem_get_info(device)[1]
+        )
+        # Gradients and two optimizer states come with the first step.
+        trained = 3 * sum(
+            p.numel() * p.element_size() for p in model.parameters() if p.requires_grad
+        )
+        return usable_cuda_bytes(device) >= torch.cuda.memory_allocated(device) + trained + margin
+    except Exception:
+        return False
+
+
 def packed_blocks_repay_without_flash(trainer):
     """True: the steps left in this run repay compiling its padding-free rows on native Windows."""
     import torch
@@ -377,9 +396,12 @@ def _decide(model, config, train_dataset, processing_class, formatting_func):
     if windows:
         if _on_several_cards(model):
             return True, "Windows: model on several GPUs"
-        return choose_padding_without_flash(
+        use_pf, reason = choose_padding_without_flash(
             bs, real_tokens, padded_tokens, total_microbatches, capability
         )
+        if not use_pf and not _room_for_padded_rows(model, device):
+            return True, "Windows: little or unknown free GPU memory"
+        return use_pf, reason
     from .mfu import count_attention_flops_per_pair, count_linear_flops_per_token, get_peak_tflops
 
     linear, _ = count_linear_flops_per_token(model, gradient_checkpointing = True)
