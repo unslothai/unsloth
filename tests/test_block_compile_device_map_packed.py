@@ -4,6 +4,7 @@
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 
@@ -138,3 +139,67 @@ def test_the_hooks_keep_their_own_keys(frames):
     keys = model.layers[0].self_attn._hf_hook.skip_keys
     assert keys == ["past_key_values", "max_length_q", "max_length_k"]
     assert shared == ["past_key_values"]
+
+
+def _plain_step(layer, rows, length):
+    x = torch.randn(rows, length, 8, requires_grad = True)
+    out = layer(x)
+    out.sum().backward()
+    torch.testing.assert_close(out, _HookedDecoderLayer.forward.__wrapped__(layer, x))
+
+
+def _fused(self, hidden_states, **kwargs):
+    return torch.tanh(self.proj(hidden_states)).cumsum(1)
+
+
+@pytest.mark.parametrize("fused", [False, True], ids = ["class_forward", "fused_forward"])
+def test_ordinary_rows_of_a_split_model_keep_one_graph(frames, fused):
+    model = _split_model("past_key_values")
+    for layer in model.layers if fused else ():
+        layer.self_attn._old_forward = types.MethodType(_fused, layer.self_attn)
+    _install(model)
+    for length in (12, 16, 9):
+        for layer in model.layers:
+            _plain_step(layer, 2, length)
+    assert frames.frame_count == 1
+
+
+@pytest.fixture
+def old_dynamo(monkeypatch):
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+
+
+def _forwards(layer):
+    return {name: module.__dict__.get("forward") for name, module in layer.named_modules()}
+
+
+def test_only_hooks_with_nothing_to_move_leave_a_compiled_call(frames, old_dynamo):
+    model = _split_model("past_key_values")
+    layer, other = model.layers
+    layer.norm._hf_hook.offload = True
+    _install(model)
+    before = _forwards(layer)
+    taken = M._take_idle_hooks_out(layer)
+    inside = _forwards(layer)
+    M._put_idle_hooks_back(taken)
+    assert {name for name in before if inside[name] is not before[name]} == {
+        "self_attn",
+        "self_attn.proj",
+    }
+    assert _forwards(layer) == before and all(before.values())
+    # Another card, a key the layer's hook leaves to them, or a hook that was exchanged later: they stay.
+    other.self_attn._hf_hook.execution_device = "cuda:1"
+    other.norm._hf_hook.skip_keys = None
+    M._note_idle_hooks([other])
+    hooks.add_hook_to_module(other.self_attn.proj, hooks.AlignDevicesHook(execution_device = "cpu"))
+    assert M._take_idle_hooks_out(other) == []
+
+
+def test_the_hooked_forwards_are_back_after_a_failed_call(frames, old_dynamo):
+    model = _split_model("past_key_values")
+    _install(model)
+    layer = model.layers[0]
+    before = _forwards(layer)
+    with pytest.raises(Exception):
+        layer(torch.randn(1, 4, 7))
+    assert _forwards(layer) == before

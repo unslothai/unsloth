@@ -8119,6 +8119,7 @@ def _wrap(
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
         packed[0] = True
+        hooks = _take_idle_hooks_out(self)
         try:
             if (
                 takes_kwargs
@@ -8264,6 +8265,7 @@ def _wrap(
                     return _measure_saved(self, hidden_states, call)
                 return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
+            _put_idle_hooks_back(hooks)
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
@@ -9188,6 +9190,62 @@ def _hooks_leave_packed_numbers(layers):
                 hook.skip_keys = keys + missing
 
 
+def _skipped_keys(hook):
+    keys = hook.skip_keys
+    return {keys} if isinstance(keys, str) else set(keys or ())
+
+
+def _note_idle_hooks(layers):
+    """Lists the hooks inside each layer that have nothing left to move once the layer's own hook has run."""
+    from packaging.version import Version
+
+    # Older Dynamo guards on the identity of every hooked forward: each layer of a split model compiles its own graph.
+    old = Version(torch.__version__.split("+")[0]) < Version("2.14")
+    for layer in layers:
+        layer.__dict__.pop("_unsloth_idle_hooks", None)
+        outer = layer.__dict__.get("_hf_hook")
+        if not old or type(outer).__name__ != "AlignDevicesHook":
+            continue
+        idle = []
+        for module in layer.modules():
+            hook = module.__dict__.get("_hf_hook")
+            if (
+                module is not layer
+                and type(hook).__name__ == "AlignDevicesHook"
+                and not (hook.offload or hook.io_same_device or hook.no_grad)
+                and hook.execution_device == outer.execution_device
+                and _skipped_keys(outer) <= _skipped_keys(hook)
+            ):
+                idle.append((module, hook))
+        if idle:
+            layer.__dict__["_unsloth_idle_hooks"] = idle
+
+
+def _take_idle_hooks_out(layer):
+    """The compiled call sees the plain forwards; _put_idle_hooks_back restores the hooked ones."""
+    taken = []
+    for module, hook in layer.__dict__.get("_unsloth_idle_hooks", ()):
+        slots = module.__dict__
+        hooked, plain = slots.get("forward"), slots.get("_old_forward")
+        if (
+            slots.get("_hf_hook") is not hook
+            or type(hooked) is not functools.partial
+            or plain is None
+        ):
+            continue
+        taken.append((slots, hooked))
+        if getattr(plain, "__func__", None) is type(module).forward:
+            del slots["forward"]
+        else:
+            slots["forward"] = plain
+    return taken
+
+
+def _put_idle_hooks_back(taken):
+    for slots, hooked in taken:
+        slots["forward"] = hooked
+
+
 def disable_block_compile(model):
     """Run every wrapped block of `model` eager; returns how many were switched."""
     count = 0
@@ -9350,6 +9408,7 @@ def patch_block_compile(model):
         if nf4 is not None:
             _rebind_hooked_instances(model, nf4, before)
     _hooks_leave_packed_numbers(compiled_layers)
+    _note_idle_hooks(compiled_layers)
     kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
