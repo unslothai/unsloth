@@ -11,8 +11,10 @@ from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_VAE_PREBUILD"
 _FALSE = ("0", "false", "no", "off")
-# Multiple of 16 at every decoder stage; 64 is too small for the one-pass upsample of AutoencoderKLFlux2.
-_LATENT_SIDE = 80
+# Multiple of 16 at every decoder stage.
+_LATENT_SIDE = 64
+# 64 misses the one-pass upsample here. Not for every class: Qwen-Image-2.1 would take 5.0 GB instead of 3.5.
+_LATENT_SIDES = {"AutoencoderKLFlux2": 80}
 # Latent (frames, height, width); small, but it still reaches every fused kernel.
 _VIDEO_LATENT = (2, 8, 8)
 # Video loads have no compile bundle, so a marker under the Triton cache dir records a finished build.
@@ -54,14 +56,15 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
-def _latent_shape(cfg: dict) -> Optional[list]:
+def _latent_shape(name: str, cfg: dict) -> Optional[list]:
+    side = _LATENT_SIDES.get(name, _LATENT_SIDE)
     z_dim = cfg.get("z_dim")
     if isinstance(z_dim, int):
-        return [1, z_dim, 1, _LATENT_SIDE, _LATENT_SIDE]
+        return [1, z_dim, 1, side, side]
     if isinstance(cfg.get("latent_channels"), int) and "temporal_compression_ratio" in cfg:
         return [1, cfg["latent_channels"], *_VIDEO_LATENT]
     if isinstance(cfg.get("latent_channels"), int):
-        return [1, cfg["latent_channels"], _LATENT_SIDE, _LATENT_SIDE]
+        return [1, cfg["latent_channels"], side, side]
     return None
 
 
@@ -82,7 +85,7 @@ def plan(pipe: Any) -> Optional[dict]:
     if weight.device.type != "cuda":
         return None
     cfg = _jsonable(dict(config))
-    shape = _latent_shape(cfg)
+    shape = _latent_shape(type(vae).__name__, cfg)
     if shape is None:
         return None
     return {
@@ -256,7 +259,7 @@ def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
             if name not in _DOWNLOAD_CLASSES:
                 continue
             cfg = _jsonable({k: v for k, v in cfg.items() if not k.startswith("_")})
-            shape = _latent_shape(cfg)
+            shape = _latent_shape(name, cfg)
             if shape is None:
                 continue
             return {

@@ -103,6 +103,18 @@ def test_the_child_is_described_by_the_downloaded_config(card):
     assert "_class_name" not in job["config"] and job["marker"] == str(card.marker)
 
 
+@pytest.mark.parametrize(
+    "name, config, shape",
+    [
+        ("AutoencoderKLFlux2", {"latent_channels": 32}, [1, 32, 80, 80]),
+        ("AutoencoderKL", {"latent_channels": 16}, [1, 16, 64, 64]),
+        ("AutoencoderKLQwenImage21", {"z_dim": 64}, [1, 64, 1, 64, 64]),
+    ],
+)
+def test_only_the_decoder_that_needs_it_gets_the_larger_latent(name, config, shape):
+    assert prebuild._latent_shape(name, config) == shape
+
+
 def test_it_waits_for_the_config_and_for_the_other_kernels(card):
     busy = [True]
     _start(others = lambda: busy[0])
