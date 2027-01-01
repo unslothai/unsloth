@@ -96,7 +96,11 @@ def test_a_model_like_deepseek_v41(source, mode):
 
     class Model(transformers.LlamaForCausalLM):
         config_class = Config
-        _keep_in_fp32_modules_strict = ["q_proj"]
+
+        def __init__(self, config):
+            super().__init__(config)
+            # As Hy-V4's: not in the list of its class. Transformers 5 also keeps o_proj, a name that holds "o_pr".
+            self._keep_in_fp32_modules_strict = ["q_proj", "o_pr"]
 
     transformers.AutoConfig.register(Config.model_type, Config, exist_ok = True)
     transformers.AutoModelForCausalLM.register(Config, Model, exist_ok = True)
@@ -109,3 +113,19 @@ def test_a_model_like_deepseek_v41(source, mode):
     layer = Model.from_pretrained(copy, dtype = torch.bfloat16).model.layers[0].self_attn
     assert isinstance(layer.k_proj.weight.data, kernel_utils.Float8Tensor)
     assert type(layer.q_proj.weight.data) is torch.Tensor
+
+
+@pytest.mark.parametrize("trust", [False, True])
+def test_the_picture_class_is_left_only_for_a_model_it_does_not_know(trust):
+    import transformers
+
+    pictures, text = transformers.AutoModelForImageTextToText, transformers.AutoModelForCausalLM
+    pick = loader_utils._fp8_auto_model
+    assert pick(transformers.Qwen2_5_VLConfig(), trust) is pictures
+    remote = type("RemoteConfig", (transformers.PretrainedConfig,), {})()
+    assert pick(remote, trust) is pictures
+    remote.auto_map = {"AutoModelForCausalLM": "modeling_mine.Mine"}
+    assert pick(remote, trust) is (text if trust else pictures)
+    # Only the text class knows a Llama, but its repository brings a picture model.
+    llama = transformers.LlamaConfig(auto_map = {"AutoModelForImageTextToText": "modeling_mine.Mine"})
+    assert pick(llama, trust) is (pictures if trust else text)
