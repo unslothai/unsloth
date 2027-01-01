@@ -1307,6 +1307,15 @@ def _resolved_steps_guidance(state: Any, steps: Any, guidance: Any) -> tuple[int
     return int(steps or default_steps), float(default_guidance if guidance is None else guidance)
 
 
+def _loads_as_h3_denoiser(repo_id: str, filename: Optional[str]) -> bool:
+    from .video_minimax_h3_comfy import is_h3_comfy_file, is_h3_comfy_name
+
+    if is_h3_comfy_name(filename):
+        return True
+    path = _cached_checkpoint_file(repo_id, filename) if filename else None
+    return path is not None and is_h3_comfy_file(str(path))
+
+
 def _h3_single_file_task(
     fam: Any, kind: str, gguf_filename: Optional[str], h3_task: Optional[str]
 ) -> Optional[str]:
@@ -1551,6 +1560,11 @@ def _video_comfy_resident_mib(
         }
     from .diffusion_grouped_int8 import grouped_packed_wanted
 
+    widened = None
+    if name == "ltx-2":
+        # LTX-2.3: the loader widens the text connectors, whatever the DiT keeps.
+        from .video_ltx2 import ltx23_is_dit_key
+        widened = lambda key: not ltx23_is_dit_key(key)  # noqa: E731
     return comfy_resident_mib(
         str(path),
         scan,
@@ -1559,6 +1573,7 @@ def _video_comfy_resident_mib(
         fp8_stored = fp8_stored,
         # W4A8 / W6A8 stay packed where the int8 runtime keeps them (the loader's same rule)
         grouped_packed = grouped_packed_wanted(target, "int8" if keep_int8 else None),
+        widened = widened,
         **keep_block,
         target = target,
         keep_key = keep_key,
@@ -3789,7 +3804,10 @@ def _resolve_load_family_with_source(
             fam = named
     # A local file's header outranks its name (the name still picks 480p vs 720p).
     path = local_pick_file(repo_id, gguf_filename)
+    if path is None and fam is None and gguf_filename:
+        path = _cached_checkpoint_file(repo_id, gguf_filename)  # no name says what it is
     if path:
+        path = str(path)
         file_fam = detect_video_family(os.path.basename(path))
         name, by_content = resolve_family_with_content(
             fam.name if fam else None,
@@ -10607,17 +10625,17 @@ class VideoBackend:
             if refusal:
                 raise ValueError(refusal)
         # Must precede everything that imports diffusers, or a broken diffusers install hides these refusals.
-        from .video_minimax_h3_comfy import is_h3_comfy_name
-
-        if fam.modular_workflow and kind == "single_file" and is_h3_comfy_name(gguf_filename):
-            from .video_minimax_h3_comfy import h3_comfy_task
-            file_task = h3_comfy_task(gguf_filename)
-            if h3_task and str(h3_task).strip().lower() != file_task:
+        h3_single_file = fam.modular_workflow and kind == "single_file"
+        h3_loads = h3_single_file and _loads_as_h3_denoiser(repo_id, gguf_filename)
+        if h3_loads:
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task
+            file_task = h3_comfy_fixed_task(gguf_filename)
+            if h3_task and file_task and str(h3_task).strip().lower() != file_task:
                 raise ValueError(
                     f"'{Path(str(gguf_filename)).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-        if fam.modular_workflow and kind == "single_file" and not is_h3_comfy_name(gguf_filename):
+        if h3_single_file and not h3_loads:
             gguf_hint = (
                 f", or a .gguf checkpoint from '{fam.gguf_repo}' for a quantized single-file load"
                 if fam.gguf_repo
@@ -17543,6 +17561,7 @@ class VideoBackend:
                     text_encoder = pipe_kwargs.get("text_encoder"),
                     local_files_only = local_files_only,
                     transformer_override = ltx23_override,
+                    comfy_scan = comfy_scan,
                     device = ltx23_device,
                     text_encoder_device = ltx23_te_device,
                 )
@@ -17553,14 +17572,6 @@ class VideoBackend:
                     load_ltx25_transformer,
                 )
 
-                if comfy_scan is not None and is_ltx25_single_file_base(
-                    _base_local_dir or fetch_base
-                ):
-                    raise ValueError(
-                        "This LTX-2.5 file stores its text connectors quantized, which the single-file assembly does "
-                        "not dequantize. Load it on the Lightricks/LTX-2.5-Diffusers base (base_repo), or pick the "
-                        "bf16 DiT or a GGUF quant."
-                    )
                 if comfy_scan is not None:
                     ltx25_transformer = load_ltx25_comfy_transformer(
                         checkpoint_path,
@@ -19495,19 +19506,19 @@ class VideoBackend:
             raise ValueError("MiniMax-H3 Diffusers loading requires the pipeline artifact.")
         comfy_scan = None
         if comfy_checkpoint:
-            from .video_minimax_h3_comfy import h3_comfy_task
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task
 
             comfy_scan = refuse_comfy_quant(comfy_checkpoint)
             if comfy_scan is None:
                 from .diffusion_comfy_quant import ComfyQuantScan
                 comfy_scan = ComfyQuantScan()
-            file_task = h3_comfy_task(comfy_checkpoint)
-            if h3_task and h3_task != file_task:
+            file_task = h3_comfy_fixed_task(comfy_checkpoint)
+            if h3_task and file_task and h3_task != file_task:
                 raise ValueError(
                     f"'{Path(comfy_checkpoint).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-            h3_task = file_task
+            h3_task = file_task or h3_task or "fl2va"
         umem_target = target if target is not None else self._device_target()
         # Kept before the tri-state rewrite; an unset request must not read back as a pin.
         transformer_quant_requested = transformer_quant

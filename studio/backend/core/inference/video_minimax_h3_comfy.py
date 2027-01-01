@@ -56,8 +56,36 @@ def is_h3_comfy_name(filename: Optional[str]) -> bool:
     )
 
 
+def is_h3_comfy_file(path: Optional[str]) -> bool:
+    """By the layers of a file on this PC, whatever its name; the quantization must be one that runs."""
+    if not str(path or "").lower().endswith(".safetensors"):
+        return False
+    from .diffusion_content import inspect_checkpoint
+
+    info = inspect_checkpoint(str(path))
+    if info.family != "minimax-h3" or info.layout != "comfy":
+        return False
+    from .diffusion_comfy_quant import FP8_FORMATS, INT8_TENSORWISE, scan_comfy_quant
+
+    scan = scan_comfy_quant(path)
+    return scan is None or (
+        not scan.problems
+        and all(
+            layer.format in (INT8_TENSORWISE, *FP8_FORMATS) and not layer.packed_int4
+            for layer in scan.layers.values()
+        )
+    )
+
+
 def h3_comfy_task(filename: Optional[str]) -> str:
     return "ref2va" if "ref2va" in os.path.basename(str(filename or "")).lower() else "fl2va"
+
+
+def h3_comfy_fixed_task(filename: Optional[str]) -> Optional[str]:
+    """None where the name says neither task (their layers are the same): the load's own choice counts."""
+    named = is_h3_comfy_name(filename) or "fl2va" in os.path.basename(str(filename or "")).lower()
+    task = h3_comfy_task(filename)
+    return task if named or task == "ref2va" else None
 
 
 def h3_comfy_key_map(key: str, shape: Any) -> list:

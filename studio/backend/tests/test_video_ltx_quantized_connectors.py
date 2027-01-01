@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Published LTX-2.3 / 2.5 files that quantize the text connectors beside the DiT."""
+
+from __future__ import annotations
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("safetensors.torch")
+
+import core.inference.diffusion_comfy_quant as cq  # noqa: E402
+import core.inference.diffusion_grouped_int8 as gi  # noqa: E402
+import core.inference.video as vid  # noqa: E402
+from core.inference import video_ltx2, video_ltx25  # noqa: E402
+
+from . import test_video_batch_ltx25 as tiny  # noqa: E402
+from .test_video_batch_ltx25 import saved  # noqa: E402, F401
+from .test_video_comfy_quant import _conf, _cos, _int8, _save  # noqa: E402
+
+DIT = "model.diffusion_model."
+CONNECTOR = DIT + "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_q"
+FORMATS = [gi.ASYM_W4A8, gi.W6A8, "int8_tensorwise", "float8_e4m3fn"]
+
+
+def _quantized(name: str, weight, fmt: str) -> dict:
+    """The tensors a file holds for one quantized layer."""
+    if fmt in gi.GROUPED_BITS:
+        parts = gi.quantize_grouped(weight.float(), fmt, group_size = 16, rotation = 16)
+        return {
+            **{f"{name}.weight{suffix}": value for suffix, value in _suffixes(parts).items()},
+            f"{name}.comfy_quant": gi.declaration_tensor(gi.grouped_declaration(fmt, 16, 16)),
+        }
+    if fmt == "int8_tensorwise":
+        codes, scale = _int8(weight)
+    else:
+        scale = weight.float().abs().amax().reshape(1)
+        codes = (weight.float() / scale).to(torch.float8_e4m3fn)
+    return {
+        f"{name}.weight": codes,
+        f"{name}.weight_scale": scale,
+        f"{name}.comfy_quant": _conf(format = fmt),
+    }
+
+
+def _suffixes(parts: dict) -> dict:
+    return {key.removeprefix(".weight"): value for key, value in parts.items()}
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_component_beside_the_dit_becomes_plain_weights(tmp_path, fmt):
+    torch.manual_seed(0)
+    weight, dit = torch.randn(64, 32), torch.randn(64, 32)
+    tensors = {
+        **_quantized(CONNECTOR, weight, fmt),
+        **_quantized(DIT + "transformer_blocks.0.attn1.to_q", dit, fmt),
+        CONNECTOR + ".bias": torch.ones(64),
+    }
+    path = _save(tmp_path / "ltx.safetensors", tensors)
+    scan = cq.refuse_comfy_quant(path)
+    assert len(scan.layers) == 2
+    state = {k: v for k, v in tensors.items() if k.startswith(CONNECTOR)}
+
+    def beside(key):
+        return not video_ltx2.ltx23_is_dit_key(key)
+
+    assert cq.widen_component(state, path, scan, beside, torch.bfloat16) == 1
+    assert sorted(state) == [CONNECTOR + ".bias", CONNECTOR + ".weight"]
+    assert state[CONNECTOR + ".weight"].dtype == torch.bfloat16
+    assert _cos(state[CONNECTOR + ".weight"], weight) > 0.98
+    assert list(cq.scan_part(scan, video_ltx2.ltx23_is_dit_key).layers) == [
+        DIT + "transformer_blocks.0.attn1.to_q"
+    ]
+
+
+def test_the_plan_counts_the_connectors_at_their_loaded_size(tmp_path, monkeypatch):
+    layers = {CONNECTOR: 1024, DIT + "transformer_blocks.0.attn1.to_q": 1024}
+    tensors = {}
+    for name, dim in layers.items():
+        tensors.update(_quantized(name, torch.randn(dim, dim), gi.ASYM_W4A8))
+    path = _save(tmp_path / "ltx.safetensors", tensors)
+    monkeypatch.setattr(vid, "comfy_int8_backend", lambda *a, **k: "native")
+    target = types.SimpleNamespace(device = "cuda", torch_device = None, dtype = torch.bfloat16)
+
+    def mib(family):
+        return vid._video_comfy_resident_mib(
+            types.SimpleNamespace(name = family, comfy_key_map = None),
+            "base/repo",
+            target,
+            path,
+            cq.refuse_comfy_quant(path),
+        )
+
+    # 1024 x 1024: half a MiB of 4-bit codes, 2 MiB of bf16.
+    assert (mib("ltx-2"), mib("ltx-2.5")) == (3, 2)
+
+
+def _rename_back(name: str) -> str:
+    for new, old in (
+        ("video_connector.", "video_embeddings_connector."),
+        ("audio_connector.", "audio_embeddings_connector."),
+        ("transformer_blocks", "transformer_1d_blocks"),
+        ("audio_text_proj_in", "text_embedding_projection.audio_aggregate_embed"),
+        ("video_text_proj_in", "text_embedding_projection.video_aggregate_embed"),
+        ("norm_q", "q_norm"),
+        ("norm_k", "k_norm"),
+    ):
+        name = name.replace(new, old)
+    return DIT + name
+
+
+@pytest.fixture
+def published(monkeypatch, tmp_path):
+    """A tiny pipeline, and a file with its connectors in W4A8 as the published files name them."""
+    pipe = tiny._tiny_ltx25([])
+    config = {k: v for k, v in pipe.connectors.config.items() if not k.startswith("_")}
+    monkeypatch.setattr(video_ltx2, "_CONNECTORS_CONFIG", config)
+    tensors, plain = {DIT + "proj_out.bias": torch.zeros(4)}, {}
+    for name, value in pipe.connectors.state_dict().items():
+        stem = name.removesuffix(".weight")
+        if name.endswith("weight") and value.dim() == 2 and ".attn1.to_q" in name:
+            parts = _quantized(_rename_back(stem), value, gi.ASYM_W4A8)
+            tensors.update(parts)
+            book = parts.get(_rename_back(stem) + ".weight_codebook")
+            plain[name] = gi.dequant_grouped(
+                parts[_rename_back(stem) + ".weight"],
+                parts[_rename_back(stem) + ".weight_s_rel"],
+                parts[_rename_back(stem) + ".weight_s_channel"],
+                book,
+                16,
+                4,
+                16,
+                torch.float32,
+            )
+        else:
+            tensors[_rename_back(name)] = value
+            plain[name] = value
+    return pipe, _save(tmp_path / "ltx-2.3-22b-distilled-w4a8.safetensors", tensors), plain
+
+
+def _assembled_23(monkeypatch, pipe, path):
+    import diffusers
+
+    class _Pipeline(types.SimpleNamespace):
+        load_config = staticmethod(
+            lambda *a, **k: {
+                "scheduler": ["diffusers", "_Part"],
+                "tokenizer": ["diffusers", "_Part"],
+            }
+        )
+
+    monkeypatch.setattr(diffusers, "LTX2Pipeline", _Pipeline)
+    monkeypatch.setattr(
+        diffusers,
+        "_Part",
+        types.SimpleNamespace(from_pretrained = lambda *a, **k: None),
+        raising = False,
+    )
+    monkeypatch.setattr(video_ltx2, "load_ltx23_vae", lambda *a, **k: None)
+    monkeypatch.setattr(
+        video_ltx2, "load_ltx23_audio_vae_and_vocoder", lambda *a, **k: (None, None)
+    )
+    monkeypatch.setattr(video_ltx2, "_load_extras_file", lambda *a, **k: {})
+    return video_ltx2.load_ltx23_pipeline(
+        path,
+        base_repo = "Lightricks/LTX-2",
+        torch_dtype = torch.float32,
+        is_gguf = False,
+        text_encoder = object(),
+        transformer_override = pipe.transformer,
+        comfy_scan = cq.refuse_comfy_quant(path),
+    )
+
+
+def test_a_file_with_quantized_connectors_draws_as_its_plain_weights_do(
+    published,
+    monkeypatch,
+    saved,  # noqa: F811
+):
+    import numpy as np
+
+    pipe, path, plain = published
+    assert sum(cq.refuse_comfy_quant(path).counts().values()) == 2
+    with monkeypatch.context() as patch:
+        connectors = _assembled_23(patch, pipe, path).connectors
+    for name, value in connectors.state_dict().items():
+        assert torch.allclose(value, plain[name].float(), atol = 1e-6), name
+    monkeypatch.setenv(video_ltx25.TWO_STAGE_ENV, "0")
+
+    def clip(video_id, load):
+        backend = tiny._backend(monkeypatch, [])
+        load(backend._state.pipe.connectors)
+        backend.begin_generate(video_id = video_id, prompt = "a red boat", seed = 3, **tiny._SHAPE)
+        tiny._wait_idle(backend)
+        return np.asarray(tiny._clip(saved, video_id)[0])
+
+    want = clip("plain", lambda c: c.load_state_dict(plain))
+    got = clip("file", lambda c: c.load_state_dict(connectors.state_dict()))
+    assert got.size and np.array_equal(got, want)
+    assert not np.array_equal(got, clip("zero", lambda c: [p.data.zero_() for p in c.parameters()]))
+
+
+def test_the_ltx25_single_file_parts_take_quantized_connectors(published, monkeypatch, tmp_path):
+    pipe, path, plain = published
+    monkeypatch.setattr(video_ltx25, "ltx25_companion_path", lambda *a, **k: "none")
+    read = video_ltx25._read_tensors
+    monkeypatch.setattr(
+        video_ltx25, "_read_tensors", lambda p, keep: {} if p == "none" else read(p, keep)
+    )
+
+    class _Built(Exception):
+        pass
+
+    def stop(cls, config, state, rename, dtype, *a):
+        raise _Built(video_ltx2._apply_rename(state, rename))
+
+    monkeypatch.setattr(video_ltx2, "_build_from_config", stop)
+    with pytest.raises(_Built) as built:
+        video_ltx25.assemble_ltx25_single_file_pipeline(
+            object(),
+            path,
+            base = "Lightricks/LTX-2.5",
+            torch_dtype = torch.float32,
+            hf_token = None,
+            comfy_scan = cq.refuse_comfy_quant(path),
+        )
+    state = built.value.args[0]
+    assert sorted(state) == sorted(plain)
+    assert all(torch.allclose(state[k], plain[k].float(), atol = 1e-6) for k in plain)
