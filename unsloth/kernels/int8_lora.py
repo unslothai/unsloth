@@ -104,6 +104,10 @@ _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
 # TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
+# A large card is done with few rows before the CPU has launched the next kernel, and a launch with TMA takes longer: an
+# RTX 5090 (170 SMs) with a Core i7-6850K trained 5% slower with TMA at 100 to 400 rows. An RTX 5060 Ti (36 SMs) trains faster with it.
+_TMA_LARGE_CARD_ROWS = 512
+_TMA_LARGE_CARD_SMS = 80
 _FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
 _FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
@@ -1422,6 +1426,7 @@ _NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
 
 
 @functools.lru_cache(maxsize = None)
+@functools.lru_cache(maxsize = None)
 def _sm_count(index):
     return torch.cuda.get_device_properties(index).multi_processor_count
 
@@ -1438,12 +1443,22 @@ def _tma_tail(tiles, device) -> bool:
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
 
 
+def _few_rows_on_a_large_card(rows, device) -> bool:
+    return (
+        rows < _TMA_LARGE_CARD_ROWS
+        and _capability(device) in _TMA_CAPS
+        and _sm_count(device.index) >= _TMA_LARGE_CARD_SMS
+    )
+
+
 def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
     """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
     if out.dtype not in (torch.bfloat16, torch.float16) or _TRITON < _FWD_TMA_TRITON:
         return False
     passed = _FAST_KERNELS and _TMA_STATE.get(("fwd", xq.device.index))
     if passed is False or (not passed and (_ROCM or _capability(xq.device) not in _TMA_CAPS)):
+        return False
+    if _few_rows_on_a_large_card(out.shape[0], xq.device):
         return False
     if _tma_tail(-(-out.shape[0] // _TILE[0]) * -(-out.shape[1] // _TILE[1]), xq.device):
         return False
@@ -1672,6 +1687,8 @@ def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
     index = dyq.device.index
     passed = _FAST_KERNELS and _TMA_STATE.get(("dgrad", index))
     if index in _FAST_DGRAD_OFF or not (passed or _fast_dgrad_ok(dyq.device)):
+        return False
+    if _FAST_KERNELS and _few_rows_on_a_large_card(dyq.shape[0], dyq.device):
         return False
     probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
     if passed or _tma_ready("dgrad", probe, dyq, wqt):

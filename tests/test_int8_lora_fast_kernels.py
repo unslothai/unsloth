@@ -37,6 +37,7 @@ def every_card(monkeypatch):
     monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     monkeypatch.setattr(IL, "_tma_tail", lambda tiles, device: False)
+    monkeypatch.setattr(IL, "_TMA_LARGE_CARD_ROWS", 0)
     IL.reset_int8_lora_stats()
     yield cap
     IL.reset_int8_lora_stats()

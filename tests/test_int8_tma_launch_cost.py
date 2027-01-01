@@ -57,6 +57,7 @@ def tma_card(monkeypatch, launcher):
     monkeypatch.setattr(IL, "_MULTI_GPU", False)
     monkeypatch.setattr(IL, "_TRITON", (3, 9, 0))
     monkeypatch.setattr(IL, "_sm_count", lambda index: 170)
+    monkeypatch.setattr(IL, "_TMA_LARGE_CARD_ROWS", 0)
     monkeypatch.setattr(IL, "_arch", lambda device, arch = IL._arch_for((12, 0)): arch)
     monkeypatch.setattr(IL, "_TMA_STATE", {("fwd", None): True, ("dgrad", None): True})
     monkeypatch.setattr(IL, "_TMA_FIELDS", {})
@@ -234,3 +235,87 @@ def test_an_empty_tensor_gets_no_descriptor(monkeypatch):
         else:
             with pytest.raises(IL._Unreadable):
                 IL._tma_descriptor(t, (128, 64))
+
+
+@pytest.fixture
+def chosen(monkeypatch, tma_card):
+    """What is launched: the real kernel's name, its grid, constants and options (one compiled kernel each)."""
+    names = ("_int8_mm_kernel", "_int8_mm_lora_kernel", "_int8_mm_tma_kernel")
+    names += ("_int8_dgrad_kernel", "_int8_dgrad_fast_kernel")
+    of = {}
+    for name in names:
+        kernel = _Kernel()
+        of[id(kernel)] = name
+        monkeypatch.setattr(IL, name, kernel)
+    seen = []
+
+    def spy(
+        kernel,
+        grid,
+        args,
+        n_tensors,
+        constexprs,
+        index,
+        same = None,
+        **options,
+    ):
+        seen.append((of[id(kernel)], grid, tuple(constexprs.items()), tuple(options.items())))
+
+    monkeypatch.setattr(fp8_lora, "_fast_launch", spy)
+    monkeypatch.setattr(IL, "_TMA_LARGE_CARD_ROWS", 512)
+    monkeypatch.setattr(IL, "_capability", lambda device: (12, 0))
+
+    def launched(
+        rows,
+        fast = True,
+        sms = 170,
+    ):
+        monkeypatch.setattr(IL, "_FAST_KERNELS", fast)
+        monkeypatch.setattr(IL, "_sm_count", lambda index: sms)
+        seen.clear()
+        for call in (_forward, _gradient):
+            call(rows, 256, 384, 8, torch.bfloat16)
+        x, w = torch.zeros(rows, 384, dtype = torch.int8), torch.zeros(256, 384, dtype = torch.int8)
+        IL._mm(x, torch.ones(rows), w, torch.ones(256), None, torch.bfloat16)
+        IL._dgrad_mm(x, torch.ones(rows), w, None, torch.bfloat16)
+        return list(seen)
+
+    return launched
+
+
+@pytest.mark.parametrize("sms", [84, 170])  # RTX 5080, RTX 5090
+@pytest.mark.parametrize("rows", [1, 100, 200, 400, 511])
+def test_few_rows_on_a_large_card_launch_the_earlier_kernels(chosen, rows, sms):
+    """Kernel, grid, constants and options are those of UNSLOTH_INT8_LORA_FAST_KERNELS=0."""
+    launches = chosen(rows, sms = sms)
+    assert launches == chosen(rows, fast = False, sms = sms) and len(launches) == 4
+    assert not any("tma" in name or "fast" in name for name, *_ in launches)
+
+
+@pytest.mark.parametrize("rows, sms", [(512, 170), (1024, 170), (4096, 84), (200, 36), (1, 70)])
+def test_more_rows_or_a_smaller_card_keep_tma(chosen, rows, sms):
+    names = [name for name, *_ in chosen(rows, sms = sms)]
+    fwd, dgrad = "_int8_mm_tma_kernel", "_int8_dgrad_fast_kernel"
+    assert names == [fwd, dgrad, fwd, dgrad]
+
+
+def test_cards_without_tma_keep_their_fast_gradient(monkeypatch, chosen):
+    """An RTX 3090 has 82 SMs, an RTX 4090 has 128."""
+    monkeypatch.setattr(IL, "_TMA_STATE", {})
+    monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
+    for cap, sms in (((8, 6), 82), ((8, 9), 128)):
+        monkeypatch.setattr(IL, "_capability", lambda device: cap)
+        names = [name for name, *_ in chosen(200, sms = sms)]
+        assert names[1] == names[3] == "_int8_dgrad_fast_kernel"
+
+
+def test_a_row_length_never_changes_its_kernel_within_a_run(chosen):
+    """Mixed rows need both sets, and each kernel is made once: nothing is compiled again when lengths alternate."""
+    what = lambda launches: [(name, constants, options) for name, _, constants, options in launches]
+    lengths = [1024, 200, 511, 512, 80, 700, 400]
+    first = {rows: what(chosen(rows)) for rows in lengths}
+    for rows in lengths * 3 + lengths[::-1]:
+        assert what(chosen(rows)) == first[rows]
+    made = {kernel for kernels in first.values() for kernel in kernels}
+    earlier = {kernel for rows in lengths for kernel in what(chosen(rows, fast = False))}
+    assert len(earlier) == 4 and len(made) == 8 and earlier < made
