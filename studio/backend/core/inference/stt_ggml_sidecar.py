@@ -336,6 +336,9 @@ _wsl_system_rocm_lib_dirs = wsl_system_rocm_lib_dirs
 _dedupe_existing_dirs = dedupe_existing_dirs
 
 
+_WHISPER_DEVICE_ENV = "WHISPER_ARG_DEVICE"
+
+
 def _whisper_server_child_env(binary: str) -> dict[str, str]:
     """Scratch home dirs keep the binary from reading token caches."""
     binary = str(Path(binary).resolve())
@@ -397,6 +400,33 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
     if cuda_sms:
         LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
     return keep_vulkan_kernels(env, binary)
+
+
+_CARD_INSTEAD_OF_IGPU: dict[tuple, Optional[int]] = {}
+
+
+def _card_instead_of_integrated_gpu(binary: str) -> Optional[int]:
+    """Only for Vulkan packages: whisper.cpp counts the GPUs of all its backends, and there they are one."""
+    from utils import binary_scan
+
+    if (_whisper_install_marker(binary) or {}).get("backend") != "vulkan" or any(
+        (os.environ.get(name) or "").strip()
+        for name in ("GGML_VK_VISIBLE_DEVICES", _WHISPER_DEVICE_ENV)
+    ):
+        return None
+    key = binary_scan.file_identity(binary)
+    if key not in _CARD_INSTEAD_OF_IGPU:
+        from core.inference.audio_device import card_instead_of_integrated_gpu
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        rows = LlamaCppBackend._run_vulkan_probe(binary)
+        if not rows:
+            return None
+        known = all(row["type_known"] for row in rows)
+        _CARD_INSTEAD_OF_IGPU[key] = card_instead_of_integrated_gpu(
+            (row["index"], row["is_igpu"] and known) for row in rows
+        )
+    return _CARD_INSTEAD_OF_IGPU[key]
 
 
 def is_model_downloaded(model: Optional[str]) -> bool:
@@ -811,6 +841,11 @@ class GgmlSttSidecar:
                     command.append("--no-gpu")
                 elif (yields := stt_auto_yields_gpu(device, model_path)) or _training_active():
                     command.append("--no-gpu")
+                env = _whisper_server_child_env(binary)
+                if "--no-gpu" not in command and (
+                    (card := _card_instead_of_integrated_gpu(binary)) is not None
+                ):
+                    env[_WHISPER_DEVICE_ENV] = str(card)
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
                     model_id,
@@ -827,7 +862,7 @@ class GgmlSttSidecar:
                     stdout = subprocess.DEVNULL,
                     stderr = subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
-                    env = _whisper_server_child_env(binary),
+                    env = env,
                     **child_popen_kwargs(),
                 )
                 with self._load_state_lock:

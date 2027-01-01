@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from loggers import get_logger
 
@@ -76,6 +76,15 @@ def stt_device_asks_for_gpu(value: Optional[str]) -> bool:
     return (stt_device_default() if value is None else normalize_audio_device(value)) == "gpu"
 
 
+def card_instead_of_integrated_gpu(rows: Iterable[tuple[int, bool]]) -> Optional[int]:
+    """Rows are (index, integrated) in ggml's order. Speech programs take the first GPU, which can be the chip
+    inside the processor (#13042); None keeps the first."""
+    rows = list(rows)
+    if not rows or not rows[0][1]:
+        return None
+    return next((index for index, integrated in rows if not integrated), None)
+
+
 _STT_WORK_MIB = 1024
 
 
@@ -115,9 +124,10 @@ def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
         chat = summarize_resident_chat()
         if not chat["any"]:
             return False
-        # A voice engine takes the first GPU this process may use.
-        gpu = next(iter(get_parent_visible_gpu_ids() or ()), 0)
-        row = (gpu_residency._free_mib_by_gpu()[0] or {}).get(gpu, {})
+        rows = gpu_residency._free_mib_by_gpu()[0] or {}
+        # A voice engine takes the first GPU this process may use; without ids, the first card with its own memory.
+        gpu = next(iter(get_parent_visible_gpu_ids() or rows), 0)
+        row = rows.get(gpu, {})
         # The CPU would use the same RAM.
         if row.get("unified") or row.get("apu_pool"):
             return False
