@@ -34,12 +34,24 @@ test("the tap pin skips popup triggers before preventDefault", () => {
   assert.ok(guard > 0 && prevent > guard);
 });
 
-const tag = (tagName: string, more: { type?: string; form?: unknown; href?: string } = {}) => ({
+type More = {
+  type?: string;
+  form?: unknown;
+  href?: string;
+  closest?: string;
+  control?: Element;
+  inside?: boolean;
+};
+const tag = (tagName: string, more: More = {}) => ({
   tagName,
   type: more.type,
   form: more.form,
+  control: more.control,
+  contains: () => Boolean(more.inside),
+  closest: () => (more.closest ? ({ matches: () => more.closest === "menuitem" } as unknown as Element) : null),
   getAttribute: (name: string) => (name === "href" ? (more.href ?? null) : null),
 });
+const control = {} as Element;
 
 // 29491: a tap on Generate only showed its tooltip, the form was never sent.
 test("a tap goes through where the browser acts on the click", () => {
@@ -47,7 +59,7 @@ test("a tap goes through where the browser acts on the click", () => {
   assert.equal(actsOnClick(tag("BUTTON", { type: "submit", form })), true);
   assert.equal(actsOnClick(tag("BUTTON", { type: "reset", form })), true);
   assert.equal(actsOnClick(tag("A", { href: "https://huggingface.co" })), true);
-  assert.equal(actsOnClick(tag("LABEL")), true);
+  assert.equal(actsOnClick(tag("LABEL", { control, inside: true })), true);
   assert.equal(actsOnClick(tag("INPUT", { type: "checkbox" })), true);
 });
 
@@ -57,6 +69,16 @@ test("buttons with only a click handler keep the tap-pinned tooltip", () => {
   assert.equal(actsOnClick(tag("A")), false);
   assert.equal(actsOnClick(tag("SPAN")), false);
   assert.equal(actsOnClick(null), false);
+});
+
+test("a tap chooses a menu item", () => {
+  assert.equal(actsOnClick(tag("SPAN", { closest: "menuitem" })), true);
+  assert.equal(actsOnClick(tag("BUTTON", { type: "button", closest: "button" })), false);
+});
+
+test("a label beside its control keeps its help tooltip", () => {
+  assert.equal(actsOnClick(tag("LABEL", { control })), false);
+  assert.equal(actsOnClick(tag("LABEL")), false);
 });
 
 test("the tap pin skips those before preventDefault", () => {

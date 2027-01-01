@@ -19,17 +19,25 @@ export function opensPopup(element: Pick<Element, "getAttribute"> | null): boole
   return popup != null && popup !== "false";
 }
 
-type Acting = Pick<Element, "tagName" | "getAttribute"> & { type?: string; form?: unknown };
+type Acting = Pick<Element, "tagName" | "getAttribute" | "contains" | "closest"> & {
+  type?: string;
+  form?: unknown;
+  control?: Element | null;
+};
 
-/** The browser itself acts on a click here: a link opens, a form is sent, a label reaches its control. */
+/** A click here does more than its own handler: a link opens, a form is sent, a Radix menu item is chosen. */
 export function actsOnClick(element: Acting | null): boolean {
+  // The trigger can be text inside the item: a prevented click still bubbles to it.
+  if (element?.closest('button, [role^="menuitem"]')?.matches('[role^="menuitem"]')) return true;
   switch (element?.tagName.toUpperCase()) {
     case "A":
       return element.getAttribute("href") !== null;
     case "BUTTON":
       return Boolean(element.form) && element.type !== "button";
-    case "INPUT":
     case "LABEL":
+      // A label beside its control may be there for its help tooltip, as in auto-compact-control.
+      return Boolean(element.control && element.contains(element.control));
+    case "INPUT":
     case "SUMMARY":
       return true;
     default:
