@@ -19186,8 +19186,7 @@ _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
 _NEMOCHONK_CARD24_PLANNED_MIB = 736
 _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
-# RTX 4090, one chat of 131,072 tokens: 2048 left 173 MiB with the context full and wrote 5 to 10% slower after a 16K
-# prompt. With one chat on Auto, 1536 left 39,936 tokens where 1024 keeps 434,944.
+# RTX 4090, one chat: 2048 left 173 MiB free at 131,072 tokens; on Auto, 1536 cut the context to 39,936 from 434,944.
 _NEMOCHONK_CARD24_UBATCH = 1024
 
 
@@ -19197,7 +19196,6 @@ def _nemochonk_card24_lends(
     total_by_idx: Optional[Mapping[int, float]],
     ctx: Optional[int],
 ) -> bool:
-    """Where a 24 GB card lends the unused context of NemoChonk to the expert cache."""
     return bool(
         architecture in _NEMOCHONK_ARCHS
         and _x86_64_linux()
@@ -19263,7 +19261,7 @@ def _nemochonk_plan_again(
     one_chat_24gb: bool = False,
 ) -> Optional[_LentContextPlan]:
     plans = getattr(_LENT_CONTEXT_PLAN, "nemochonk_plans", None)
-    # RTX 4090, one chat on Auto: without these two the long context wrote at 0.97x and copied at 0.93x.
+    # One chat on an RTX 4090 needs both flags, else the long context wrote 0.97x and copied 0.93x.
     bare = one_chat_24gb and not all(
         env.get(name, "0") != "0" for name in ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", _KV_LEND_KEEP_ENV)
     )
@@ -20588,7 +20586,6 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and up to four chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -20608,7 +20605,6 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_gives_back_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """One chat only: that is the launch timed with it."""
     return _nemochonk_draft_head_24gb(cmd, env) and _extra_args_n_parallel(cmd, env) == 1
 
 
@@ -24733,7 +24729,7 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # After a long chat the context's memory goes back to the expert cache. Without it a short chat then wrote 0.94x.
+    # After a long chat the context's memory returns to the expert cache; without this a short chat wrote 0.94x.
     _PinOptIn(
         _KV_LEND_KEEP_ENV,
         "UNSLOTH_KV_LEND_KEEP",
@@ -52814,7 +52810,7 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _idle_chats_with_autos_f16_stay_on_the_card
             )
         if getattr(self, "_nemochonk_ub_by_studio", False):
-            # A context set by hand with Studio's smaller micro-batch was not timed with either of these.
+            # Not timed: a context set by hand with Studio's smaller micro-batch.
             untimed = (_nemochonk_draft_head_24gb, _nemochonk_gives_back_24gb)
             rows = tuple(r for r in rows if r.when not in untimed)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
@@ -63304,10 +63300,10 @@ class LlamaCppBackend:
                         _spill_n_batch, _spill_n_ubatch = n_batch, n_ubatch
                     if (
                         (_spill_n_ubatch or 0) > _NEMOCHONK_CARD24_UBATCH
-                        # Two and more chats on Auto end at this size too, with the context they were timed with.
+                        # On Auto, two and more chats already end at this size.
                         and (explicit_ctx or n_parallel == 1)
-                        and _as_auto_ubatch_cap <= _NEMOCHONK_CARD24_UBATCH  # typed by hand
-                        # Another size set by hand stays: here Auto's launch must not win against it.
+                        and _as_auto_ubatch_cap <= _NEMOCHONK_CARD24_UBATCH
+                        # Another size set by hand stays.
                         and (intent.n_ubatch or _NEMOCHONK_CARD24_UBATCH)
                         == _NEMOCHONK_CARD24_UBATCH
                         and _mtp_will_engage
@@ -63324,7 +63320,7 @@ class LlamaCppBackend:
                     ):
                         _spill_n_ubatch = _NEMOCHONK_CARD24_UBATCH
                         _nemochonk_ub_kept = True
-                        # A trial of Auto's launch for a context set by hand has that context's rules.
+                        # intent.n_ctx: also set when Auto's launch is tried for a context set by hand.
                         _nemochonk_one_24gb = not explicit_ctx and not intent.n_ctx
                         _typed_args = (
                             *(intent.extra_args or ()),

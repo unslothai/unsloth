@@ -856,7 +856,6 @@ def test_autos_values_with_more_than_one_slot_or_its_drafter(tmp_path):
     on, off = H.plan_variants(
         tmp_path, [(names, {}, RELEASE), (names, {SWITCH: "0"}, RELEASE)], profiles
     )
-    # Here the typed context alone already gives Auto's launch; --fit-ctx does nothing beside -c.
     alike = own.pop(NEMO_24)
     for typed in (on[alike], off[alike]):
         flags = [

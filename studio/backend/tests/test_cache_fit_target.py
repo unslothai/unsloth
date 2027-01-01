@@ -1364,11 +1364,9 @@ def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
     assert lends("nemochonk", *card, 40960) is True
     for other in (
         ("qwen4exp", *card, 131072),
-        # Too short to lend anything.
         ("nemochonk", *card, 32768),
         ("nemochonk", *card, None),
         ("nemochonk", [(0, 22000)], {0: 24564}, 131072),
-        # A larger card whose memory is partly in use, and two cards, were not timed.
         ("nemochonk", [(0, 23736)], {0: 32607}, 131072),
         ("nemochonk", [(0, 23736), (1, 23736)], {0: 24564, 1: 24564}, 131072),
         ("nemochonk", [], {}, 131072),
@@ -1380,7 +1378,6 @@ def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_nemochonk_keeps_its_cache_on_a_pc_whose_free_ram_barely_holds_the_file(tmp_path):
-    """With too little RAM the smaller size would lose the expert cache: then Studio plans again without it."""
     name = "nemochonk_95b_a7b_q4kxl"
     card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564, "free_mib": 23736}
     arms = {
@@ -1419,7 +1416,6 @@ def test_nemochonk_with_a_context_set_by_hand_gets_the_measured_24gb_launch(tmp_
         "n_parallel": 1,
     }
     release = {"LAUNCH_PLAN_RELEASE": "1"}
-    # A micro-batch set by hand stays as it is.
     own = cell.replace("|hand", "|hand2048")
     profiles = {"hand": profile, "hand2048": {**profile, "n_ubatch": 2048}}
     [plan] = H.plan_variants(tmp_path, [([cell, own], {}, release)], profiles = profiles)

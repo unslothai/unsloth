@@ -852,6 +852,5 @@ def test_one_chat_on_a_24gb_card_keeps_its_launch_without_the_short_drafter_head
     ):
         again = lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False, True)
         assert (again is None) is stays, parts
-        # A context set by hand, and a 16 GB card, do not need them.
         assert lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False) is None
     assert again is None
