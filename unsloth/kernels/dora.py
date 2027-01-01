@@ -993,6 +993,7 @@ def patch_peft_dora_factored_norm():
         return False
     if getattr(forward, "_unsloth_factored_norm", False):
         return True
+    takes = getattr(forward, "_unsloth_takes_layer", None)
 
     @functools.wraps(forward)
     def dora_forward(
@@ -1006,6 +1007,18 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        # Studio keeps the norm of a quantized image layer ready: below would unpack its weight at every call.
+        if takes is not None and takes(self, base_layer, base_result):
+            return forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         # Misaligned layers go eager without the copy op or in PEFT's fallback, unless a graph break is fatal.
         misaligned = (
             base_result is not None
