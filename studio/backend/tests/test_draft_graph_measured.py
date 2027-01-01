@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""What a drafter's own context is charged on one card that holds the model whole."""
 
 import sys
 from pathlib import Path
@@ -12,7 +11,6 @@ import _launch_plan_harness as H  # noqa: E402
 
 MIB = 1024 * 1024
 FLAT = lc.LlamaCppBackend._MTP_DRAFT_COMPUTE_BYTES
-# (architecture, hidden size, layers the drafter reads, draft micro-batch, context, backend, MiB in llama-server's log)
 MEASURED = [
     ("inkling2_loop", 2304, 4, 64, 225536, "cuda", 99 + 72),
     ("inkling2_loop", 2304, 4, 64, 429568, "cuda", 99 + 72),
@@ -57,7 +55,7 @@ def test_the_price_keeps_64_mib_above_the_measured_use(
 
 def test_the_flat_part_stays_with_the_callers(monkeypatch):
     b = _backend(monkeypatch, "inkling2_loop", 2304, 0, 40 * MIB)
-    assert _spare(b, 65536, 64, "cuda") == 0  # layers unknown
+    assert _spare(b, 65536, 64, "cuda") == 0
     monkeypatch.setattr(lc, "_dflash_target_layers", lambda _path: 4)
     assert _spare(b, 65536, 64, "cuda") <= 40 * MIB
 
@@ -77,8 +75,6 @@ def test_no_change_where_it_was_not_measured(monkeypatch, arch, backend, ub):
     assert _spare(b, 200000, ub, backend) == 0
 
 
-# Too little is free there, no start with a full context was tested, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark,
-# Inkling on Vulkan, a card that holds only a part of the model.
 UNCHANGED = {
     "w6800": (
         "rocm-linux|inkling2_mini_q4kxl_dspark|v32",
@@ -91,13 +87,11 @@ UNCHANGED = {
     "vk_ink": ("vulkan-linux|inkling2_mini_q4kxl_dspark|v32", {"free_mib": 32554}),
     "spark_ink": ("cuda-win|inkling2_mini_q4kxl_dspark|v110", {}),
     "spark_nemo": ("cuda-win|nemochonk_95b_a7b_q4kxl|v96", {}),
-    # The longer context was never filled there.
     "ink_rtx40": ("cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4", {}),
     "ink_rtx50": ("cuda-linux|inkling2_mini_q4kxl_dspark|v32|g5", {}),
     "ink_win": ("cuda-win|inkling2_mini_q4kxl_dspark|v24|g3", {}),
     "nemo_win": ("cuda-win|nemochonk_95b_a7b_q4kxl|v32|g5", {}),
     "small": ("cuda-linux|inkling2_mini_q4kxl_dspark|v16", {}),
-    # Each card is planned alone there, and the longer context of one would win over the other.
     "two_cards": ("cuda-linux|muse_glimmer_q4kxl|v24|g4", H.PROFILES["rtx4090+rtx3090"]),
 }
 
@@ -126,7 +120,6 @@ def test_other_cards_keep_their_launch(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_freed_memory_never_costs_context(tmp_path):
-    """f16 reaches its target only with the measured reserve, and 8 bit has far more context without it."""
     rtx3090 = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24576}
     a6000 = {"cuda_card": ("NVIDIA RTX A6000", "8.6"), "total_mib": 49140}
     text = {"extra_args": ["--no-mmproj"]}

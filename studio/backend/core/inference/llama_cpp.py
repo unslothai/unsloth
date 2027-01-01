@@ -13020,19 +13020,13 @@ _DFLASH2_WEIGHTS_OVER_FILE_BYTES = 128 * 1024 * 1024
 _DFLASH2_MEASURED_TARGET_ARCHS = frozenset({"muse-glimmer"})
 
 
-# A drafter's own context beyond its weights and K/V: MiB, its micro-batch masks per graph (both from llama-server's logs of
-# cards that were nearly full) and the chips where the longer context was filled to the end under Linux. The general price
-# takes the widest block of the target instead.
+# Per (arch, backend): fixed MiB, micro-batch masks per graph, and the SM/gfx chips where a longer context was filled to the end on Linux.
 _DRAFT_GRAPH_SWITCH = "UNSLOTH_DRAFT_GRAPH_MEASURED"
 _DRAFT_GRAPH_MIB = {
-    # RTX 3090, 231,936 tokens: 831 MiB stayed free.
     ("inkling2", "cuda"): (189, 0, {86}),
     ("inkling2_loop", "cuda"): (189, 0, {86}),
-    # With the target's rows for the drafts. RTX 4090, 399,104 tokens: 989 MiB.
     ("muse-glimmer", "cuda"): (216, 0, {89}),
-    # The masks of the attention and of its two row lists. RTX 5090, 172,288 tokens: 1,176 MiB.
     ("nemochonk", "cuda"): (123, 3, {120}),
-    # R9700, 161,792 tokens with 16-bit K/V: 901 MiB.
     ("nemochonk", "rocm"): (123, 3, {"gfx1201"}),
 }
 _DRAFT_GRAPH_MARGIN_MIB = 64
@@ -13040,7 +13034,6 @@ _DRAFT_GRAPH_FREE_MIB = (22 * 1024, 33 * 1024)
 
 
 def _dflash_target_layers(path: str) -> int:
-    """How many layers of the target a DFlash or DSpark drafter reads."""
     try:
         from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
         layers = read_gguf_ints(path, {"dflash.target_layers"}).get("dflash.target_layers")
@@ -32838,7 +32831,7 @@ class LlamaCppBackend:
         return max(0, total)
 
     def _nemochonk_draft_host_bytes(self, path: Optional[str]) -> int:
-        """token_embd of NemoChonk's drafter, which llama.cpp leaves in host memory (816 of 3,367 MiB)."""
+        """token_embd of NemoChonk's drafter, which llama.cpp leaves in host memory."""
         if not path or getattr(self, "_architecture", None) != "nemochonk":
             return 0
         try:
@@ -45706,7 +45699,6 @@ class LlamaCppBackend:
         flash_attn: bool = True,
         rows_gpu_ids: Optional[Iterable[int]] = None,
     ) -> int:
-        """Bytes the general price of a drafter's context holds beyond its measured need, negative when it holds less."""
         measured = _DRAFT_GRAPH_MIB.get((getattr(self, "_architecture", None), backend))
         embd = int(getattr(self, "_embedding_length", None) or 0)
         if measured is None or not drafter_path or n_ctx <= 0 or embd <= 0:
@@ -45721,7 +45713,6 @@ class LlamaCppBackend:
         need = (
             (fixed + _DRAFT_GRAPH_MARGIN_MIB) * 1024 * 1024
             + masks * ub * 2 * n_ctx
-            # The target's hidden rows that the drafter reads.
             + layers * embd * max(int(n_batch or _DEFAULT_LLAMA_N_BATCH), ub) * 4
         )
         priced = self._mtp_draft_compute_bytes(
@@ -57878,17 +57869,14 @@ class LlamaCppBackend:
                         return gpu + max(0, host - max(0, room))
 
                     _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
-                    # Off while Auto decides on the drafter, its slots, the projector and the n-gram chain: only the context grows.
+                    # Off while Auto decides the drafter, its slots, the projector and the n-gram chain.
                     _draft_graph_gate = {"on": False, "spare": 0}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
-                        """The one card of this machine, of a measured kind, that holds the model and its drafter whole."""
                         low, high = _DRAFT_GRAPH_FREE_MIB
                         if not (
                             _draft_graph_gate["on"]
-                            # A context set by hand starts as before.
                             and not explicit_ctx
-                            # Nor does it choose between two cards, which are planned one by one.
                             and _one_card_plan is None
                             and _x86_64_linux()
                             and not _is_wsl()
@@ -58018,7 +58006,6 @@ class LlamaCppBackend:
                                     ),
                                 )
                                 if v is not None and _draft_graph_measured_here(_w):
-                                    # The embedding only once the graph is priced as measured.
                                     _draft_graph_gate["spare"] = (
                                         _draft_host_bytes
                                         + self._draft_graph_spare_bytes(
@@ -66142,7 +66129,7 @@ class LlamaCppBackend:
                         and _x86_64_linux()
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
-                        # The longer context was filled on an RTX 5080.
+                        # The longer context was filled on an RTX 5080 with 8 bit K/V only.
                         and self._single_cuda_gpu_sm(gpus[0][0]) == 120
                         and _GEMMA26_16GB_CARD_MIB[0]
                         <= (total_by_idx.get(gpus[0][0]) or 0)
@@ -66153,7 +66140,6 @@ class LlamaCppBackend:
                         and not intent.gguf_lora_path
                         and launch_mmproj_path
                         and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
-                        # Filled with 8 bit only.
                         and _scratch_cache_type_kv == "q8_0"
                         and (
                             n_parallel in (1, 2, 4)
@@ -70022,7 +70008,7 @@ class LlamaCppBackend:
                         raise _SmallMmprojPlan(
                             _this_plan, in_ram = getattr(self, "_dflash_mmproj_in_ram", False)
                         )
-                    # Whether the projector leaves the card is decided as before the measured reserve: both contexts without its gain.
+                    # The projector's fit is judged without the measured reserve's gain, as before.
                     _projector_ctx = _this_plan.ctx
                     if _gemma26_16gb_shared and _gemma_ctx_before:
                         _projector_ctx = min(_projector_ctx, _gemma_ctx_before)

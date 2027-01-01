@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Gemma-4-26B-A4B UD-Q2_K_XL resident on 16 GB: price the 1-row-per-slot shared MTP width Studio already launches."""
 
 from __future__ import annotations
 
@@ -52,12 +51,9 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         "lin_5080_desk": ("cuda-linux", 16, on_5080(14144)),
     }
     same = {
-        # The longer context was never filled there.
         "lin_4080": ("cuda-linux", 16, on_4080()),
         "win_5080": ("cuda-win", 16, on_5080(15685)),
-        # 16-bit K/V: no such context was filled.
         "lin_5080_f16": ("cuda-linux", 16, on_5080(15540)),
-        # Only a draft of two tokens is priced.
         "own_draft_length": ("cuda-linux", 16, on_5080(15685, spec = "mtp", depth = 3)),
         "text_only": ("cuda-linux", 16, on_5080(15685, disable_vision = True)),
         "own_ctx": ("cuda-linux", 16, on_5080(15685, ctx = 65536)),
@@ -76,7 +72,6 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
             12,
             {**on_4080(), "cuda_card": None, "total_mib": 12288, "free_mib": 10496},
         ),
-        # Measured on NVIDIA only.
         "vulkan": ("vulkan-linux", 16, {**on_4080(), "cuda_card": None}),
     }
     for name in ("spill_12gb", "vulkan"):
@@ -103,7 +98,7 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         i = before.index("-c") + 1
         assert 1.08 * int(before[i]) <= int(after[i]) <= 192 * 1024, (name, before[i], after[i])
         before[i] = after[i]
-        if four:  # A longer context leaves the saved chats a little less RAM.
+        if four:
             i = before.index("--preempt-ram") + 1
             assert 0.95 * int(before[i]) <= int(after[i]) <= int(before[i])
             before[i] = after[i]
