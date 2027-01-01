@@ -26685,15 +26685,33 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
     return workflows
 
 
-def possible_workflows(repo_id: str) -> Optional[list[str]]:
+def _is_gguf_repo_id(repo_id: str) -> bool:
+    from utils.models.model_config import _GGUF_REPO_NAME_RE
+
+    leaf = (repo_id or "").strip().rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(_GGUF_REPO_NAME_RE.search(leaf))
+
+
+def possible_workflow_info(repo_id: str) -> Optional[tuple[list[str], list[str]]]:
+    """Return ``(all_workflows, native_only_workflows)`` judged by name and env only."""
     fam = detect_family(repo_id)
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
-    if getattr(fam, "sd_cpp_init_image", False):
-        redraws = ("img2img", "upscale", "inpaint", "outpaint")
-        workflows += [w for w in redraws if w not in workflows]
-    return workflows
+    native_only: list[str] = []
+    if _is_gguf_repo_id(repo_id):
+        from .diffusion_engine_router import family_sd_cpp_supported, native_engine_usable
+        from .diffusion_families import native_extra_workflows
+
+        if family_sd_cpp_supported(fam) and native_engine_usable():
+            native_only = native_extra_workflows(fam, workflows)
+            workflows = workflows + native_only
+    return workflows, native_only
+
+
+def possible_workflows(repo_id: str) -> Optional[list[str]]:
+    info = possible_workflow_info(repo_id)
+    return None if info is None else info[0]
 
 
 def _resolve_base_repo(

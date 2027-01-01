@@ -24,6 +24,7 @@ import {
 } from "../src/lib/diffusion-pipeline-load-target.ts";
 import { leadingEnginePlan } from "../src/features/images/lib/engine-choice.ts";
 import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
+import { toolNeedsNative } from "../src/features/images/workflows.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
@@ -76,6 +77,10 @@ function setup(
     upgradeReady?: Promise<void>;
     second?: () => Promise<Partial<DiffusionDownloadPlan>>;
     choose?: (request: Consent) => Promise<ImageDownloadChoice | null>;
+    engineFor?: () => string | undefined;
+    forced?: string | null;
+    workflow?: string;
+    nativeOnly?: Record<string, string[]>;
   } = {},
 ) {
   const prompts: Consent[] = [];
@@ -123,7 +128,10 @@ function setup(
     currentLoadAdvanced: () => options.advanced ?? {},
     isRetiredCopySnapshot: () => false,
     sendsEngine: () => true,
-    engineFor: () => "auto",
+    engineFor: options.engineFor ?? (() => "auto"),
+    engineSelection: { current: { forced: options.forced ?? null } },
+    toolEngine: { current: { workflow: options.workflow ?? "create", nativeOnly: options.nativeOnly } },
+    toolNeedsNative,
     weighsEngines: () => options.weighs ?? false,
     leadingEnginePlan,
     downloadRepoIdFor: () => repo,
@@ -652,4 +660,62 @@ test("the files and the load after them go to the folder the plan names", async 
     assert.equal(advanced?.download_dir, "/mnt/usb");
     assert.deepEqual(flow.staged.flat().map((entry) => entry.downloadDir), entries.map(() => "/mnt/usb"));
   }
+});
+
+test("selecting a native-only redraw tool routes an Auto GGUF load to sd_cpp without overriding explicit picks", async () => {
+  const nativeOnly = { [repo]: ["img2img", "upscale", "inpaint", "outpaint"] };
+  const auto = setup(
+    { entries: [], total_bytes: 0 },
+    { engineFor: () => undefined, workflow: "inpaint", nativeOnly },
+  );
+  await auto.run(repo, gguf);
+  assert.equal(auto.plans[0]?.engine, "sd_cpp");
+  assert.equal(auto.loads[0]?.engine, "sd_cpp");
+
+  const explicit = setup(
+    { entries: [], total_bytes: 0 },
+    { engineFor: () => "diffusers", workflow: "inpaint", nativeOnly },
+  );
+  await explicit.run(repo, gguf);
+  assert.equal(explicit.plans[0]?.engine, "diffusers");
+  assert.equal(explicit.loads[0]?.engine, "diffusers");
+
+  const create = setup(
+    { entries: [], total_bytes: 0 },
+    { engineFor: () => undefined, workflow: "create", nativeOnly },
+  );
+  await create.run(repo, gguf);
+  assert.equal(create.plans[0]?.engine, "auto");
+  assert.equal(create.loads[0]?.engine, "auto");
+
+  const forced = setup(
+    { entries: [], total_bytes: 0 },
+    { engineFor: () => undefined, forced: "diffusers", workflow: "inpaint", nativeOnly },
+  );
+  await forced.run(repo, gguf);
+  assert.equal(forced.plans[0]?.engine, "auto");
+  assert.equal(forced.loads[0]?.engine, "auto");
+
+  const upper = setup(
+    { entries: [], total_bytes: 0 },
+    { engineFor: () => undefined, workflow: "inpaint", nativeOnly: { [repo.toUpperCase()]: nativeOnly[repo] } },
+  );
+  await upper.run(repo, gguf);
+  assert.equal(upper.plans[0]?.engine, "sd_cpp");
+  assert.equal(upper.loads[0]?.engine, "sd_cpp");
+
+  const offered = setup(
+    { entries: [checkpoint], total_bytes: checkpoint.bytes },
+    {
+      engineFor: () => undefined,
+      workflow: "inpaint",
+      nativeOnly: { [GGUF.repoId]: nativeOnly[repo] },
+      choose: async (request) => {
+        await request.offers?.planOf(GGUF);
+        return null;
+      },
+    },
+  );
+  await offered.run(FAST.repoId, { kind: "pipeline" });
+  assert.equal(offered.plans[1]?.engine, "sd_cpp");
 });

@@ -270,6 +270,8 @@ import {
   missingToolNotice,
   toolForModel,
   toolForPicture,
+  toolNeedsNative,
+  workflowTabsFor,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -724,6 +726,7 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
+  nativeReloadWorkflows,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -2444,6 +2447,11 @@ export function ImagesPage({
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
   const [selectorOpen, setSelectorOpen] = useState(false);
   const imageCatalog = useImageCatalog();
+  const modelTools = useModelTools(imageCatalog, active && selectorOpen && workflow !== "create");
+  const toolEngine = useRef({ workflow, nativeOnly: modelTools?.nativeOnly });
+  useEffect(() => {
+    toolEngine.current = { workflow, nativeOnly: modelTools?.nativeOnly };
+  }, [workflow, modelTools]);
   const mediaCards = useMediaLoadCards("image", {
     open: active && selectorOpen,
     catalog: imageCatalog,
@@ -5177,6 +5185,27 @@ export function ImagesPage({
       if (retiredSnapshot) source = "hub";
       const localPipeline = source === "local" && opts.kind === "pipeline" && !downloadOnly;
       if (oversizedRetry) advanced = { ...advanced, allow_oversized_load: true };
+      const toolNativeEngine = (id: string, target: ImageLoadOptions, own: LoadAdvanced): PickedEngine | undefined => {
+        if (
+          reloadSnapshot ||
+          downloadSnapshot ||
+          downloadOnly ||
+          own.engine ||
+          engineSelection.current.forced ||
+          !sendsEngine(target.kind, target.filename) ||
+          engineFor(id, target, own)
+        ) {
+          return undefined;
+        }
+        const nativeOnly = toolEngine.current.nativeOnly;
+        const key = id.toLowerCase();
+        const extra =
+          nativeOnly?.[id] ??
+          (nativeOnly && Object.entries(nativeOnly).find(([k]) => k.toLowerCase() === key)?.[1]);
+        return toolNeedsNative(extra, toolEngine.current.workflow) ? "sd_cpp" : undefined;
+      };
+      const nativeEngine = toolNativeEngine(repoId, opts, advanced);
+      if (nativeEngine) advanced = { ...advanced, engine: nativeEngine };
       // Resolve the engine into the snapshot so plan and load cannot differ.
       if (!advanced.engine && sendsEngine(opts.kind, opts.filename)) {
         advanced = { ...advanced, engine: engineFor(repoId, opts, advanced) ?? "auto" };
@@ -5228,7 +5257,7 @@ export function ImagesPage({
           requestDownloadPlan(offer.repoId, target, {
             ...own,
             ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
-            engine: engine ?? engineFor(offer.repoId, target, own),
+            engine: engine ?? engineFor(offer.repoId, target, own) ?? toolNativeEngine(offer.repoId, target, own),
           }),
         );
         return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
@@ -7202,7 +7231,13 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const toolProblem = missingToolNotice(workflow, supported);
+  const nativeExtra = external ? null : nativeReloadWorkflows(status);
+  const nativeToolTabs =
+    nativeExtra && nativeReloadTarget(lastLoad.current, status)
+      ? workflowTabsFor(nativeExtra)
+      : null;
+  const toolProblem = missingToolNotice(workflow, supported, nativeToolTabs);
+  const toolSwitchToNative = Boolean(toolProblem && nativeToolTabs?.includes(workflow));
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -7841,7 +7876,6 @@ export function ImagesPage({
     const model = findOffer(downloadedThere, toLoad);
     if (model) loadThere(toLoad.providerId, model);
   };
-  const modelTools = useModelTools(imageCatalog, active && selectorOpen && workflow !== "create");
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7883,7 +7917,7 @@ export function ImagesPage({
         catalog={imageCatalog}
         mediaCards={mediaCards}
         rowNote={(id) => {
-          const lacks = missingTool(modelTools?.[id], workflow);
+          const lacks = missingTool(modelTools?.models[id], workflow);
           if (lacks) return <span className="text-ui-11 text-muted-foreground">{lacks}</span>;
           const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
           return typeof note === "object" ? <ModelAbilities {...note} /> : note;
@@ -9073,7 +9107,7 @@ export function ImagesPage({
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice === toolProblem ? (
-                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => (toolSwitchToNative ? handleNativeReload() : setSelectorOpen(true))}>
                           {toolProblem}
                         </button>
                       ) : (

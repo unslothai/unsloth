@@ -4,10 +4,8 @@
 import { useEffect, useState } from "react";
 
 import type { CatalogGroup } from "../model-picker/components/model-selector/model-catalog.ts";
-import { getImageModelTools } from "./api";
+import { getImageModelTools, type ImageModelTools } from "./api";
 import { WORKFLOW_TABS, type WorkflowId, workflowTabsFor } from "./workflows";
-
-type ModelTools = Record<string, string[]>;
 
 export function missingTool(
   workflows: readonly string[] | undefined,
@@ -25,10 +23,10 @@ export function missingTool(
 export function useModelTools(
   catalog: CatalogGroup[],
   wanted: boolean,
-): ModelTools | null {
+): ImageModelTools | null {
   const [known, setKnown] = useState<{
     catalog: CatalogGroup[];
-    tools: ModelTools;
+    tools: ImageModelTools;
   } | null>(null);
   const ready = known?.catalog === catalog;
   useEffect(() => {
@@ -36,7 +34,11 @@ export function useModelTools(
     let stale = false;
     const ids = catalog.flatMap((group) => [
       group.canonicalId,
-      ...group.artifacts.map(({ repoId }) => repoId),
+      ...(group.aliases ?? []),
+      ...group.artifacts.flatMap((artifact) => [
+        artifact.repoId,
+        ...(artifact.prequantRepo ? [artifact.prequantRepo] : []),
+      ]),
     ]);
     getImageModelTools([...new Set(ids)]).then(
       (tools) => {

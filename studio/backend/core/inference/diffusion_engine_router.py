@@ -722,6 +722,14 @@ def env_forced_engine() -> Optional[str]:
     return forced if forced in (ENGINE_DIFFUSERS, ENGINE_SD_CPP) else None
 
 
+def _native_env_disabled() -> bool:
+    return _engine_config()[1] in _DISABLE_TOKENS and env_forced_engine() != ENGINE_SD_CPP
+
+
+def native_engine_usable() -> bool:
+    return env_forced_engine() != ENGINE_DIFFUSERS and not _native_env_disabled()
+
+
 def _requested_engine(engine: Optional[str]) -> Optional[str]:
     pick = (engine or "auto").strip().lower()
     if pick not in ENGINE_CHOICES:
@@ -1587,9 +1595,7 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 -- an unknown family reads as not eligible
             fam = None
     # Separate text-encoder / VAE files load on diffusers only; a native reload of this build is refused.
-    native_disabled = (
-        _engine_config()[1] in _DISABLE_TOKENS and env_forced_engine() != ENGINE_SD_CPP
-    )
+    native_disabled = _native_env_disabled()
     native_eligible = (
         fam is not None
         and not native_disabled
@@ -1606,10 +1612,16 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
             engine = ENGINE_SD_CPP, family = fam.name, model_kind = "gguf", transformer_quant = None
         )
     )
+    workflows_via_native: list[str] = []
+    if native_eligible and status.get("engine") != ENGINE_SD_CPP and native_engine_usable():
+        from .diffusion_families import native_extra_workflows
+
+        workflows_via_native = native_extra_workflows(fam, status.get("workflows") or ())
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
         "native_engine_eligible": native_eligible,
         "lora_via_native": lora_via_native,
+        "workflows_via_native": workflows_via_native,
     }
     from .torch_free import torch_absent
 

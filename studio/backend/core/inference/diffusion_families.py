@@ -242,6 +242,19 @@ class DiffusionFamily:
         return self.deploy_base_repo or trained_base
 
 
+SD_CPP_INIT_IMAGE_WORKFLOWS: tuple[str, ...] = ("img2img", "upscale", "inpaint", "outpaint")
+
+
+def native_extra_workflows(
+    fam: Optional[DiffusionFamily], current_workflows: Iterable[str]
+) -> list[str]:
+    """Workflows native sd.cpp adds beyond ``current_workflows`` for a GGUF of ``fam``."""
+    if fam is None or not fam.sd_cpp_init_image:
+        return []
+    have = set(current_workflows)
+    return [w for w in SD_CPP_INIT_IMAGE_WORKFLOWS if w not in have]
+
+
 # Near-tied norm-reduction configs make one seed render differently per process. (8, 6): RTX 30.
 _REDUCTION_RACE_ARCHS: tuple[tuple[int, int], ...] = ((8, 0), (8, 6), (8, 9), (12, 0))
 # FLUX.1 also races on (10, 0) archs, so one seed can denoise into different latents per process.

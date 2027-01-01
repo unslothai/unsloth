@@ -98,6 +98,7 @@ export interface DiffusionStatus {
   native_engine_eligible?: boolean;
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
+  workflows_via_native?: string[];
   supports_lora?: boolean;
   parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
@@ -488,13 +489,19 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
-export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+export interface ImageModelTools {
+  models: Record<string, string[]>;
+  nativeOnly: Record<string, string[]>;
+}
+
+export async function getImageModelTools(repoIds: string[]): Promise<ImageModelTools> {
   const response = await authFetch("/api/inference/images/model-tools", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ repo_ids: repoIds }),
   });
-  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
+  const data = await parseJson<{ models?: Record<string, string[]>; native_only?: Record<string, string[]> }>(response);
+  return { models: data.models ?? {}, nativeOnly: data.native_only ?? {} };
 }
 
 export interface ChatImageModel {

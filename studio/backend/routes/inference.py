@@ -64391,12 +64391,24 @@ async def diffusion_inference_info(current_subject: str = Depends(get_current_su
 async def image_model_tools(
     body: ImageModelToolsRequest, current_subject: str = Depends(get_current_subject)
 ):
-    from core.inference.diffusion import possible_workflows
-    def read() -> dict[str, list[str]]:
-        found = {repo_id: possible_workflows(repo_id) for repo_id in body.repo_ids}
-        return {repo_id: workflows for repo_id, workflows in found.items() if workflows}
+    from core.inference.diffusion import possible_workflow_info
 
-    return ImageModelToolsResponse(models = await asyncio.to_thread(read))
+    def read() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+        models: dict[str, list[str]] = {}
+        native_only: dict[str, list[str]] = {}
+        for repo_id in body.repo_ids:
+            info = possible_workflow_info(repo_id)
+            if not info:
+                continue
+            workflows, extra = info
+            if workflows:
+                models[repo_id] = workflows
+            if extra:
+                native_only[repo_id] = extra
+        return models, native_only
+
+    models, native_only = await asyncio.to_thread(read)
+    return ImageModelToolsResponse(models = models, native_only = native_only)
 
 
 IMAGE_LOAD_IN_FLIGHT_MSG = "An image model is loading. Generate again once the load finishes."

@@ -184,6 +184,13 @@ export function offersNativeLoraReload(status: EngineStatus | null | undefined):
   );
 }
 
+export function nativeReloadWorkflows(
+  status: (EngineStatus & { workflows_via_native?: readonly string[] | null }) | null | undefined,
+): readonly string[] | null {
+  if (!status?.loaded || status.engine_forced || !status.workflows_via_native?.length) return null;
+  return status.workflows_via_native;
+}
+
 export function loraUnavailableNote(status: EngineStatus | null | undefined): string | null {
   if (!status?.loaded || status.supports_lora) return null;
   if (offersNativeLoraReload(status)) return null;

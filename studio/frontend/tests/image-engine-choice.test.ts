@@ -17,6 +17,7 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
+  nativeReloadWorkflows,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -103,6 +104,14 @@ test("the LoRA note offers a native reload only where it would turn LoRA on", ()
   assert.equal(offersNativeLoraReload({ loaded: false }), false);
 });
 
+test("nativeReloadWorkflows returns native-only workflows only when loaded and unforced", () => {
+  const redraws = ["img2img", "upscale", "inpaint", "outpaint"];
+  assert.deepEqual(nativeReloadWorkflows({ ...ggufOnDiffusers, workflows_via_native: redraws }), redraws);
+  assert.equal(nativeReloadWorkflows({ ...ggufOnDiffusers, workflows_via_native: [] }), null);
+  assert.equal(nativeReloadWorkflows({ ...ggufOnDiffusers, engine_forced: "diffusers", workflows_via_native: redraws }), null);
+  assert.equal(nativeReloadWorkflows({ loaded: false, workflows_via_native: redraws }), null);
+});
+
 test("the LoRA slot names why LoRA is off when no reload note applies", () => {
   const reason = "LoRAs are not applied to a whole-pipeline SDXL GGUF. Load the .safetensors checkpoint to use LoRAs.";
   const noNative = { ...ggufOnDiffusers, lora_via_native: false, lora_unavailable_reason: reason };
@@ -132,6 +141,9 @@ test("the page sends the pick on the load and the plan, and wires the select and
   assert.equal(source.match(/engine: engineFor\(repoId, opts, advanced\),/g)?.length, 2);
   assert.match(source, /label="Engine"[\s\S]{0,500}controlKey="engine"/);
   assert.match(source, /offersNativeLoraReload\(status\)[\s\S]{0,600}onClick=\{handleNativeReload\}[\s\S]{0,80}Reload with native engine/);
+  assert.match(source, /const nativeEngine = toolNativeEngine\(repoId, opts, advanced\);/);
+  assert.match(source, /engine: engine \?\? engineFor\(offer\.repoId, target, own\) \?\? toolNativeEngine\(offer\.repoId, target, own\),/);
+  assert.match(source, /toolSwitchToNative \? handleNativeReload\(\) : setSelectorOpen\(true\)/);
   assert.match(source, /setEngineChoice\("sd_cpp"\);[\s\S]{0,120}engineSelection\.current = \{ \.\.\.engineSelection\.current, choice: "sd_cpp" \};/);
   // Recorded from the load that landed, never from the select alone.
   assert.match(source, /setEngineChoices\(\(all\) => withEngineChoice\(all, key, loadedEngineChoice\(loaded\)\)\)/);

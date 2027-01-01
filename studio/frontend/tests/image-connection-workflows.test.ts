@@ -5,7 +5,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { generateGate } from "../src/features/images/lib/generate-gate.ts";
-import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, missingToolNotice, offeredWorkflows } from "../src/features/images/workflows.ts";
+import {
+  CONNECTION_WORKFLOWS,
+  WORKFLOW_TABS,
+  missingToolNotice,
+  offeredWorkflows,
+  toolNeedsNative,
+} from "../src/features/images/workflows.ts";
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -40,4 +46,20 @@ test("a tool the model lacks holds Generate and Queue and says why, but not whil
     });
   assert.deepEqual(gate(null), { disabled: true, action: "generate", label: "Generate", notice: toolProblem });
   assert.equal(gate("loading").notice, null);
+});
+
+test("a tool available on the native engine says to switch and detects native-only workflows", () => {
+  assert.equal(missingToolNotice("inpaint", ["create", "edit", "reference"], ["inpaint"]), "Inpaint needs the native engine. Switch?");
+  assert.equal(missingToolNotice("inpaint", ["create", "edit", "reference"], ["upscale"]), "Inpaint needs another model");
+  assert.equal(missingToolNotice("inpaint", ["create", "inpaint"], ["inpaint"]), null);
+
+  const redraws = ["img2img", "upscale", "inpaint", "outpaint"];
+  for (const id of ["transform", "upscale", "inpaint", "extend"] as const) {
+    assert.equal(toolNeedsNative(redraws, id), true);
+  }
+  for (const id of ["create", "edit", "reference"] as const) {
+    assert.equal(toolNeedsNative(redraws, id), false);
+  }
+  assert.equal(toolNeedsNative([], "inpaint"), false);
+  assert.equal(toolNeedsNative(undefined, "inpaint"), false);
 });

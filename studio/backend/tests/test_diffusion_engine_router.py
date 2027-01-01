@@ -628,6 +628,111 @@ def test_engine_choice_status(status, eligible, lora):
     }
 
 
+@pytest.mark.parametrize(
+    "status, env, expected",
+    [
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {},
+            ["img2img", "upscale", "inpaint", "outpaint"],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein",
+                "engine": "sd_cpp",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "pipeline",
+                "family": "flux.3-klein",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+                "component_files": {"vae": "ae.safetensors"},
+            },
+            {},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {"UNSLOTH_DIFFUSION_SD_CPP": "0"},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {"UNSLOTH_DIFFUSION_ENGINE": "diffusers"},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "flux.3-klein-base",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "reference", "edit"],
+            },
+            {},
+            [],
+        ),
+        (
+            {
+                "loaded": True,
+                "model_kind": "gguf",
+                "family": "z-image",
+                "engine": "diffusers",
+                "workflows": ["txt2img", "img2img", "upscale", "inpaint", "outpaint"],
+            },
+            {},
+            [],
+        ),
+        (
+            {"loaded": False},
+            {},
+            [],
+        ),
+    ],
+)
+def test_engine_choice_status_workflows_via_native(monkeypatch, status, env, expected):
+    for key, val in env.items():
+        monkeypatch.setenv(key, val)
+    assert r.engine_choice_status(status)["workflows_via_native"] == expected
+
+
 def test_the_engine_pick_is_reported_as_resolved_provenance(monkeypatch):
     _set_device(monkeypatch, "cuda")
     _set_binary(monkeypatch, "/usr/bin/sd-cli")

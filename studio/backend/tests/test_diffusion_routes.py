@@ -1953,21 +1953,58 @@ def test_images_info_lists_every_family(client):
     assert est["nvfp4"] < est["int8"]
 
 
-def test_model_tools_names_what_each_model_can_run(client):
+def test_model_tools_names_what_each_model_can_run(client, monkeypatch):
+    for key in ("UNSLOTH_DIFFUSION_ENGINE", "UNSLOTH_DIFFUSION_SD_CPP"):
+        monkeypatch.delenv(key, raising = False)
     ids = [
         "unsloth/Qwen-Image-2.1-GGUF",
         "unsloth/Z-Image-Turbo-GGUF",
         "unsloth/flux-3-image-klein-GGUF",
+        "black-forest-labs/flux-3-image-klein",
+        "unsloth/flux-3-image-klein-FP8",
         "someone/SeedVR2-GGUF",
+        "unsloth/flux-3-image-klein-base-GGUF",
+        "gguf-tools/flux-3-image-klein",
     ]
     resp = client.post("/api/inference/images/model-tools", json = {"repo_ids": ids})
     assert resp.status_code == 200
-    models = resp.json()["models"]
+    body = resp.json()
+    models = body["models"]
+    native_only = body["native_only"]
     redraws = {"img2img", "upscale", "inpaint", "outpaint"}
     assert set(models[ids[0]]) == {"txt2img", "reference", "edit"}
     assert set(models[ids[1]]) == {"txt2img"} | redraws
     assert redraws < set(models[ids[2]])
-    assert ids[3] not in models
+    assert set(native_only[ids[2]]) == redraws
+    assert set(models[ids[3]]) == {"txt2img", "reference", "edit"}
+    assert set(models[ids[4]]) == {"txt2img", "reference", "edit"}
+    assert ids[3] not in native_only
+    assert ids[4] not in native_only
+    assert ids[5] not in models
+    assert set(models[ids[6]]) == {"txt2img", "reference", "edit"}
+    assert ids[6] not in native_only
+    assert set(models[ids[7]]) == {"txt2img", "reference", "edit"}
+    assert ids[7] not in native_only
+
+    for env_key, env_val in (
+        ("UNSLOTH_DIFFUSION_ENGINE", "diffusers"),
+        ("UNSLOTH_DIFFUSION_SD_CPP", "0"),
+    ):
+        monkeypatch.setenv(env_key, env_val)
+        disabled = client.post("/api/inference/images/model-tools", json = {"repo_ids": [ids[2]]})
+        assert disabled.status_code == 200
+        disabled_body = disabled.json()
+        assert set(disabled_body["models"][ids[2]]) == {"txt2img", "reference", "edit"}
+        assert ids[2] not in disabled_body["native_only"]
+        monkeypatch.delenv(env_key, raising = False)
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP", "0")
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_ENGINE", "sd_cpp")
+    forced = client.post("/api/inference/images/model-tools", json = {"repo_ids": [ids[2]]})
+    assert forced.status_code == 200
+    forced_body = forced.json()
+    assert redraws < set(forced_body["models"][ids[2]])
+    assert set(forced_body["native_only"][ids[2]]) == redraws
 
 
 def test_status_passes_through_resolved(client, monkeypatch):

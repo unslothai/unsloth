@@ -116,9 +116,23 @@ export function toolForModel(
   return tool ?? (workflow === "create" || autoPicked ? offered[0] : undefined);
 }
 
-export function missingToolNotice(workflow: WorkflowId, offered: readonly WorkflowId[] | null): string | null {
+export function missingToolNotice(
+  workflow: WorkflowId,
+  offered: readonly WorkflowId[] | null,
+  nativeOffered: readonly WorkflowId[] | null = null,
+): string | null {
   if (offered === null || offered.includes(workflow)) return null;
-  return `${WORKFLOW_TABS.find((tab) => tab.id === workflow)?.label} needs another model`;
+  const label = WORKFLOW_TABS.find((tab) => tab.id === workflow)?.label;
+  if (nativeOffered?.includes(workflow)) return `${label} needs the native engine. Switch?`;
+  return `${label} needs another model`;
+}
+
+export function toolNeedsNative(
+  nativeOnly: readonly string[] | undefined,
+  workflow: WorkflowId,
+): boolean {
+  if (!nativeOnly?.length || workflow === "create") return false;
+  return workflowTabsFor(nativeOnly).includes(workflow);
 }
 
 export const BACKEND_WORKFLOW_RECIPE_LABELS: Record<string, string> = {

@@ -7733,6 +7733,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "LoRA is unavailable on the current engine for this GGUF, but reloading it on the "
         "native sd.cpp engine would apply LoRAs.",
     )
+    workflows_via_native: List[str] = Field(
+        default_factory = list,
+        description = "Workflows unavailable on the current engine for this GGUF that reloading on "
+        "the native sd.cpp engine would add.",
+    )
     supports_lora: bool = Field(
         False,
         description = "Whether the loaded model + quantisation can apply LoRA adapters (drives the "
@@ -7915,6 +7920,7 @@ class ImageModelToolsRequest(BaseModel):
 
 class ImageModelToolsResponse(BaseModel):
     models: Dict[str, List[str]]
+    native_only: Dict[str, List[str]] = Field(default_factory = dict)
 
 
 class DiffusionInferenceInfoResponse(BaseModel):
