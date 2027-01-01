@@ -1630,8 +1630,7 @@ def test_no_test_importorskips_bare_unsloth():
 
 
 def _unsloth_importorskips_that_error(tree: ast.Module) -> list[int]:
-    """Lines whose importorskip("unsloth.x") errors without unsloth_zoo: unsloth then raises a plain
-    ImportError, and a second try another error. An importorskip of unsloth_zoo above it skips."""
+    """unsloth raises a plain ImportError without unsloth_zoo, so importorskip("unsloth_zoo") comes first."""
     lines = []
     scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     for scope in [tree, *scopes]:
