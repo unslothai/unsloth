@@ -30,7 +30,7 @@ test("the memory line for chat models stays off picture, video and speech models
 
 type Hook = { request: (fallback: () => void) => Promise<void>; hostNote: string | null; plan: unknown };
 
-async function askFor(reason: string) {
+async function askFor(reason: string, answer?: object) {
   const states: unknown[] = [];
   const effects: (() => void)[] = [];
   const toasts: string[] = [];
@@ -60,7 +60,7 @@ async function askFor(reason: string) {
       "@/lib/toast": { toast: { error: (text: string) => toasts.push(text) } },
       "../stores/inventory-events": { useInventoryVersion: () => 0 },
       "../stores/hf-token-store": { useHfTokenStore: () => null },
-      "../lib/media-download-plan": { inFlightMediaDownloadPlan: () => Promise.reject(new Error(reason)) },
+      "../lib/media-download-plan": { inFlightMediaDownloadPlan: () => (answer ? Promise.resolve(answer) : Promise.reject(new Error(reason))) },
       "../download-manager/required-assets": {},
       "../download-manager/required-assets-dialog": {},
       "../download-manager/use-hub-download-queue": {},
@@ -104,6 +104,15 @@ test("a file of a family that loads only as a full repository names that reposit
   const seen = await askFor(reason);
   assert.equal(seen.hostNote, reason);
   assert.deepEqual([seen.whole, seen.toasts], [0, ["This file cannot run in Unsloth"]]);
+});
+
+test("a model that this PC cannot run is refused under that title, not as a failed check", async () => {
+  const reason = "wan2.2-ti2v-5b needs at least 6.1 GiB of VRAM, this card has 6.0 GiB.";
+  const plan = { entries: [], total_bytes: 0, required_bytes: 0, incompatible_reason: reason };
+  const seen = await askFor("", plan);
+  assert.deepEqual([seen.whole, seen.toasts], [0, ["This model cannot run on this PC"]]);
+  const noEngine = await askFor("", { ...plan, incompatible_code: "no-engine-package" });
+  assert.deepEqual(noEngine.toasts, ["This file cannot run on this PC"]);
 });
 
 test("any other refusal is still shown and downloads nothing", async () => {

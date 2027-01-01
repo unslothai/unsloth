@@ -29,7 +29,8 @@ import {
 import { enqueueHubDownload } from "../download-manager/use-hub-download-queue";
 export type AssetRuntime = "images" | "video" | "audio";
 
-class NoEnginePackageError extends Error {}
+class RefusedHereError extends Error {}
+class NoEnginePackageError extends RefusedHereError {}
 class IncompletePlanError extends Error {}
 
 interface CardPlan {
@@ -44,7 +45,7 @@ function assertRunsHere(plan: DiffusionDownloadPlan): void {
   if (plan.incompatible_reason)
     throw plan.incompatible_code === "no-engine-package"
       ? new NoEnginePackageError(plan.incompatible_reason)
-      : new Error(plan.incompatible_reason);
+      : new RefusedHereError(plan.incompatible_reason);
 }
 
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
@@ -272,7 +273,9 @@ export function useRequiredAssetsDownload({
           ? "This file cannot run on this PC"
           : cannotRunFile(e)
             ? "This file cannot run in Unsloth"
-            : "Could not check required files",
+            : e instanceof RefusedHereError
+              ? "This model cannot run on this PC"
+              : "Could not check required files",
         { description: e instanceof Error ? e.message : "Please try again." },
       );
     } finally {
