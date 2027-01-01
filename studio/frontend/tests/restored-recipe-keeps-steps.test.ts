@@ -283,6 +283,52 @@ test("Images: the restored LoRAs outlive a model of another family being replace
   }
 });
 
+test("Images: the steps of a speed LoRA stay only while that LoRA can run", async () => {
+  const QWEN = "Qwen/Qwen-Image";
+  const HUNYUAN = "hunyuanvideo-community/HunyuanImage-2.1-Diffusers";
+  const FAST = { steps: 4, guidance: 1 };
+  const own = { steps: 50, guidance: 3.5 };
+  const start = () => {
+    const page = images();
+    page.form.loras = page.form.lorasRef.current = [{ id: "org/lightning", weight: 1 }];
+    page.form.sortedLorasRef.current = [{ id: "org/lightning", recommended_steps: 4, recommended_guidance: 1 }];
+    const land = async (repo_id: string, family: string, supports_lora: boolean) => {
+      page.form.loraCapable = supports_lora;
+      await page.loaded({ repo_id, family, supports_lora, ...(supports_lora ? {} : { generation_defaults: own }) });
+      return page.values();
+    };
+    return { ...page, land };
+  };
+
+  const page = start();
+  page.pick(QWEN);
+  assert.deepEqual(await page.land(QWEN, "qwen-image", true), FAST);
+  for (const round of ["first", "the same model again"]) {
+    page.pick(HUNYUAN);
+    assert.deepEqual(await page.land(HUNYUAN, "hunyuan-image", false), own, round);
+  }
+  page.pick(QWEN);
+  assert.deepEqual(await page.land(QWEN, "qwen-image", true), FAST);
+  assert.equal(page.form.loras.length, 1);
+  page.pick(FLUX);
+  assert.deepEqual(await page.land(FLUX, "flux.1", true), defaultsFor(FLUX));
+  assert.deepEqual(page.form.loras, []);
+
+  const fresh = start();
+  fresh.pick(HUNYUAN);
+  assert.deepEqual(await fresh.land(HUNYUAN, "hunyuan-image", false), own);
+
+  const restored = start();
+  restored.pick(HUNYUAN);
+  restored.restore({ ...image, ...FAST });
+  assert.deepEqual(await restored.land(HUNYUAN, "hunyuan-image", false), FAST);
+
+  const typed = start();
+  typed.pick(HUNYUAN);
+  typed.form.steps = 7;
+  assert.deepEqual(await typed.land(HUNYUAN, "hunyuan-image", false), { ...own, steps: 7 });
+});
+
 const OTHER = { repo_id: "org/other", family: "other", supports_prompt_upsampler: true, conditioning: { max_output_side: 2048, max_output_pixels: 2048 * 2048, reference_resolutions: [512, 1024] } };
 const OWN = { repo_id: SDXL, family: "own", supports_prompt_upsampler: true, conditioning: { dimension_multiple: 32, max_output_side: 2752, max_output_pixels: 2400 * 1792, reference_resolutions: [512, 1024, 2048] } };
 const BIG_EDIT = { ...image, workflow: "edit", width: 2752, height: 1536, reference_resolution: 2048, max_shift: 1.5 };

@@ -48,7 +48,7 @@ test("loraPresetRecipe trims ids and defaults guidance to 1", () => {
   assert.equal(loraPresetRecipe([{ id: STYLE.id }], CATALOG), null);
 });
 
-test("applyImageModelDefaults applies the LoRA-aware recipe, and a family change restores the model one", async () => {
+test("applyImageModelDefaults applies the LoRA-aware recipe", async () => {
   const page = await readSrcAsync("features/images/images-page.tsx");
   const start = page.indexOf("const applyImageModelDefaults = useCallback(");
   const body = page.slice(start, page.indexOf("const [loadToast]", start));
@@ -56,16 +56,4 @@ test("applyImageModelDefaults applies the LoRA-aware recipe, and a family change
   assert.match(body, /setSteps\(applied\.steps\);\s*setGuidance\(applied\.guidance\);/);
   assert.doesNotMatch(body, /setSteps\(recommended\.steps\)/);
   assert.match(body, /revert\.appliedSteps = applied\.steps;/);
-  assert.match(page, /setSteps\(\(cur\) => \(cur === held\.preset\.steps \? held\.model\.steps : cur\)\);/);
-});
-
-test("a model that takes no LoRA gets its own recipe back, not the steps of the LoRA chosen before", async () => {
-  const page = await readSrcAsync("features/images/images-page.tsx");
-  const start = page.indexOf("const prevLoraFamilyRef = useRef");
-  const body = page.slice(start, page.indexOf("prevLoraFamilyRef.current = fam;", start));
-  const incapable = body.slice(body.indexOf("if (!loraCapable) {"));
-  assert.match(
-    incapable.slice(0, incapable.indexOf("return;")),
-    /if \(fam != null && otherFamily\) useModelRecipe\(\);/,
-  );
 });

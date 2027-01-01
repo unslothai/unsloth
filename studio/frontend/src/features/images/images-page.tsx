@@ -2935,25 +2935,14 @@ export function ImagesPage({
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
     setLoraCatalogFamily(undefined);
-    const fam = status?.family ?? null;
-    const prev = prevLoraFamilyRef.current;
-    const held = heldLoraRecipe.current;
-    const otherFamily = prev != null && prev !== fam;
-    const useModelRecipe = () => {
-      heldLoraRecipe.current = null;
-      if (!otherFamily || !held) return;
-      setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
-      setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
-    };
     if (!loraCapable) {
       // Keep the selection: it may have just been restored.
       setAvailableLoras([]);
-      // The old LoRA's few steps do not fit a model that takes no LoRA.
-      if (fam != null && otherFamily) useModelRecipe();
       return;
     }
-    useModelRecipe();
-    if (otherFamily) setLoras([]);
+    const fam = status?.family ?? null;
+    const prev = prevLoraFamilyRef.current;
+    if (prev != null && prev !== fam) setLoras([]);
     prevLoraFamilyRef.current = fam;
     const deploy = pendingDeploy.current;
     if (deploy) {
@@ -4132,14 +4121,18 @@ export function ImagesPage({
         );
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
-        if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
-          else {
-            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
-            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
-            const waiting = pendingRecalledGeneration.current?.form;
-            if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, picked, loadedRecipe);
-          }
+        const held = heldLoraRecipe.current;
+        heldLoraRecipe.current = null;
+        const lastFamily = prevLoraFamilyRef.current;
+        const keepsLoras =
+          loaded.supports_lora && lorasRef.current.length > 0 && (lastFamily == null || lastFamily === loaded.family);
+        const shown = held?.preset ?? picked;
+        const own = held && keepsLoras ? null : (loadedRecipe ?? held?.model);
+        if (own && !pickRecipeSuperseded.current?.()) {
+          setSteps((cur) => (cur === shown.steps ? own.steps : cur));
+          setGuidance((cur) => (cur === shown.guidance ? own.guidance : cur));
+          const waiting = pendingRecalledGeneration.current?.form;
+          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, shown, own);
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;

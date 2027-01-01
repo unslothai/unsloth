@@ -213,8 +213,9 @@ def test_a_game_on_the_twin_after_the_load_keeps_the_weights_off_it(load, monkey
     monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     backend, _rig = load((RTX_4090, 0.1), (RTX_4090, 0.1), gpu_ordinal = 1)
     pool = backend._replicas
-    from core.inference import sd_cpp_multigpu
-
-    for free, fits in ((20_000, True), (8_000, False)):
-        monkeypatch.setattr(sd_cpp_multigpu, "card_limit_mib", lambda *_a, _f = free, **_k: _f)
+    # 7620 MiB of weights, and room for the largest picture, as when the model was loaded
+    for free, fits in ((24_000, True), (20_000, False), (8_000, False)):
+        monkeypatch.setattr(
+            bk, "_unmeasured_card_free_mib", lambda *_a, _f = free, **_k: (_f, 24_576)
+        )
         assert pool._price_lane(pool.lanes[0], 24_000).fits is fits
