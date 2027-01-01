@@ -1159,6 +1159,7 @@ type PendingH3Load = {
   source: ModelSelectorChangeMeta["source"];
   token: number;
   familyOverrideRequired: boolean;
+  allowOversized?: boolean;
 };
 
 const H3_BF16_REPO = "MiniMaxAI/MiniMax-H3";
@@ -3528,7 +3529,14 @@ function VideoGenerator({
         if (thrown) throw thrown;
         if (plan.h3_task_open && !plan.incompatible_reason) {
           pickToast.dismiss(pickToastId);
-          setPendingH3Load({ repoId, opts, source, token, familyOverrideRequired });
+          setPendingH3Load({
+            repoId,
+            opts,
+            source,
+            token,
+            familyOverrideRequired,
+            allowOversized: advanced.allow_oversized_load,
+          });
           return true;
         }
         setPlannedPrecisionOptions({
@@ -3848,18 +3856,23 @@ function VideoGenerator({
         restored.step = "passed";
         applyVideoModelDefaults(pending.opts.displayRepoId ?? pending.repoId, undefined, pending.repoId);
       }
-      void loadOrStage(
-        pending.repoId,
-        { ...pending.opts, h3Task: task },
-        pending.source,
-        pending.token,
-        pending.familyOverrideRequired,
-      ).then((started) => {
-        if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
-          revertPick(revert);
-          quantRevert.current = null;
-        }
-      });
+      oversizedLoadOnce.current = pending.allowOversized === true;
+      try {
+        void loadOrStage(
+          pending.repoId,
+          { ...pending.opts, h3Task: task },
+          pending.source,
+          pending.token,
+          pending.familyOverrideRequired,
+        ).then((started) => {
+          if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
+            revertPick(revert);
+            quantRevert.current = null;
+          }
+        });
+      } finally {
+        oversizedLoadOnce.current = false;
+      }
     },
     [applyVideoModelDefaults, loadOrStage, pendingH3Load, pickGuard, revertPick],
   );

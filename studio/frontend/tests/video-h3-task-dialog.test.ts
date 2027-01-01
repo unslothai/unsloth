@@ -58,7 +58,7 @@ test("a file whose name leaves the mode open asks with the same dialog, after it
   assert.ok(ask < plan.indexOf("setPlannedPrecisionOptions({"));
   assert.match(
     plan.slice(ask),
-    /^if \([^)]*\) \{\s*pickToast\.dismiss\(pickToastId\);\s*setPendingH3Load\(\{ repoId, opts, source, token, familyOverrideRequired \}\);\s*return true;/,
+    /^if \([^)]*\) \{\s*pickToast\.dismiss\(pickToastId\);\s*setPendingH3Load\(\{[^}]*\}\);\s*return true;/,
   );
   // The answer goes back through the plan, which then finds nothing left to ask.
   assert.match(plan, /h3_task: opts\.h3Task,/);
