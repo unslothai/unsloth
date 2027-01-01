@@ -1239,6 +1239,13 @@ export const tr = {
       "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
     reloadDescription:
       "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
+    pictureTitle: "Resimler şu anda yavaş",
+    pictureDescription:
+      "Başka bir program ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. O programı kapatın, sonraki resim yine hızlı olur.",
+    pictureOwnDescription:
+      "Başka bir Unsloth modeli ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. Onu bellekten kaldırın, sonraki resim yine hızlı olur.",
+    pictureNoRoomDescription:
+      "Bu modelin resimleri okuyan bölümü, modelin yanında ekran kartına sığmıyor: {mib} MiB eksik. Resimleri işlemci okuyor.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",

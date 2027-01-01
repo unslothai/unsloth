@@ -155,7 +155,7 @@ def _split_for(model, mesh, schedule, config):
 
 
 def _materialize(model, name, kwargs, mesh, plan, device):
-    from .tp_native import _fill_from_checkpoint
+    from .tp_native import _checkpoint_load_bytes, _fill_from_checkpoint
 
     schedule, config = plan
     parts, spec, v, bounds, local = _split_for(model, mesh, schedule, config)
@@ -177,7 +177,7 @@ def _materialize(model, name, kwargs, mesh, plan, device):
     from .layout_offload import stage_host
 
     swapped = stage_host(
-        parts.layers, owned, lambda: _checkpoint_bytes(name, kwargs), device, model.config
+        parts.layers, owned, lambda: _checkpoint_load_bytes(name, kwargs), device, model.config
     )
 
     def read_local(old, reader, key):
@@ -561,13 +561,6 @@ def _shard_by_size(state, kwargs, load_bytes):
 
     dist.all_reduce(exceeds, op = dist.ReduceOp.MAX, group = mesh.get_group())
     return bool(exceeds.item())
-
-
-def _checkpoint_bytes(name, kwargs):
-    import os
-
-    from .tp_native import _checkpoint_index
-    return sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
 
 
 def _swapped_prefixes(plan, model, name, kwargs, mesh, gguf):

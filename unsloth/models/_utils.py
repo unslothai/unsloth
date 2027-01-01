@@ -5476,6 +5476,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._streamed_pictures import keep_streamed_pictures_whole as _keep_streamed_pictures_whole
+
+_keep_streamed_pictures_whole(transformers.trainer.Trainer)
+
 from ._ddp_defaults import patch_trainer_evaluation_before_train
 
 patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
@@ -9353,7 +9357,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
-    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args, trainer)
+    settle_pipeline_moe_defaults(
+        layout, type(trainer), model, training_args, trainer, cp_backend = backend
+    )
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )

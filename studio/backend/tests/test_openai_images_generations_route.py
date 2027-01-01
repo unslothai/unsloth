@@ -424,7 +424,7 @@ def test_null_fields_coalesce_to_defaults(client):
         ({"prompt": "", "size": "256x256"}, "prompt"),
         ({"prompt": "p", "size": "300x300"}, "size"),
         ({"prompt": "p", "size": "abc"}, "size"),
-        ({"prompt": "p", "stream": True}, "stream"),
+        ({"prompt": "p", "stream": True, "response_format": "url"}, "response_format"),
     ],
 )
 def test_validation_400_with_param(client, body, param):
@@ -668,11 +668,11 @@ def test_local_directory_load_is_not_leaked_into_the_monitor(monkeypatch):
     [
         {"prompt": "p", "size": "300x300"},
         {"prompt": "p", "size": "abc"},
-        {"prompt": "p", "stream": True},
+        {"prompt": "p", "stream": True, "response_format": "url"},
     ],
 )
 def test_a_refused_request_records_nothing(client, body):
-    """Size and stream checked inside the monitor would leave a red row on a 400."""
+    """Size and format checked inside the monitor would leave a red row on a 400."""
     api_monitor.clear()
     assert _post(client, body).status_code == 400
     assert api_monitor.snapshot(include_details = False) == []
