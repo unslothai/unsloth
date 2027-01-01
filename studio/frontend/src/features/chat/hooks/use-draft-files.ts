@@ -5,7 +5,7 @@ import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
 import { catchUpPhoto } from "../photo-edit";
 import { draftFileNow, draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
-import { rememberSharedAttachment, saveDraftFiles, SHARED_DRAFT_KEY, wasSharedAttachment } from "../utils/composer-draft";
+import { refuseSharedFile, rememberSharedAttachment, saveDraftFiles, SHARED_DRAFT_KEY, wasSharedAttachment } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
@@ -60,7 +60,10 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
           const added = await aui.composer().addAttachment(file).then(() => true, () => false);
           if (latestScope.current !== scope) return;
           if (added) refused.current = refused.current.filter((other) => other !== file);
-          else onRefused();
+          else {
+            if (latestKey.current === SHARED_DRAFT_KEY) refuseSharedFile(file);
+            onRefused();
+          }
           waitFor(adding.current.files.filter((other) => other !== file));
         }),
       );

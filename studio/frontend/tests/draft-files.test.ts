@@ -248,3 +248,49 @@ test("a remounted chat drops only the copies already sent from another shared co
   await mount(first, drafts.composerDraftKey("a"));
   assert.equal(first.length, 2, "a per-chat restore never removes a shared attachment");
 });
+
+test("a file another chat refused stays where it was attached, until a chat sends it", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const drafts = await import("../src/features/chat/utils/composer-draft.ts");
+  const key = drafts.composerDraftKey("a", true);
+  await keepDraftFiles(key, []);
+  const photo = file("photo.jpg");
+  type Chip = { id: string; file: File };
+  const [first, textOnly, vision]: Chip[][] = [[{ id: "original", file: photo }], [], []];
+  let attachments = first;
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    addAttachment: async (added: File) => {
+      if (attachments === textOnly) throw new Error("no images");
+      attachments.push({ id: "copy", file: added });
+    },
+    attachment: ({ id }: { id: string }) => ({
+      async remove() { attachments.splice(attachments.findIndex((chip) => chip.id === id), 1); },
+    }),
+  };
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => ({ current: value }) },
+    "../photo-edit": photos,
+    "../utils/draft-files": store,
+    "../utils/composer-draft": drafts,
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const mount = async (chips: Chip[], scope: string) => {
+    attachments = chips;
+    useDraftFiles(key, scope, "", () => {}, () => {});
+    await new Promise(setImmediate);
+  };
+  await mount(first, "a");
+  await mount(textOnly, "b");
+  await keepDraftFiles(key, []);
+  await mount(first, "a");
+  assert.deepEqual(first.map(({ file }) => file), [photo], "the text sent from b had no photo");
+  assert.deepEqual(await draftFiles(key), [photo]);
+  await mount(vision, "c");
+  assert.deepEqual(vision.map(({ file }) => file), [photo]);
+  vision.length = 0;
+  await keepDraftFiles(key, []);
+  await mount(first, "a");
+  assert.deepEqual(first, [], "c did send it");
+});
