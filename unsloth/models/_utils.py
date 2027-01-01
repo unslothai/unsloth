@@ -763,9 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
-    _release_last_error_frames()
-    _restart_unfinished_checkpoint_count()
-    _forget_forward_without_backward(model)
+    _forget_a_stopped_run(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -787,6 +785,36 @@ def _inside_training_step():
             return True
         frame = frame.f_back
     return False
+
+
+def _forget_a_stopped_run(model):
+    _release_last_error_frames()
+    _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
+
+
+def _clean_up_after_a_stop(error):
+    """What the TRL trainers do when train() raises (prepare_for_training_mode in rl.py), for a plain Trainer."""
+    import os
+    import sys
+
+    # Several processes: the reset would wait for a rank that may be gone.
+    if int(os.environ.get("WORLD_SIZE", "1") or 1) != 1 or _inside_training_step():
+        return
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    for _ in range(3):  # a second Ctrl-C starts it again
+        try:
+            # Other errors keep their variables for a debugger until the next train().
+            if isinstance(error, (KeyboardInterrupt, torch.OutOfMemoryError)):
+                from .loader_utils import _release_traceback_locals
+                _release_traceback_locals(error)
+            if zoo_gc is not None:
+                zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+            return
+        except KeyboardInterrupt:
+            pass
+        except Exception:
+            return
 
 
 def _release_last_error_frames():
