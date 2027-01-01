@@ -19855,8 +19855,7 @@ def _nemochonk_card16_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# On top of the memory CUDA does not count. RTX 5090 filled down to a 16 GB card, Windows 11, 302,592 tokens: writing
-# 1.10x, prompts 0.94 to 0.97x, and with the context full 502 MiB free at 1,852 (98 MiB without the drafter).
+# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
 _NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
 _NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
 _NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
@@ -19884,7 +19883,7 @@ def _nemochonk_win16_drafts(
     binary: Optional[str],
     sm: Optional[int],
 ) -> Optional[int]:
-    """Memory CUDA does not count where the drafter that Auto dropped for the expert cache fits beside it, else None."""
+    """Memory CUDA does not count, or None where the drafter does not fit beside the expert cache."""
     if (
         sys.platform != "win32"
         or probe is None
@@ -19904,7 +19903,6 @@ def _nemochonk_win16_drafts(
             )
         )
         or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
-        # A value of the user's own for a variable that this launch sets.
         or any(
             name in os.environ
             for name in (
