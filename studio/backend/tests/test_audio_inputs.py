@@ -10,8 +10,11 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import quote
 
 import av
@@ -944,10 +947,12 @@ def test_a_broken_time_stamp_adds_no_hours_of_silence(tmp_path):
     assert info["duration_s"] < 2 and _heard(dst)[0] == 1.0
 
 
-def test_an_upload_from_before_the_clock_was_kept_is_read_again():
+def test_an_upload_from_before_the_clock_was_kept_is_read_again(tmp_path):
     data = _video([2])
+    (tmp_path / "talk.webm").write_bytes(data)
     old = _save(data, "talk.webm")
     sidecar = audio_inputs.inputs_dir() / f"{old['id']}.json"
+    audio_inputs._transcode(tmp_path / "talk.webm", sidecar.with_suffix(".wav"), keep_clock = False)
     meta = json.loads(sidecar.read_text())
     del meta["gaps"]
     sidecar.write_text(json.dumps(meta))
@@ -955,3 +960,114 @@ def test_an_upload_from_before_the_clock_was_kept_is_read_again():
     assert new["id"] != old["id"]
     assert _save(data, "talk.webm")["id"] == new["id"]
     assert audio_inputs.input_path(old["id"]) is not None
+
+
+def _forget_clock(input_id: str) -> Path:
+    """The record as v0.1.945-beta wrote it, kept by a saved transcript."""
+    audio_inputs.hold(input_id, True)
+    sidecar = audio_inputs.inputs_dir() / f"{input_id}.json"
+    meta = json.loads(sidecar.read_text())
+    del meta["gaps"]
+    sidecar.write_text(json.dumps(meta))
+    return sidecar
+
+
+def _stored() -> list[str]:
+    return sorted(p.name for p in audio_inputs.inputs_dir().iterdir())
+
+
+@pytest.mark.parametrize(
+    "make, name",
+    [
+        (wav_bytes, "talk.wav"),
+        (lambda: encode("mp3", "libmp3lame", 44100, "stereo", 1.0), "talk.mp3"),
+        (lambda: _video([0]), "talk.webm"),
+    ],
+)
+def test_the_recording_of_an_older_transcript_is_used_again_after_an_update(make, name):
+    data = make()
+    old = _save(data, name)["id"]
+    sidecar = _forget_clock(old)
+    before = _stored()
+    sound = (audio_inputs.inputs_dir() / f"{old}.wav").read_bytes()
+    assert _save(data, name)["id"] == old
+    assert _stored() == before
+    # Two copies would pass the cap, and the sweep would drop the older one.
+    audio_inputs.sweep(byte_cap = len(sound) * 3 // 2)
+    assert audio_inputs.input_path(old).read_bytes() == sound
+    meta = json.loads(sidecar.read_text())
+    assert meta["gaps"] == [] and meta["kept"] is True
+
+
+@pytest.mark.parametrize("damage", ["missing", "shorter", "other_bytes", "expired"])
+def test_an_older_recording_that_is_not_the_same_sound_is_not_used(monkeypatch, damage):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    sidecar = _forget_clock(old)
+    wav = audio_inputs.inputs_dir() / f"{old}.wav"
+    good = wav.read_bytes()
+    if damage == "missing":
+        wav.unlink()
+    elif damage == "expired":
+        audio_inputs.hold(old, False)
+        later = time.time() + audio_inputs.TTL_SECONDS + 1
+        monkeypatch.setattr(audio_inputs, "_now", lambda: later)
+        monkeypatch.setattr(audio_inputs, "sweep", lambda **_: 0)
+    else:
+        wav.write_bytes(good[:-100] if damage == "shorter" else good[:-100] + b"\1" * 100)
+    before, record = (wav.read_bytes() if wav.is_file() else None), sidecar.read_bytes()
+    new = _save(data)["id"]
+    assert new != old and audio_inputs.input_path(new).read_bytes() == good
+    assert (wav.read_bytes() if wav.is_file() else None) == before
+    assert sidecar.read_bytes() == record
+
+
+def test_two_uploads_at_once_use_the_older_recording(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    before = _stored()
+    both, transcode = threading.Barrier(2, timeout = 30), audio_inputs.transcode
+
+    def together(*args, **kwargs):
+        info = transcode(*args, **kwargs)
+        both.wait()
+        return info
+
+    monkeypatch.setattr(audio_inputs, "transcode", together)
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(lambda _: _save(data)["id"], range(2)))
+    assert ids == [old, old] and _stored() == before
+
+
+def test_an_older_recording_deleted_during_the_upload_leaves_the_new_one(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    compare = audio_inputs.filecmp.cmp
+
+    def deleted_meanwhile(*args, **kwargs):
+        same = compare(*args, **kwargs)
+        audio_inputs._remove(audio_inputs.inputs_dir(), old)
+        return same
+
+    monkeypatch.setattr(audio_inputs.filecmp, "cmp", deleted_meanwhile)
+    new = _save(data)["id"]
+    assert new != old and audio_inputs.input_path(old) is None
+    assert _stored() == sorted([f"{new}.json", f"{new}.wav"])
+
+
+def test_a_record_that_cannot_be_written_does_not_fail_the_upload(monkeypatch):
+    data = wav_bytes()
+    old = _save(data)["id"]
+    _forget_clock(old)
+    before = _stored()
+
+    def locked(*_):
+        raise PermissionError(5, "Access is denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audio_inputs, "_write_json", locked)
+        assert _save(data)["id"] == old
+    assert _stored() == before
+    assert _save(data)["id"] == old and _stored() == before

@@ -84,7 +84,7 @@ import {
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
 import type { ViewerEditDraft } from "@/components/media-viewer-place";
-import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
+import { type EditModel, type EditSource, checkReferences, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
 
@@ -514,6 +514,7 @@ export default function ImageEditBar({
   };
   const sendWith = (model: EditModel) => {
     void attempt(async (ready) => {
+      if (model.kind !== "arriving") checkReferences(model, urls.length);
       const { picture: source, from } = await read();
       const drawn = marks.length > 0;
       const marked = drawn || written.length > 0;

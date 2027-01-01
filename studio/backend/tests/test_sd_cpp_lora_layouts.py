@@ -1197,6 +1197,71 @@ def test_a_flux1_lora_is_told_from_a_klein_4b_one_by_its_single_blocks():
         dl._check_native_lora({last: header[last]}, "flux.2-klein", "a.safetensors", 4096)
 
 
+@pytest.mark.parametrize("engine", ["sd_cpp", "mlx"])
+def test_a_load_from_the_cache_asks_the_hub_nothing_about_its_loras(monkeypatch, engine):
+    from types import SimpleNamespace
+
+    import huggingface_hub
+
+    from core.inference import diffusion_compat, mlx_diffusion_routing
+    from routes import inference
+
+    asked = []
+
+    def hub(*_a, **_k):
+        asked.append("hub")
+        raise ConnectionError("no network in this test")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "parse_safetensors_file_metadata", hub)
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", hub)
+    monkeypatch.setattr(
+        diffusion_compat, "_shared_gguf_header", lambda *_a: asked.append("header") or {}
+    )
+    monkeypatch.setattr(
+        mlx_diffusion_routing, "mlx_capabilities", lambda _n: SimpleNamespace(loras = True)
+    )
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [("someone/a-lora", "a.safetensors")])
+    request = SimpleNamespace(
+        loras = [SimpleNamespace(id = "someone/a-lora:a.safetensors", weight = 1.0)],
+        hf_token = None,
+        model_path = "someone/not-here-GGUF",
+        gguf_filename = "klein-Q4_K_M.gguf",
+    )
+    fam = SimpleNamespace(name = "flux.2-klein")
+    refuse = getattr(inference, f"_refuse_{engine}_loras")
+    asyncio.run(inference._refuse_loras_in_time(refuse, request, fam))
+    assert "hub" in asked and ("header" in asked) == (engine == "sd_cpp")
+    asked.clear()
+    asyncio.run(inference._refuse_loras_in_time(refuse, request, fam, False))
+    assert not asked
+
+
+def test_a_lora_on_the_disk_is_still_checked_and_a_missing_one_named_without_the_hub(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    from routes import inference
+
+    path = tmp_path / "other.safetensors"
+    save_file({"transformer_blocks.0.attn.to_q.dora_scale": np.zeros((4, 1), np.float32)}, path)
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [str(path)])
+    request = SimpleNamespace(
+        loras = [SimpleNamespace(id = "someone/a-lora:other.safetensors", weight = 1.0)],
+        hf_token = None,
+        model_path = str(tmp_path),
+        gguf_filename = "klein-Q4_K_M.gguf",
+    )
+    fam, refuse = SimpleNamespace(name = "flux.2-klein"), inference._refuse_sd_cpp_loras
+    with pytest.raises(inference.HTTPException, match = "other.safetensors is a DoRA"):
+        asyncio.run(inference._refuse_loras_in_time(refuse, request, fam, False))
+    with dl.cache_only_loras(), pytest.raises(dl.LoraSelectionError, match = "not downloaded"):
+        dl.resolve_specs([("someone/not-here:a.safetensors", 1.0)], family = "flux.2-klein")
+
+
 def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
     import asyncio
     import threading
@@ -1277,7 +1342,7 @@ def test_the_load_route_refuses_it(monkeypatch):
         asked["args"] = args
         return "a.safetensors was made for another size."
 
-    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *_a: 3072)
+    monkeypatch.setattr(diffusion_compat, "flux2_inner_dim_for_pick", lambda *_a, **_k: 3072)
     monkeypatch.setattr(dl, "native_lora_refusal", refusal)
     request = SimpleNamespace(
         loras = [SimpleNamespace(id = "me/a", weight = 1.0)],

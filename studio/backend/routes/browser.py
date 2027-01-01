@@ -20,7 +20,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal, Optional
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -36,6 +36,7 @@ from core.inference.tools import (
 )
 from core.inference.web_access_policy import normalize_domain
 from loggers import get_logger
+from utils import browser_blocklists
 from utils.account_context import current_account
 from utils.lazy_model import BaseModel
 from routes.browser_cookies import (
@@ -45,6 +46,7 @@ from routes.browser_cookies import (
     site_cookie_state,
     store_cookies,
 )
+from routes.browser_blocking import BROWSER_BLOCKED_ELEMENTS_JS, BROWSER_BLOCKING_JS
 from routes.browser_network import BROWSER_NETWORK_JS
 
 # same embedders as the canvas shell.
@@ -425,7 +427,8 @@ _FRAME_HTML = r"""<!doctype html>
   </head>
   <body>
     <script>
-      const boot = (cfg) => {
+      /* BROWSER_BLOCKING_JS */
+      const boot = (cfg, blocking) => {
         const inputChannel = new MessageChannel();
         const edited = inputChannel.port1.postMessage.bind(inputChannel.port1);
         parent.postMessage({ source: "unsloth-browser-input" }, "*", [inputChannel.port2]);
@@ -550,6 +553,7 @@ _FRAME_HTML = r"""<!doctype html>
         for (const type of ["fullscreenerror", "webkitfullscreenerror"]) {
           document.addEventListener(type, () => { if (!document.fullscreenEnabled) tellRefused(); }, true);
         }
+        /* BROWSER_BLOCKED_ELEMENTS_JS */
         /* BROWSER_NETWORK_JS */
         const shellPathname = location.pathname;
         // Throttle to 200 ms: some sites replaceState per scroll.
@@ -1187,14 +1191,15 @@ _FRAME_HTML = r"""<!doctype html>
         }
         // Only the parent may drive the shell, once.
         if (!data || data.type !== "unsloth:browser-html" || typeof data.html !== "string") return;
-        const cfg = { url: data.url || null, ownBase: data.ownBase === true, anyOrigin: data.anyOrigin === true, siteCookies: data.siteCookies === true, cookieWrites: 0, refresh: data.refresh || null, zoom: Number(data.zoom) || 1, muted: data.muted === true, storage: data.storage || null, scroll: data.scroll || null };
+        const cfg = { url: data.url || null, ownBase: data.ownBase === true, anyOrigin: data.anyOrigin === true, siteCookies: data.siteCookies === true, cookieWrites: 0, refresh: data.refresh || null, zoom: Number(data.zoom) || 1, muted: data.muted === true, storage: data.storage || null, scroll: data.scroll || null, block: data.block || null };
         const base = data.base ? `<base href="${escapeAttr(data.base)}">` : "";
-        const script = `<script>(${boot.toString()})(${JSON.stringify(cfg).replace(/</g, "\\u003c")});<\/script>`;
+        const script = `<script>{ const cfg = ${JSON.stringify(cfg).replace(/</g, "\\u003c")}; (${boot.toString()})(cfg, (${blocker.toString()})(cfg)); }<\/script>`;
         page = document.createElement("iframe");
         page.setAttribute("sandbox", "allow-scripts allow-forms");
         page.setAttribute("allow", "clipboard-write");
         page.setAttribute("allowfullscreen", "");
-        page.srcdoc = inject(data.html, base + script);
+        const blocking = blocker(cfg);
+        page.srcdoc = inject(blocking ? blocking.clean(data.html) : data.html, base + script);
         document.body.appendChild(page);
         // A script navigation the page's hooks missed (no Navigation API) hits the lock below; the
         // report only names the origin, so the panel can say what happened but not follow it.
@@ -1220,6 +1225,10 @@ _FRAME_HTML = r"""<!doctype html>
   </body>
 </html>"""
 
+_FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_BLOCKING_JS */", BROWSER_BLOCKING_JS.strip(), 1)
+_FRAME_HTML = _FRAME_HTML.replace(
+    "/* BROWSER_BLOCKED_ELEMENTS_JS */", BROWSER_BLOCKED_ELEMENTS_JS.strip(), 1
+)
 _FRAME_HTML = _FRAME_HTML.replace("/* BROWSER_NETWORK_JS */", BROWSER_NETWORK_JS.strip(), 1)
 _FRAME_HTML = _FRAME_HTML.replace("/* PAGE_STORAGE_JS */", _PAGE_STORAGE_JS.strip(), 1)
 
@@ -1765,6 +1774,8 @@ class BrowserFetchRequest(BaseModel):
     initiator: Optional[str] = Field(default = None, max_length = 8192)
     # "omit" for a page's subresources (favicons): no cookies sent or kept.
     credentials: Literal["include", "omit"] = "include"
+    block_ads: bool = False
+    block_harmful: bool = False
 
 
 _BOMS = (
@@ -1964,6 +1975,7 @@ def _fetch_module(
     deadline: float,
     cancel_event: Optional[threading.Event],
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
     """A self-contained module's code, safe to inline; None to leave its tag alone."""
     key = (url, integrity, credentials, user_agent)
@@ -1981,6 +1993,7 @@ def _fetch_module(
             meta_out = meta,
             cancel_event = cancel_event,
             host_headers = _studio_headers,
+            on_redirect = lambda to, *_: "Blocked" if refuses and refuses(to) else None,
             proxy_hostname = True,
         )
     except Exception as exc:
@@ -2106,6 +2119,7 @@ def _inline_module_scripts(
     base_url: str,
     cancel_event: Optional[threading.Event] = None,
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """Inline the page's self-contained module scripts, which the sandbox can't load itself."""
     tags: list[tuple[re.Match[str], str, str, bool]] = []
@@ -2120,6 +2134,9 @@ def _inline_module_scripts(
         src = attrs.get("src")
         url = _join(base_url, src) if src else None
         if not url or not url.lower().startswith("https://"):
+            continue
+        # Left as it is, for the frame to refuse.
+        if refuses and refuses(url):
             continue
         # A tag inside text (comment, textarea, style...) stays; inlined code could end that element.
         if inert is None:
@@ -2136,7 +2153,7 @@ def _inline_module_scripts(
     deadline = time.monotonic() + _MODULE_TIMEOUT_S
     codes = list(
         _MODULE_POOL.map(
-            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent), tags
+            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent, refuses), tags
         )
     )
     parts: list[str] = []
@@ -2171,6 +2188,43 @@ def _site(url: str) -> Optional[str]:
     return f"{parsed.scheme}://{host.rstrip('.').lower()}"
 
 
+_HARMFUL_SITE = "Blocked: this site is on a list of harmful sites."
+
+
+def _listed_name(url: str) -> Optional[str]:
+    try:
+        host = unquote(urlsplit(url).hostname or "")
+    except ValueError:
+        return None
+    try:
+        return normalize_domain(host)
+    except ValueError:
+        # Not a valid domain (my_ad.ads.example), but still matched by its suffixes.
+        return host
+
+
+def _harmful(request: BrowserFetchRequest, url: str) -> Optional[str]:
+    if not request.block_harmful:
+        return None
+    host = _listed_name(url)
+    lists = browser_blocklists.current()
+    return _HARMFUL_SITE if host and lists and lists.harmful(host) else None
+
+
+def _page_block(request: BrowserFetchRequest, url: str) -> dict:
+    if not (request.block_ads or request.block_harmful):
+        return {}
+    lists = browser_blocklists.current()
+    host = _listed_name(url)
+    if lists is None or not host:
+        return {}
+    listed = lists.refuser(host, request.block_ads, request.block_harmful)
+    return {
+        "block": {"version": lists.version, "rules": lists.rules_for(host)},
+        "refuses": lambda script: listed(_listed_name(script) or ""),
+    }
+
+
 def _fetch(
     request: BrowserFetchRequest,
     cancel_event: threading.Event,
@@ -2178,6 +2232,10 @@ def _fetch(
     user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> tuple[Optional[str], bytes, str, dict]:
     meta: dict = {}
+    if request.block_ads or request.block_harmful:
+        browser_blocklists.prepare()
+    if error := _harmful(request, request.url):
+        return error, b"", "", meta
     jar = None if request.credentials == "omit" else subject
     site = None if request.initiator is None else (_site(request.initiator) or "")
     at = {"url": request.url, "method": request.method, "cross": False}
@@ -2194,11 +2252,12 @@ def _fetch(
                 headers["Cookie"] = cookies
         return headers
 
-    def on_redirect(url: str, method: str, _has_body: bool, headers) -> None:
+    def on_redirect(url: str, method: str, _has_body: bool, headers) -> Optional[str]:
         if jar is not None:
             store_cookies(jar, at["url"], headers)
         at["url"], at["method"] = url, method
         mark_cross()
+        return _harmful(request, url)
 
     mark_cross()
 
@@ -2294,7 +2353,7 @@ def _build_response(
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url
-        page = _inline_module_scripts(page, base_url, cancel_event, user_agent)
+        page = _inline_module_scripts(page, base_url, cancel_event, user_agent, meta.get("refuses"))
         payload = {
             "url": final_url,
             "base": base_url,
@@ -2306,6 +2365,7 @@ def _build_response(
             # HttpOnly ones count: the page's requests go through the backend to carry them.
             "siteCookies": meta.get("site_cookies") is True,
             "refresh": refresh,
+            "block": meta.get("block"),
             "html": page,
         }
         return Response(
@@ -2618,6 +2678,9 @@ def _fetch_and_build(
     user_agent: str = _DEFAULT_BROWSER_UA,
 ) -> Response:
     error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
+    if error == _HARMFUL_SITE:
+        raise HTTPException(status_code = 403, detail = {"message": error, "harmful": True})
+    meta.update(_page_block(request, meta.get("url") or request.url))
     return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 
@@ -2695,6 +2758,12 @@ async def browser_fetch(
         http_request,
         slots = _FETCH_SLOTS,
     )
+
+
+@router.get("/blocklists")
+def browser_blocklists_read(current_subject: str = Depends(get_current_subject)):
+    lists = browser_blocklists.current()
+    return {"version": lists.version, **lists.packed} if lists else {"version": ""}
 
 
 @router.post("/request")
