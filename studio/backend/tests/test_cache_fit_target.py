@@ -84,10 +84,13 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     for retry, want in (("1760", "2839"), ("2784", "3863")):
         assert raised(**{**base, "cmd": [*_cmd(retry), *ub]}) == [*_cmd(want), *ub, *small]
     files = ("--model", "Nemo-UD-IQ2_XXS.gguf", "--model-draft", "mtp-Nemo-Q8_0.gguf")
-    held = {**base, "cmd": [*cmd, *files], "free_mib": (17500,)}
+    held = {**base, "cmd": [*cmd, *files], "free_mib": (17500,), "total_mib": (24564,)}
     assert raised(**held) == [*_cmd("1815"), *ub, *files, *small]
     for other in (
         {**held, "free_mib": (17408,)},
+        # A free 20 GB card, a 32 GB card that is half full.
+        {**held, "total_mib": (20475,)},
+        {**held, "total_mib": (32607,)},
         {**held, "cmd": [*cmd, "--model", "Nemo-UD-Q4_K_XL.gguf", *files[2:]]},
         {"free_mib": (22000,)},
         {"cmd": raised(**base)},
@@ -1432,6 +1435,8 @@ def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
     assert lends("nemochonk", *held, 77568, *files) is True
     assert lends("nemochonk", [(0, 17408)], {0: 24564}, 77568, *files) is False
     assert lends("nemochonk", *held, 77568, "Nemo-UD-Q4_K_XL.gguf", files[1]) is False
+    for total in (20475, 32607, 49140):
+        assert lends("nemochonk", [(0, 17500)], {0: total}, 77568, *files) is False
     assert lends("nemochonk", *held, 77568, files[0], "mtp-Nemo-BF16.gguf") is False
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert lends("nemochonk", *card, 131072) is False

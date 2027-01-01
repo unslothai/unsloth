@@ -19432,11 +19432,20 @@ _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
 _NEMOCHONK_CARD24_UBATCH = 1024
 
 
+def _nemochonk_card24_held(total_mib: Optional[float]) -> bool:
+    """A 24 GB card, not a 20 GB card that is free nor a larger one that is half full."""
+    return 22 * 1024 < (total_mib or 0) <= 24 * 1024
+
+
 def _nemochonk_card24_room(
-    free_mib: int, model_path: Optional[str], drafter: Optional[str]
+    free_mib: int, model_path: Optional[str], drafter: Optional[str], total_mib: Optional[float]
 ) -> bool:
     """Free MiB of the 24 GB launch. Less than 22 GiB, with a desktop on the card, was timed with these files only."""
-    timed = "ud-iq2_xxs" in _model_file_name(model_path) and "q8_0" in _model_file_name(drafter)
+    timed = (
+        _nemochonk_card24_held(total_mib)
+        and "ud-iq2_xxs" in _model_file_name(model_path)
+        and "q8_0" in _model_file_name(drafter)
+    )
     low = (_FREE_MIB_24_HELD if timed else _KV_LEND_FREE_MIB_24)[0]
     return low < free_mib <= _KV_LEND_FREE_MIB_24[1]
 
@@ -19449,13 +19458,13 @@ def _nemochonk_card24_lends(
     model_path: Optional[str] = None,
     drafter_path: Optional[str] = None,
 ) -> bool:
+    total = (total_by_idx or {}).get(detected_gpus[0][0]) if len(detected_gpus or ()) == 1 else 0
     return bool(
         architecture in _NEMOCHONK_ARCHS
         and _x86_64_linux()
         and not _is_wsl()
-        and len(detected_gpus or ()) == 1
-        and _nemochonk_card24_room(detected_gpus[0][1], model_path, drafter_path)
-        and 0 < ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= 24 * 1024
+        and 0 < (total or 0) <= 24 * 1024
+        and _nemochonk_card24_room(detected_gpus[0][1], model_path, drafter_path, total)
         and (ctx or 0) >= 2 * _KV_LEND_CELLS
     )
 
@@ -19465,6 +19474,7 @@ def _nemochonk_card24_fit_target_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
+    total_mib: Optional[Sequence[int]] = None,
 ) -> Optional[list[str]]:
     flags = frozenset({"--fit-target", "-fitt"})
     try:
@@ -19485,6 +19495,7 @@ def _nemochonk_card24_fit_target_argv(
             free_mib[0],
             _last_flag_value(cmd, frozenset({"-m", "--model"})),
             _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+            (total_mib or (0,))[0],
         )
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1024"
@@ -53557,6 +53568,11 @@ class LlamaCppBackend:
                 _nemochonk_draft_head_24gb_held,
             )
             rows = tuple(r for r in rows if r.when not in lent)
+        if _arch in _NEMOCHONK_ARCHS and not _nemochonk_card24_held(
+            (getattr(self, "_detected_gpu_total_mib", None) or (0,))[0]
+        ):
+            held = (_nemochonk_lends_24gb_held, _nemochonk_draft_head_24gb_held)
+            rows = tuple(r for r in rows if r.when not in held)
         if (
             rows is _PIN_OPT_INS
             and _arch in _QWEN4_ARCHS
@@ -53799,7 +53815,11 @@ class LlamaCppBackend:
                 floor = _CARD24_ONE_KEY_GROW_FLOOR_MIB
         nemochonk = row is None and (
             _nemochonk_card24_fit_target_argv(
-                cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
+                cmd,
+                _env,
+                _arch,
+                getattr(self, "_detected_gpu_free_mib", None),
+                getattr(self, "_detected_gpu_total_mib", None),
             )
             or _nemochonk_card16_fit_target_argv(
                 cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
@@ -54193,7 +54213,7 @@ class LlamaCppBackend:
                     cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
                 )
                 or _cache_fit_target_argv(cmd, env, arch, user_args)
-                or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
+                or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib, total_mib)
                 or _nemochonk_card16_fit_target_argv(cmd, env, arch, free_mib)
                 or (
                     _nemochonk_card12_fit_target_argv(cmd, env)
