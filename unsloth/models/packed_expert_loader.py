@@ -652,9 +652,9 @@ def _fill(
             module._parameters[stack] = param
         else:
             dense = param.dequantize(dtype)
-            module._parameters[stack] = torch.nn.Parameter(
-                dense.cpu() if to_host else dense, requires_grad = False
-            )
+            if to_host:
+                dense = dense.cpu()
+            module._parameters[stack] = torch.nn.Parameter(dense, requires_grad = False)
         if cut is not None:
             _mark_cut(module, stack, param, cut)
     module._unsloth_packed_expert_format = fmt if keep else None
