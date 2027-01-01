@@ -28,7 +28,13 @@ test("Windows and Linux offer every action of the macOS menus", () => {
 
 test("the shell commands the menus call exist off macOS", () => {
   for (const command of ["quit_app", "paste_into_main_window"]) {
-    assert.ok(APP_MENU.includes(`#[cfg(not(target_os = "macos"))]\n#[tauri::command]\npub fn ${command}(`), command);
+    // \s+ spans the CRLF of a Windows checkout.
+    assert.match(
+      APP_MENU,
+      new RegExp(
+        String.raw`#\[cfg\(not\(target_os = "macos"\)\)\]\s+#\[tauri::command\]\s+pub fn ${command}\(`,
+      ),
+    );
     assert.ok(MAIN_RS.includes(`app_menu::${command},`), command);
   }
   assert.match(MENUS, /invoke\("quit_app"\)/);
