@@ -274,7 +274,7 @@ def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
         # Another file keeps the general rule when the switch is on: nothing else was timed on 10 GB.
         (10240, Q2_K_XL, None),
         (11264, IQ2_XXS, None),
-        (12288, IQ2_XXS, 4300),
+        (12288, IQ2_XXS, 3350),
         (12288, Q2_K_XL, 4300),
     ],
 )

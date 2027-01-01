@@ -26120,11 +26120,11 @@ _SPILL_MTP_CACHE_DEFAULT_ARCHS = frozenset({"nemochonk"})
 # 16 GB class: 24 / 32 GB keep the cache beside the drafter.
 _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB = (15872, 17408)
 # 10 and 12 GB cards: only UD-IQ2_XXS was timed (2026-12-31), and UD-Q4_K_XL would lose a quarter of its context on 12 GB.
-# (from, to, smallest cache timed), the cache as planned before the margins of the start.
-_SPILL_MTP_CACHE_12GB_CARDS = (
-    (9728, 10752, 3350 * 1024**2),
-    (11776, 12544, 4300 * 1024**2),
-)
+_SPILL_MTP_CACHE_12GB_CARDS = ((9728, 10752), (11776, 12544))
+# The smallest cache timed, as planned before the margins of the start: 168,192 tokens with 9,872 MiB free.
+_SPILL_MTP_CACHE_12GB_LEAST_BYTES = 3350 * 1024**2
+# A larger file gets here only by the switch.
+_SPILL_MTP_CACHE_12GB_LARGE_FILE_LEAST_BYTES = 4300 * 1024**2
 _SPILL_MTP_CACHE_12GB_MAX_BYTES = 28 * 1024**3
 # With 1536 there is no room for the context: 45,824 instead of 220,160 tokens.
 _SPILL_MTP_CACHE_12GB_UBATCH = 1024
@@ -26176,9 +26176,10 @@ def _spill_mtp_cache_12gb_card(
     ):
         return None
     total = (total_by_idx or {}).get(detected_gpus[0][0]) or 0
-    if total < _SPILL_MTP_CACHE_12GB_CARDS[-1][0] and file_bytes > _SPILL_MTP_CACHE_12GB_MAX_BYTES:
-        return None
-    return next((least for lo, hi, least in _SPILL_MTP_CACHE_12GB_CARDS if lo <= total <= hi), None)
+    small, large = (lo <= total <= hi for lo, hi in _SPILL_MTP_CACHE_12GB_CARDS)
+    if file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES:
+        return _SPILL_MTP_CACHE_12GB_LEAST_BYTES if small or large else None
+    return _SPILL_MTP_CACHE_12GB_LARGE_FILE_LEAST_BYTES if large else None
 
 
 def _spill_mtp_cache_12gb_scope(
