@@ -83,6 +83,7 @@ __all__ = [
     "reject_alora",
     "RESIDUAL_INIT_LORA_WEIGHTS",
     "snapshot_residual_lora_init",
+    "lora_on_original_base",
     "lora_relative_to_original_base",
     "lora_saved_relative_to_original_base",
     "freeze_peft_variant_weights",
@@ -11405,6 +11406,63 @@ def _convertible_adapters(model, selected):
     return names
 
 
+def _converted_state_dict(model, rows, state_dict):
+    from .compressed_tensors_int4 import adapter_state_dict
+
+    state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
+    for module, k, name in rows:
+        key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
+        A0, B0, scaling0 = module._unsloth_initial_lora[k]
+        configured = _configured_scaling(model, module, k)
+        if key_A not in state_dict or key_B not in state_dict or not scaling0 or not configured:
+            return None
+        A, B = state_dict[key_A].detach(), state_dict[key_B].detach()
+        state_dict[key_A] = torch.cat([A, A0.to(A)], 0)
+        state_dict[key_B] = torch.cat(
+            [B * (module.scaling[k] / configured), -B0.to(B) * (scaling0 / configured)], 1
+        )
+    return state_dict
+
+
+def _convert_config(config, kept = ({}, {})):
+    # Mirrors PEFT's save_pretrained(path_initial_model_for_weight_conversion = ...).
+    config["init_lora_weights"] = True
+    config["r"] *= 2
+    config["lora_alpha"] *= 2**0.5 if config.get("use_rslora") else 2
+    for pattern, pinned in zip(("rank_pattern", "alpha_pattern"), kept):
+        doubled = {key: 2 * v for key, v in (config.get(pattern) or {}).items()}
+        if pinned or doubled:
+            config[pattern] = {**pinned, **doubled}
+    config.pop("lora_ga_config", None)
+
+
+def lora_on_original_base(model, adapters, state_dict, config):
+    """The adapters as plain rank-2r LoRAs for an engine that kept the original base: (state_dict, config), or None
+    when that is not the trained model. LoftQ loses a part of the base, and a quantized base was rounded again."""
+    from peft.tuners.lora import LoraLayer
+
+    if getattr(getattr(model, "config", None), "quantization_config", None) is not None or any(
+        model.peft_config[k].init_lora_weights == "loftq" for k in adapters
+    ):
+        return None
+    rows = list(_residual_lora_rows(model, _convertible_adapters(model, adapters)))
+    layers = {
+        (name, k)
+        for name, module in model.named_modules()
+        if isinstance(module, LoraLayer)
+        for k in adapters
+        if k in module.r
+    }
+    if {(name, k) for _, k, name in rows} != layers:
+        return None
+    state_dict = _converted_state_dict(model, rows, state_dict)
+    if state_dict is None:
+        return None
+    config = dict(config)
+    _convert_config(config)
+    return state_dict, config
+
+
 def save_lora_relative_to_original_base(model):
     """Saves a plain rank-2r LoRA on the original base, loadable anywhere; load_adapter slices it back to rank r."""
     import inspect
@@ -11418,23 +11476,6 @@ def save_lora_relative_to_original_base(model):
     original_load = model.load_adapter
     save_signature = inspect.signature(original_save)
 
-    def _converted_state_dict(rows, state_dict):
-        from .compressed_tensors_int4 import adapter_state_dict
-
-        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
-        for module, k, name in rows:
-            key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
-            A0, B0, scaling0 = module._unsloth_initial_lora[k]
-            configured = _configured_scaling(model, module, k)
-            if key_A not in state_dict or key_B not in state_dict or not scaling0 or not configured:
-                return None
-            A, B = state_dict[key_A].detach(), state_dict[key_B].detach()
-            state_dict[key_A] = torch.cat([A, A0.to(A)], 0)
-            state_dict[key_B] = torch.cat(
-                [B * (module.scaling[k] / configured), -B0.to(B) * (scaling0 / configured)], 1
-            )
-        return state_dict
-
     @functools.wraps(original_save)
     def save_pretrained(save_directory, *args, **kwargs):
         bound = save_signature.bind_partial(save_directory, *args, **kwargs).arguments
@@ -11446,7 +11487,7 @@ def save_lora_relative_to_original_base(model):
             model, list(model.peft_config) if selected is None else selected
         )
         rows = list(_residual_lora_rows(model, adapters))
-        state_dict = _converted_state_dict(rows, extra.get("state_dict")) if rows else None
+        state_dict = _converted_state_dict(model, rows, extra.get("state_dict")) if rows else None
         if state_dict is None:
             return original_save(save_directory, *args, **kwargs)
         out = original_save(save_directory, *args, **{**kwargs, "state_dict": state_dict})
@@ -11456,16 +11497,9 @@ def save_lora_relative_to_original_base(model):
                 path = os.path.join(folder, "adapter_config.json")
                 with open(path, encoding = "utf-8") as f:
                     config = json.load(f)
-                # Mirrors PEFT's save_pretrained(path_initial_model_for_weight_conversion = ...).
-                config["init_lora_weights"] = True
-                config["r"] *= 2
-                config["lora_alpha"] *= 2**0.5 if config.get("use_rslora") else 2
-                kept = _unconverted_patterns(model, {id(m) for m, j, _ in rows if j == k}, k)
-                for pattern, pinned in zip(("rank_pattern", "alpha_pattern"), kept):
-                    doubled = {key: 2 * v for key, v in (config.get(pattern) or {}).items()}
-                    if pinned or doubled:
-                        config[pattern] = {**pinned, **doubled}
-                config.pop("lora_ga_config", None)
+                _convert_config(
+                    config, _unconverted_patterns(model, {id(m) for m, j, _ in rows if j == k}, k)
+                )
                 with open(path, "w", encoding = "utf-8") as f:
                     # No sort_keys: PEFT matches patterns first-come, and the exact pins go first.
                     json.dump(config, f, indent = 2)
