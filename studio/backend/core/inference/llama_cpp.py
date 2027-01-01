@@ -12978,19 +12978,20 @@ _DFLASH2_WEIGHTS_OVER_FILE_BYTES = 128 * 1024 * 1024
 _DFLASH2_MEASURED_TARGET_ARCHS = frozenset({"muse-glimmer"})
 
 
-# MiB of a drafter's own context beyond its weights and K/V, with its micro-batch masks per graph, from llama-server's
-# logs of cards that were nearly full. The general price takes the widest block of the target instead.
+# A drafter's own context beyond its weights and K/V: MiB, its micro-batch masks per graph (both from llama-server's logs of
+# cards that were nearly full) and the chips where the longer context was filled to the end under Linux. The general price
+# takes the widest block of the target instead.
 _DRAFT_GRAPH_SWITCH = "UNSLOTH_DRAFT_GRAPH_MEASURED"
 _DRAFT_GRAPH_MIB = {
-    # RTX 3090, 4090 and 5090. The graph does not grow up to 655K tokens.
-    ("inkling2", "cuda"): (189, 0),
-    ("inkling2_loop", "cuda"): (189, 0),
-    # RTX 4090 and 5090, with the target's rows for the drafts.
-    ("muse-glimmer", "cuda"): (216, 0),
-    # Radeon AI PRO R9700 and RTX 4090: the masks of the attention and of its two row lists.
-    ("nemochonk", "cuda"): (123, 3),
-    ("nemochonk", "rocm"): (123, 3),
-    ("nemochonk", "vulkan"): (123, 3),
+    # RTX 3090, 231,936 tokens: 831 MiB stayed free.
+    ("inkling2", "cuda"): (189, 0, {86}),
+    ("inkling2_loop", "cuda"): (189, 0, {86}),
+    # With the target's rows for the drafts. RTX 4090, 399,104 tokens: 989 MiB.
+    ("muse-glimmer", "cuda"): (216, 0, {89}),
+    # The masks of the attention and of its two row lists. RTX 5090, 172,288 tokens: 1,176 MiB.
+    ("nemochonk", "cuda"): (123, 3, {120}),
+    # R9700, 161,792 tokens with 16-bit K/V: 901 MiB.
+    ("nemochonk", "rocm"): (123, 3, {"gfx1201"}),
 }
 _DRAFT_GRAPH_MARGIN_MIB = 64
 _DRAFT_GRAPH_FREE_MIB = (22 * 1024, 33 * 1024)
@@ -45404,7 +45405,7 @@ class LlamaCppBackend:
             layers = _dflash_target_layers(drafter_path)
             if not layers or ub > 128:
                 return 0
-        fixed, masks = measured
+        fixed, masks, _chips = measured
         need = (
             (fixed + _DRAFT_GRAPH_MARGIN_MIB) * 1024 * 1024
             + masks * ub * 2 * n_ctx
@@ -57553,15 +57554,26 @@ class LlamaCppBackend:
                     _draft_graph_gate = {"on": False, "spare": 0}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
-                        """One card of a measured size that holds the model and its drafter whole."""
+                        """The one card of this machine, of a measured kind, that holds the model and its drafter whole."""
                         low, high = _DRAFT_GRAPH_FREE_MIB
-                        return (
+                        if not (
                             _draft_graph_gate["on"]
-                            and len(gpus) == 1
+                            and _x86_64_linux()
+                            and not _is_wsl()
+                            # With a second card the longer context would move the model to another one.
+                            and len(_detected_gpus or ()) == len(gpus) == 1
                             and low < float(gpus[0][1]) <= high
                             and (model_size + weights) / (1024 * 1024) + 2048 <= float(gpus[0][1])
                             and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
+                        ):
+                            return False
+                        card, backend = gpus[0][0], self._mtp_draft_gpu_backend(binary)
+                        _mib, _masks, chips = _DRAFT_GRAPH_MIB.get(
+                            (self._architecture, backend), (0, 0, ())
                         )
+                        if backend == "rocm":
+                            return self._radeon_cards_are([card], chips)
+                        return self._single_cuda_gpu_sm(card) in chips
 
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (

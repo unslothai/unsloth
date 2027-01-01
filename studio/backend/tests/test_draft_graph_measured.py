@@ -17,7 +17,7 @@ MEASURED = [
     ("inkling2_loop", 2304, 4, 64, 225536, "cuda", 99 + 72),
     ("inkling2_loop", 2304, 4, 64, 429568, "cuda", 99 + 72),
     ("nemochonk", 3072, 1, 512, 157440, "rocm", 488 + 24),
-    ("nemochonk", 3072, 1, 512, 171776, "vulkan", 530 + 24),
+    ("nemochonk", 3072, 1, 512, 171776, "rocm", 530 + 24),
     ("nemochonk", 3072, 1, 256, 284416, "cuda", 430 + 24),
 ]
 
@@ -69,6 +69,7 @@ def test_the_flat_part_stays_with_the_callers(monkeypatch):
         ("inkling2_loop", "cuda", 512),
         ("gemma4", "cuda", 4),
         ("nemochonk", "unified", 512),
+        ("nemochonk", "vulkan", 512),
     ],
 )
 def test_no_change_where_it_was_not_measured(monkeypatch, arch, backend, ub):
@@ -76,7 +77,7 @@ def test_no_change_where_it_was_not_measured(monkeypatch, arch, backend, ub):
     assert _spare(b, 200000, ub, backend) == 0
 
 
-# Too little is free there, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark,
+# Too little is free there, no start with a full context was tested, or no log of a full card shows the need: a W6800 (475 MiB free), an RTX Spark,
 # Inkling on Vulkan, a card that holds only a part of the model.
 UNCHANGED = {
     "w6800": (
@@ -90,21 +91,30 @@ UNCHANGED = {
     "vk_ink": ("vulkan-linux|inkling2_mini_q4kxl_dspark|v32", {"free_mib": 32554}),
     "spark_ink": ("cuda-win|inkling2_mini_q4kxl_dspark|v110", {}),
     "spark_nemo": ("cuda-win|nemochonk_95b_a7b_q4kxl|v96", {}),
+    # The longer context was never filled there.
+    "ink_rtx40": ("cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4", {}),
+    "ink_rtx50": ("cuda-linux|inkling2_mini_q4kxl_dspark|v32|g5", {}),
+    "ink_win": ("cuda-win|inkling2_mini_q4kxl_dspark|v24|g3", {}),
+    "nemo_win": ("cuda-win|nemochonk_95b_a7b_q4kxl|v32|g5", {}),
     "small": ("cuda-linux|inkling2_mini_q4kxl_dspark|v16", {}),
 }
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_other_cards_keep_their_launch(tmp_path):
-    ids = {n: f"{cell}|g4|r64|{n}" for n, (cell, _) in UNCHANGED.items()}
-    ids["larger"] = "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|larger"
+    ids = {
+        n: f"{cell if cell.count('|') > 2 else cell + '|g4'}|r64|{n}"
+        for n, (cell, _) in UNCHANGED.items()
+    }
+    ids["larger"] = "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g3|r64|larger"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     new, old = H.plan_variants(
         tmp_path,
         [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
         profiles = {
             **{n: {"width": 16, **p} for n, (_, p) in UNCHANGED.items()},
-            "larger": {"width": 16},
+            "larger": {"width": 16, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6")},
+            "ink_win": {"width": 16, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6")},
         },
     )
     for name, cid in ids.items():
