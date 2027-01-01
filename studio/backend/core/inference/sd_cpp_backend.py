@@ -2698,6 +2698,10 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def _vulkan_was_only_faster() -> bool:
+    return _integrated_radeon_prefers_vulkan("rocm", None) and not windows_rocm_build_skipped()
+
+
 def _old_card_was_picked(card: Optional[str]) -> bool:
     return bool(card) and card.endswith(_NO_CUDA_BUILD)
 
@@ -3472,6 +3476,10 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             if not known:
                 _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
+            if klass == "vulkan" and "rocm" not in tried and _vulkan_was_only_faster():
+                nxt = "rocm"
+            elif nxt and _accelerator_class_of(nxt) in tried:
+                nxt = fallback_accelerator_for(nxt)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
                 exc,
@@ -5865,13 +5873,19 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _same_cards_without_torch() -> Any:
-                if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
+                on_card = tuple(offload[:3]) == _CUDA_RESIDENT_START
+                if gpu_explicit or not automatic_memory:
+                    return None
+                if not on_card and "--offload-to-cpu" not in offload:
                     return None
 
                 def same_plan(card: int) -> bool:
+                    binary = _running()[1]
                     own = _offload_vae_flags(
-                        OFFLOAD_MODEL, files, _running()[1], device, card, family = fam.name
+                        OFFLOAD_MODEL, files, binary, device, card, family = fam.name
                     )
+                    if on_card:
+                        own = _cuda_resident_flags(own, files, binary, fam.name, card) or ()
                     return sd_cpp_replicas.plan_covers(own, offload)
 
                 try:
