@@ -377,6 +377,8 @@ def check_family_run(reference, arch, kind, run):
 
 
 def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run):
+    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
+        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     if kind == "sft" and arch.startswith("mm:"):
         transformers = pytest.importorskip("transformers")
         name = (needs or "Gemma3Config").removesuffix("Config") + "ForConditionalGeneration"
@@ -524,8 +526,6 @@ def check_full_finetuning(reference, arch, kind, run):
             args["precompute_ref_log_probs"] = True
         check_pp_run(reference, arch, kind, "pp=2", 2, 1, full = True, args = args)
         return
-    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
-        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     full = dict(full = True, compile = compiled, gc = "unsloth", save = True, args = args)
     check_unless_refused(reference, kind, arch, 2, "cp=2", 1, needs, **full)
 
@@ -586,8 +586,6 @@ def check_four_card_run(reference, arch, kind, run):
         pytest.importorskip("torch.distributed.pipelining")
         check_pp_run(reference, arch, kind, f"pp={cards}", cards, 1, **shared)
         return
-    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
-        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     shared.update(compile = "block" in run, gc = "unsloth", save = True)
     check_unless_refused(reference, kind, arch, cards, f"cp={cards}", 1, needs, **shared)
 
