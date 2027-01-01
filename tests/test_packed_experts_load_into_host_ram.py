@@ -83,7 +83,10 @@ def test_each_layer_is_filled_and_leaves_before_the_next(
 
 def test_copies_into_ram_stay_within_the_cpu_limit(tmp_path, monkeypatch):
     """A thread per core stalls in a container that may use fewer cores."""
-    from unsloth import dataset_num_proc
+    from unsloth_zoo import dataset_num_proc, host_copy
+
+    for name in getattr(host_copy, "_OMP_BINDING", ()):
+        monkeypatch.delenv(name, raising = False)
 
     _write_checkpoint(str(tmp_path), "nvfp4")
     monkeypatch.setattr(dataset_num_proc, "_usable_cpus", lambda: 4)

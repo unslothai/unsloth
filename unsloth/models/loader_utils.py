@@ -6447,8 +6447,11 @@ def unpack_compressed_tensors_while_loading(state):
     def unpack_and_evict(i, force = False):
         layer = state.layers[i]
         # A layer that misses only its expert stacks leaves for RAM now: unpacked later, the CPU would do it.
-        if i not in {*state.done, *getattr(state, "waiting", ())} and all(
-            p.device.type != "meta" or "unsloth_packed_" in name
+        waiting = getattr(
+            state, "waiting", None
+        )  # an older unsloth_zoo keeps such a layer on the card
+        if i not in {*state.done, *(waiting or ())} and all(
+            p.device.type != "meta" or (waiting is not None and "unsloth_packed_" in name)
             for name, p in layer.named_parameters()
         ):
             if not unpacker:

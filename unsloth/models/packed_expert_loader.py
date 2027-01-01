@@ -706,21 +706,13 @@ def _drop_idle_decompress_hook(model):
         pass
 
 
-@contextlib.contextmanager
 def _threads_within_cpu_limit():
     """torch takes a thread per core it sees: above a container's CPU limit they wait for each other at every copy."""
-    from ..dataset_num_proc import _usable_cpus
-
-    threads = torch.get_num_threads()
-    usable = _usable_cpus() or threads
-    if threads <= usable:
-        yield
-        return
-    torch.set_num_threads(usable)
     try:
-        yield
-    finally:
-        torch.set_num_threads(threads)
+        from unsloth_zoo.host_copy import threads_within_cpu_limit
+    except ImportError:
+        return contextlib.nullcontext()
+    return threads_within_cpu_limit()
 
 
 def _card_of_host_layers(model):
