@@ -17,7 +17,6 @@ LENT = {
     "LLAMA_MOE_PROMPT_CHAIN": "1",
     "LLAMA_MOE_EXPERTS_AT": "1",
 }
-# What these launches had before, and what long prompts need.
 KEPT = {
     "LLAMA_MOE_CPU_MISS": "1",
     "LLAMA_MOE_CPU_POOL_PROMOTE": "4",
@@ -48,7 +47,6 @@ def _card(
     )
 
 
-# name: (PCIe generation, profile)
 LENDS = {
     "pcie3_x8": (3, _card()),
     "pcie4_x4": (4, _card(width = 4)),
@@ -125,7 +123,6 @@ def test_the_drafter_and_lent_chat_memory_behind_a_slow_link(plans, name):
     env, argv = plans[name]
     for key, value in {**LENT, **KEPT}.items():
         assert env.get(key) == value, key
-    # Not part of the timed launch.
     assert "LLAMA_MOE_CPU_LIMIT" not in env
     for flag, value in (
         ("--fit-target", "736"),

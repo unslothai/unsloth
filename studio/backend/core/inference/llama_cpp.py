@@ -24735,7 +24735,6 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Timed on an RTX 5060 Ti behind PCIe 3 x8 (writing 1.13x, prompts 1.00x).
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",

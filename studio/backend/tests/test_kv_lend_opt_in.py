@@ -549,7 +549,6 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert slow.switch == SWITCH and slow.value == "8192" and slow.single_gpu
     assert slow.when is lc._qwen4_16gb_can_lend_slow and slow.cuda_sms == {120}
     assert slow.drops == ((SHARE, "1"),) and slow.sets == lc._QWEN4_16GB_LEND_SLOW_SETS
-    # Long prompts in one pass need the same card, link and table.
     one_pass = next(r for r in lc._PIN_OPT_INS if r.when is lc._qwen4_one_pass_prompts)
     for name in ("free_mib", "cuda_sms", "min_link_gbps", "max_link_gbps", "table_in_ram"):
         assert getattr(slow, name) == getattr(one_pass, name), name
