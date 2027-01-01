@@ -539,7 +539,6 @@ def test_experts_in_ram_are_counted_in_full(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_groups_of_6144_tokens_need_room_only_on_older_builds(tmp_path):
-    """RTX 5070, 64 GB of RAM. An older llama.cpp needs about 65,800 MiB: server, full saved chats, groups, 4 GB."""
     models = str(tmp_path / "models")
     H.materialize(models)
     pc = (12, "5070", "12.0", 65536, 45)

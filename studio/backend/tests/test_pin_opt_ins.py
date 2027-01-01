@@ -5013,7 +5013,6 @@ def test_windows_never_keeps_the_batch_of_3072_without_the_groups(windows, monke
     whole = {JOIN: "2"}
     assert lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], {})
     assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], whole)
-    # The launch with a drafter was measured with 3,072.
     assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT, *MTP], {})
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_BATCH", "1")
     assert not lc._qwen4_windows_batch_alone(["llama-server", *PLAIN_CHAT], {})

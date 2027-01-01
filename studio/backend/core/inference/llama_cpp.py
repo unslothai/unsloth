@@ -21315,10 +21315,7 @@ def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -
     )
 
 
-# What a llama.cpp without GGML_SCHED_FIT_CONTEXT commits on top for groups of 6144 tokens, at load. It uses no
-# more RAM. Newer builds commit no more than for the launch without groups.
 _QWEN4_WINDOWS_GROUPS_COMMIT_MIB = 2492
-# 96 MiB above the default, taken from the expert cache: a group needs up to 610 MiB, and the desktop keeps 512.
 _QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB = 1120
 # The expert cache lends nothing: no measured prompt needed it. The floor is off by default on cards under 15 GB.
 _QWEN4_WINDOWS_GROUP_SETS = (
@@ -21330,7 +21327,6 @@ _QWEN4_WINDOWS_GROUP_SETS = (
 
 
 def _qwen4_windows_plain_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """12 GB, Windows, UD-Q4_K_XL from RAM: one chat, no drafter, K/V not lent."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -21351,7 +21347,6 @@ def _qwen4_windows_plain_wide_groups(cmd: Sequence[str], env: Mapping[str, str])
         # A batch size typed by the user can come without it: then 444 MiB of the card stay free.
         and fit_target_margin_in(cmd, env) == _QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
-        # Timed together only.
         and all(
             _moe_switch(name) != "off"
             for name in (
@@ -24257,7 +24252,6 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Windows, RTX 5090 held to 12 GB, 2026-12-31, against the default batch: 8K / 32K prompts 2.39x / 3.06x, writing 1.01x.
     *(
         _PinOptIn(
             name,
@@ -40734,7 +40728,6 @@ class LlamaCppBackend:
         checkpoint_bytes: int = 0,
         **launch: Any,
     ) -> Optional[int]:
-        """Commit left beside this launch once its saved chats are full; None off Windows or unread."""
         room = self._windows_commit_room_mib()
         priced = room is not None and self._windows_launch_commit_bytes(
             cmd, gpus, env, price_gpu = True, price_displaced = True, **launch
@@ -40743,7 +40736,6 @@ class LlamaCppBackend:
             return None
         pagefile = _windows_pagefile_state()
         if pagefile is not None:
-            # Growth that leaves its drive at least 10 GB.
             room -= pagefile.growth_mib if pagefile.partly_unread else pagefile.held_back_mib
         raw = _last_flag_value(cmd, _CACHE_RAM_FLAGS)
         chats = int(raw) if str(raw or "").isdigit() else _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -52354,7 +52346,7 @@ class LlamaCppBackend:
             raised = margin is None and fit_is_effectively_on(cmd, _env)
             if not raised or not _pin_radeon_room(lends):
                 rows = tuple(r for r in rows if r.when is not _kv_lend_windows_q4_k_m_launch)
-            if not windows_groups:  # too near to the commit limit
+            if not windows_groups:
                 rows = tuple(r for r in rows if r.when is not _qwen4_windows_plain_wide_groups)
         reserve = (
             _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
