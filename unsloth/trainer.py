@@ -1392,7 +1392,7 @@ def _chunked_loss_bypasses_forward(config) -> bool:
     return getattr(config, "loss_type", None) in (None, "chunked_nll")
 
 
-from transformers import __version__ as transformers_version, ProcessorMixin
+from transformers import __version__ as transformers_version, ProcessorMixin, TrainerCallback
 
 if Version(transformers_version) > Version("4.45.2"):
 
@@ -1783,6 +1783,19 @@ def _stock_create_optimizer(trainer, model = None):
     return parent()
 
 
+class _WholeWeightsAfterTraining(TrainerCallback):
+    def on_train_end(
+        self,
+        args,
+        state,
+        control,
+        model = None,
+        **kwargs,
+    ):
+        from unsloth.optimizers.q_galore_adamw import restore_whole_weights
+        restore_whole_weights(model)
+
+
 class UnslothTrainer(SFTTrainer):
     def create_optimizer(self, model = None):
         # The prepared model's parameters, not self.model's, are the ones to own under FSDP.
@@ -1958,6 +1971,7 @@ class UnslothTrainer(SFTTrainer):
             )
             # Pre-hooks dequantize INT8 before each forward, so the optimizer frees float memory between steps
             install_weight_quant_hooks(model)
+            self.add_callback(_WholeWeightsAfterTraining())
 
         n_galore = sum(len(g["params"]) for g in param_groups if "rank" in g)
         n_other = sum(len(g["params"]) for g in param_groups if "rank" not in g)
