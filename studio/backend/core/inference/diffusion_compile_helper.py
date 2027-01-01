@@ -175,11 +175,12 @@ class _Guard:
             limit,
             len(jobs),
         )
-        for process in _processes(self.pool.process.pid):
-            try:
+        pid = self.pool.process.pid
+        with contextlib.suppress(psutil.Error):
+            psutil.Process(pid).suspend()  # else it starts new workers for the ended ones
+        for process in _processes(pid):
+            with contextlib.suppress(psutil.Error):
                 process.kill()
-            except psutil.Error:
-                pass
         for outer, job in jobs:
             self._run(outer, job)
 

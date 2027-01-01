@@ -42,6 +42,7 @@ def pool(monkeypatch):
 
 def _stop(pool, whole):
     found = helper._processes(pool.process.pid)
+    pool.seen = found
     assert len(found) >= 3
     for process in found if whole else found[:-1]:
         os.kill(process.pid, signal.SIGSTOP)
@@ -60,9 +61,8 @@ def test_a_helper_that_stands_still_is_ended_and_the_work_goes_on(pool, monkeypa
     assert [r.levelno for r in caplog.records if "stood still" in r.getMessage()] == [
         logging.WARNING
     ]
-    assert not [
-        p for p in helper._processes(pool.process.pid) if p.status() != psutil.STATUS_ZOMBIE
-    ]
+    _gone, alive = psutil.wait_procs([*pool.seen, *helper._processes(pool.process.pid)], timeout = 20)
+    assert not alive
     assert pool.submit(os.getpid).result(5) == os.getpid()
     pool.wakeup()  # every later compile calls it
 
