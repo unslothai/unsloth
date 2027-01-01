@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The web app's block lists, as the back end reads them and as a page's frame looks hosts up (run with node)."""
-
 import io
 import json
 import os
@@ -225,7 +223,6 @@ def test_an_ad_exception_never_opens_a_harmful_site(lists, monkeypatch):
 
 @pytest.fixture
 def fresh(tmp_path, monkeypatch):
-    """The module as a new process has it, with its folder in tmp_path."""
     for name, value in {
         "_current": None,
         "_lists": {},
@@ -278,7 +275,6 @@ def test_lists_are_downloaded_once_and_kept(fresh, monkeypatch):
     for thread in threading.enumerate():
         if thread.name == "browser-blocklists":
             thread.join()
-    # The next start reads the saved ones.
     for name, value in {
         "_current": None,
         "_lists": {},

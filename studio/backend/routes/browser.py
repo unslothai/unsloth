@@ -1774,7 +1774,6 @@ class BrowserFetchRequest(BaseModel):
     initiator: Optional[str] = Field(default = None, max_length = 8192)
     # "omit" for a page's subresources (favicons): no cookies sent or kept.
     credentials: Literal["include", "omit"] = "include"
-    # The reader's settings: a tab's page sends both, a download only the second, an icon neither.
     block_ads: bool = False
     block_harmful: bool = False
 
@@ -2193,7 +2192,6 @@ _HARMFUL_SITE = "Blocked: this site is on a list of harmful sites."
 
 
 def _listed_name(url: str) -> Optional[str]:
-    """The host as the lists write it: %61ds.example and names in other scripts are spelled out."""
     try:
         host = unquote(urlsplit(url).hostname or "")
     except ValueError:
@@ -2201,7 +2199,7 @@ def _listed_name(url: str) -> Optional[str]:
     try:
         return normalize_domain(host)
     except ValueError:
-        # my_site.example is no valid domain, but it opens.
+        # Not a valid domain (my_ad.ads.example), but still matched by its suffixes.
         return host
 
 
@@ -2214,8 +2212,6 @@ def _harmful(request: BrowserFetchRequest, url: str) -> Optional[str]:
 
 
 def _page_block(request: BrowserFetchRequest, url: str) -> dict:
-    """What the page's frame needs besides the lists themselves, which the panel holds (``/blocklists``), and the
-    same check for the scripts fetched here."""
     if not (request.block_ads or request.block_harmful):
         return {}
     lists = browser_blocklists.current()
@@ -2766,7 +2762,6 @@ async def browser_fetch(
 
 @router.get("/blocklists")
 def browser_blocklists_read(current_subject: str = Depends(get_current_subject)):
-    """The hosts to refuse, packed for the page frames; empty until the lists are there."""
     lists = browser_blocklists.current()
     return {"version": lists.version, **lists.packed} if lists else {"version": ""}
 

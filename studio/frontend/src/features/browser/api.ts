@@ -40,7 +40,6 @@ export type BrowserRequest = {
   /** Source page for SameSite; none when typed. */
   initiator?: string;
   credentials?: "include" | "omit";
-  /** What a tab's page may not load. */
   blocking?: { blockAds: boolean; blockHarmful: boolean };
 };
 

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ad, tracker and harmful hosts for pages the browser panel shows in a web browser.
-
-The desktop app reads the same lists itself (src-tauri/src/browser_adblock.rs); keep the two in step. Lists only
-ever name hosts to refuse: nothing in them runs in a page.
-"""
+"""Block lists for the browser panel; keep in step with src-tauri/src/browser_adblock.rs and routes/browser_blocking.py."""
 
 from __future__ import annotations
 
@@ -35,11 +31,9 @@ _HOUR = 60 * 60
 class Source:
     file: str
     url: str
-    # Fewer means the download was not the list (a captive portal, say).
     min_hosts: int
-    # The list's own `Expires`.
     max_age: int = 4 * 24 * _HOUR
-    # Its hosts are also sites people open, so they are refused on other sites' pages only.
+    # Its hosts are sites people open too: refused on other sites' pages only.
     third_party: bool = False
     # An exception of the ad lists must not let these hosts through.
     harmful: bool = False
@@ -75,34 +69,27 @@ SOURCES = (
         harmful = True,
     ),
 )
-# Far above the largest list (EasyList, 2 MB).
 _MAX_BYTES = 16 * 1024 * 1024
 _TIMEOUT_S = 30
 _RETRY_S = 5 * 60
-# The first page waits this long for lists that were never saved.
 _FIRST_LISTS_S = 2.5
-# Fox News, TechCrunch and others cover the page with "Disable your adblocker" when these hosts are refused. The ad
-# servers that fill them stay refused.
+# Sites show "Disable your adblocker" when these are refused, so they are allowed; the ads that fill them stay refused.
 _BAIT = {"tpc.googlesyndication.com", "img.3lift.com"}
 
 _RULE = re.compile(r"(@@)?\|\|([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\^|[/^][^$]+)(?:\$(.+))?")
-# Exceptions that only stop element hiding leave network blocking on.
 _COSMETIC_ONLY = frozenset(
     "generichide elemhide specifichide ghide ehide shide content genericblock".split()
 )
 _THIRD_PARTY = frozenset(("third-party", "3p"))
 _WHOLE_PAGE = frozenset(("popup", "document", "doc", "all"))
-# EasyList's rule for the loaders (html-load.com) that Tom's Guide, PC Gamer and others start with: only their own
-# pages are ads. Without the loader the page is replaced by "Please allow ads on this site".
+# Page-only rules are skipped: blocking their loaders (html-load.com) replaces the page with "Please allow ads on this site".
 _PAGES_ONLY = frozenset(("document", "popup"))
 
 
 @dataclass
 class Rules:
     everywhere: set[str] = field(default_factory = set)
-    # Only on the pages of other sites.
     elsewhere: set[str] = field(default_factory = set)
-    # (host, third party only, on these sites, not on these sites)
     scoped: list[tuple[str, bool, tuple[str, ...], tuple[str, ...]]] = field(default_factory = list)
 
     def add(self, other: "Rules") -> None:
@@ -115,7 +102,6 @@ class Rules:
 
 
 def parse(text: str, third_party: bool = False) -> tuple[Rules, Rules]:
-    """What a list refuses and what it lets through, from the rules a host name alone can enforce."""
     blocked, allowed = Rules(), Rules()
     for line in text.splitlines():
         line = line.strip()
@@ -145,7 +131,6 @@ def parse(text: str, third_party: bool = False) -> tuple[Rules, Rules]:
         else:
             if _PAGES_ONLY == set(options) or not (_THIRD_PARTY | _WHOLE_PAGE).issuperset(options):
                 continue
-            # A page of its own (`popup`, `document`) is refused wherever it opens.
             away = away or (bool(options) and _THIRD_PARTY.issuperset(options))
             rules = blocked
         if on or off:
@@ -170,20 +155,17 @@ def _is_ip(host: str) -> bool:
 
 
 def _site(host: str) -> str:
-    """The registered name by shape, as `site` in routes/browser_blocking.py."""
     parts = host.split(".")
     country = len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3
     return ".".join(parts[-3 if country else -2 :])
 
 
 def key(host: str) -> int:
-    """36 bits that stand for a host in a page, where the names would be five times the size."""
     name = host.encode()
     return zlib.crc32(name) << 4 | zlib.adler32(name) & 15
 
 
 def pack(hosts: Iterable[str]) -> str:
-    """Sorted keys as the distance to the one before, 7 bits a byte."""
     out = bytearray()
     last = 0
     for value in sorted({key(host) for host in hosts}):
@@ -196,8 +178,6 @@ def pack(hosts: Iterable[str]) -> str:
 
 
 class Blocklists:
-    """One reading of the lists: what every page gets, and what one page's address adds to it."""
-
     def __init__(self, lists: dict[str, tuple[Rules, Rules]]):
         kinds = {harmful: (Rules(), Rules()) for harmful in (False, True)}
         for source in SOURCES:
@@ -214,7 +194,6 @@ class Blocklists:
         }
         self.version = f"{zlib.crc32(repr(self.packed).encode()):08x}"
         self._kinds = kinds
-        # Rules that name sites, found by the site; those that only name exceptions are judged for every page.
         self._by_site: dict[str, list] = {}
         self._any_site: list = []
         for harmful, rules in kinds.items():
@@ -227,7 +206,6 @@ class Blocklists:
                         self._by_site.setdefault(name, []).append(rule)
 
     def rules_for(self, page_host: str) -> list[tuple[str, bool, bool, bool]]:
-        """(host, harmful, allow, other sites only): the rules that hold on this page alone."""
         names = set(suffixes(page_host.rstrip(".").lower()))
         found = {rule for name in names for rule in self._by_site.get(name, ())}
         return sorted(
@@ -235,14 +213,12 @@ class Blocklists:
         )
 
     def harmful(self, host: str) -> bool:
-        """Whether a page of this host may not open."""
         host = host.rstrip(".").lower()
         blocked, allowed = self._kinds[True]
         names = (host,) if _is_ip(host) else tuple(suffixes(host))
         return not blocked.everywhere.isdisjoint(names) and allowed.everywhere.isdisjoint(names)
 
     def refuser(self, page_host: str, ads: bool, harmful: bool) -> Callable[[str], bool]:
-        """Whether this page may not load from a host: `listed` in routes/browser_blocking.py."""
         rules = self.rules_for(page_host)
         own = _site(page_host.rstrip(".").lower())
 
@@ -312,7 +288,6 @@ def _download(source: Source) -> bool:
 
 
 def _save(path: Path, text: str) -> None:
-    """Renamed into place, so a cut-off write is never read as the list."""
     partial = None
     try:
         path.parent.mkdir(parents = True, exist_ok = True)
@@ -362,7 +337,6 @@ def _refresh() -> None:
                 _asked_at[source.file] = time.monotonic()
             with ThreadPoolExecutor(len(due)) as pool:
                 asked = [pool.submit(_download, source) for source in due]
-                # A server that does not answer must not hold back the others' lists.
                 quick, slow = wait(asked, timeout = _FIRST_LISTS_S)
                 if any(done.result() for done in quick):
                     _publish()
@@ -378,7 +352,6 @@ def _refresh() -> None:
 
 
 def prepare() -> None:
-    """Reads the lists, and downloads what is missing or old, without holding up the caller."""
     global _refreshing
     with _lock:
         if _refreshing or not any(map(_due, SOURCES)):
@@ -390,7 +363,6 @@ def prepare() -> None:
 
 
 def current() -> Optional[Blocklists]:
-    """The lists, after at most a short wait for the first ones; None while there are none."""
     prepare()
     if _current is None:
         _ready.wait(_FIRST_LISTS_S + 0.5)

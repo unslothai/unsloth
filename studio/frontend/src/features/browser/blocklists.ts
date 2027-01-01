@@ -5,12 +5,10 @@ import { authFetch } from "@/features/auth";
 import { isTauri } from "@/lib/api-base";
 import { useBrowserPrefsStore } from "./prefs-store";
 
-/** Packed host keys (utils/browser_blocklists.py), read by the page frame alone. */
 type PackedList = { all: string; elsewhere: string; allowed: string };
 type Blocklists = { version: string; ads?: PackedList; harmful?: PackedList };
 type PageRules = { version: string; rules: unknown[] };
 
-/** What a page's frame refuses. */
 export type PageBlock = { lists: { ads?: PackedList; harmful?: PackedList }; rules: unknown[] };
 
 let held: Blocklists | null = null;

@@ -93,14 +93,12 @@ const COSMETIC_ONLY: [&str; 8] = [
     "genericblock",
 ];
 
-// Fox News, TechCrunch and others cover the page with "Disable your adblocker" when these hosts are refused. The ad
-// servers that fill them stay refused.
+// Sites show "Disable your adblocker" when these are refused, so they are allowed; the ads that fill them stay refused.
 const BAIT: [&str; 2] = ["tpc.googlesyndication.com", "img.3lift.com"];
 
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
-// EasyList's rule for the loaders (html-load.com) that Tom's Guide, PC Gamer and others start with: only their own
-// pages are ads. Without the loader the page is replaced by "Please allow ads on this site".
+// Page-only rules are skipped: blocking their loaders (html-load.com) replaces the page with "Please allow ads on this site".
 const PAGES_ONLY: [&str; 2] = ["document", "popup"];
 
 #[derive(Default, PartialEq)]
