@@ -61589,14 +61589,24 @@ class LlamaCppBackend:
                                         - _metal_media_unallocated_mib
                                         - math.ceil(_apple_idle_models_bytes() / _mib)
                                     )
+                                    _long_point = self._ctx_checkpoint_bytes(
+                                        cache_type_kv,
+                                        swa_full = swa_full,
+                                        flash_attn = planned_flash_attn,
+                                    )
                                     _long_saved = (
-                                        self._ctx_checkpoint_bytes(
-                                            cache_type_kv,
-                                            swa_full = swa_full,
-                                            flash_attn = planned_flash_attn,
-                                        )
+                                        _long_point
                                         * n_parallel
-                                        * _ctx_checkpoints_for_final_slots()
+                                        * effective_ctx_checkpoints_for_caps(
+                                            server_caps,
+                                            extra_args,
+                                            ctx_checkpoints,
+                                            per_checkpoint_bytes = _long_point,
+                                            n_parallel = n_parallel,
+                                            total_host_bytes = (self._host_memory_capacity_mib() or 0)
+                                            * _mib
+                                            or None,
+                                        )
                                     )
                                     _long_budget = min(
                                         _apple_resident_budget_mib,
