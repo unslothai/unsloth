@@ -51,7 +51,6 @@ SDXL_LIKE = {
 @pytest.fixture
 def no_overrides(monkeypatch):
     import core.inference.diffusion_comfy_components as comps
-
     monkeypatch.setattr(comps, "active_component_overrides", lambda: None)
 
 
@@ -250,9 +249,7 @@ def test_small_cards_place_sdxl_the_same_with_the_split(monkeypatch, gib, calibr
     """With the new SDXL resident tier disabled (or uncalibrated), the split leaves small-card placement
     identical to before; with it enabled on 8-12 GiB calibrated NVIDIA cards, Auto/Fast keep U-Net + VAE resident."""
     act = calibrated_image_activation("sdxl") if calibrated else None
-    target = types.SimpleNamespace(
-        device = "cuda", backend = "cuda", supports_model_cpu_offload = True
-    )
+    target = types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True)
     memory = DeviceMemory("cuda", "cuda", "discrete_vram", gib * 1024 - 1_229, gib * 1024)
 
     def place(companion, te):

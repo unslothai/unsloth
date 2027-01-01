@@ -1063,7 +1063,11 @@ def test_resident_unet_second_encoder_failure_unwinds_and_falls_back_to_model_of
 
     unwound = []
 
-    def fake_unwind(pipe, snapshots, logger = None):
+    def fake_unwind(
+        pipe,
+        snapshots,
+        logger = None,
+    ):
         unwound.append([m for m, _ in snapshots])
         return True
 

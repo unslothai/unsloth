@@ -4825,7 +4825,6 @@ def calibrated_slack_applies(memory: Any, target: Any = None) -> bool:
         return False
     try:
         import torch
-
         if getattr(getattr(torch, "version", None), "hip", None) is not None:
             return False
     except Exception:  # noqa: BLE001 - pure-python tests without torch
@@ -4924,11 +4923,7 @@ def _calibrated_faster_tier(
                 False,
                 "measured activations fit resident; the U-Net's only other tier uploads every component per call",
             )
-        if (
-            unet_slack_mib is not None
-            and device_free_mib is not None
-            and policy != OFFLOAD_NONE
-        ):
+        if unet_slack_mib is not None and device_free_mib is not None and policy != OFFLOAD_NONE:
             tier = _calibrated_unet_tier(
                 act,
                 free_mib = int(device_free_mib),
@@ -10147,7 +10142,10 @@ def apply_memory_plan(
         }
         if not bool(getattr(plan, "stream_transformer", True)):
             group_kwargs["stream_transformer"] = False
-            if getattr(pipe, "transformer", None) is None and getattr(pipe, "unet", None) is not None:
+            if (
+                getattr(pipe, "transformer", None) is None
+                and getattr(pipe, "unet", None) is not None
+            ):
                 # Resident U-Net beside streamed encoders: name the U-Net denoiser so group offload
                 # applies instead of looking for a missing transformer and falling back to model offload.
                 group_kwargs["denoiser"] = "unet"
@@ -10643,7 +10641,11 @@ def _enable_vae_saver(pipe: Any, pipe_method: str, vae_method: str, logger: Any)
     return False
 
 
-def apply_measured_vae_tile(pipe: Any, plan: Any, logger: Any = None) -> Optional[int]:
+def apply_measured_vae_tile(
+    pipe: Any,
+    plan: Any,
+    logger: Any = None,
+) -> Optional[int]:
     """Shrink the VAE tile size to ``MEASURED_VAE_TILE_SIDE_KEY`` when a calibrated tiled plan requests it.
 
     Only ever shrinks (never enlarges an already smaller tile), preserves the VAE's sample/latent ratio,
