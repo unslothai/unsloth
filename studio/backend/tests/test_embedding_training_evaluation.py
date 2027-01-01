@@ -774,6 +774,7 @@ def test_columns_that_are_not_clear_stop_the_run(run_embedding, tmp_path, text, 
         "question,answer,Unnamed: 2\nA,B,C\nD,E,F\n",
         "text1,text2,text3,label\nA,B,x,0\nC,D,y,1\n",
         "question,answer,hard_negative\nA,4,x\nB,7,y\n",
+        "en,id,hard_negative\ncat,kucing,anjing\ndog,anjing,kucing\n",
         "en,id,hard_negative\ngood day,selamat siang,x\nthanks,terima kasih,y\n",
         "covid,valid,paid\nA,B,x\nC,D,y\n",
     ],
@@ -818,3 +819,13 @@ def test_the_evaluation_file_uses_the_columns_that_train(run_embedding, tmp_path
     evaluation.write_text("text1,text2,is_duplicate\nE,F,0\nG,H,1\n")
     with pytest.raises(AssertionError, match = "In the evaluation data: The 'is_duplicate' column"):
         run_embedding(**settings)
+
+
+def test_hard_negatives_of_the_evaluation_file_stay(run_embedding, tmp_path):
+    train, evaluation = tmp_path / "train.csv", tmp_path / "eval.csv"
+    train.write_text("anchor,positive\nA,B\nC,D\n")
+    evaluation.write_text("id,anchor,positive,negative\n1,E,F,x\n2,G,H,y\n")
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(train)], local_eval_datasets = [str(evaluation)], eval_steps = 0.5
+    )
+    assert trainer["eval_dataset"].column_names == ["anchor", "positive", "negative"]

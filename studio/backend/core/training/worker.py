@@ -6595,9 +6595,10 @@ def _embedding_columns(dataset):
         if name in numbers and name != score and not _NEGATIVE_COLUMN.fullmatch(name)
     ]
     texts = [name for name in used if name != score and name not in numbers]
-    if len(texts) + len(numbers) < 2:
+    pair = [name for name in texts if not _NEGATIVE_COLUMN.fullmatch(name)]
+    if len(pair) + len(numbers) < 2:
         return dataset, []
-    if len([name for name in texts if not _NEGATIVE_COLUMN.fullmatch(name)]) >= 2:
+    if len(pair) >= 2:
         if numbers and not score:
             raise ValueError(
                 f"The '{numbers[0]}' column holds no texts. Name it 'score' if it holds numbers that "
@@ -6621,9 +6622,8 @@ def _embedding_columns(dataset):
 
 
 def _embedding_eval_columns(eval_dataset, dataset):
-    names, eval_names = set(dataset.column_names), set(eval_dataset.column_names)
-    scores = set(_EMBEDDING_SCORE_COLUMNS)
-    if names <= eval_names and (names & scores or not eval_names & scores):
+    names = set(dataset.column_names)
+    if names <= set(eval_dataset.column_names) and names & set(_EMBEDDING_SCORE_COLUMNS):
         return eval_dataset.select_columns(dataset.column_names)
     try:
         return _embedding_columns(eval_dataset)[0]
