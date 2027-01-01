@@ -79,7 +79,6 @@ def test_metadata_lookups_never_initialise_torch_cuda(host):
 
 
 def test_without_pytorch_the_driver_names_the_shared_card(host, monkeypatch):
-    """An install for GGUF models only on a Spark: its card would count as one with its own memory."""
     monkeypatch.setitem(sys.modules, "torch", None)
     monkeypatch.setattr(sys, "platform", "darwin")
     assert LlamaCppBackend._integrated_cuda_gpu_ids() == set() and host.queries == []
@@ -93,7 +92,6 @@ def test_without_pytorch_the_driver_names_the_shared_card(host, monkeypatch):
 
 @pytest.mark.parametrize("build", ["absent", "cpu"])
 def test_a_lone_spark_without_cuda_pytorch_is_all_shared(host, monkeypatch, build):
-    """No GPU is named when a model is too big to place; the RAM guard must still see the shared card."""
     if build == "absent":
         monkeypatch.setitem(sys.modules, "torch", None)
     else:

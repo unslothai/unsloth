@@ -36486,13 +36486,12 @@ class LlamaCppBackend:
 
     @staticmethod
     def _cuda_may_be_asked() -> bool:
-        """PyTorch sees a CUDA card, or is absent or built without CUDA: then the driver alone knows."""
         try:
             torch = _torch_facts()
         except (ImportError, OSError):
             return sys.platform != "darwin"
         if LlamaCppBackend._torch_is_rocm(torch):
-            return False  # ROCm reuses torch.cuda.*
+            return False
         if hasattr(torch, "cuda") and torch.cuda.is_available():
             return True
         return sys.platform != "darwin" and getattr(torch.version, "cuda", "") is None
