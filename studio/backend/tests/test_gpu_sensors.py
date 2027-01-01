@@ -93,10 +93,7 @@ def test_linux_card_reads_pcie_link_gen_and_width_from_sysfs(linux):
         },
         [],
     )
-    assert gpu_sensors.linux_card("0000:0d:00.0") == {
-        "pcie_link_gen": 5,
-        "pcie_link_width": 8,
-    }
+    assert gpu_sensors.linux_card("0000:0d:00.0") == {"pcie_link_gen": 5, "pcie_link_width": 8}
 
 
 @posix_only
