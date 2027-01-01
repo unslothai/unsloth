@@ -281,16 +281,19 @@ def _aged(release: dict, published, asset) -> dict:
 @pytest.mark.parametrize(
     "published, asset, moves",
     [
-        (_days_ago(3.1), _days_ago(3.1), True),
-        (_days_ago(2.9), _days_ago(2.9), False),
+        # Days, not dates: a date in the test's name differs between two workers of one run.
+        (3.1, 3.1, True),
+        (2.9, 2.9, False),
         # Files of an old release replaced a moment ago.
-        (_days_ago(30), _days_ago(0.1), False),
-        (None, _days_ago(30), False),
-        (_days_ago(30), None, False),
+        (30, 0.1, False),
+        (None, 30, False),
+        (30, None, False),
     ],
+    ids = ["old", "too-young", "files-replaced", "no-release-date", "no-file-date"],
 )
 def test_a_release_moves_the_pin_after_three_days_without_a_change(published, asset, moves):
     pins, waiting = lp.load_pins(), []
+    published, asset = (None if days is None else _days_ago(days) for days in (published, asset))
     release = _aged(_releases("v1.0.0", NEW_FLM)("ROCm/FastFlowLM")[0], published, asset)
     new, changes = up.update_pins(
         pins, lambda _repo: [release], _hasher, only = "fastflowlm", waiting = waiting

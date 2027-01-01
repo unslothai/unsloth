@@ -1228,7 +1228,11 @@ def _close(
         for key, value in got[kind].items():
             atol = state_atol if kind == "state" else 1e-6
             torch.testing.assert_close(
-                value, want[kind][key], rtol = rel * 10, atol = atol, msg = f"{what} {kind} {key}"
+                value,
+                want[kind][key],
+                rtol = rel * 10,
+                atol = atol,
+                msg = lambda found, at = f"{what} {kind} {key}": f"{at}\n{found}",
             )
 
 
@@ -1689,7 +1693,8 @@ def test_moe_with_router_aux_loss_under_ddp_matches_per_micro_batch(env):
     for rank, res in enumerate(results):
         assert "error" not in res, (rank, res.get("trace"))
         assert res["output_router_logits"]
-        _close(res, ref, what = (env, rank))
+        # Losses and gradients keep their limits. Adam turns a gradient noise of 2e-9 into 1e-6 of a weight here (lr 1e-2).
+        _close(res, ref, what = (env, rank), state_atol = 1e-5)
 
 
 # LoRA experts under cp are eager only: compiled, they recompile more than one process.
@@ -1713,6 +1718,12 @@ def test_moe_block_compile_under_cp_is_compile_clean(mode):
         _close(res, ref, what = ("qwen3_moe cp2 compiled", mode, rank), state_atol = atol)
 
 
+def _trl_sets_the_router_loss():
+    """TRL < 1.6 adds the loss only when the model's config has output_router_logits."""
+    from trl import SFTConfig
+    return "router_aux_loss_coef" in SFTConfig.__dataclass_fields__
+
+
 @pytest.mark.parametrize(
     "config_flag", [True, False], ids = ["output_router_logits", "trl_default_coef"]
 )
@@ -1732,6 +1743,11 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
             assert (
                 "per-expert modules" in error and "pip install -U transformers, or drop cp" in error
             ), error or res["losses"]
+            continue
+        if not config_flag and not _trl_sets_the_router_loss():
+            assert (
+                not error and res["losses"]
+            ), error  # nobody asked for the loss: nothing to refuse
             continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]
