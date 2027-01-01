@@ -560,33 +560,6 @@ def _as_free_as_before(trainer, state, moved):
     return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
 
 
-@contextlib.contextmanager
-def _moved_layers_back_for_eval(trainer, batches):
-    """An evaluation gains nothing from the larger batch: copies of the moved layers wait on the GPU, not in RAM."""
-    state = trainer.__dict__.get(_STATE) or {}
-    swapper = state.get("swapper")
-    moved = None if swapper is None else swapper.__dict__.get(_MOVED)
-    there = 0
-    # One batch copies these layers once anyway.
-    if moved is not None and "moved" in state and batches > 1:
-        try:
-            _empty_cache()
-            if _as_free_as_before(trainer, state, moved):
-                blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
-                for i in moved["layers"]:
-                    for device, nbytes in blocks[i].sizes.items():
-                        room[device] = room.get(device, 0) + nbytes
-                there = swapper.promote_host_to_vram(room, reversible = True)[0]
-        except Exception as error:
-            _say(f"offload_layers evaluates with all of its layers in host RAM ({error}).")
-    try:
-        yield
-    finally:
-        if there:
-            swapper.demote_host_promotions(reversible = True)
-            _empty_cache()
-
-
 def _out_of_the_swap_again(trainer, state, moved):
     """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
     swapper, layers = state["swapper"], state["layers"]
@@ -796,6 +769,8 @@ def _layers_back_for_apart(trainer, state):
     """Measured after the larger batch: host layers return to the card as far as its need leaves room."""
     plan, size = state.pop("planned", (None, 1))
     _empty_cache()
+    with contextlib.suppress(Exception):
+        _pinned_memory_again()
     if plan is None:
         return
     plan["tokens"] //= size
@@ -937,6 +912,7 @@ def _apart_again(trainer, state, step, model):
         getattr(state["swapper"], "reset", None),
         kept_outputs,
         _checkpoint_buffers_again if step.get("full") else None,
+        _pinned_memory_again if step.get("full") else None,
         _empty_cache,
         peaks,
     )
@@ -947,6 +923,18 @@ def _apart_again(trainer, state, step, model):
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+
+
+def _pinned_memory_again():
+    """torch keeps the joined batch's page-locked copies of layer inputs, but the smaller batches ask for other sizes."""
+    saved = sys.modules.get("unsloth_zoo.saved_attention")
+    if saved is not None:
+        saved.release_saved_attention_host_pool()
+    empty = getattr(torch._C, "_host_emptyCache", None)
+    if empty is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+        # A block whose copy still runs would stay.
+        torch.cuda.synchronize()
+        empty()
 
 
 def _checkpoint_buffers_again():
@@ -1213,16 +1201,6 @@ def patch_merged_accumulation(Trainer):
     get_batch_samples = Trainer.get_batch_samples
     training_step = Trainer.training_step
     train = Trainer.train
-    evaluation_loop = Trainer.evaluation_loop
-
-    @functools.wraps(evaluation_loop)
-    def _evaluation_loop(self, dataloader, *args, **kwargs):
-        try:
-            batches = len(dataloader)
-        except TypeError:  # an IterableDataset has no length
-            batches = 2
-        with _moved_layers_back_for_eval(self, batches):
-            return evaluation_loop(self, dataloader, *args, **kwargs)
 
     @functools.wraps(train)
     def _train(self, *args, **kwargs):
@@ -1266,4 +1244,3 @@ def patch_merged_accumulation(Trainer):
     Trainer.get_batch_samples = _get_batch_samples
     Trainer.training_step = _training_step
     Trainer.train = _train
-    Trainer.evaluation_loop = _evaluation_loop
