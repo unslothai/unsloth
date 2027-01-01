@@ -22557,6 +22557,35 @@ def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_launch(cmd, env)
 
 
+# Inkling 2 starts with room for two chats of 20,480 tokens each, so most chats never make the chat memory grow.
+_INKLING2_16GB_LEND_CELLS = 2 * _KV_LEND_CELLS
+
+
+def _inkling2_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launch that was timed: UD-Q3_K_XL with the DSpark drafter, two chats and 8-bit K/V. Linux keeps
+    1,536 MiB less free there, which was not measured with lent memory."""
+    return (
+        _is_measured_file(last_flag_text(cmd, ("-m", "--model")), "inkling-2-mini-ud-q3_k_xl")
+        and _x86_64_windows()
+        and _argv_moe_cache_auto(cmd)
+        and _kv_lend_keep_pinned_launch(cmd, env)
+        and int(
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+            or env.get("LLAMA_ARG_CTX_SIZE")
+            or 0
+        )
+        >= 2 * _INKLING2_16GB_LEND_CELLS
+        and fit_is_effectively_on(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _kv_unified_from_args(cmd, env = env)
+        and _extra_args_n_ubatch(cmd, env) in (None, 512)
+        and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
+    )
+
+
 def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
 
@@ -25935,6 +25964,23 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = _KV_LEND_KEEP_SETS,
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    # Inkling 2 on a 16 GB card under Windows, which takes a part of it. With more free the whole model fits.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_16gb_lends,
+        value = str(_INKLING2_16GB_LEND_CELLS),
+        free_mib = _FREE_MIB_16_HELD,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (
+            *(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
+            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_CELLS)),
+        ),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+        cuda_sms = frozenset({120}),  # RTX 40 was not measured under Windows
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -31370,6 +31416,7 @@ class LlamaCppBackend:
         self._inkling2_seqs: bool = False
         self._inkling2_one_slot: bool = False
         self._inkling2_12gb_is_auto: bool = False
+        self._inkling2_16gb_is_auto: bool = False
         self._inkling2_12gb_lent: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
@@ -55496,6 +55543,13 @@ class LlamaCppBackend:
                 and "Laptop" not in (_pin_cuda_name() or "Laptop")
             ):
                 rows = tuple(r for r in rows if r.when is not _inkling2_12gb_lends)
+            if not (
+                getattr(self, "_inkling2_16gb_is_auto", False)
+                and len(_total) == 1
+                and 15 * 1024 < _total[0] <= 17 * 1024
+                and "Laptop" not in (_pin_cuda_name() or "Laptop")
+            ):
+                rows = tuple(r for r in rows if r.when is not _inkling2_16gb_lends)
         if _arch in _INKLING2_ARCHS and getattr(self, "_kv_type_picked", False):
             # A picked f16 is not in the command.
             autos_f16 = (
@@ -55752,7 +55806,9 @@ class LlamaCppBackend:
             table_in_ram = functools.partial(self._lookup_table_in_ram, cmd, env),
             cuda_name = _pin_cuda_name,
         )
-        if "LLAMA_KV_LEND" in _set and any(r.when is _inkling2_12gb_lends for r in rows):
+        if "LLAMA_KV_LEND" in _set and any(
+            r.when in (_inkling2_12gb_lends, _inkling2_16gb_lends) for r in rows
+        ):
             self._inkling2_12gb_lent = _arch in _INKLING2_ARCHS
         if (
             getattr(self, "_nemochonk_rocm_cache", False)
@@ -56404,7 +56460,8 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
-        self._inkling2_12gb_is_auto = False  # this start follows one that failed
+        # This start follows one that failed.
+        self._inkling2_12gb_is_auto = self._inkling2_16gb_is_auto = False
         _pin_env = self._pin_opt_in_spawn_env(
             cmd, env, child_gpu_physical_ids, user_args = user_args, room_used = room_used
         )
@@ -57999,12 +58056,13 @@ class LlamaCppBackend:
                 and launch_set_by_hand(intent, os.environ, beside = ("UNSLOTH_MOE_PROMPT_JOIN",))
             )
             self._inkling2_12gb_lent = False
-            self._inkling2_12gb_is_auto = not (
-                launch_set_by_hand(
-                    intent, os.environ, own = {"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1}
+            self._inkling2_12gb_is_auto, self._inkling2_16gb_is_auto = (
+                not (
+                    launch_set_by_hand(intent, os.environ, own = own)
+                    or load_tuning.INKLING_8GB.switch in os.environ
+                    or self._gpu_oom_headroom_mib(intent)
                 )
-                or load_tuning.INKLING_8GB.switch in os.environ
-                or self._gpu_oom_headroom_mib(intent)
+                for own in ({"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1}, {"n_parallel": 2})
             )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
@@ -76591,7 +76649,7 @@ class LlamaCppBackend:
                             # Retries of an Auto launch may change the context, which here is the user's.
                             raise _as_auto.again(tries = ())
                         if label or _spawn_attempt:
-                            self._inkling2_12gb_is_auto = False
+                            self._inkling2_12gb_is_auto = self._inkling2_16gb_is_auto = False
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we overwrite it (#5161).
