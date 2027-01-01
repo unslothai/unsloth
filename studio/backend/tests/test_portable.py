@@ -344,6 +344,10 @@ def test_the_saved_folders_of_the_desktop_app_follow_a_copy(build, tmp_path, mon
     assert last == str(after.data / "kept é")
 
 
+@pytest.mark.skipif(
+    not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "this Python cannot load sqlite-vec",
+)
 @pytest.mark.parametrize("same_path", [False, True])
 def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch, same_path):
     """A copy has new inodes, as after a move to another disk or computer."""
