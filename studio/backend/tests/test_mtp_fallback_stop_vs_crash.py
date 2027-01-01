@@ -214,6 +214,22 @@ def test_a_memory_crash_gives_up_the_drafter_or_context_not_both(monkeypatch, st
     assert b._spec_fallback_reason == "runtime_error"
 
 
+def test_an_unload_during_the_planning_stops_the_reload_without_the_drafter(monkeypatch):
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._gpu_oom_process = proc
+    loads = []
+
+    def load_model(intent):
+        loads.append(intent)
+        b._cancel_event.set()
+        raise _ReloadWithoutDrafter([], {}, 0)
+
+    monkeypatch.setattr(b, "load_model", load_model)
+    assert b._respawn_if_dead() is False
+    assert len(loads) == 1
+
+
 @pytest.mark.parametrize(
     "restart, costs",
     [

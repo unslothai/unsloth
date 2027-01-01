@@ -85586,6 +85586,12 @@ class LlamaCppBackend:
                         with _automatic_recovery_load():
                             started = bool(self.load_model(intent))
                     except _ReloadWithoutDrafter:
+                        # load_model clears the cancel, so an unload during the planning would be lost.
+                        if self._cancel_event.is_set() or self._unload_epoch != epoch:
+                            logger.info(
+                                "Respawn stopped: the model was unloaded during the planning."
+                            )
+                            return False
                         logger.info(
                             "No restart with the drafter frees enough memory: reloading without it "
                             "at the served context."
