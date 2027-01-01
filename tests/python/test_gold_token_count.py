@@ -132,11 +132,30 @@ def test_a_short_prompt_beside_a_long_one_keeps_its_whole_answer():
     assert "prompt_lengths" in cut
     rows = _rows()
     batch = {k: torch.cat([r[k] for r in rows]) for k in ("labels", "value")}
-    batch["prompts"] = torch.zeros(
-        4, 8, dtype = torch.long
-    )  # the longest prompt has an answer of one token
+    batch["prompts"] = torch.zeros(4, 8, dtype = torch.long)
     loss = _trainer(source = cut).compute_loss(1.0, batch, num_items_in_batch = torch.tensor(13))
     torch.testing.assert_close(loss, _mean(rows))
+
+
+def test_generate_labels_only_the_answers_of_left_padded_prompts():
+    source = inspect.getsource(gold.GOLDTrainer.generate_on_policy_outputs)
+    ns = dict(vars(gold))
+    exec("class T:\n" + rl.gold_trainer_on_policy_labels("generate_on_policy_outputs", source), ns)
+    trainer = ns["T"]()
+    trainer.use_transformers_paged = False
+    trainer._build_sequence_batch = getattr(gold.GOLDTrainer, "_build_sequence_batch", None)
+    trainer.processing_class = types.SimpleNamespace(
+        pad_token_id = 0, decode = lambda ids, **kwargs: list(ids)
+    )
+    prompts = torch.tensor([[0, 0, 0, 5], [1, 2, 3, 4]])
+    written = torch.cat([prompts, torch.tensor([[6, 7], [8, 9]])], 1)
+    model = types.SimpleNamespace(
+        generate = lambda **kwargs: types.SimpleNamespace(sequences = written)
+    )
+    inputs = {"prompts": prompts, "prompt_attention_mask": (prompts != 0).long()}
+    _, _, labels, asked, answers = trainer.generate_on_policy_outputs(model, inputs, None)
+    assert labels.tolist() == [[-100] * 4 + [6, 7], [-100] * 4 + [8, 9]]
+    assert asked == [[5], [1, 2, 3, 4]] and answers == [[6, 7], [8, 9]]
 
 
 def test_a_trl_without_compute_loss_keeps_its_own_code():

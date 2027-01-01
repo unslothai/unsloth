@@ -12622,7 +12622,7 @@ def gold_trainer_compute_loss(function_name, function):
     # TRL < 1.7 cuts every row at the longest prompt: the others lose the first tokens of a longer answer.
     renamed = renamed.replace(
         'prompt_lengths = inputs["prompts"].shape[1]',
-        "prompt_lengths = 1  # the labels mask the prompts",
+        'prompt_lengths = max(1, int((inputs["labels"] != -100).any(0).int().argmax()))',
     )
     indent = re.search(r"^([ \t]*)def compute_loss\(", function, flags = re.MULTILINE).group(1)
     wrapper = textwrap.indent(
@@ -12639,7 +12639,26 @@ def gold_trainer_compute_loss(function_name, function):
     return wrapper + "\n" + renamed
 
 
+def gold_trainer_on_policy_labels(function_name, function):
+    """TRL < 1.0 counts a left-padded prompt without its padding: a short prompt's tokens become labels."""
+    if (
+        function_name != "generate_on_policy_outputs"
+        or "prompt_lengths = prompt_mask.sum(dim=1)" not in function
+    ):
+        return function
+    return re.sub(
+        r"^([ \t]*)new_input_ids = generated_tokens\n",
+        r"\1if not self.use_transformers_paged:\n"
+        r'\1    prompt_lengths = torch.full_like(prompt_lengths, inputs["prompts"].shape[1])\n'
+        r"\g<0>",
+        function,
+        count = 1,
+        flags = re.MULTILINE,
+    )
+
+
 RL_FUNCTIONS["gold_trainer"].append(gold_trainer_compute_loss)
+RL_FUNCTIONS["gold_trainer"].append(gold_trainer_on_policy_labels)
 RL_PRE_ITEMS["gold_trainer"].append(inspect.getsource(_unsloth_gold_share))
 
 
