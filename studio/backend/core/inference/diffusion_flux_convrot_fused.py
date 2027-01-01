@@ -211,8 +211,6 @@ def drop_unread_qkv(modules: Any) -> int:
             if _QKV_ATTR in m.__dict__ and _int8_attention_route(m):
                 del m.__dict__[_QKV_ATTR]
                 dropped += 1
-            # The block's fused kernels hold the same rows, and join them per call when they are gone.
-            m.__dict__.pop(_step.REC_QKV, None)
     return dropped
 
 
