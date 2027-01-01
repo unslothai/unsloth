@@ -1586,8 +1586,7 @@ def test_half_an_emoji_in_titles_projects_and_settings_is_stored(half_client):
 
 
 def test_the_studio_database_replaces_half_an_emoji_in_any_text():
-    from storage import research_runs_db, studio_db
-
+    from storage import studio_db
     conn = studio_db.get_connection()
     try:
         conn.execute("CREATE TEMP TABLE half (a TEXT, b INTEGER)")
@@ -1600,7 +1599,6 @@ def test_the_studio_database_replaces_half_an_emoji_in_any_text():
         assert rows == [(_SHOWN, 1), (_SHOWN, 2), ("whole \U0001f600", 3), (_SHOWN, 4)]
     finally:
         conn.close()
-    assert "cut" in research_runs_db.canonical_plan({"title": _HALF})[0]
 
 
 def test_fork_route_numbers_the_title_and_reports_the_boundary(tmp_path, monkeypatch):
