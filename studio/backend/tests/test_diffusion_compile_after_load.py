@@ -991,7 +991,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     "arch, engaged, facts, mode",
     [
         ("gfx1151", "int8", {}, "compile"),
-        ("gfx1201", "int8", {}, None),
+        ("gfx1100", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
         ("gfx1151", "int8", {"resident": False}, None),
@@ -1016,6 +1016,35 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
     monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
     assert tq.rdna_compiles_after_load(target, engaged) is False
+
+
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+@pytest.mark.parametrize(
+    "engaged, facts, mode",
+    [
+        ("int8", {}, "compile"),
+        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),  # 16 GB cards
+        ("int8", {"resident": False}, None),  # a streamed denoiser was not measured
+        ("fp8", {}, None),
+        (None, {}, None),
+        ("int8", {"compiled": False}, None),
+        ("int8", {"background": True}, None),
+    ],
+)
+def test_rx_9000_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) == mode
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: "gfx1151")
+    if facts.get("denoiser_resident"):
+        assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
 
 
 @pytest.mark.parametrize(
