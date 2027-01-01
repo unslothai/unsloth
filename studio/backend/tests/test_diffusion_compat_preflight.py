@@ -729,7 +729,15 @@ def test_the_load_refuses_before_prefetching_or_unloading_anything(monkeypatch, 
 from core.inference.diffusion_families import _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS  # noqa: E402
 
 
-def test_the_native_encoder_follows_the_header_over_the_filename():
+@pytest.fixture
+def pc_with_64_gb(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_small_host.host_ram_mib", lambda *_a, **_k: (64 * 1024, None)
+    )
+
+
+def test_the_native_encoder_follows_the_header_over_the_filename(pc_with_64_gb):
     fam = detect_family("unsloth/FLUX.2-klein-4B-GGUF")
     assert fam is not None and fam.name == "flux.2-klein"
 
@@ -754,7 +762,7 @@ def test_the_header_also_overrides_a_misleading_9b_filename():
     assert picked == fam.sd_cpp_text_encoders
 
 
-def test_an_unmapped_or_absent_inner_dim_keeps_the_filename_rule():
+def test_an_unmapped_or_absent_inner_dim_keeps_the_filename_rule(pc_with_64_gb):
     fam = detect_family("unsloth/FLUX.2-klein-9B-GGUF")
     assert fam is not None
     nine_b = sd_cpp_text_encoders_for(fam, "unsloth/FLUX.2-klein-9B-GGUF", "klein-9b.gguf")
