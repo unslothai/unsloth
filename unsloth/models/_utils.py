@@ -17610,7 +17610,7 @@ def _layer_devices(layers):
                 ),
                 None,
             )
-            if device is None:
+            if device is None and any("_unsloth_fp8_lora" in m.__dict__ for m in layer.modules()):
                 from ._int8_lora_offload import gpu_of_codes
                 device = gpu_of_codes(layer)
         if device is not None and device.type == "cuda":
