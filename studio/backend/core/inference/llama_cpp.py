@@ -23029,9 +23029,18 @@ def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> b
     )
 
 
-def _cpu_misses_beside_pinned_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+# Model file mapped, RTX 3080 Ti. Without the CPU, 12 real cores with AVX-512 VNNI (Ryzen 9 7900X) write 0.79x in a
+# chat and 0.97x to 1.01x elsewhere, 6 cores without it (Xeon Gold 6128) 1.06x to 1.24x. Prompts gain on both.
+_CPU_MISSES_MAPPED_MIN_CORES = 12
+
+
+def _cpu_misses_pay_on_12gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """With it llama.cpp leaves the experts of a mapped model file unpinned, so every upload to the card gets slower."""
-    return _argv_loads_pinned(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
+    return _cpu_misses_not_set_by_user(cmd, env) and (
+        _argv_loads_pinned(cmd, env)
+        or _cpu_has_avx512_vnni()
+        and _cpu_free_for_moe_misses(_CPU_MISSES_MAPPED_MIN_CORES)
+    )
 
 
 def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -28255,7 +28264,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN_LAYER", _CUDA_CACHE_ASSIGN_QUICK_ENV),
-        when = _cpu_misses_beside_pinned_experts,
+        when = _cpu_misses_pay_on_12gb,
         host = lambda: _cpu_free_for_moe_misses(_QWEN4_12GB_MISS_MIN_CORES),
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),

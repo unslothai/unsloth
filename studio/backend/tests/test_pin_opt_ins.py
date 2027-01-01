@@ -7198,13 +7198,27 @@ def test_experts_of_a_mapped_file_are_uploaded_not_computed(tmp_path, linux, x86
     libs = {"libllama.so.1.1.1": (MISS, *MAPPED_SETS, *EXPERT_LIBS["libllama.so.1.1.1"])}
     libs["libggml-cuda.so"] = EXPERT_LIBS["libggml-cuda.so"]
     card = {"cuda_sm": 86, "gpu_free_mib": (11700,), "link_gbps": PCIE_3_X16}
-    monkeypatch.setattr(lc, "_cpu_free_for_moe_misses", lambda cores: True)
-    for mode in ([], ["--load-mode", "mmap"]):
+
+    def computed(
+        cores,
+        vnni,
+        mode = (),
+    ):
+        monkeypatch.setattr(lc, "_cpu_free_for_moe_misses", lambda least: least <= cores)
+        monkeypatch.setattr(lc, "_cpu_has_avx512_vnni", lambda: vnni)
         (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
         args, env = [*SMALL_RAM_CHAT, *mode], {**LENDS, **lends}
         _run(_build(at, libs), args, env, arch = "qwen4exp", **card)
         assert env.get(LAYER) == env.get("GGML_CUDA_CACHE_ASSIGN_QUICK") == "1", mode
-        assert MISS not in env and PROMOTE not in env, mode
+        assert (MISS in env) == (PROMOTE in env)
+        return MISS in env
+
+    for mode in ((), ("--load-mode", "mmap")):
+        assert not computed(6, False, mode), mode
+    assert not computed(12, False)
+    assert not computed(8, True)
+    # Writing on a fast processor is quicker with it.
+    assert computed(12, True) and computed(16, True, ("--load-mode", "mmap"))
 
 
 LEND_16 = [
