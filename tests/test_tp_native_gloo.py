@@ -427,6 +427,18 @@ def _case_mlp_dropout(rank, world, tmp, quantized):
     return out
 
 
+def _case_mlp_dropout_rank_seeds(rank, world, tmp, intermediate_size):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = _add_mlp_dropout(_qlora_model(False, intermediate_size = intermediate_size))
+    torch.manual_seed(rank)
+    tpn.apply_tensor_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
+    )
+    logits, grads, _, norms = _train(model, _batch(model), 2, tpn.tp_clip_grad_norm_)
+    return {"logits": logits, "grads": grads, "norms": norms}
+
+
 def _case_qlora_misaligned(rank, world, tmp):
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -1445,6 +1457,7 @@ CASES = {
     "qlora": _case_qlora,
     "qlora_misaligned": _case_qlora_misaligned,
     "mlp_dropout": _case_mlp_dropout,
+    "mlp_dropout_rank_seeds": _case_mlp_dropout_rank_seeds,
     "sharded_load": _case_sharded_load,
     "sharded_lora_init": _case_sharded_lora_init,
     "tp_fsdp2": _case_tp_fsdp2,
@@ -1619,6 +1632,12 @@ def test_tp2_mlp_dropout_between_column_and_row_matches_one_process(quantized):
             torch.testing.assert_close(grads[name], ref_grads[name], rtol = 1e-4, atol = 1e-6, msg = name)
         assert losses == pytest.approx(ref_losses, rel = 1e-5, abs = 1e-6)
         assert norms == pytest.approx(ref_norms, rel = 1e-5)
+
+
+@pytest.mark.parametrize("intermediate_size", [256, 192], ids = ["cut", "whole"])
+def test_tp2_mlp_dropout_draws_one_mask_on_every_rank(intermediate_size):
+    first, second = _spawn("mlp_dropout_rank_seeds", 2, intermediate_size = intermediate_size)
+    torch.testing.assert_close(first, second, rtol = 0, atol = 0)
 
 
 def test_tp4_gqa_matches_one_process():

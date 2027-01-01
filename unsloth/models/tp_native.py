@@ -311,7 +311,7 @@ class TPPlan:
     moe_sharded: list = dataclasses.field(default_factory = list)
     expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
-    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank, like the MoE blocks.
+    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank.
     whole_mlps: list = dataclasses.field(default_factory = list)
 
     @property
@@ -6302,6 +6302,7 @@ def apply_tensor_parallel(
         if region.head_params or region.child_params:
             # always_call drops the views on a raising forward too, such as a checkpoint early stop.
             module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
+    dropout_regions += sum(_region_dropout_p(region.module, model) for region in tp_plan.whole_mlps)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks come from each rank's own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
