@@ -39,19 +39,35 @@ def _compacted_at(thread_id: str) -> Optional[list]:
     return None
 
 
-def _lines(text: str) -> list[str]:
-    return [line.rstrip() for line in text.splitlines() if line.strip()]
+_HEADING = re.compile(r"\s*(#{1,6})\s")
 
 
-def _moved(before: dict[str, str], after: dict[str, str]) -> bool:
-    """Whether lines that stay are at another place, or there another number of times: the heading above a
-    line can say whom it is about, and a note of what came and went does not show that."""
+def _lines(text: str) -> list[tuple[tuple[str, ...], str]]:
+    """Every line with the headings that it stands under: they can say whom it is about."""
+    found, above = [], []
+    for line in text.splitlines():
+        if not (line := line.rstrip()):
+            continue
+        heading = _HEADING.match(line)
+        level = len(heading.group(1)) if heading else 7
+        above = [(at, title) for at, title in above if at < level]
+        found.append((tuple(title for _, title in above), line))
+        if heading:
+            above.append((level, line))
+    return found
+
+
+def _shown_by_note(before: dict[str, str], after: dict[str, str]) -> bool:
+    """Whether a note of what came and went tells it all: no line that stays is at another place or under other
+    headings, and none of the changed ones is too long for a note."""
     for name, text in after.items():
         old, new = _lines(before.get(name, "")), _lines(text)
-        both = set(old) & set(new)
-        if [line for line in old if line in both] != [line for line in new if line in both]:
-            return True
-    return False
+        both = {line for _, line in old} & {line for _, line in new}
+        if [item for item in old if item[1] in both] != [item for item in new if item[1] in both]:
+            return False
+        if any(len(line) > LINE_CHARS for _, line in (*old, *new) if line not in both):
+            return False
+    return True
 
 
 def _changes(before: dict[str, str], after: dict[str, str]) -> str:
@@ -60,8 +76,18 @@ def _changes(before: dict[str, str], after: dict[str, str]) -> str:
     for name, text in after.items():
         old, new = _lines(before.get(name, "")), _lines(text)
         for title, here, there in (("No longer in", old, new), ("Now in", new, old)):
-            if changed := [line[:LINE_CHARS] for line in here if line not in there]:
-                out += [f"{title} {name}:", *changed]
+            other = {line for _, line in there}
+            if not (changed := [item for item in here if item[1] not in other]):
+                continue
+            out.append(f"{title} {name}:")
+            under: tuple[str, ...] = ()
+            for headings, line in changed:
+                same = 0
+                while same < min(len(headings), len(under)) and headings[same] == under[same]:
+                    same += 1
+                out += headings[same:]
+                out.append(line)
+                under = (*headings, line) if _HEADING.match(line) else headings
     return "\n".join(out)
 
 
@@ -97,7 +123,7 @@ def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
         if view["told"] == now:
             return view["files"], ""
         note = _changes(view["told"], now)
-        if _moved(view["told"], now):
+        if not _shown_by_note(view["told"], now):
             view = None
     if view is None or view["key"] != key or len(note) > NOTE_CHARS:
         view, note = {"key": key, "files": now}, ""

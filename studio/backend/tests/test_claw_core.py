@@ -781,21 +781,39 @@ def test_a_discarded_retry_takes_its_conversation_along():
 PEOPLE = "# People\n\n## Alice\n- Lives in Berlin.\n\n## Bob\n- Lives in Oslo.\n"
 
 
+LONG = "- Notes: " + "word " * 80
+
+
 @pytest.mark.parametrize(
-    "changed, fresh, noted",
+    "changed, note",
     [
-        (PEOPLE.replace("Berlin", "x").replace("Oslo", "Berlin").replace("x", "Oslo"), True, False),
-        (PEOPLE + "- Lives in Berlin.\n", True, False),
-        (PEOPLE + "- Likes tea.\n", False, True),
-        (PEOPLE.replace("\n\n", "\n\n\n"), False, False),
+        # None: the files are shown anew, a note would not tell it.
+        (PEOPLE.replace("Berlin", "x").replace("Oslo", "Berlin").replace("x", "Oslo"), None),
+        (PEOPLE + "- Lives in Berlin.\n", None),
+        (PEOPLE.replace("- Lives in Oslo.", "\n## Eve\n- Lives in Oslo."), None),
+        (PEOPLE.replace("## Bob", "## Eve"), None),
+        (PEOPLE.replace("Oslo.", "Oslo.\n" + LONG + "changed"), None),
+        (PEOPLE.replace("\n\n", "\n\n\n"), ""),
+        (PEOPLE + "- Uses Linux.\n", "Now in MEMORY.md:\n# People\n## Bob\n- Uses Linux."),
+        (
+            PEOPLE.replace("Berlin.", "Berlin.\n- Uses Linux."),
+            "Now in MEMORY.md:\n# People\n## Alice\n- Uses Linux.",
+        ),
+        (
+            PEOPLE.replace("Berlin", "Rome") + "- Uses Linux.\n\n## Eve\n- Likes tea.\n",
+            "No longer in MEMORY.md:\n# People\n## Alice\n- Lives in Berlin.\n"
+            "Now in MEMORY.md:\n# People\n## Alice\n- Lives in Rome.\n"
+            "## Bob\n- Uses Linux.\n## Eve\n- Likes tea.",
+        ),
     ],
 )
-def test_facts_that_move_to_another_heading_are_shown_anew(changed, fresh, noted):
+def test_a_changed_memory_says_whom_a_fact_is_about(changed, note):
     workspace._write("MEMORY.md", PEOPLE)
     assert memory_view.update("t", 65536)[0]["MEMORY.md"] == PEOPLE
     workspace._write("MEMORY.md", changed)
-    files, note = memory_view.update("t", 65536)
-    assert (files["MEMORY.md"] == changed) == fresh and ("Likes tea" in note) == noted == bool(note)
+    files, told = memory_view.update("t", 65536)
+    assert files["MEMORY.md"] == (changed if note is None else PEOPLE)
+    assert (note in told) if note else told == ""
     assert memory_view.update("t", 65536) == (files, "")
 
 
@@ -862,3 +880,11 @@ def test_attached_texts_fit_the_window_together(window, inlined, separate):
     assert "<attachment " in later["content"] and "does not fit" not in later["content"]
     if window:
         assert fit.tokens(asked["content"]) < fit.room(window) * 0.45
+
+
+def test_a_memory_note_repeats_a_heading_that_two_people_have():
+    part = "## {}\n### Home\n- {}\n"
+    before = {"MEMORY.md": part.format("Alice", "Berlin") + part.format("Bob", "Oslo")}
+    after = {"MEMORY.md": part.format("Alice", "Rome") + part.format("Bob", "Bern")}
+    _, now = memory_view._changes(before, after).split("Now in MEMORY.md:\n")
+    assert now == "## Alice\n### Home\n- Rome\n## Bob\n### Home\n- Bern"
