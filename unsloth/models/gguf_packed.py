@@ -6821,9 +6821,7 @@ def _gguf_packed_patches():
                     )
                 header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
-                if getattr(
-                    self, "headers", None
-                ):  # transformers >= 5.28 reads the tensors of these
+                if getattr(self, "headers", None):  # transformers >= 5.28 reads these
                     self.headers = [header]
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
