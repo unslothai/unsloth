@@ -55610,6 +55610,7 @@ class LlamaCppBackend:
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
+                _keeps_file_mapped = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
@@ -66338,6 +66339,20 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
+                    _typed_mode_args = [
+                        *(intent.extra_args or ()),
+                        # An Auto trial takes them out of the intent.
+                        *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
+                    ]
+                    # Only for the setting alone: a load mode picked by the user keeps its launch.
+                    _keeps_file_mapped = (
+                        _moe_cache_candidate
+                        and _mem_settings[1]
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(_typed_mode_args)
+                        and not {"--mlock", "-mlock"} & set(map(str, _typed_mode_args))
+                        and not memory_env_selects_load_mode(_fit_env)
+                    )
                     # The load mode is announced only once the growth check below keeps it.
                     _fit_load_mode = self._fit_derived_load_mode(
                         **_fit_load_mode_kwargs, announce = None
@@ -66364,9 +66379,16 @@ class LlamaCppBackend:
                             + _fit_load_mode_kwargs["mtp_bytes"]
                             + _ckpt_host_bytes,
                         )
-                        if not self._pinned_load_mode_keeps(
-                            {**_fit_load_mode_kwargs, "_commit_growth_bytes": _pin_commit_growth},
-                            _plain_pin_growth,
+                        if (
+                            not self._pinned_load_mode_keeps(
+                                {
+                                    **_fit_load_mode_kwargs,
+                                    "_commit_growth_bytes": _pin_commit_growth,
+                                },
+                                _plain_pin_growth,
+                            )
+                            # The launch drops the load mode, and a cache planned for it.
+                            or _keeps_file_mapped
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
@@ -66776,7 +66798,7 @@ class LlamaCppBackend:
                                     else {}
                                 ),
                             }
-                            return self._pinned_load_mode_keeps(
+                            _keeps = self._pinned_load_mode_keeps(
                                 _pin_for_cache_kwargs,
                                 # The prompt cache gets only _CACHE_RAM_LOWERED_SHARE of this.
                                 _cache_growth_floor
@@ -66790,6 +66812,7 @@ class LlamaCppBackend:
                                 + _rocm_pin_spare_bytes,
                                 announce = False,
                             )
+                            return _keeps and not _keeps_file_mapped
 
                         def _mapped_load_fits(
                             expert_bytes: int = 0, lazy_table: bool = False
@@ -67106,6 +67129,7 @@ class LlamaCppBackend:
                         and _pin_refused
                         and _fit_load_mode != self._FIT_LOAD_MODE
                         and _pin_ram_probes
+                        and not _keeps_file_mapped
                     ):
                         _pin_ram_notice = (
                             self._pinned_moe_ram_notice(_pin_ram_probes) or _pin_ram_notice
@@ -69016,7 +69040,7 @@ class LlamaCppBackend:
                             _moe_cache_candidate
                             and _moe_cache_ram_ok
                             and _placed_by_fitter
-                            and not _moe_cache_on_mmap
+                            and (not _moe_cache_on_mmap or _keeps_file_mapped)
                             and (
                                 _moe_share is None
                                 or (_moe_share - (_raise_borrows if _raise_rides_cache else 0.0))
