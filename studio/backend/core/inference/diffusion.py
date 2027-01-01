@@ -8907,10 +8907,8 @@ class DiffusionBackend:
         return refusal(stored) if stored else None
 
     def _rocm_ram_refusal(self, fam: Any, kind: str, kwargs: dict) -> Optional[str]:
-        """What _small_host_decision refuses on a discrete Radeon without bf16, asked before the unload and the download."""
         from .diffusion_rocm_host_ram import converts_in_ram, refusal_before_download
 
-        # These builds do not convert the published 16-bit denoiser, or have a size that only the load knows.
         quant = str(kwargs.get("transformer_quant") or TQ_AUTO).strip().lower()
         if kind == "pipeline" and (
             quant not in (TQ_AUTO, "none") or kwargs.get("transformer_prequant_path")

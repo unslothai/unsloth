@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Radeon RX 6000 and PRO W6800: an image load that RAM refuses is not offered first and is refused before its download."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ FLUX3 = "black-forest-labs/flux-3-image-klein"
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A PC with this Radeon and RAM, as torch and psutil describe it; Studio's own code reads the rest."""
     for env in ("SMALL_HOST_ENV", "HOST_RAM_CHECK_ENV", "DOWNLOAD_FIRST_ENV", "HOST_RAM_LIMIT_ENV"):
         monkeypatch.delenv(getattr(diffusion_small_host, env), raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_ROCM_BF16", raising = False)
@@ -108,7 +105,6 @@ def no_hub(monkeypatch):
 @pytest.mark.parametrize(
     "ram_gib, gguf_first, full_first",
     [
-        # Where the GGUF is refused too, for its text encoder, the order stays.
         (16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3)),
         (32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3)),
         (128, (), (ZIMAGE, KLEIN4, QWEN21, MOSS, KLEIN9, FLUX1, FLUX3)),
@@ -141,9 +137,8 @@ def test_other_radeons_keep_their_offers(pc, arch, integrated):
 @pytest.mark.parametrize("nvidia", [False, True])
 @pytest.mark.parametrize("ram_gib, refused", [(12, True), (16, False)])
 def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_gib, refused):
-    """The start cards leave it out: Cosmos3 Edge has no GGUF, and converts to float32 in RAM."""
     target = pc(ram_gib)
-    if nvidia:  # A Tesla T4
+    if nvidia:
         monkeypatch.setattr(torch.version, "hip", None, raising = False)
         monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (7, 5))
@@ -155,7 +150,6 @@ def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_g
 
 
 def _write(path, tensors: dict) -> None:
-    """A safetensors file without its weights: every size is read from the header."""
     header, offset = {}, 0
     for name, (dtype, mib) in tensors.items():
         size = mib << 20
@@ -169,7 +163,6 @@ def _write(path, tensors: dict) -> None:
 
 @pytest.fixture
 def zimage_repo(tmp_path, monkeypatch):
-    """Z-Image-Turbo as published: a float32 denoiser of 23.5 GB and a bf16 encoder."""
     index = {
         "_class_name": "ZImagePipeline",
         "transformer": ["diffusers", "ZImageTransformer2DModel"],
@@ -204,7 +197,6 @@ def _before(
 
 
 def _load(repo, monkeypatch):
-    """The real load up to its RAM decision; None when it goes on to read the weights."""
     diffusers = pytest.importorskip("diffusers")
 
     class Reading(Exception):
@@ -231,7 +223,6 @@ def test_the_answer_before_the_download_is_the_answer_of_the_load(
     pc(ram_gib)
     before = _before()
     assert (before is not None) is refused
-    # What the "Full" row of the download window asks.
     assert _before(transformer_quant = "none", text_encoder_quant = "none") == before
     assert _before("unsloth/Z-Image-Turbo-GGUF", "gguf") is None
     assert _load(zimage_repo, monkeypatch) == before
@@ -248,7 +239,6 @@ def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
 
 @pytest.mark.parametrize("ram_gib, named", [(16, True), (8, False)])
 def test_the_refusal_names_a_gguf_that_loads_here(pc, zimage_repo, ram_gib, named):
-    """FLUX.1 is refused in both files at 16 GB. At 8 GB the small model is refused too."""
     pc(ram_gib)
     for repo, file in ((FLUX1, None), ("unsloth/FLUX.1-dev-GGUF", "flux1-dev-Q4_K_M.gguf")):
         _write(zimage_repo / "text_encoder_2/model.safetensors", {"d": ("BF16", 9083)})
@@ -274,7 +264,6 @@ def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):
     plan = DiffusionBackend().download_plan
     full = plan(ZIMAGE, model_kind = "pipeline")
     assert "Not enough system RAM" in (full["incompatible_reason"] or "")
-    # A download for training is another load.
     assert not plan(ZIMAGE, model_kind = "pipeline", memory_verdict = False)["incompatible_reason"]
 
 
@@ -299,9 +288,7 @@ def test_the_switches_of_the_load_turn_it_off(pc, zimage_repo, monkeypatch, env)
 @pytest.mark.parametrize(
     "model, refused",
     [
-        # No size table: the headers of the files answer alone.
         ("lodestones/Chroma1-HD", True),
-        # Read as stored, or by a RAM rule of their own.
         (FLUX3, False),
         ("ideogram-ai/ideogram-4-nf4", False),
     ],
