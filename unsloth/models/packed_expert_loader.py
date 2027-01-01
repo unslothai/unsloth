@@ -7,6 +7,7 @@ import inspect
 import math
 import os
 import re
+import sys
 from typing import Optional
 
 import torch
@@ -21,6 +22,8 @@ __all__ = [
 PACKED_EXPERTS_ENV = "UNSLOTH_PACKED_EXPERTS"
 _PLAN_ATTR = "_unsloth_packed_expert_plan"
 _PLACEHOLDER = "unsloth_packed_"
+# unsloth_zoo may leave the stacks of layers that load into host RAM on meta.
+FILLS_HOST_LAYERS = True
 
 _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
@@ -534,7 +537,12 @@ class _Shards:
         return self.files[path].get_tensor(key)
 
 
-def _fill(item, shards):
+def _fill(
+    item,
+    shards,
+    to_host = False,
+    card = None,
+):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
     keep = (
@@ -555,6 +563,9 @@ def _fill(item, shards):
             if f"{_PLACEHOLDER}{stack}_{k}" in module._parameters
         }
         device = holders["codes"].device
+        if to_host:
+            # Unpacking to 16 bit is the card's work; the result goes to host RAM below.
+            device = torch.device("cpu") if keep or card is None else card
         if device.type == "meta":
             raise RuntimeError(
                 f"Unsloth: the packed experts of {item['name']} were offloaded to disk; packed expert stacks "
@@ -636,8 +647,9 @@ def _fill(item, shards):
         if keep:
             module._parameters[stack] = param
         else:
+            dense = param.dequantize(dtype)
             module._parameters[stack] = torch.nn.Parameter(
-                param.dequantize(dtype), requires_grad = False
+                dense.cpu() if to_host else dense, requires_grad = False
             )
         if cut is not None:
             _mark_cut(module, stack, param, cut)
@@ -663,8 +675,6 @@ def _check_headers(item, projs, rows, code_cols, scale_cols, code_key, glob_key,
 
 def _mark_cut(module, stack, packed, cut):
     """The logical shape stays the whole stack: PEFT sizes the expert LoRA for every expert."""
-    import sys
-
     tpn = sys.modules[__name__.rpartition(".")[0] + ".tp_native"]
     new = module._parameters[stack]
     mark = cut[2]
@@ -703,12 +713,20 @@ def finalize_packed_experts(model) -> int:
         return 0
     model.__dict__.pop("_unsloth_packed_ignore_backup", None)
     shards = _Shards()
+    swap = sys.modules.get("unsloth_zoo.block_swap")
+    loads_to_host = getattr(swap, "loads_to_host", None)
+    card = next((p.device for p in model.parameters() if p.device.type == "cuda"), None)
+    hosted = False
     with torch.no_grad():
         for item in plan:
-            _fill(item, shards)
+            to_host = loads_to_host is not None and loads_to_host(model, item["name"])
+            _fill(item, shards, to_host, card)
+            if to_host:
+                swap.packed_experts_filled(model, item["name"])
+                hosted = True
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
-    if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
+    if hosted or any(p.device.type == "cuda" for i in plan for p in i["module"].parameters()):
         restore_expert_merges(model)
     names = {
         "nvfp4": "NVFP4",

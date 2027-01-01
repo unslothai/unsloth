@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""offload_layers with one checkpoint entry per expert: a layer's experts go to host RAM, never through the card."""
+
+import os
+import sys
+
+import pytest
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_packed_expert_loader import _write_checkpoint, pel, transformers
+
+block_swap = pytest.importorskip("unsloth_zoo.block_swap")
+if not hasattr(block_swap, "packed_experts_filled"):
+    pytest.skip("needs unsloth_zoo that waits for packed experts", allow_module_level = True)
+
+from unsloth.models._utils import begin_block_swap_load
+
+mu = transformers.modeling_utils
+
+
+def _load(path, layers = None):
+    swap = (
+        begin_block_swap_load(layers, {"": "cpu"})
+        if isinstance(layers, int)
+        else block_swap.load_layers_to_host(layers or 0)
+    )
+    with swap as state:
+        model = transformers.AutoModelForCausalLM.from_pretrained(
+            path, dtype = torch.bfloat16, device_map = {"": "cpu"}
+        )
+    return model, state
+
+
+@pytest.mark.parametrize("packed", ["1", "0"])
+@pytest.mark.parametrize("layers", [1, 2, [0], [1]])
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_each_layer_is_filled_and_leaves_before_the_next(
+    tmp_path, monkeypatch, fmt, layers, packed
+):
+    monkeypatch.setenv(pel.PACKED_EXPERTS_ENV, packed)
+    assert pel.install_packed_expert_loading()
+    _write_checkpoint(str(tmp_path), fmt)
+    want, _ = _load(str(tmp_path))
+
+    placed, left, active = {}, [], block_swap._ACTIVE_HOST_LOADS
+    moving = mu.PreTrainedModel._move_missing_keys_from_meta_to_device
+
+    def watch_placing(self, *args, **kwargs):
+        moving(self, *args, **kwargs)
+        placed.update(
+            {n: p.device.type for n, p in self.named_parameters() if "unsloth_packed_" in n}
+        )
+
+    fill = pel._fill
+
+    def watch_filling(item, *args, **kwargs):
+        (state,) = active
+        left.append((int(item["name"].split(".")[2]), sorted(state.done)))
+        fill(item, *args, **kwargs)
+
+    monkeypatch.setattr(mu.PreTrainedModel, "_move_missing_keys_from_meta_to_device", watch_placing)
+    monkeypatch.setattr(pel, "_fill", watch_filling)
+    got, state = _load(str(tmp_path), layers)
+
+    chosen = set(state.indices)
+    assert chosen and state.done == chosen
+    # No stack of a chosen layer was ever created empty, the others were created on their device.
+    assert {int(n.split(".")[2]) for n, place in placed.items() if place == "meta"} == chosen
+    # When a layer is filled, every chosen layer before it has already moved.
+    for layer, done in left:
+        assert done == sorted(i for i in chosen if i < layer)
+    for (name, a), (other, b) in zip(want.named_parameters(), got.named_parameters(), strict = True):
+        assert name == other and type(a) is type(b)
+        assert torch.equal(a, b), name
+        for part in ("packed_scales", "packed_global"):
+            if getattr(a, part, None) is not None:
+                assert torch.equal(getattr(a, part), getattr(b, part)), (name, part)
+
+
+def test_without_a_host_load_nothing_changes(tmp_path):
+    _write_checkpoint(str(tmp_path), "nvfp4")
+    get_device = mu.get_device
+    with begin_block_swap_load(0, {"": "cpu"}) as state:
+        assert state is None and mu.get_device is get_device
