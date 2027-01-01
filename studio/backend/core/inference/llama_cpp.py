@@ -20797,22 +20797,6 @@ def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
-def _qwen4_4090_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """RTX 4090: writing 1.04x, prompts of 8K 1.10x. Timed with two chats, f16 and the prompt switches only."""
-    return (
-        not _is_wsl()
-        and _qwen4_dflash_lends_24gb(cmd, env)
-        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
-        and _extra_args_n_parallel(cmd, env) == 2
-        and _kv_offload_from_args(cmd, env)
-        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
-        and all(
-            env.get(f"LLAMA_{name}", "1") == "1" and _moe_switch(f"UNSLOTH_{name}") != "off"
-            for name in ("MOE_PROMPT_CHAIN", "MOE_EXPERTS_AT")
-        )
-    )
-
-
 def _qwen4_lending_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     try:
         return int(env.get("LLAMA_KV_LEND") or 0) > 0 and _qwen4_dflash_lends_24gb(cmd, env)
@@ -23625,29 +23609,6 @@ _PIN_OPT_INS = (
             _KV_LEND_KEEP_MARKER,
             b"LLAMA_KV_LEND_REPLY_ROOM",
             b"LLAMA_MOE_PROMPT_CHAIN",
-        ),
-    ),
-    # RTX 4090 with a nearly full context: the 139K prompt at 0.92x, writing after it at 0.96x.
-    _PinOptIn(
-        "LLAMA_KV_LEND",
-        "UNSLOTH_KV_LEND",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        when = _qwen4_4090_lends,
-        host = _x86_64_linux,
-        value = str(_KV_LEND_KEEP_CELLS),
-        free_mib = _KV_LEND_FREE_MIB_24,
-        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
-        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
-        cuda_sms = frozenset({89}),
-        cuda_name = "NVIDIA GeForce RTX 4090",
-        min_link_gbps = 31.0,
-        markers = (
-            _KV_LEND_FREE_KEEP_MARKER,
-            _KV_LEND_KEEP_MARKER,
-            b"LLAMA_KV_LEND_REPLY_ROOM",
-            b"LLAMA_MOE_PROMPT_CHAIN",
-            _MOE_CACHE_PLACED_MARKER,
         ),
     ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
@@ -52436,7 +52397,6 @@ class LlamaCppBackend:
                 for r in rows
                 if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
                 and r.env != _DFLASH_COPY_DRAFTS_ENV
-                and r.when is not _qwen4_4090_lends
             )
         if (
             margin is not None
@@ -52452,7 +52412,6 @@ class LlamaCppBackend:
                 if r.when
                 not in (
                     _qwen4_dflash_lends_24gb,
-                    _qwen4_4090_lends,
                     _qwen4_16gb_can_lend,
                     _qwen4_16gb_can_lend_f16,
                     _qwen4_16gb_can_lend_fast,

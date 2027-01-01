@@ -529,7 +529,6 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
-        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
@@ -537,15 +536,6 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    rtx4090 = rows.pop(11)
-    assert rtx4090 == dataclasses.replace(
-        rows[10],
-        when = lc._qwen4_4090_lends,
-        cuda_sms = frozenset({89}),
-        cuda_name = "NVIDIA GeForce RTX 4090",
-        min_link_gbps = 31.0,
-        markers = (*rows[10].markers, lc._MOE_CACHE_PLACED_MARKER),
-    )
     windows, q4_k_m = rows.pop(14), rows.pop(14)
     assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
