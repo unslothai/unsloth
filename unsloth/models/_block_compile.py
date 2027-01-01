@@ -1291,13 +1291,14 @@ def _packed_rows_never_static(model):
     # The mode is read for every batch: set_attn_implementation may change it.
     return any(
         config is None
-        or not module._static_enabled(getattr(config, "_attn_implementation", None), auto["moe"])
-        for config in known[2]
+        or not module._static_enabled(getattr(config, "_attn_implementation", None), moe)
+        for config, moe in known[2]
     )
 
 
 def _stock_layer_configs(model):
-    """Attention configs of the compiled layers without a forward of ours; None for a layer without attention."""
+    """(attention config, in a MoE model) of the compiled layers without a forward of ours; the config is None
+    for a layer without attention. auto["moe"] is of the model loaded last, and unset when graphs are forced on."""
     configs = {}
     for layer, _ in _layers(model):
         original = getattr(type(layer).forward, "_unsloth_block_original", None)
@@ -1306,7 +1307,8 @@ def _stock_layer_configs(model):
         if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
             continue  # packed by prepare_packed_block
         config = getattr(getattr(layer, "self_attn", None), "config", None)
-        configs[id(config)] = config
+        moe = in_moe_model(layer)
+        configs[id(config), moe] = config, moe
     return list(configs.values())
 
 
