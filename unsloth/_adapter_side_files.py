@@ -34,6 +34,19 @@ def _side_files(folder):
     return {path: version for path in paths if (version := _version(path)) is not None}
 
 
+def _is_rank_0():
+    # Only rank 0 writes the MTP head: a slower rank would take the new one for an earlier LoRA's.
+    import torch.distributed as dist
+    return not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
+
+
+def loaded_from(model, folder, name):
+    """The adapter was loaded with this file, which is unchanged since: saving it back must not drop the file."""
+    path = os.path.join(os.path.realpath(folder), name)
+    version = vars(model).get(_LOADED, {}).get(path)
+    return version is not None and version == _version(path)
+
+
 def _remove(path):
     try:
         os.remove(path)
@@ -60,7 +73,7 @@ def install():
     @functools.wraps(save)
     def save_pretrained(self, save_directory, *args, **kwargs):
         given = save_signature.bind_partial(self, save_directory, *args, **kwargs).arguments
-        if not given.get("is_main_process", True):
+        if not given.get("is_main_process", True) or not _is_rank_0():
             return save(self, save_directory, *args, **kwargs)
         selected = given.get("selected_adapters")
         names = list(self.peft_config if selected is None else selected)

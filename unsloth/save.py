@@ -137,7 +137,11 @@ from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
 from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
 from peft.utils.other import AuxiliaryTrainingWrapper
-from ._adapter_side_files import MTP_HEAD_FILES, install as _install_adapter_side_files
+from ._adapter_side_files import (
+    MTP_HEAD_FILES,
+    install as _install_adapter_side_files,
+    loaded_from as _loaded_from,
+)
 
 _install_adapter_side_files()
 
@@ -1617,7 +1621,7 @@ def _save_mtp_head_beside_adapter(model, save_directory):
         # A reused folder's earlier head would be re-attached to this unrelated adapter on load.
         for name in MTP_HEAD_FILES:
             stale = os.path.join(save_directory, name)
-            if os.path.isfile(stale):
+            if os.path.isfile(stale) and not _loaded_from(model, save_directory, name):
                 os.remove(stale)
         return None
     from unsloth_zoo.speculative.stitch import save_mtp_head

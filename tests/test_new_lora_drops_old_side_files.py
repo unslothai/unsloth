@@ -97,6 +97,20 @@ def test_a_rank_that_writes_nothing_removes_nothing(tmp_path):
     assert _texts(tmp_path, texts) == texts
 
 
+def test_a_slower_rank_keeps_the_head_rank_0_just_wrote(tmp_path, monkeypatch):
+    """A plain torchrun script saves on every rank, and only rank 0 writes the head."""
+    import torch.distributed as dist
+
+    texts = _old(tmp_path)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_rank", lambda *_: 1)
+    _lora().save_pretrained(tmp_path)
+    assert _texts(tmp_path, texts) == texts
+    monkeypatch.setattr(dist, "get_rank", lambda *_: 0)
+    _lora().save_pretrained(tmp_path)
+    assert _texts(tmp_path) == {}
+
+
 def test_only_the_folders_of_the_saved_adapters_are_cleaned(tmp_path):
     root, task = _old(tmp_path), _old(tmp_path / "task")
     other = _old(tmp_path / "other")
@@ -132,6 +146,17 @@ def test_a_lora_saved_back_where_it_was_loaded_keeps_its_files(tmp_path, how):
     (folder / "unsloth_gguf.json").write_text("another LoRA's")
     model.save_pretrained(folder)
     assert sorted(_texts(folder)) == sorted(set(side.SIDE_FILES) - {"unsloth_gguf.json"})
+
+
+def test_the_lora_save_method_keeps_a_head_that_was_not_read(tmp_path):
+    from peft import PeftModel
+
+    texts = _old(tmp_path)
+    model = PeftModel.from_pretrained(_tiny(), str(tmp_path), is_trainable = True)
+    save_module.unsloth_save_model(model, None, str(tmp_path), save_method = "lora")
+    assert _texts(tmp_path, side.MTP_HEAD_FILES) == {n: texts[n] for n in side.MTP_HEAD_FILES}
+    save_module.unsloth_save_model(_lora(), None, str(tmp_path), save_method = "lora")
+    assert _texts(tmp_path) == {}
 
 
 @pytest.mark.parametrize("adapter", ["default", "mine"])
