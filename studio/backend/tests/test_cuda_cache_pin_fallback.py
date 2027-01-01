@@ -24,7 +24,6 @@ CARD = {
     "free_mib": 31500,
     "ram_mib": 128 * 1024 - 900,
 }
-# Available RAM in GB: the pinned file fits in the hole, but not with every expert beside it.
 AROUND, HOLE = (46, 70), (50, 56)
 SWITCH = "UNSLOTH_CUDA_CACHE_PIN_FALLBACK"
 OFF = {"env": {SWITCH: "0"}}
