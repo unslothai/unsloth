@@ -22,6 +22,12 @@ _depth = 0
 _owns_freeze = False
 # Python 3.12 parks its ~375 static immortal objects in the permanent generation on every collection.
 _PERMANENT_FLOOR = 2048 if sys.version_info[:2] == (3, 12) else 0
+# Python 3.14 scans the old objects in parts, so no full collection tells when to look at them.
+_INCREMENTAL = sys.version_info[:2] == (3, 14)
+# Fewer old objects than this are scanned in about 20 ms.
+_REFREEZE_OBJECTS = 100_000
+# Each freeze can keep one reference cycle of a user's callback until train() ends, so their number is limited.
+_MOST_REFREEZES = 8
 # The innermost Trainer.train in progress (weak), for code that sizes work to the steps left.
 _ACTIVE_TRAINERS = []
 
@@ -88,6 +94,24 @@ def freeze_after_first_step():
         return True
 
 
+def _full_collections():
+    """Full collections so far in this process."""
+    return gc.get_stats()[2]["collections"]
+
+
+def refreeze_grown_heap():
+    """Compiles after step 1 (rows of a new length) leave objects that stay, and every full collection scans them again.
+    Collects first: garbage that is frozen stays until train() ends, with its GPU memory."""
+    with _lock:
+        if _depth < 1 or not _owns_freeze or not _after_step_enabled():
+            return False
+        if len(gc.get_objects(generation = 2)) < _REFREEZE_OBJECTS:
+            return False
+        gc.collect()
+        gc.freeze()
+        return True
+
+
 def _first_step_callback():
     try:
         from transformers import TrainerCallback
@@ -96,12 +120,21 @@ def _first_step_callback():
 
     class _FreezeAfterFirstStep(TrainerCallback):
         def __init__(self):
-            self.done = False
+            self.steps = self.refreezes = self.full = 0
 
         def on_step_end(self, args, state, control, **kwargs):
-            if not self.done:
-                self.done = True
+            self.steps += 1
+            if self.steps == 1:
                 freeze_after_first_step()
+            elif self.refreezes >= _MOST_REFREEZES:
+                return
+            elif _INCREMENTAL:
+                if self.steps & (self.steps - 1):  # Steps 2, 4, 8, ...
+                    return
+                self.refreezes += refreeze_grown_heap()
+            elif _full_collections() != self.full:
+                self.refreezes += refreeze_grown_heap()
+            self.full = _full_collections()
 
     return _FreezeAfterFirstStep()
 

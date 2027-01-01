@@ -316,3 +316,167 @@ def test_after_step_needs_an_owned_freeze(scope):
         assert t.callbacks == [] and max(t.freeze_counts) <= t.freeze_at_start
     finally:
         gc.unfreeze()
+
+
+def _step_by_step(
+    scope,
+    monkeypatch,
+    body,
+    steps = 12,
+    incremental = False,
+    old = 20_000,
+):
+    """Runs `body(step)` as training steps; returns the steps after which the heap was frozen again."""
+    pytest.importorskip("transformers")
+    monkeypatch.setattr(scope, "_REFREEZE_OBJECTS", old)
+    monkeypatch.setattr(scope, "_INCREMENTAL", incremental)
+    refrozen, real = [], scope.refreeze_grown_heap
+
+    class Trainer:
+        def add_callback(self, callback):
+            self.callback = callback
+
+        def remove_callback(self, callback):
+            self.callback = None
+
+        def train(self):
+            for self.step in range(1, steps + 1):
+                body(self.step)
+                self.callback.on_step_end(None, None, None)
+
+    trainer = Trainer()
+
+    def refreeze():
+        done = real()
+        if done:
+            refrozen.append(trainer.step)
+        return done
+
+    monkeypatch.setattr(scope, "refreeze_grown_heap", refreeze)
+    assert scope.patch_trainer_train_gc_scope(Trainer) is True
+    trainer.train()
+    assert gc.get_freeze_count() <= scope._PERMANENT_FLOOR
+    return refrozen
+
+
+def test_heap_frozen_again_after_a_later_compile(scope, monkeypatch):
+    kept, counts = [], {}
+
+    def body(step):
+        if step == 3:
+            kept.append([[i] for i in range(50_000)])  # What a compile for a new row length leaves.
+        if step in (5, 7, 9):
+            gc.collect()
+        counts[step] = gc.get_freeze_count()
+
+    refrozen = _step_by_step(scope, monkeypatch, body)
+    assert len(refrozen) == 1 and 3 <= refrozen[0] <= 5
+    assert counts[6] >= counts[3] + 50_000
+
+
+def test_heap_not_frozen_again_without_new_objects(scope, monkeypatch):
+    assert _step_by_step(scope, monkeypatch, lambda step: gc.collect()) == []
+
+
+def test_number_of_freezes_is_limited(scope, monkeypatch):
+    kept = []
+
+    def body(step):
+        kept.append([[i] for i in range(50_000)])
+        gc.collect()
+
+    assert len(_step_by_step(scope, monkeypatch, body, steps = 14)) == scope._MOST_REFREEZES
+
+
+def test_python_with_partial_collections_looks_at_steps_2_4_8(scope, monkeypatch):
+    kept = []
+
+    def body(step):
+        if step == 3:
+            kept.append([[i] for i in range(50_000)])
+            gc.collect()
+
+    assert _step_by_step(scope, monkeypatch, body, steps = 20, incremental = True) == [4]
+
+
+@pytest.mark.parametrize("compiles", [False, True])
+def test_a_cycle_per_step_is_still_collected(scope, monkeypatch, compiles):
+    refs, kept, alive = [], [], []
+
+    def body(step):
+        cycle = _Cycle()
+        refs.append(weakref.ref(cycle))
+        if compiles and step % 4 == 0:
+            kept.append([[i] for i in range(50_000)])
+        del cycle
+        gc.collect()
+        alive.append(sum(ref() is not None for ref in refs))
+
+    refrozen = _step_by_step(scope, monkeypatch, body, steps = 24)
+    assert bool(refrozen) is compiles
+    assert max(alive) <= 1 + len(refrozen)
+    gc.collect()
+    assert not any(ref() is not None for ref in refs)
+
+
+def test_refreeze_needs_an_owned_freeze(scope, monkeypatch):
+    monkeypatch.setattr(scope, "_REFREEZE_OBJECTS", 0)
+    assert scope.refreeze_grown_heap() is False
+    assert gc.get_freeze_count() <= scope._PERMANENT_FLOOR
+
+
+@pytest.mark.parametrize("exc_type", [KeyboardInterrupt, RuntimeError])
+def test_a_step_stopped_after_a_second_freeze_is_released(scope, monkeypatch, exc_type):
+    kept, refs = [], []
+
+    def body(step):
+        cycle = _Cycle()  # Stands for the tensors of the step.
+        refs.append(weakref.ref(cycle))
+        if step == 3:
+            kept.append([[i] for i in range(50_000)])
+            gc.collect()
+        if step == 6:
+            assert gc.get_freeze_count() > 50_000
+            raise exc_type("stop")
+
+    with pytest.raises(exc_type):
+        _step_by_step(scope, monkeypatch, body)
+    assert gc.get_freeze_count() <= scope._PERMANENT_FLOOR and scope._depth == 0
+    gc.collect()
+    assert len(refs) == 6 and not any(ref() is not None for ref in refs)
+
+
+def test_a_stop_inside_the_second_freeze_still_unfreezes(scope, monkeypatch):
+    kept, real, in_step = [], gc.collect, [0]
+
+    def collect():
+        if in_step[0] > 1:
+            raise KeyboardInterrupt
+        return real()
+
+    def body(step):
+        in_step[0] = step
+        kept.append([[i] for i in range(50_000)])
+        real()
+
+    monkeypatch.setattr(scope.gc, "collect", collect)
+    with pytest.raises(KeyboardInterrupt):
+        _step_by_step(scope, monkeypatch, body)
+    assert gc.get_freeze_count() <= scope._PERMANENT_FLOOR and scope._depth == 0
+    assert scope._lock.acquire(blocking = False)
+    scope._lock.release()
+
+
+def test_garbage_among_the_old_objects_is_not_frozen(scope, monkeypatch):
+    kept, refs, alive = [], [], []
+
+    def body(step):
+        alive.append(sum(ref() is not None for ref in refs))
+        if step == 3:
+            kept.append([[i] for i in range(50_000)])
+            cycle = _Cycle()
+            refs.append(weakref.ref(cycle))
+            gc.collect()  # The cycle is in use and becomes an old object, then it is dropped.
+
+    assert _step_by_step(scope, monkeypatch, body) != []
+    assert alive[3:] == [0] * 9
