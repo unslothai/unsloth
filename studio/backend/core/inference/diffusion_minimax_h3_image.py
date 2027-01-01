@@ -2145,16 +2145,13 @@ def plan_placement(
 
         if host_gb is not None and park is None:
             te_least = TE_MAPPED_HOST_GB if te_mapped else te_gb
-            in_ram = [
-                c
-                for c in candidates
-                if c[1] >= 0 and _on_host(c[0], c[2]) + te_least + 1.0 <= host_gb
-            ]
-            if in_ram and len(in_ram) < sum(c[1] >= 0 for c in candidates):
+            on_card = [c for c in candidates if c[1] >= 0]
+            in_ram = [c for c in on_card if _on_host(c[0], c[2]) + te_least + 1.0 <= host_gb]
+            if in_ram and len(in_ram) < len(on_card):
                 reasons.append(
                     f"only {' and '.join(c[0] for c in in_ram)} fits {host_gb:.1f} GB of RAM"
                 )
-            candidates = in_ram or candidates
+                candidates = in_ram
         priced = None
         if h2d_gib_s and block_tops:
             priced = dict(
