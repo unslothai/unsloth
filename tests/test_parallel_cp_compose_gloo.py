@@ -1228,7 +1228,11 @@ def _close(
         for key, value in got[kind].items():
             atol = state_atol if kind == "state" else 1e-6
             torch.testing.assert_close(
-                value, want[kind][key], rtol = rel * 10, atol = atol, msg = f"{what} {kind} {key}"
+                value,
+                want[kind][key],
+                rtol = rel * 10,
+                atol = atol,
+                msg = lambda found, at = f"{what} {kind} {key}": f"{at}\n{found}",
             )
 
 
