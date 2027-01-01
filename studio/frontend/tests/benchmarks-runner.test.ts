@@ -409,6 +409,7 @@ test("a tab closed mid-sweep sends the restore as it goes, and only then", async
   assert.equal(closing[0].body.chat_template_override, TEMPLATE);
   assert.equal(closing[0].body.model_path, MODEL);
   assert.equal(closing[0].headers["X-Unsloth-Bench-Lease"], HOLDER);
+  assert.equal(closing[0].headers["X-Unsloth-Bench-Close"], "1");
   const before = calls.length;
   page.dispatchEvent(new Event("pagehide"));
   assert.equal(calls.length, before);

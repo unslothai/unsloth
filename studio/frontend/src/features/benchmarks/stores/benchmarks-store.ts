@@ -97,7 +97,7 @@ let pendingList: Set<string> | null = null;
 const unsaved = new WeakSet<BenchRun>();
 
 /** Saves collapse to one in flight plus one pending, so a fast sweep never queues a save per token. */
-function makeSaver(): {
+function makeSaver(holder: string): {
   save: (run: BenchRun) => void;
   drain: () => Promise<void>;
 } {
@@ -108,7 +108,7 @@ function makeSaver(): {
       const next = pending;
       pending = null;
       try {
-        await saveBenchRun(next);
+        await saveBenchRun(next, holder);
       } catch {
         // The final save reports; a missed mid-run save is caught by the next one.
       }
@@ -286,7 +286,10 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           renewals.add(renewal);
         }, 15_000);
         // Or a reloaded page could not load a model or run again until the lease expired.
-        const onPageHide = () => void releaseBenchLease(holder);
+        let restoringOnClose = () => false;
+        const onPageHide = () => {
+          if (!restoringOnClose()) void releaseBenchLease(holder);
+        };
         window.addEventListener("pagehide", onPageHide);
         // Signed out, the restore would be refused and chat left on a row's settings.
         const onSignOut = (event: Event) => {
@@ -321,7 +324,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           live: { run: placeholder, progress: "Reading the loaded model" },
           error: null,
         });
-        const save = makeSaver();
+        const save = makeSaver(holder);
         const patchLive = (
           fn: (run: BenchRun) => BenchRun,
           progress?: string,
@@ -337,8 +340,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             effective,
             {
               // Copied: the runner keeps pushing into its own array and also emits onResult.
-              onCloseHandled: () => {
-                // Moved after the runner's own listener, so a closing tab sends the restore first.
+              onCloseHandled: (restoring) => {
+                // Run after the restore decision. Two keepalives can arrive in either order.
+                restoringOnClose = restoring;
                 window.removeEventListener("pagehide", onPageHide);
                 window.addEventListener("pagehide", onPageHide);
               },
@@ -379,7 +383,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             try {
               // Queued saves first: every PUT replaces all rows, so a late partial must not land after this.
               await save.drain();
-              saved = await saveBenchRun(run);
+              saved = await saveBenchRun(run, holder);
             } catch (err) {
               unsaved.add(run);
               set({
