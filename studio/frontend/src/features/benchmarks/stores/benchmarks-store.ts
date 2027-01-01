@@ -5,7 +5,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { benchmarkStorage } from "../lib/benchmark-account";
+import { benchmarkAccountActive, benchmarkStorage } from "../lib/benchmark-account";
 import { AUTH_SESSION_ENDING_EVENT } from "@/features/auth";
 import { toast } from "@/lib/toast";
 import { applyVariantToChat } from "../api/apply-to-chat";
@@ -194,6 +194,24 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         }
       },
       deleteRun: async (id) => {
+        const target = get().runs.find((r) => r.id === id);
+        if (!target || !benchmarkAccountActive()) return;
+        set({ error: null });
+        let error: string | null = null;
+        try {
+          await deleteBenchRun(id);
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+        // Ignore a late response after a reset, but allow a refreshed copy of this run.
+        if (
+          !benchmarkAccountActive() ||
+          !get().runs.some((r) => r.id === id && r.createdAt === target.createdAt)
+        ) return;
+        if (error !== null) {
+          set({ error });
+          return;
+        }
         set((s) => {
           const loaded = { ...s.loaded };
           delete loaded[id];
@@ -203,11 +221,6 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             selectedRunId: s.selectedRunId === id ? null : s.selectedRunId,
           };
         });
-        try {
-          await deleteBenchRun(id);
-        } catch (err) {
-          set({ error: err instanceof Error ? err.message : String(err) });
-        }
       },
       start: async () => {
         if (get().live || starting) return;

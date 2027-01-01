@@ -143,6 +143,9 @@ export function HistoryGrid({
     () => [...new Set(runs.map((r) => r.config.sweep))],
     [runs],
   );
+  // Deleting the last match can also hide the selector that would clear it.
+  if (runsLoaded && model !== ALL && !models.includes(model)) setModel(ALL);
+  if (runsLoaded && sweep !== ALL && !sweeps.some((s) => s === sweep)) setSweep(ALL);
   const shown = runs.filter(
     (r) =>
       (model === ALL || modelShort(r.model) === model) &&
