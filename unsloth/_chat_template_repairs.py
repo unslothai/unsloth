@@ -34,6 +34,16 @@ _PHI4_TESTS_FIRST_ROLE = (
 )
 # LLaVA 1.6 Mistral: a mistyped `</s>`.
 _LLAVA_MISTYPED_END = "+ '<\\s> '}}"
+# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. Two models write True
+# on purpose: Qwen3.5 (no `preserve_thinking`) and Ornith 1.0 (our copy has no indentation).
+_QWEN36_PYTHON_ARGUMENT = (
+    " " * 24 + "{%- set args_value = args_value | tojson | safe if args_value is mapping or "
+    "(args_value is sequence and args_value is not string) else args_value | string %}"
+)
+_QWEN36_JSON_ARGUMENT = (
+    " " * 24 + "{%- set args_value = args_value | string if args_value is string "
+    "else args_value | tojson | safe %}"
+)
 
 
 @functools.lru_cache(maxsize = 64)
@@ -41,6 +51,8 @@ def repaired_prompt_template(template):
     """Only the repairs a chat needs."""
     template = _mistral_system_in_last_user_turn(template)
     template = template.replace(_LLAVA_MISTYPED_END, "+ '</s> '}}")
+    if "preserve_thinking" in template:
+        template = template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
     return template.replace(
         _PHI4_TESTS_FIRST_ROLE,
         _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),
@@ -141,15 +153,6 @@ def repaired_chat_template(template):
     return template
 
 
-# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. `preserve_thinking` is
-# not in Qwen3.5, which writes True on purpose.
-_QWEN36_PYTHON_ARGUMENT = (
-    "args_value | tojson | safe if args_value is mapping or "
-    "(args_value is sequence and args_value is not string) else args_value | string"
-)
-_QWEN36_JSON_ARGUMENT = (
-    "args_value | string if args_value is string else args_value | tojson | safe"
-)
 # GLM-5.3-Flash was online for a few hours with the template of a model that sees no pictures.
 _GLM53_FLASH = re.compile(r"glm-5\.3-flash", re.IGNORECASE)
 _GLM53_FLASH_SEES_NOTHING = re.compile(
@@ -164,18 +167,39 @@ _GLM53_FLASH_MEDIA = (
     "{%- elif item is mapping and item.type in ['audio', 'audio_url', 'input_audio'] -%}"
     "{{- '<|begin_of_audio|><|end_of_audio|>' -}}"
 )
+# A tool call without text has the content None.
+_GLM53_FLASH_WRITES_NONE = "{%- endfor -%}\n    {%- else -%}\n        {{- content }}"
+_GLM53_FLASH_SKIPS_NONE = _GLM53_FLASH_WRITES_NONE.replace("else", "elif content is not none")
+# Results are written call by call: one with an unknown id was lost, one with a repeated id came twice.
+_GLM53_FLASH_SORTS = "{%- if ns_chk.can_sort -%}"
+_GLM53_FLASH_KEEPS_RESULTS = (
+    "{%- set ns_ids = namespace(calls=[], results=[]) -%}"
+    "{%- for tc in ns_a.tool_calls or [] -%}"
+    "{%- if id_of(tc) in ns_ids.calls -%}{%- set ns_chk.can_sort = false -%}{%- endif -%}"
+    "{%- set ns_ids.calls = ns_ids.calls + [id_of(tc)] -%}"
+    "{%- endfor -%}"
+    "{%- for k in range(block_start, ns_blk.end + 1) -%}"
+    "{%- for entry in (messages[k].content if is_list_of_outputs(messages[k]) else [messages[k]]) -%}"
+    "{%- if id_of(entry) not in ns_ids.calls or id_of(entry) in ns_ids.results -%}"
+    "{%- set ns_chk.can_sort = false -%}{%- endif -%}"
+    "{%- set ns_ids.results = ns_ids.results + [id_of(entry)] -%}"
+    "{%- endfor -%}{%- endfor -%}"
+)
 
 
 _QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
 
 
 def repaired_model_template(template, name_or_path):
-    """Also the repairs that depend on the model: Qwen3 Instruct 2507 never thinks."""
+    """Also the repairs that depend on the model."""
     template = repaired_chat_template(template)
-    if "preserve_thinking" in template:
-        template = template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
     if _GLM53_FLASH.search(str(name_or_path or "")):
-        template = _GLM53_FLASH_SEES_NOTHING.sub(lambda _: _GLM53_FLASH_MEDIA, template)
+        template, first = _GLM53_FLASH_SEES_NOTHING.subn(lambda _: _GLM53_FLASH_MEDIA, template)
+        if first:
+            template = template.replace(_GLM53_FLASH_WRITES_NONE, _GLM53_FLASH_SKIPS_NONE)
+            template = template.replace(
+                _GLM53_FLASH_SORTS, _GLM53_FLASH_KEEPS_RESULTS + _GLM53_FLASH_SORTS
+            )
         # Earlier answers keep their reasoning unless the caller passes clear_thinking = True.
         template = template.replace(
             "(clear_thinking is defined and not clear_thinking)",

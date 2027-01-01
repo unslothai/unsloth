@@ -5,7 +5,7 @@
 
 import pytest
 
-from unsloth._chat_template_repairs import repaired_model_template
+from unsloth._chat_template_repairs import repaired_model_template, repaired_prompt_template
 
 
 GLM = "unsloth/GLM-5.3-Flash"
@@ -36,6 +36,18 @@ CALLS = [
     },
     {"role": "tool", "tool_call_id": "1", "name": "f", "content": "R"},
 ]
+
+
+def _results(*ids, calls = ("1", "2")):
+    """Tool calls without text, as OpenAI writes them, and one result per id."""
+    call = {"type": "function", "function": CALL}
+    return [
+        {"role": "user", "content": "Q"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": i, **call} for i in calls]},
+        *({"role": "tool", "tool_call_id": i, "content": f"R{n}"} for n, i in enumerate(ids)),
+    ]
+
+
 TOOLS = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
 
 
@@ -69,10 +81,23 @@ def _render(
         (THINKS, None, True),
         (CALLS, TOOLS, False),
         (THINKS[:2], None, False),
+        (_results("2", "1"), TOOLS, True),
+        (_results("1", "unknown"), TOOLS, True),
+        (_results("1", "1", calls = ("1", "1")), TOOLS, True),
     ],
-    ids = ["picture", "two pictures", "video and audio", "earlier reasoning", "tool call", "text"],
+    ids = [
+        "picture",
+        "two pictures",
+        "video and audio",
+        "earlier reasoning",
+        "tool call",
+        "text",
+        "results in another order",
+        "result with an unknown id",
+        "calls with one id",
+    ],
 )
-def test_glm53_flash_sees_pictures_and_keeps_reasoning(messages, tools, was_wrong):
+def test_glm53_flash_renders_like_its_maker(messages, tools, was_wrong):
     wrong, right = _template("glm wrong"), _template("glm right")
     repaired = repaired_model_template(wrong, GLM)
     assert _render(repaired, messages, tools) == _render(right, messages, tools)
@@ -89,16 +114,20 @@ def test_glm_models_without_eyes_keep_their_reminder():
 def test_qwen36_tool_calls_write_json():
     wrong, right = _template("qwen wrong"), _template("qwen right")
     repaired = repaired_model_template(wrong, QWEN)
+    # Studio launches a GGUF with this one.
+    assert repaired_prompt_template(wrong) == repaired != wrong
     assert _render(repaired, CALLS, TOOLS) == _render(right, CALLS, TOOLS)
     assert "<parameter=a>\ntrue\n" in _render(repaired, CALLS, TOOLS)
-    assert "<parameter=a>\nTrue\n" in _render(wrong, CALLS, TOOLS)
     assert _render(repaired, THINKS) == _render(wrong, THINKS)
     assert repaired_model_template(right, QWEN) == right
 
 
-def test_qwen35_writes_python_values_as_trained():
-    template = _template("qwen wrong").replace("preserve_thinking", "other")
-    assert repaired_model_template(template, "unsloth/Qwen3.5-27B") == template
+def test_qwen35_and_ornith_write_python_values_as_trained():
+    template = _template("qwen wrong")
+    qwen35 = template.replace("preserve_thinking", "other")
+    assert repaired_model_template(qwen35, "unsloth/Qwen3.5-27B") == qwen35
+    ornith = "\n".join(line.strip() for line in template.splitlines())
+    assert repaired_model_template(ornith, "unsloth/Ornith-1.0-9B") == ornith
 
 
 def test_a_processor_is_repaired_by_the_name_of_its_tokenizer():

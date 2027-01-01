@@ -31037,7 +31037,7 @@ class LlamaCppBackend:
             complete = repaired_prompt_template(current)
             if complete != current:
                 logger.warning(
-                    "The GGUF's chat template leaves out part of the chat; launching with a repaired copy"
+                    "The GGUF's chat template gets part of the chat wrong; launching with a repaired copy"
                 )
                 current = repaired = complete
         return open_inkling_answer_without_thinking(current) or show_tools(current) or repaired
