@@ -876,13 +876,17 @@ def test_a_column_that_repeats_is_no_text(run_embedding, tmp_path, names, left_o
         ("source,target", {"source": lambda i: "one"}),
         ("source,target,negative", {"source": lambda i: "one"}),
         ("anchor,positive,negative", {"negative": lambda i: "the same wrong answer"}),
-        ("question,answer,other_answer", {"question": lambda i: f"what is {i // 30}?"}),
+        ("question,answer,other_answer", {"question": lambda i: f"what is {i // 250}?"}),
         ("text1,text2,text3", {"text1": lambda i: "a", "text2": lambda i: "b"}),
+        ("sentence1,sentence2,sentence3", {"sentence1": lambda i: "a"}),
+        ("query,positive,other", {"query": lambda i: ("cats", "dogs")[i % 2]}),
+        ("prompt,answer,other_answer", {"prompt": lambda i: f"什么是机器学习{i % 5}？"}),
+        ("prompt,answer,other_answer", {"prompt": lambda i: f"what is {i % 10}?"}),
     ],
 )
 def test_texts_that_repeat_still_train(run_embedding, tmp_path, names, values):
     trainer, _, _ = run_embedding(
-        local_datasets = _retrieval(tmp_path / "train.jsonl", 120, names, **values)
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 1000, names, **values)
     )
     assert trainer["train_dataset"].column_names == names.split(",")
 

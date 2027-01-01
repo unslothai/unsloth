@@ -15,6 +15,7 @@ import importlib.metadata
 import importlib.util
 import math
 import os
+import random
 import shutil
 import sys
 import time
@@ -6571,17 +6572,31 @@ _NEGATIVE_COLUMN = re.compile(
 )
 
 
+# Left out, these would turn the texts that follow them into the pair.
+_PAIR_COLUMN = re.compile(
+    r"(anchor|query|question|positive|pos)([_ -]?(text|\d+))?|(sentence|text)[_ -]?\d+", re.I
+)
+
+
 def _repeated_columns(dataset, pair):
-    """Columns with one value in every row, or a few one-word values, in rows from the whole dataset: the name of a
-    source, a language, a split. Batches hold no text twice, so such a column would leave one row, or a few, in each."""
-    rows = dataset.select_columns(pair)[:: max(1, len(dataset) // 100)]
+    """Columns with one value, or a few one-word values: the name of a source, a language, a split.
+    Batches hold no text twice, so such a column would leave one row, or a few, in each."""
+    count = len(dataset)
+    # Not every n-th row: texts that come back in a cycle would look like one value.
+    picked = sorted(random.Random(0).sample(range(count), min(count, 100)))
+    rows = dataset.select_columns(pair)[picked]
     repeated = []
     for name, cells in rows.items():
         values = set(map(str, cells))
-        if len(cells) > 1 and (
-            len(values) == 1
-            or len(values) <= len(cells) // 10
-            and not any(len(value.split()) > 1 for value in values)
+        if (
+            len(cells) > 1
+            and not _PAIR_COLUMN.fullmatch(name)
+            and (
+                len(values) == 1
+                # Chinese, Japanese or Thai sentences have no spaces.
+                or len(values) <= len(cells) // 10
+                and all(value.isascii() and len(value.split()) < 2 for value in values)
+            )
         ):
             repeated.append(name)
     return repeated if len(pair) - len(repeated) >= 2 else []
