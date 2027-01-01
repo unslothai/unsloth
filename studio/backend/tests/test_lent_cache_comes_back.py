@@ -52,6 +52,7 @@ def _env(
 @pytest.fixture(autouse = True)
 def _plain(monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     for name in ("UNSLOTH_KV_LEND", SWITCH):
         monkeypatch.delenv(name, raising = False)
 
@@ -71,6 +72,14 @@ def test_launches_that_lend_nothing_stay(tmp_path, kw):
 @pytest.mark.parametrize("switch", [None, "on"])
 def test_windows_keeps_its_launch(tmp_path, monkeypatch, switch):
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    if switch:
+        monkeypatch.setenv(SWITCH, switch)
+    assert _env(_build(tmp_path)) == LENDS
+
+
+@pytest.mark.parametrize("switch", [None, "on"])
+def test_wsl2_keeps_its_launch(tmp_path, monkeypatch, switch):
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     if switch:
         monkeypatch.setenv(SWITCH, switch)
     assert _env(_build(tmp_path)) == LENDS

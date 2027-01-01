@@ -506,9 +506,15 @@ export const pl = {
       "Gdy otwierasz link w nowej karcie za pomocą ⌘ lub Ctrl, pokazuj ją zamiast otwierać w tle.",
     switchToNewTabsNative:
       "Strony w aplikacji komputerowej zawsze otwierają nowe karty na pierwszym planie.",
-    blockAdsSetting: "Blokuj reklamy",
+    blockAdsSetting: "Blokuj reklamy i elementy śledzące",
     blockAdsSettingDescription:
-      "Strony pomijają znane serwery reklam, wyskakujących okien i przekierowań (EasyList). Wyłącz, jeśli strona nie działa.",
+      "Strony we wbudowanej przeglądarce pomijają znane serwery reklam, śledzenia i wyskakujących okien. Wyłącz, jeśli strona nie działa.",
+    blockHarmfulSetting: "Blokuj szkodliwe witryny",
+    blockHarmfulSettingDescription:
+      "Strony we wbudowanej przeglądarce nie mogą łączyć się z serwerami znanymi ze złośliwego oprogramowania lub fałszywych stron logowania.",
+    blockHarmfulOffTitle: "Wyłączyć blokowanie szkodliwych witryn?",
+    blockHarmfulOffDescription:
+      "Strony we wbudowanej przeglądarce będą wtedy mogły wczytywać treści z serwerów znanych ze złośliwego oprogramowania lub fałszywych stron logowania.",
     defaultZoomSetting: "Domyślne powiększenie",
     defaultZoomSettingDescription:
       "Jak duże są strony po otwarciu. Zresetowanie powiększenia strony przywraca tę wartość.",
@@ -2718,6 +2724,7 @@ export const pl = {
     },
     sandbox: {
       title: "Bezpieczeństwo",
+      turnOff: "Wyłącz",
       description:
         "Czy wywołania narzędzi Python i Terminal działają w piaskownicy systemu operacyjnego na tym komputerze.",
       docs: "Dokumentacja",
@@ -2828,6 +2835,23 @@ export const pl = {
       trustedFoldersAdd: "Dodaj folder",
       trustedFoldersChooseTitle: "Wybierz zaufany folder",
       trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
+      modelChecks: {
+        title: "Kontrole modeli",
+        gguf: {
+          label: "Sprawdzaj szablony czatu GGUF",
+          description: "Przed wczytaniem pliku GGUF szuka poleceń ukrytych w szablonie czatu i plików ukrytych za wagami.",
+          offTitle: "Wyłączyć kontrolę GGUF?",
+          offDescription: "Oznaczone pliki GGUF będą wtedy wczytywane bez ostrzeżenia. Szkodliwy szablon czatu może skłonić model do uruchamiania poleceń za pomocą narzędzi.",
+        },
+        remoteCode: {
+          label: "Sprawdzaj własny kod modeli",
+          description: "Skanuje kod Pythona, którego potrzebują niektóre modele safetensors (trust_remote_code), zanim będzie mógł się uruchomić.",
+          offTitle: "Wyłączyć kontrolę własnego kodu?",
+          offDescription: "Szkodliwy kod nie będzie już oznaczany ani blokowany, a na tym komputerze może zrobić wszystko to, co Ty. Unsloth nadal pyta, zanim uruchomi kod modelu.",
+        },
+        loadError: "Nie udało się wczytać kontroli modeli.",
+        saveError: "Nie udało się zapisać kontroli modeli.",
+      },
       network: {
         title: "Sieć",
         modeLabel: "Do czego model może mieć dostęp",
@@ -8341,6 +8365,7 @@ export const pl = {
     filesIntro: "Pliki Pythona, które mogą zostać uruchomione na Twoim komputerze, jeśli będziesz kontynuować:",
     nothingFlagged:
       "Nasz automatyczny skaner nie wykrył niepokojących plików, ale sprawdź to jeszcze raz.",
+    notChecked: "Ten kod nie został sprawdzony, ponieważ kontrola własnego kodu jest wyłączona w Ustawienia > Bezpieczeństwo.",
     unscannedTitle: "Nie można przeskanować plików modelu",
     unscannedBody: "{model} zawiera wagi pickle, które mogą uruchamiać kod podczas ładowania, a skanowanie pod kątem złośliwego oprogramowania jest dla nich niedostępne, więc nie można go załadować. {note}",
     unscannedIntro: "Pliki, których nie można przeskanować:",
