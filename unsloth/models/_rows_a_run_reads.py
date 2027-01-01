@@ -991,7 +991,8 @@ def mask_rows_on_request(mask, trainer, arguments):
         return False
     if arguments.get("last_response_only") or arguments.get("mask_out_tokens"):
         return False
-    cut_at_the_start = getattr(preparation.tokenizer, "truncation_side", None) == "left"
+    own_ids = getattr(preparation.tokenizer, "tokenizer", preparation.tokenizer)  # of a processor
+    cut_at_the_start = getattr(own_ids, "truncation_side", None) == "left"
     if cut_at_the_start or getattr(preparation.args, "truncation_mode", None) == "keep_end":
         return False
     before = {name: getattr(trainer, name, None) for name in ("data_collator", "eval_dataset")}

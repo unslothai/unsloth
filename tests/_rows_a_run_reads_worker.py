@@ -748,6 +748,33 @@ def test_a_tokenizer_that_cuts_at_the_start(monkeypatch, tmp_path, long):
         _loaded.clear()
 
 
+@pytest.mark.parametrize("side", ["right", "left"])
+def test_a_processor_whose_tokenizer_cuts_at_the_start(monkeypatch, tmp_path, side):
+    from unsloth.chat_templates import train_on_responses_only
+    class Processor:
+        def __init__(self, tokenizer):
+            self.tokenizer = tokenizer
+
+        def __call__(self, *args, **kwargs):
+            return self.tokenizer(*args, **kwargs)
+
+        def __getattr__(self, name):
+            if name in ("tokenizer", "truncation_side") or name.startswith("__"):
+                raise AttributeError(name)
+            return getattr(self.tokenizer, name)
+
+    try:
+        _loaded.clear()
+        trainer = _trainer(monkeypatch, tmp_path, False, mask = False)
+        preparation = trainer.train_dataset._preparation
+        preparation.tokenizer = Processor(preparation.tokenizer)
+        preparation.tokenizer.tokenizer.truncation_side = side
+        train_on_responses_only(trainer, **PARTS)
+        assert _kind(trainer) == ("RowsOnRequest" if side == "right" else "Dataset")
+    finally:
+        _loaded.clear()
+
+
 def test_the_template_of_the_maskers_tokenizer_is_in_the_key(monkeypatch, tmp_path):
     from unsloth.chat_templates import train_on_responses_only
     keys = []
