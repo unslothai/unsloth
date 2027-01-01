@@ -76,7 +76,7 @@ def _released_time_embedder(component: str) -> dict:
     from hub.utils.gguf_header_delta import hub_range_fetcher
     from utils.hf_cache_settings import active_hf_hub_cache
 
-    from .diffusion_prequant import _LOCAL_FILES_ONLY
+    from .diffusion_prequant import _LOCAL_FILES_ONLY, hub_offline
 
     filename = f"{component}/{_TIME_EMBEDDER_FILE}"
     names = {name: f"time_embedder.{name}" for name in _TIME_EMBEDDER_LAYERS}
@@ -86,7 +86,7 @@ def _released_time_embedder(component: str) -> dict:
             from safetensors import safe_open
             with safe_open(cached, framework = "pt", device = "cpu") as f:
                 return {name: f.get_tensor(key).double() for name, key in names.items()}
-    if _LOCAL_FILES_ONLY.get():
+    if _LOCAL_FILES_ONLY.get() or hub_offline():
         raise ConnectionError("this load reads local files only")
     # The mirror is public: a stored token that expired must not refuse it.
     fetch = hub_range_fetcher("unsloth/MiniMax-H3", filename, False)

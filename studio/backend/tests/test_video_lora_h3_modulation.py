@@ -283,6 +283,7 @@ def test_the_time_embedder_comes_from_the_cached_file_or_by_range(tmp_path, monk
         return lambda start, end: raw[start : end + 1]
 
     monkeypatch.setattr(gguf_header_delta, "hub_range_fetcher", _fetcher)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
     got = adaln._released_time_embedder("transformer_ref")
     assert all(torch.equal(got[name], t.double()) for name, t in want.items())
     name = "transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors"
@@ -292,4 +293,8 @@ def test_the_time_embedder_comes_from_the_cached_file_or_by_range(tmp_path, monk
             scoped_local_files_only(lambda **_k: adaln._released_time_embedder("transformer"))(
                 local_files_only = True
             )
+        assert len(asked) == 1
+        monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+        with pytest.raises(ConnectionError):
+            adaln._released_time_embedder("transformer")
         assert len(asked) == 1

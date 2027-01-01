@@ -60060,21 +60060,35 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         return
     if not reason:
         from core.inference.diffusion_compat import flux2_inner_dim_for_pick
-        from core.inference.diffusion_lora import native_lora_refusal
+        from core.inference.diffusion_lora import _CACHE_ONLY, native_lora_refusal
 
         name, token = getattr(fam, "name", None), request.hf_token
         width = None
         if name == "flux.2-klein":
-            width = flux2_inner_dim_for_pick(request.model_path, request.gguf_filename, token)
+            width = flux2_inner_dim_for_pick(
+                request.model_path,
+                request.gguf_filename,
+                token,
+                allow_network = not _CACHE_ONLY.get(),
+            )
         reason = native_lora_refusal(request.loras, name, token, width)
     if reason:
         raise HTTPException(status_code = 400, detail = reason)
 
 
-async def _refuse_loras_in_time(refuse: Any, request: DiffusionLoadRequest, fam: Any) -> None:
-    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
+async def _refuse_loras_in_time(
+    refuse: Any,
+    request: DiffusionLoadRequest,
+    fam: Any,
+    allow_network: bool = True,
+) -> None:
+    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then.
+
+    Without ``allow_network`` only files that are here are read."""
+    from core.inference.diffusion_lora import cache_only_loras
     try:
-        await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
+        with nullcontext() if allow_network else cache_only_loras():
+            await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
     except asyncio.TimeoutError:
         logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
@@ -60778,9 +60792,9 @@ async def load_diffusion_model_gated(
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
-                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
+                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam, allow_network)
             else:
-                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
+                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam, allow_network)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -60939,9 +60953,9 @@ async def load_diffusion_model_gated(
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
-                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
+                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam, allow_network)
                 else:
-                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
+                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam, allow_network)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
