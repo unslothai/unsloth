@@ -47,6 +47,14 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from ._short_conv_pass import shifted_rows_options
+except ImportError:
+
+    def shifted_rows_options(layers):
+        return {}
+
+
 __all__ = ["patch_block_compile", "get_block_compile_stats", "reset_block_compile_stats"]
 
 _MARK = "_unsloth_block_compiled"
@@ -1410,7 +1418,11 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and (not _packed_rows_graphable_here() or _packed_rows_never_static(model)):
+        if packed and (
+            not _packed_rows_graphable_here()
+            or _quiet_probe()  # also the rows fetched before the first block ran
+            or _packed_rows_never_static(model)
+        ):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
@@ -7800,6 +7812,9 @@ def _wrap(
     isolate = {}
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
+    conv_pass = compile_options.get("pre_grad_custom_pass")
+    if not getattr(conv_pass, "waits", False):
+        conv_pass = None
     graphs = bool(compile_options.get("triton.cudagraphs"))
     try:
         _WRAPPED_CLASSES.add(cls)
@@ -8048,6 +8063,8 @@ def _wrap(
         _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
+        if conv_pass is not None and conv_pass.waits:
+            conv_pass.see(hidden_states)
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
@@ -9218,6 +9235,11 @@ def _in_distributed_session(state, layers):
     return owner is not None and any(layer in session["members"] for layer in layers)
 
 
+def _options_for(cls, layers):
+    extra = shifted_rows_options([layer for layer in layers if type(layer) is cls])
+    return {**_COMPILE_OPTIONS, **extra} if extra else _COMPILE_OPTIONS
+
+
 def patch_block_compile(model):
     norm_sums_in_fixed_blocks()
     # The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -9360,9 +9382,8 @@ def patch_block_compile(model):
                 _rebind_hooked_instances(model, cls, before)
             continue
         before = loaded[cls]
-        installed = _wrap(
-            cls, _COMPILE_OPTIONS, len(mixes.get(cls, ())) or 1, may_split = cls in may_split
-        )
+        options = _options_for(cls, compiled_layers)
+        installed = _wrap(cls, options, len(mixes.get(cls, ())) or 1, may_split = cls in may_split)
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
@@ -9376,7 +9397,7 @@ def patch_block_compile(model):
             # FP8 dgrad amplifies elided BF16 rounding; other instances of this class keep their options.
             precise = _wrap(
                 type(layer),
-                {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
+                {**_options_for(type(layer), compiled_layers), "emulate_precision_casts": True},
                 len(mixes.get(type(layer), ())) or 1,
                 install = False,
                 may_split = type(layer) in may_split,

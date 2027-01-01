@@ -7517,12 +7517,19 @@ class _SmallMmprojPlan(Exception):
         on: bool = True,
         in_ram: bool = False,
         cache_mib: int = 0,
+        gain: bool = False,
     ):
         super().__init__(today)
         self.today = today
         self.on = on
         self.in_ram = in_ram
         self.cache_mib = cache_mib
+        self.gain = gain
+
+    @property
+    def holds_gain(self) -> bool:
+        """The longer context of the measured drafter reserve must not be why 16-bit K/V is given up, so it comes after."""
+        return self.on and self.today.full_kv and not (self.in_ram or self.gain)
 
     @property
     def keeps_full_kv(self) -> bool:
@@ -7546,6 +7553,7 @@ class _SmallMmprojPlan(Exception):
         plan: _one_card.Plan,
         chat_tokens: Optional[int],
         cache_mib: int = 0,
+        gain_held: bool = False,
     ) -> None:
         # Settings the first look knows nothing of change the context too, so the finished plans are compared.
         if self.on and not (
@@ -7560,6 +7568,8 @@ class _SmallMmprojPlan(Exception):
             )
         ):
             raise _SmallMmprojPlan(self.today, on = False)
+        if gain_held:
+            raise _SmallMmprojPlan(self.today, cache_mib = self.cache_mib, gain = True)
 
 
 _SMALL_MMPROJ_PLAN = threading.local()
@@ -7605,6 +7615,10 @@ class _ProjectorInRamPlan(Exception):
         on: bool = True,
         cache_mib: int = 0,
         for_chats: bool = False,
+        long_ctx: bool = False,
+        alike: tuple = (),
+        older_rule: bool = False,
+        launch: Optional[_one_card.Plan] = None,
     ):
         super().__init__(today)
         self.today = today
@@ -7612,6 +7626,31 @@ class _ProjectorInRamPlan(Exception):
         self.on = on
         self.cache_mib = cache_mib
         self.for_chats = for_chats
+        self.long_ctx = long_ctx
+        self.alike = alike
+        self.older_rule = older_rule
+        self.launch = launch or today
+        self.by_older_rule = True
+
+    def _less_prompt_cache(self, cache_mib: int) -> bool:
+        return cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
+
+    def _more_chats(self, plan: _one_card.Plan, cache_mib: int) -> bool:
+        return (
+            plan.slots > self.today.slots
+            and plan._replace(gpu_projector = True).keeps(self.today)
+            and not self._less_prompt_cache(cache_mib)
+        )
+
+    def _full_kv_and_longer(self, plan: _one_card.Plan, ubatch: int, cache_mib: int) -> bool:
+        """16-bit instead of 8-bit K/V took most of the room, and the context still grew."""
+        return (
+            plan.full_kv > self.today.full_kv
+            and plan.drafter
+            and self.today.ctx < plan.ctx * _MMPROJ_KEEPS_LONG_CTX_SHARE
+            and ubatch == self.ubatch
+            and not self._less_prompt_cache(cache_mib)
+        )
 
     def settle(
         self,
@@ -7621,6 +7660,8 @@ class _ProjectorInRamPlan(Exception):
         cache_mib: int = 0,
         *,
         recover_drafter: bool = False,
+        full_kv_counts: bool = False,
+        alike: tuple = (),
     ) -> None:
         if not self.on:
             return
@@ -7631,17 +7672,29 @@ class _ProjectorInRamPlan(Exception):
                 or plan.full_kv < self.today.full_kv
                 or ubatch != self.ubatch
                 or plan.gpu_projector
-                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
+                or self._less_prompt_cache(cache_mib)
             ):
                 raise _ProjectorInRamPlan(self.today, on = False)
         if (
             spilled
-            or (
-                plan.slots <= self.today.slots
-                or not plan._replace(gpu_projector = True).keeps(self.today)
-                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
-                if self.for_chats
-                else not recover_drafter and self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or not (
+                (self.for_chats and self._more_chats(plan, cache_mib))
+                or recover_drafter
+                or (
+                    (self.long_ctx or not self.for_chats)
+                    and self.today.ctx
+                    < plan.ctx
+                    * (_MMPROJ_KEEPS_LONG_CTX_SHARE if self.long_ctx else _MMPROJ_KEEPS_CTX_SHARE)
+                    and not (
+                        self.long_ctx
+                        and (
+                            plan.full_kv < self.today.full_kv
+                            or self._less_prompt_cache(cache_mib)
+                            or alike != self.alike
+                        )
+                    )
+                )
+                or (full_kv_counts and self._full_kv_and_longer(plan, ubatch, cache_mib))
             )
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
@@ -7650,7 +7703,15 @@ class _ProjectorInRamPlan(Exception):
             or (self.cache_mib and not cache_mib)
         ):
             raise _ProjectorInRamPlan(self.today, on = False)
-        if self.for_chats:
+        self.by_older_rule = self.older_rule and (
+            recover_drafter
+            or (
+                self._more_chats(plan, cache_mib)
+                if self.for_chats
+                else self.today.ctx < plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            )
+        )
+        if plan.slots > self.today.slots:
             logger.info(
                 "Auto: the vision projector stays in system RAM for %d chats at once; in VRAM it would leave "
                 "%d. Pictures are still read on the GPU (%s=0 keeps it in VRAM).",
@@ -13251,6 +13312,9 @@ _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 # "0" turns the move off, "1" also allows it on Radeon.
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
+# Timed with the projector in RAM: there also a long context gives way, for 10% more.
+_MMPROJ_KEEPS_LONG_CTX = {120: frozenset({"qwen4exp"}), 86: _INKLING2_ARCHS}
+_MMPROJ_KEEPS_LONG_CTX_SHARE = 0.9
 # Whole on an NVIDIA card with a context this far under the goal, Auto keeps some experts in RAM instead.
 _LEAST_CTX_ENV = "UNSLOTH_MOE_LEAST_CONTEXT"
 _LEAST_CTX_GAIN = 1.5
@@ -13572,6 +13636,30 @@ def _dflash_spill_chain_batch(cmd: Sequence[str], env: Mapping[str, str]) -> lis
     ):
         return []
     return ["--batch-size", str(_DFLASH_SPILL_CHAIN_BATCH)]
+
+
+def _dflash_spill_chain_threads() -> list[str]:
+    """More threads where a processor has fast and slow cores: the layers in RAM are then written 1.2x as fast.
+
+    All real cores but two: with every one of them (or hyper-threads) long prompts got slower, 0.99x and 0.89x.
+    """
+    if (
+        not _x86_64_linux()
+        or _is_wsl()
+        or _cpu_restricted()
+        or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True)
+    ):
+        return []
+    try:
+        import psutil
+        cores, logical = psutil.cpu_count(logical = False) or 0, os.cpu_count() or 0
+        fast = _linux_math_core_count(halved = False) or cores
+    except Exception:  # noqa: BLE001
+        return []
+    # Timed with 8 fast and 12 slow cores, and a second thread on the fast ones.
+    if not (_DFLASH_SPILL_CHAIN_MIN_CORES <= fast <= cores - fast and logical >= cores + fast):
+        return []
+    return ["--threads", str(cores - 2)]
 
 
 def _dflash_spill_chain_env(env: Mapping[str, str]) -> Optional[dict]:
@@ -18001,6 +18089,7 @@ _MOE_CPU_MISS_PROMOTE = "4"
 _MOE_CPU_MISS_MIN_CORES = 8
 _MOE_CPU_POOL_FREE_CORES = 3
 _MOE_CPU_POOL_MAX_WORKERS = 8
+_MOE_MISS_WORKER_MIN_CORES = 12
 
 
 # Opt-in because ROCm CPU misses (unslothai/llama.cpp#799) decode slower on an RX 9060 XT.
@@ -18068,6 +18157,14 @@ def _moe_cpu_pool_workers() -> Optional[int]:
     # The workers share each expert in equal parts, so none may run on a slower core.
     fast = _moe_cpu_miss_physical_cores() or cores
     return max(1, min(cores - _MOE_CPU_POOL_FREE_CORES, fast, _MOE_CPU_POOL_MAX_WORKERS))
+
+
+def _moe_miss_worker_host() -> bool:
+    return (
+        _cpu_free_for_moe_misses(_MOE_MISS_WORKER_MIN_CORES)
+        and not _halved_p_cores()
+        and not _is_wsl()
+    )
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -23004,6 +23101,18 @@ def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_lends_with_workers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with the lent chat memory only.
+    return (
+        _qwen4_16gb_lends(cmd, env)
+        and not _threads_set_by_user(cmd)
+        and not _extra_args_set_any_flag(cmd, _GENERATION_CPU_AFFINITY_FLAGS)
+        and "LLAMA_ARG_THREADS" not in env
+        and _LLAMA_MOE_CPU_POOL_ENV not in env
+        and _LLAMA_MOE_CPU_POOL_THREADS_ENV not in env
+    )
+
+
 def _qwen4_16gb_one_chat_argv(cmd: Sequence[str]) -> Optional[list[str]]:
     """At micro-batch 2048 only 197 MiB stayed free, so one chat uses 1024 instead."""
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
@@ -23339,6 +23448,27 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
         and _extra_args_requests_mtp(cmd, env)
         and _extra_args_n_parallel(cmd, env) == 1
         and min(room) >= 384
+    )
+
+
+def _qwen4_12gb_mapped_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A PC with about 32 GB of RAM: word for word the launch that the groups were timed with."""
+    want = (
+        (frozenset({"-c", "--ctx-size"}), str(_QWEN4_LEAN_RAM_CTX)),
+        (frozenset(_BATCH_FLAGS), str(_QWEN4_PROMPT_GROUP_BATCH)),
+        (frozenset({"--spec-draft-n-max"}), "1"),
+    )
+    fitted = _cache_fit_target_argv(cmd, env, min(_QWEN4_ARCHS)) or cmd
+    return (
+        _qwen4_q4_k_xl_mapped_prompts(cmd, env)
+        and all(_last_flag_value(cmd, flags) == value for flags, value in want)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _last_flag_value(fitted, frozenset({"--fit-target", "-fitt"})) == "1024"
+        and env.get("LLAMA_KV_LEND") == str(_QWEN4_LEAN_RAM_START)
+        and env.get(_KV_LEND_KEEP_ENV) == _KV_LEND_KEEP_SETS[1][1]
+        and all(env.get(name) == mib for name, mib in _QWEN4_PROMPT_ROOM.items())
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
     )
 
 
@@ -26751,6 +26881,27 @@ _PIN_OPT_INS = (
         table_in_ram = True,
         table_ram_extra_mib = 300,  # 216 measured
     ),
+    # RTX 4070 at PCIe 3.0 x16, 31 GB of RAM, 2027-01-01: 8K / 16K / 32K / 64K prompts 1.20x / 1.47x / 1.42x / 1.19x,
+    # writing 1.00x, at least 474 MiB free, also with the context filled.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_JOIN",
+        "UNSLOTH_MOE_PROMPT_JOIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "2",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_12gb_mapped_prompt_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _QWEN4_12GB_GROUP_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
     *(
         _PinOptIn(
             _KV_LEND_KEEP_ENV,
@@ -27875,6 +28026,23 @@ _PIN_OPT_INS = (
             # Lending covers RTX 50 at this link.
             (frozenset({89}), _QWEN4_16GB_LEND_LINK_GBPS[1], _MOE_CPU_MISS_MID_LINK_CORES),
         )
+    ),
+    # Writing 1.06x to 1.08x with 16 equal cores, 1.03x with 8; level where some cores are slower.
+    # Without a number the pool takes every core and writing stops: 140 instead of 9 ms a step on 20 cores.
+    _PinOptIn(
+        _LLAMA_MOE_CPU_POOL_ENV,
+        _MOE_CPU_POOL_ENV,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = (_LLAMA_MOE_CPU_MISS_ENV,),
+        when = _qwen4_lends_with_workers,
+        host = _moe_miss_worker_host,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = ((_LLAMA_MOE_CPU_POOL_THREADS_ENV, str(_MOE_CPU_POOL_MAX_WORKERS)),),
+        markers = (_LLAMA_MOE_CPU_POOL_THREADS_ENV.encode(),),
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        measured_card_only = True,
     ),
     # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
     _PinOptIn(
@@ -50457,17 +50625,19 @@ class LlamaCppBackend:
                 self._health_wait_cancelled = True
                 return False
             self._note_restart_guard()
-            _spawned = subprocess.Popen(
-                cmd,
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                env = utf8_child_env(env),
-                # No start_new_session: the desktop signals our process group, and a separate session would keep the GPU held.
-                **_windows_hidden_subprocess_kwargs(),
-                **_child_popen_kwargs(),
+            _spawned = _spawn_on_lifetime_thread(
+                lambda: subprocess.Popen(
+                    cmd,
+                    stdout = subprocess.PIPE,
+                    stderr = subprocess.STDOUT,
+                    text = True,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    env = utf8_child_env(env),
+                    # No start_new_session: the desktop signals our process group, and a separate session would keep the GPU held.
+                    **_windows_hidden_subprocess_kwargs(),
+                    **_child_popen_kwargs(),
+                )
             )
             self._process = _spawned
             _invalidate_gpu_memory("llama-server spawned")
@@ -55288,6 +55458,9 @@ class LlamaCppBackend:
             # Ahead of the smaller pool that every launch of this card gets.
             at = next(i for i, r in enumerate(rows) if r.env == _LM_POOL_ENV)
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
+        if getattr(self, "_qwen4_by_hand", False):
+            # Only Studio's own launch was timed.
+            rows = tuple(r for r in rows if r.when is not _qwen4_12gb_mapped_prompt_groups)
         if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
             lends = {**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}
             raised = margin is None and fit_is_effectively_on(cmd, _env)
@@ -56835,6 +57008,7 @@ class LlamaCppBackend:
             self._dflash_spill_chain_picked = False
             self._dflash_small_mmproj_picked = self._dflash_small_mmproj_hit = False
             self._dflash_mmproj_in_ram = False
+            self._mmproj_in_ram_plain_plan = None
             self._dflash_ngram_chain_drops = ()
             _spec_canon = _canonicalize_spec_mode(speculative_type) or "auto"
             _spec_canon_requested = _spec_canon
@@ -57727,6 +57901,11 @@ class LlamaCppBackend:
             self._inkling2_dense_margins = (0, 0)
             self._inkling2_dspark_priced = False
             self._kv_type_picked = _typed_kv
+            self._qwen4_by_hand = (
+                self._architecture in _QWEN4_ARCHS
+                and _moe_switch("UNSLOTH_MOE_PROMPT_JOIN") != "on"
+                and launch_set_by_hand(intent, os.environ, beside = ("UNSLOTH_MOE_PROMPT_JOIN",))
+            )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
@@ -58190,7 +58369,7 @@ class LlamaCppBackend:
                 _gemma_resident_draft_ub = None
                 _gemma_ctx_before = 0
                 _gemma26_16gb_shared = False
-                _draft_graph_gate = {"on": False, "spare": 0}
+                _draft_graph_gate = {"on": False, "spare": 0, "held": False}
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
@@ -58405,7 +58584,20 @@ class LlamaCppBackend:
                 _mmproj_pinned_bytes = 0
                 # Read after planning, which may fail before it sets them.
                 _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = _visit_room = False
-                _recover_drafter = _ngram_before_mtp = False
+                _recover_drafter = _ngram_before_mtp = _ngram_mtp_card = False
+                _takes_drafter_again = False
+                # Auto's trial plans without a drafter named by hand, but its launch stays as it was.
+                _autos_drafter = (
+                    _canonicalize_spec_mode(intent.speculative_type) or "auto"
+                ) == "auto" and not _extra_args_set_spec_type(intent.extra_args)
+                # So does one with any other setting by hand, and a restart after a crash for lack of video memory.
+                _autos_launch = (
+                    _autos_drafter
+                    and not self._gpu_oom_headroom_mib(intent)
+                    and not launch_set_by_hand(
+                        intent, os.environ, own = {"n_batch": _DEFAULT_LLAMA_N_BATCH}
+                    )
+                )
                 gguf_size = mmproj_size = 0
                 original_ctx, explicit_ctx = requested_ctx, requested_ctx > 0
                 # Raised after this block so the except below cannot swallow it.
@@ -59804,7 +59996,7 @@ class LlamaCppBackend:
 
                     _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
                     # Off while Auto decides the drafter, its slots, the projector and the n-gram chain.
-                    _draft_graph_gate = {"on": False, "spare": 0}
+                    _draft_graph_gate = {"on": False, "spare": 0, "held": False}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
                         low, high = _DRAFT_GRAPH_FREE_MIB
@@ -59828,8 +60020,12 @@ class LlamaCppBackend:
                             (self._architecture, backend), (0, 0, ())
                         )
                         if backend == "rocm":
-                            return self._radeon_cards_are([card], chips)
-                        return self._single_cuda_gpu_sm(card) in chips
+                            measured = self._radeon_cards_are([card], chips)
+                        else:
+                            measured = self._single_cuda_gpu_sm(card) in chips
+                        if measured and _small_mmproj_plan is not None:
+                            _draft_graph_gate["held"] = _small_mmproj_plan.holds_gain
+                        return measured and not _draft_graph_gate["held"]
 
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
@@ -60098,22 +60294,38 @@ class LlamaCppBackend:
                             )
                         _chain_gate["phase"] = "off"
 
-                    # Timed on an RTX 5080 (Linux): the drafter alone copies text at a quarter of today's speed.
-                    _ngram_before_mtp = bool(
-                        _projector_plan is not None
-                        and _projector_plan.on
-                        and not _projector_plan.today.drafter
-                        and _spec_canon_requested == "auto"
+                    # Timed on an RTX 5080 and RTX 3090 (Linux): the drafter alone copies text at a quarter of the speed of n-gram drafts.
+                    _ngram_mtp_card = bool(
+                        _spec_canon_requested == "auto"
                         and self._architecture in _GEMMA4_ARCHS
                         and self.n_moe_layers > 0
                         and sys.platform == "linux"
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and len(gpus) == 1
-                        and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
-                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and self._single_cuda_gpu_sm(gpus[0][0]) in (86, 89, 120)
+                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
                         and (self.probe_server_capabilities(binary) or {}).get("supports_ngram_mod")
                     )
+                    _may_take_drafter = bool(
+                        _ngram_mtp_card
+                        and _projector_plan is not None
+                        and _projector_plan.on
+                        and not _projector_plan.today.drafter
+                    )
+                    _ngram_before_mtp = (
+                        _may_take_drafter
+                        and (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and self._single_cuda_gpu_sm(gpus[0][0]) != 86
+                    )
+                    _takes_drafter_again = (
+                        _may_take_drafter
+                        and not _ngram_before_mtp
+                        and _autos_launch
+                        # --swa-full or the like: one chat with the drafter would be too short.
+                        and _projector_plan.today.ctx >= _FAST_MTP_MIN_CTX
+                    )
+                    _ngram_before_mtp = _ngram_before_mtp or _takes_drafter_again
 
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices; read at call time.
@@ -63380,11 +63592,21 @@ class LlamaCppBackend:
                                 self._inkling2_hip_prompts = False
 
                         # Runs before the cap sweep and fit below, which plan at the type it picks.
+                        _kv_step_long_ctx = (
+                            _projector_plan.launch.ctx
+                            if _projector_plan is not None
+                            and _projector_plan.on
+                            and _projector_plan.long_ctx
+                            else 0
+                        )
                         _kv_step_target = _kv_step_target_ctx(
                             requested_ctx,
                             effective_ctx,
                             _small_mmproj_plan.today.ctx
                             if self._dflash_mmproj_in_ram and _small_mmproj_plan is not None
+                            # 16 bits again only with the context of today's 8 bits.
+                            else _kv_step_long_ctx
+                            if _kv_step_long_ctx
                             else _QWEN4_KV_STEP_AUTO_TARGET_CTX
                             if _qwen4_ctx_policy or self._dflash_small_mmproj_picked
                             else 0,
@@ -63504,7 +63726,7 @@ class LlamaCppBackend:
                                     else 0
                                 ),
                                 f16_enough = (
-                                    _QWEN4_KV_F16_ENOUGH_CTX
+                                    max(_QWEN4_KV_F16_ENOUGH_CTX, _kv_step_long_ctx)
                                     if _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
@@ -64789,6 +65011,12 @@ class LlamaCppBackend:
                                         and intent.n_parallel_from_default,
                                         q8 = (
                                             cache_type_kv is None
+                                            # Muse is less exact with 8 bits, so not when the number of chats is set by hand.
+                                            and (
+                                                intent.n_parallel_from_default
+                                                or getattr(self, "_architecture", None)
+                                                not in _MUSE_GLIMMER_ARCHS
+                                            )
                                             and _kv_can_step()
                                             and _metal_q8_shape(
                                                 getattr(self, "_kv_key_length", None),
@@ -72122,7 +72350,12 @@ class LlamaCppBackend:
                     ):
                         raise _WholeCardPlan(_this_plan)
                     if _small_mmproj_plan is not None:
-                        _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens, _cache_mib)
+                        _small_mmproj_plan.settle(
+                            _this_plan,
+                            intent.open_chat_tokens,
+                            _cache_mib,
+                            gain_held = _draft_graph_gate["held"],
+                        )
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(
                             _this_plan,
@@ -72148,6 +72381,42 @@ class LlamaCppBackend:
                         and _this_plan.slots < _AS_AUTO_DEFAULT_SLOTS
                         and _projector_today.ctx >= _KV_STEP_AUTO_TARGET_CTX
                     )
+                    _long_ctx_gives_way = bool(
+                        _this_plan.drafter
+                        and _autos_launch
+                        # 16-bit K/V: also where room left for other programs took it just below.
+                        and _projector_today.ctx
+                        >= _KV_STEP_AUTO_TARGET_CTX
+                        * (_MMPROJ_KEEPS_LONG_CTX_SHARE if _this_plan.full_kv else 1)
+                        # Windows was timed with 8-bit K/V.
+                        and not (_this_plan.full_kv and sys.platform == "win32")
+                        and _this_plan.ctx < (self._context_length or 0)
+                        and len(gpus) == 1
+                        # Not timed in WSL2, where Qwen4 has its own room on these cards.
+                        and not _is_wsl()
+                        and self._architecture
+                        in _MMPROJ_KEEPS_LONG_CTX.get(
+                            self._single_cuda_gpu_sm(gpus[0][0])
+                            if self._mtp_draft_gpu_backend(binary) == "cuda"
+                            else None,
+                            (),
+                        )
+                    )
+                    _projector_costs_ctx = (
+                        # Without a finished plan _kv_bytes may not exist.
+                        _mm_may_go_to_ram
+                        and not use_fit
+                        and 0 < _projector_today.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        and _kv_bytes(int(_projector_today.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                        - _kv_bytes(_projector_today.ctx)
+                        <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                    )
+                    # Windows was timed with nothing else changed by the longer context.
+                    _long_ctx_alike = (
+                        (int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH), self._qwen4_f16_graph_room)
+                        if sys.platform == "win32"
+                        else ()
+                    )
                     if _projector_plan is not None:
                         _projector_plan.settle(
                             _projector_today,
@@ -72155,7 +72424,14 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             _cache_mib,
                             recover_drafter = _recover_drafter,
+                            # Timed on the same cards; Windows and WSL2 may move video memory into RAM unseen.
+                            full_kv_counts = _ngram_mtp_card and _autos_launch,
+                            alike = _long_ctx_alike,
                         )
+                        if _projector_plan.on and (
+                            _takes_drafter_again or not _projector_plan.by_older_rule
+                        ):
+                            self._mmproj_in_ram_plain_plan = _projector_plan.launch
                     elif (
                         _mm_may_go_to_ram
                         and _this_plan.gpu_projector
@@ -72163,10 +72439,10 @@ class LlamaCppBackend:
                         and gpu_memory_mode != "manual"
                         and (
                             _projector_costs_chats
-                            or 0 < _projector_today.ctx < _KV_STEP_AUTO_TARGET_CTX
-                            and _kv_bytes(int(_projector_today.ctx / _MMPROJ_KEEPS_CTX_SHARE))
-                            - _kv_bytes(_projector_today.ctx)
-                            <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                            or _long_ctx_gives_way
+                            # Just below the room for one chat with the drafter.
+                            or (_ngram_mtp_card and _autos_launch and _spec_dropped_no_vram)
+                            or _projector_costs_ctx
                         )
                         and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
                         >= 2 * _HOST_RAM_HEADROOM_MIB
@@ -72179,6 +72455,10 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
                             for_chats = _projector_costs_chats,
+                            long_ctx = _long_ctx_gives_way,
+                            alike = _long_ctx_alike,
+                            older_rule = _projector_costs_chats or _projector_costs_ctx,
+                            launch = _this_plan,
                         )
                     _least_ctx_goal = (
                         0
@@ -76111,6 +76391,19 @@ class LlamaCppBackend:
                 _prompt_group_pair: list = []
                 _kv_resident_pair: list = []
                 _spill_chain_batch_pair: list = []
+                _spill_chain_threads = (
+                    _dflash_spill_chain_threads()
+                    if self._dflash_spill_chain_plan
+                    and not launch_set_by_hand(
+                        # The context Auto has here too.
+                        replace(intent, n_ctx = 0)
+                        if intent.n_ctx == _REASONING_SLOT_CTX_FLOOR
+                        else intent,
+                        os.environ,
+                        own = {"n_parallel": 1, "cache_type_kv": "f16"},
+                    )
+                    else []
+                )
 
                 def _tensor_crash_loads_layer() -> bool:
                     # A crash reload calls load_model without the route's layer fallback; Auto brings its own.
@@ -76515,6 +76808,8 @@ class LlamaCppBackend:
                             if self._dflash_spill_chain_plan and not _spawn_cpu_only
                             else []
                         )
+                        if _spill_chain_batch_pair:
+                            _spill_chain_batch_pair += _spill_chain_threads
                         run_cmd = [*run_cmd, *_spill_chain_batch_pair]
                         if _prompt_group_pair:
                             run_cmd = _without_subsequence(run_cmd, _prompt_group_pair)
@@ -77663,7 +77958,8 @@ class LlamaCppBackend:
                         if getattr(self, "_plans_former_launch", False):
                             self._drop_attempt_files()
                             _say_held_lines(drop = True)
-                            raise _FormerLaunch(effective_ctx)
+                            _plain = self._mmproj_in_ram_plain_plan
+                            raise _FormerLaunch((_plain and _plain.ctx) or effective_ctx)
                         if _oom_try.checked and not label and not _spawn_attempt:
                             _oom_plan = _OomReservePlan(
                                 _spawn_argv,
@@ -85649,6 +85945,18 @@ class LlamaCppBackend:
         self._gpu_oom_crashed_drafter = str(
             getattr(self, "_speculative_type", None) or ""
         ).startswith("draft-")
+        # The projector waited in RAM for a longer context: recover as from the launch without that.
+        plain = getattr(self, "_mmproj_in_ram_plain_plan", None)
+        if plain is not None:
+            self._gpu_oom_crashed_ctx = plain.ctx or None
+            self._gpu_oom_crashed_drafter = plain.drafter
+            # Its context may hold the measured reserve's gain, which a restart does not.
+            self._gpu_oom_crashed_gain = True
+            if self._gpu_oom_crashed_launch is not None:
+                # Each picture took the projector to the card, so it counts as there.
+                argv, env = self._gpu_oom_crashed_launch
+                argv = [a for a in argv if a != "--no-mmproj-offload"]
+                self._gpu_oom_crashed_launch = (argv, env)
         if device is not None:
             try:
                 logger.warning(

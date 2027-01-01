@@ -506,6 +506,7 @@ export interface ChatImageModel {
   gguf_filename: string | null;
   quant: string | null;
   loaded: boolean;
+  max_condition_images?: number | null;
 }
 
 export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
