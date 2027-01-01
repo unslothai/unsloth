@@ -100,8 +100,7 @@ def test_corrupt_local_file_keeps_its_own_error(no_hub):
 
     error = _check(str(corrupt))
     assert error.status_code == 400, "an unreadable file is not a missing one"
-    assert "Invalid JSON at corrupt-test-fixture.jsonl:1" in str(error.detail)
-    assert "no longer on disk" not in str(error.detail)
+    assert str(error.detail).startswith("Invalid JSON at corrupt-test-fixture.jsonl:1: ")
 
 
 def test_hub_repo_id_never_reports_a_deleted_file(no_hub):

@@ -268,7 +268,6 @@ def test_media_galleries_save_natively_with_feedback():
     assert "if (src && !isTauri)" in download
     assert "blob.type !== `image/${format}`" in reencode
     assert "isDownloadCancelled(error)" in download
-    # The desktop shell announces every saved file, so the pages show no message of their own.
     assert "toast.success(" not in download
     assert 'document.createElement("a")' not in download
 
@@ -276,6 +275,12 @@ def test_media_galleries_save_natively_with_feedback():
     assert "await downloadVideo(" in video_download
     assert "toast.success(" not in video_download
     assert "function saveLink(" not in video_page
+
+    # Every native save reports itself once, from the shell, so no page shows a second toast.
+    saved_toast = _ui_source(FRONTEND / "lib/saved-file-toast.ts")
+    saved_files = (REPO / "studio/src-tauri/src/saved_files.rs").read_text(encoding = "utf-8")
+    assert 'listen<SavedFile>("file-saved"' in saved_toast
+    assert 'const SAVED_EVENT: &str = "file-saved";' in saved_files
 
 
 def test_audio_clips_and_stems_save_natively():
@@ -286,7 +291,7 @@ def test_audio_clips_and_stems_save_natively():
 
     # desktop re-reads blob URLs because the page CSP blocks fetch()
     assert 'isTauri && url.startsWith("blob:")' in save_audio
-    assert "downloadBlobStreaming(blob, filename)" in save_audio
+    assert "? downloadBlobStreaming(blob, filename)" in save_audio
     assert "await downloadUrl(url, filename);" in save_audio
     assert "toast.success(" not in save_audio
     assert "if (isDownloadCancelled(error)) return;" in save_audio
