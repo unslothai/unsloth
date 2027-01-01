@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fast Metal Auto regressions. No GPU, binary, model download or model-sized allocation."""
-
 import sys
 import threading
 from pathlib import Path
@@ -18,10 +16,7 @@ import test_metal_explicit_context_guard as guard  # noqa: E402
 from core.inference import llama_cpp as L  # noqa: E402
 
 
-# Rounded MiB from the 4-chat Auto plans. Text / with projector.
-# Base before KV, routed experts, host-only weights, draft at 8192,
-# snapshot per slot, total prices at 256 / 8192 / 32768 / 65536.
-# Interpolate between samples: exercise the decision, not a GGUF parser.
+# 4-chat Auto MiB, text / projector: base, experts, host, draft, snapshot; prices at 256/8192/32768/65536.
 _PROFILES = {
     "gemma-4-26B-A4B": (
         (10424, 8326, 0, 476, 200, (10956, 11969, 12473, 13145)),
@@ -56,9 +51,7 @@ _PROFILES = {
         (25483, 20928, 10987, 80, 63, (25803, 26052, 26859, 28035)),
     ),
 }
-# Free memory in MiB, text / with projector, where a start of 8,192 tokens or more follows a longer one.
-# They close with _METAL_CONTEXT_EDGE = 32768. Not in this list: the 30 steps between the split plan and the
-# whole model on the chip, a different rule (UNSLOTH_METAL_CONTEXT_SPLIT).
+# Free MiB (min, max per profile) where an 8,192+ start follows a longer one; no split-trial steps.
 _OPEN_AT_8192 = {
     ("gemma-4-26B-A4B", False): (14208, 14464),
     ("gemma-4-26B-A4B", True): (16384, 21504),
@@ -85,7 +78,6 @@ def _curve(costs):
 
 
 def _start(base, experts, draft, costs, budget, ceiling):
-    """Input to the last Auto pass, including the old no-price floor."""
     price = _curve(costs)
     if experts and base > budget:
         split = L._spilled_moe_auto_ctx(
@@ -117,10 +109,7 @@ def test_more_available_memory_keeps_context(monkeypatch, name, pictures, edge):
     monkeypatch.setattr(L, "_METAL_CONTEXT_EDGE", edge)
     base, experts, host_weights, draft, ckpt, costs = _PROFILES[name][pictures]
     plain = base - (224 if draft else 0)
-    # Qwen4 has the higher Auto cap; extend the last slope for it.
     ceiling = L._apple_auto_ctx_cap(name == "Qwen4-35B-A3B")
-    # DSpark is removed and then comes back. Test both sides of that
-    # decision, not just one frozen set of drafter prices.
     ink = name == "Inkling-2-Mini"
     if ink:
         alone = ((13278, 14330, 15482, 17018), (14131, 15183, 16335, 17871))[pictures]
@@ -129,8 +118,6 @@ def test_more_available_memory_keeps_context(monkeypatch, name, pictures, edge):
     price = _curve(alone)
 
     def layout(n, q8):
-        # Hold the four-slot buffer charge even for one slot. Only the
-        # context-dependent part gets the q8_0 block-size discount here.
         scale = 34 / 64 if q8 else 1
         return lambda c: plain + (price(c) - plain) * scale, 2, ckpt
 
@@ -158,15 +145,11 @@ def test_more_available_memory_keeps_context(monkeypatch, name, pictures, edge):
             assert after >= max(8192, before), (gib, av, before, plan)
             if before >= edge:
                 assert plan is None
-            # Compare against every cheaper plan of the same class, not
-            # only the last point. The split formula can grant a long
-            # context that is not affordable with all weights resident.
             old = highest.get(split, 0)
             if 4 * after < 3 * old:
                 assert before >= edge, (gib, av, split, old, before, plan)
                 open_steps.add((gib, av))
             highest[split] = max(old, after)
-    # Which places stay until the edge goes up: only starts that are left alone, and none with 32768.
     places = [av for _gib, av in open_steps]
     named = _OPEN_AT_8192.get((name, pictures)) if edge == 8192 else None
     assert ((min(places), max(places)) if places else None) == named, sorted(open_steps)
@@ -191,22 +174,18 @@ def test_selection_order_and_reserves():
     assert choose(budget = 13000, host = 25000) == (32768, 4, False, 2, 8192, False)
     assert choose(budget = 12300, host = 25000).slots == 2
     assert choose(budget = 12200, host = 25000).slots == 1
-    # One chat would keep the whole 8192 MiB of saved ones: two live chats come first.
     two = choose(budget = 12300, host = 20600)
     assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7952)
     assert choose(budget = 12200, host = 20600).slots == 1
-    # The precision still comes before the number of chats.
     one = choose(budget = 12200, host = 13000)
     assert (one.ctx, one.slots, one.q8) == (32768, 1, False)
     plan = choose()
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
     assert plan.cache >= 256 and plan.checkpoints < 2
     assert 11424 + plan.cache + plan.checkpoints * 400 <= 12000
-    # 640 MiB for saved chats come before a second rewind point; one for each of the four chats takes 400 MiB.
     for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
         plan = choose(host = host)
         assert (plan.cache, plan.checkpoints) == (cache, copies), host
-    # But the first five rewind points of a chat come before these 640 MiB. All four chats take 100 MiB for one each.
     small = lambda n, q: (lambda c: 10000 + 100 * n + c / (32 if q else 16), 24, 25)
     for left, cache, copies in (
         (2024, 724, 13),

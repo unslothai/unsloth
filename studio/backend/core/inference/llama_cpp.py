@@ -8457,8 +8457,6 @@ _METAL_CONTEXT_PLAN = threading.local()
 
 
 def _plan_again_without_metal_context(load: Callable):
-    """If a longer start on a Mac fails, the plan without it still has its retries."""
-
     @functools.wraps(load)
     def wrapped(
         self,
@@ -9645,7 +9643,6 @@ _CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
 _CUDA_SPARSE_QUANT_KV_MIN_SM = 75
 
 
-# Auto only. The fitter can move weights to CPU, but it cannot lengthen a fixed -c.
 _METAL_CONTEXT = os.environ.get("UNSLOTH_METAL_CONTEXT", "1").strip().lower() not in (
     "0",
     "off",
@@ -9653,8 +9650,7 @@ _METAL_CONTEXT = os.environ.get("UNSLOTH_METAL_CONTEXT", "1").strip().lower() no
     "no",
 )
 _METAL_CONTEXT_SPLIT = os.environ.get("UNSLOTH_METAL_CONTEXT_SPLIT") == "1"
-# Only starts under this many tokens are planned again. 32768 would also cover those from 8,192 up, which can
-# lose their drafter or chats for it: that trade is not timed on a Mac yet.
+# Not 32768: starts from 8,192 up could lose their drafter or chats for it; that trade is untimed on a Mac.
 _METAL_CONTEXT_EDGE = 8192
 _METAL_SAVED_CHATS_MIB = 640
 _METAL_REWIND_POINTS = 5
@@ -9689,22 +9685,14 @@ def _metal_short_context(
     layout: Callable,
     split: Optional[Callable[[], int]] = None,
 ) -> Optional[_MetalContext]:
-    """Try without an Auto drafter before sacrificing context. All prices in MiB.
-
-    budget is the smaller of the placement budget and remaining wired room.
-    host is the same physical pool after host-only weights and headroom.
-    A layout returns a price function, snapshot count and size per slot.
-    """
+    """Try without an Auto drafter before sacrificing context. MiB; budget: wired room; host: RAM after host-only weights."""
     goal = min(_REASONING_SLOT_CTX_FLOOR, ceiling)
     if not 0 < current < min(_METAL_CONTEXT_EDGE, goal):
         return None
     floor = min(_FIT_MIN_CTX, goal)
     if pressure != 1 or min(budget, slots) <= 0:
-        # Nothing may be planned on top of a busy Mac, but less memory already starts with this floor.
         return _MetalContext(floor, slots, False, -1, -1) if current < floor else None
     if host <= _CACHE_RAM_MIN_USEFUL_MIB:
-        # A host-only lookup table can exceed available RAM. Do not
-        # count it twice as a reason to pin a tiny --fit off plan.
         return _MetalContext(floor, slots, False, -1, -1) if current < floor else None
     counts = [slots]
     if fewer:
@@ -9725,15 +9713,13 @@ def _metal_short_context(
         if left < _CACHE_RAM_MIN_USEFUL_MIB:
             return None
         if per > 0:
-            # Saved chats before rewind points, but not before the first five of a chat: with fewer,
-            # an edit of the last message reads the whole chat again.
+            # Saved chats before rewind points, but keep five per chat: fewer makes an edit reread the chat.
             copies = min(copies, int((left - _CACHE_RAM_MIN_USEFUL_MIB) // per))
             beside = int((left - _METAL_SAVED_CHATS_MIB) // per)
             copies = min(copies, max(beside, _METAL_REWIND_POINTS))
         cache = min(_LLAMA_CACHE_RAM_DEFAULT_MIB, left - math.ceil(copies * per))
         return _MetalContext(ctx, n, quant, copies, cache, spilling)
 
-    # Keep as many chats as possible at a given precision, before saved prompts.
     best = None
     layouts = []
     for quant in [False, True] if q8 else [False]:
@@ -9745,13 +9731,10 @@ def _metal_short_context(
             if need <= budget and need + copies * n * size + _LLAMA_CACHE_RAM_DEFAULT_MIB <= host:
                 return _MetalContext(goal, n, quant, copies, _LLAMA_CACHE_RAM_DEFAULT_MIB)
             if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
-                # A second live chat is worth more than the last few hundred MiB of saved ones.
-                # Not q8_0 when one chat still fits without it.
+                # A second live chat beats the last few hundred MiB of saved chats, unless an earlier layout fits.
                 return saved(goal, n, quant, copies, n * size, need)
             layouts.append((n, quant, price, copies, n * size))
 
-    # Look for the longest safe improvement, not just the first shape
-    # that can launch. Ties keep the earlier, less disruptive layout.
     for n, quant, price, copies, per in layouts:
         lo = max(floor, (best.ctx if best else current) + 1)
         if lo > goal:
@@ -9769,8 +9752,7 @@ def _metal_short_context(
                 hi = mid - 1
         best = saved(lo * 256, n, quant, copies, per, price(lo * 256))
 
-    # Only the optional trial may ask the fitter to spill experts. Count
-    # the entire model against system RAM even when only part is wired.
+    # Only the optional split trial may spill experts; the whole model still counts against system RAM.
     if split and layouts:
         ctx = split()
         if ctx > (best.ctx if best else max(current, floor)):
@@ -9780,8 +9762,7 @@ def _metal_short_context(
                 return other
     if best:
         return best
-    # Before the first measurable 256-token fit, Auto already starts at
-    # this floor. Keep its --fit on fallback, not a new full-offload pin.
+    # Auto already starts at this floor; cache -1 keeps its --fit on, not a full-offload pin.
     if current < floor:
         return _MetalContext(floor, slots, False, -1, -1)
     return None
@@ -61335,12 +61316,10 @@ class LlamaCppBackend:
                             _metal_fit_target_floor_mib = self._metal_fit_target_floor_mib()
                             if _metal_fit_target_floor_mib > 0:
                                 _metal_fit_target_floor_mib += _metal_media_wired_mib
-                        # Reconsider only a short Auto start. An explicit request
-                        # still uses the measured (possibly sub-8192) ceiling above.
+                        # Only short Auto starts are replanned; an explicit request keeps the measured ceiling.
                         if (
                             _METAL_CONTEXT
                             and not getattr(_METAL_CONTEXT_PLAN, "off", False)
-                            # Typed values are compared with Auto's plan as it was.
                             and not _as_auto_trial
                             and 0 < effective_ctx < _METAL_CONTEXT_EDGE
                             and not explicit_ctx
@@ -61414,8 +61393,7 @@ class LlamaCppBackend:
                                     - _metal_media_unallocated_mib
                                     - max(_LLAMA_SERVER_HOST_MIB, total // 32)
                                 )
-                                # No discount for unloaded next-N layers. Remove only
-                                # the reserve that was added for this exact draft.
+                                # No discount for unloaded next-N layers; only this draft's reserve comes off.
                                 base = _apple_model_size_fit - (
                                     self._MTP_DRAFT_COMPUTE_BYTES if _mtp_reserves_gpu else 0
                                 )
@@ -61456,7 +61434,6 @@ class LlamaCppBackend:
                                     return metal_price, count, per / mib
 
                                 def split():
-                                    # Probe just below the transition to all weights fitting.
                                     kv_price, _, _ = layout(n_parallel, False)
                                     need = lambda c: kv_price(c) * mib - base
                                     return self._apple_spilled_moe_ctx(
