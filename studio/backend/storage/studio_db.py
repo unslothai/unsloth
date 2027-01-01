@@ -27,7 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ from utils.paths.project_folder_identity import (
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
+from utils.valid_unicode import valid_unicode
 
 
 def _extract_project_name_from_config_json(config_json: Optional[str]) -> Optional[str]:
@@ -163,7 +164,7 @@ _schema_lock = threading.Lock()
 _schema_ready: set[Path] = set()
 
 # Opens and closes serialized process-wide against the SQLite 3.51.0-3.51.1 deadlock (#10022).
-connect_studio_db = sqlite_gate.connect
+connect_studio_db = partial(sqlite_gate.connect, factory = sqlite_gate.TextConnection)
 
 
 _SQLITE_IN_CHUNK_SIZE = 900
@@ -1824,7 +1825,7 @@ def _prompt_list_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "name": row["name"],
-        "items": json.loads(row["items_json"]),
+        "items": load_json(row["items_json"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -2769,11 +2770,36 @@ def remove_scan_folder(id: int) -> bool:
         conn.close()
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def json_text(value, **kwargs) -> str:
+    """Readable JSON that SQLite and UTF-8 accept: half an emoji stays escaped, so a page can still join the halves."""
+    text = json.dumps(value, ensure_ascii = False, **kwargs)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = _SURROGATE.sub(lambda half: f"\\u{ord(half[0]):04x}", text)
+    return text
+
+
+def _whole_data(data):
+    plain = json.dumps(data, ensure_ascii = False)
+    whole = valid_unicode(plain)
+    return data if whole is plain else json.loads(whole)
+
+
+def load_json(text: str):
+    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
+    data = json.loads(text)
+    return _whole_data(data) if "\\ud" in text else data
+
+
 def _json_loads(value: str | None, fallback):
     if value is None:
         return fallback
     try:
-        return json.loads(value)
+        return load_json(value)
     except (json.JSONDecodeError, TypeError):
         return fallback
 
@@ -4765,7 +4791,7 @@ class CorruptSettingsError(RuntimeError):
 
 def _parse_chat_setting_json(key: str, value_json: str) -> tuple[bool, Any]:
     try:
-        return True, json.loads(value_json)
+        return True, load_json(value_json)
     except (json.JSONDecodeError, TypeError) as exc:
         logger.warning(
             "Corrupt chat_settings JSON; quarantining key=%s error=%s",
@@ -5018,11 +5044,11 @@ def _research_message_would_change(
 
     # created_at compared too, or a re-upsert could reorder the research prompt/response pair.
     return (
-        canon(message.get("content", [])) != canon(json.loads(row["content_json"] or "[]"))
+        canon(message.get("content", [])) != canon(load_json(row["content_json"] or "[]"))
         or canon(message.get("metadata"))
-        != canon(json.loads(row["metadata_json"]) if row["metadata_json"] else None)
+        != canon(load_json(row["metadata_json"]) if row["metadata_json"] else None)
         or canon(message.get("attachments"))
-        != canon(json.loads(row["attachments_json"]) if row["attachments_json"] else None)
+        != canon(load_json(row["attachments_json"]) if row["attachments_json"] else None)
         or parent_changed
         or str(message.get("role")) != str(row["role"])
         or int(message.get("createdAt", row["created_at"])) != int(row["created_at"])
@@ -5037,7 +5063,7 @@ _GENERATION_STATUS_RANK = {"queued": 0, "running": 1, "cancelling": 2}
 def _equals_stored_json(value, stored_json: str) -> bool:
     # Writers store default json.dumps, so equal strings mean equal values; else compare key-order-blind.
     return json.dumps(value) == stored_json or json.dumps(value, sort_keys = True) == json.dumps(
-        json.loads(stored_json), sort_keys = True
+        load_json(stored_json), sort_keys = True
     )
 
 
@@ -5068,7 +5094,7 @@ def _safe_generation_assistant_update(
         return False
 
     incoming = message.get("metadata")
-    stored = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    stored = load_json(row["metadata_json"]) if row["metadata_json"] else {}
     if not isinstance(incoming, dict) or not isinstance(stored, dict):
         return False
     if incoming.get("serverManaged") is not True:
@@ -5267,7 +5293,7 @@ def _detach_terminal_generation_for_edit(
     ):
         return False
     stored_attachments = (
-        json.loads(stored["attachments_json"]) if stored["attachments_json"] else None
+        load_json(stored["attachments_json"]) if stored["attachments_json"] else None
     )
     if json.dumps(message.get("attachments"), sort_keys = True) != json.dumps(
         stored_attachments, sort_keys = True
@@ -5659,6 +5685,11 @@ def _ensure_chat_attachment_inventory_current(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _flush_shown_text(messages: Iterable[dict]) -> None:
+    from storage.chat_generation_runs_db import flush_shown_text
+    flush_shown_text(messages)
+
+
 def upsert_chat_message(
     message: dict,
     *,
@@ -5667,6 +5698,8 @@ def upsert_chat_message(
     expected_research_run_id: str | None = None,
     expected_research_attempt: int | None = None,
 ) -> dict | None:
+    _flush_shown_text([message])
+    message = _whole_data(message)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5932,6 +5965,8 @@ def sync_chat_messages(
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
     """The thread's rows after the write, or None with return_rows=False (skips re-reading them)."""
+    _flush_shown_text(messages)
+    messages = _whole_data(messages)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -8061,7 +8096,11 @@ def _load_chat_pins_in_conn(
     ).fetchone()
     if row is None:
         return None, False
-    value = _json_loads(row["value_json"], None)
+    try:
+        # As stored: a damaged id is not repaired but kept for recovery.
+        value = json.loads(row["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        value = None
     normalized = _normalized_chat_pin_ids(value)
     pins = _existing_chat_pin_ids(conn, normalized)
     dirty = value != pins
@@ -8227,7 +8266,7 @@ _EDIT_PRESETS_KEY = "editCustomPresets"
 
 
 def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-    updates = dict(updates)
+    updates = valid_unicode(dict(updates))
     edits = updates.pop(_EDIT_PRESETS_KEY, None) or {}
     if edits:
         saved = [preset for preset in edits.values() if preset is not None]

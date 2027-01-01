@@ -9,6 +9,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,7 @@ def _injected(source: str) -> str:
 
 class _TrainerWithoutVisionIds:
     max_prompt_length = 8
+    processing_class = SimpleNamespace()
 
 
 def _protected_lines(emitted: str) -> str:
@@ -112,8 +114,7 @@ def test_the_emitted_block_runs_without_the_vision_token_ids() -> None:
 
 
 def test_the_ids_are_still_protected_when_trl_does_set_them() -> None:
-    class _TrainerWithVisionIds:
-        max_prompt_length = 8
+    class _TrainerWithVisionIds(_TrainerWithoutVisionIds):
         image_token_id = 151655
         vision_start_token_id = 151652
         vision_end_token_id = 151653
@@ -128,14 +129,25 @@ def test_the_ids_are_still_protected_when_trl_does_set_them() -> None:
 
 
 def test_one_missing_id_does_not_discard_the_others() -> None:
-    class _TrainerWithOneId:
-        max_prompt_length = 8
+    class _TrainerWithOneId(_TrainerWithoutVisionIds):
         image_token_id = 151655
 
     lines = _protected_lines(_injected(_TRL_0_22_BLOCK))
     scope = {"self": _TrainerWithOneId()}
     exec(lines, scope)  # noqa: S102
     assert scope["protected"] == [151655], f"got {scope['protected']!r}"
+
+
+def test_the_processors_own_picture_token_is_protected() -> None:
+    """Transformers 5: Gemma 3's image_token_id on the trainer is only the start marker."""
+
+    class _Gemma3Trainer(_TrainerWithoutVisionIds):
+        image_token_id = 255999
+        processing_class = SimpleNamespace(tokenizer = SimpleNamespace(image_token_id = 262144))
+
+    scope = {"self": _Gemma3Trainer()}
+    exec(_protected_lines(_injected(_TRL_0_22_BLOCK)), scope)  # noqa: S102
+    assert scope["protected"] == [255999, 262144], f"got {scope['protected']!r}"
 
 
 def test_bare_attribute_access_would_still_have_failed() -> None:

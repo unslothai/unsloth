@@ -8,7 +8,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from collections.abc import Mapping
 from typing import Any
+
+from utils.valid_unicode import valid_unicode
 
 # Reentrant: GC may close a connection inside a gated connect.
 _CONNECTION_GATE = threading.RLock()
@@ -28,6 +31,32 @@ class GatedConnection(sqlite3.Connection):
     def close(self) -> None:
         with _CONNECTION_GATE:
             super().close()
+
+
+def _whole_text(params: Any) -> Any:
+    if isinstance(params, Mapping):
+        return {key: valid_unicode(value) for key, value in params.items()}
+    if any(type(value) is str and not value.isascii() for value in params):
+        return tuple(map(valid_unicode, params))
+    return params
+
+
+class TextConnection(GatedConnection):
+    """Half an emoji (cut text) is stored as the replacement character: SQLite would refuse the whole row."""
+
+    def execute(
+        self,
+        sql: str,
+        parameters: Any = (),
+        /,
+    ) -> sqlite3.Cursor:
+        try:
+            return super().execute(sql, parameters)
+        except UnicodeEncodeError:
+            return super().execute(sql, _whole_text(parameters))
+
+    def executemany(self, sql: str, parameters: Any, /) -> sqlite3.Cursor:
+        return super().executemany(sql, map(_whole_text, parameters))
 
 
 def connect(database: str | os.PathLike[str], **kwargs: Any) -> sqlite3.Connection:

@@ -1080,6 +1080,19 @@ def test_sidebar_sections_merge_browser_imports_and_keep_account_isolation(clien
     assert client.get(path).json() == final
 
 
+def test_a_sidebar_section_name_cut_inside_an_emoji_is_stored(client):
+    section = {"name": "cut \ud83d", "sort": "manual"}
+    layout = {"sections": {"s": section}, "sectionOrder": ["s"]}
+    response = client.post(
+        "/chat/sidebar-sections",
+        content = json.dumps({"operationId": "cut", "base": None, "layout": layout}),
+        headers = {"Content-Type": "application/json"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["sections"]["s"]["name"] == "cut \ufffd"
+    assert client.get("/chat/sidebar-sections").json() == response.json()
+
+
 def test_sidebar_sections_accept_ids_already_valid_in_chat_history(client):
     thread_id = "imported-" + "0" * 1026
     for chat_id in (thread_id, "existing"):
