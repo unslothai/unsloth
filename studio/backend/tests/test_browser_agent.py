@@ -432,6 +432,163 @@ def _answer_with(
     return callback, seen
 
 
+def _tile(y, color = "red"):
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (96, 80), color).save(buffer, format = "PNG")
+    return {
+        "y": y,
+        "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+    }
+
+
+def test_full_page_round_trip_preserves_order_and_clears_point_coordinates():
+    from core.inference.mcp_images import content_parts, split_images
+    from utils.account_context import current_account_id
+
+    assert _request("browser_screenshot", {}) == {"op": "screenshot"}
+    assert _request("browser_screenshot", {"full_page": False}) == {"op": "screenshot"}
+    assert (
+        "full_page" in browser_agent.BROWSER_SCREENSHOT_TOOL["function"]["parameters"]["properties"]
+    )
+    tiles = [_tile(0), _tile(70, "green"), _tile(100, "blue")]
+    callback, seen = _answer_with(
+        {"ok": True, "document_height": 180, "viewport_height": 80, "tiles": tiles}
+    )
+    owner = current_account_id()
+    browser_actions.note_screenshot(owner, "s1", (640, 480))
+    out = tools_mod.execute_tool(
+        "browser_screenshot",
+        {"full_page": True},
+        session_id = "s1",
+        output_callback = callback,
+        result_budget_tokens = 400,
+    )
+    assert seen[0]["op"] == "screenshot" and seen[0]["full_page"] is True
+    text, images = split_images(out)
+    assert "0-80" in text and "70-150" in text and "100-180" in text
+    assert "viewport" in text and "tile" in text and "1000" not in text
+    assert [part["image_url"]["url"] for part in content_parts(images)] == [
+        tile["image"] for tile in tiles
+    ]
+    assert browser_actions.points_of(owner, "s1")[1] is None
+
+
+def test_full_page_withholds_tiles_after_redirect_to_blocked_site(monkeypatch):
+    from utils.web_search_settings import WebSearchSettings
+
+    settings = WebSearchSettings(blocked_sites = ("blocked.example",))
+    monkeypatch.setattr(tools_mod, "_saved_search_settings", lambda: settings)
+    callback, seen = _answer_with(
+        {
+            "ok": True,
+            "url": "https://www.blocked.example/",
+            "document_height": 150,
+            "viewport_height": 80,
+            "tiles": [_tile(0), _tile(70)],
+        }
+    )
+    out = tools_mod.execute_tool(
+        "browser_screenshot", {"full_page": True}, session_id = "s1", output_callback = callback
+    )
+    assert "blocked.example" in seen[0]["blocked_domains"]
+    assert "disallows" in out and SENTINEL not in out
+
+
+def test_full_page_reports_actual_ranges_after_minor_reflow():
+    from core.inference.mcp_images import split_images
+
+    result = {"document_height": 8224, "viewport_height": 800, "tiles": [_tile(698)]}
+    text, images = split_images(browser_agent._with_page_tiles("ok", result, 2))
+    assert "698-1498" in text and len(images) == 1
+
+    result.update(document_height = 1900, tiles = [_tile(0), _tile(702), _tile(1100)])
+    text, images = split_images(browser_agent._with_page_tiles("ok", result, None))
+    assert "0-800, 702-1502, 1100-1900" in text and len(images) == 3
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        (1, 700, 1100),
+        (0, 700, 1099),
+        (0, 710, 1100),
+        (0, 700.5, 1100),
+        (0, 700, 1101),
+        (0, 700, 700),
+        (False, 700, 1100),
+    ],
+)
+def test_full_page_rejects_uncovered_edges_and_invalid_offsets(offsets):
+    result = {"document_height": 1900, "viewport_height": 800, "tiles": [_tile(y) for y in offsets]}
+    out = browser_agent._with_page_tiles("ok", result, None)
+    assert out.startswith("Error:") and SENTINEL not in out
+
+
+def test_one_tile_for_a_single_image_model():
+    from core.inference.mcp_images import newest_picture, split_images
+
+    tile = _tile(350, "blue")
+    callback, seen = _answer_with(
+        {"ok": True, "document_height": 480, "viewport_height": 80, "tiles": [tile]}
+    )
+    out = tools_mod.execute_tool(
+        "browser_screenshot",
+        {"full_page": True, "tile": 6},
+        session_id = "s1",
+        output_callback = callback,
+    )
+    assert seen[0]["tile"] == 6
+    text, images = split_images(out)
+    assert "6 of 7" in text and "350-430" in text
+    assert newest_picture([images])[0] == [tile["image"].split(",", 1)[1]]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"full_page": "yes"},
+        {"tile": 2},
+        {"full_page": True, "tile": True},
+        {"full_page": True, "tile": 0},
+        {"full_page": True, "tile": 1.5},
+    ],
+)
+def test_invalid_full_page_arguments(arguments):
+    with pytest.raises(ValueError):
+        _request("browser_screenshot", arguments)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"image": _tile(0)["image"], "tiles": None},  # Older clients only return a viewport.
+        {"tiles": [_tile(0)]},
+        {"tiles": [_tile(0), _tile(71)]},
+        {"tiles": [_tile(70), _tile(0)]},
+        {"tiles": [_tile(0), {"y": 70, "image": "data:image/png;base64,bad"}]},
+        {"viewport_height": True},
+        {"document_height": 800},
+    ],
+)
+def test_partial_or_invalid_full_page_withholds_all_images(change):
+    result = {
+        "ok": True,
+        "document_height": 150,
+        "viewport_height": 80,
+        "tiles": [_tile(0), _tile(70)],
+    }
+    callback, _ = _answer_with({**result, **change})
+    out = tools_mod.execute_tool(
+        "browser_screenshot", {"full_page": True}, session_id = "s1", output_callback = callback
+    )
+    assert out.startswith("Error:") and SENTINEL not in out
+
+
 def test_round_trip_through_the_chat_tab():
     callback, seen = _answer_with(
         {"ok": True, "url": "https://example.com/", "title": "Example", "text": '[r1] link "More"'}

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-const page = { hidden: false, documentElement: { classList: { contains: () => false } }, querySelectorAll: () => [{}] };
+const page = { hidden: false, documentElement: { classList: { contains: () => false } }, querySelectorAll: () => [{ isConnected: true }] };
 const nothing = () => undefined;
 const saved = new Map<string, string>();
 Object.assign(globalThis, {

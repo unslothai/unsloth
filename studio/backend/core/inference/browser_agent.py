@@ -280,10 +280,21 @@ BROWSER_SCREENSHOT_TOOL = {
     "function": {
         "name": "browser_screenshot",
         "description": (
-            "Look at the visible part of the page as an image. Only for what the text snapshot "
-            "cannot show, such as pictures, charts or a canvas."
+            "Look at pictures, charts or a canvas when the text snapshot is not enough. "
+            "The default viewport image supports pointer actions. For reading a whole web page, "
+            "full_page returns up to four overlapping images from top to bottom."
         ),
-        "parameters": {"type": "object", "properties": {}},
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "full_page": {"type": "boolean", "description": "Capture the vertical document."},
+                "tile": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "With full_page, read just this tile (1-based) on long pages or single-image models.",
+                },
+            },
+        },
     },
 }
 
@@ -903,7 +914,18 @@ def _validated_request(
             raise ValueError(f"key must be one of: {', '.join(_KEYS)}.")
         return {"op": "press", "key": key}
     if name == BROWSER_SCREENSHOT:
-        return {"op": "screenshot"}
+        full_page = arguments.get("full_page", False)
+        if not isinstance(full_page, bool):
+            raise ValueError("full_page must be a boolean.")
+        request = {"op": "screenshot"}
+        if full_page:
+            request["full_page"] = True
+        if "tile" in arguments:
+            tile = arguments["tile"]
+            if not full_page or type(tile) is not int or not 1 <= tile <= 100_000_000:
+                raise ValueError("tile must be a positive whole number with full_page set to true.")
+            request["tile"] = tile
+        return request
     if name == "browser_history":
         try:
             limit = int(arguments.get("limit") or 20)
@@ -1005,6 +1027,9 @@ def format_result(
     website_policy: Optional[dict],
     grid: bool = False,
     blocked_sites: tuple[str, ...] = (),
+    *,
+    full_page: bool = False,
+    tile: Optional[int] = None,
 ) -> str:
     from .web_access_policy import check_url_access
 
@@ -1075,8 +1100,85 @@ def format_result(
         else "Done."
     )
     if name == BROWSER_SCREENSHOT:
+        if full_page:
+            return _with_page_tiles(body, result, tile)
         return _with_screenshot(body, result.get("image"), grid)
     return body
+
+
+# The panel uses the same budget and one-eighth overlap (full-page.ts).
+_MAX_PAGE_IMAGE_CHARS = 12_000_000  # mcp_client.MAX_IMAGE_PAYLOAD_CHARS
+
+
+def _with_page_tiles(body: str, result: dict, tile: Optional[int]) -> str:
+    """Withhold partial captures, including a viewport from a pre-full-page client."""
+    from .mcp_images import MAX_MODEL_IMAGES, SENTINEL, _png_data_url
+
+    incomplete = "Error: incomplete full-page screenshot. No images returned."
+    height = result.get("document_height")
+    view = result.get("viewport_height")
+    tiles = result.get("tiles")
+    if not all(type(n) is int and 2 <= n <= 100_000_000 for n in (height, view)):
+        return incomplete
+    if height < view or not isinstance(tiles, list):
+        return incomplete
+    step = view - (view + 7) // 8
+    last = height - view
+    count = 1 + (last + step - 1) // step
+    if tile is None and count > MAX_MODEL_IMAGES:
+        return (
+            f"Error: the page needs {count} tiles. Request one at a time with full_page and tile."
+        )
+    if tile is not None and not 1 <= tile <= count:
+        return f"Error: this page has {count} tiles."
+    if len(tiles) != (1 if tile is not None else count):
+        return incomplete
+
+    images, ranges = [], []
+    remaining = _MAX_PAGE_IMAGE_CHARS
+    size = None
+    # Match full-page.ts. Only interior tiles may shift within the overlap.
+    tolerance = min(8, (view - step) // 8)
+    previous = None
+    for index, item in enumerate(tiles, start = tile or 1):
+        y = item.get("y") if isinstance(item, dict) else None
+        expected = min((index - 1) * step, last)
+        if (
+            type(y) is not int
+            or not 0 <= y <= last
+            or abs(y - expected) > tolerance
+            or (index == 1 and y != 0)
+            or (index == count and y != last)
+            or (previous is not None and not previous < y < previous + view)
+        ):
+            return incomplete
+        previous = y
+        image = item.get("image")
+        if not isinstance(image, str) or not image.startswith("data:image/"):
+            return incomplete
+        if len(image) > remaining:
+            return "Error: full-page images exceed the size limit. Request a single tile."
+        url = _png_data_url(image.partition(",")[2])
+        if not url:
+            return "Error: unreadable full-page tile. No images returned."
+        remaining -= max(len(image), len(url))
+        if remaining < 0:
+            return "Error: full-page images exceed the size limit. Request a single tile."
+        dimensions = _png_size(url)
+        if not dimensions or (size and dimensions != size):
+            return incomplete
+        size = dimensions
+        images.append({"data": url.split(",", 1)[1], "mimeType": "image/png"})
+        ranges.append(f"{y}-{y + view}")
+
+    label = f"Tile {tile} of {count}" if tile is not None else f"Full page in {count} tiles"
+    if count == 1:
+        label = "Full page in one tile"
+    body += f"\n{label}, top to bottom (CSS pixels): {', '.join(ranges)}."
+    if count > 1 and tile is None:
+        body += " If only one image is visible, it is tile 1. Read others with full_page and tile."
+    body += " For x and y, take a new viewport screenshot without full_page."
+    return body + "\n" + SENTINEL + json.dumps(images)
 
 
 def _with_screenshot(
@@ -1214,9 +1316,19 @@ def execute_browser_tool(
             "Error: the browser panel did not answer. The chat tab may be closed or the panel "
             "hidden; ask the user to keep the chat open."
         )
-    text = format_result(name, result, website_policy, grid, blocked_sites)
+    full_page = name == BROWSER_SCREENSHOT and request.get("full_page") is True
+    text = format_result(
+        name,
+        result,
+        website_policy,
+        grid,
+        blocked_sites,
+        full_page = full_page,
+        tile = request.get("tile"),
+    )
     if name == BROWSER_SCREENSHOT:
         # For pixel models too: a grid model later in this chat maps its points onto this shot.
-        shown = not text.startswith("Error:")
+        # Document tiles refer to different scroll positions, never to the live viewport.
+        shown = not full_page and not text.startswith("Error:")
         note_screenshot(account_id, chat_id, _image_size(result.get("image")) if shown else None)
     return text

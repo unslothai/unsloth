@@ -17,6 +17,7 @@ export type AgentCommand =
   | { op: "press"; key: string; ref?: string }
   | { op: "evaluate"; id: string; doc: string; script: string }
   | { op: "evaluated"; id: string }
+  | { op: "captureView"; top?: number; doc?: string }
   | { op: "status" };
 
 export type ElementInfo = {
@@ -53,6 +54,8 @@ export type AgentAnswer = {
   height?: number;
   scrollX?: number;
   scrollY?: number;
+  documentHeight?: number;
+  visibleHeight?: number;
   scrolls?: number;
   pending?: boolean;
   hit?: string;
@@ -1962,7 +1965,23 @@ export function installPageAgent(): PageAgent {
           return scrollPage(String(command.direction ?? "down"), ref || undefined, command.within === true);
         case "press":
           return answering(command, () => inOwnTab(() => press(String(command.key ?? ""), ref ? lookup(ref) : undefined)));
+        case "captureView": {
+          const page = scroller();
+          if (command.top !== undefined) {
+            if (!owns(command.doc) || typeof command.top !== "number" || !Number.isSafeInteger(command.top) || command.top < 0) {
+              return { ok: false };
+            }
+            window.scrollTo({ top: command.top, behavior: "instant" });
+          }
+          // A small horizontal overhang need not prevent vertical capture.
+          const overflow = Math.min(8, Math.floor(page.clientWidth / 40));
+          if (page.scrollWidth - page.clientWidth > overflow || scrolled() !== page) return { ok: false };
+          // Classic horizontal scrollbars take up part of the screenshot.
+          const visibleHeight = Math.min(page.clientHeight, window.innerHeight);
+          return { ok: true, ...view(), visibleHeight, documentHeight: Math.max(visibleHeight, page.scrollHeight) };
+        }
         case "mask":
+          if (command.doc !== undefined && !owns(command.doc)) return { ok: false };
           return mask(command.on === true);
         default:
           return { ok: false, error: "unknown command" };

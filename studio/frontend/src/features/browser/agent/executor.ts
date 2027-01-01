@@ -31,6 +31,7 @@ import { type Gate, type Question, type SitePolicy, gateElement, gateEnter, gate
 import { type SiteRule, ruleFor, scriptRunsWithoutAsking, scriptSiteRule } from "./permissions";
 import { type AgentAnswer, type ElementInfo, pageAgentSource } from "./page-agent";
 import { type FileTabKind, MAX_EDIT_BYTES, applyFileEdit, numberedLines } from "./file-tab";
+import { captureFullPage, type PageTiles } from "./full-page";
 import { waitForPage } from "./page-wait";
 
 export type BrowserAction = {
@@ -52,6 +53,7 @@ export type BrowserAction = {
   toY?: number;
   script?: string;
   fullPage?: boolean;
+  tile?: number;
   query?: string;
   limit?: number;
   tab?: number;
@@ -83,7 +85,7 @@ export type ActionContext = {
 
 type Run = ActionContext & { session: Session; inFile?: boolean };
 
-type Result = { ok: boolean; approved_lan_origin?: string; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
+type Result = Partial<PageTiles> & { ok: boolean; approved_lan_origin?: string; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
 
 const LOAD_TIMEOUT_MS = 30_000;
 const SETTLE_QUIET_MS = 350;
@@ -137,6 +139,7 @@ export function parseBrowserAction(value: unknown): BrowserAction | null {
     toY: num(raw.to_y),
     script: str(raw.script, 16_000),
     fullPage: raw.full_page === true,
+    tile: whole(raw.tile),
     query: str(raw.query, 256),
     limit: typeof raw.limit === "number" && Number.isInteger(raw.limit) ? raw.limit : undefined,
     tab: whole(raw.tab),
@@ -163,8 +166,8 @@ type Session = {
   pageLinks: Set<string>;
   trail: string[];
   at: number;
-  // pointScale: until a screenshot is taken, x and y are CSS pixels.
-  pointScale: Map<string, ShotView & { scaleX: number; scaleY: number }>;
+  // Absent means CSS pixels. A null entry after a full-page capture requires a fresh viewport.
+  pointScale: Map<string, (ShotView & { scaleX: number; scaleY: number }) | null>;
   shown: Map<string, string>;
   docs: Map<string, { doc: string; url: string }>;
   queue: Promise<void>;
@@ -427,6 +430,8 @@ function checkedAnswer(value: unknown): AgentAnswer | null {
     doc: str(raw.doc, 16),
     scrollX: num(raw.scrollX),
     scrollY: num(raw.scrollY),
+    documentHeight: num(raw.documentHeight),
+    visibleHeight: num(raw.visibleHeight),
     scrolls: num(raw.scrolls),
     title: typeof raw.title === "string" ? raw.title.slice(0, 300) : undefined,
     info: info
@@ -964,7 +969,7 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
       return observe(after, context, moved.note);
     }
     case "screenshot":
-      return screenshot(ready, context);
+      return screenshot(ready, context, action);
     case "move":
       return moveTo(ready, action, context, here);
     case "drag":
@@ -1411,6 +1416,7 @@ const LINK_PRESS_MS = 350;
 async function pagePoint(tab: BrowserTab, session: Session, x?: number, y?: number): Promise<{ x: number; y: number } | string | null> {
   if (x === undefined || y === undefined) return null;
   const shot = session.pointScale.get(tab.id);
+  if (shot === null) return STALE_SHOT;
   if (!shot) return { x, y };
   if (tabUrl(tab) !== shot.url) return STALE_SHOT;
   const status = await pageCall(tab, { op: "status" });
@@ -1714,9 +1720,11 @@ async function observeLoaded(tab: BrowserTab, context: Run, since: number, note?
   return observe(fresh && !fresh.loading && currentEntry(fresh) === entry ? fresh : tab, context, note);
 }
 
-async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
+async function screenshot(tab: BrowserTab, context: Run, action: BrowserAction): Promise<Result> {
   const entry = currentEntry(tab);
   const kind = entry.kind === "file" ? await kindOf(entry) : null;
+  const page = entry.kind === "web" || kind === "preview";
+  if (action.fullPage && !page) return { ok: false, error: "full_page needs a web page or an HTML preview." };
   if (entry.kind === "file" && kind === "image") return imageFile(entry);
   if (entry.kind === "file" && !chatOnScreen(context)) return { ok: false, error: OFF_SCREEN };
   if (!isTauri) return { ok: false, error: "screenshots of the browser panel need the desktop app; use browser_snapshot." };
@@ -1725,26 +1733,52 @@ async function screenshot(tab: BrowserTab, context: Run): Promise<Result> {
   const pages = document.querySelectorAll<HTMLElement>("[data-browser-page]");
   const element = pages[pages.length - 1];
   if (!hidden && !element) return { ok: false, error: "the browser panel is not on screen." };
-  // Mask typed card, code and password fields out of the screenshot.
-  const page = entry.kind === "web" || kind === "preview";
-  const masked: AgentAnswer | null = page ? await pageCall(tab, { op: "mask", on: true }).catch(() => null) : { ok: true };
-  if (!masked?.ok) return { ok: false, error: "the page could not be prepared for a screenshot; use browser_snapshot." };
-  let blob: Blob | null;
-  try {
+  const checkTab = () => {
+    const now = findTab(tab.id);
+    if (!now || now.loading || tabUrl(now) !== tabUrl(tab) || currentEntry(now) !== entry ||
+        agentTab(context)?.id !== tab.id || (hidden ? !hasNativeView(tab.id) :
+          !chatOnScreen(context) || useBrowserStore.getState().activeTabId !== tab.id || !element?.isConnected)) {
+      throw new Error("the page changed while the screenshot was taken; take a snapshot first.");
+    }
+  };
+  const capture = async (at?: AgentAnswer): Promise<string | undefined> => {
+    checkTab();
+    const doc = at?.doc;
+    // Mask again on every tile: scrolling can reveal newly mounted fields.
+    const masked: AgentAnswer | null = page ? await pageCall(tab, { op: "mask", on: true, doc }).catch(() => null) : { ok: true };
+    try {
+      if (!masked?.ok || (at && (["width", "height", "scrollX", "doc"] as const).some((k) => at[k] !== masked[k]))) {
+        throw new Error("the page could not be prepared for a screenshot; use browser_snapshot.");
+      }
+      // A late scroll can land while masking. Let the tile loop remeasure before taking a PNG.
+      if (at && at.scrollY !== masked.scrollY) return undefined;
+      await sleep(100);
+      context.signal?.throwIfAborted();
+      checkTab();
+      const blob = hidden || !element ? await captureHiddenPage(tab) : await screenshotPage(tab, element);
+      if (!blob) throw new Error("the screenshot failed.");
+      checkTab();
+      const scaled = await toPointScale(tab, at ? null : context.session, blob, masked);
+      return await dataUrl(scaled);
+    } finally {
+      if (page) await pageCall(tab, { op: "mask", on: false, doc }).catch(() => null);
+    }
+  };
+  const info = { ok: true, url: tabUrl(tab), title: tab.title, ...(entry.kind === "file" ? { file: entry.name } : {}) };
+  if (!action.fullPage) return { ...info, image: await capture() };
+
+  context.session.pointScale.set(tab.id, null);
+  const view = async (top?: number, doc?: string) => {
+    checkTab();
+    const result = await pageCall(tab, { op: "captureView", top, doc });
+    if (top === undefined || !result.ok) return result;
+    // Read the settled position: scroll snapping or lazy content can move it after scrollTo.
     await sleep(100);
-    blob = hidden || !element ? await captureHiddenPage(tab) : await screenshotPage(tab, element);
-  } finally {
-    if (page) await pageCall(tab, { op: "mask", on: false }).catch(() => null);
-  }
-  if (!blob) return { ok: false, error: "the screenshot failed." };
-  // A page that moved during capture is unchecked and unmasked.
-  const now = findTab(tab.id);
-  if (!now || now.loading || tabUrl(now) !== tabUrl(tab) || currentEntry(now) !== entry) {
-    return { ok: false, error: "the page changed while the screenshot was taken; take a snapshot first." };
-  }
-  blob = await toPointScale(tab, context.session, blob, masked);
-  const image = await dataUrl(blob);
-  return { ok: true, url: tabUrl(tab), title: tab.title, ...(entry.kind === "file" ? { file: entry.name } : {}), image };
+    checkTab();
+    return pageCall(tab, { op: "captureView" });
+  };
+  const result = await captureFullPage(view, capture, action.tile, context.signal);
+  return { ...info, ...result };
 }
 
 function dataUrl(blob: Blob): Promise<string> {
@@ -1781,7 +1815,7 @@ async function imageFile(entry: FileEntry): Promise<Result> {
   }
 }
 
-async function toPointScale(tab: BrowserTab, session: Session, blob: Blob, size: AgentAnswer): Promise<Blob> {
+async function toPointScale(tab: BrowserTab, session: Session | null, blob: Blob, size: AgentAnswer): Promise<Blob> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(blob);
@@ -1803,14 +1837,14 @@ async function toPointScale(tab: BrowserTab, session: Session, blob: Blob, size:
       scrolls: size.scrolls,
       doc: size.doc,
     };
-    session.pointScale.set(tab.id, { ...at, scaleX: cssWidth / bitmap.width, scaleY: cssHeight / bitmap.height });
+    session?.pointScale.set(tab.id, { ...at, scaleX: cssWidth / bitmap.width, scaleY: cssHeight / bitmap.height });
     if (width === bitmap.width && height === bitmap.height) return blob;
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = height;
     canvas.getContext("2d")?.drawImage(bitmap, 0, 0, width, height);
     const scaled = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    if (scaled) session.pointScale.set(tab.id, { ...at, scaleX: cssWidth / width, scaleY: cssHeight / height });
+    if (scaled) session?.pointScale.set(tab.id, { ...at, scaleX: cssWidth / width, scaleY: cssHeight / height });
     return scaled ?? blob;
   } finally {
     bitmap.close();
