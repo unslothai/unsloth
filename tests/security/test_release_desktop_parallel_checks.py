@@ -77,6 +77,88 @@ def test_an_upload_can_be_repeated_when_a_check_after_it_failed():
     assert all(step["with"]["overwrite"] is True for step in uploads)
 
 
+CHECKS = {
+    "package": ("windows-installer", "Package and sign both architectures"),
+    "virustotal": ("virustotal-windows", "Check the installers"),
+    "smart-app-control": ("smart-app-control", "Check the answers"),
+}
+REFUSE = "Refuse installers that were not the ones checked"
+
+
+def _run_of(job, name):
+    return next(step for step in job["steps"] if step.get("name") == name)["run"]
+
+
+def test_each_check_says_which_installers_it_was_about():
+    jobs = _jobs()
+    for check, (job, step) in CHECKS.items():
+        hand_over = "Hand over which installers these were"
+        listing = "List the installers this " + (
+            "package is made of" if check == "package" else "check was about"
+        )
+        _order(jobs[job], step, listing, hand_over)
+        steps = {s.get("name"): s for s in jobs[job]["steps"]}
+        # Only after a check that passed.
+        assert "if" not in steps[listing] and "if" not in steps[hand_over]
+        assert steps[hand_over]["with"]["name"] == f"checked-windows-installers-{check}"
+        assert steps[hand_over]["with"]["overwrite"] is True
+    _order(
+        jobs["publish-release"],
+        "Wait for the build matrix",
+        "Download signed release assets",
+        "Download what the checks were about",
+        REFUSE,
+        "Validate release asset set",
+    )
+
+
+@pytest.mark.skipif(
+    shutil.which("bash") is None or shutil.which("sha256sum") is None or os.name == "nt",
+    reason = "needs a POSIX shell",
+)
+@pytest.mark.parametrize("changed", ["", "-ARM64", "-x64"])
+@pytest.mark.parametrize("check", [None, *CHECKS])
+def test_installers_signed_again_after_a_check_are_not_published(tmp_path, check, changed):
+    jobs = _jobs()
+    names = [f"Unsloth-Desktop-Windows{arch}.exe" for arch in ("", "-ARM64", "-x64")]
+    assets = tmp_path / "desktop-release-assets"
+    env = {**os.environ}
+
+    def run(script, temp):
+        return subprocess.run(
+            ["bash", "-e", "-c", script],
+            cwd = temp,
+            env = {**env, "RUNNER_TEMP": str(temp)},
+            capture_output = True,
+            text = True,
+        )
+
+    assets.mkdir()
+    for name in names:
+        (assets / name).write_text(name)
+    for other, (job, _) in CHECKS.items():
+        temp = tmp_path / other
+        for folder in (temp, temp / "native", temp / "windows-installers"):
+            folder.mkdir()
+            for name in names:
+                old = other == check and name == f"Unsloth-Desktop-Windows{changed}.exe"
+                (folder / name).write_text("old" if old else name)
+        listing = next(
+            s["run"] for s in jobs[job]["steps"] if s.get("name", "").startswith("List the inst")
+        )
+        assert run(listing, temp).returncode == 0
+        into = tmp_path / "checked" / f"checked-windows-installers-{other}"
+        into.mkdir(parents = True)
+        shutil.move(temp / "checked-installers.txt", into)
+    done = run(_run_of(jobs["publish-release"], REFUSE), tmp_path)
+    assert done.returncode == (0 if check is None else 1), done.stdout + done.stderr
+    if check:
+        assert f"'{check}' was about other" in done.stdout
+    else:
+        (into / "checked-installers.txt").unlink()
+        assert run(_run_of(jobs["publish-release"], REFUSE), tmp_path).returncode == 1
+
+
 def test_the_script_knows_the_jobs_and_files_by_their_real_names():
     jobs, script = _jobs(), SCRIPT.read_text(encoding = "utf-8")
     known = dict(re.findall(r"^    (windows-\w+)\) job='(.+)' ;;$", script, re.M))

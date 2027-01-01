@@ -98,11 +98,10 @@ def collect(
         now = time.monotonic()
         done = [report for name, report in reports.items() if name.startswith(USE)]
         starts = [report for name, report in reports.items() if name.startswith(STARTS)]
-        answers = {row["sha256"] for report in starts for row in report.get("verdict", [])}
         if (
             finished is None
             and sum("use" in report for report in done) >= uses - 1
-            and hashes <= answers
+            and hashes <= told_about(reports)
         ):
             finished = now
         refused = any(row["refused"] for row in rows_of(reports))
@@ -113,9 +112,13 @@ def collect(
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
         ):
-            # Without a new answer the earlier ones stand, a refusal included.
-            told = refused or any(map(proven, reports.values()))
-            return reports if told else {**reports, **earlier}
+            # Without a new answer about a file the earlier ones stand, a refusal included.
+            told = told_about(reports)
+            for name, report in earlier.items():
+                rows = [row for row in report.get("verdict", []) if row["sha256"] not in told]
+                if rows:
+                    reports[f"{name} earlier"] = {**report, "verdict": rows}
+            return reports
         time.sleep(poll)
 
 
@@ -137,13 +140,17 @@ def rows_of(reports: dict) -> list[dict]:
     return rows
 
 
+def told_about(reports: dict) -> set[str]:
+    return {row["sha256"] for row in rows_of(reports) if row["proven"] or row["refused"]}
+
+
 def cell(text) -> str:
     return " ".join(str(text).split()).replace("|", "\\|").replace("<", "&lt;").replace("`", "'")
 
 
 def not_checked(reports: dict, installers: dict[str, str]) -> list[str]:
     """Installers no machine could tell about; each machine has only some of them."""
-    told = {row["sha256"] for row in rows_of(reports) if row["proven"] or row["refused"]}
+    told = told_about(reports)
     return sorted(name for sha256, name in installers.items() if sha256 not in told)
 
 
@@ -157,7 +164,7 @@ def render(
         old = rows.get(row["file"])
         if old is None or row["refused"] or (row["proven"] and not old["refused"]):
             rows[row["file"]] = row
-    told = {n.rsplit("-", 1)[1] for n, report in reports.items() if proven(report)}
+    told = {n.split("-")[2].split()[0] for n, report in reports.items() if proven(report)}
     refused = any(row["refused"] for row in rows.values())
     out = ["## Windows installers with Smart App Control and Defender on", ""]
     if not told:

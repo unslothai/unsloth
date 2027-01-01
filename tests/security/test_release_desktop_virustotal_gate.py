@@ -52,6 +52,15 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     )
 
 
+def test_virustotal_gets_at_most_two_requests_a_minute():
+    gate = _workflow()["jobs"]["virustotal-windows"]
+    send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
+    for run in (send, _step(gate, "Check the installers")["run"]):
+        assert int(re.search(r"--request-interval (\d+)", run)[1]) > 30
+    # The pause is only kept within one call.
+    assert re.search(r"--submit-only .*\n +sleep 31\b", send)
+
+
 def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
     jobs = _workflow()["jobs"]
     asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]

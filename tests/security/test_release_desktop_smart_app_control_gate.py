@@ -461,6 +461,22 @@ def test_an_installer_nobody_could_check_is_named(tmp_path, monkeypatch, capsys)
     assert f"Smart App Control does with {ARM64}" not in out
 
 
+def test_a_new_answer_about_one_installer_does_not_drop_an_earlier_refusal_of_another(
+    tmp_path, monkeypatch
+):
+    earlier = [(0, "sac-verdict-4", _part(OTHERS, refused = [INSTALLERS[2]]))]
+    again = _six(others = ()) + [(300, "sac-verdict-4", _part(OTHERS, verdict = False))]
+    assert _run(tmp_path, monkeypatch, earlier + again, *SIX, earlier = 1)[0] == 1
+    # Once a machine could tell about both, the new answer counts.
+    assert _run(tmp_path, monkeypatch, earlier + _six(), *SIX, earlier = 1)[0] == 0
+
+
+def test_a_machine_that_cannot_tell_does_not_start_the_grace_time(tmp_path, monkeypatch):
+    uploads = _six(others = (300,), proven = False)
+    uploads.append((800, "sac-verdict-5", _part(OTHERS, refused = [INSTALLERS[2]])))
+    assert _run(tmp_path, monkeypatch, uploads, *SIX)[0] == 1
+
+
 def test_the_refused_files_are_kept_to_report_them():
     keep = _step(_jobs()["smart-app-control"], "Preserve the refused Windows installers")
     assert keep["if"] == "failure() && steps.check.outcome == 'failure'"
