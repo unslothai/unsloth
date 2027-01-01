@@ -3294,7 +3294,7 @@ def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) ->
     return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
 
 
-# Qwen-Image-2.1-Turbo Q6_K against the 16-bit model and encoder, 8 prompts, LPIPS: 4-bit encoder 0.208, 8-bit 0.046.
+# Turbo Q4_K_M at 1024 px, 12 prompts, LPIPS to the same model with the 16-bit encoder: 4-bit encoder 0.095, 8-bit 0.030.
 _QWEN21_TE_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
 _QWEN21_SMALL_TE = "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
 _QWEN21_TE_BY_TAG = {
