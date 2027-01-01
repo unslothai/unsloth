@@ -16,8 +16,8 @@ _FIT_CARD_MIB = 512
 _FIT_COMPUTE_MIB = 2_048
 # Part of the text encoder that is read: klein stops after layer 27 of 36.
 _ENCODER_READ = {"flux.2-klein": 0.775, "qwen-image-2.1": 0.9, "z-image": 0.975}
-# The decode of a whole picture.
-_DECODE_MIB = {"qwen-image-2.1": 6_480}
+# The decode of a whole picture, from the measured peak.
+_DECODE_MIB = {"qwen-image-2.1": 6_740}
 
 
 class Weights(NamedTuple):
