@@ -170,7 +170,7 @@ test("a record from a newer build falls back to defaults", () => {
 test("the status poll settles only on the read that applied", () => {
   assert.match(
     AGENTS_TAB,
-    /if \(seq !== statusSeq\.current\) return;\s*setHealth\(status\);\s*applyStatus\(status\);\s*setStatusSettled\(true\);\s*\} catch/,
+    /if \(seq !== statusSeq\.current\) return;\s*setHealth\(\(shown\) => keepSame\(shown, status\)\);\s*applyStatus\(status\);\s*setStatusSettled\(true\);\s*\} catch/,
   );
   assert.equal(AGENTS_TAB.match(/setStatusSettled\(true\)/g)?.length, 1);
 });
@@ -260,4 +260,18 @@ test("the agent access (MCP) picks persist and reject unknown values", () => {
   ) as { mcpAgent: unknown; mcpOs: unknown };
   assert.equal(out.mcpAgent, null);
   assert.equal(out.mcpOs, null);
+});
+
+test("open Settings tabs do not ask or redraw while the window is hidden", () => {
+  assert.match(readSrc("features/settings/tabs/agents-tab.tsx"), /visibleInterval\(syncStatus, STATUS_POLL_MS\)/);
+  const voice = readSrc("features/settings/tabs/voice-tab.tsx");
+  assert.match(voice, /stopPolling = visibleInterval\(\s*\(\) => setStatusNonce/);
+  assert.match(voice, /cancelled = true;\s*stopPolling\?\.\(\);/, "the watch ends with the effect that set it up");
+});
+
+test("archived pictures load thumbnails for their small tiles", () => {
+  assert.match(
+    readSrc("features/settings/components/archived-media-dialog.tsx"),
+    /fetchGalleryObjectUrl\(galleryThumbnailUrl\(row\.url\)\)/,
+  );
 });
