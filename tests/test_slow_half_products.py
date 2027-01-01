@@ -19,7 +19,6 @@ def _cards(
     *cards,
     hip = None,
 ):
-    """cards: (capability, processors, float16 seconds over float32 seconds)."""
     monkeypatch.delenv(S.ENV, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
@@ -45,8 +44,8 @@ GTX_1660_TI = ((7, 5), 24, 4.7)
 @pytest.mark.parametrize(
     "card",
     [
-        ((7, 5), 40, 4.7),  # T4
-        ((7, 5), 30, 4.7),  # RTX 2060
+        ((7, 5), 40, 4.7),
+        ((7, 5), 30, 4.7),
         ((6, 1), 20, 4.7),
         ((7, 0), 80, 4.7),
         ((8, 6), 16, 4.7),
@@ -101,7 +100,7 @@ def test_switches_rocm_and_a_failed_timing(monkeypatch):
 
 
 def _stock(start, a, b, beta, alpha, out):
-    # On the CPU baddbmm calls addmm_ itself, so the product is made without either.
+    # numpy, since on the CPU baddbmm calls addmm_, which is overridden here.
     np = pytest.importorskip("numpy")
     left, right = a.double().numpy(), b.double().numpy()
     result = float(alpha) * np.einsum("bmk,bkn->bmn", left, right)
@@ -112,7 +111,6 @@ def _stock(start, a, b, beta, alpha, out):
 
 @pytest.fixture
 def on_the_cpu(monkeypatch):
-    """The kernels registered for CPU tensors, which stand in for those of a slow card."""
     monkeypatch.setattr(S, "_multiply", _stock)
     monkeypatch.setattr(S, "LEAST_WORK", 0)
     monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
@@ -172,7 +170,6 @@ def test_products_and_their_backward_agree_with_stock(
 @pytest.mark.skipif("dtype" not in torch.ops.aten.mm.overloads(), reason = "from PyTorch 2.8 on")
 @pytest.mark.parametrize("part_bytes", [64 << 20, 40_000])
 def test_a_float32_result_of_float16_inputs(monkeypatch, on_the_cpu, part_bytes):
-    """The fused linear cross entropy of unsloth_zoo asks for it: the head is half of the products."""
     monkeypatch.setattr(S, "PART_BYTES", part_bytes)
     on_the_cpu()
     a, b, c = torch.randn(300, 200).half(), torch.randn(200, 500).half(), torch.randn(300, 500)
@@ -276,7 +273,7 @@ def test_compiled_attention_is_float32_inside_and_float16_outside(monkeypatch):
     assert S.CALLS["attention"] == 2
     monkeypatch.setattr(S, "SLOW", {index})
     seen.clear()
-    S._attention(q[:, :, :1], k, v, bias[:, :, :1], False)  # a generated token
+    S._attention(q[:, :, :1], k, v, bias[:, :, :1], False)
     assert seen[0][0] == HALF and S.CALLS["attention"] == 2
 
 
@@ -322,9 +319,9 @@ def test_small_products_stay_float16(monkeypatch, on_the_cpu):
         (2, 64, 1024, False),
         (2, 512, 512, False),
         (2, 1024, 512, True),
-        (32, 1024, 16, False),  # LoRA of a short prompt
+        (32, 1024, 16, False),
         (32, 1024, 3072, True),
-        (1024, 1024, 16, True),  # LoRA of a training step
+        (1024, 1024, 16, True),
         (1024, 16, 512, False),
         (1024, 16, 1024, True),
         (2048, 2048, 1, False),
@@ -418,7 +415,6 @@ def _attention_stand_in(
     fails = False,
     most = None,
 ):
-    """(batch, dtype) of each call to the kernels, which stand in for those of CUDA."""
     seen = []
 
     def checked(q):

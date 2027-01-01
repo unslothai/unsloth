@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float32 matrix products for float16 tensors on Turing chips without tensor cores (GTX 16, MX450, T600).
-
-A GTX 1660 Ti multiplies float16 matrices about five times slower than float32 ones. The products are replaced
-below autograd, so the saved tensors stay float16, the backward is covered as well, and so are the products and the
-attention that a torch.compile graph calls. On every other card nothing is registered.
-"""
+"""Float32 products for float16 tensors on Turing cards without tensor cores."""
 
 from __future__ import annotations
 
@@ -22,32 +17,26 @@ ENV = "UNSLOTH_SLOW_HALF_FLOAT32"
 _TURING = (7, 5)
 # TU116 has 24 processors at most and TU117 has 16; the smallest Turing chip with tensor cores comes with 30.
 _MOST_PROCESSORS = 24
-# Measured 4.7 on a GTX 1660 Ti.
 _LEAD = 1.5
-# No float32 copy of an operand or a result is larger.
 PART_BYTES = 16 << 20
-# A single row or column is quick in float16. Otherwise its time follows rows x inner x columns, where rows and columns
-# count as at least 64 and inner as at least 32: 0.12 ms for 2**25, and 0.09 in float32 with the copies. On a GTX 1660
-# Super this picks the quicker way for 87 of 88 shapes.
 FEW_ROWS = 2
+# Measured on a GTX 1660 Super, where float32 wins from this much work (sizes floored as in _wanted).
 LEAST_WORK = 1 << 25
-# A batch of products with fewer rows, the attention of a generated token, is quick in float16.
 BATCH_ROWS = 16
 # The attention kernel of older PyTorch versions takes no larger batch.
 MOST_BATCHES = (1 << 16) - 1
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
-# Card indices whose float16 products are slow.
 SLOW: set = set()
 _LIBRARY = []
 
 
 def _multiply(start, a, b, beta, alpha, out):
-    """Stock product. PyTorch multiplies a batch of one on CUDA with the same cuBLAS call as `mm`, and never calls `mm`."""
+    """Stock product through baddbmm, as mm is overridden here and would loop back."""
     if out.dtype != a.dtype and a.dtype in (
         HALF,
         torch.bfloat16,
-    ):  # out_dtype = torch.float32, from PyTorch 2.8 on
+    ):
         return torch.ops.aten.baddbmm.dtype_out(
             start.to(out.dtype), a, b, out.dtype, beta = beta, alpha = alpha, out = out
         )
@@ -55,7 +44,6 @@ def _multiply(start, a, b, beta, alpha, out):
 
 
 def _steps(sizes: list, limit: int) -> list:
-    """Step per dimension (batch, rows, inner, columns), so that each float32 copy of a part fits the limit."""
     steps = list(sizes)
     while True:
         b, m, k, n = steps
@@ -76,7 +64,6 @@ def _slices(size: int, step: int) -> list:
 
 
 def _product(out, start, a, b, beta, alpha):
-    """out = beta * start + alpha * a @ b of 3D float16 tensors; out may be start, and float32."""
     batch, rows, inner = a.shape
     columns = b.shape[2]
     steps = _steps([batch, rows, inner, columns], PART_BYTES)
@@ -97,7 +84,7 @@ def _product(out, start, a, b, beta, alpha):
                         left, right = a[at, row, part].to(FULL), b[at, part, column].to(FULL)
                         _multiply(total, left, right, scale, alpha, total)
                         scale = 1
-                        left = right = None  # before the next copies are made
+                        left = right = None
                 except torch.OutOfMemoryError:
                     total = left = right = None
                     CALLS["no_memory"] += 1
@@ -133,7 +120,6 @@ def _any(out, start, a, b, beta, alpha, out_dtype):
 
 
 def _checked(a, b, dims):
-    """Shape of the product; the errors read like PyTorch's own."""
     left, right = tuple(a.shape), tuple(b.shape)
     if len(left) != dims or len(right) != dims:
         raise RuntimeError(f"expected {dims}D tensors, got {len(left)}D and {len(right)}D")
@@ -185,7 +171,7 @@ def _mm(
         and a.dtype == b.dtype
         and a.shape[1:] == b.shape[:1]
     ):
-        CALLS["stock"] += 1  # a generated token: hundreds of them, so the shortest way
+        CALLS["stock"] += 1
         out = a.new_empty((1, 1, b.shape[1]))
         return _multiply(out, a[None], b[None], 0, 1, out)[0]
     out = a.new_empty((1, *_checked(a, b, 2)), dtype = out_dtype)
@@ -207,7 +193,7 @@ def _bmm_out(
         and b.shape[:2] == (a.shape[0], a.shape[2])
         and out.shape == (a.shape[0], a.shape[1], b.shape[2])
     ):
-        CALLS["stock"] += 1  # the attention of a generated token, once or twice a layer
+        CALLS["stock"] += 1
         return _multiply(out, a, b, 0, 1, out)
     _sized(out, _checked(a, b, 3), out_dtype or a.dtype)
     _any(out, out, a, b, 0, 1, out_dtype)
@@ -299,7 +285,7 @@ def _baddbmm_(
 
 
 def _wide_mask(mask):
-    """Float32 copy whose rows lie 16 apart, as the kernel demands; heads that share a mask share the copy."""
+    """Float32 copy with rows padded to a multiple of 16 columns, as the kernel demands; heads sharing a mask share it."""
     if mask is None:
         return None
     columns = mask.shape[-1]
@@ -328,7 +314,6 @@ def _attention(
     *,
     scale = None,
 ):
-    """PyTorch's own steps for this operator; eager calls come here in float32 already (_gtx10_attention.py)."""
     rest = compute_log_sumexp, dropout_p, is_causal
     tensors = query, key, value, attn_bias
     if query.shape[0] > MOST_BATCHES and not dropout_p:
@@ -439,7 +424,6 @@ def _convolve_backward(*arguments):
 
 
 def _format(tensors):
-    """Channels last as soon as one tensor is, like PyTorch's own choice for cuDNN."""
     last = {4: torch.channels_last, 5: torch.channels_last_3d}.get(tensors[0].dim())
     plain = torch.contiguous_format
     if last is None:
@@ -451,7 +435,6 @@ def _format(tensors):
 
 
 def _convolution(input, weight, padding, stride, dilation, *rest):
-    # Depthwise: 0.06 ms in float16 against 0.20.
     half = input.dtype == weight.dtype == HALF and input.device.index in SLOW
     half = half and weight.shape[1] > 1
     sides = zip(input.shape[2:], weight.shape[2:], padding, stride, dilation)
@@ -516,7 +499,7 @@ def register(key: str = "CUDA") -> None:
 
     library = torch.library.Library("aten", "IMPL")
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # "Overriding a previously registered kernel"
+        warnings.simplefilter("ignore")
         for name, kernel in _KERNELS.items():
             operator, _, overload = name.partition(".")
             if (overload or "default") in getattr(torch.ops.aten, operator).overloads():
@@ -525,16 +508,13 @@ def register(key: str = "CUDA") -> None:
 
 
 def _timed(index: int) -> float:
-    """float16 seconds over float32 seconds of one product."""
     device, best = torch.device("cuda", index), {HALF: math.inf, FULL: math.inf}
     with torch.inference_mode():
         pairs = {
             d: [torch.ones(1, size, 2048, dtype = d, device = device) for size in (1024, 2048)]
             for d in best
         }
-        for _ in range(
-            4
-        ):  # in turn, as the clock rises meanwhile; the first round loads the kernels
+        for _ in range(4):
             for dtype, (a, b) in pairs.items():
                 torch.cuda.synchronize(device)
                 begin = time.perf_counter()
@@ -560,7 +540,6 @@ def _asked() -> str:
 
 
 def float32_products_on_gtx16() -> bool:
-    """True when a visible card got float32 products. UNSLOTH_SLOW_HALF_FLOAT32: 0 never, 1 on every NVIDIA card."""
     asked = _asked()
     try:
         if (

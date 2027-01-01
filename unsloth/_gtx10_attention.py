@@ -69,7 +69,6 @@ def _in_half(query: Any, key: Any, value: Any) -> bool:
     else:
         half = all(t.dtype == torch.float16 for t in tensors)
     index = query.device.index
-    # One query, a generated token, costs less in float16 than its float32 copies do on a timed card.
     return half and (_slow_half(index) or (index in TIMED_SLOW and query.shape[-2] > 1))
 
 
