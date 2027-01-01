@@ -1405,8 +1405,9 @@ _START_TOOLS_DEFAULT_ENV = "_UNSLOTH_START_TOOLS_DEFAULT"
 def _format_download_bytes(value: int) -> str:
     value = max(0, int(value))
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if value < 1024 or unit == "TiB":
-            precision = 0 if unit in ("B", "KiB") else 1
+        precision = 0 if unit in ("B", "KiB") else 1
+        # Check the rounded value, so 1023.6 KiB reads 1.0 MiB, not 1024 KiB.
+        if round(value, precision) < 1024 or unit == "TiB":
             return f"{value:.{precision}f} {unit}"
         value /= 1024
     return "0 B"
