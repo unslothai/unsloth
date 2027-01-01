@@ -6049,6 +6049,7 @@ def native_save_optimizer_sharded(
     step = None,
     replaces = None,
 ):
+    """Collective: writes only this rank's shards; every rank must see the same directory (shared storage)."""
     import torch.distributed as dist
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
@@ -7076,6 +7077,8 @@ def checkpoint_state_by_name(
     checkpoint,
     collective = True,
 ):
+    """Checkpoint weights keyed by root's names, as full CPU tensors; raises if a trainable parameter has none.
+    collective = False only reads, for a rank whose peers may not call it."""
     adapters = []
     active = getattr(root, "active_adapters", None)
     if isinstance(active, (list, tuple)):
