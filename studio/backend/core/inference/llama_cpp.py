@@ -28224,6 +28224,37 @@ _SMALL_MTP_STAND_DOWN_ENV_VARS = (
 )
 
 
+def _nemochonk_set_by_hand(intent: "GgufLoadIntent", env: Mapping[str, str]) -> bool:
+    """The launches for cards shared with other programs were timed on Auto: a setting of the user's own, typed or
+    chosen in the panel, keeps its launch, also in the plan it is compared with."""
+    return bool(
+        args_that_plan(intent.extra_args)
+        or intent.n_ctx
+        or intent.n_batch
+        or intent.n_ubatch
+        or intent.cache_type_kv
+        or intent.spec_draft_n_max
+        or intent.spec_draft_cache_type
+        or not intent.n_parallel_from_default
+        or _normalized_load_mode(intent.load_mode)
+        or (_canonicalize_spec_mode(intent.speculative_type) or "auto") != "auto"
+        or any(
+            env.get(name)
+            for name in (
+                *_SMALL_MTP_STAND_DOWN_ENV_VARS,
+                "LLAMA_ARG_SPEC_TYPE",
+                "LLAMA_ARG_SPEC_DRAFT_N_UBATCH",
+                "LLAMA_KV_LEND",
+                _SHARE_COMPUTE_BUFFERS_ENV,
+                "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY",
+                "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+                "LLAMA_MTP_DRAFT_HEAD_EXTRA",
+            )
+        )
+    )
+
+
 def _small_mtp_stands_down(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
@@ -56699,6 +56730,7 @@ class LlamaCppBackend:
                 _desktop_mib = _ctx_others_mib = 0
                 _ctx_lent = _lent_ubatch = _nemochonk_ub_kept = _nemochonk_one_24gb = False
                 self._nemochonk_ub_by_studio = False
+                self._nemochonk_by_hand = _nemochonk_set_by_hand(intent, os.environ)
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -64486,17 +64518,7 @@ class LlamaCppBackend:
                             self._spill_cache_12gb = _gm_card12
                             self._spill_cache_16gb = (
                                 not _gm_card12
-                                and not _user_named_batch
-                                # Flags of the user's own keep their launch, also in the plan it is compared with.
-                                and not args_that_plan(intent.extra_args)
-                                and not any(
-                                    os.environ.get(name)
-                                    for name in (
-                                        *_FIT_CONTROL_ENV_VARS,
-                                        "LLAMA_ARG_CACHE_TYPE_K",
-                                        "LLAMA_ARG_CACHE_TYPE_V",
-                                    )
-                                )
+                                and not self._nemochonk_by_hand
                                 and 0 < gguf_size <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
                                 and _x86_64_linux()
                                 and not _is_wsl()

@@ -292,13 +292,16 @@ def test_a_16gb_card_with_other_programs_keeps_a_long_context_without_the_drafte
     }
     profiles["typed"] = {**profiles["timed"], "extra_args": ["--fit-target", "512"]}
     profiles["typed larger"] = {**card, "extra_args": ["--fit-target", "512"]}
+    profiles["variable"] = {**profiles["timed"], "env": {"LLAMA_KV_LEND": "0"}}
+    profiles["20 GB"] = {**profiles["timed"], "total_mib": 20475}
+    profiles["larger 20 GB"] = {**card, "total_mib": 20475}
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r128|"
     (rows,) = H.plan_variants(
         tmp_path,
         [([cell + name for name in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
         profiles = profiles,
     )
-    (timed, env), (larger, _), (typed, _), (before_typed, _) = (
+    (timed, env), (larger, _), (typed, _), (before_typed, _), (variable, _), *card20 = (
         (rows[cell + name][2], rows[cell + name][0]["env_added"]) for name in profiles
     )
     assert "--moe-cache-mib" in timed and "--model-draft" not in timed
@@ -308,8 +311,10 @@ def test_a_16gb_card_with_other_programs_keeps_a_long_context_without_the_drafte
     context, before = (int(H.flag(argv, "-c", "--ctx-size")) for argv in (timed, larger))
     assert context > 3 * before
     assert H.flag(larger, "--fit-target") != "768"
-    # A flag of the user's own: the launch stays as it was.
+    # A flag or a variable of the user's own, and a card of another size: the launch stays as it was.
     assert typed == before_typed
+    assert variable == larger
+    assert card20[0] == card20[1]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
