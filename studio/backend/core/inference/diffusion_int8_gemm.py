@@ -41,6 +41,8 @@ _MARK = "_unsloth_i8_gemm_prev"
 _FWD = "_unsloth_i8_gemm_fwd"
 # Set by install_eager: dense bit-identical rotation kernel only.
 _EXACT = "_unsloth_i8_gemm_exact"
+# packed (grouped) Linear: (rotation group, fused rotation + act quant on, fused GEMM on); it keeps its own forward
+_GROUPED = "_unsloth_i8_grouped"
 # on a SwiGLU MLP whose down projection takes its codes from the gate / value halves
 _FF_MARK = "_unsloth_i8_gemm_swiglu_prev"
 # fp16 input runs the sm75 prebuilt kernel
@@ -1400,6 +1402,8 @@ def _xs_dtype(
 ) -> Any:
     import torch
 
+    if kind == "grouped":
+        return torch.float32
     dtype = dtype or torch.bfloat16
     x = torch.ones((_MIN_ROWS, k), device = device, dtype = dtype)
     if dtype == torch.float16:
@@ -1810,6 +1814,10 @@ def _lost_after(index: int, owner: Any, logger: Any, missed: tuple) -> int:
         if _cutlass_fused(index, *key):
             continue
         d = getattr(module, "__dict__", {})
+        if _GROUPED in d:
+            d[_GROUPED] = (*d[_GROUPED][:2], False)
+            back += 1
+            continue
         cur = d.get(_REC)
         if cur is not None and cur[4] and cur[3] is rec[3]:
             d[_REC] = (*cur[:4], False)
@@ -4121,6 +4129,9 @@ def stock_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any) -> Any:
 
 def _payload(kind: str, weight: Any) -> tuple:
     """Reads the live parameter, never a cached alias: a moved weight must not go stale."""
+    if kind == "grouped":
+        import torch
+        return weight.decoded_int8(), weight.weight_s_channel.view(torch.float32)
     if kind == "v1":
         impl = weight.original_weight_tensor.tensor_impl
         return impl.int_data, impl.scale.reshape(-1)
@@ -4209,6 +4220,36 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
     if module.weight is not rec[3]:
         return None
     return rec
+
+
+class _GroupedShape:
+    """Stands in for a packed Linear in the CUTLASS plan, which reads shapes and dtypes only: nothing is decoded."""
+
+    def __init__(self, module: Any):
+        self.weight_s_channel = module.weight_s_channel
+        self._shape = (module.out_features, module.in_features)
+
+    def decoded_int8(self) -> Any:
+        import torch
+        return torch.empty(self._shape, dtype = torch.int8, device = "meta")
+
+
+def joined_rec(module: Any) -> Optional[tuple]:
+    """``_swapped_rec``, or the same record for a packed Linear: only for callers that read weights by ``_payload``."""
+    d = module.__dict__
+    own = d.get(_GROUPED)
+    if own is None:
+        return _swapped_rec(module)
+    if "_diffusers_hook" in d or "_hf_hook" in d or _hooked(module):
+        return None
+    return ("grouped", own[0], own[1], module, own[2])
+
+
+def _codes_device(rec: tuple) -> Any:
+    """The device of the record's int8 codes, without decoding packed ones."""
+    if rec[0] == "grouped":
+        return rec[3].weight_packed.device
+    return _payload(rec[0], rec[3])[0].device
 
 
 # PEFT's lora.Linear.forward, resolved eagerly: an import under the trace is a graph break.
@@ -4537,7 +4578,7 @@ def shared_rotq_linears(
     if linears and cuda_native_rotated(linears[0]):
         return _cuda_native_shared(x, linears)
     # An unswapped Linear must bail before the row-count guard or the trace specializes on rows.
-    recs = [_swapped_rec(m) for m in linears]
+    recs = [joined_rec(m) for m in linears]
     if any(r is None or not r[2] for r in recs):
         return None
     if x.dtype != torch.bfloat16 or not x.is_cuda or x.numel() < _MIN_ROWS * x.shape[-1]:
@@ -4545,17 +4586,19 @@ def shared_rotq_linears(
     kind, group = recs[0][0], recs[0][1]
     if any(r[0] != kind or r[1] != group for r in recs):
         return None
-    parts = [_payload(r[0], r[3]) for r in recs]
-    if any(wq.device != x.device for wq, _ in parts):
+    if any(_codes_device(r) != x.device for r in recs):
         return None
     from .diffusion_convrot_quant import convrot_act_quant
 
     # every Linear on the eager routes: the shared quant is then the dense kernel each would run alone
     exact = all(m.__dict__.get(_EXACT) for m in linears)
-    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), group, kind == "v2", exact)
+    q = convrot_act_quant(x.reshape(-1, x.shape[-1]), group, kind != "v1", exact)
     if q is None:
         return None
     xq, xs = q
+    if kind == "grouped":
+        xs = xs.to(torch.float32)
+    parts = [_payload(r[0], r[3]) for r in recs]
     return _shared_gemms(xq, xs, x.shape[:-1], x.device, linears, recs, parts, merged)
 
 
@@ -4591,12 +4634,14 @@ def _down_parts(down: Any) -> Optional[tuple]:
         columns = _lora_columns.active_group((down,))
         if columns is not None:
             base = lora_base(down)
-    rec = None if base is None else _swapped_rec(base)
+    rec = None if base is None else joined_rec(base)
     return None if rec is None else (base, rec, columns)
 
 
 def _down_gemm(down: Any, base: Any, rec: tuple, columns: Any, xq: Any, xs: Any) -> Any:
     wq, ws = _payload(rec[0], rec[3])
+    if rec[0] == "grouped":
+        xs = xs.float()
     if columns is not None:
         wq = _lora_columns.weight_of(columns, down)
     if rec[4]:
@@ -4649,7 +4694,7 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
     if found is None:
         return None
     base, rec, columns = found
-    kind, group, rotq, weight, _fused = rec
+    kind, group, rotq = rec[:3]
     if (
         not rotq
         or gate.dtype != torch.bfloat16
@@ -4660,14 +4705,13 @@ def _swiglu_down(down: Any, gate: Any, value: Any) -> Optional[Any]:
         or gate.numel() < _MIN_ROWS * gate.shape[-1]
     ):
         return None
-    wq, _ws = _payload(kind, weight)
-    if wq.device != gate.device:
+    if _codes_device(rec) != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_swiglu_act_quant
 
     k = gate.shape[-1]
     q = convrot_swiglu_act_quant(
-        gate.reshape(-1, k), value.reshape(-1, k), group, kind == "v2", columns
+        gate.reshape(-1, k), value.reshape(-1, k), group, kind != "v1", columns
     )
     if q is None:
         return None
@@ -4684,7 +4728,7 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
     if found is None:
         return None
     base, rec, columns = found
-    kind, group, rotq, weight, _fused = rec
+    kind, group, rotq = rec[:3]
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4700,13 +4744,12 @@ def producer_linear(down: Any, prefix: Any, gate: Any, value: Any) -> Optional[A
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, _ws = _payload(kind, weight)
-    if wq.device != gate.device:
+    if _codes_device(rec) != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_producer_act_quant
 
     q = convrot_producer_act_quant(
-        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind == "v2", columns
+        prefix, gate.reshape(-1, f), value.reshape(-1, f), group, kind != "v1", columns
     )
     if q is None:
         return None
@@ -4723,7 +4766,7 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
     if found is None:
         return None
     base, rec, columns = found
-    kind, group, rotq, weight, _fused = rec
+    kind, group, rotq = rec[:3]
     lead = gate.shape[:-1]
     f = gate.shape[-1]
     width = f if prefix is None else f + prefix.shape[-2] * prefix.shape[-1]
@@ -4738,12 +4781,11 @@ def gelu_linear(down: Any, prefix: Any, gate: Any) -> Optional[Any]:
         return None
     if prefix is not None and (prefix.dim() != 4 or prefix.shape[:2] != lead):
         return None
-    wq, _ws = _payload(kind, weight)
-    if wq.device != gate.device:
+    if _codes_device(rec) != gate.device:
         return None
     from .diffusion_convrot_quant import convrot_gelu_act_quant
 
-    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind == "v2", columns)
+    q = convrot_gelu_act_quant(prefix, gate.reshape(-1, f), group, kind != "v1", columns)
     if q is None:
         return None
     xq, xs = q
@@ -4842,14 +4884,15 @@ def _swiglu_ff_eligible(module: Any) -> bool:
     if any(sp is None for sp in splits):
         return False
     bases = [sp[0] for sp in splits]
-    if any(_REC not in b.__dict__ for b in bases):
+    if any(_REC not in b.__dict__ and _GROUPED not in b.__dict__ for b in bases):
         return False
     if not krea2:
         act = getattr(module, "activation_fn", None)
         if type(act) is not nn.SiLU or "forward" in act.__dict__:
             return False
     # Only a rotated down projection on the fused rotation kernel gains.
-    return bool(bases[2].__dict__[_REC][2])
+    down = bases[2].__dict__
+    return bool(down[_GROUPED][1] if _GROUPED in down else down[_REC][2])
 
 
 def _install_swiglu_ff(
@@ -4954,6 +4997,25 @@ def _eligible(module: Any) -> Optional[tuple]:
     return None
 
 
+def _grouped_eligible(module: Any) -> Optional[tuple]:
+    """``_eligible`` for a packed bf16 Linear: shared quants and the CUTLASS plan, its own forward stays."""
+    import torch
+
+    from .diffusion_convrot import is_power_of_four
+    from .diffusion_grouped_int8 import is_grouped_linear
+
+    if not is_grouped_linear(module) or not convrot_enabled() or module._mode == "dense":
+        return None
+    if module.compute_dtype != torch.bfloat16 or not is_power_of_four(module.rot_group):
+        return None
+    if module.in_features % _K_ALIGN or module.out_features % _N_ALIGN:
+        return None
+    if module.bias is not None and module.bias.dtype != torch.bfloat16:
+        return None
+    scale = module.weight_s_channel.view(torch.float32)
+    return ("grouped", module.rot_group, scale, _GroupedShape(module))
+
+
 def _card_dtypes_ok(module: Any, rec: tuple, f16_card: bool) -> bool:
     import torch
 
@@ -4966,6 +5028,14 @@ def _card_dtypes_ok(module: Any, rec: tuple, f16_card: bool) -> bool:
         torch.bfloat16,
         torch.float32,
     )
+
+
+def grouped_candidates(transformer: Any) -> int:
+    """Packed Linears, which join a compiled denoiser only."""
+    try:
+        return sum(1 for m in transformer.modules() if _grouped_eligible(m) is not None)
+    except Exception:  # noqa: BLE001
+        return 0
 
 
 def candidates(transformer: Any, rotated_only: bool = False) -> int:
@@ -5104,6 +5174,8 @@ def install(
     except Exception:  # noqa: BLE001
         return 0
     n = candidates(transformer, rotated_only = not gemm)
+    if not exact:
+        n += grouped_candidates(transformer)
     if n:
         if sm100:
             # probe at load: the first forward's swap only reads the verdicts
@@ -5199,7 +5271,9 @@ def _split_cards(transformer: Any) -> tuple:
 
 
 def _weight_card(module: Any) -> Optional[int]:
-    weight = getattr(module, "weight", None)
+    weight = getattr(module, "weight_packed", None)  # a packed Linear decodes its whole ``weight``
+    if weight is None:
+        weight = getattr(module, "weight", None)
     dev = getattr(weight, "device", None)
     return dev.index if dev is not None and dev.type == "cuda" else None
 
@@ -5558,7 +5632,11 @@ def _swap_on(
     if _cut.set_paired_rows(index, transformer) != was:
         _cut_forget_card(index)
     multi = len(_split_cards(transformer)) > 1
-    recs = [(m, _eligible(m)) for m in transformer.modules()]
+    # the eager routes of a packed Linear are raced per layer, so it joins a compiled denoiser only
+    recs = [
+        (m, _eligible(m) or (None if exact else _grouped_eligible(m)))
+        for m in transformer.modules()
+    ]
     recs = [(m, r) for m, r in recs if r is not None and (not multi or _weight_card(m) == index)]
     # The swapped forward would replace a Linear's own offload hook and skip its onload.
     recs = [
@@ -5673,6 +5751,10 @@ def _swap_on(
                 return 0
         for module, rec in recs:
             fused = (triton_gemm or bool(cut_fused.get(id(module)))) and not f16_card
+            if rec[0] == "grouped":
+                module.__dict__[_GROUPED] = (rec[1], rotq, fused)
+                count += 1
+                continue
             if f16_card:
                 module.__dict__[_F16] = True
             if exact:
@@ -5805,7 +5887,9 @@ def after_layer_split(
         out["zimage_rope_cards"] = zimage_probe(cards)
     except Exception:  # noqa: BLE001 - an unprobed card keeps the complex RoPE
         pass
-    if int8_gemm_mode() != "off" and any(_MARK in m.__dict__ for m in transformer.modules()):
+    if int8_gemm_mode() != "off" and any(
+        _MARK in m.__dict__ or _GROUPED in m.__dict__ for m in transformer.modules()
+    ):
         try:
             # an eager install keeps its bit-identical routes on every card
             exact = any(
@@ -5841,6 +5925,7 @@ def uninstall(transformer: Any = None) -> None:
                     module.__dict__.pop("forward", None)
             module.__dict__.pop(_F16, None)
             module.__dict__.pop(_EXACT, None)
+            module.__dict__.pop(_GROUPED, None)
             prev = module.__dict__.pop(_MARK, None)
             if prev is None:
                 continue

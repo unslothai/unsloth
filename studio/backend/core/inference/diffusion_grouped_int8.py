@@ -734,6 +734,11 @@ def grouped_linear_class():
             bias = None if self.bias is None else self.bias.to(torch.bfloat16)
             return torch.ops.unsloth_studio.int8_mm_dequant(xq, q8, xs.to(torch.float32), ws, bias)
 
+        def _joined_gemm(self) -> bool:
+            """In a trace: Studio's int8 speed layer serves this shape, also where only the prebuilt GEMM won."""
+            own = self.__dict__.get("_unsloth_i8_grouped")
+            return own is not None and own[2] and _thread_compiling()
+
         def _tuned_ready(self, x: Any) -> bool:
             return _tuned_on(x.device.index)
 
@@ -836,7 +841,7 @@ def grouped_linear_class():
 
             x2 = x.reshape(-1, self.in_features)
             q8 = self.decoded_int8()
-            if x.dtype == torch.bfloat16 and self._tuned:
+            if x.dtype == torch.bfloat16 and (self._tuned or self._joined_gemm()):
                 return self._tuned_int8(x2, q8).reshape(*x.shape[:-1], self.out_features)
             bias = self.bias
             fn = None
@@ -952,7 +957,8 @@ def grouped_linear_class():
                     route = "int8"
                 elif _thread_compiling():
                     # no eager race before a trace: rotation kernel codes into torch._int_mm
-                    route = self._route or (
+                    joined = x.dtype == torch.bfloat16 and self._joined_gemm()
+                    route = ("int8" if joined else self._route) or (
                         "int8r"
                         if not self._tuned and self._rotq and x.dtype == torch.bfloat16
                         else "int8"
