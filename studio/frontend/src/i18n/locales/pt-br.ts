@@ -86,6 +86,11 @@ export const ptBR = {
     lensShrink: "Reduzir",
   },
 
+  savedFile: {
+    copy: "Cópia salva em {folder}",
+    named: "{name} salvo em {folder}",
+    many: "{count} arquivos salvos em {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir no navegador do Unsloth",
     openExternal: "Abrir no navegador externo",
@@ -478,9 +483,15 @@ export const ptBR = {
     switchToNewTabsSetting: "Mudar para novas abas imediatamente",
     switchToNewTabsSettingDescription: "Ao abrir um link em uma nova aba com ⌘ ou Ctrl, mostrá-la em vez de abri-la em segundo plano.",
     switchToNewTabsNative: "No aplicativo para desktop, as páginas sempre abrem novas abas em primeiro plano.",
-    blockAdsSetting: "Bloquear anúncios",
+    blockAdsSetting: "Bloquear anúncios e rastreadores",
     blockAdsSettingDescription:
-      "As páginas ignoram servidores conhecidos de anúncios, pop-ups e redirecionamentos (EasyList). Desative se um site não funcionar.",
+      "As páginas no navegador integrado ignoram servidores conhecidos de anúncios, rastreamento e pop-ups. Desative se um site não funcionar.",
+    blockHarmfulSetting: "Bloquear sites nocivos",
+    blockHarmfulSettingDescription:
+      "As páginas no navegador integrado não conseguem acessar servidores conhecidos por malware ou páginas de login falsas.",
+    blockHarmfulOffTitle: "Desativar o bloqueio de sites nocivos?",
+    blockHarmfulOffDescription:
+      "As páginas no navegador integrado poderão então carregar de servidores conhecidos por malware ou páginas de login falsas.",
     defaultZoomSetting: "Zoom padrão",
     defaultZoomSettingDescription: "O tamanho das páginas ao abrir. Redefinir o zoom de uma página volta para este valor.",
     newTabPageTitle: "Página de nova aba",
@@ -2566,6 +2577,7 @@ export const ptBR = {
     },
     sandbox: {
       title: "Segurança",
+      turnOff: "Desativar",
       description: "Indica se as chamadas de ferramentas de Python e Terminal rodam dentro de um sandbox do sistema neste computador.",
       docs: "Documentação",
       docsLabel: "Abrir a documentação do sandbox",
@@ -2653,6 +2665,23 @@ export const ptBR = {
       trustedFoldersAdd: "Adicionar pasta",
       trustedFoldersChooseTitle: "Escolher uma pasta confiável",
       trustedFoldersInvalidPathError: "Não é possível adicionar pastas cujo caminho contenha quebras de linha ou espaços no início ou no fim.",
+      modelChecks: {
+        title: "Verificações de modelos",
+        gguf: {
+          label: "Verificar modelos de chat GGUF",
+          description: "Antes de um GGUF carregar, procura comandos escondidos no modelo de chat e arquivos escondidos atrás dos pesos.",
+          offTitle: "Desativar a verificação de GGUF?",
+          offDescription: "Arquivos GGUF sinalizados seriam carregados sem aviso. Um modelo de chat nocivo pode fazer um modelo executar comandos pelas ferramentas dele.",
+        },
+        remoteCode: {
+          label: "Verificar código próprio dos modelos",
+          description: "Analisa o código Python de que alguns modelos safetensors precisam (trust_remote_code) antes que ele possa ser executado.",
+          offTitle: "Desativar a verificação de código próprio?",
+          offDescription: "Código nocivo não seria mais sinalizado nem bloqueado, e ele pode fazer neste computador tudo o que você pode. O Unsloth ainda pergunta antes de executar o código de um modelo.",
+        },
+        loadError: "Não foi possível carregar as verificações de modelos.",
+        saveError: "Não foi possível salvar as verificações de modelos.",
+      },
       network: {
         title: "Rede",
         modeLabel: "O que o modelo pode acessar",
@@ -2720,9 +2749,7 @@ export const ptBR = {
       downloadAllLogs: "Baixar todos os logs (.zip)",
       downloadingAllLogs: "Compactando os logs...",
       exportMaskedNote: "As credenciais são mascaradas nos arquivos exportados. Logs muito grandes mantêm apenas as linhas mais recentes, e alguns podem ficar de fora por completo; veja EXPORT_WARNINGS.txt no arquivo.",
-      downloadedTo: "Salvo em {path}",
       downloadedToBrowser: "Download iniciado.",
-      showInFolder: "Mostrar na pasta",
       openLogsFolder: "Abrir a pasta de logs",
       openLogsFolderFailed: "Não foi possível abrir a pasta de logs.",
       exportFailed: "Não foi possível baixar os logs.",
@@ -7926,6 +7953,7 @@ export const ptBR = {
     filesIntro: "Arquivos Python que podem ser executados no seu computador se você continuar:",
     nothingFlagged:
       "Nosso verificador automático não encontrou arquivos preocupantes, mas confira mesmo assim.",
+    notChecked: "Este código não foi verificado, porque a verificação de código próprio está desativada em Configurações > Segurança.",
     unscannedTitle: "Não foi possível verificar os arquivos do modelo",
     unscannedBody: "{model} inclui pesos pickle, que podem executar código ao carregar, e não há verificação de malware disponível para eles, então não pode ser carregado. {note}",
     unscannedIntro: "Arquivos que não puderam ser verificados:",
