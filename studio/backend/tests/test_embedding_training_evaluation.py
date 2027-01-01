@@ -880,8 +880,11 @@ def test_a_column_that_repeats_is_no_text(run_embedding, tmp_path, names, left_o
         ("text1,text2,text3", {"text1": lambda i: "a", "text2": lambda i: "b"}),
         ("sentence1,sentence2,sentence3", {"sentence1": lambda i: "a"}),
         ("query,positive,other", {"query": lambda i: ("cats", "dogs")[i % 2]}),
-        ("prompt,answer,other_answer", {"prompt": lambda i: f"什么是机器学习{i % 5}？"}),
-        ("prompt,answer,other_answer", {"prompt": lambda i: f"what is {i % 10}?"}),
+        ("question,answer,other_answer", {"answer": lambda i: ("yes", "no")[i % 2]}),
+        ("question,correct_answer,wrong", {"correct_answer": lambda i: ("yes", "no")[i % 2]}),
+        ("prompt,chosen,rejected", {"prompt": lambda i: "a"}),
+        ("topic,answer,other_answer", {"topic": lambda i: f"什么是机器学习{i % 5}？"}),
+        ("topic,answer,other_answer", {"topic": lambda i: f"what is {i % 10}?"}),
     ],
 )
 def test_texts_that_repeat_still_train(run_embedding, tmp_path, names, values):

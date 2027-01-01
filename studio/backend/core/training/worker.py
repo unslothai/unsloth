@@ -6574,7 +6574,9 @@ _NEGATIVE_COLUMN = re.compile(
 
 # Left out, these would turn the texts that follow them into the pair.
 _PAIR_COLUMN = re.compile(
-    r"(anchor|query|question|positive|pos)([_ -]?(text|\d+))?|(sentence|text)[_ -]?\d+", re.I
+    r"(correct[_ -]?)?(anchor|query|question|prompt|positive|pos|answer|response|completion|output|chosen)"
+    r"([_ -]?(text|\d+))?|(sentence|text)[_ -]?\d+",
+    re.I,
 )
 
 
