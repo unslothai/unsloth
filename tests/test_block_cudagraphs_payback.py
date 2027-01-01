@@ -915,6 +915,39 @@ def test_batches_too_long_for_graphs_do_not_count_as_passes_with_them(
     assert all(round(share, 6) == beside for share in clock["beside"])
 
 
+@pytest.mark.parametrize(
+    "room, beside, stays, said",
+    [
+        (300, 1.0, True, "take 99%"),
+        (300, 1.05, False, "took 104%"),  # 5% of a long batch is more than 30% of a short one
+        (10, 1.0, False, "took 100%"),  # no batch replays graphs
+        (10, 1.02, False, "took 102%"),
+    ],
+)
+def test_what_the_long_batches_lose_counts_in_seconds(monkeypatch, room, beside, stays, said):
+    resets, notes = _fake_pool(monkeypatch), []
+    layers, calls = _blocks(monkeypatch, n = 28)
+    for layer in layers:
+        layer._unsloth_skip_checkpoint, layer.gradient_checkpointing = True, False
+    monkeypatch.setattr(bc, "_planned_room", lambda layer: room)
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: notes.append(message))
+    monkeypatch.setattr(bc, "_auto_note", lambda message, *_: notes.append(message))
+
+    def seconds(tokens, _):
+        on = bc._CUDAGRAPH_STATE["auto"]["phase"] == "on"
+        return (0.02 + tokens * 1e-4) * (0.7 if "graphs" in calls else beside if on else 1)
+
+    lengths = [128, 1280, 1024, 1536, 1280] * 20
+    _clocked_run(monkeypatch, lengths, seconds, steps = 4000, layers = (layers, calls))
+    clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
+    assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
+    assert bool(clock["graphs"]) is (room == 300)
+    assert [said in note for note in notes if "of their time" in note] == [True]
+    assert resets == ([] if stays else [1])
+    _step(layers, calls, 128)
+    assert calls == ["graphs" if stays else "plain"] * 28
+
+
 def test_the_run_after_one_without_a_gain_watches_longer(monkeypatch):
     _fake_pool(monkeypatch)
     slow = lambda tokens, graphs: 0.1

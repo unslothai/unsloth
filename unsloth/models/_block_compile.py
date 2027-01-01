@@ -1039,6 +1039,7 @@ def _new_clock():
         "plain": {},
         "graphs": [],
         "beside": [],
+        "before": {"graphs": 0.0, "beside": 0.0},  # seconds these passes took before graphs
         "replayed": False,
         "done": False,
     }
@@ -3493,7 +3494,9 @@ def training_pass_ended():
             clock["marks"].popleft()
             if graphs:
                 if shape in clock["plain"]:
-                    clock[graphs].append(seconds / statistics.median(clock["plain"][shape]))
+                    before = statistics.median(clock["plain"][shape])
+                    clock[graphs].append(seconds / before)
+                    clock["before"][graphs] += before
             else:
                 clock["plain"].setdefault(shape, []).append(seconds)
     except Exception:
@@ -3503,13 +3506,14 @@ def training_pass_ended():
     if len(replayed) < _GAIN_PASSES and len(replayed) + len(beside) < 4 * _GAIN_PASSES:
         return
     clock["done"] = True
-    # A pass beside the graphs gains nothing, but the pool may leave it fewer kept layers: what it loses counts.
-    lost = len(beside) * max(0.0, _trimmed_mean(beside) - 1) / max(1, len(replayed))
-    share = _trimmed_mean(replayed) + lost
-    if share > _GAIN_SHARE:
-        _graphs_off("no gain", _NO_GAIN_NOTE.format(share))
+    # A pass beside the graphs gains nothing, but the pool may leave it fewer kept layers: the seconds it loses count.
+    short, long = clock["before"]["graphs"], clock["before"]["beside"]
+    share, lost = _trimmed_mean(replayed), long * max(0.0, _trimmed_mean(beside) - 1)
+    steps = (share * short + long + lost) / (short + long)
+    if share + lost / (short or 1.0) > _GAIN_SHARE:
+        _graphs_off("no gain", _NO_GAIN_NOTE.format(steps))
     else:
-        _auto_note(f"Unsloth: with CUDA graphs training steps take {share:.0%} of their time.")
+        _auto_note(f"Unsloth: with CUDA graphs training steps take {steps:.0%} of their time.")
 
 
 def _trimmed_mean(shares):
