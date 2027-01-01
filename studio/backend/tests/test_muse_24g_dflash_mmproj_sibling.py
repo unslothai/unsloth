@@ -48,7 +48,7 @@ IN_RAM = {
     "gap_high": {"free_mib": LOW - 1},
     "gap_mid": {"free_mib": 21_000},
     "gap_low": {"free_mib": 20_100},
-    "gap_open_chat": {"free_mib": 21_000, "open_chat_tokens": 195_000},
+    "gap_open_chat": {"free_mib": 22_200, "open_chat_tokens": 195_000},
 }
 AS_BEFORE = {
     "gap_below": {"free_mib": lc._DFLASH_MMPROJ_IN_RAM_FREE_MIB[0] - 1},
@@ -89,6 +89,7 @@ AS_BEFORE = {
 COMPARED = {
     "gap_too_short": {"free_mib": 20_010},
     "gap_long_chat": {"free_mib": 20_100, "open_chat_tokens": 190_000},
+    "gap_chat_needs_the_context": {"free_mib": 21_000, "open_chat_tokens": 195_000},
     "f16_in_env": {
         "env": {
             "LLAMA_ARG_CACHE_TYPE_K": "f16",
@@ -149,8 +150,15 @@ def test_the_projector_waits_in_ram_for_the_drafter(plans, name):
     assert projector == before
     assert H.flag(argv, "--parallel") == H.flag(old_argv, "--parallel") == "4"
     assert H.flag(argv, "--spec-type") == "ngram-mod,draft-dflash"
+    # No launch pays for the drafter with K/V bits: Muse is less exact with 8-bit K/V.
+    full_kv = name not in ("ram_no_small_projector", "ram_large_projector")
+    assert H.flag(old_argv, "--cache-type-k") == (None if full_kv else "q8_0")
+    assert H.flag(argv, "--cache-type-k") is None
     ctx, before = (int(H.flag(a, "-c")) for a in (argv, old_argv))
-    assert ctx >= max(160_000, before)
+    if full_kv:
+        assert before > ctx >= max(65_536, IN_RAM[name].get("open_chat_tokens", 0) + 32_768)
+    else:
+        assert ctx >= max(160_000, before)
 
 
 @pytest.mark.parametrize("name", [*AS_BEFORE, "windows"])
@@ -236,7 +244,6 @@ def test_large_pictures_keep_their_detail(tmp_path):
         ("high", "2048"),
         ("large_file_only", "4096"),
         ("typed", "1500"),
-        ("typed_large", "4096"),
         ("off", None),
         ("large_file_only_margin", None),
     ):
@@ -244,9 +251,11 @@ def test_large_pictures_keep_their_detail(tmp_path):
         assert "--no-mmproj-offload" in argv and "--no-mmproj-offload" not in old_argv, name
         for a in (argv, old_argv):
             assert H.flag(a, "--image-max-tokens") == tokens, name
-        assert int(H.flag(argv, "-c")) > int(H.flag(old_argv, "-c")), name
+        assert H.flag(argv, "--cache-type-k") is None and "--model-draft" in argv, name
     ctx = {name: int(H.flag(on[cell][2], "-c")) for name, cell in cells.items()}
-    assert ctx["typed_large"] < ctx["typed"] == ctx["mid"]
+    assert ctx["typed"] == ctx["mid"]
+    # The room for larger pictures would leave the drafter less than 0.6 of the context.
+    assert on[cells["typed_large"]][2] == off[cells["typed_large"]][2]
     assert ctx["large_file_only"] < ctx["large_file_only_margin"]
 
 
