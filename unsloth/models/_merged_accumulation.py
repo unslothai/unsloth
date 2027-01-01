@@ -497,7 +497,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     state["moved"] = True
     swapper.__dict__[_MOVED] = dict(
         layers = list(moved),
-        free = min(free.values()),
+        free = min(free.values()) + _optimizer_bytes(trainer),
         kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
         int8 = int8,
         held = held,
@@ -560,7 +560,7 @@ def _optimizer_bytes(trainer):
 
 
 def _as_free_as_before(trainer, state, moved):
-    """With the moved layers on the GPU, is as much memory free as before the move? The optimizer's state came later."""
+    """With the moved layers on the GPU, is as much memory free as before the move, apart from the optimizer's state?"""
     free = min(_usable(trainer.model, state["layers"]).values()) + _optimizer_bytes(trainer)
     return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
 
@@ -585,17 +585,23 @@ def _out_of_the_swap_again(trainer, state, moved):
     except Exception as error:
         _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
         return False
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
     for i in moved["kept"]:
-        layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+        # A planner that chose again since the move would never take back a mark it does not know.
+        if planner is None or i in (planner.kept or ()):
+            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
     _int8_again(trainer.model, moved["int8"])
     plan = swapper.__dict__.get(_MEASURED_PLAN)
-    if plan is not None:
+    if plan is None:
+        # Nothing measures later: the next step estimates again how many layers the memory still holds.
+        swapper.__dict__.pop("_unsloth_host_promotion_run", None)
+    else:
         # The next two steps show how many layers the memory still holds, as they do in a run that never moved any.
         plan.update(done = False, after = None, seen = 0)
         for device in _cards(state):
             torch.cuda.reset_peak_memory_stats(device)
     _say(
-        f"offload_layers = 'auto' moved {len(moved['layers'])} layers back to the GPU: the larger batch did not run. "
+        f"offload_layers = 'auto' moved {len(moved['layers'])} layers back to the GPU: it no longer runs the larger batch. "
         f"{len(swapper.indices)} of {len(layers)} layers stay in RAM."
     )
     return True
