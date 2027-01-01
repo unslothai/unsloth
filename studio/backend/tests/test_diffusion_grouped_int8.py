@@ -656,6 +656,56 @@ def test_race_candidates_follow_the_card_decisions(monkeypatch):
     assert [r for r, _ in layer._routes(x.half())] == ["int8", "dense"]
 
 
+def _race_on(
+    monkeypatch,
+    layer,
+    x,
+    capability,
+    rocm = False,
+):
+    from core.inference import rocm_bf16
+
+    ran = []
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *_a: rocm)
+
+    class Clock:
+        def __init__(self, **_kw):
+            pass
+
+        record = synchronize = lambda self: None
+
+        def elapsed_time(self, _end):
+            return {"int8": 2.0, "dense": 1.0, "fused": 3.0}[ran[-1]]
+
+    monkeypatch.setattr(torch.cuda, "Event", Clock)
+    for name in ("int8", "dense", "fused"):
+        monkeypatch.setattr(layer, f"_{name}", lambda x, name = name: ran.append(name))
+    monkeypatch.setattr(layer, "_fused_covers", lambda x: True)
+    pick = layer._race(x)
+    gi._RACE.clear()
+    gi._NO_DENSE.clear()
+    return pick, set(ran)
+
+
+def test_dense_is_not_raced_where_int8_was_faster_at_every_size(monkeypatch):
+    layer = _cpu_layer()
+    x = torch.randn(32, 512, dtype = torch.bfloat16)
+    layer._tuned, layer._rotq, layer._fused_ok = True, True, False
+    assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", set())  # one route: nothing to time
+    both = {"int8", "dense"}
+    assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)  # not measured: still raced
+    assert _race_on(monkeypatch, layer, x, (12, 0), rocm = True) == ("dense", both)
+    assert _race_on(monkeypatch, layer, x.half(), (12, 0)) == ("dense", both)
+    layer._tuned = False  # no tuned GEMM: the plain int8 maths may be the slower one
+    assert _race_on(monkeypatch, layer, x, (12, 0))[0] == "dense"
+    layer._tuned, layer._fused_ok = True, True
+    assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", {"int8", "fused"})
+
+
 def test_card_decisions_are_cached_and_honour_the_kill_switches(monkeypatch):
     import core.inference.diffusion_convrot_quant as cr
 
