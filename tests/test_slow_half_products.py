@@ -410,11 +410,13 @@ def test_float32_gradients_of_a_convolution_are_gone_before_its_retry(monkeypatc
 
 def test_depthwise_convolutions_stay_float16(monkeypatch):
     seen = []
+    monkeypatch.setattr(S, "_convolve_backward", lambda grad, *rest: seen.append(grad.dtype))
     monkeypatch.setattr(S, "_convolve", lambda out, x, *rest: seen.append(x.dtype))
     monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
     x, w = torch.ones(1, 4, 9, 9).half(), torch.ones(4, 1, 3, 3).half()
     S._convolution(x, w, [1, 1], [1, 1], [1, 1], 4, False, False, True)
-    assert seen == [HALF]
+    S._convolution_backward(x, x, w, None, [1, 1], [1, 1], [1, 1], False, [0, 0], 4, [True] * 3)
+    assert seen == [HALF, HALF]
 
 
 def _message(call):
@@ -529,3 +531,36 @@ def test_a_batch_too_large_for_the_attention_kernel_is_split(monkeypatch, masked
     S._attention(q, k, v, bias, True, 0.1)  # the kernel refuses it: the seeds would differ
     S._attention(q[:0], k[:0], v[:0], None, True)
     assert [n for n, *_ in sizes] == [7, 0]
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_the_backward_of_a_batch_too_large_for_the_kernel_is_split(monkeypatch, masked):
+    sizes = []
+
+    def backward(grad, q, k, v, bias, out, _a, _b, _m, _n, log_sumexp, *rest, scale):
+        tensors = (grad, q, k, v, bias, out, log_sumexp)
+        sizes.append({len(t) for t in tensors if t is not None})
+        found = (t.contiguous() for t in (grad * 2, k * 3, v * 4))
+        return *found, bias + 5 if rest[-1] else None
+
+    ops = types.SimpleNamespace(_efficient_attention_backward = backward)
+    monkeypatch.setattr(S.torch, "ops", types.SimpleNamespace(aten = ops))
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
+    q, k, v = (torch.randn(7, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
+    bias = torch.zeros(7, 4, 10, 12, dtype = HALF) if masked else None
+    log_sumexp, wanted = torch.zeros(7, 4, 10), [True, True, True, masked]
+
+    def call(dropout = 0.0):
+        seed = torch.zeros((), dtype = torch.int64)
+        return S._attention_backward(q, q, k, v, bias, q, log_sumexp, seed, seed, dropout, wanted)
+
+    whole = call()
+    monkeypatch.setattr(S, "MOST_BATCHES", 3)
+    split = call()
+    assert sizes == [{7}, {3}, {3}, {1}]
+    assert (split[3] is None) is not masked
+    for a, b in zip(split[: 3 + masked], whole):
+        assert torch.equal(a, b) and a.dtype == b.dtype and a.stride() == b.stride()
+    sizes.clear()
+    call(0.1)
+    assert sizes == [{7}]

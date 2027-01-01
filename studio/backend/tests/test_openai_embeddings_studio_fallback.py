@@ -531,23 +531,51 @@ def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimens
         np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
 
 
+@pytest.mark.parametrize(
+    "stored_in", ["repo", "shared", "moved", "outside", "loose", "other cache"]
+)
 def test_qwen_gguf_loaded_from_cache_supports_shortening(
-    qwen_gguf_proxy, studio_embedder, tmp_path
+    qwen_gguf_proxy, studio_embedder, tmp_path, stored_in
 ):
     from hub.utils import hf_cache_state
 
     _, backend = qwen_gguf_proxy
-    repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
+    cache = tmp_path / "hub"
+    repo = cache / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
     blob = repo / "blobs" / "weights"
     blob.parent.mkdir(parents = True)
-    blob.touch()
+    if stored_in == "repo":
+        blob.touch()
+    else:
+        # huggingface_hub >= 1.32: the repo blob links on to <cache>/blobs/<xx>/<hash>.
+        digest = "7e" * 32
+        stored = {
+            "shared": cache / "blobs" / "7e" / digest,
+            "moved": cache / "blobs" / "7e" / digest,
+            "outside": tmp_path / "another-model.gguf",
+            "loose": cache / "another-model.gguf",
+            "other cache": tmp_path / "hub2" / "blobs" / "7e" / digest,
+        }[stored_in]
+        if stored_in == "moved":
+            # The user keeps the shared folder on another disk.
+            (tmp_path / "disk").mkdir()
+            (cache / "blobs").symlink_to(tmp_path / "disk", target_is_directory = True)
+        stored.parent.mkdir(parents = True, exist_ok = True)
+        stored.touch()
+        blob.symlink_to(stored)
     snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
     snapshot.parent.mkdir(parents = True)
     snapshot.symlink_to(blob)
-    studio_embedder.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors: [tmp_path])
+    studio_embedder.setattr(
+        hf_cache_state, "hf_cache_roots", lambda scan_errors = None: [cache, tmp_path / "hub2"]
+    )
     backend.hf_repo = None
     backend.model_identifier = backend.gguf_path = str(snapshot)
 
+    if stored_in not in ("repo", "shared", "moved"):
+        # Nothing shows that this file is the Qwen model.
+        assert _http_error({"input": "alpha", "dimensions": 128}).status_code == 400
+        return
     payload = _call({"input": ["alpha", "beta"], "dimensions": 128})
     assert [len(row["embedding"]) for row in payload["data"]] == [128, 128]
 
