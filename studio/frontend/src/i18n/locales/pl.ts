@@ -1253,6 +1253,13 @@ export const pl = {
       "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
     reloadDescription:
       "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
+    pictureTitle: "Obrazy są teraz wolne",
+    pictureDescription:
+      "Inny program używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Zamknij go, a następny obraz znów będzie szybki.",
+    pictureOwnDescription:
+      "Inny model Unsloth używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Usuń go z pamięci, a następny obraz znów będzie szybki.",
+    pictureNoRoomDescription:
+      "Część tego modelu, która czyta obrazy, nie mieści się na karcie graficznej obok modelu: brakuje {mib} MiB. Obrazy czyta procesor.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -3279,7 +3286,7 @@ export const pl = {
           "Pobieraj wskazany w żądaniu API plik GGUF, który nie został jeszcze pobrany. Każdy, kto ma klucz API, może wtedy zużywać miejsce na dysku i przepustowość.",
         idleUnload: "Automatyczne zwalnianie przy bezczynności",
         idleUnloadDescription:
-          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. 0 utrzymuje model wczytany, minimum 60.",
+          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. Następna wiadomość ponownie wczytuje model. 0 utrzymuje model wczytany, minimum 60.",
         idleSecondsAriaLabel:
           "Sekundy do automatycznego zwolnienia przy bezczynności",
         mediaEnable: "Przełączaj model obrazów i wideo według żądania",
@@ -3293,9 +3300,6 @@ export const pl = {
           "Sekundy do automatycznego zwolnienia modeli obrazów i wideo",
         mediaIdlePaused:
           "Wstrzymane, gdy włączona jest opcja Utrzymuj model w pamięci GPU.",
-        idleNeedsEnable:
-          "Najpierw włącz opcję Przełączaj model według żądania.",
-        idleActiveViaEnv: "Aktywne przez UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Nie udało się wczytać ustawień automatycznego przełączania modelu.",
         saveError:
@@ -4298,7 +4302,7 @@ export const pl = {
         keepResident: "Utrzymuj model w pamięci GPU",
         keepResidentDescription: "Pozostaje w VRAM między promptami.",
         keepResidentHint:
-          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie.",
+          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie. Windows nadal może przenieść model do pamięci RAM, gdy komputer przechodzi w stan uśpienia.",
         noRamReserve: "Nie rezerwuj systemowej pamięci RAM dla modelu",
         noRamReserveDescription:
           "Zmniejsz ilość pamięci RAM hosta zajmowanej przez wagi modelu.",
@@ -7157,6 +7161,7 @@ export const pl = {
       descriptionPlaceholder: "{{char}} to emerytowany latarnik, który...",
       greetings: "Powitania",
       greetingsHint: "Jak zaczyna się nowy czat.",
+      greetingsOpenWith: "Nowe czaty zaczynają się od „{greeting}”. Strzałki pod spodem przełączają na pozostałe.",
       mainGreeting: "Główne",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Dodaj powitanie",

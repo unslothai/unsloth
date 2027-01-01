@@ -46,7 +46,7 @@ import {
   Download01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { modelInfo } from "@huggingface/hub";
+import { modelInfo } from "@/lib/hf-hub-client";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { convertGgufToQ4nx } from "../api/export-api";

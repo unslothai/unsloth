@@ -80,6 +80,13 @@ def test_q4_on_linux_keeps_the_whole_launch(plans, free):
     assert "--cpu-moe" in argv and "-ot" in argv
 
 
+def test_q4_on_a_faster_link_lends_without_experts_on_the_processor(plans):
+    env, argv = plans["linux", "5070 Ti", 16, "q4", 15360]
+    assert _settings(env) == ("1", "1", "288", "224") and env["LLAMA_KV_LEND"] == "8192"
+    assert "LLAMA_MOE_CPU_MISS" not in env
+    assert H.flag(argv, "--fit-target") == "736" and "--cpu-moe" in argv and "-ot" in argv
+
+
 @pytest.mark.parametrize(
     "model,free", [("q4", 15360), ("iq3", 15360), ("iq3", 15000), ("iq3", 14999), ("iq3", 14500)]
 )
@@ -96,8 +103,6 @@ def test_windows_keeps_its_prompt_settings(plans, model, free):
         (("linux", "5060", 8, "iq3", 14421), True),
         (("win", "5060", 8, "q4", 15000), False),
         (("win", "5060", 8, "iq3", 14421), False),
-        # The whole launch was timed on PCIe 4 x8 only.
-        (("linux", "5070 Ti", 16, "q4", 15360), True),
         (("linux", "5060x4", 4, "iq3", 15360), False),
     ],
 )

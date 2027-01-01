@@ -13,7 +13,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { PlayIcon } from "@/lib/play-icon";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -88,7 +88,7 @@ function sessionPath(session: Session, action: string, params?: Record<string, s
   return "/host/sessions/" + session.id + action + "?" + query;
 }
 
-export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void; threadId?: string | null }) {
+export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClose?: () => void; threadId?: string | null; shown?: boolean }) {
   const titleId = useId();
   const controlsId = useId();
   const cloudflare = window.location.hostname.endsWith(".trycloudflare.com");
@@ -110,6 +110,12 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
   const timer = useRef(0);
   const sending = useRef(false);
   const hostedSocket = useRef<WebSocket | null>(null);
+  const hidden = useRef(!shown);
+  const drawLatest = useRef(() => {});
+  useLayoutEffect(() => {
+    hidden.current = !shown;
+    if (shown) drawLatest.current();
+  }, [shown]);
 
   const disconnect = useCallback(() => {
     if (active.current && !active.current.hosted) close(active.current.id);
@@ -195,11 +201,23 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
     if (!session) return;
     const controller = new AbortController();
     let seen = 0;
+    let drawn = 0;
+    let noted = false;
     let drawing = false;
+    let painting = Promise.resolve();
+    let ended = false;
     let latest: Uint8Array<ArrayBuffer> | undefined;
     let output: ImageBitmapRenderingContext | CanvasRenderingContext2D | null = null;
     let animation = 0;
     const bitmaps: ImageBitmap[] = [];
+    function noteFrame() {
+      const now = performance.now();
+      if (!seen || now - seen > 2000) {
+        setShowFrame(true);
+        setStatus("live");
+      }
+      seen = now;
+    }
     function present() {
       animation = 0;
       const bitmap = bitmaps.shift();
@@ -213,21 +231,25 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
         }
         if (output && "transferFromImageBitmap" in output) output.transferFromImageBitmap(bitmap);
         else output?.drawImage(bitmap, 0, 0);
-        const now = performance.now();
-        if (!seen || now - seen > 2000) {
-          setShowFrame(true);
-          setStatus("live");
-        }
-        seen = now;
+        // A held frame counted when it came: drawing it must not turn a paused preview live.
+        if (!noted) noteFrame();
       }
       bitmap.close();
       if (bitmaps.length) animation = window.requestAnimationFrame(present);
     }
-    async function paint() {
-      if (drawing) return;
+    function paint() {
+      if (!drawing) painting = decode();
+      return painting;
+    }
+    async function decode() {
       drawing = true;
       try {
         while (latest && !controller.signal.aborted) {
+          if (!ended && hidden.current && drawn && performance.now() - drawn < 1000) {
+            noted = true;
+            noteFrame();
+            return;
+          }
           const bytes = latest;
           latest = undefined;
           const bitmap = await createImageBitmap(new Blob([bytes], {
@@ -240,6 +262,7 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
           }
           if (bitmaps.length === 2) bitmaps.shift()?.close();
           bitmaps.push(bitmap);
+          drawn = performance.now();
           if (!animation) animation = window.requestAnimationFrame(present);
         }
       } finally { drawing = false; }
@@ -253,8 +276,10 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
     }, 500);
     const onFrame = (frame: Uint8Array<ArrayBuffer>) => {
       latest = frame;
+      noted = false;
       void paint();
     };
+    drawLatest.current = () => void paint();
     const receive = async () => {
       if (session.hosted) {
         let retryDelay = 1000;
@@ -322,8 +347,15 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose?: () => void
       } else {
         setError(cause instanceof Error ? cause.message : "Viewport disconnected.");
       }
-    }).finally(() => {
+    }).finally(async () => {
       if (controller.signal.aborted) return;
+      if (hidden.current && drawn) {
+        ended = true;
+        await paint();
+        if (controller.signal.aborted) return;
+        while (bitmaps.length > 1) bitmaps.shift()?.close();
+        present();
+      }
       stopFrames();
       setStatus("ended");
     });

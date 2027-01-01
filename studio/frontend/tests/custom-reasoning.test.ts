@@ -347,3 +347,23 @@ test("saving trims API values, refuses a blank one, and keeps levels only for a 
   assert.throws(() => save(blank), /API value/);
   assert.deepEqual(save({ ...blank, enabled: false }), { enabled: false, style: "reasoning_effort" });
 });
+
+test("a recognised server fills in only a new form nobody has changed", () => {
+  const fill = reasoning.detectedReasoningConfig;
+  const mine = { enabled: false, style: "thinking" };
+  const kwargs = "chat_template_kwargs.enable_thinking";
+  assert.deepEqual(fill(null, { style: kwargs, reasoning: true }, true), { enabled: true, style: kwargs });
+  assert.equal(fill(null, { style: kwargs, reasoning: false }, true), null);
+  assert.equal(fill(mine, { style: kwargs, reasoning: true }, false), mine);
+  assert.equal(fill(mine, { style: null, reasoning: false }, true), null, "another server was entered");
+});
+
+test("a model the server says cannot think offers no levels unless the user set them", async () => {
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const options = { id: "no-thinking", baseUrl: "http://localhost:9002/v1" };
+  catalog.setProviderModelCatalog(catalog.providerLiveCatalogKey("custom", options), [{ id: "m", reasoning: null }]);
+  const reasoningConfig = { enabled: true, style: "reasoning_effort" };
+  const read = (config: object) => caps.getExternalReasoningCapabilities("custom", "m", { ...options, reasoningConfig: config });
+  assert.equal(read(reasoningConfig).supportsReasoning, false);
+  assert.deepEqual([...read({ ...reasoningConfig, effort_levels: { low: "low" } }).reasoningEffortLevels], ["none", "low"]);
+});

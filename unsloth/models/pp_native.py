@@ -24,6 +24,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_schedule_step
 from .pp_schedules import (
     SCHEDULE_NAMES,
     allow_split_backward,
@@ -2526,6 +2527,7 @@ class _PPStageModule(nn.Module):
         finally:
             ctx.active = False
             ctx.past = ctx.router_logits = None
+            decoder.__dict__.pop("_unsloth_stage_past", None)
             if hook is not None:
                 hook.remove()
             ctx.stage_input = ctx.ple_input = ctx.ple_output = None
@@ -3353,7 +3355,10 @@ class PipelineParallel:
         # torch >= 2.12 clears FSDP2 grads on a schedule's first step: keep accumulated ones and add them back.
         kept = self._take_fsdp_grads() if fresh and self.dp_mesh is not None else None
         try:
-            with split_backward_scope(getattr(self, "split_backward", False)):
+            with (
+                split_backward_scope(getattr(self, "split_backward", False)),
+                pipeline_schedule_step(self, m),
+            ):
                 schedule.step(*args, target = target, return_outputs = False, **step_kwargs)
         finally:
             self._scaler = None

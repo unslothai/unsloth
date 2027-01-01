@@ -21,6 +21,7 @@ import {
   isPassage,
   numberedCitations,
 } from "./citation-utils";
+import { memoOnArray } from "./message-derived";
 
 export type MessageCitations = {
   numbers: number[];
@@ -33,23 +34,25 @@ const OLD_REMINDER = "in square brackets, like [";
 
 const CitationsContext = createContext<MessageCitations | null>(null);
 
+const searchedPassages = memoOnArray((parts: MessageParts) =>
+  parts
+    .map((part, i) =>
+      part.type === "tool-call" &&
+      part.toolName === "search_knowledge_base" &&
+      part.result != null
+        ? i
+        : "",
+    )
+    .join(""),
+);
+
 export function useMessageCitations(
   enabled: boolean,
   messageId: string,
 ): MessageCitations | null {
   const aui = useAui();
   const signature = useAuiState(({ message }) =>
-    enabled
-      ? (message.parts as MessageParts)
-          .map((part, i) =>
-            part.type === "tool-call" &&
-            part.toolName === "search_knowledge_base" &&
-            part.result != null
-              ? i
-              : "",
-          )
-          .join("")
-      : "",
+    enabled ? searchedPassages(message.parts as MessageParts) : "",
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: another reply in this place has the same signature
   return useMemo(() => {

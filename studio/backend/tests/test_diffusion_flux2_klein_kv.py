@@ -90,6 +90,37 @@ def test_kv_text_encoder_resolves_the_9b_qwen3_8b_files():
     assert all("9B" in row[-1] for row in view.te_prequant_repos)
 
 
+def test_a_saved_kv_folder_keeps_its_pipeline_under_any_name(tmp_path):
+    folder = tmp_path / "my-mix"
+    folder.mkdir()
+    (folder / "model_index.json").write_text('{"_class_name": "Flux2KleinKVPipeline"}')
+    fam = df.detect_family_for_pick(str(folder))
+    assert (fam.name, fam.pipeline_class) == ("flux.2-klein", "Flux2KleinKVPipeline")
+    assert fam.inpaint_pipeline_class is None
+    other = df.detect_family_for_pick(str(folder), "flux-2-klein-4b.safetensors")
+    assert other.pipeline_class == "Flux2KleinPipeline"
+
+
+def test_a_kv_folder_loads_as_kv_with_its_four_steps(tmp_path):
+    diffusers = pytest.importorskip("diffusers", minversion = "0.42")
+    pytest.importorskip("torch")
+    from core.inference import diffusion as d
+    from test_image_stop_scope import _flux2_klein
+
+    folder = tmp_path / "my-mix"
+    diffusers.Flux2KleinKVPipeline(**_flux2_klein().components).save_pretrained(folder)
+    backend = d.DiffusionBackend()
+    try:
+        backend.load_pipeline(str(folder), local_files_only = True, speed_mode = "off")
+        status = backend.status()
+        assert type(backend._state.pipe).__name__ == "Flux2KleinKVPipeline"
+    finally:
+        backend.unload()
+    assert status["workflows"] == ["txt2img", "reference"]
+    assert not status["supports_guidance"]
+    assert status["generation_defaults"] == {"steps": 4, "guidance": 1.0}
+
+
 def test_guidance_is_off_and_never_passed_for_the_kv_pipeline():
     from core.inference import diffusion as d
 

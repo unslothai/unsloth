@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ReactElement, RefObject, UIEvent } from "react";
+import {
+  type ReactElement,
+  type RefObject,
+  type UIEvent,
+  memo,
+  useMemo,
+  useState,
+} from "react";
 import {
   Database01Icon,
   Database02Icon,
@@ -18,6 +25,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { createLogBase, groupLogLines } from "@/lib/log-lines";
 import { isExecutionInProgress } from "../../executions/execution-helpers";
 import type { RecipeExecutionRecord } from "../../execution-types";
 import type { ModelUsageRow } from "./executions-view-helpers";
@@ -44,6 +52,30 @@ function formatSourceMessage(execution: RecipeExecutionRecord): string {
   }
   return source.message ?? "Crawling GitHub source.";
 }
+
+const TerminalBlock = memo(
+  function TerminalBlock({ start, lines }: { start: number; lines: string[] }) {
+    return (
+      <div>
+        {lines.map((line, index) => {
+          const number = start + index;
+          return (
+            <p
+              key={number}
+              className="whitespace-pre-wrap break-words leading-relaxed"
+            >
+              {line}
+            </p>
+          );
+        })}
+      </div>
+    );
+  },
+  (a, b) =>
+    a.start === b.start &&
+    a.lines.length === b.lines.length &&
+    a.lines.every((line, index) => line === b.lines[index]),
+);
 
 type ExecutionOverviewTabProps = {
   execution: RecipeExecutionRecord;
@@ -79,6 +111,11 @@ export function ExecutionOverviewTab({
   onTerminalScroll,
 }: ExecutionOverviewTabProps): ReactElement {
   const sourceProgress = execution.source_progress;
+  const [logBase] = useState(createLogBase);
+  const terminalBase = useMemo(
+    () => logBase(terminalLines),
+    [logBase, terminalLines],
+  );
 
   return (
     <div className="mt-3 space-y-3">
@@ -261,6 +298,8 @@ export function ExecutionOverviewTab({
           ref={terminalRef}
           className="max-h-72 overflow-auto bg-zinc-900/80 px-3 py-2 font-mono text-xs text-zinc-200"
           onScroll={onTerminalScroll}
+          // The lines stay now when old ones are cut: scroll anchoring must not move the view.
+          style={terminalBase > 0 ? { overflowAnchor: "none" } : undefined}
         >
           {terminalLines.length === 0 ? (
             <p className="text-zinc-400">
@@ -269,13 +308,12 @@ export function ExecutionOverviewTab({
                 : "No logs captured."}
             </p>
           ) : (
-            terminalLines.map((line, index) => (
-              <p
-                key={`${index}-${line.slice(0, 24)}`}
-                className="whitespace-pre-wrap break-words leading-relaxed"
-              >
-                {line}
-              </p>
+            groupLogLines(terminalLines, terminalBase).map((group) => (
+              <TerminalBlock
+                key={group.key}
+                start={group.start}
+                lines={group.entries}
+              />
             ))
           )}
         </div>

@@ -990,9 +990,9 @@ def test_a_loading_image_is_held_in_full_by_chat_sizing(vram, monkeypatch):
     v.load_image(24, headroom_gb = 8, policy = "fit")
     monkeypatch.setattr(v.residency, "_media_busy", lambda owner: (True, False))
     assert v.residency.media_unallocated_mib() == {0: 24 * GIB}
-    assert llama_cpp._net_of_unallocated_vram([(0, 60 * GIB, 0)], {0: 24 * GIB}) == [
-        (0, 60 * GIB, 0)
-    ]  # an integrated GPU's reading already counts shared memory
+    assert llama_cpp._net_of_other_models_vram(
+        [(0, 60 * GIB, 0)], {0: 24 * GIB}, {0: 24 * GIB}
+    ) == [(0, 36 * GIB, 0)]
 
 
 @pytest.mark.parametrize("alongside", [False, True])
