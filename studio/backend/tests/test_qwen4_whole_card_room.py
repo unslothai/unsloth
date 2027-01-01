@@ -12,6 +12,7 @@ RTX_4090 = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
 RTX_6000 = {"cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"), "total_mib": 49140}
 CARDS = {
     "5090": {**RTX_5090, "free_mib": 31800},
+    "5090edge": {**RTX_5090, "free_mib": 29850},  # 134,400 tokens: stops at 131,072, same launch
     "4090": {**RTX_4090, "free_mib": 24000},
     "5090desk": {**RTX_5090, "free_mib": 28700},  # q8_0 there, 575 MiB stay free
     "6000": {**RTX_6000, "free_mib": 48500},  # 3% of 48 GB is more than the room
@@ -21,6 +22,8 @@ CELL = "{}|qwen4_35b_a3b_{}|{}|g4|r64|{}".format
 CASES = {
     ("cuda-linux", "q4kxl", "v32", "5090"): 28,
     ("cuda-win", "q4kxl", "v32", "5090"): 22,
+    ("cuda-linux", "q4kxl", "v32", "5090edge"): 13,
+    ("cuda-win", "q4kxl", "v32", "5090edge"): 6,
     ("cuda-linux", "iq3xxs", "v32", "5090"): 28,
     ("cuda-linux", "iq3xxs", "v24", "4090"): 28,
     ("cuda-win", "iq3xxs", "v24", "4090"): 22,

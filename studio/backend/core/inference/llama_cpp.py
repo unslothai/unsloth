@@ -65422,7 +65422,11 @@ class LlamaCppBackend:
                             )
 
                         _room_ctx = effective_ctx
-                        while _held(effective_ctx) - _held(_room_ctx) < _room_mib * 1024**2:
+                        # Below 131,072 tokens Auto would pick another launch (encoder in RAM, chats, K/V bits).
+                        while (
+                            _room_ctx > 131072
+                            and _held(effective_ctx) - _held(_room_ctx) < _room_mib * 1024**2
+                        ):
                             _room_ctx -= 256
                         logger.info(
                             "Auto context %d -> %d: %d MiB more of the card stay free for %s "
