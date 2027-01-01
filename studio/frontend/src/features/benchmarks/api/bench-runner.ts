@@ -660,7 +660,20 @@ export async function runBenchmark(
       }
       requireBenchmarkAccount();
       const loadMs = performance.now() - loadStarted;
-      const served = await getInferenceStatus(signal, benched, benchmarkFetch);
+      let served: InferenceStatusResponse;
+      try {
+        served = await getInferenceStatus(signal, benched, benchmarkFetch);
+      } catch (err) {
+        if (signal.aborted) throw abortError();
+        requireBenchmarkAccount();
+        // This row cannot be verified, but the next row loads its own settings.
+        setOutcome({
+          label: variant.label,
+          state: "error",
+          reason: `Could not verify the loaded settings: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        continue;
+      }
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
       const mismatch =
         servedMismatch(withPin(variant, pin), {
