@@ -3,6 +3,7 @@
 
 """A full finetune saved twice into one folder, once as one file and once as several: the folder holds the last save."""
 
+import errno
 import os
 import subprocess
 import sys
@@ -93,6 +94,19 @@ def test_a_file_that_cannot_be_moved_is_named(tmp_path, monkeypatch, caplog):
     assert str(tmp_path / "model.safetensors") in caplog.text
 
 
+def test_old_weights_go_to_another_file_system(tmp_path, monkeypatch):
+    def refuse(*args):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    (tmp_path / "model.safetensors").write_bytes(b"old")
+    monkeypatch.setattr(save.os, "replace", refuse)
+    with save._replaces_the_other_layout(tmp_path):
+        (tmp_path / "model.safetensors.index.json").write_text("{}")
+    assert not (tmp_path / "model.safetensors").exists()
+    moved = tmp_path / "weights_before_this_save" / "model.safetensors"
+    assert moved.read_bytes() == b"old"
+
+
 def test_a_failed_save_moves_nothing(tmp_path):
     (tmp_path / "model.safetensors").write_bytes(b"old")
     with pytest.raises(OSError):
@@ -107,6 +121,60 @@ def test_a_variant_leaves_the_files_without_one(tmp_path):
     with save._replaces_the_other_layout(str(tmp_path), "fp16"):
         (tmp_path / "model.safetensors.index.fp16.json").write_text("{}")
     assert (tmp_path / "model.safetensors").exists()
+
+
+def _save(value, folder, **options):
+    save.unsloth_generic_save(_model(value), None, folder, save_method = "merged_16bit", **options)
+
+
+def _loads(folder, value):
+    loaded = type(_model(0)).from_pretrained(folder, dtype = torch.float32)
+    assert all((parameter == value).all() for parameter in loaded.parameters())
+
+
+@pytest.mark.parametrize("earlier", [ONE, SEVERAL])
+@pytest.mark.parametrize("options", [ONE, SEVERAL])
+def test_torch_files_beside_older_safetensors(tmp_path, earlier, options):
+    from transformers import PreTrainedModel
+
+    if not save._honours_safe_serialization(PreTrainedModel.save_pretrained):
+        pytest.skip("this transformers writes safetensors only")
+    _save(0.25, tmp_path, **earlier)
+    _save(0.5, tmp_path, safe_serialization = False, **options)
+    _loads(tmp_path, 0.5)
+    assert not list(tmp_path.glob("*.safetensors"))
+    assert list((tmp_path / "weights_before_this_save").glob("*.safetensors"))
+    _save(0.75, tmp_path, **earlier)
+    _loads(tmp_path, 0.75)
+
+
+@pytest.mark.parametrize("how", ["relative", "link", "trailing"])
+def test_every_way_to_name_the_folder(tmp_path, monkeypatch, how):
+    real = tmp_path / "real"
+    _save(0.25, real)
+    monkeypatch.chdir(tmp_path)
+    if how == "link":
+        try:
+            os.symlink(real, tmp_path / "link", target_is_directory = True)
+        except OSError:
+            pytest.skip("no right to make a link")
+    folder = {"relative": "real", "link": tmp_path / "link", "trailing": f"{real}{os.sep}"}[how]
+    _save(0.5, folder, **SEVERAL)
+    _loads(real, 0.5)
+    assert (real / "weights_before_this_save" / "model.safetensors").is_file()
+
+
+def test_into_the_folder_the_model_came_from(tmp_path):
+    _save(0.25, tmp_path)
+    old = (tmp_path / "model.safetensors").read_bytes()
+    model = type(_model(0)).from_pretrained(tmp_path, dtype = torch.float32)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.mul_(2)
+    save.unsloth_generic_save(model, None, tmp_path, save_method = "merged_16bit", **SEVERAL)
+    _loads(tmp_path, 0.5)
+    assert all((parameter == 0.5).all() for parameter in model.parameters())
+    assert (tmp_path / "weights_before_this_save" / "model.safetensors").read_bytes() == old
 
 
 @pytest.mark.parametrize("training", ["full", "lora"])

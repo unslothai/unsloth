@@ -48,6 +48,7 @@ import tempfile
 import gc
 import time
 import contextvars
+import errno
 import copy
 import functools
 from transformers.models.llama.modeling_llama import logger
@@ -6806,7 +6807,12 @@ def unsloth_save_pretrained_gguf(
                         if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
-                    with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
+                    with (
+                        _internal_mtp_save(),
+                        _gguf_dense_load_saveable(self),
+                        _dense,
+                        _replaces_the_other_layout(save_directory),
+                    ):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -10067,14 +10073,18 @@ _WEIGHTS_BEFORE = "weights_before_this_save"
 
 @contextmanager
 def _replaces_the_other_layout(save_directory, variant = None):
-    """One file and several files are read through different names, and a loader takes the single file first. What lies
-    under the other name would be loaded instead of this save, so it is moved aside, never deleted: it can be the user's."""
+    """A loader takes one file before several, and safetensors before torch files. What an earlier save left under a name
+    that is read first would be loaded instead of this save, so it is moved aside, never deleted: it can be the user's."""
     directory, infix = os.fspath(save_directory), f".{variant}" if variant else ""
-    single, index = f"model{infix}.safetensors", f"model.safetensors.index{infix}.json"
+    safe = (f"model{infix}.safetensors", f"model.safetensors.index{infix}.json")
+    pickled = (f"pytorch_model{infix}.bin", f"pytorch_model.bin.index{infix}.json")
+    shard = re.compile(rf"model{re.escape(infix)}-\d{{5}}-of-\d{{5}}\.safetensors")
 
     def stamps():
         found = {}
-        for name in (single, index):
+        for name in os.listdir(directory) if os.path.isdir(directory) else ():
+            if name not in safe + pickled and not shard.fullmatch(name):
+                continue
             try:
                 stat = os.stat(os.path.join(directory, name))
             except OSError:
@@ -10085,24 +10095,36 @@ def _replaces_the_other_layout(save_directory, variant = None):
     before = stamps()
     yield
     after = stamps()
-    written = [name for name in after if after[name] != before.get(name)]
-    if len(written) != 1 or len(after) != 2:
+    new = {name for name in after if after[name] != before.get(name)}
+    written = new.intersection(safe + pickled)
+    if len(written) != 1:
         return
-    other = index if written[0] == single else single
+    if written.issubset(safe):
+        others = [name for name in safe if name in after.keys() - new]
+    else:  # some readers take every safetensors file of a folder
+        others = sorted(after.keys() - new)
+    if not others:
+        return
     target = os.path.join(directory, _WEIGHTS_BEFORE)
-    try:
-        os.makedirs(target, exist_ok = True)
-        # One copy at most: a save in the old layout would have overwritten the file of this name as well.
-        os.replace(os.path.join(directory, other), os.path.join(target, other))
-    except OSError as error:
-        logger.warning(
-            f"Unsloth: {os.path.join(directory, other)} from before this save could not be moved ({error}). Delete "
-            "it, or Transformers may load it instead of this save."
-        )
-        return
+    for name in others:
+        try:
+            os.makedirs(target, exist_ok = True)
+            # One copy at most: a save in the old layout would have overwritten the file of this name as well.
+            try:
+                os.replace(os.path.join(directory, name), os.path.join(target, name))
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                shutil.move(os.path.join(directory, name), os.path.join(target, name))
+        except OSError as error:
+            logger.warning(
+                f"Unsloth: {os.path.join(directory, name)} from before this save could not be moved ({error}). Delete "
+                "it, or Transformers may load it instead of this save."
+            )
+            return
     print(
-        f"Unsloth: {directory} held {other} from before this save, which a loader could take instead of it. Moved it "
-        f"to {target}, which can be deleted."
+        f"Unsloth: {directory} held {', '.join(others)} from before this save, which a loader could take instead of it. "
+        f"Moved to {target}, which can be deleted."
     )
 
 
@@ -11377,7 +11399,8 @@ def _unsloth_save_torchao_with_attached_config(
         if push_to_hub:
             _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
-            model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            with _replaces_the_other_layout(save_directory):
+                model.save_pretrained(save_directory, safe_serialization = safe_serialization)
             tokenizer.save_pretrained(save_directory)
 
 
@@ -11770,9 +11793,10 @@ def _unsloth_save_torchao_with_given_config(
                     quantized_model, tokenizer, torchao_save_directory, token, private
                 )
             else:
-                quantized_model.save_pretrained(
-                    torchao_save_directory, safe_serialization = safe_serialization
-                )
+                with _replaces_the_other_layout(torchao_save_directory):
+                    quantized_model.save_pretrained(
+                        torchao_save_directory, safe_serialization = safe_serialization
+                    )
                 tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
@@ -12675,7 +12699,8 @@ def _unsloth_save_torchao(
                 )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
-        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        with _replaces_the_other_layout(out_dir):
+            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(
