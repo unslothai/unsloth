@@ -803,6 +803,7 @@ def _clean_up_after_a_stop(error):
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     for _ in range(3):
         try:
+            # Other errors keep their variables for a debugger until the next train().
             if isinstance(error, KeyboardInterrupt) or is_out_of_memory(error):
                 from .loader_utils import _release_traceback_locals
                 _release_traceback_locals(error)
