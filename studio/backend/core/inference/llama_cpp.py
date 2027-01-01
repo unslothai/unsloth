@@ -8542,7 +8542,6 @@ def _draft_ctx_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
 
 
 def _nemochonk_rocm_cache_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
-    """Any setting made by hand keeps the launch of before."""
     return not (
         launch_set_by_hand(intent, env)
         or args_set_by_hand(intent.extra_args)
@@ -20158,7 +20157,7 @@ def _gemma_rocm_fit_target_argv(
 class _RocmCard16Room(NamedTuple):
     fit_target: int
     draft_ubatch: Optional[str] = None
-    cached_fit_target: Optional[int] = None  # only with _NEMOCHONK_ROCM_CACHE_SETS
+    cached_fit_target: Optional[int] = None
 
 
 # Both chats full, 512 left: NemoChonk 118 MiB free on an RX 9060 XT; Flash-Next 43 and Qwen3.6 48 on an R9700 held
@@ -20215,8 +20214,7 @@ def _rocm_card16_fit_target_argv(
     return out
 
 
-# The launch of 16 GB NVIDIA cards: drafter, expert cache and lent chat memory. R9700 held to 16 GB, both chats
-# full: writes 1.9x and reads prompts 1.5x as fast as the --fit split, 530 MiB stay free.
+# Measured on an R9700 held to 16 GB, both chats full: writes 1.9x and prompt reads 1.5x as fast as --fit, 530 MiB free.
 _NEMOCHONK_ROCM_CACHE_SWITCH = "UNSLOTH_NEMOCHONK_ROCM_CACHE"
 _NEMOCHONK_ROCM_CACHE_SETS = (
     ("LLAMA_KV_LEND", "20480"),
@@ -20240,7 +20238,6 @@ _NEMOCHONK_ROCM_CACHE_SETS = (
 
 
 def _nemochonk_rocm_cache_build(lib_dir: Optional[Path]) -> bool:
-    """Builds that lack one of the switches would run a launch that nobody timed."""
     globs = {"GGML_ALLOC_NEMO_PAIR": _GGML_BASE_LIB_GLOBS}
     return all(
         _lib_reads_env(lib_dir, globs.get(name, _LLAMA_LIB_GLOBS), name)
@@ -45607,7 +45604,6 @@ class LlamaCppBackend:
         detected_gpus,
         file_bytes: float,
     ) -> bool:
-        """One Radeon RX 9000 card with about 16 GB free, and RAM to load the experts instead of mapping them."""
         if (
             _moe_switch(_NEMOCHONK_ROCM_CACHE_SWITCH) == "off"
             or not binary
@@ -45634,7 +45630,6 @@ class LlamaCppBackend:
         ) and _nemochonk_rocm_cache_build(_llama_lib_dir(binary))
 
     def _moe_cache_all_moe(self, model_path: Optional[str]) -> bool:
-        """Whether another MoE takes the all_moe share gate; on ROCm only the NemoChonk launch measured there."""
         if (
             _moe_switch(_MOE_CACHE_ALL_ENV) == "off"
             or (getattr(self, "_n_experts", None) or 0) <= 1
