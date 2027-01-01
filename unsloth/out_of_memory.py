@@ -66,9 +66,11 @@ def wait_for_room():
 
 def load_on_a_full_card(load):
     """The driver's code of load(). On a full card PyTorch gives its unused memory back and load() runs once more."""
-    recording = torch.cuda.is_current_stream_capturing()
     code = load()
-    if code == _LOAD_FULL and not recording:  # memory freed while a graph records is unsafe
+    if code != _LOAD_FULL:
+        return code
+    recording = torch.cuda.is_current_stream_capturing()
+    if not recording:  # memory freed while a graph records is unsafe
         torch.cuda.empty_cache()
         code = load()
     if code != _LOAD_FULL:
