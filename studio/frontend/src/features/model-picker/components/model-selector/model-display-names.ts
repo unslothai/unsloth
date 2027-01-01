@@ -11,7 +11,7 @@ export type ModelDisplayNames = Readonly<Record<string, string>>;
 type Edits = Record<string, string | null>;
 
 export const MODEL_DISPLAY_NAME_MAX = 80;
-const KEY = "unsloth_model_display_names";
+const KEY_PREFIX = "unsloth_model_display_names:";
 const URL = "/api/settings/model-display-names";
 
 // Hub ids match case-insensitively; a local path keeps its case (distinct files on case-sensitive filesystems).
@@ -44,16 +44,19 @@ function withEdits(names: ModelDisplayNames, edits: Edits): ModelDisplayNames {
   return strings({ ...names, ...edits });
 }
 
-// The server owns the names. localStorage only caches them, so they show before it answers.
-function readRaw(): string | null {
+// The server owns the names. localStorage only caches them, so they show before it answers. Keyed by account: an
+// answer that lands while an account switch clears this storage must not become the next account's names.
+const cacheKey = (account: string) => KEY_PREFIX + account;
+
+function readRaw(account: string): string | null {
   try {
-    return localStorage.getItem(KEY);
+    return localStorage.getItem(cacheKey(account));
   } catch {
     return null;
   }
 }
 
-function readCache(raw = readRaw()): ModelDisplayNames {
+function readCache(raw: string | null): ModelDisplayNames {
   try {
     return strings(JSON.parse(raw ?? "{}"));
   } catch {
@@ -61,7 +64,7 @@ function readCache(raw = readRaw()): ModelDisplayNames {
   }
 }
 
-let confirmed = readCache();
+let confirmed = readCache(readRaw(browserAccountKey()));
 /** Renames on their way to the server, shown already and dropped if it refuses them. */
 let pending: Edits = {};
 let cacheStale = false;
@@ -81,10 +84,10 @@ function publish(): void {
   useModelDisplayNamesStore.setState({ names: withEdits(confirmed, pending) });
 }
 
-function confirm(names: ModelDisplayNames): void {
+function confirm(account: string, names: ModelDisplayNames): void {
   confirmed = names;
   try {
-    localStorage.setItem(KEY, JSON.stringify(names));
+    localStorage.setItem(cacheKey(account), JSON.stringify(names));
     cacheStale = false;
   } catch {
     // A full storage keeps the older copy: do not build on it.
@@ -133,12 +136,12 @@ const PULL_ATTEMPTS = 3;
 /** Takes the account's names from the server; false when it could not. */
 async function pull(account: string): Promise<boolean> {
   for (let attempt = 0; attempt < PULL_ATTEMPTS; attempt += 1) {
-    const before = readRaw();
+    const before = readRaw(account);
     const answer = await request(account);
     if (typeof answer !== "object") return false;
     // Another tab saved a name meanwhile, which this list may predate: ask again.
-    if (readRaw() !== before) continue;
-    confirm(answer.names);
+    if (readRaw(account) !== before) continue;
+    confirm(account, answer.names);
     return true;
   }
   return false;
@@ -149,21 +152,21 @@ function save(key: string, name: string | null): Promise<boolean> {
   pending = { ...pending, [key]: name };
   publish();
   return enqueue(async () => {
-    const before = readRaw();
+    const before = readRaw(account);
     const answer = await request(account, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ names: { [key]: name } }),
     });
     if (typeof answer === "object") {
-      if (readRaw() === before) {
-        confirm(withEdits(cacheStale || before === null ? confirmed : readCache(), { [key]: name }));
+      if (readRaw(account) === before) {
+        confirm(account, withEdits(cacheStale || before === null ? confirmed : readCache(before), { [key]: name }));
       } else if (!(await pull(account)) && !accountChanged(account)) {
         // Another tab saved too, perhaps this very model after us, and only the server knows the order. Without
         // it, that tab's name for this model stands if it set one.
-        const theirs = readCache();
+        const theirs = readCache(readRaw(account));
         const untouched = theirs[key] === readCache(before)[key];
-        confirm(untouched ? withEdits(theirs, { [key]: name }) : theirs);
+        confirm(account, untouched ? withEdits(theirs, { [key]: name }) : theirs);
       }
     }
     // A later rename of the same model stays pending.
@@ -185,8 +188,9 @@ export function hydrateModelDisplayNames(): Promise<void> {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (event.key !== KEY && event.key !== null) return;
-    confirmed = readCache();
+    const account = browserAccountKey();
+    if (event.key !== cacheKey(account) && event.key !== null) return;
+    confirmed = readCache(readRaw(account));
     publish();
   });
 }

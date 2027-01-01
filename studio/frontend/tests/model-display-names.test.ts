@@ -21,7 +21,7 @@ const { filterRows, findChosenRow, isRenamable, shownName, sortDeviceRows, withD
 const { browserAccountKey } = await import("../src/lib/account-transition.ts");
 const { setAuthFetchHandler } = await import("./helpers/store-stubs/auth.ts");
 
-const KEY = "unsloth_model_display_names";
+const KEY = "unsloth_model_display_names:owner";
 const REPO = "unsloth/Qwen4-35B-A3B-GGUF";
 const state = () => useModelDisplayNamesStore.getState();
 
@@ -177,8 +177,22 @@ test("an answer that arrives after an account switch is dropped", async () => {
   await Promise.all([first, second]);
   assert.equal(browserAccountKey(), "bob-id");
   assert.equal(puts, 1);
-  assert.equal(store.has(KEY), false);
+  assert.deepEqual([...store.keys()], ["unsloth.browser-account.v1"]);
   assert.deepEqual(state().names, {});
+});
+
+test("an answer that lands while an account switch clears storage is not the next account's", async () => {
+  setAuthFetchHandler(() => {
+    // transitionBrowserAccount clears first and names the new account last.
+    store.clear();
+    return new Response(JSON.stringify({ names: { "org/a": "Alice's" } }), { status: 200 });
+  });
+  await hydrateModelDisplayNames();
+  store.set("unsloth.browser-account.v1", "account:bob-id:bob");
+  const url = new URL("../src/features/model-picker/components/model-selector/model-display-names.ts?bob", import.meta.url).href;
+  const bobsPage = (await import(url)) as { useModelDisplayNamesStore: typeof useModelDisplayNamesStore };
+  assert.notEqual(bobsPage.useModelDisplayNamesStore, useModelDisplayNamesStore);
+  assert.deepEqual(bobsPage.useModelDisplayNamesStore.getState().names, {});
 });
 
 test("a retry after an account switch is not sent", async () => {
@@ -194,7 +208,7 @@ test("a retry after an account switch is not sent", async () => {
   });
   assert.equal(await state().setName("org/a", "Alice's"), true);
   assert.equal(sent, 1);
-  assert.deepEqual([state().names, store.has(KEY)], [{}, false]);
+  assert.deepEqual([state().names, [...store.keys()]], [{}, ["unsloth.browser-account.v1"]]);
 });
 
 test("a full browser storage does not lose names", async (t) => {
