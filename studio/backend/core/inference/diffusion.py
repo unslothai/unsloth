@@ -1423,7 +1423,7 @@ _DYNAMO_PARTIAL_RE = re.compile(
 
 
 def dynamo_partial_init_message(exc: BaseException) -> Optional[str]:
-    """Retrying in-process never recovers from a partial torch._dynamo import, so the remedy is a restart."""
+    """Each load tries to repair a partial torch._dynamo import first, so this one could not be repaired."""
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
@@ -1431,7 +1431,7 @@ def dynamo_partial_init_message(exc: BaseException) -> Optional[str]:
             return (
                 "PyTorch's compiler module (torch._dynamo) ended up half-initialised in this "
                 "process, so the image model could not finish loading. Restart Unsloth and load "
-                "it again; this state does not clear on its own."
+                "it again."
             )
         # Stops at `raise ... from None`: the hidden inner error is unrelated.
         exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)

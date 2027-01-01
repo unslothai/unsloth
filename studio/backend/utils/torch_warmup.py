@@ -10,6 +10,7 @@ import importlib
 import importlib.machinery
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -271,6 +272,84 @@ def _prime_cuda_driver() -> None:
         logger.debug("cuda driver prime skipped: %r", exc)
 
 
+_COMPILER_PACKAGES = ("torch._dynamo", "torch._inductor")
+_COMPILER_IMPORT_TRIES = 5
+_HALF_IMPORTED = re.compile(
+    r"partially initialized module 'torch\.|deadlock detected by _ModuleLock|"
+    r"cannot import name .* from 'torch\._(dynamo|inductor)|KeyError: 'torch\._(dynamo|inductor)|"
+    r"module 'torch\._dynamo' has no attribute 'utils'"
+)
+
+
+def is_half_imported(error: str) -> bool:
+    """Two threads imported torch's compiler at once; a later try can work."""
+    return bool(_HALF_IMPORTED.search(error))
+
+
+def _bind_compiler_submodules() -> None:
+    """A repeated import takes submodules from sys.modules without setting them on the new parent."""
+    for name, module in list(sys.modules.items()):
+        parent, _, child = name.rpartition(".")
+        if module is None or not name.startswith(tuple(f"{p}." for p in _COMPILER_PACKAGES)):
+            continue
+        package = sys.modules.get(parent)
+        if package is not None and child not in vars(package):
+            setattr(package, child, module)
+
+
+class _RebindingLoader(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module) -> None:
+        _bind_compiler_submodules()  # the new, still empty package is in sys.modules by now
+        super().exec_module(module)
+
+
+class _RebindingFinder:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if not name.startswith(_COMPILER_PACKAGES):
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path, target)
+        if (
+            spec is None
+            or spec.submodule_search_locations is None
+            or type(spec.loader) is not importlib.machinery.SourceFileLoader
+        ):
+            return None
+        spec.loader = _RebindingLoader(spec.loader.name, spec.loader.path)
+        return spec
+
+
+def _import_dynamo() -> None:
+    import torch._dynamo  # noqa: PLC0415
+    import torch._dynamo.utils  # noqa: F401, PLC0415
+
+
+def _import_dynamo_again(log) -> None:
+    finder = _RebindingFinder()
+    sys.meta_path.insert(0, finder)
+    try:
+        for attempt in range(1, _COMPILER_IMPORT_TRIES + 1):
+            try:
+                _import_dynamo()
+                break
+            except Exception:  # noqa: BLE001
+                if attempt == _COMPILER_IMPORT_TRIES:
+                    raise
+                time.sleep(0.05 * 2**attempt)  # the other thread's import has to end first
+        try:
+            import torch._inductor  # noqa: F401, PLC0415
+        except Exception as exc:  # noqa: BLE001 -- only compiling needs it
+            log.debug("torch._inductor import failed: %r", exc)
+    finally:
+        sys.meta_path.remove(finder)
+    _bind_compiler_submodules()
+    log.info("torch._dynamo: repaired after two threads imported it at once")
+
+
 def ensure_dynamo_imported(
     log = None,
     reason: Optional[str] = None,
@@ -310,8 +389,15 @@ def ensure_dynamo_imported(
             from utils.large_file_maps import install as _open_files_larger_than_ram  # noqa: PLC0415
 
             _open_files_larger_than_ram(log)
-            import torch._dynamo  # noqa: PLC0415
-            import torch._dynamo.utils  # noqa: F401, PLC0415
+            try:
+                _import_dynamo()
+                repair = getattr(torch._dynamo, "utils", None) is None
+            except Exception:  # noqa: BLE001
+                if not any(name.startswith("torch._dynamo.") for name in list(sys.modules)):
+                    raise
+                repair = True
+            if repair:
+                _import_dynamo_again(log or logger)
 
             from utils.torch_native_fallback import install as _keep_torch_bmm_working  # noqa: PLC0415
 

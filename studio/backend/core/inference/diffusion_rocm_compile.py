@@ -29,7 +29,7 @@ ENV = "UNSLOTH_DIFFUSION_ROCM_COMPILE"
 
 _lock = threading.Lock()
 _lock_idle = threading.Lock()
-# Never holds an OOM: that says the card was busy, not that the compiler is broken.
+# Never holds an OOM or a half-finished import: neither says that the compiler is broken.
 _result: dict[Any, tuple[bool, str]] = {}
 _SOURCES = ("diffusion_rocm_compile.py",)
 _STORE: list = []
@@ -183,12 +183,13 @@ def rocm_block_compile_probe(device: Any = None) -> tuple[bool, str]:
             )
             _result[index] = (ok, why)
             return ok, why
+        _finish_compiler_import()
         ok, why = _probe(torch, index)
         (logger.info if ok else logger.warning)(
             f"diffusion.speed: ROCm regional compile probe on cuda:{index}: "
             f"{'ok' if ok else 'failed, staying eager'} ({why})"
         )
-        if not ok and "OutOfMemoryError" in why:
+        if not ok and ("OutOfMemoryError" in why or _half_imported(why)):
             if memo is not None:
                 memo[index] = (ok, why)
         else:
@@ -196,6 +197,23 @@ def rocm_block_compile_probe(device: Any = None) -> tuple[bool, str]:
             if ok or why.startswith(_DURABLE):
                 _persist(index, slot, ok, why)
         return ok, why
+
+
+def _finish_compiler_import() -> None:
+    """The block reaches torch._inductor first, which breaks a torch._dynamo import on another thread."""
+    try:
+        from utils.torch_warmup import gate_torch_stack_import
+        gate_torch_stack_import("ROCm compile probe", logger)
+    except Exception as exc:  # noqa: BLE001 - the probe reports what is broken
+        logger.debug(f"diffusion.speed: dynamo import gate skipped: {exc}")
+
+
+def _half_imported(why: str) -> bool:
+    try:
+        from utils.torch_warmup import is_half_imported
+        return is_half_imported(why)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _namespace() -> Any:
