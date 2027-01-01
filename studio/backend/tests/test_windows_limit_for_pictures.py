@@ -321,7 +321,6 @@ ZIMAGE_GGUF = ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf")
 
 @pytest.fixture
 def engine(monkeypatch):
-    """Which engine the download window and the load take for a GGUF."""
     from core.inference import diffusion_engine_router as router
     from core.inference import mac_native_route as route
 

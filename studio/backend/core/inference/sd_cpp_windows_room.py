@@ -7,15 +7,11 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional, Sequence
 
-# At 1024x1024 on an RTX 5090 and a Radeon 8060S.
 ENGINE_MIB = {"cuda": 2_360, "vulkan": 1_000}
 _PICTURE_MIB = 1_024
-# Near the limit a start draws once and fails once.
 RESERVE_MIB = 1_000
-# sd.cpp src/core/backend_fit.cpp
 _FIT_CARD_MIB = 512
 _FIT_COMPUTE_MIB = 2_048
-# klein stops after layer 27 of 36.
 _ENCODER_READ = {"flux.2-klein": 0.775, "qwen-image-2.1": 0.9, "z-image": 0.975}
 _DECODE_MIB = {"qwen-image-2.1": 6_740}
 
@@ -49,7 +45,6 @@ def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
     card = max(0, card_mib - _FIT_CARD_MIB)
     ram = max(0, ram_mib - max(2_048, ram_mib // 10))
     left, off_card, held = card, 0, 0
-    # The denoiser leaves room for the encoder's largest tensor.
     for size, read, tensor in (
         (w.denoiser, w.denoiser, w.encoder // 10),
         (w.encoder, w.encoder_read, 0),
@@ -74,12 +69,10 @@ def offload_needs(w: Weights, flags: Sequence[str]) -> int:
 
 
 def resident_needs(w: Weights) -> int:
-    # Here the unread part of the encoder is loaded too, and the decode runs beside all weights.
     return w.denoiser + w.encoder + w.vae + w.decode
 
 
 def most(w: Weights) -> int:
-    """No placement needs more."""
     return 2 * (w.denoiser + w.encoder + w.vae) + w.decode + _PICTURE_MIB
 
 

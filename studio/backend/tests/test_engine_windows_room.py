@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The picture engine on a Windows PC with little RAM plus page file."""
-
 import threading
 import types
 
@@ -12,7 +10,6 @@ from core.inference import diffusion_memory as dm
 from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd_cpp_multigpu
 from core.inference import sd_cpp_windows_room as windows_room
 
-# File sizes in MiB: denoiser Q4_K_M, text encoder BF16, VAE.
 SIZES = {
     "flux.2-klein": (2_484, 7_678, 320),
     "z-image": (3_672, 7_678, 319),
@@ -20,10 +17,8 @@ SIZES = {
     "qwen-image-2.1": (4_005, 4_910, 644),
 }
 CARD = {8: 7_288, 12: 11_388, 16: 15_476}
-# Of that, Studio's own CUDA context: it is missing where Studio reads the card.
 CONTEXT = 432
 OFFLOAD = ("--offload-to-cpu", "--diffusion-fa", "--vae-tiling", "--vae-tile-size", "1536")
-# What Studio itself held before the load in the measurement.
 STUDIO = 1_909
 
 
@@ -115,7 +110,6 @@ def test_with_enough_room_nothing_changes(pc):
 
 
 def test_weights_in_ram_count_beside_the_card(pc):
-    # 10.3 GB of weights and 6 GB on the card.
     assert pc(15_000)(OFFLOAD) == (*OFFLOAD, "--mmap")
     assert pc(12_000, 16)(OFFLOAD[1:]) == (*OFFLOAD, "--mmap")
 

@@ -4403,7 +4403,6 @@ def _commit_saving_flags(
     family: Optional[str] = None,
     ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
-    """Flags for a Windows PC whose RAM plus page file cannot back this load on an NVIDIA card; () keeps ``flags``."""
     from . import sd_cpp_windows_room as windows_room
     from .diffusion_memory import _windows_commit_room_read_mib
     from .diffusion_small_host import host_ram_mib
@@ -4460,7 +4459,7 @@ def _commit_saving_flags(
         saving = windows_room.smallest(weights, offload, room - windows_room.ENGINE_MIB[device])
         if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, saving):
             return ()
-    except Exception as exc:  # noqa: BLE001 -- a need that cannot be read changes nothing
+    except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.windows_room: not answered (%r)", exc)
         return ()
     logger.info(

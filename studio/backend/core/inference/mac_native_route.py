@@ -198,9 +198,7 @@ def memory_is_picked(request: Any) -> bool:
 
 
 def windows_engine_allowed() -> bool:
-    """A GGUF that PyTorch cannot hold on Windows goes to the native engine: it is there, or Studio may fetch it."""
     from core.inference import diffusion_engine_router as router
-
     if os.environ.get(WINDOWS_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
         "0",
         "false",
