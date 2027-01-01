@@ -8546,7 +8546,14 @@ def _nemochonk_rocm_cache_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]
         launch_set_by_hand(intent, env)
         or args_set_by_hand(intent.extra_args)
         or intent.n_parallel not in (None, _AS_AUTO_DEFAULT_SLOTS)
-        or any(name in env for name in (_MEASURED_RESERVE_SWITCH, _SPILL_MTP_CACHE_ALL_ENV))
+        or any(
+            name in env
+            for name in (
+                _MEASURED_RESERVE_SWITCH,
+                _SPILL_MTP_CACHE_ALL_ENV,
+                _NEMOCHONK_MOE_PREFETCH_SWITCH,
+            )
+        )
     )
 
 

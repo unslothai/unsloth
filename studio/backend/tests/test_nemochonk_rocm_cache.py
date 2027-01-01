@@ -156,6 +156,7 @@ def test_a_setting_made_by_hand_keeps_the_launch_of_before(typed):
         *(name for name, _value in L._NEMOCHONK_ROCM_CACHE_SETS),
         "UNSLOTH_KV_LEND",
         "UNSLOTH_MEASURED_RESERVE",
+        "UNSLOTH_NEMOCHONK_MOE_PREFETCH",
         "UNSLOTH_SPILL_MTP_CACHE_ALL",
         "LLAMA_ARG_BATCH",
         "LLAMA_ARG_UBATCH",
