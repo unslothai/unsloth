@@ -543,7 +543,8 @@ def test_each_run_may_have_its_own_length(monkeypatch):
 
 @pytest.mark.parametrize("isolate", [True, False])
 @pytest.mark.parametrize("checkpoint", [False, True])
-def test_no_compiled_block_outlives_its_pool(monkeypatch, checkpoint, isolate):
+@pytest.mark.parametrize("next_run", ["graphs off", "next model"])
+def test_no_compiled_block_outlives_its_pool(monkeypatch, next_run, checkpoint, isolate):
     """Real Dynamo: torch < 2.13 (isolate False) finds compiled code by an equal backend."""
     # Not monkeypatch.undo(): it would also give back the UNSLOTH_COMPILE_DISABLE that _clean removed.
     with pytest.MonkeyPatch.context() as stand_ins:
@@ -586,14 +587,21 @@ def test_no_compiled_block_outlives_its_pool(monkeypatch, checkpoint, isolate):
     try:
         for run in range(12):
             trainer = _Trainer(400)
+            if next_run == "next model":
+                layers = trainer.model = torch.nn.ModuleList(
+                    [RealDecoderLayer() for _ in range(4)]
+                ).train()
             bc.install_bucket_collator(trainer)
+            if next_run == "next model":
+                assert len(resets) == run
             for _ in range(8):
                 _step(layers, calls, checkpoint = checkpoint)
             # Forward (and recompute) of every layer in the chain.
             assert calls == ["graphs"] * (4 + 4 * checkpoint), run
-            bc._graphs_off("memory", "off")
-            bc._after_graphs_off(layers[0])
-            assert len(resets) == run + 1
+            if next_run == "graphs off":
+                bc._graphs_off("memory", "off")
+                bc._after_graphs_off(layers[0])
+                assert len(resets) == run + 1
     finally:
         if name:
             setattr(torch._dynamo.config, name, limit)
@@ -610,8 +618,12 @@ def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
     assert resets == [1] * 3
 
 
+@pytest.mark.parametrize("mode", ["auto", "on"])
 @pytest.mark.parametrize("first_model", ["deleted", "in a cycle", "alive"])
-def test_graphs_of_a_model_that_is_gone_leave_the_pool(monkeypatch, first_model):
+def test_graphs_of_a_model_that_is_gone_leave_the_pool(monkeypatch, first_model, mode):
+    if mode == "on":
+        monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+        monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
     layers, calls = _blocks(monkeypatch)
     resets = _fake_pool(monkeypatch)
     assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
@@ -628,7 +640,9 @@ def test_graphs_of_a_model_that_is_gone_leave_the_pool(monkeypatch, first_model)
     bc.install_bucket_collator(trainer)
     assert resets == ([] if kept is not None else [1])
     assert bc._CUDAGRAPH_STATE["off"] is None
-    assert [_step(second, calls) for _ in range(8)][-1] == {"graphs"}
+    for _ in range(8):
+        _step(second, calls)
+    assert calls == ["graphs"] * len(second)
 
 
 def test_forced_graphs_keep_one_limit_for_the_process(monkeypatch):

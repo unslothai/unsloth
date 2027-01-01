@@ -3420,10 +3420,12 @@ def _auto_new_run():
     """A refusal binds one run, as in a new process: asking again costs a few timed passes."""
     state = _CUDAGRAPH_STATE
     auto = state["auto"]
-    if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
-        return
     off = state["off"]
     alone = _auto_world() <= 1
+    if _CUDAGRAPH_MODE == "on" and alone and off is None and _recorded_model_is_gone():
+        _graphs_on_again()
+    if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
+        return
     if not alone:
         # Every rank agreed: only the too-short verdict ends with its run.
         if off is not None or auto["why"] != _SHORT_RUN_WHY:
