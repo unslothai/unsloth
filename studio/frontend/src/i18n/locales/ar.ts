@@ -86,6 +86,11 @@ export const ar = {
     lensShrink: "تصغير",
   },
 
+  savedFile: {
+    copy: "تم حفظ نسخة في {folder}",
+    named: "تم حفظ {name} في {folder}",
+    many: "تم حفظ {count} من الملفات في {folder}",
+  },
   linkMenu: {
     openInBrowser: "فتح في متصفح Unsloth",
     openExternal: "فتح في متصفح خارجي",
@@ -2715,9 +2720,7 @@ export const ar = {
       downloadAllLogs: "تنزيل كل السجلات (‎.zip)",
       downloadingAllLogs: "يجري تجميع السجلات...",
       exportMaskedNote: "تُخفى بيانات الاعتماد في الملفات المصدَّرة. تحتفظ السجلات الكبيرة بأحدث أسطرها فقط، وقد يُستبعد بعضها بالكامل؛ راجع ملف EXPORT_WARNINGS.txt داخل الأرشيف.",
-      downloadedTo: "حُفظ في {path}",
       downloadedToBrowser: "بدأ التنزيل.",
-      showInFolder: "إظهار في المجلد",
       openLogsFolder: "فتح مجلد السجلات",
       openLogsFolderFailed: "تعذّر فتح مجلد السجلات.",
       exportFailed: "تعذّر تنزيل السجلات.",

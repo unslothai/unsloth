@@ -85,6 +85,11 @@ export const uk = {
     lensMagnify: "Збільшити",
     lensShrink: "Зменшити",
   },
+  savedFile: {
+    copy: "Копію збережено в папку {folder}",
+    named: "{name}: збережено в папку {folder}",
+    many: "Файлів збережено в папку {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Відкрити в браузері Unsloth",
     openExternal: "Відкрити в зовнішньому браузері",
@@ -2891,9 +2896,7 @@ export const uk = {
       downloadingAllLogs: "Пакування журналів...",
       exportMaskedNote:
         "В експортованих файлах облікові дані приховано. З дуже великих журналів зберігаються лише останні рядки, а деякі журнали можуть бути пропущені повністю; див. EXPORT_WARNINGS.txt в архіві.",
-      downloadedTo: "Збережено: {path}",
       downloadedToBrowser: "Завантаження розпочато.",
-      showInFolder: "Показати в папці",
       openLogsFolder: "Відкрити папку журналів",
       openLogsFolderFailed: "Не вдалося відкрити папку журналів.",
       exportFailed: "Не вдалося завантажити журнали.",

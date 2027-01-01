@@ -59,7 +59,6 @@ import {
   loadDebugLog,
   loadDebugLogSources,
   openLogsFolder,
-  revealSavedArchive,
 } from "../api/debug-logs";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -570,23 +569,7 @@ export function DebuggingTab() {
     setExporting(true);
     try {
       const savedPath = await exportAllLogs();
-      if (savedPath) {
-        toast.success(
-          t("settings.debugging.downloadedTo", { path: savedPath }),
-          {
-            action: {
-              label: t("settings.debugging.showInFolder"),
-              onClick: () => {
-                void revealSavedArchive(savedPath).catch((error: unknown) => {
-                  toast.error(t("settings.debugging.openLogsFolderFailed"), {
-                    description: (error as Error).message,
-                  });
-                });
-              },
-            },
-          },
-        );
-      } else {
+      if (!savedPath) {
         toast.success(t("settings.debugging.downloadedToBrowser"));
       }
     } catch (error) {

@@ -83,6 +83,11 @@ export const en = {
     lensShrink: "Shrink",
   },
 
+  savedFile: {
+    copy: "Saved a copy to {folder}",
+    named: "Saved {name} to {folder}",
+    many: "Saved {count} files to {folder}",
+  },
   linkMenu: {
     openInBrowser: "Open in Unsloth browser",
     openExternal: "Open in external browser",
@@ -2723,9 +2728,7 @@ export const en = {
       downloadAllLogs: "Download all logs (.zip)",
       downloadingAllLogs: "Packing logs...",
       exportMaskedNote: "Credentials are masked in the exported files. Very large logs keep only their most recent lines, and some logs may be left out entirely; see EXPORT_WARNINGS.txt in the archive.",
-      downloadedTo: "Saved to {path}",
       downloadedToBrowser: "Download started.",
-      showInFolder: "Show in folder",
       openLogsFolder: "Open logs folder",
       openLogsFolderFailed: "Could not open the logs folder.",
       exportFailed: "Could not download the logs.",

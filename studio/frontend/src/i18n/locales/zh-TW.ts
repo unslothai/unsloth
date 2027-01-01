@@ -85,6 +85,11 @@ export const zhTW = {
     lensMagnify: "放大",
     lensShrink: "縮小",
   },
+  savedFile: {
+    copy: "已將副本儲存到 {folder}",
+    named: "已將 {name} 儲存到 {folder}",
+    many: "已將 {count} 個檔案儲存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 瀏覽器中開啟",
     openExternal: "在外部瀏覽器中開啟",
@@ -2773,9 +2778,7 @@ export const zhTW = {
       downloadingAllLogs: "正在打包記錄檔...",
       exportMaskedNote:
         "匯出檔案中的憑證已遮蔽。非常大的記錄檔只會保留最近的行，部分記錄檔可能會被完全略過；詳情請參閱封存檔中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已儲存至 {path}",
       downloadedToBrowser: "已開始下載。",
-      showInFolder: "在資料夾中顯示",
       openLogsFolder: "開啟記錄檔資料夾",
       openLogsFolderFailed: "無法開啟記錄檔資料夾。",
       exportFailed: "無法下載記錄檔。",

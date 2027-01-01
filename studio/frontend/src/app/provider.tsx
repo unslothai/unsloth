@@ -72,6 +72,7 @@ import {
 } from "@/lib/desktop-fullscreen";
 import { followDesktopUpdateScreen } from "@/lib/desktop-update-activity";
 import { installDismissClickStreakGuard } from "@/lib/dismiss-click-streak";
+import { listenForSavedFiles } from "@/lib/saved-file-toast";
 import { useDocumentFlag } from "@/lib/document-flag";
 import { refreshWindowChromeTop } from "@/lib/window-chrome";
 import {
@@ -1322,6 +1323,7 @@ export function AppProvider({ children }: AppProviderProps) {
     dismissStartToasts();
   }, [pathname]);
   useEffect(() => installDismissClickStreakGuard(), []);
+  useEffect(() => listenForSavedFiles(), []);
   return (
     <MotionConfig reducedMotion={REDUCED_MOTION_MAP[reduceMotion]}>
       <TooltipProvider>
