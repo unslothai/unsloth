@@ -546,6 +546,16 @@ def _apply_upstream_import_fixes_for_tests() -> None:
 _apply_upstream_import_fixes_for_tests()
 
 
+def _avx2_gets_its_own_compile_cache() -> None:
+    """Loops cached for AVX512 skip elements on AVX2. Only Unsloth's CPU path asks for this; the tests load the GPU path."""
+    fixes = sys.modules.get("unsloth.import_fixes")
+    if fixes is not None:
+        fixes.separate_avx2_compile_cache()
+
+
+_avx2_gets_its_own_compile_cache()
+
+
 def _torchao_lost_a_class_of_peft() -> bool:
     if "unsloth.import_fixes" not in sys.modules or not importlib.util.find_spec("torchao"):
         return False
