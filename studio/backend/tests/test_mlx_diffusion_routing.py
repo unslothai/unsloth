@@ -1665,7 +1665,8 @@ def test_a_load_waits_while_the_detailer_holds_the_slot(rig):
     assert _txt2img(rig.engine)["engine"] == "mlx"
 
 
-def test_a_fallback_uses_the_token_of_the_last_load(rig):
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_fallback_uses_the_token_of_the_last_load(rig, fails):
     """Load again on the same model keeps it and hands it the token the user has added since."""
     from core.inference import same_media_load as same
 
@@ -1677,5 +1678,11 @@ def test_a_fallback_uses_the_token_of_the_last_load(rig):
         return same.LoadKey("same", {}, {}, None, None, hf_token = token)
 
     assert same.same_load(key(None), key("new"), engine._state)
+    if fails:
+        rig.diffusers.fail_next_load = "does not fit"
+        with pytest.raises(RuntimeError, match = "does not fit"):
+            _img2img(engine)
+        assert rig.mlx.load_kwargs["hf_token"] == "new"
+        return
     _img2img(engine)
     assert rig.diffusers.load_kwargs["hf_token"] == "new"
