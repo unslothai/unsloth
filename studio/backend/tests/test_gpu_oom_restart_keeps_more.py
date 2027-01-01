@@ -267,20 +267,14 @@ def test_what_the_restart_gives_up_in_turn(today, moe, auto_slots, tries):
     assert {(t.least_ctx, t.full_kv) for t in found} == {(60_000, True)}
 
 
-def test_the_picture_encoder_goes_to_ram_before_8_bit_kv_and_before_a_chat():
+def test_the_picture_encoder_goes_to_ram_before_a_chat_goes():
     today = _plan(100_000, 2)
     today.mmproj = True
     found = [
         (t.slots, t.full_kv, t.mmproj_in_ram)
         for t in llama_cpp._oom_tries(today, False, True, False)
     ]
-    assert found[:5] == [
-        (2, True, False),
-        (2, True, True),
-        (2, False, False),
-        (2, False, True),
-        (1, True, False),
-    ]
+    assert found[:3] == [(2, True, False), (2, True, True), (1, True, False)]
     # Once in RAM it stays there.
     today.mmproj_in_ram = True
     assert all(t.mmproj_in_ram for t in [*llama_cpp._oom_tries(today, False, False, False)])
@@ -289,15 +283,15 @@ def test_the_picture_encoder_goes_to_ram_before_8_bit_kv_and_before_a_chat():
 @pytest.mark.parametrize(
     "crashed_full_kv, kv, kept",
     [
-        (True, "f16", [True]),
-        (True, "q8_0", [True]),
-        (False, "q8_0", [False]),
-        (False, "f16", [True, False]),
+        (True, "f16", True),
+        (True, "q8_0", True),
+        (False, "q8_0", False),
+        (False, "f16", True),
     ],
 )
 def test_16_bit_kv_is_not_given_up(crashed_full_kv, kv, kept):
-    found = llama_cpp._oom_tries(_plan(50_000, 1, kv = kv), False, False, crashed_full_kv)
-    assert [t.full_kv for t in found] == kept
+    (only,) = llama_cpp._oom_tries(_plan(50_000, 1, kv = kv), False, False, crashed_full_kv)
+    assert only.full_kv is kept
 
 
 @pytest.mark.parametrize(
@@ -306,6 +300,9 @@ def test_16_bit_kv_is_not_given_up(crashed_full_kv, kv, kept):
 def test_the_least_context_of_a_restart(ctx, least):
     (*_, last) = llama_cpp._oom_tries(_plan(ctx, 1), False, True, True)
     assert last.least_ctx == least
+    # After a restart that had given up context: half of that.
+    (*_, last) = llama_cpp._oom_tries(_plan(ctx, 1), False, True, True, 150_000)
+    assert last.least_ctx == 150_000
 
 
 @pytest.mark.parametrize(
@@ -313,10 +310,11 @@ def test_the_least_context_of_a_restart(ctx, least):
     [
         # Two chats keep enough context, three do not.
         ({0: 32768, 3: 16384, 2: 32768}, 2),
-        # No plan does: the longest context.
-        ({0: 32768, 3: 12288, 2: 10240, 1: 14336}, 1),
+        # No plan does: the longest context, from half of Studio's own restart on.
+        ({0: 32768, 3: 12288, 2: 10240, 1: 16384}, 1),
+        ({0: 32768, 3: 12288, 2: 10240, 1: 14336}, 0),
     ],
-    ids = ["one-chat-less", "longest"],
+    ids = ["one-chat-less", "longest", "under-half"],
 )
 def test_the_restart_takes_the_first_plan_that_keeps_enough(tmp_path, sizes, started):
     backend, intent, _plans = _special_backend(
@@ -336,6 +334,33 @@ def test_the_restart_takes_the_first_plan_that_keeps_enough(tmp_path, sizes, sta
     backend._device_fit_target_argv = plan
     _first, _mask, respawn, _ = _strike_and_respawn(backend, intent)
     assert seen[-1] == started
+    assert h.last(respawn, "-c") == str(sizes[started])
+
+
+@pytest.mark.parametrize("gave_up, started", [(True, 2), (False, 0)])
+def test_a_second_restart_keeps_half_of_the_first(tmp_path, gave_up, started):
+    # Studio's own second restart has too little context and enough room; one chat less has both.
+    backend, intent, _plans = _special_backend(tmp_path, lambda reserve: 1815 + int(reserve))
+    intent = dataclasses.replace(intent, n_parallel = 3, n_parallel_from_default = True)
+    fit_target = backend._device_fit_target_argv
+    sizes = {0: 8192, 3: 12288, 2: 65536}
+
+    def plan(cmd, *args):
+        slots = backend._gpu_oom_try.slots
+        size = sizes[slots] if backend._gpu_oom_headroom_mib(intent) else 131072
+        cmd = llama_cpp._with_flag_value(cmd, "-c", str(size))
+        return fit_target(llama_cpp._with_flag_value(cmd, "--parallel", str(slots or 3)), *args)
+
+    backend._gpu_oom_try = llama_cpp._OomTry(checked = False)
+    backend._device_fit_target_argv = plan
+    strike = backend._note_gpu_oom_strike
+
+    def noted(*args):
+        backend._gpu_oom_shorter_argv = list(backend._launched_argv) if gave_up else None
+        strike(*args)
+
+    backend._note_gpu_oom_strike = noted
+    _first, _mask, respawn, _ = _strike_and_respawn(backend, intent)
     assert h.last(respawn, "-c") == str(sizes[started])
 
 

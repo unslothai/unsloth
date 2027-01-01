@@ -6874,22 +6874,29 @@ def _full_kv(argv, env) -> bool:
 
 
 def _oom_tries(
-    today: _OomReservePlan, moe: bool, auto_slots: bool, crashed_full_kv: bool
+    today: _OomReservePlan,
+    moe: bool,
+    auto_slots: bool,
+    crashed_full_kv: bool,
+    least_ctx: int = 0,
 ) -> Iterable[_OomTry]:
     """Context goes first, then to RAM the picture encoder and experts, then one chat at a time, then the drafter."""
-    least = max(min(_GPU_OOM_LEAST_CTX, today.ctx), math.ceil(today.ctx * _GPU_OOM_LEAST_CTX_SHARE))
+    least = max(
+        least_ctx,
+        min(_GPU_OOM_LEAST_CTX, today.ctx),
+        math.ceil(today.ctx * _GPU_OOM_LEAST_CTX_SHARE),
+    )
     places = [True] * today.on_card + [False] * (moe or not today.on_card)
-    # 8 bits are less exact: only after a launch that had them, and where 16 leave too little context.
-    kv_types = [True] * (today.full_kv or crashed_full_kv) + [False] * (not crashed_full_kv)
+    # 8 bits are less exact: only where Studio's own restart and the crashed launch have them.
+    full_kv = today.full_kv or crashed_full_kv
     mmproj_in_ram = (True,) if today.mmproj_in_ram else (False, True)[: 1 + today.mmproj]
     for drafter in (True, False)[not today.drafter :]:
         for slots in range(today.slots, 0, -1) if auto_slots else (0,):
             for on_card in places:
-                for full_kv in kv_types:
-                    for in_ram in mmproj_in_ram:
-                        yield _OomTry(0, None, slots, on_card, drafter, full_kv, in_ram, least)
+                for in_ram in mmproj_in_ram:
+                    yield _OomTry(0, None, slots, on_card, drafter, full_kv, in_ram, least)
     if auto_slots:
-        yield _OomTry(full_kv = kv_types[0], least_ctx = least)
+        yield _OomTry(full_kv = full_kv, least_ctx = least)
 
 
 def _plan_again_after_gpu_oom(load: Callable):
@@ -6909,7 +6916,10 @@ def _plan_again_after_gpu_oom(load: Callable):
             _GPU_OOM_REPLAN.keeps_full_kv = wanted.full_kv
             _GPU_OOM_REPLAN.keeps_drafter = wanted.drafter
             try:
-                return load(self, intent, load_cancel_event = load_cancel_event)
+                loaded = load(self, intent, load_cancel_event = load_cancel_event)
+                if loaded and self._gpu_oom_plans_again():
+                    self._gpu_oom_shorter_argv = self._launched_argv
+                return loaded
             except _OomReservePlan as plan:
                 if self._cancel_event.is_set() or (
                     load_cancel_event is not None and load_cancel_event.is_set()
@@ -6917,7 +6927,7 @@ def _plan_again_after_gpu_oom(load: Callable):
                     logger.info("Load cancelled while Studio planned the restart")
                     return False
                 if plan.keeps_more:
-                    enough.append((plan.ctx // plan.pools, plan.drafter, plan.on_card, wanted))
+                    enough.append((plan, wanted))
                 return plan
 
         def less_context(wanted: _OomTry):
@@ -6964,7 +6974,13 @@ def _plan_again_after_gpu_oom(load: Callable):
         with self._serial_load_lock:
             try:
                 crashed = getattr(self, "_gpu_oom_crashed_launch", None)
-                done = today = start(_OomTry())
+                least_ctx = 0
+                if crashed is not None and crashed[0] == getattr(
+                    self, "_gpu_oom_shorter_argv", None
+                ):
+                    # This crash followed a restart that had given up context: no more than half goes at a time.
+                    least_ctx = math.ceil((parse_ctx_override(crashed[0]) or 0) / 2)
+                done = today = start(_OomTry(least_ctx = least_ctx))
                 if not isinstance(today, _OomReservePlan):
                     return done
                 for wanted in _oom_tries(
@@ -6972,12 +6988,21 @@ def _plan_again_after_gpu_oom(load: Callable):
                     self.n_moe_layers > 0,
                     intent.n_parallel_from_default,
                     crashed is not None and _full_kv(*crashed),
+                    least_ctx,
                 ):
                     done = (less_context if wanted.on_card else more_reserve)(wanted)
                     if not isinstance(done, _OomReservePlan):
                         return done
-                # Else the longest context for each chat, and without any such plan Studio's own restart.
-                wanted = max(enough, key = lambda found: found[:3])[3] if enough else _OomTry()
+                # Else the longest context for each chat, and under half of Studio's own restart that one.
+                _plan, wanted = max(
+                    (found for found in enough if 2 * found[0].ctx >= today.ctx),
+                    key = lambda found: (
+                        found[0].ctx // found[0].pools,
+                        found[0].drafter,
+                        found[0].on_card,
+                    ),
+                    default = (today, _OomTry()),
+                )
                 return start(replace(wanted, checked = False))
             finally:
                 self._gpu_oom_try = _OomTry(checked = False)
@@ -84589,7 +84614,9 @@ class LlamaCppBackend:
     def _gpu_oom_plans_again(self) -> bool:
         """Studio's own restart keeps too little more free, so this is one of the plans after it."""
         wanted = getattr(self, "_gpu_oom_try", None)
-        return wanted is not None and wanted != _OomTry(checked = wanted.checked)
+        return wanted is not None and wanted != _OomTry(
+            least_ctx = wanted.least_ctx, checked = wanted.checked
+        )
 
     def _gpu_oom_extra_mib(self) -> float:
         wanted = getattr(self, "_gpu_oom_try", None)
