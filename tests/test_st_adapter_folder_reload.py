@@ -284,8 +284,12 @@ def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dty
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("spare_rows", [0, 4])
-def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
+def test_a_trained_new_token_loads_again(base_dir, tmp_path, monkeypatch, dtype, spare_rows):
     from unsloth import add_new_tokens
+    from unsloth.models import sentence_transformer
+
+    # Without it bfloat16 loads as float16 on a CPU runner.
+    monkeypatch.setattr(sentence_transformer, "is_bfloat16_supported", lambda: True)
 
     def load(path):
         return FastSentenceTransformer.from_pretrained(path, dtype = dtype, device_map = "cpu")
@@ -309,13 +313,32 @@ def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
     served = FastSentenceTransformer.from_pretrained(
         folder, dtype = torch.float32, device_map = "cpu", for_inference = True
     )
-    assert abs(served.encode(text) - want).max() < 1e-2
+    # bfloat16 against float32 arithmetic; a lost row is 0.2 away.
+    assert abs(served.encode(text) - want).max() < (1e-2 if dtype == torch.float16 else 1e-1)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = dtype, device_map = "cpu", for_inference = True
+    )
+    assert {p.dtype for p in served[0].auto_model.parameters()} == {dtype}
+
     again = load(folder)
-    assert abs(again.encode(text) - want).max() < 1e-3
-    again = _add_lora(again)
-    table = again[0].auto_model.get_input_embeddings().weight
-    assert table.dtype == torch.float32 and table.requires_grad
-    assert abs(again.encode(text) - want).max() < 1e-3
+    for _ in range(2):
+        embedding = again[0].auto_model.get_input_embeddings()
+        assert embedding.original_module.weight.dtype == dtype
+        assert embedding.weight.dtype == torch.float32 and embedding.weight.requires_grad
+        assert torch.equal(embedding.weight, table)
+        assert abs(again.encode(text) - want).max() < 1e-3
+        again = _add_lora(again)
+
+    with torch.no_grad():
+        again[0].auto_model.get_input_embeddings().weight[-1 - spare_rows] += 1
+    want = again.encode(text)
+    again.save_pretrained(str(tmp_path / "second"))
+    assert abs(load(str(tmp_path / "second")).encode(text) - want).max() < 1e-3
+    if spare_rows:  # sentence-transformers does not add rows to the base
+        plain = SentenceTransformer(
+            str(tmp_path / "second"), device = "cpu", model_kwargs = {"torch_dtype": dtype}
+        )
+        assert abs(plain.encode(text) - want).max() < 1e-2
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
