@@ -161,7 +161,8 @@ def _sharded(trainer):
     attached = getattr(save, "_attached_mtp_head", None)
     if attached is not None and attached(model) is not None:
         return True
-    return False
+    # lora_init.write_fast_pissa_markers hashes the adapter file right after save_pretrained.
+    return any(getattr(module, "_unsloth_fast_pissa", None) for module in model.modules())
 
 
 def _inner_tensors(tensor):
