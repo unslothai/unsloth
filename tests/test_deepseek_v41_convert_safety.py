@@ -347,7 +347,6 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
 def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
     tmp_path, cache_root, prefix, one_scale_per
 ):
-    """save_method = "fp8" / "mxfp8" name the scales `weight_scale`. Older transformers then got the bare FP8 numbers."""
     src = tmp_path / "export"
     os.makedirs(src)
     with open(src / "config.json", "w") as f:
@@ -363,7 +362,7 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
             else:
                 scale = weight.reshape(shape[0] // 2, 2, shape[1] // 2, 2).abs().amax((1, 3))
             scale = (scale / 448).to(torch.bfloat16)
-            if one_scale_per == "exponent":  # as MXFP8 stores it
+            if one_scale_per == "exponent":
                 scale = scale.float().log2().ceil()
                 saved, scale = (scale + 127).to(torch.uint8), scale.exp2()
             else:
@@ -375,7 +374,7 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
             want[expert, which] = (codes.float() * full).to(torch.bfloat16)
             name = f"{prefix}layers.0.ffn.experts.{expert}.{which}.weight"
             stored.update({name: codes, name + "_scale": saved})
-    shards = {  # a scale need not lie beside its weight
+    shards = {
         "a.safetensors": {k: v for k, v in stored.items() if k.endswith(".weight")},
         "b.safetensors": {k: v for k, v in stored.items() if not k.endswith(".weight")},
     }
@@ -397,6 +396,6 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
     marker = os.path.join(made, ".unsloth_converted")
     finished = os.stat(marker).st_mtime_ns
     assert convert.convert_released_checkpoint(str(src)) == made
-    assert os.stat(marker).st_mtime_ns == finished  # used again
-    open(marker, "w").close()  # as an earlier version left it, with the bare numbers in the copy
+    assert os.stat(marker).st_mtime_ns == finished
+    open(marker, "w").close()
     assert convert.convert_released_checkpoint(str(src)) == made and os.path.getsize(marker) > 0

@@ -79,7 +79,6 @@ def _dequant_fp8(weight, scale):
 
 
 def _export_scale(scale):
-    """One per row, block or weight; MXFP8 stores the exponent of a power of two in a byte."""
     if scale.dtype == torch.uint8:
         scale = (scale.float() - 127).exp2()
     return scale if scale.dim() == 2 else scale.reshape(-1, 1)
@@ -444,7 +443,7 @@ def _convert_into(src, tmp, dst):
                     and _EXPERT_WEIGHT_SCALE.match(name)
                     and name[: -len("_scale")] in weight_map
                 ):
-                    continue  # consumed with its weight
+                    continue
                 em = _EXPERT.match(name)
                 if em:
                     if em.group(4) == "scale":
