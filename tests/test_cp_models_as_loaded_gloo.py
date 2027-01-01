@@ -14,6 +14,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("trl")
 pytest.importorskip("bitsandbytes")
+transformers = pytest.importorskip("transformers")
 if sys.platform == "win32" or not torch.distributed.is_available():
     pytest.skip("needs torch.distributed and gloo", allow_module_level = True)
 
@@ -73,16 +74,10 @@ def _gpt_oss(path):
 @pytest.mark.parametrize("float32", ["0", "1"])
 def test_every_replaced_attention_is_accepted_after_the_loader(tmp_path, float32):
     paths = {}
-    for family in (
-        "gemma3_text",
-        "gemma3",
-        "gemma2",
-        "gpt_oss",
-        "qwen3_moe",
-        "qwen3",
-        "qwen3_vl",
-        "llama",
-    ):
+    families = ["gemma3_text", "gemma3", "gemma2", "gpt_oss", "qwen3", "qwen3_vl", "llama"]
+    if int(transformers.__version__.split(".")[0]) >= 5:
+        families.append("qwen3_moe")  # refused with transformers 4, which has one module per expert
+    for family in families:
         paths[family] = str(tmp_path / family)
         _gpt_oss(paths[family]) if family == "gpt_oss" else shared.checkpoint(family, paths[family])
     script = tmp_path / "check.py"
@@ -127,6 +122,8 @@ def _start(script, args, env, folder, log):
     [("gemma3_text", False), ("gemma3_text", True), ("gemma4", True), ("gpt_oss", False)],
 )
 def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
+    if family == "gemma4":
+        pytest.importorskip("transformers.models.gemma4")
     path = str(tmp_path / "model")
     _gpt_oss(path) if family == "gpt_oss" else shared.checkpoint(family, path)
     more = dict(
