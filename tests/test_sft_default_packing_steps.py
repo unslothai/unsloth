@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Default packing keeps optimizer steps per epoch: the batch size and gradient accumulation shrink by the
-documents per packed row, or the split stays unpacked when even 1 x 1 would cut the steps too far. An explicit
-packing = True is left as the user set it."""
-
 import math
 from types import SimpleNamespace
 
@@ -116,20 +112,19 @@ def _docs(n = 600):
 @pytest.mark.parametrize(
     "documents, rows, batch, accum, expected",
     [
-        (600, 89, 2, 4, (1, 1)),  # the measured Qwen3-0.6B / alpaca run: 6.7 docs per row
-        (600, 600, 2, 4, (2, 4)),  # one document per row: nothing to change
-        (1000, 100, 4, 8, (3, 1)),  # 10 docs per row, 32 docs per step -> 3 rows per step
-        (1000, 100, 8, 10, (8, 1)),  # 80 docs per step -> 8 rows
-        (600, 89, 1, 1, None),  # 6.7 docs per row already beats 1 doc per step: stay unpacked
-        (600, 89, 2, 2, None),  # 4 docs per step: 1 row of 6.7 would cut steps 1.7x
-        (600, 120, 2, 3, (1, 1)),  # 5 docs per row, 6 per step: 1 row gives 120 steps, not 100
+        (600, 89, 2, 4, (1, 1)),
+        (600, 600, 2, 4, (2, 4)),
+        (1000, 100, 4, 8, (3, 1)),
+        (1000, 100, 8, 10, (8, 1)),
+        (600, 89, 1, 1, None),
+        (600, 89, 2, 2, None),
+        (600, 120, 2, 3, (1, 1)),
     ],
 )
 def test_default_packing_batch(documents, rows, batch, accum, expected):
     assert trainer_module._default_packing_batch(documents, rows, batch, accum) == expected
     if expected is not None:
         nb, na = expected
-        # optimizer steps per epoch never drop by more than the allowed factor
         assert (documents / (batch * accum)) / (
             rows / (nb * na)
         ) <= trainer_module._DEFAULT_PACKING_MAX_FEWER_STEPS
@@ -139,11 +134,85 @@ def test_epoch_run_packs_at_matched_documents_per_step(monkeypatch, capsys):
     SFT, seen = _patched(monkeypatch, docs_per_row = 6.75)
     config = _config()
     SFT(model = _Model(), args = config, train_dataset = _docs())
-    # Trainer.__init__ sees 1 x 1 over 89 packed rows: 89 steps per epoch, not 12 (75 unpacked).
     assert seen["trainer_batch"] == [(1, 1, 89)]
     assert config.packing is True
     out = capsys.readouterr().out
     assert "2 x 4 -> 1 x 1" in out and "89 steps per epoch, 75 unpacked" in out
+
+
+@pytest.mark.parametrize(
+    "asked, lengths, expected, updates",
+    [
+        ((2, 4), [[128]] * 13, (2, 4), 2),  # 3 of 16 answers cut off, nothing packed together
+        (
+            (1, 8),
+            [[64]] * 156 + [[32, 32]] * 13,
+            (1, 7),
+            25,
+        ),  # 182 of 256 chats, unpacked 23 updates
+        ((2, 4), [[64]] * 17 + [[32, 32]] * 34, (1, 5), 11),  # 85 of 120 chats, unpacked 11 updates
+        ((2, 4), [[64]] * 24, (1, 8), 3),
+    ],
+)
+def test_dropped_chats_do_not_count_as_packed(asked, lengths, expected, updates):
+    given = {13: 16, 169: 256, 51: 120, 24: 150}[len(lengths)]
+    packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
+    trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
+    trainer_module._guard_default_packing_steps(trainer)
+    config = _config(*asked)
+    trainer._prepare_dataset(_docs(given), None, config, True, None, "train")
+    batch, accum = config.per_device_train_batch_size, config.gradient_accumulation_steps
+    assert (batch, accum) == expected
+    assert trainer_module._steps_per_epoch(len(packed), batch, accum) == updates
+    kept = sum(map(len, lengths))
+    assert (
+        f"{kept} documents -> {len(lengths)} packed rows" in trainer._unsloth_default_packing_note
+    )
+
+
+@pytest.mark.parametrize(
+    "given, lengths, reason",
+    [
+        (40, [[64]] * 30, "only 30 of 40 documents have tokens to train on"),
+        (90, [[8] * 8] * 10, "would train 10 optimizer steps per epoch instead of 80"),
+    ],
+)
+def test_a_skip_with_dropped_chats_names_a_true_reason(given, lengths, reason):
+    packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
+    trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
+    trainer_module._guard_default_packing_steps(trainer)
+    config = _config(1, 1)
+    with pytest.raises(trainer_module._DefaultPackingSkipped, match = reason):
+        trainer._prepare_dataset(_docs(given), None, config, True, None, "train")
+    assert (config.per_device_train_batch_size, config.gradient_accumulation_steps) == (1, 1)
+
+
+def test_documents_of_a_filtered_packed_dataset():
+    packed = datasets.Dataset.from_dict({"seq_lengths": [[1, 2], [3], [4, 5, 6]] * 5})
+    assert trainer_module._packed_documents(packed, 40) == 30
+    assert trainer_module._packed_documents(packed, 20) == 20
+    assert trainer_module._packed_documents(packed.select([2, 0, 5]), 40) == 8
+    assert trainer_module._packed_documents(_docs(7), 9) == 9
+
+
+def test_plan_for_the_kept_documents_never_does_worse():
+    plan, steps = trainer_module._default_packing_batch, trainer_module._steps_per_epoch
+    for given in (40, 97, 300):
+        for kept in range(given // 4, given, 7):
+            for rows in range(max(1, kept // 3), kept + 1, 5):
+                for asked in ((1, 8), (2, 4), (4, 4), (3, 2)):
+                    before = plan(given, rows, *asked)
+                    if before is None:
+                        continue
+                    after = plan(kept, rows, *asked, max_batch = before[0])
+                    wanted = math.prod(asked) * rows / kept
+
+                    def off(shape):
+                        return abs(math.log(math.prod(shape) / wanted))
+
+                    assert after[0] <= before[0] and math.prod(after) <= math.prod(asked)
+                    assert off(after) <= off(before) + 1e-9
+                    assert steps(kept, *asked) <= 1.25 * steps(rows, *after)
 
 
 def test_epoch_run_that_cannot_keep_its_steps_stays_unpacked(monkeypatch, capsys):
@@ -201,7 +270,6 @@ def test_distributed_deepspeed_or_fsdp_skip_default_packing(monkeypatch, capsys,
     else:
         monkeypatch.setenv("ACCELERATE_USE_FSDP", "true")
     SFT(model = _Model(), args = config, train_dataset = _docs())
-    # never packed, batch untouched: the padding-free behaviour from before default packing
     assert seen["prepare"] == [("train", False)]
     assert seen["trainer_batch"] == [(2, 4, 600)]
     assert config.packing is False and config.padding_free is True
@@ -230,9 +298,7 @@ def test_transformers_default_fsdp_config_is_not_fsdp(monkeypatch):
 
 
 def test_fallback_keeps_the_unpacked_length_cap(monkeypatch):
-    # The generated SFTTrainer caps pre-tokenized rows at max_length before _prepare_dataset, only when
-    # `padding_free and not packing` (unsloth/models/rl.py); Zoo's unpacked prep leaves input_ids rows alone.
-    # The fallback must therefore restart init unpacked, not just re-prepare under the packed init.
+    # The max_length cap applies only when unpacked, so the fallback must restart init unpacked.
     seen = {"inits": [], "max_row": []}
 
     class _GeneratedSFTTrainer:
@@ -274,13 +340,13 @@ def test_fallback_keeps_the_unpacked_length_cap(monkeypatch):
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     module = SimpleNamespace(SFTTrainer = _GeneratedSFTTrainer)
     trainer_module._patch_sft_trainer_auto_packing(module)
-    rows = [[5] * 20] * 600 + [[7] * 3000]  # many short documents and one overlength row
+    rows = [[5] * 20] * 600 + [[7] * 3000]
     config = _config(batch_size = 1, grad_accum = 1, max_length = 1024)
     trainer = module.SFTTrainer(
         model = _Model(), args = config, train_dataset = datasets.Dataset.from_dict({"input_ids": rows})
     )
     assert config.packing is False and len(trainer.train_dataset) == 601
-    assert seen["max_row"][-1] == 1024  # capped, as an unpacked run is
+    assert seen["max_row"][-1] == 1024
     assert seen["inits"][-1] is False
 
 
@@ -297,8 +363,7 @@ def _real_steps(
 
 @pytest.mark.parametrize("drop_last", [False, True])
 def test_chosen_batch_keeps_the_real_integer_step_count(drop_last):
-    # The bound must hold on the trainer's integer step count, not on fractional rows per step
-    # (9 documents in 4 rows at 2 x 4: rows per step 3.56 rounds to 4 -> 1 step instead of 2).
+    # The bound must hold on the trainer's integer step count, not on fractional rows per step.
     limit = trainer_module._DEFAULT_PACKING_MAX_FEWER_STEPS
     for documents in range(1, 70):
         for rows in range(1, documents + 1):
@@ -312,7 +377,7 @@ def test_chosen_batch_keeps_the_real_integer_step_count(drop_last):
                 nb, na = chosen
                 assert nb <= batch and na <= accum, (documents, rows, batch, accum, chosen)
                 packed = _real_steps(rows, nb, na, drop_last)
-                assert packed >= 1, (documents, rows, batch, accum, chosen)  # never an empty loader
+                assert packed >= 1, (documents, rows, batch, accum, chosen)
                 assert unpacked <= limit * packed, (documents, rows, batch, accum, chosen)
 
 
@@ -342,8 +407,7 @@ def test_skip_keeps_an_explicit_eval_packing_false(monkeypatch):
 
 
 def test_skip_runs_the_ordinary_padding_choice(monkeypatch, capsys):
-    # Skipped default packing must build the trainer exactly as an unpacked run: the padding choice
-    # (UNSLOTH_PADDING_CHOICE / UNSLOTH_DISABLE_AUTO_PADDING_FREE) decides, not packing's padding_free.
+    # Skipped packing builds the trainer as an unpacked run: the padding choice decides, not packing.
     SFT, seen = _patched(monkeypatch, docs_per_row = 6.75)
     monkeypatch.setattr(
         trainer_module, "_auto_padding_choice", lambda *a, **k: (False, "test prefers padded")
@@ -387,14 +451,12 @@ def test_reusing_a_config_leaves_the_first_trainer_alone(monkeypatch):
         2,
         4,
     )
-    # a one-field edit after the first trainer is the user's: it is kept
     config.per_device_train_batch_size = 4
     SFT(model = _Model(), args = config, train_dataset = _docs(), data_collator = lambda r: r)
     assert (config.per_device_train_batch_size, config.gradient_accumulation_steps) == (4, 4)
 
 
 def _raising_trainer(monkeypatch, error, when):
-    """A trainer that packs the train split, then raises `error` when `when(args)` holds."""
     seen = {"prepare": [], "inits": []}
 
     class _StubSFTTrainer:
@@ -446,7 +508,7 @@ def test_value_error_fallback_keeps_eval_opt_out_and_reelects_on_reuse(monkeypat
 
     def when(args):
         attempts.append(args.packing)
-        return len(attempts) == 1 and args.packing  # only the first trainer refuses packing
+        return len(attempts) == 1 and args.packing
 
     SFT, seen = _raising_trainer(monkeypatch, ValueError("cannot pack here"), when)
     monkeypatch.setattr(
@@ -455,9 +517,8 @@ def test_value_error_fallback_keeps_eval_opt_out_and_reelects_on_reuse(monkeypat
     config = _config(eval_packing = False)
     SFT(model = _Model(), args = config, train_dataset = _docs())
     assert config.packing is False and config.eval_packing is False
-    assert config.padding_free is None  # the ordinary padding choice ran
+    assert config.padding_free is None
     assert (config.per_device_train_batch_size, config.gradient_accumulation_steps) == (2, 4)
-    # still Unsloth's choice: a reused config packs again on a trainer that accepts it
     trainer = SFT(model = _Model(), args = config, train_dataset = _docs())
     assert config.packing is True and trainer.args.per_device_train_batch_size == 1
 
@@ -484,6 +545,7 @@ def test_more_fixed_batch_setups_skip_default_packing(monkeypatch, trigger):
     elif trigger == "process_group":  # launched without WORLD_SIZE, process group already up
         monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
         monkeypatch.setattr(torch.distributed, "get_world_size", lambda *a, **k: 2)
+        monkeypatch.setattr("unsloth._packed_rows._on_any_rank", lambda *flags: flags)
     elif trigger == "global_batch":
         monkeypatch.setenv("UNSLOTH_GLOBAL_BATCH_SIZE", "8")
     else:

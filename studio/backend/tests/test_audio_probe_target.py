@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resolve Spark-TTS-0.5B/LLM to its repo first; probing the alias 404s and reads as not audio."""
+"""The Spark-TTS alias 404s; probe its repo."""
 
 from __future__ import annotations
 
@@ -30,8 +30,6 @@ def test_an_unresolvable_name_falls_through_rather_than_failing():
 
 
 def test_the_merged_export_load_path_resolves_the_alias_the_same_way():
-    """Export, probe and preflight share load_scan_target so the alias mapping cannot drift."""
-    # Read rather than import: the codec module pulls optional audio deps in.
     from pathlib import Path
 
     source = (

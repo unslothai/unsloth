@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""audio.cpp ASR sidecar, whisper.cpp lifecycle: yields to training and pauses during runtime
-replacement; 16 kHz mono WAV by path to /v1/audio/transcriptions/details"""
-
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import math
@@ -16,7 +14,7 @@ import wave
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
 from core.inference import audio_cpp_files, audio_cpp_server, stt_details
 from core.inference.audio_cpp_models import (
@@ -34,9 +32,10 @@ from core.inference.audio_cpp_models import (
     forget,
     parse_identifier,
     require_runnable,
-    resolve,
+    resolve_for_stt,
     split_variant_ref,
 )
+from core.inference.audio_cpp_failures import failure_of, offload_options
 from core.inference.audio_errors import sanitize_runtime_detail
 from core.inference.audio_cpp_server import (
     AudioCppRequestCancelledError,
@@ -44,36 +43,39 @@ from core.inference.audio_cpp_server import (
     AudioCppServer,
     AudioCppStartCancelledError,
     AudioCppUnavailableError,
+    runs_off_torch_gpu,
     runtime_runs_on_cpu,
 )
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import (
+    _pcm_to_wav_bytes,
+    _transcribe_timeout,
+    _TRANSCRIBE_TIMEOUT_SECONDS,
+)
 from core.inference.stt_sidecar import (
     QWEN3_ASR_LANGUAGE_NAMES,
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
     SttLoadCancelledError,
+    SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttTranscriptionCancelledError,
     SttUnavailableError,
     _claim_stt_repository,
     _decode_audio_bounded,
+    plain_wav,
     _prepare_stt_cache_for_http,
     _SttDownloadState,
     _training_active,
     normalize_whisper_language,
+    sounding_parts,
 )
+from utils.native_parts import is_installed
 from loggers import get_logger
 
 logger = get_logger(__name__)
 
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 _DETAILS_PATH = "/v1/audio/transcriptions/details"
-
-
-def _transcribe_timeout(duration: Optional[float]) -> float:
-    """600 s, or twice the audio's length for anything past 5 minutes."""
-    return max(_TRANSCRIBE_TIMEOUT_SECONDS, 2.0 * (duration or 0))
 
 
 # Fixed chunking keeps the runtime off its Silero VAD, which Studio does not ship.
@@ -83,6 +85,8 @@ QWEN3_ALIGNER = CompanionModel(
     "qwen3_asr.forced_aligner_model_path",
 )
 _ALIGNED_FAMILIES = frozenset({"qwen3_asr"})
+# model_specs/cohere_asr2.json; any other language fails the request.
+_COHERE_ASR2_LANGUAGES = frozenset("en fr de es it pt nl pl el ar ja zh vi ko".split())
 # Without preserve_punctuation the runtime rebuilds text from aligned words, losing punctuation.
 _TIMESTAMP_OPTIONS = {
     "return_timestamps": "true",
@@ -90,14 +94,20 @@ _TIMESTAMP_OPTIONS = {
     "qwen3_asr.preserve_punctuation": "true",
 }
 
-# MOSS fails outright at max_tokens (default 5120, ~14 min of speech); audio.cpp refuses prompt + max_tokens
-# past the 131,072 context (prompt = 12.5 audio tokens/s + a time marker every 5 s).
+# Elsewhere a prompt replaces the instruction: Nemotron given "Unsloth, GGUF" describes the audio.
+PROMPT_HINT_FAMILIES = frozenset({"qwen3_asr", "vibevoice_asr"})
+
+# MOSS fails outright at max_tokens, and audio.cpp refuses prompt + max_tokens past the context.
 _MOSS_FAMILY = "moss_transcribe_diarize"
 _MOSS_DEFAULT_MAX_TOKENS = 5120
 _MOSS_TOKENS_PER_SECOND = 12
 _MOSS_CONTEXT_TOKENS = 131_072
 _MOSS_PROMPT_TOKENS_PER_SECOND = 13.5
 _MOSS_PROMPT_OVERHEAD_TOKENS = 512
+
+
+_ONE_PASS_MAX_TOKENS = {"ming3_audio": 256, "firered_audio": 300}
+_ONE_PASS_TOKENS_PER_SECOND = 8
 
 
 def _moss_max_tokens(duration: Optional[float]) -> Optional[int]:
@@ -116,13 +126,27 @@ def _moss_max_tokens(duration: Optional[float]) -> Optional[int]:
     return budget
 
 
-def _request_options(entry: AudioCppModel, aligned: bool, duration: Optional[float]) -> dict:
+def _request_options(
+    entry: AudioCppModel,
+    aligned: bool,
+    duration: Optional[float],
+    extra: Optional[Mapping[str, Any]] = None,
+    *,
+    timed: bool = False,
+) -> dict:
     options = dict(_TIMESTAMP_OPTIONS) if aligned else {}
+    if timed:
+        options["return_timestamps"] = "true"
     keys = entry.request_keys
     if entry.family == _MOSS_FAMILY and (keys is None or "max_tokens" in keys):
         max_tokens = _moss_max_tokens(duration)
         if max_tokens is not None:
             options["max_tokens"] = max_tokens
+    if entry.family in _ONE_PASS_MAX_TOKENS and duration:
+        budget = math.ceil(duration * _ONE_PASS_TOKENS_PER_SECOND)
+        if budget > _ONE_PASS_MAX_TOKENS[entry.family]:
+            options["max_tokens"] = budget
+    options.update((key, value) for key, value in (extra or {}).items() if value is not None)
     return options
 
 
@@ -137,7 +161,7 @@ _NEMOTRON_ASR_LOCALES = (
 
 @functools.lru_cache(maxsize = 256)
 def _nemotron_language(language: str, code: str) -> Optional[str]:
-    """The prompt key Nemotron takes for ``language``; any other string fails the request."""
+    """Any language string that is not a Nemotron prompt key fails the request."""
     tag = language.strip().replace("_", "-").lower()
     primary = tag.split("-", 1)[0]
     for matches in (
@@ -153,7 +177,6 @@ def _nemotron_language(language: str, code: str) -> Optional[str]:
 
 
 def _runtime_language(family: str, language: Optional[str]) -> Optional[str]:
-    """``language`` in the form ``family`` reads it, or None to let the model detect it."""
     if family in ("owsm", "owsm_ctc"):
         # OWSM takes ISO 639-3 codes ("<en>" fails) and defaults to English; detect instead.
         return "auto"
@@ -164,15 +187,16 @@ def _runtime_language(family: str, language: Optional[str]) -> Optional[str]:
         return QWEN3_ASR_LANGUAGE_NAMES.get(code)
     if family == "nemotron_asr":
         return _nemotron_language(language, code)
+    if family == "cohere_asr2" and code not in _COHERE_ASR2_LANGUAGES:
+        return None
     return code
 
 
 class SttEngineUnavailableError(SttUnavailableError):
-    """audiocpp_server is not installed or stopped serving; the audio.cpp dictation engine is off."""
+    """audiocpp_server is not installed or stopped serving."""
 
 
 def _stt_tmp_dir() -> Path:
-    """Where the WAVs the server reads by path are written: ``<studio_root>/cache/audiocpp-stt``."""
     from utils.paths.storage_roots import ensure_dir, studio_root, tmp_root
     try:
         return ensure_dir(studio_root() / "cache" / "audiocpp-stt")
@@ -184,7 +208,6 @@ def _stt_tmp_dir() -> Path:
 
 @contextmanager
 def _temp_wav(wav_bytes: bytes) -> Iterator[Path]:
-    """``wav_bytes`` in a private file for the server to read, removed however the request ends."""
     handle = tempfile.NamedTemporaryFile(
         dir = _stt_tmp_dir(), prefix = "stt-", suffix = ".wav", delete = False
     )
@@ -212,6 +235,61 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
     return rate, (round(frames / rate, 3) if frames else None)
 
 
+def _wav_sounding_parts(path: Path) -> tuple[list[tuple[int, int]], int]:
+    with wave.open(str(path), "rb") as w:
+        rate, size = w.getframerate(), w.getframerate() // 100 * w.getsampwidth() * w.getnchannels()
+
+        def blocks():
+            while second := w.readframes(rate // 100 * 100):
+                yield from (second[i : i + size] for i in range(0, len(second), size))
+
+        return sounding_parts(blocks(), rate, w.getnframes()), w.getnframes()
+
+
+def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Path) -> None:
+    """The parts of a WAV with a second between them, so words of two parts never form one line."""
+    with wave.open(str(source), "rb") as w, wave.open(str(target), "wb") as out:
+        out.setparams(w.getparams())
+        for index, (start, end) in enumerate(parts):
+            if index:
+                out.writeframesraw(bytes(w.getframerate() * w.getsampwidth() * w.getnchannels()))
+            w.setpos(start)
+            while start < end:
+                count = min(1 << 16, end - start)
+                out.writeframesraw(w.readframes(count))
+                start += count
+
+
+def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
+    begin, begins = 0, []
+    for start, end in parts:
+        begins.append(begin / rate)
+        begin += end - start + rate
+
+    def part_of(time: float) -> int:
+        return max(0, bisect.bisect_right(begins, time) - 1)
+
+    def moved(time: float, part: int) -> float:
+        return time + parts[part][0] / rate - begins[part]
+
+    words, lines = result.get("words"), result.get("segments")
+    # Lines made from words are made again: the end of a short last word does not look late.
+    regroup = bool(words and lines) and lines == stt_details.group_words(words)
+    for key in ("segments", "words", "speaker_turns"):
+        for span in result.get(key) or ():
+            # Models are a few frames early or late, so half of the added second goes to each side.
+            first = part_of(span["start"] + 0.5)
+            last = first if key == "words" else max(first, part_of(span["end"] - 0.5))
+            regroup |= key == "segments" and last > first
+            start = max(moved(span["start"], first), parts[first][0] / rate)
+            end, stop = moved(span["end"], last), parts[last][1] / rate
+            # Parakeet lets a word last until the next one, here across the silence.
+            end = max(start, min(end, stop) if start < stop else end)
+            span["start"], span["end"] = round(start, 3), round(end, 3)
+    if regroup and words:
+        result["segments"] = stt_details.group_words(words)
+
+
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
     if on_phase is None:
         return
@@ -221,7 +299,6 @@ def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
         logger.debug("audio.cpp: phase callback failed", exc_info = True)
 
 
-# Rows the dictation picker recommends, in order; any other audio.cpp ASR GGUF works too.
 AUDIO_CPP_STT_MODELS: tuple[str, ...] = RECOMMENDED_STT_MODELS
 
 
@@ -232,7 +309,7 @@ def resolve_audio_cpp_stt_model(
     network: bool = False,
     hf_token: Optional[str] = None,
 ) -> AudioCppModel:
-    """Resolves a repo id, umbrella id or legacy key; network=False reads the HF cache so dictation works offline, downloads use the Hub."""
+    """network=False reads the HF cache so dictation works offline."""
     if model is None or not str(model).strip():
         model = DEFAULT_AUDIO_CPP_STT_MODEL
     base, ref_variant = split_variant_ref(str(model).strip())
@@ -240,7 +317,7 @@ def resolve_audio_cpp_stt_model(
         raise SttModelIdError(
             f"STT model '{model}' is not an audio GGUF the audio runtime can transcribe with."
         )
-    found = resolve(base, variant or ref_variant, hf_token, network = network)
+    found = resolve_for_stt(base, variant or ref_variant, hf_token, network = network)
     if found is None and not network:
         raise SttModelNotDownloadedError(f"STT model '{base}' is not downloaded yet.")
     if found is None:
@@ -252,13 +329,13 @@ def resolve_audio_cpp_stt_model(
     except AudioCppModelError as exc:
         # cached rows omit absent quants, so callers treat a selected missing quant as downloadable.
         if not network and (variant or ref_variant):
-            row = resolve(base, None, hf_token, network = False)
-            if row is not None and row.task == "asr" and row.unsupported is None:
+            row = resolve_for_stt(base, hf_token = hf_token)
+            if row is not None and row.transcribes and row.unsupported is None:
                 raise SttModelNotDownloadedError(
                     f"STT model '{base}' ({variant or ref_variant}) is not downloaded yet."
                 ) from exc
         raise SttModelIdError(str(exc)) from exc
-    return found
+    return replace(found, server_task = found.workflows["transcribe"].server_task)
 
 
 def resolve_audio_cpp_stt_model_id(model: Optional[str]) -> str:
@@ -277,7 +354,6 @@ def resolve_audio_cpp_stt_model_id(model: Optional[str]) -> str:
 
 
 def _reported_name(requested: Optional[str], entry: AudioCppModel) -> str:
-    """How status names a model loaded through ``requested``: its legacy key, else its row id."""
     base, variant = split_variant_ref(str(requested or "").strip())
     return base if variant is None and is_legacy_key(base) else entry.id
 
@@ -290,8 +366,7 @@ def is_model_downloaded(model: Optional[str]) -> bool:
 
 
 def downloaded_model_ids() -> list[str]:
-    """Row ids of the ASR models with a variant in the HF cache (found by header), plus every legacy
-    key whose own folder and variant is downloaded, which Settings and dictation compare against."""
+    """Includes downloaded legacy keys, which Settings and dictation compare against."""
     try:
         ids = list(dict.fromkeys(m.id for m in downloaded_models("asr")))
     except Exception:  # noqa: BLE001 - status never fails on a cache walk
@@ -300,12 +375,12 @@ def downloaded_model_ids() -> list[str]:
         if acm_resolve_folder(key) not in {i.lower() for i in ids}:
             continue
         try:
-            model = resolve(key, network = False)
+            model = resolve_for_stt(key)
         except Exception:  # noqa: BLE001 - one unreadable key never hides the rest
             continue
         if (
             model is not None
-            and model.task == "asr"
+            and model.transcribes
             and model.unsupported is None
             and audio_cpp_files.is_downloaded(model)
         ):
@@ -314,12 +389,10 @@ def downloaded_model_ids() -> list[str]:
 
 
 def acm_resolve_folder(key: str) -> str:
-    """The lowercased row id a legacy key names."""
     return acm_row_id(key).lower()
 
 
 def acm_row_id(model: Optional[str]) -> str:
-    """The row id any STT name (legacy key, ``id:variant``, folder or repo id) refers to, else ""."""
     base, _variant = split_variant_ref(str(model or "").strip())
     ref = parse_identifier(base)
     return ref.id if ref is not None else ""
@@ -352,10 +425,7 @@ def runtime_inference_failure() -> Optional[str]:
 def is_available() -> bool:
     if not audio_cpp_server.is_available():
         return False
-    try:
-        import av  # noqa: F401
-    except Exception:
-        # No PyAV means every transcription fails on decode.
+    if not is_installed("av"):
         return False
     return True
 
@@ -376,13 +446,11 @@ def _base_and_variant(name: Optional[str]) -> tuple[Optional[str], Optional[str]
 
 
 class _AudioCppDownloadState(_SttDownloadState):
-    """One background download of an audio.cpp ASR model's files."""
-
     _label = "audio.cpp STT"
 
     def status(self) -> dict:
         snapshot = super().status()
-        # Callers track the row they picked; a variant pick arrives folded in as ``row:variant``.
+        # A variant pick arrives folded in as row:variant, but callers track the row.
         snapshot["model"], snapshot["variant"] = _base_and_variant(snapshot["model"])
         snapshot["cancelled_model"], _variant = _base_and_variant(snapshot["cancelled_model"])
         return snapshot
@@ -454,20 +522,73 @@ def _launches_on_cpu(entry: AudioCppModel, force_cpu: bool) -> bool:
 
 
 def _same_placement(on_cpu: bool, entry: AudioCppModel, force_cpu: bool) -> bool:
-    """Whether a server on the CPU (or not) is where a launch now would put ``entry``."""
     wants_cpu = _launches_on_cpu(entry, force_cpu)
     if on_cpu == wants_cpu:
         return True
-    # A GPU build with no visible GPU runs on the CPU either way, so training starting or ending moves nothing.
+    # A GPU build with no visible GPU runs on the CPU either way, so training moves nothing.
     try:
         return on_cpu and runtime_runs_on_cpu()
     except Exception:  # noqa: BLE001 - an unreadable runtime keeps the old reload
         return False
 
 
-class AudioCppSttSidecar:
-    """Owns one audiocpp_server serving an ASR model and proxies dictation to it."""
+_CPU_RETRY_CODES = frozenset({"out_of_memory", "gpu_unavailable"})
 
+
+def _with_experts_on_disk(entry: AudioCppModel, served: AudioCppModel) -> Optional[AudioCppModel]:
+    if "disk_experts" not in offload_options(entry):
+        return None
+    options = dict(served.model_options or {})
+    # Older runtimes know only the family-prefixed name, not ``moe_disk_experts``.
+    session = {
+        **dict(options.get("session_options") or {}),
+        f"{entry.family}.disk_experts": True,
+    }
+    return replace(served, model_options = {**options, "session_options": session})
+
+
+def _start_server(
+    entry: AudioCppModel,
+    served: AudioCppModel,
+    model_path: str,
+    force_cpu: bool,
+    cancel_event: threading.Event,
+    on_process: Callable[[subprocess.Popen], None],
+) -> AudioCppServer:
+    def start(model: AudioCppModel, cpu: bool) -> AudioCppServer:
+        return AudioCppServer.start(
+            model, model_path, force_cpu = cpu, cancel_event = cancel_event, on_process = on_process
+        )
+
+    try:
+        return start(served, force_cpu)
+    except AudioCppUnavailableError as exc:
+        failure = failure_of(exc)
+        if (
+            force_cpu
+            or cancel_event.is_set()
+            or failure is None
+            or failure.code not in _CPU_RETRY_CODES
+            or failure.extras.get("device") == "cpu"
+        ):
+            raise
+    if failure.code == "out_of_memory" and not _training_active():
+        offloaded = _with_experts_on_disk(entry, served)
+        if offloaded is not None:
+            logger.warning(
+                "audio.cpp: %s does not fit on the GPU; reading its experts from disk", entry.id
+            )
+            try:
+                return start(offloaded, False)
+            except AudioCppUnavailableError as exc:
+                if cancel_event.is_set():
+                    raise
+                logger.warning("audio.cpp: %s failed with its experts on disk: %s", entry.id, exc)
+    logger.warning("audio.cpp: %s could not start on the GPU; retrying on the CPU", entry.id)
+    return start(served, True)
+
+
+class AudioCppSttSidecar:
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
@@ -479,6 +600,9 @@ class AudioCppSttSidecar:
         self._forced_cpu = False
         # Where the server actually runs: training also puts it on the CPU, without the user asking.
         self._launched_cpu = False
+        # A server that fell back to the CPU is kept: retrying the GPU would reload it on every request.
+        self._cpu_fallback = False
+        self.yielded_gpu = False
         # Tracked separately: ``model_options`` is not part of AudioCppModel equality.
         self._aligned = False
         self._idle_timer: Optional[threading.Timer] = None
@@ -510,7 +634,7 @@ class AudioCppSttSidecar:
 
     @property
     def _gpu_disabled(self) -> Optional[bool]:
-        """Whether the live server runs on the CPU backend: the fact training admission reads, not the preference."""
+        """Training admission reads where the live server actually runs, not the preference."""
         server = self._server
         if server is None or not server.alive():
             return None
@@ -536,14 +660,13 @@ class AudioCppSttSidecar:
 
     @property
     def loading_model(self) -> Optional[str]:
-        """The row id a load in flight is reading, so a delete of its repo can wait for it."""
+        """Lets a delete of the model's repo wait for the load in flight."""
         with self._load_state_lock:
             return self._loading_model if self._loading else None
 
     @property
     def holds_timestamp_aligner(self) -> bool:
-        """Whether the forced aligner is open, or may be opened by a load in flight: neither names it
-        as the loaded model, so a folder-scoped delete guard would miss it."""
+        """The loaded model never names the aligner, so a folder-scoped delete guard would miss it."""
         if self._aligned and self._server_alive():
             return True
         loading = self.loading_model
@@ -589,6 +712,8 @@ class AudioCppSttSidecar:
         self._loaded_as = None
         self._forced_cpu = False
         self._launched_cpu = False
+        self._cpu_fallback = False
+        self.yielded_gpu = False
         self._aligned = False
         if server is not None:
             server.stop()
@@ -600,7 +725,6 @@ class AudioCppSttSidecar:
         if current is None:
             return False
         try:
-            # Legacy keys and folder ids name one model; hub ids match case-insensitively.
             return current.casefold() == acm_row_id(expected).casefold()
         except Exception:  # noqa: BLE001 - an unresolvable name is not this model
             return False
@@ -627,7 +751,6 @@ class AudioCppSttSidecar:
 
     @contextmanager
     def update_maintenance(self) -> Iterator[bool]:
-        """Block new loads while utils.audio_cpp_update replaces the managed audio.cpp tree."""
         self._update_in_progress = True
         try:
             with self._lock:
@@ -740,7 +863,11 @@ class AudioCppSttSidecar:
         on_phase: Optional[Callable[[str], None]] = None,
     ) -> None:
         """A server already holding the aligner keeps it for untimestamped requests (no restart)."""
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -762,17 +889,21 @@ class AudioCppSttSidecar:
                 and self._model == entry
                 and self._forced_cpu == force_cpu
                 # A server training moved to the CPU goes back to the GPU once training ends.
-                and _same_placement(self._launched_cpu, entry, force_cpu)
+                and (self._cpu_fallback or _same_placement(self._launched_cpu, entry, force_cpu))
                 and (self._aligned or not aligned)
+                and not (self.yielded_gpu and device and stt_device_asks_for_gpu(device))
             ):
                 self._loaded_as = _reported_name(model, entry)
                 self._schedule_idle_unload_locked()
                 return
             model_path = self._ensure_model_downloaded(entry)
-            served = entry
+            served, weights = entry, [model_path]
             if aligned:
                 self._ensure_aligner_downloaded(entry, on_phase, request_cancel_event)
                 served = self._with_aligner(entry)
+                weights.append(
+                    served.model_options["session_options"][QWEN3_ALIGNER.session_option]
+                )
             cancel_event = (
                 request_cancel_event if request_cancel_event is not None else threading.Event()
             )
@@ -784,10 +915,15 @@ class AudioCppSttSidecar:
             try:
                 if cancel_event.is_set():
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
-                # Decided under the loading flag: training admission reads is_loading() without the lock.
-                # During training the model goes to CPU so dictation cannot reclaim VRAM training freed.
-                run_on_cpu = _launches_on_cpu(entry, force_cpu)
+                # Decide under the loading flag: training admission reads is_loading() without the lock.
+                must_use_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
                 self._release_locked()
+                yields = (
+                    not must_use_cpu
+                    and not runs_off_torch_gpu()
+                    and stt_auto_yields_gpu(device, *weights)
+                )
+                run_on_cpu = must_use_cpu or yields or _training_active()
                 _notify(on_phase, "loading")
 
                 def _track(process: subprocess.Popen) -> None:
@@ -795,23 +931,24 @@ class AudioCppSttSidecar:
                         self._starting_process = process
 
                 try:
-                    server = AudioCppServer.start(
-                        served,
-                        model_path,
-                        force_cpu = run_on_cpu,
-                        cancel_event = cancel_event,
-                        on_process = _track,
+                    server = _start_server(
+                        entry, served, model_path, run_on_cpu, cancel_event, _track
                     )
                 except AudioCppStartCancelledError as exc:
                     raise SttLoadCancelledError(str(exc)) from exc
                 except AudioCppUnavailableError as exc:
-                    raise SttEngineUnavailableError(str(exc)) from exc
+                    failure = failure_of(exc)
+                    raise SttEngineUnavailableError(
+                        failure.message if failure is not None else str(exc)
+                    ) from exc
                 self._server = server
                 self._model_id = entry.id
                 self._model = entry
                 self._loaded_as = _reported_name(model, entry)
                 self._forced_cpu = force_cpu
                 self._launched_cpu = server.backend == "cpu"
+                self._cpu_fallback = self._launched_cpu and (yields or not run_on_cpu)
+                self.yielded_gpu = yields
                 self._aligned = aligned
                 self._schedule_idle_unload_locked()
             finally:
@@ -829,6 +966,10 @@ class AudioCppSttSidecar:
         language: Optional[str] = None,
         fast: bool = False,
         cancel_event: Optional[threading.Event] = None,
+        *,
+        prompt: Optional[str] = None,
+        options: Optional[Mapping[str, Any]] = None,
+        preloaded: bool = False,
     ) -> dict:
         del fast  # audio.cpp ASR families decode greedily; there is no beam knob to trade.
         self._raise_if_update_in_progress()
@@ -836,14 +977,22 @@ class AudioCppSttSidecar:
         entry = resolve_audio_cpp_stt_model(self.keep_loaded_variant(model))
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        # Fail before decoding so a long clip does not burn CPU only to 409; use the cheap probe first, since materialize prunes the link farm.
+        # Check before decoding; the cheap probe goes first because materialize prunes the link farm.
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with _temp_wav(_pcm_to_wav_bytes(decoded_audio)) as path:
-            return self.transcribe_path(path, model, language, cancel_event = cancel_event)
+            return self.transcribe_path(
+                path,
+                model,
+                language,
+                cancel_event = cancel_event,
+                prompt = prompt,
+                options = options,
+                preloaded = preloaded,
+            )
 
     def ensure_aligner(
         self,
@@ -851,8 +1000,7 @@ class AudioCppSttSidecar:
         on_phase: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[threading.Event] = None,
     ) -> None:
-        """Runs before the load so a 1.1 GB download holds neither the load lock nor dictation.
-        Takes the request's cancel event: this is the call that does the first download."""
+        """Runs before the load so the aligner download holds neither the load lock nor dictation."""
         entry = resolve_audio_cpp_stt_model(self.keep_loaded_variant(model))
         if entry.family in _ALIGNED_FAMILIES:
             self._ensure_aligner_downloaded(entry, on_phase, cancel_event)
@@ -866,6 +1014,9 @@ class AudioCppSttSidecar:
         timestamps: bool = False,
         cancel_event: Optional[threading.Event] = None,
         on_phase: Optional[Callable[[str], None]] = None,
+        prompt: Optional[str] = None,
+        options: Optional[Mapping[str, Any]] = None,
+        preloaded: bool = False,
     ) -> dict:
         """Transcribe a server-local 16/24 kHz mono WAV in place."""
         self._raise_if_update_in_progress()
@@ -876,20 +1027,61 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
+        parts, total = _wav_sounding_parts(path)
+        if not parts:
+            return {
+                "text": "",
+                "language": lang,
+                "duration": duration,
+                "model": _reported_name(model, entry),
+            }
+        if parts != [(0, total)]:
+            # MOSS writes until its token limit on silence.
+            with _temp_wav(b"") as short:
+                _without_long_silence(path, parts, short)
+                result = self.transcribe_path(
+                    short,
+                    model,
+                    language,
+                    timestamps = timestamps,
+                    cancel_event = cancel_event,
+                    on_phase = on_phase,
+                    prompt = prompt,
+                    options = options,
+                    preloaded = preloaded,
+                )
+            _back_on_the_clock(result, parts, rate)
+            return {**result, "duration": duration}
+        options = dict(options or {})
+        if entry.family not in PROMPT_HINT_FAMILIES:
+            prompt = None
+        # The server reads a prompt from "text"; a strict spec refuses it as an option.
+        if "prompt" not in (entry.request_keys or ()):
+            prompt = options.pop("prompt", None) or prompt
         aligned = bool(timestamps) and entry.family in _ALIGNED_FAMILIES
+        timed = (
+            bool(timestamps)
+            and not aligned
+            and stt_details.timestamp_mode(entry.family) == "on_request"
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         with self._lock:
             try:
-                # The caller's own name, so a legacy key stays the name status reports.
-                self.load(
-                    target,
-                    request_cancel_event = cancel_event,
-                    timestamps = aligned,
-                    on_phase = on_phase,
-                )
+                if preloaded:
+                    if not self._server_alive() or self._model != entry:
+                        raise SttModelBusyError(
+                            "The voice model changed. Try this recording again."
+                        )
+                else:
+                    # The caller's own name, so a legacy key stays the name status reports.
+                    self.load(
+                        target,
+                        request_cancel_event = cancel_event,
+                        timestamps = aligned,
+                        on_phase = on_phase,
+                    )
                 _notify(on_phase, "transcribing")
-                # A strict spec without a language option (Hviske-v6) has no use for one.
                 keys = entry.request_keys
                 sent = (
                     _runtime_language(entry.family, language)
@@ -900,7 +1092,8 @@ class AudioCppSttSidecar:
                     path,
                     sent,
                     cancel_event,
-                    _request_options(entry, aligned, duration),
+                    _request_options(entry, aligned, duration, options, timed = timed),
+                    text = str(prompt or "").strip(),
                     timeout = _transcribe_timeout(duration),
                 )
                 if cancel_event is not None and cancel_event.is_set():
@@ -911,7 +1104,9 @@ class AudioCppSttSidecar:
                 raise
             finally:
                 self._schedule_idle_unload_locked()
-        details = stt_details.normalize(payload, entry.family, rate)
+        details = stt_details.normalize(
+            payload, entry.family, rate, requested = stt_details.asks_for_spans(options)
+        )
         detected = details["language"]
         if sent == "auto":
             # OWSM reports what it heard, not the ignored choice; OWSM-CTC only echoes "auto" back.
@@ -922,7 +1117,7 @@ class AudioCppSttSidecar:
             "duration": duration,
             "model": _reported_name(model, entry),
         }
-        for key in ("segments", "words"):
+        for key in ("segments", "words", "speaker_turns"):
             if details.get(key):
                 result[key] = details[key]
         if details.get("speaker_ids"):
@@ -941,6 +1136,7 @@ class AudioCppSttSidecar:
         cancel_event: Optional[threading.Event],
         options: dict,
         *,
+        text: str = "",
         timeout: float = _TRANSCRIBE_TIMEOUT_SECONDS,
     ) -> dict:
         server = self._server
@@ -949,6 +1145,8 @@ class AudioCppSttSidecar:
         body: dict = {"model": server.model_id, "audio": str(path)}
         if lang:
             body["language"] = lang
+        if text:
+            body["text"] = text
         if options:
             body["options"] = dict(options)
 
@@ -976,14 +1174,14 @@ class AudioCppSttSidecar:
                 data = post({k: v for k, v in body.items() if k != "language"})
             payload = json.loads(data.decode("utf-8"))
         except AudioCppRequestCancelledError as exc:
-            # The server keeps decoding the abandoned clip and would queue the next request; stop it. The caller holds self._lock.
+            # The server keeps decoding an abandoned clip, so stop it; the caller holds self._lock.
             self._release_locked()
             raise SttTranscriptionCancelledError("Transcription cancelled.") from exc
         except AudioCppRequestError as exc:
             # The runtime's own words reach the client, so strip paths and credentials first.
             detail = sanitize_runtime_detail(exc.detail) or "The audio runtime refused the request."
             if 400 <= exc.status < 500:
-                # The server rejected this clip or option (e.g. an unsupported language), not a broken runtime.
+                # A 4xx rejects this clip or option; the runtime is not broken.
                 raise SttAudioDecodeError(detail) from exc
             note_runtime_inference_failure(str(exc))
             raise SttEngineUnavailableError(f"The audio runtime failed: {detail}") from exc

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useCallback, useEffect, useState } from "react";
+import { useServerSetting } from "./use-server-setting";
 
 interface DesktopBooleanSettingOptions {
   enabled: boolean;
@@ -18,44 +18,9 @@ export function useDesktopBooleanSetting({
   loadError,
   saveError,
 }: DesktopBooleanSettingOptions) {
-  const [value, setValue] = useState<boolean | null>(null);
-  const [supported, setSupported] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const setting = useServerSetting({ enabled, load, loadError, saveError });
+  const { settings: value, error, saving } = setting;
+  const update = (next: boolean) => setting.save(() => save(next));
 
-  useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    void load()
-      .then((loaded) => {
-        if (cancelled) return;
-        setValue(loaded);
-        setSupported(loaded !== null);
-        setError(null);
-      })
-      .catch((cause) => {
-        if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : loadError);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled, load, loadError]);
-
-  const update = useCallback(
-    async (next: boolean) => {
-      setSaving(true);
-      setError(null);
-      try {
-        setValue(await save(next));
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : saveError);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [save, saveError],
-  );
-
-  return { value, supported, error, saving, update };
+  return { value, supported: value !== null, error, saving, update };
 }

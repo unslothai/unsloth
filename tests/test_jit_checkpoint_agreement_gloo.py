@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""enable_jit_checkpoint on two ranks (gloo, CPU): a SIGTERM that reaches the ranks a moment apart must still make
-every rank save at the same check. transformers' own callback acts on each rank's flag alone (the control case
-below saves at different checks, which hangs a real run inside the collective save). _jit_checkpoint.py is loaded
-on its own (no GPU); the save itself is stubbed to record where it ran."""
-
 import importlib.util
 import multiprocessing
 import os
@@ -31,7 +26,7 @@ HOOKS = ("on_step_begin", "on_pre_optimizer_step", "on_step_end")
 
 @pytest.fixture(autouse = True)
 def _keep_signal_handlers():
-    """Trainers built here may never reach on_train_end, so restore the process's signal handlers after each test."""
+    """Trainers here may never reach on_train_end, so restore signal handlers."""
     import signal
 
     names = [n for n in ("SIGTERM", "SIGUSR1") if hasattr(signal, n)]
@@ -63,7 +58,7 @@ def _drive(
     flip_at,
     checks = 12,
 ):
-    """Returns check indices where a checkpoint was written; SIGTERM fires just before flip_at."""
+    """SIGTERM fires just before check flip_at."""
     manager = callback.jit_manager
     saved = []
 

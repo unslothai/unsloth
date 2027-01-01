@@ -4,7 +4,7 @@
 "use client";
 
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
-import type * as React from "react";
+import * as React from "react";
 
 import { MenuChevronRightIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
@@ -18,6 +18,28 @@ function ContextMenu({
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />;
+}
+
+/** The right-click menu of a list row: `menu` is built once it first opens, not with every row drawn. */
+function RowContextMenu({
+  children,
+  menu,
+}: {
+  children: React.ReactNode;
+  menu: () => React.ReactNode;
+}) {
+  // Stays once opened: the content animates out after the close.
+  const [opened, setOpened] = React.useState(false);
+  return (
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (open) setOpened(true);
+      }}
+    >
+      {children}
+      {opened ? menu() : null}
+    </ContextMenu>
+  );
 }
 
 function ContextMenuTrigger({
@@ -286,6 +308,7 @@ function ContextMenuShortcut({
 }
 
 export {
+  RowContextMenu,
   ContextMenu,
   ContextMenuTrigger,
   ContextMenuContent,

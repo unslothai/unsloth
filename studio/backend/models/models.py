@@ -3,7 +3,7 @@
 
 """Pydantic schemas for Model Management API"""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional, List, Dict, Any, Literal
 
 from hub.schemas.inventory import (
@@ -11,6 +11,7 @@ from hub.schemas.inventory import (
     GgufVariantDetail as HubGgufVariantDetail,
     GgufVariantsResponse as HubGgufVariantsResponse,
 )
+from utils.lazy_model import BaseModel
 
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 
@@ -153,6 +154,12 @@ class ModelDetails(BaseModel):
     bnb_4bit: bool = Field(
         False, description = "Whether the checkpoint the worker loads is bitsandbytes 4-bit"
     )
+    load_repo_4bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 4-bit (None: this one)"
+    )
+    load_repo_16bit: Optional[str] = Field(
+        None, description = "Repo Unsloth loads in place of this one in 16-bit (None: this one)"
+    )
     training_gguf_file: Optional[str] = Field(
         None,
         description = "For a cached GGUF repo: the .gguf (path inside the snapshot) a LoRA run would train",
@@ -190,6 +197,9 @@ class LoRAInfo(BaseModel):
     is_decision: bool = Field(
         False,
         description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
+    )
+    is_embedding: bool = Field(
+        False, description = "A Sentence Transformers run or export in safetensors, not a chat model"
     )
     gguf_base: Optional[str] = Field(
         None,
@@ -250,6 +260,9 @@ class LocalModelInfo(BaseModel):
 
     is_strata_ple: bool = False
     id: str = Field(..., description = "Identifier to use for loading/training")
+    inventory_id: Optional[str] = Field(
+        None, description = "Names one format of a folder that holds two, e.g. for a delete"
+    )
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     source: LocalModelSource = Field(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gate on permission_mode not confirm_tool_calls; internal alone cannot spend every saved credential."""
-
 import asyncio
 import threading
 from types import SimpleNamespace
@@ -67,7 +65,6 @@ def _clean_policy():
 
 
 def _mint_internal(monkeypatch, inf, name):
-    """Present a key the store reports as internal and minted under *name*."""
     monkeypatch.setattr(inf.auth_storage, "is_internal_api_key", lambda raw: True)
     if isinstance(name, Exception) or callable(name):
         monkeypatch.setattr(inf.auth_storage, "internal_api_key_name", name)
@@ -138,7 +135,6 @@ def _run(
 
 
 def test_non_streaming_ask_mode_is_rejected_like_the_local_routes(monkeypatch):
-    """A non-streaming request with permission_mode ask must 400, as the local routes do."""
     inf = _install(monkeypatch, "openai")
 
     payload = _payload(stream = False, enable_tools = True, permission_mode = "ask")
@@ -151,7 +147,7 @@ def test_non_streaming_ask_mode_is_rejected_like_the_local_routes(monkeypatch):
 
 
 def test_an_explicit_confirm_flag_still_401s_the_streaming_hosted_only_request(monkeypatch):
-    """An explicit confirm_tool_calls still 401s hosted-only streams, which never enter the loop."""
+    """An explicit confirm_tool_calls 401s hosted-only streams, which never enter the loop."""
     inf = _install(monkeypatch, "openai")
     payload = _payload(
         enable_tools = True,
@@ -164,7 +160,6 @@ def test_an_explicit_confirm_flag_still_401s_the_streaming_hosted_only_request(m
 
 
 def _capture_loop(monkeypatch, inf):
-    """Replace the shared loop with a stub that records the ToolLoopRun it got."""
     entered: dict = {}
 
     def _loop(*a, **k):
@@ -180,7 +175,6 @@ def _capture_loop(monkeypatch, inf):
 
 
 def test_a_plain_streaming_ask_request_still_reaches_the_loop(monkeypatch):
-    """The gate CAN prompt over SSE, so streaming ask must not be rejected."""
     inf = _install(monkeypatch, "openai")
     entered = _capture_loop(monkeypatch, inf)
     _run(inf, _payload(enable_tools = True, permission_mode = "ask"))
@@ -229,7 +223,7 @@ def test_an_mcp_image_reaches_the_tool_loop(monkeypatch):
 
 
 def test_a_non_streaming_request_without_any_confirm_intent_still_proxies(monkeypatch):
-    """off/full never prompt, so they keep the legacy non-streaming passthrough."""
+    """off/full never prompt, so they keep non-streaming passthrough."""
     inf = _install(monkeypatch, "openai")
     payload = _payload(stream = False, enable_tools = True, permission_mode = "off")
     _run(inf, payload)
@@ -237,7 +231,6 @@ def test_a_non_streaming_request_without_any_confirm_intent_still_proxies(monkey
 
 
 def test_the_external_loop_is_told_which_model_the_usage_belongs_to(monkeypatch):
-    """The loop's synthetic usage chunk must carry the real model, or tokens cannot be priced."""
     inf = _install(monkeypatch, "openai")
     entered = _capture_loop(monkeypatch, inf)
     _run(inf, _payload(enable_tools = True, external_model = "gpt-5.4"))
@@ -245,7 +238,6 @@ def test_the_external_loop_is_told_which_model_the_usage_belongs_to(monkeypatch)
 
 
 def test_the_codex_loop_keeps_its_model_and_nudge_policy(monkeypatch):
-    """Codex must carry its model and nudge setting through the shared loop's usage and policy."""
     from core.inference import openai_codex_tool_loop as loop_mod
 
     entered: dict = {}
@@ -288,13 +280,12 @@ def test_the_codex_loop_keeps_its_model_and_nudge_policy(monkeypatch):
 
 
 def test_the_usage_chunk_falls_back_only_when_no_model_is_known():
-    """`"external"` is the last resort, so it must not be what a real run reports."""
     from core.inference.studio_tool_loop import ToolLoopRun
     assert ToolLoopRun(messages = []).model is None
 
 
 def test_a_data_recipe_key_cannot_spend_a_saved_cloud_credential(monkeypatch):
-    """A data-recipe key must not spend saved cloud credentials; recipes run user-authored code."""
+    """Data-recipe keys get no saved credentials: recipes run user-authored code."""
     from auth.authentication import API_KEY_PREFIX
     from routes import inference as inf
 
@@ -307,7 +298,6 @@ def test_a_data_recipe_key_cannot_spend_a_saved_cloud_credential(monkeypatch):
 
 
 def test_the_deep_research_key_keeps_its_saved_connection(monkeypatch):
-    """The durable Deep Research hop is the caller the exception exists for."""
     from auth.authentication import API_KEY_PREFIX
     from routes import inference as inf
 
@@ -320,7 +310,6 @@ def test_the_deep_research_key_keeps_its_saved_connection(monkeypatch):
 
 
 def test_a_storage_failure_withholds_the_saved_connection(monkeypatch):
-    """Fail closed: an unreadable key store must not hand out a credential."""
     from auth.authentication import API_KEY_PREFIX
     from routes import inference as inf
 
@@ -336,7 +325,6 @@ def test_a_storage_failure_withholds_the_saved_connection(monkeypatch):
 
 
 def test_a_third_party_key_never_unlocks_a_saved_connection(monkeypatch):
-    """The pre-existing rule: someone using Unsloth as an API server brings a key."""
     from auth.authentication import API_KEY_PREFIX
     from routes import inference as inf
 
@@ -355,7 +343,7 @@ START = "Coding agents (unsloth start)"
     [
         ({"role": "owner", "key_name": START, "key_purpose": "unsloth_start"}, True),
         ({"role": "owner", "key_name": "my script", "key_purpose": None}, False),
-        # Named like the start key before the name was reserved, but never stamped.
+        # Named like the reserved start key, but never stamped.
         ({"role": "owner", "key_name": START, "key_purpose": None}, False),
         ({"role": "member", "key_name": START, "key_purpose": "unsloth_start"}, False),
     ],
@@ -386,7 +374,6 @@ def test_a_keyless_caller_never_unlocks_a_saved_connection(monkeypatch):
 
 
 def test_an_interactive_session_still_uses_its_saved_connection(monkeypatch):
-    """Unsloth's own chat sends a session JWT and no API key at all."""
     from routes import inference as inf
 
     seen: list[bool] = []
@@ -396,7 +383,7 @@ def test_an_interactive_session_still_uses_its_saved_connection(monkeypatch):
 
 
 def test_the_external_disconnect_watcher_is_awaited_after_cancel():
-    """Await the external disconnect watcher after cancel(), or asyncio logs an unretrieved exception."""
+    """An unawaited cancelled watcher makes asyncio log an unretrieved exception."""
     import ast
     import pathlib
 

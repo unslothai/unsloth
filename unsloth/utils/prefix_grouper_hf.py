@@ -1,18 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on transformers-native attention modules (FastModel families).
-
-With ``prefix_seg_info`` present, each wrapped attention module's interface lookup is pointed at
-the shared-prefix flex kernel for that call; HF still computes q / k / v. The wrapper raises if the
-kernel was not reached, so callers fall back instead of leaking across suffixes. MoE families are on
-by default for 4-bit and 16-bit loads on NVIDIA CUDA only (``UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0`` / ``=1`` forces
-off / on).
-"""
+"""PrefixGrouper for transformers-native attention; raises if the flex kernel was not reached."""
 
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import sys
 import types
@@ -31,12 +25,7 @@ _ORIGINAL = "_unsloth_pg_hf_original_forward"
 GDN_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_GDN"
 LFM2_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_LFM2"
 
-# MoE families (Qwen3-MoE). Unset: on for 4-bit (bitsandbytes) and unquantized 16-bit loads on NVIDIA CUDA, where
-# the GRPO step got faster and the peak lower on Qwen3-30B-A3B layer shapes. 16-bit needs an unsloth_zoo whose
-# PrefixGrouper forward replays the expert GEMMs (keep_base_suspended): without it, the eager PG layers keep every
-# layer's 16-bit expert outputs until backward, +0.16 GiB over the packed path. 8-bit, FP8 and other quantized loads,
-# ROCm and other devices keep it off until measured there.
-# UNSLOTH_GRPO_PREFIX_GROUPER_MOE=0 turns it off everywhere, =1 turns it on for any load and device.
+# 16-bit MoE needs an unsloth_zoo whose PrefixGrouper forward replays the expert GEMMs (keep_base_suspended).
 MOE_ENV = "UNSLOTH_GRPO_PREFIX_GROUPER_MOE"
 # Set once every decoder layer routes prefix_seg_info; lifts the GRPO gates' MoE exclusion.
 MOE_OK_ATTR = "_unsloth_prefix_grouper_moe_ok"
@@ -134,8 +123,25 @@ def _lfm2_attention_ok(module) -> bool:
     )
 
 
-# Attention class -> per-module eligibility. Verified: Qwen3-MoE text (transformers 4.57 / 5.x), Qwen3.5 text (5.18).
-# Gemma-3 (head_dim 256) is correct but about 2x slower on L4, so it is not listed.
+def _dense_attention_ok(module) -> bool:
+    # Plain causal softmax attention that dispatches through the attention interface with its own scaling.
+    config = getattr(module, "config", None)
+    return (
+        getattr(config, "model_type", None) in _DENSE_TEXT_TYPES
+        and getattr(module, "is_causal", True)
+        and not getattr(config, "attention_dropout", 0)
+    )
+
+
+def _scales_by_stream_offset(cls) -> bool:
+    # transformers < 5.4 scales Ministral 3 queries by cache_position: the offset in the shared stream, not in the answer.
+    return (
+        cls.__name__ == "Ministral3Attention"
+        and "cache_position" in inspect.signature(cls.forward).parameters
+    )
+
+
+# Gemma-3 (head_dim 256) is correct but slower on L4, so it is not listed.
 _FAMILIES = {
     "Qwen3MoeAttention": _qwen3_moe_text_ok,
     "Qwen3_5Attention": _gdn_hybrid_attention_ok,
@@ -143,6 +149,9 @@ _FAMILIES = {
     "Qwen4TextAttention": _qwen4_attention_ok,
     "Qwen4ExpTextAttention": _qwen4_attention_ok,
     "Qwen4MoeTextAttention": _qwen4_attention_ok,
+    "Ministral3Attention": _dense_attention_ok,
+    "Qwen3VLTextAttention": _dense_attention_ok,
+    "MuseGlimmerTextAttention": _dense_attention_ok,
 }
 _MOE_FAMILIES = frozenset(("Qwen3MoeAttention", "Qwen4ExpTextAttention", "Qwen4MoeTextAttention"))
 # QSA keeps the top budget // ratio blocks plus the partial one: a span of that many blocks or fewer keeps every token.
@@ -155,6 +164,7 @@ _FAMILY_REQUIRED_ATTRS = {
     **{name: _REQUIRED_ATTRS + ("indexer",) for name in _INDEXED_FAMILIES},
 }
 
+_DENSE_TEXT_TYPES = frozenset(("ministral3", "qwen3_vl_text", "muse_glimmer_text"))
 _QWEN4_TEXT_TYPES = frozenset(("qwen4_text", "qwen4_exp_text", "qwen4_moe_text"))
 _GDN_HYBRID_TEXT_TYPES = frozenset(("qwen3_5_text",)) | _QWEN4_TEXT_TYPES
 # GDN mixers run a PrefixGrouper row as a depth-2 tree: completions fork from the prompt's final state and conv tail.
@@ -478,21 +488,99 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
+# Variants for TRL's copies where fla's table is slower (None: time them all), measured on an RTX 3090, 4080 and 5080.
+_TRL_L2NORM = {
+    "l2norm_fwd_kernel": ({"BT": 64}, 4, 3),
+    "l2norm_bwd_kernel": ({"BT": 64}, 16, 3),
+}
+_TRL_PICKS = {
+    (8, 6): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_fwd_kernel_o": None,
+        "chunk_bwd_kernel_dv_local": ({}, 4, 3),
+    },
+    (8, 9): {
+        **_TRL_L2NORM,
+        "prepare_wy_repr_bwd_kernel": ({}, 4, 4),
+        "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": ({"BV": 64}, 4, 2),
+        "chunk_gated_delta_rule_fwd_kkt_solve_kernel": ({"BK": 64}, 1, 3),
+    },
+    (12, 0): {**_TRL_L2NORM, "recompute_w_u_fwd_kernel": ({}, 4, 3)},
+}
+
+
+def _launch_card(operands):
+    device = next((v.device for v in operands if isinstance(v, torch.Tensor)), None)
+    return (
+        torch.cuda.get_device_capability(device) if getattr(device, "type", "") == "cuda" else None
+    )
+
+
+def _pick_per_card(tuner, name):
+    trl_prune = tuner.early_config_prune
+
+    def prune(configs, nargs, **kwargs):
+        configs = trl_prune(configs, nargs, **kwargs) if trl_prune else configs
+        call = {**(nargs or {}), **kwargs}
+        picks = _TRL_PICKS.get(_launch_card(call.values()), {})
+        # fla looks its table up by this name, after this prune.
+        tuner.kernel_name = f"tree_{name}" if name in picks else name
+        if (
+            picks.get(name) is None
+            or any(call.get(k, 128) != 128 for k in ("K", "V", "D"))
+            or os.environ.get("UNSLOTH_FLA_FULL_AUTOTUNE", "0") == "1"
+            or os.environ.get("UNSLOTH_FLA_AUTOTUNE_PRUNE", "1") == "0"
+        ):
+            return configs
+        return [
+            c for c in configs if (c.kwargs, c.num_warps, c.num_stages) == picks[name]
+        ] or configs
+
+    return prune
+
+
+def use_fla_autotuner(kernels):
+    """TRL's gated delta kernels are fla's: under fla's autotuner they take its measured configs, not compile all."""
+    try:
+        from ..import_fixes import _is_rocm_torch
+
+        if _is_rocm_torch(torch):
+            return kernels
+        from fla.ops.utils.cache import CachedAutotuner
+
+        plain = CachedAutotuner.__base__
+        for kernel in vars(kernels).values():
+            # @triton.heuristics can wrap the autotuner.
+            tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
+            if type(tuner) is plain and hasattr(tuner, "keys"):
+                name = tuner.fn.fn.__name__
+                tuner.kernel_name = name
+                tuner.early_config_prune = _pick_per_card(tuner, name)
+                tuner.__class__ = CachedAutotuner
+    except Exception:
+        pass
+    return kernels
+
+
 @functools.lru_cache(maxsize = None)
 def _trl_tree_ops():
     try:
         import inspect
 
+        from trl.kernels import tree_gated_delta_rule
         from trl.kernels.tree_gated_delta_rule import (
             tree_causal_conv1d,
             tree_chunk_gated_delta_rule,
         )
+
         first = [
             next(iter(inspect.signature(f).parameters))
             for f in (tree_causal_conv1d, tree_chunk_gated_delta_rule)
         ]
     except Exception:
         return None
+    use_fla_autotuner(tree_gated_delta_rule)
     # TRL < 1.19 takes (hidden_states, ..., tree, conv), not the stock op first: use the torch tree there.
     if first != ["conv", "chunk"]:
         return None
@@ -945,9 +1033,16 @@ def _register_interface() -> bool:
     return True
 
 
-# Composite configs verified text-only (the GRPO gate excludes pixel_values / token_type_ids).
-# Qwen3.5 checkpoints ship image-text; GRPO runs them text-only.
-_COMPOSITE_MODEL_TYPES = ("qwen3_5", "qwen4", "qwen4_exp", "qwen4_moe")
+# Composite configs verified text-only; the GRPO gate excludes pixel_values / token_type_ids.
+_COMPOSITE_MODEL_TYPES = (
+    "qwen3_5",
+    "qwen4",
+    "qwen4_exp",
+    "qwen4_moe",
+    "mistral3",
+    "qwen3_vl",
+    "muse_glimmer",
+)
 
 
 def _text_config_of(config):
@@ -1000,12 +1095,7 @@ def _same_attention_config(config, text_config) -> bool:
 
 
 def enable_hf_prefix_seg_info(model, num_layers) -> bool:
-    """Route prefix_seg_info through the flex kernel on every eligible HF attention module of model.
-
-    True only when all ``num_layers`` decoder layers have an eligible attention module reading the
-    model's text config (callers cap the segment span at that config's ``sliding_window``).
-    Nothing is patched unless the whole model qualifies.
-    """
+    """True only when all num_layers decoder layers are eligible; otherwise nothing is patched."""
     if not isinstance(num_layers, int) or num_layers <= 0:
         return False
     text_config = _text_config_of(getattr(model, "config", None))
@@ -1058,6 +1148,8 @@ def enable_hf_prefix_seg_info(model, num_layers) -> bool:
         if not callable(forward) or getattr(forward, "_unsloth_gated", False):
             return False
         found.append(module)
+    if any(_scales_by_stream_offset(cls) for cls in {type(m) for m in found}):
+        return False
     mixers = found + gdns + short_convs
     if len({id(m) for m in mixers}) < num_layers or len({m.layer_idx for m in mixers}) < num_layers:
         return False

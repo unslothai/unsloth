@@ -124,7 +124,7 @@ def test_cpu_resume_restores_the_synced_reference(tmp_path, kind):
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         if "has no attribute 'warnings_issued'" in out.stderr:
             # Older TRL DPOTrainer writes model.warnings_issued, which transformers 5 removed.

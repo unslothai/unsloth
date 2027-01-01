@@ -8,13 +8,16 @@ import binascii
 import io
 import math
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 
 def _pil_to_preview_payload(image: Any) -> dict[str, Any]:
+    from core.inference.mcp_images import flattened_rgb
+
     buffer = io.BytesIO()
-    image.convert("RGB").save(buffer, format = "JPEG", quality = 85)
+    flattened_rgb(image, background = (255, 255, 255)).save(buffer, format = "JPEG", quality = 85)
     return {
         "type": "image",
         "mime": "image/jpeg",
@@ -25,8 +28,8 @@ def _pil_to_preview_payload(image: Any) -> dict[str, Any]:
 
 
 def _open_pil_image_from_bytes(raw_bytes: bytes):
-    from PIL import Image  # type: ignore
-    with Image.open(io.BytesIO(raw_bytes)) as image:
+    from utils.upright import open_upright
+    with open_upright(io.BytesIO(raw_bytes)) as image:
         return image.copy()
 
 
@@ -66,8 +69,8 @@ def _to_pil_from_hf_image_dict(value: Any) -> Any | None:
         except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
             return None
         try:
-            from PIL import Image  # type: ignore
-            with Image.open(Path(path_value)) as image:
+            from utils.upright import open_upright
+            with open_upright(Path(path_value)) as image:
                 return image.copy()
         except (OSError, ValueError, TypeError):
             return None
@@ -83,7 +86,7 @@ _PANDAS_SENTINELS_READY = False
 
 
 def _is_pandas_missing(value: Any) -> bool:
-    """Identity check, not pd.isna (element-wise on arrays); pandas' sentinels are singletons."""
+    """Identity check, because pd.isna is element-wise on arrays."""
     global _PANDAS_NA, _PANDAS_NAT, _PANDAS_SENTINELS_READY
     if not _PANDAS_SENTINELS_READY:
         try:
@@ -96,17 +99,16 @@ def _is_pandas_missing(value: Any) -> bool:
 
 
 def to_jsonable(value: Any) -> Any:
-    """Convert numpy/pandas-ish values into plain JSON-safe values."""
     try:
         import numpy as np  # type: ignore
     except ImportError:  # pragma: no cover
         np = None  # type: ignore
 
-    # Ahead of everything below: NaT isoformat()s to "NaT" and NA hits the str() fallback.
+    # Must run early: NaT isoformat()s to "NaT" and NA hits the str() fallback.
     if _is_pandas_missing(value):
         return None
 
-    # DuckDB hands a DECIMAL back as a float and pyarrow as a Decimal: 1.2 against "1.20".
+    # DuckDB returns a DECIMAL as float and pyarrow as Decimal, so make them match.
     if isinstance(value, Decimal):
         return float(value)
 
@@ -118,7 +120,7 @@ def to_jsonable(value: Any) -> Any:
             if not isinstance(value, float):
                 return value
 
-    # pandas' missing number is NaN; Starlette refuses NaN/inf, so one blank cell 500'd the page.
+    # pandas' missing number is NaN, and Starlette refuses NaN/inf.
     if isinstance(value, float):
         return value if math.isfinite(value) else None
 
@@ -152,7 +154,6 @@ def _to_preview_image_payload(value: Any) -> dict[str, Any] | None:
 
 
 def to_preview_jsonable(value: Any) -> Any:
-    """Convert values into JSON-safe preview values, including PIL images."""
     image_payload = _to_preview_image_payload(value)
     if image_payload is not None:
         return image_payload
@@ -170,7 +171,7 @@ def to_preview_jsonable(value: Any) -> Any:
 
 
 def to_preview_jsonable_row(row: Any) -> Any:
-    """Per column: a row with bytes or path keys looks like one image and replaces every column."""
+    """Per column: a row with bytes or path keys would be taken as one image."""
     if isinstance(row, list):
         return [to_preview_jsonable_row(item) for item in row]
     if not isinstance(row, dict):
@@ -193,7 +194,25 @@ def image_column_names(recipe: Any) -> list[str]:
     ]
 
 
-def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
+class _NoImage(Exception):
+    """Raised, not returned: the cache below keeps only pictures."""
+
+
+def _thumbnail_payload(raw_bytes: bytes) -> dict[str, Any]:
+    try:
+        image = _open_pil_image_from_bytes(raw_bytes)
+    except Exception as exc:  # Bombs, truncated files and non-images stay as text.
+        raise _NoImage from exc
+    image.thumbnail(_IMAGE_THUMBNAIL_SIZE)
+    return _pil_to_preview_payload(image)
+
+
+@lru_cache(maxsize = 128)
+def _file_thumbnail(path: str, mtime_ns: int, size: int) -> dict[str, Any]:
+    return _thumbnail_payload(Path(path).read_bytes())
+
+
+def _generated_image_payload(item: str, dataset_dir: Path | None) -> dict[str, Any] | None:
     relative = Path(item)
     if (
         dataset_dir is not None
@@ -210,8 +229,9 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
 
         try:
             account_path(str(target))
-            raw_bytes = target.read_bytes()
-        except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
+            info = target.stat()
+            return dict(_file_thumbnail(str(target), info.st_mtime_ns, info.st_size))
+        except (_NoImage, HTTPException, OSError, RuntimeError, ValueError, TypeError):
             return None
     else:
         try:
@@ -219,8 +239,8 @@ def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
         except (binascii.Error, ValueError):
             return None
     try:
-        return _open_pil_image_from_bytes(raw_bytes)
-    except Exception:  # Bombs, truncated files and non-images stay as text.
+        return _thumbnail_payload(raw_bytes)
+    except _NoImage:
         return None
 
 
@@ -229,11 +249,9 @@ def image_cell_to_preview(value: Any, *, dataset_dir: Path | None = None) -> Any
     items = [item for item in items if isinstance(item, str) and item]
     if not items:
         return value
-    image = _open_generated_image(items[0], dataset_dir)
-    if image is None:
+    payload = _generated_image_payload(items[0], dataset_dir)
+    if payload is None:
         return value
-    image.thumbnail(_IMAGE_THUMBNAIL_SIZE)
-    payload = _pil_to_preview_payload(image)
     if len(items) > 1:
         payload["count"] = len(items)
     return payload

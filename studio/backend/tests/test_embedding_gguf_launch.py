@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Embedding GGUFs need --embedding at launch, which the pooling_type header probe decides."""
-
 from __future__ import annotations
 
 import inspect
@@ -19,7 +17,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-# stub external deps so importing the backend does not pull in structlog / httpx / loggers
+# Stubbed so importing the backend does not pull in structlog / httpx / loggers.
 _loggers_stub = _types.ModuleType("loggers")
 _loggers_stub.get_logger = lambda name: __import__("logging").getLogger(name)
 sys.modules.setdefault("loggers", _loggers_stub)
@@ -67,7 +65,6 @@ def _make_gguf(
     pooling_first: bool = False,
     filename: str = "test.gguf",
 ) -> str:
-    """Header-only GGUF v3 carrying the architecture and optional pooling type."""
     entries: list[tuple[str, object, int]] = []
     if pooling_type is not None and pooling_first:
         entries.append((f"{arch}.pooling_type", pooling_type, _VTYPE_UINT32))
@@ -137,7 +134,7 @@ class TestIsEmbeddingGguf:
         assert backend.is_embedding_gguf is False
 
     def test_true_for_dedicated_embedding_arch_without_pooling_type(self, tmp_path, backend):
-        # encoder GGUFs like nomic-bert often omit pooling_type in the header
+        # Encoder GGUFs like nomic-bert often omit pooling_type.
         backend._read_gguf_metadata(_make_gguf(tmp_path, "nomic-bert-moe"))
         assert backend._pooling_type is None
         assert backend.is_embedding_gguf is True
@@ -182,7 +179,7 @@ class TestIsEmbeddingGguf:
 
 
 class TestLoadModelEmitsTheFlag:
-    """load_model is too large to drive in a test, so the test pins its source text instead."""
+    """load_model is too large to drive in a test, so its source text is pinned."""
 
     def test_embedding_flag_is_gated_on_the_header_probe(self):
         src = inspect.getsource(llama_cpp_module.LlamaCppBackend.load_model)
@@ -282,7 +279,6 @@ class TestEmbeddingBatchSizedToContext:
 
 @pytest.mark.parametrize("flag", ["--embedding", "--embeddings", "--pooling"])
 def test_user_extra_args_still_cannot_pass_the_flag(flag):
-    # only the header probe may enable --embedding; the denylist blocks user-supplied ones
     from core.inference.llama_server_args import is_managed_flag, validate_extra_args
     assert is_managed_flag(flag) is True
     with pytest.raises(ValueError, match = "managed by Unsloth Studio"):

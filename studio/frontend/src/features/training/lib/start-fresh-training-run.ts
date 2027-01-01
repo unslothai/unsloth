@@ -295,8 +295,7 @@ export async function startFreshTrainingRun(): Promise<boolean> {
     if (useTrainingRuntimeStore.getState().stopRequested) {
       return attempt.cancel();
     }
-    // Upgrade consent first, as in chat, since a newer transformers changes what loads. Carry its
-    // custom-code verdict forward; the gate's fallback reads a flag a fresh run leaves false.
+    // Upgrade consent first: newer transformers changes what loads.
     const upgradeVerdict = { requiresTrustRemoteCode: false };
     if (
       !(await confirmSelectedModelTransformersUpgrade(
@@ -560,9 +559,14 @@ async function submitFreshTrainingRun(
     hfToken,
     getCachedSystemInfo(),
     usePlatformStore.getState().isCpuTrainingHost(),
+    usePlatformStore.getState().deviceType === "mac",
   );
   const parallelFields = currentParallelRequestFields();
-  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
+  const offloadLayers = offloadForLayout(
+    built.offload_layers,
+    parallelFields,
+    useTrainingParallelStore.getState().capabilities,
+  );
   const payload = {
     ...built,
     ...parallelFields,
@@ -699,7 +703,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
-    !readsOwnColumns(config.trainingMethod) &&
+    !readsOwnColumns(config) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

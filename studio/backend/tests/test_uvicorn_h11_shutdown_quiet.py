@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Injects the post-close data_received the Windows proactor makes after shutdown's h11 close."""
+"""Injects the late data_received that the Windows proactor makes after shutdown."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import http.client
 import logging
+import socket
+import ssl
+import threading
+import time
+import types
 from pathlib import Path
 
 import h11
 import pytest
+import uvicorn
 from uvicorn.config import Config
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
@@ -24,7 +31,6 @@ REQUEST = b"GET /api/inference/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
 
 @pytest.fixture
 def patched_protocol_class(monkeypatch):
-    """The protocol Unsloth installs when uvicorn would otherwise use plain h11."""
     import uvicorn.protocols.http.auto as auto
 
     monkeypatch.setattr(auto, "AutoHTTPProtocol", H11Protocol)
@@ -35,8 +41,6 @@ def patched_protocol_class(monkeypatch):
 
 
 class _FakeTransport(asyncio.Transport):
-    """Enough of a transport for H11Protocol; records writes, owns no socket."""
-
     def __init__(self):
         super().__init__()
         self.chunks = []
@@ -106,10 +110,8 @@ async def _serve_one_request(protocol_class):
 
 
 async def _serve_then_shutdown_then_poll(protocol_class):
-    """One keep-alive request, then a graceful shutdown, then a late poll."""
     protocol, transport = await _serve_one_request(protocol_class)
 
-    # uvicorn.Server.shutdown() calls this on every live connection.
     protocol.shutdown()
     assert protocol.conn.our_state is h11.CLOSED
 
@@ -118,7 +120,6 @@ async def _serve_then_shutdown_then_poll(protocol_class):
 
 
 def test_late_poll_after_shutdown_is_dropped(patched_protocol_class, caplog):
-    """The patched protocol must ignore the post-close read instead of answering it."""
     with caplog.at_level(logging.WARNING, logger = "uvicorn.error"):
         protocol, transport = asyncio.run(_serve_then_shutdown_then_poll(patched_protocol_class))
 
@@ -135,7 +136,6 @@ def test_unpatched_h11_protocol_still_raises():
 
 
 def test_live_connection_still_parses_normally(patched_protocol_class):
-    """The guard must only fire on a closed connection, never on a live one."""
     _protocol, transport = asyncio.run(_serve_one_request(patched_protocol_class))
     assert b"200 OK" in b"".join(transport.chunks)
 
@@ -160,7 +160,6 @@ def test_live_connection_still_parses_normally(patched_protocol_class):
     ],
 )
 def test_malformed_request_still_gets_400(patched_protocol_class, name, raw):
-    """Guard keys on our_state, so genuinely malformed requests still get uvicorn's 400."""
     seen_states = []
 
     class _Recording(patched_protocol_class):
@@ -187,7 +186,6 @@ def test_malformed_request_still_gets_400(patched_protocol_class, name, raw):
 
 
 async def _reject_then_poll(protocol_class):
-    """One malformed request, answered with a real 400, then a second late read."""
     protocol = _build_protocol(protocol_class)
     transport = _FakeTransport()
     protocol.connection_made(transport)
@@ -203,20 +201,17 @@ async def _reject_then_poll(protocol_class):
 
 
 def test_late_read_after_a_400_is_dropped(patched_protocol_class):
-    """The window after a rejected request is terminal too, and must not retry the 400."""
     protocol, _transport = asyncio.run(_reject_then_poll(patched_protocol_class))
     assert protocol.conn.our_state is h11.MUST_CLOSE
 
 
 def test_unpatched_h11_protocol_raises_after_a_400_too():
-    """Pin the upstream behaviour on this path, so the test above cannot go vacuous."""
     with pytest.raises(h11.LocalProtocolError) as excinfo:
         asyncio.run(_reject_then_poll(H11Protocol))
     assert "state=MUST_CLOSE" in str(excinfo.value)
 
 
 def test_httptools_choice_is_left_alone(monkeypatch):
-    """uvicorn picks httptools when it is installed; that path needs no patching."""
     import uvicorn.protocols.http.auto as auto
 
     class _NotH11:
@@ -249,3 +244,82 @@ def test_run_server_passes_the_protocol_to_uvicorn_config():
             ):
                 wired = True
     assert wired, "run_server must build uvicorn.Config with http = uvicorn_http_protocol()"
+
+
+def _served(config):
+    """A running server of these settings, and the address it listens on."""
+    server = uvicorn.Server(config)
+    sock = socket.create_server(("127.0.0.1", 0))
+    thread = threading.Thread(target = server.run, args = ([sock],), daemon = True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(0.01)
+    return server, thread, sock.getsockname()
+
+
+async def _hello(scope, receive, send):
+    await send(
+        {"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]}
+    )
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def test_a_connection_outlives_a_pause_of_five_seconds():
+    """uvicorn's own 5 s closes it just as a script with such a pause sends its next request."""
+    import lan_access
+
+    server, thread, (host, port) = _served(lan_access._listener_config(_hello, "127.0.0.1", 0))
+    connection = http.client.HTTPConnection(host, port, timeout = 10)
+    try:
+        for pause in (6, 0):
+            connection.request("GET", "/")
+            # http.client opens no second connection by itself: a closed one fails here.
+            assert connection.getresponse().read() == b"ok"
+            assert connection.sock is not None
+            time.sleep(pause)
+        # The idle connection does not hold the server back when it stops.
+        began = time.monotonic()
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive() and time.monotonic() - began < 3
+    finally:
+        server.should_exit = True
+        connection.close()
+
+
+def test_an_idle_https_client_does_not_delay_the_stop(tmp_path, patched_protocol_class):
+    """It never reads the close_notify, so asyncio alone waits 30 s for its answer."""
+    import lan_access
+    from test_studio_tls import _write_pair
+    from utils.studio_tls import StudioTLS
+
+    async def app(scope, receive, send):
+        await _hello(scope, receive, send)
+
+    app.state = types.SimpleNamespace(studio_tls = StudioTLS(*map(str, _write_pair(tmp_path))))
+    server, thread, (host, port) = _served(lan_access._listener_config(app, "127.0.0.1", 0))
+    connection = http.client.HTTPSConnection(
+        host, port, timeout = 10, context = ssl._create_unverified_context()
+    )
+    try:
+        connection.request("GET", "/")
+        assert connection.getresponse().read() == b"ok"
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive()
+    finally:
+        server.should_exit = True
+        connection.close()
+
+
+@pytest.mark.parametrize("path", ["run.py", "hub/modelscope/router.py"])
+def test_the_other_servers_keep_connections_as_long(path):
+    """AST-only, as above."""
+    source = (Path(__file__).resolve().parents[1] / path).read_text(encoding = "utf-8")
+    values = [
+        getattr(node.value, "id", None)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.keyword) and node.arg == "timeout_keep_alive"
+    ]
+    assert values == ["KEEP_ALIVE_S"]

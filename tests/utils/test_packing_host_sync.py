@@ -272,8 +272,7 @@ def _compile_over_segment_counts(dynamic):
 
 
 def test_compiled_dynamic_does_not_specialize_on_segment_count():
-    # 12 segment counts: the tensor path traces a handful of graphs; a host tuple of lengths
-    # would trace one per count and hit the recompile limit.
+    # A host tuple would retrace per count.
     assert _compile_over_segment_counts(dynamic = True) <= 4
 
 

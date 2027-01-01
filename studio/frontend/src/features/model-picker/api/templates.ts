@@ -38,8 +38,7 @@ export async function fetchDefaultChatTemplate(
   signal?: AbortSignal,
   nativePathToken?: string | null,
 ): Promise<string | null> {
-  // A native GGUF path is only known to its lease, so read the template via the lease-aware
-  // /api/inference/validate probe.
+  // Only the lease knows a native GGUF path.
   if (nativePathToken) {
     let nativePathLease: string | null = null;
     try {

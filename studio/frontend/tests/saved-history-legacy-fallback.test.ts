@@ -14,6 +14,8 @@ type Storage = {
     messages: MessageRecord[];
     fromBackend: boolean;
     backendMessages?: MessageRecord[];
+    revision?: number;
+    source?: string;
   }>;
 };
 
@@ -38,7 +40,10 @@ const legacyRow: MessageRecord = {
 
 function loadStorage(backend: {
   getChatThread: () => Promise<unknown>;
-  listChatMessages: () => Promise<MessageRecord[]>;
+  listChatMessages: (
+    threadId: string,
+    options: { onRevision?: (revision: number, source: string) => void },
+  ) => Promise<MessageRecord[]>;
 }, legacy: MessageRecord[] = [legacyRow]): Storage {
   return loadWithStubs<Storage>(
     new URL(
@@ -68,6 +73,7 @@ function loadStorage(backend: {
         markChatThreadDeleted: () => {},
         markChatThreadsDeleted: () => {},
       },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: StubWriteCoordinator,
       },
@@ -139,4 +145,24 @@ test("an empty list with a failed thread lookup still reports the deletion", asy
   assert.equal(fromBackend, true);
   assert.deepEqual(messages, []);
   assert.deepEqual(backendMessages, []);
+});
+
+test("only a read of the server's rows alone carries their revision", async () => {
+  const backend = {
+    getChatThread: async () => ({ id: "thread-1" }),
+    listChatMessages: async (
+      _threadId: string,
+      options: { onRevision?: (revision: number, source: string) => void },
+    ) => {
+      options.onRevision?.(7, "db");
+      return [legacyRow];
+    },
+  };
+  const alone = await loadStorage(backend, []).readStoredChatMessages("thread-1");
+  assert.equal(alone.revision, 7);
+  assert.equal(alone.source, "db");
+  const partial = loadStorage({ ...backend, getChatThread: async () => undefined }, []);
+  assert.equal((await partial.readStoredChatMessages("thread-1")).revision, undefined);
+  const merged = await loadStorage(backend).readStoredChatMessages("thread-1");
+  assert.equal(merged.revision, undefined);
 });

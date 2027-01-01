@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ import test_llama_cpp_placement as placement  # noqa: E402, I001
 from test_llama_cpp_placement import _discrete_linux_host, _pinned_host_ram  # noqa: F401, E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_planner  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024**2
@@ -196,10 +198,29 @@ def test_a_stepped_explicit_context_tells_the_user(tmp_path):
 
 def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path):
     two = [(0, 48_000, 49_152), (1, 48_000, 49_152)]
-    _, cmd = _plan(tmp_path, 20, n_ctx = TARGET, backend_kwargs = dict(memory = two))
+    for n_ctx in (TARGET - 4096, TARGET + 4096):
+        _, cmd = _plan(tmp_path / str(n_ctx), 20, n_ctx = n_ctx, backend_kwargs = dict(memory = two))
 
-    assert _kv(cmd) == (None, None), cmd
-    assert _ctx(cmd) == TARGET and _flag(cmd, "--fit") == "off", cmd
+        assert _kv(cmd) == (None, None), cmd
+        assert _ctx(cmd) == n_ctx and _flag(cmd, "--fit") == "off", cmd
+
+
+@pytest.mark.parametrize("platform", sorted({sys.platform, "win32"}))
+def test_autos_own_context_set_by_hand_on_two_cards_keeps_autos_launch(
+    tmp_path, monkeypatch, platform
+):
+    here = types.SimpleNamespace(**{**vars(sys), "platform": platform})
+    monkeypatch.setattr(lc, "sys", here)
+    two = dict(memory = [(0, 48_000, 49_152), (1, 48_000, 49_152)])
+    _, auto = _plan(tmp_path / "auto", 20, backend_kwargs = two)
+    typed, cmd = _plan(tmp_path / "typed", 20, n_ctx = _ctx(auto), backend_kwargs = two)
+    assert _strip_port(cmd) == _strip_port(auto)
+    assert _kv(cmd) == ("q8_0", "q8_0"), cmd
+    assert "UNSLOTH_KV_STEP=off" in (typed.last_load_warning or "")
+
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
+    _, own = _plan(tmp_path / "own", 20, n_ctx = _ctx(auto), backend_kwargs = two)
+    assert _kv(own) == (None, None) and _flag(own, "--fit") == "off", own
 
 
 def test_a_step_that_buys_no_context_is_not_taken(tmp_path):
@@ -263,19 +284,19 @@ def test_the_pick_takes_the_first_type_reaching_the_target():
         seen.append(kv_type)
         return reach[kv_type]
 
-    assert lc._kv_step_pick(at, 150, ("q8_0", "q4_0"))[0] == "q8_0"
+    assert load_planner.pick_kv_type(at, 150, ("q8_0", "q4_0"))[0] == "q8_0"
     assert seen == [None, "q8_0"]
-    assert lc._kv_step_pick(at, 100, ("q8_0", "q4_0"))[0] is None
-    assert lc._kv_step_pick(at, 999, ("q8_0", "q4_0")) == (
+    assert load_planner.pick_kv_type(at, 100, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(at, 999, ("q8_0", "q4_0")) == (
         "q4_0",
         [("f16", 100), ("q8_0", 200), ("q4_0", 400)],
     )
     flat = lambda _t: 8192
-    assert lc._kv_step_pick(flat, 131072, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(flat, 131072, ("q8_0", "q4_0"))[0] is None
     dip = {None: 100, "q8_0": 90, "q4_0": 120}
-    assert lc._kv_step_pick(dip.get, 999, ("q8_0", "q4_0"))[0] == "q4_0"
+    assert load_planner.pick_kv_type(dip.get, 999, ("q8_0", "q4_0"))[0] == "q4_0"
     dip = {None: 100, "q8_0": 90, "q4_0": 95}
-    assert lc._kv_step_pick(dip.get, 999, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(dip.get, 999, ("q8_0", "q4_0"))[0] is None
 
 
 def test_the_target_context():
@@ -518,29 +539,38 @@ def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
     # Qwen3.8-27B on a 15 GB T4: f16 and q8_0 reach the 32K floor only by spilling; q4_0 holds it on the GPU.
     plans = {None: 32768, "q8_0": 32768, "q4_0": 36864}
     spills = {None: True, "q8_0": True, "q4_0": False}
-    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+    pick = lambda **kw: load_planner.pick_kv_type(  # noqa: E731
         plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get, **kw
     )
     assert pick(resident_floor = 32768)[0] == "q4_0"
     assert pick()[0] == "q4_0"
     plans["q4_0"] = 24576
     assert pick(resident_floor = 32768)[0] is None
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
 
 
 def test_the_kv_step_keeps_a_pick_that_does_not_spill():
     plans = {None: 65536, "q8_0": 131072, "q4_0": 131072}
     spills = {None: True, "q8_0": False, "q4_0": False}
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] == "q8_0"
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        == "q8_0"
+    )
     spills[None] = False
     plans[None] = 131072
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        is None
+    )
 
 
 def test_a_non_reasoning_model_never_trades_context_for_residency():
     plans = {None: 131072, "q8_0": 98304, "q4_0": 120000}
     spills = {None: True, "q8_0": False, "q4_0": False}
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        is None
+    )
 
 
 # Qwen4 on a CUDA prebuilt with unslothai/llama.cpp#501: q8_0 decodes near f16, so no 131K f16 floor.
@@ -851,7 +881,7 @@ def test_a_non_qwen4_model_on_rocm_is_unchanged(tmp_path, monkeypatch):
 def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
     plans = {None: 70_000, "q8_0": 95_000, "q4_0": 120_000}
     spills = {None: False, "q8_0": False, "q4_0": False}
-    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+    pick = lambda **kw: load_planner.pick_kv_type(  # noqa: E731
         plans.get, 262144, ("q8_0",), spills_at = spills.get, **kw
     )
     assert pick(f16_enough_resident = 65536)[0] is None

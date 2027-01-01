@@ -17,7 +17,11 @@ from huggingface_hub import constants as hf_constants
 from peft import LoraConfig, get_peft_model
 
 from core.export import export as export_mod
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
 from core.inference.worker import _resolve_lora_4bit
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 BASE = "Qwen/Qwen1.5-0.5B-Chat"
 KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
@@ -85,6 +89,64 @@ def test_lora_only_export_keeps_training_precision(tmp_path, monkeypatch, stamp)
         assert {k: exported.get(k) for k in KEYS} == stamp
         assert exported["base_model_name_or_path"] == BASE
         assert _chat_4bit(out) is _chat_4bit(source) is stamp["unsloth_load_in_4bit"]
+
+
+@pytest.mark.parametrize("stamp", STAMPS)
+def test_export_of_an_older_runs_checkpoint_keeps_the_runs_training_precision(
+    tmp_path, monkeypatch, stamp
+):
+    model = _peft_model()
+    run = _trained_adapter(tmp_path / "run", model, stamp)
+    source = _trained_adapter(run / "checkpoint-2", model, {})
+    backend = _backend(monkeypatch, tmp_path, model, source)
+    out = tmp_path / "export"
+
+    ok, message, _ = backend.export_lora_adapter(str(out))
+
+    assert ok, message
+    exported = json.loads((out / "adapter_config.json").read_text())
+    assert {k: exported.get(k) for k in KEYS} == stamp
+    assert _chat_4bit(out) is _chat_4bit(source) is stamp["unsloth_load_in_4bit"]
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_checkpoints_of_a_4bit_run_record_it(tmp_path, monkeypatch, background):
+    pytest.importorskip("unsloth_zoo")
+    from unsloth.models import _async_checkpoint as core
+    import torch
+    from core.training import trainer as trainer_mod
+
+    monkeypatch.setenv("UNSLOTH_ASYNC_CHECKPOINT", str(int(background)))
+    monkeypatch.setattr(trainer_mod, "_bitsandbytes_allows_4bit", lambda: True)
+    owner = trainer_mod.UnslothTrainer()
+    owner.load_in_4bit = True
+    owner.trainer = transformers.Trainer(
+        model = _peft_model(),
+        args = transformers.TrainingArguments(
+            output_dir = str(tmp_path / "run"),
+            per_device_train_batch_size = 1,
+            max_steps = 3,
+            save_steps = 2,
+            use_cpu = True,
+            report_to = "none",
+        ),
+        train_dataset = [{"input_ids": torch.arange(4), "labels": torch.arange(4)}] * 3,
+        callbacks = [owner._create_progress_callback()],
+    )
+    core.install_async_checkpoint(owner.trainer)
+    deferred = core.ASYNC_CHECKPOINT_STATS["deferred_saves"]
+    owner._run_trainer({}, "Test", 3)
+    owner.trainer.state.global_step = 4
+    owner.tokenizer = MagicMock()
+    owner.should_stop = owner.save_on_stop = True
+    owner._finalize_training(str(tmp_path / "run"))
+
+    assert core.ASYNC_CHECKPOINT_STATS["deferred_saves"] - deferred == int(background)
+    for step in (2, 4):
+        folder = tmp_path / "run" / f"checkpoint-{step}"
+        config = json.loads((folder / "adapter_config.json").read_text())
+        assert {k: config.get(k) for k in KEYS} == STAMPS[0], step
+        assert _chat_4bit(folder) is True
 
 
 def test_lora_only_export_of_unstamped_adapter_adds_nothing(tmp_path, monkeypatch):

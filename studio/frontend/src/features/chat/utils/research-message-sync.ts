@@ -3,7 +3,7 @@
 
 import type { MessageRecord } from "../types";
 
-/** Mirrors studio_db._RESEARCH_LINK_KEYS: what marks a message as owned by a research run. */
+/** Mirrors studio_db._RESEARCH_LINK_KEYS. */
 export const RESEARCH_METADATA_KEYS = [
   "researchRunId",
   "researchRun",
@@ -18,7 +18,6 @@ export function hasResearchMetadata(metadata: unknown): boolean {
   return RESEARCH_METADATA_KEYS.some((key) => key in keys);
 }
 
-/** Use stored copies of server-managed research messages, else the backend 409s the autosave. */
 export function reconcileServerManagedMessages(
   records: MessageRecord[],
   stored: MessageRecord[],
@@ -34,7 +33,6 @@ export function reconcileServerManagedMessages(
   return records.map((record) => {
     if (!serverManaged.has(record.id)) return record;
     const stored = storedById.get(record.id);
-    // parentId stays the client's: the stored parent may point at a row this sync prunes.
     return stored ? { ...stored, parentId: record.parentId } : record;
   });
 }

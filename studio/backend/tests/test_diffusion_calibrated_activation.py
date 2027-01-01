@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import types
 
+import re
+
 import pytest
 
 import core.inference.diffusion_memory as dm
@@ -290,7 +292,7 @@ QWEN21_AUTO_INT8 = dict(
     ],
 )
 def test_a_resident_transformer_is_not_demoted_for_the_2048_worst_case(total_gib, used_mib, sizes):
-    # Demoting would upload the whole transformer per 1024 render (~1.7x slower on a capped B200).
+    # Demoting would upload the whole transformer on every 1024 render.
     act = calibrated_image_activation("qwen-image-2.1", max_speed = True)
     total = int(total_gib * GIB)
     card = DeviceMemory("cuda", "cuda", "discrete_vram", total - used_mib, total)
@@ -496,7 +498,7 @@ def _fits(verdict):
     )
 
 
-# ~5980 MiB untiled at the Qwen-Image-2.1 condition weight, under the flat 8192 MiB plan.
+# Untiled references exceed the test's free budget but stay under the flat plan.
 SIX_REFS = dict(width = 512, height = 512, condition_pixels = int(6 * 512 * 512 * 0.32))
 
 
@@ -505,10 +507,18 @@ def test_references_on_a_calibrated_tier_are_checked_against_the_free_budget():
     free = 4_266 + 1_229
     flat = _guard(free, total, calibrated = False, **SIX_REFS)
     assert flat.action != dm.ACTIVATION_REFUSE
-    verdict = _guard(free, total, calibrated = True, **SIX_REFS)
+    assert "fewer input images" not in _guard(free, total, calibrated = True, **SIX_REFS).message
+    free, pixels = 6_600, SIX_REFS["condition_pixels"]
+    prices = lambda w, h, pictures, detail: {"condition_pixels": pixels * pictures // 6}  # noqa: E731
+    advice = dm.RequestAdvice(pictures = 6, prices = prices)
+    verdict = _guard(free, total, calibrated = True, advice = advice, **SIX_REFS)
     assert verdict.action == dm.ACTIVATION_REFUSE
     assert "balanced memory mode" in verdict.message
-    assert "fewer input images" in verdict.message
+    fewer = int(re.search(r"fewer input images \((\d) fits?\)", verdict.message).group(1))
+    for pictures in range(1, 7):
+        asked = {**SIX_REFS, "condition_pixels": pixels * pictures // 6}
+        made = _guard(free, total, calibrated = True, **asked).action != dm.ACTIVATION_REFUSE
+        assert made == (pictures <= fewer), pictures
 
 
 def test_references_on_a_calibrated_tier_run_when_they_fit():
@@ -627,7 +637,6 @@ def _t4_plan(act, mode = None):
 
 
 def test_sdxl_measured_activation_keeps_a_t4_resident():
-    """The flat 8 GiB guess offloaded (and demoted explicit fast) SDXL on a 15 GB card; the measured peak fits."""
     act = calibrated_image_activation("sdxl")
     assert _t4_plan(None).offload_policy == OFFLOAD_MODEL
     assert _t4_plan(None, MEMORY_MODE_FAST).offload_policy == OFFLOAD_MODEL
@@ -642,7 +651,6 @@ def test_sdxl_measured_activation_keeps_a_t4_resident():
 
 
 def test_sdxl_measured_activation_only_ever_adds_the_resident_tier():
-    """Only whole-module offload may become resident (never a group tier); more VRAM never picks a slower tier."""
     act = calibrated_image_activation("sdxl")
     resident_from = None
     for gib in (6, 8, 10, 12, 14, 15, 16, 20, 24, 48):
@@ -659,7 +667,6 @@ def test_sdxl_measured_activation_only_ever_adds_the_resident_tier():
 
 @pytest.mark.parametrize("width, height", [(1024, 1024), (1152, 896), (768, 768)])
 def test_sdxl_controlnet_still_runs_after_the_t4_resident_promotion(monkeypatch, width, height):
-    """Resident SDXL on a T4 must not refuse ControlNet requests that whole-module offload ran."""
     monkeypatch.setattr(dm, "_vram_budget_fraction", lambda: 0.97)
     hint = "sdxl stabilityai/stable-diffusion-xl-base-1.0"
     flat, plan = _t4_plan(None), _t4_plan(calibrated_image_activation("sdxl"))
@@ -692,13 +699,12 @@ def test_controlnet_surcharge_still_applies_to_transformer_families_named_like_s
     )
 
 
-# Real Colab L4 load of Alpha-VLLM/Lumina-Image-2.0 at bf16 (transformer_quant none): the planner inputs it logged.
+# Planner inputs as logged by a real Colab L4 load of Alpha-VLLM/Lumina-Image-2.0 at bf16.
 LUMINA2_BF16 = dict(model_dense_mib = 10_124, companion_dense_mib = 5_149, text_encoder_dense_mib = 4_959)
 LUMINA2_INT8 = dict(LUMINA2_BF16, model_dense_mib = 7_876)
 
 
 def _l4_plan(sizes, act):
-    """A Colab L4 as Studio read it (22_563 MiB total, 20_321 MiB budget): flat bf16 needs 20_364 MiB."""
     return plan_diffusion_memory(
         target = _target(),
         device_memory = DeviceMemory("cuda", "cuda", "discrete_vram", 22_369, 22_563),
@@ -709,7 +715,6 @@ def _l4_plan(sizes, act):
 
 
 def test_lumina_2_measured_activation_keeps_the_int8_transformer_resident_on_16gb():
-    """The flat 8 GiB guess streamed Lumina-2's int8 transformer every step on 16 GB cards; the measured peak fits it."""
     act = calibrated_image_activation("lumina-2")
     flat, plan = _plan(16, LUMINA2_INT8, None), _plan(16, LUMINA2_INT8, act)
     assert flat.offload_policy == OFFLOAD_GROUP and flat.stream_transformer
@@ -719,8 +724,7 @@ def test_lumina_2_measured_activation_keeps_the_int8_transformer_resident_on_16g
 
 
 def test_lumina_2_measured_activation_keeps_int8_resident_on_an_l4():
-    """On a 22.5 GB L4 the flat guess streamed the encoder every render; with an int8 DiT everything now fits. bf16
-    keeps streaming the encoder: the measured first-decode peak leaves it short of resident."""
+    """bf16 keeps streaming the encoder: its measured first-decode peak leaves it short of resident."""
     act = calibrated_image_activation("lumina-2", max_speed = False)
     for sizes in (LUMINA2_BF16, LUMINA2_INT8):
         flat = _l4_plan(sizes, None)
@@ -751,7 +755,7 @@ def _whole_module(
     h2d = 11.0,
     tflops = 76.0,
 ):
-    """``prefer_whole_module_offload`` on ``plan`` with the probe the L4 load logged (11 GiB/s, 76 bf16 TFLOPS)."""
+    """Runs prefer_whole_module_offload with probe defaults that an L4 load logged."""
     monkeypatch.delenv(dm.WHOLE_MODULE_OFFLOAD_ENV, raising = False)
     monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: (h2d, tflops))
     monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda pipe: dense_bf16)
@@ -761,8 +765,7 @@ def _whole_module(
 
 
 def test_lumina_2_bf16_keeps_the_whole_module_offload_the_flat_plan_took(monkeypatch):
-    """16 GiB, plain bf16: the flat streamed plan became whole-module offload; the measured resident-transformer plan
-    (encoder streamed per prompt) was 1% slower per render on an L4, so the same whole-module plan is kept."""
+    """A resident-transformer plan measured slower per render on an L4, so whole-module offload stays."""
     act = calibrated_image_activation("lumina-2", max_speed = False)
     flat, plan = _plan(16, LUMINA2_BF16, None), _plan(16, LUMINA2_BF16, act)
     assert flat.stream_transformer and not plan.stream_transformer
@@ -772,7 +775,6 @@ def test_lumina_2_bf16_keeps_the_whole_module_offload_the_flat_plan_took(monkeyp
     for field in ("stream_transformer", "stream_text_encoders", "vae_tiling", "vae_slicing"):
         assert getattr(kept, field) == getattr(flat_whole, field), field
     assert "calibrated_headroom_mib" not in kept.estimates
-    # int8 (not plain bf16), another family, or a card that streams cheaper: the measured plan stands
     for kw in (dict(dense_bf16 = False), dict(family = "z-image"), dict(h2d = 200.0)):
         pipe, other = _whole_module(monkeypatch, plan, **kw)
         assert other is plan, kw

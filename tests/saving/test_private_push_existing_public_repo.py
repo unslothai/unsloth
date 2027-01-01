@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""create_repo(private=True) leaves an existing public repo public, so a private=True push must stop before
-any upload. Hub calls are mocked: nothing reaches the network."""
+"""create_repo(private=True) leaves an existing public repo public."""
 
 import os
 
@@ -19,7 +18,7 @@ UPLOADS = {"upload_file", "upload_folder", "create_commit", "card_push", "model_
 
 
 class _Hub:
-    """Fake HfApi + create_repo + ModelCard recording every call; `existing` = None means a new repo."""
+    """`existing` = None means a new repo."""
 
     def __init__(self, existing):
         self.existing = existing
@@ -69,6 +68,8 @@ class _Hub:
 
     def create(self, private, exist_ok):
         self.calls.append("create_repo")
+        if self.existing == "error" and not exist_ok:
+            raise OSError("network down")
         if self.existing in (None, "error"):
             self.private_now = bool(private)
             self.existing_after = True
@@ -125,13 +126,15 @@ CASES = [
     (True, None, False),
     (False, "public", False),
     (None, "public", False),
-    (True, "error", False),  # lookup failure keeps the old behaviour
+    (True, "error", True),  # nobody can say that it is private
+    (None, "error", False),
 ]
 
 
 def _check(h, refused, run):
     if refused:
-        with pytest.raises(RuntimeError, match = "already exists and is public"):
+        reason = "did not say whether" if h.existing == "error" else "already exists and is public"
+        with pytest.raises(RuntimeError, match = reason):
             run()
         assert h.uploads() == [], h.calls
     else:
@@ -233,8 +236,7 @@ def test_push_with_mtp_head(hub, monkeypatch, private, existing, refused):
 @pytest.mark.parametrize("fn", ["upload_to_huggingface", "create_huggingface_repo"])
 @pytest.mark.parametrize("private, existing, refused", CASES)
 def test_dataset_names_not_written_to_public_repo(hub, monkeypatch, fn, private, existing, refused):
-    """An existing repo makes create_repo(exist_ok=False) raise; the dataset-name metadata update
-    in that branch must not reach a public repo when private=True was requested."""
+    """The dataset-name metadata update must not reach a public repo when private=True."""
     h = hub(existing)
     monkeypatch.setattr(
         huggingface_hub,
@@ -247,7 +249,7 @@ def test_dataset_names_not_written_to_public_repo(hub, monkeypatch, fn, private,
         _model(h), "u/repo", "t", *extra, private = private, datasets = ["org/private-data"]
     )
     if refused:
-        with pytest.raises(RuntimeError, match = "already exists and is public"):
+        with pytest.raises(RuntimeError, match = "already exists and is public|did not say whether"):
             run()
         assert "metadata_update" not in h.calls, h.calls
     else:

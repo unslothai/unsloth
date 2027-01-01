@@ -1,21 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Keep the block-FP8 MoE experts of an FP8 checkpoint in FP8 on sm80 / sm86 (A100, A10, RTX 30xx).
-
-Below sm89 transformers 5.x sets `dequantize = True` on every FP8 checkpoint, so all FP8 weights are
-expanded to 16-bit at load: the routed experts of Qwen4-35B-A3B-FP8 alone grow from ~32 GB to ~64 GB.
-unsloth_zoo's fused W8A16 grouped GEMM already decodes e4m3 codes in software on sm80 / sm86
-(`moe_fp8_grouped`, exact for every finite code), so frozen FP8 expert stacks can stay FP8 there.
-
-Only checkpoints whose FP8 tensors are all routed-expert weights (or `modules_to_convert` embeddings,
-which transformers' FP8Embedding decodes per looked-up row) qualify: dense FP8Linear layers need FP8
-matmul hardware, so any other FP8 tensor keeps the old whole-model dequantize.
-
-Opt in with UNSLOTH_FP8_EXPERTS_KEEP_SM80=1. It is a memory lever, not a speed one: on an A100 the
-software-decoding kernel is slower than bf16 grouped_mm at small token counts (tiny Qwen4-MoE, 64 experts,
-512 tokens per step: 0.17-0.29 vs 0.145-0.149 s per step, 30% less memory after load), so the default stays the
-16-bit dequantize. Use it when the 16-bit experts would not fit (Qwen4-35B-A3B-FP8: ~64 GB of bf16 experts).
-"""
+"""Below sm89 transformers dequantizes every FP8 checkpoint; this opt-in keeps frozen MoE experts FP8."""
 
 import contextlib
 import contextvars
@@ -55,7 +40,6 @@ def _quant_dict(config):
 
 
 def _fp8_weights_are_experts_only(weight_map, convert = ()):
-    """True when every block-scaled FP8 weight in the checkpoint index is a routed expert (or a listed embedding)."""
     if not isinstance(weight_map, dict):
         return False
     convert = tuple(c for c in (convert or ()) if isinstance(c, str) and c)
@@ -88,11 +72,10 @@ def fp8_experts_stay_fp8_below_sm89(
     load_in_16bit = False,
     dequantize = False,
 ):
-    """Whether this FP8 checkpoint's experts can stay FP8 on the current sm80 / sm86 GPU."""
     try:
         if not _env_on(_ENV):
             return False
-        # load_in_16bit / dequantize ask for 16-bit weights; a caller's quantization_config replaces the checkpoint's.
+        # load_in_16bit / dequantize ask for 16-bit weights; quantization_config replaces the checkpoint's.
         if (
             load_in_4bit
             or load_in_8bit
@@ -138,7 +121,6 @@ def fp8_experts_stay_fp8_below_sm89(
 
 @contextlib.contextmanager
 def keep_fp8_experts_below_sm89(active):
-    """While active, transformers' FP8 quantizer keeps a pre-quantized checkpoint FP8 below sm89."""
     if not active:
         yield
         return

@@ -22,12 +22,12 @@ test("only the bare /skills command matches", () => {
   }
 });
 
-test("the composer opens the Apps & Skills page instead of sending /skills", () => {
+test("the composer opens the Apps, MCP & Skills page instead of sending /skills", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const submit = thread.slice(
     thread.indexOf("const handleSubmit = useCallback("),
   );
-  // An attachment, staged audio clip or still-reading drop means a message to send.
+  // Attachments or pending audio mean the text is a message to send.
   const intercept = submit.search(
     /!hasAttachments &&\s*!hasPendingAudio &&\s*!hasMaterializingAttachments &&\s*isSkillsCommand\(composerText\)/,
   );

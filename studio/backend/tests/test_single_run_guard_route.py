@@ -239,9 +239,11 @@ def test_the_real_engine_reports_idle_and_a_finished_render_holds_no_persist_wai
     assert engine.generation_holder() is None
     cancel = threading.Event()
     waits, real_wait = [], threading.Condition.wait
+    owner = threading.get_ident()
 
     def counted(self, *a, **k):
-        waits.append(1)
+        if threading.get_ident() == owner:
+            waits.append(1)
         return real_wait(self, *a, **k)
 
     # A lone render never waits for its turn; counting waits holds where a 0.1 s clock bound flakes under -n 4.

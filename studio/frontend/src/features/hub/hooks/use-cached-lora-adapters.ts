@@ -8,12 +8,11 @@ import {
 } from "../inventory/api";
 import { useInventoryVersion } from "../stores/inventory-events";
 
-/** Adapter GGUFs downloaded from the Hub; empty until the scan answers, or if it fails. */
 export function useCachedLoraAdapters(): readonly CachedLoraAdapter[] {
   const inventoryVersion = useInventoryVersion();
   const [adapters, setAdapters] = useState<readonly CachedLoraAdapter[]>([]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed inventory must be read again
+  // biome-ignore lint: re-read it
   useEffect(() => {
     let cancelled = false;
     listCachedLoraAdapters()

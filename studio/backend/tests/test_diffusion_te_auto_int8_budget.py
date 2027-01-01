@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An automatic int8 text-encoder pick is budgeted at its hosted int8 ConvRot file, not the fp8 ceiling.
-
-The auto pick loads the int8 file or the dense encoder, never the fp8 file (``te_prequant_sources`` drops it), so
-``TE_PREQUANT_BUDGET_SCALE`` (the fp8 files' 0.65 ceiling) over-stated every auto load on CUDA. The Studio picker
-sizes the same file (model-catalog.ts ``autoQuantTextEncoderGb``), so the two now agree.
-"""
-
 from __future__ import annotations
 
 import types
@@ -22,7 +15,7 @@ from core.inference.diffusion_precision import resolve_te_quant_request  # noqa:
 
 CUDA_BF16 = types.SimpleNamespace(device = "cuda", dtype = torch.bfloat16)
 
-# family -> (bf16 encoder bytes, hosted int8 ConvRot file bytes), from the Hub listing of the family's FP8 repo.
+# (bf16 encoder bytes, int8 ConvRot file bytes), from the Hub.
 _HOSTED_INT8 = {
     "flux.3-klein": (8_875_719_344, 5_247_076_320),
     "flux.3-klein-base": (8_875_719_344, 5_247_076_320),
@@ -63,13 +56,13 @@ def test_auto_int8_budgets_the_int8_file(name, cuda_env):
     assert scale == tpq.te_int8_convrot_budget_scale(fam)
     assert scale < tpq.TE_PREQUANT_BUDGET_SCALE
     dense, hosted = _HOSTED_INT8[name]
-    # Never below the file it loads: an under-estimate lets an oversized load through.
+    # An under-estimate lets an oversized load through.
     assert scale >= hosted / dense
 
 
 @pytest.mark.parametrize("name", sorted(_HOSTED_INT8))
 def test_explicit_int8_keeps_the_fp8_fallback_budget(name, cuda_env):
-    # An explicit int8 may fall back to the fp8 file, so it keeps the fp8 ceiling.
+    # Explicit int8 may fall back to fp8, so keeps the fp8 ceiling.
     fam = _fam(name)
     scale = tpq.te_prequant_budget_scale(
         fam, te_quant_mode = "int8", target = cuda_env, base = fam.base_repo
@@ -88,7 +81,7 @@ def test_auto_fp8_pick_is_unchanged(cuda_env):
         fam, te_quant_mode = mode, target = cuda_env, base = fam.base_repo
     )
     assert explicit == tpq.TE_PREQUANT_BUDGET_SCALE
-    # Only the CLIP-L sibling stays dense; the hosted T5 share is still priced at the fp8 ceiling.
+    # Only CLIP-L stays dense; T5 is priced at the fp8 ceiling.
     assert tpq.TE_PREQUANT_BUDGET_SCALE < scale < 1.0
 
 
@@ -121,7 +114,6 @@ def test_the_uncached_precast_price_of_an_auto_int8_pick_is_the_int8_file(cuda_e
     assert explicit == int(encoders * 1000**3 * tpq.TE_PREQUANT_BUDGET_SCALE) // (1024 * 1024)
 
 
-# Hosted int8 ConvRot file bytes of every automatic int8 pick, from the Hub listing of the family's FP8 repo.
 _AUTO_INT8_FILE_BYTES = {
     "qwen-image": 8_974_915_168,
     "qwen-image-edit": 8_974_915_168,
@@ -142,7 +134,6 @@ def test_every_auto_int8_family_is_listed():
 
 @pytest.mark.parametrize("name", sorted(_AUTO_INT8_FILE_BYTES))
 def test_the_auto_int8_budget_covers_the_file_and_dense_siblings(name, cuda_env):
-    # table bf16 term * scale must cover the int8 file plus dense siblings, or an oversized load slips through.
     from core.inference.diffusion_auto_policy import family_bf16_components_gb
 
     fam = _fam(name)

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An explicit bf16 load stays bf16 on an XPU without native bf16, so the notebook idiom
-`fp16 = not is_bfloat16_supported()` asks float16 for a bfloat16 model: follow the model."""
-
 import pytest
 import torch
 
@@ -29,7 +26,6 @@ def test_other_devices_still_refuse_fp16_on_a_bf16_model(device_type):
 
 
 def test_native_bf16_xpu_still_refuses_an_explicit_fp16():
-    # With native bf16 the idiom asks bf16, so fp16 here is the caller's own conflicting choice.
     with pytest.raises(TypeError, match = "bfloat16 precision but you want to use float16"):
         _run(torch.bfloat16, bf16_supported = True, fp16 = True, device_type = "xpu")
 
@@ -49,7 +45,7 @@ def test_xpu_forced_float32_still_wins():
 
 
 def test_xpu_flag_alone_does_not_force_an_unstamped_model():
-    # UNSLOTH_FORCE_FLOAT32 is process wide: a model Unsloth did not load (no stamp) keeps the precision asked for.
+    # UNSLOTH_FORCE_FLOAT32 is process wide; an unstamped model keeps the precision asked for.
     args, env = _run(
         torch.bfloat16,
         bf16_supported = False,

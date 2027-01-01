@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ModelEntry, modelInfo } from "@huggingface/hub";
+import { modelInfo } from "@/lib/hf-hub-client";
+import type { ModelEntry } from "@huggingface/hub";
 
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
@@ -10,7 +11,8 @@ import { fingerprintToken } from "./token-fingerprint";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 256;
-const MAX_CONCURRENT = 3;
+// The Train picker's first row waits for all 15 pinned model lookups.
+const MAX_CONCURRENT = 8;
 type CachedAdditionalField =
   | "safetensors"
   | "tags"
@@ -26,7 +28,7 @@ const DEFAULT_FIELDS: CachedAdditionalField[] = [
   "config",
   "createdAt",
   "downloadsAllTime",
-  // The API and SDK support gguf; the SDK's expandable-field type omits it.
+  // The SDK's expandable-field type omits gguf.
   "gguf" as CachedAdditionalField,
 ];
 

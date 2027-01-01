@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Trainers decide forced float32 from the model they train, never from UNSLOTH_FORCE_FLOAT32.
-
-Every Unsloth load stamps `_unsloth_forced_float32`, but the flag stays at "1" after an fp16 Gemma 3 load, so a
-model loaded later without Unsloth used to train with the forced float32 switches: no fp16 / bf16, and a forced
-GradScaler. The stamp is looked up through the wrappers a trainer sees (PeftModel, SentenceTransformer, DDP)."""
+"""Forced float32 comes from the trained model's stamp, never from UNSLOTH_FORCE_FLOAT32."""
 
 import types
 
@@ -17,8 +13,6 @@ from unsloth.models._utils import _unsloth_forced_float32_grad_scaler
 
 
 class _Transformer(nn.Module):
-    """sentence_transformers.models.Transformer keeps the HF model at `auto_model`."""
-
     def __init__(self, inner):
         super().__init__()
         self.auto_model = inner
@@ -84,7 +78,6 @@ def _accelerator():
 
 
 def test_an_unstamped_model_gets_no_forced_grad_scaler(monkeypatch):
-    """fp16 frozen weights + fp32 trainable ones under UNSLOTH_FORCE_FLOAT32 = 1, but Unsloth never loaded it."""
     monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
     model = _lora_like(None)
     accelerator = _accelerator()

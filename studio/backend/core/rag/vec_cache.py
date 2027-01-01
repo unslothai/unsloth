@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-memory per-scope float32 matrices answering dense KNN exactly, in place of vec0's scalar scan; scopes of
-``RAG_VEC_ANN_MIN_ROWS`` or more get a saved, memory-mapped HNSW index (``vec_ann``) instead.
-
-SQLite stays authoritative: triggers bump ``rag_vec_epoch`` for a scope in the same transaction as any write that
-can change its vectors, and an entry answers only a reader whose snapshot shows the epoch the entry was built at.
-Anything else (miss, stale, over budget, no numpy / usearch, any error) returns None and the caller scans vec0."""
+"""In-memory KNN cache (HNSW from RAG_VEC_ANN_MIN_ROWS rows); answers only at reader's epoch, else scan vec0."""
 
 from __future__ import annotations
 
@@ -16,7 +11,10 @@ import os
 import sqlite3
 import threading
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
+
+from utils.process_lifetime import forks_wait
 
 from . import hnsw_runtime, vec_ann
 
@@ -45,14 +43,12 @@ def _budget() -> int:
         return 0
 
 
-# Rows per matvec: per-query scratch stays O(block) however large the scope.
 _BLOCK = 32768
 _FETCH = 4096
 
 
 class _Store:
-    """Growable unit-row float32 matrix + rowids + chunk ids. Successive entries of one scope share it: an
-    entry reads only its first ``n`` rows and appends write past every published ``n``."""
+    """Entries of one scope share it: each reads its first n rows; appends write past every published n."""
 
     __slots__ = ("mat", "rowids", "ids")
 
@@ -63,7 +59,6 @@ class _Store:
         self.ids = np.empty(cap, dtype = object)
 
     def grown(self, np, n: int, need: int) -> "_Store":
-        """Self if ``need`` rows fit, else a copy of the first ``n`` rows with geometric headroom."""
         cap = len(self.rowids)
         if need <= cap:
             return self
@@ -74,7 +69,6 @@ class _Store:
         return new
 
     def write(self, np, n: int, rows, rowids, ids) -> int:
-        """Normalise ``rows`` (float32, writable) in place and store the scorable ones at ``n``; returns the new n."""
         valid = _normalise(np, rows)
         keep = np.flatnonzero(valid)
         k = len(keep)
@@ -93,7 +87,7 @@ class _Store:
 
 
 def _normalise(np, rows):
-    """Unit rows in place; mask of the rows vec0 can score (it answers NULL for NaN / inf / zero rows)."""
+    """vec0 answers NULL for NaN, inf and zero rows, so the mask drops them."""
     with np.errstate(all = "ignore"):
         norms = np.sqrt(np.einsum("ij,ij->i", rows, rows))
         valid = np.isfinite(norms) & (norms > 0)
@@ -111,7 +105,7 @@ class _Entry:
 
 @dataclass(frozen = True)
 class _AnnEntry:
-    """``epoch`` = (scope epoch, global epoch, newest chunks.rowid covered by index + delta)."""
+    """epoch = (scope epoch, global epoch, newest chunks.rowid covered by index + delta)."""
 
     epoch: tuple
     ann: object
@@ -125,7 +119,7 @@ _too_big: dict[tuple, int] = {}
 # A failed HNSW build is never retried at the same epoch (it takes minutes).
 _ann_failed: dict[tuple, tuple] = {}
 _awaiting_ann: set[tuple] = set()
-# Pair landed mid-build: _schedule drops a key that is building, so the worker reschedules it after.
+# Keys whose pair landed mid-build: _schedule drops a building key, so the worker reschedules it afterwards.
 _promote_after_build: set[tuple] = set()
 _bytes = 0
 _lock = threading.Lock()
@@ -145,7 +139,7 @@ def _key(db_file: str, scope: str, dim: int) -> tuple:
 
 
 def read_epoch(conn: sqlite3.Connection, scope: str) -> tuple | None:
-    """(scope epoch, global epoch, newest chunk rowid in the scope): equal tuples mean equal vectors."""
+    """(scope epoch, global epoch, newest chunk rowid): equal tuples mean equal vectors."""
     try:
         return tuple(
             conn.execute(
@@ -164,7 +158,7 @@ def _publish(
     entry: _Entry | None,
     expect: tuple | None = None,
 ) -> None:
-    """Under _lock. ``expect``: replace only while the current entry is still at that epoch."""
+    """Caller holds _lock. expect: replace only while the entry is still at that epoch."""
     global _bytes
     old = _entries.get(key)
     if expect is not None and (old is None or old.epoch != expect):
@@ -175,7 +169,7 @@ def _publish(
     if entry is None:
         return
     if entry.nbytes > _budget():
-        # A scope that outgrew the exact cache through appends moves to HNSW now, not at its next write.
+        # A scope that outgrows the exact cache by appends moves to HNSW now, not at its next write.
         if entry.n >= _ann_min_rows() and ann_wanted() and key not in _building:
             _schedule(key)
         else:
@@ -189,8 +183,7 @@ def _publish(
 
 
 def search(conn, db_file: str, scope: str, vector, fetch: int):
-    """(rows, cap, complete) from the cache at this snapshot's epoch, else None (and a build is queued).
-    ``complete``: rows already hold every vector in the scope, so no wider search can add one."""
+    """Returns (rows, cap, complete) or None; complete: rows hold every scope vector, so widening adds none."""
     if not enabled():
         return None
     np = _np()
@@ -210,7 +203,7 @@ def search(conn, db_file: str, scope: str, vector, fetch: int):
                 retry_fetch = key in _awaiting_ann
             else:
                 entry = None
-                # ANN answers only at the reader's exact epoch: rows added elsewhere are not in its delta yet.
+                # ANN needs the reader's exact epoch: rows added elsewhere are not in its delta.
                 if ann is None or ann.epoch != epoch:
                     ann = None
                     if _too_big.get(key) != epoch and _ann_failed.get(key) != epoch:
@@ -233,7 +226,6 @@ def search(conn, db_file: str, scope: str, vector, fetch: int):
 
 
 def _top(np, scores, f: int):
-    """Indices of the ``f`` largest scores, unordered."""
     m = len(scores)
     return np.argpartition(scores, m - f)[m - f :] if f < m else np.arange(m)
 
@@ -248,24 +240,25 @@ def _search_entry(np, entry: _Entry, vector, fetch: int):
     store = entry.store
     f = min(int(fetch), n)
     if n <= _BLOCK:
-        scores = store.mat[:n] @ q
+        with forks_wait():
+            scores = store.mat[:n] @ q
         idx = _top(np, scores, f)
         best = scores[idx]
     else:
         buf = np.empty(_BLOCK, dtype = np.float32)
         idx = np.empty(0, dtype = np.int64)
         best = np.empty(0, dtype = np.float32)
-        # Running top-f: scratch is O(block + fetch), not O(scope).
         for s0 in range(0, n, _BLOCK):
             out = buf[: min(n, s0 + _BLOCK) - s0]
-            np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
+            with forks_wait():
+                np.matmul(store.mat[s0 : s0 + len(out)], q, out = out)
             part = _top(np, out, min(f, len(out)))
             idx = np.concatenate([idx, part + s0])
             best = np.concatenate([best, out[part]])
             if len(best) > f:
                 keep = _top(np, best, f)
                 idx, best = idx[keep], best[keep]
-    # Same order vec0 gives: distance ascending, ties by rowid.
+    # Same order as vec0: distance ascending, ties by rowid.
     order = np.lexsort((store.rowids[idx], -best))
     ids = store.ids
     return [(ids[i], 1.0 - float(s)) for i, s in zip(idx[order], best[order])], n, f >= n
@@ -290,12 +283,11 @@ def _ann_min_rows() -> int:
 
 
 def _ann_threads() -> int:
-    # usearch 2.26 strands a few nodes (unreachable at any k) when inserting in parallel: build on one thread.
+    # usearch 2.26 strands nodes on parallel insert, so build on one thread.
     return 1
 
 
 def _search_ann(conn, np, entry: _AnnEntry, vector, fetch: int):
-    """HNSW candidates (+ exact delta), keys resolved to chunk ids in the reader's own snapshot."""
     ann = entry.ann
     cap = min(ann.size, _ANN_MAX_FETCH)
     q = np.array(vector, dtype = np.float32)
@@ -319,7 +311,7 @@ _ID_BATCH = 900
 
 
 def _note_ann_append(np, key, before, after, appended, chunk_rowids, rows) -> None:
-    """Under _lock. Rows a committed pure append added join the exact delta; anything else drops the entry."""
+    """Caller holds _lock."""
     entry = _ann.get(key)
     if entry is None:
         return
@@ -339,7 +331,6 @@ def _note_ann_append(np, key, before, after, appended, chunk_rowids, rows) -> No
 
 
 def _delta_limit(n: int) -> int:
-    """Most exact delta rows kept beside an index of ``n`` rows before it is rebuilt."""
     return max(20000, n // 20)
 
 
@@ -354,8 +345,7 @@ def note_append(
     vectors,
     chunk_rowids = None,
 ) -> None:
-    """After a committed pure append: extend the entry iff this writer's rows are the only change since
-    ``before``. ``appended``: chunks rows in the scope newer than before's max rowid, read under the write lock."""
+    """Call after a committed pure append; appended: scope chunks past before's max rowid, read under write lock."""
     if not enabled() or before is None or after is None or not rowids:
         return
     np = _np()
@@ -464,7 +454,6 @@ def _build(key: tuple) -> None:
             with _lock:
                 _too_big[key] = epoch
             return
-        # Streamed into one preallocated matrix: peak is the matrix plus one fetch block.
         store = _Store(np, count, dim)
         n = 0
         cur = conn.execute(
@@ -511,7 +500,6 @@ def _ann_prefix(key: tuple) -> str:
 
 
 def _saved_generations(key: tuple) -> list[tuple[tuple, str]]:
-    """[((scope epoch, global epoch, max rowid), base)] of this scope's generations on disk."""
     d, prefix = _ann_dir(key[0]), _ann_prefix(key)
     out = []
     try:
@@ -530,7 +518,6 @@ def _saved_generations(key: tuple) -> list[tuple[tuple, str]]:
 
 
 def _delta_since(np, conn, scope: str, dim: int, after_rowid: int):
-    """(keys, unit rows) of the scope's chunks newer than ``after_rowid``: one vec0 partition scan."""
     wanted = dict(
         conn.execute(
             "SELECT id, rowid FROM chunks WHERE scope=? AND rowid > ?", (scope, after_rowid)
@@ -550,7 +537,6 @@ def _delta_since(np, conn, scope: str, dim: int, after_rowid: int):
 
 
 def _build_ann(np, conn, key: tuple, epoch: tuple) -> None:
-    """In ``conn``'s read snapshot: reuse a saved generation at this epoch (catching up appends) or build one."""
     _, _, scope, dim = key
     saved = [(e, b) for e, b in _saved_generations(key) if e[:2] == epoch[:2] and e[2] <= epoch[2]]
     loaded = None
@@ -560,7 +546,7 @@ def _build_ann(np, conn, key: tuple, epoch: tuple) -> None:
             break
     if loaded is not None:
         index, meta = loaded
-        # Counted before any vector is read: a large catch-up goes straight to the streamed rebuild.
+        # Count before reading vectors: a large catch-up goes straight to the streamed rebuild.
         newer = conn.execute(
             "SELECT count(*) FROM chunks WHERE scope=? AND rowid > ?", (scope, e[2])
         ).fetchone()[0]
@@ -581,6 +567,9 @@ def _build_ann(np, conn, key: tuple, epoch: tuple) -> None:
         blk = np.frombuffer(b"".join(r[1] for r in rows), dtype = np.float32).reshape(len(rows), dim)
         vec_ann.add(np, index, [r[0] for r in rows], blk, _ann_threads())
     conn.rollback()
+    # fsync the WAL (a checkpoint may skip it): after a power cut the index must not be ahead of rag.db.
+    with suppress(FileNotFoundError), open(key[0] + "-wal", "r+b") as wal:
+        os.fsync(wal.fileno())
     os.makedirs(_ann_dir(key[0]), exist_ok = True)
     base = os.path.join(_ann_dir(key[0]), f"{_ann_prefix(key)}-{epoch[0]}-{epoch[1]}-{epoch[2]}")
     meta = {"dim": dim, "n": len(index), "epoch": list(epoch), "scope": scope}
@@ -600,7 +589,6 @@ def _publish_ann(key: tuple, entry: _AnnEntry) -> None:
     with _lock:
         _ann[key] = entry
         _ann.move_to_end(key)
-        # A scope with HNSW keeps no exact entry.
         old = _entries.get(key)
         if old is not None and old.epoch == entry.epoch:
             _publish(key, None)
@@ -610,15 +598,13 @@ def _publish_ann(key: tuple, entry: _AnnEntry) -> None:
     _stale_files.update(_enforce_disk_cap(_ann_dir(key[0]), key))
     with _lock:
         keep = {e.base for e in _ann.values()}
-    # Windows refuses to delete a file still mapped by a reader: retried at the next publish.
+    # Windows cannot delete a still-mapped file; retried at the next publish.
     for base in list(_stale_files):
         if base not in keep and vec_ann.remove_files(base):
             _stale_files.discard(base)
 
 
 def _enforce_disk_cap(d: str, newest: tuple) -> list[str]:
-    """Bases to delete so ``d`` fits ``RAG_VEC_ANN_DISK_MB`` (default 4096): unpublished files oldest first, then
-    least recently used published scopes (evicted from ``_ann``), never ``newest``."""
     try:
         cap = float(os.environ.get("RAG_VEC_ANN_DISK_MB", "4096")) * 2**20
         sizes = {
@@ -657,7 +643,6 @@ def _avg_id(store: _Store, n: int) -> int:
 
 
 def drain(timeout: float = 30.0) -> bool:
-    """Wait for queued builds; for tests and benchmarks."""
     with _lock:
         return _cond.wait_for(lambda: not _pending and not _busy, timeout)
 

@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The dequant cache on torchao weight-only int8 bases: bit-identical to torchao's own forward and backward, inside
-its budget, released on lend, and off where it cannot be proven exact.
-
-CPU only: bf16 autocast on CPU drives the same code as CUDA autocast."""
-
 import os
 import sys
 from pathlib import Path
@@ -22,7 +17,11 @@ if str(_BACKEND) not in sys.path:
 
 from peft import LoraConfig, inject_adapter_in_model  # noqa: E402
 
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 from core.training import diffusion_lora_fast as fl  # noqa: E402
+
+# peft imports a class torchao 0.18 removed.
+install_peft_torchao_dispatch_guard()
 
 BF16 = torch.bfloat16
 
@@ -108,7 +107,7 @@ def test_int8_parts_reads_torchao_weight_only_layouts():
 def test_int8_cache_is_bit_identical_to_torchao_forward_and_backward():
     x = _x()
     ref = _model()
-    fl.install_fast_lora(ref)  # fast LoRA alone: torchao runs every int8 call (main's int8 path)
+    fl.install_fast_lora(ref)  # Fast LoRA alone leaves every int8 call to torchao.
     want = _run(ref, x)
 
     model = _model()
@@ -129,7 +128,7 @@ def test_int8_cache_respects_its_budget_and_stays_exact():
     want = _run(ref, x)
 
     model = _model()
-    one = 96 * 64 * 2  # q (96 x 64) in bf16; o is 64 x 96, ff 64 x 64
+    one = 96 * 64 * 2  # bytes of q (96 x 64) in bf16
     cache = fl.Nf4DequantCache(budget = one)
     fl.install_fast_lora(model, cache, int8 = True)
     got = _run(model, x)
@@ -201,7 +200,7 @@ def test_lend_releases_int8_entries_and_return_regrows():
     rep = handler("lend")
     assert rep["freed_gib"] == round(held / fl.GIB, 3) and cache.used == 0 and cache.lent
     _run(model, _x(), steps = 1)
-    assert not cache.entries  # lent: nothing refills
+    assert not cache.entries
     handler("return")
     cache.budget = 1 << 30
     _run(model, _x(), steps = 1)
@@ -245,14 +244,13 @@ def test_dequant_cache_wanted_for_int8(monkeypatch):
     assert not dit._dequant_cache_wanted(False, "xpu", False, int8_base = True)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_DEQUANT_CACHE", "0")
     assert not dit._dequant_cache_wanted(False, "cuda", False, int8_base = True)
-    # The int8 switch leaves nf4 alone; the shared switch turns both off.
     assert dit._dequant_cache_wanted(True, "cuda", False)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_DEQUANT_CACHE", "0")
     assert not dit._dequant_cache_wanted(True, "cuda", False)
 
 
 def test_int8_entries_yield_to_the_checkpointing_reserve():
-    """#18416's joint step-1 plan: kept activations take their room first and int8 entries are evicted to fit."""
+    """Kept activations take their room first; int8 entries are evicted to fit."""
     x = _x()
     ref = _model()
     fl.install_fast_lora(ref)
@@ -265,7 +263,7 @@ def test_int8_entries_yield_to_the_checkpointing_reserve():
     fl.install_fast_lora(model, cache, int8 = True)
     _run(model, x, steps = 1)
     assert cache.used == all_three
-    # The checkpointing plan keeps activations worth one 96 x 64 entry (less the cache's usual share).
+    # The plan's activations are worth one 96 x 64 entry, less the cache's usual share.
     evicted = cache.reserve(int(96 * 64 * 2 / fl._BUDGET_FRAC) + 1, from_plan = True)
     assert evicted > 0 and cache.used <= cache.budget < all_three
     got = _run(model, x)

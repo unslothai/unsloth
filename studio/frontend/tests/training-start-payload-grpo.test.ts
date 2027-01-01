@@ -24,6 +24,7 @@ const { serializeConfigToYaml } = await import(
 );
 const {
   isGrpoSupported,
+  isTextDataset,
   parseBackendTrainingMethod,
   toBackendTrainingType,
 } = await import("../src/features/training/lib/training-methods.ts");
@@ -236,10 +237,15 @@ test("validation refuses GRPO settings the backend would refuse", () => {
     errorFor({ contextLength: 256 }),
     "studio.training.validation.grpoCompletionLength",
   );
-  assert.equal(
-    errorFor({ modelType: "vision", isVisionModel: true }),
-    "studio.training.validation.grpoTextOnly",
-  );
+  const vision = { modelType: "vision", isVisionModel: true } as const;
+  assert.equal(errorFor(vision), null);
+  assert.equal(errorFor({ ...vision, isAudioModel: true, isDatasetImage: false }), null);
+  for (const dataset of [{ isDatasetImage: true }, { isDatasetAudio: true }]) {
+    assert.equal(
+      errorFor({ ...vision, ...dataset }),
+      "studio.training.validation.grpoTextOnly",
+    );
+  }
   assert.equal(
     errorFor({ datasetStreaming: true, maxSteps: 10 }),
     "studio.training.validation.grpoTextOnly",
@@ -247,14 +253,26 @@ test("validation refuses GRPO settings the backend would refuse", () => {
   assert.notEqual(errorFor({}, "mac"), null);
 });
 
-test("GRPO is offered for text models on a GPU only", () => {
+test("GRPO is offered for text and vision models on a GPU only", () => {
   assert.equal(isGrpoSupported("text", "cuda"), true);
   assert.equal(isGrpoSupported(null, undefined), true);
-  for (const modelType of ["vision", "audio", "embeddings", "decision"] as const) {
+  for (const modelType of ["audio", "embeddings", "decision"] as const) {
     assert.equal(isGrpoSupported(modelType, "cuda"), false, modelType);
   }
   assert.equal(isGrpoSupported("text", "mac"), false);
-  assert.equal(isGrpoSupported("text", "cuda", { isVisionModel: true }), false);
+  assert.equal(isGrpoSupported("vision", "mac", { isVisionModel: true }), false);
+  assert.equal(isGrpoSupported("vision", "cuda", { isVisionModel: true }), true);
+  // Gemma 4 E2B reads images and audio; a speech model reads audio only.
+  assert.equal(isGrpoSupported("vision", "cuda", { isVisionModel: true, isAudioModel: true }), true);
+  assert.equal(isGrpoSupported("text", "cuda", { isAudioModel: true }), false);
+});
+
+test("only a dataset known to have images or audio is refused", () => {
+  const dataset = { isDatasetImage: null, isDatasetAudio: false };
+  assert.equal(isTextDataset(dataset), true);
+  assert.equal(isTextDataset({ ...dataset, isDatasetImage: false }), true);
+  assert.equal(isTextDataset({ ...dataset, isDatasetImage: true }), false);
+  assert.equal(isTextDataset({ ...dataset, isDatasetAudio: true }), false);
 });
 
 test("history reads a stored GRPO run back as GRPO", () => {

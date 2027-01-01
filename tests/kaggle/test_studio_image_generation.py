@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A flat frame is a valid PNG, so the verdict is read off the downloaded file, not the record."""
-
 from __future__ import annotations
 
 import ast
@@ -43,7 +41,6 @@ def _png(width: int, height: int, payload: bytes) -> bytes:
 
 
 def test_the_assertion_exists_and_is_off_by_default():
-    """Off by default: it pulls a diffusion checkpoint the rest of the payload does not need."""
     assert _body()
     assert "self.assert_image_generation()" in _body("execute")
     assert '"--image-generation",' in SRC
@@ -57,14 +54,13 @@ def test_the_run_is_the_smallest_the_schema_allows():
 
 
 def test_the_size_is_read_from_the_file_and_not_from_the_record():
-    """The gallery record repeats the request, so read the size from the PNG IHDR bytes."""
+    """The gallery record echoes the request, so read size from the PNG IHDR."""
     body = _body()
     assert 'int.from_bytes(png[16:20], "big")' in body
     assert 'int.from_bytes(png[20:24], "big")' in body
 
 
 def test_the_ihdr_offsets_are_right():
-    """Off-by-four IHDR offsets read a plausible size, so check them on a PNG built here."""
     blob = _png(256, 256, zlib.compress(b"\x00" * 16))
     assert int.from_bytes(blob[16:20], "big") == 256
     assert int.from_bytes(blob[20:24], "big") == 256
@@ -74,7 +70,7 @@ def test_the_ihdr_offsets_are_right():
 
 
 def test_a_flat_image_is_a_failure():
-    """Unloaded weights yield a flat frame that passes other rules, so flat images must fail."""
+    """Unloaded weights yield a flat frame that passes other rules."""
     func = _func("assert_image_generation")
     assert any(
         isinstance(n, ast.If) and ast.unparse(n.test) == "flat" for n in ast.walk(func)
@@ -90,15 +86,13 @@ def test_the_png_magic_is_checked():
 
 
 def test_the_bytes_are_fetched_raw_rather_than_through_the_json_client():
-    """`Studio.request` decodes to utf-8, which corrupts the bytes this whole
-    assertion is about."""
+    """Studio.request decodes to utf-8, which corrupts image bytes."""
     body = _body()
     assert "urllib.request.urlopen" in body
     assert "self.studio.get(" not in body.split("gallery/{image_id}/file")[0][-400:]
 
 
 def test_the_pipeline_is_unloaded_in_a_finally():
-    """Unload the diffusion pipeline in a finally, or it keeps the T4 from whatever runs next."""
     func = _func("assert_image_generation")
     finals = "\n".join(
         ast.unparse(n) for t in ast.walk(func) if isinstance(t, ast.Try) for n in t.finalbody
@@ -117,7 +111,7 @@ def test_a_load_or_generate_error_is_a_failure_rather_than_a_skip():
 
 
 def test_it_runs_while_the_server_is_still_up():
-    """Image generation must run before the UI phase, which stops the server for good."""
+    """The UI phase stops the server for good."""
     run = _body("execute")
     image_at = run.index("self.assert_image_generation()")
     ui_at = run.index("self.assert_chat_ui()")
@@ -128,7 +122,6 @@ def test_it_runs_while_the_server_is_still_up():
 
 
 def test_the_load_is_WAITED_ON_rather_than_assumed_synchronous():
-    """images/load only accepts the request, so wait on images/status for loaded before generating."""
     body = _body()
     assert "/api/inference/images/status" in body
     assert "/api/inference/images/load-progress" in body
@@ -142,7 +135,6 @@ def test_the_load_is_WAITED_ON_rather_than_assumed_synchronous():
 
 
 def test_a_load_that_never_finishes_fails_rather_than_generating_anyway():
-    """Generating after the deadline reports a 409 under the wrong component's name."""
     func = _func("assert_image_generation")
     src = ast.get_source_segment(SRC, func) or ""
     marker = "never reported loaded within"

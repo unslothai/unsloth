@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Explicit XPU GPU ids at the driver's default hierarchy: Arc / Flex cards and Intel iGPUs have one
-tile per root, so FLAT and COMPOSITE enumerate the same devices. Fake sysfs trees only."""
-
 from __future__ import annotations
 
 import os
@@ -50,7 +47,7 @@ def sysfs(tmp_path, monkeypatch):
         (
             [("00:02.0", "0x8086", "0xa780"), ("03:00.0", "0x8086", "0xe211")],
             True,
-        ),  # UHD 770 + Pro B60
+        ),
         ([("03:00.0", "0x8086", "0x56a0"), ("01:00.0", "0x10de", "0x2684")], True),  # A770 + NVIDIA
         (
             [("00:03.0", None, None), ("03:00.0", "0x8086", "0x56c0")],
@@ -104,7 +101,7 @@ def test_multi_tile_ids_are_allowlisted_pvc():
     "var", ["ONEAPI_DEVICE_SELECTOR", "SYCL_DEVICE_FILTER", "SYCL_DEVICE_ALLOWLIST"]
 )
 def test_a_sycl_device_filter_keeps_ordinals_relative(monkeypatch, var):
-    """The filter re-indexes torch's devices, so ordinal 0 need not be root 0."""
+    """A SYCL filter re-indexes devices: ordinal 0 need not be root 0."""
     monkeypatch.delenv("ZE_FLAT_DEVICE_HIERARCHY", raising = False)
     monkeypatch.setattr(hw, "_intel_xpu_single_tile_host", lambda: True)
     monkeypatch.setenv(var, "level_zero:1")

@@ -44,9 +44,7 @@ test("every API example section has a platform toggle that follows the user's ma
   ]) {
     const src = readSrc(`features/settings/components/${name}.tsx`);
     assert.match(src, /const \[os, setOs\] = useExampleOs\(base\);/, name);
-    // the code box draws the Platform row, under the Language pills
     assert.match(src, /os=\{os\}\s*onOsChange=\{setOs\}/, name);
-    // no section hides the toggle behind its curl pick any more
     assert.doesNotMatch(src, /lang === "curl" \? \(\s*<div/, name);
     assert.match(
       src,
@@ -59,22 +57,18 @@ test("every API example section has a platform toggle that follows the user's ma
       name,
     );
   }
-  // one header row, no divider: the choices, then Platform pushed to its end
   assert.match(
     parts,
     /<div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-2 pt-1\.5">\s*\{pills\}\s*<div className="ml-auto">\s*<PlatformToggle value=\{os\} onChange=\{onOsChange\} \/>\s*<\/div>\s*<\/div>/,
   );
-  // copy stays put over the code area, on its first line
   assert.match(
     parts,
     /<button\s*type="button"\s*onClick=\{\(\) => void copy\(code\)\}\s*className="absolute top-2\.5 right-3 [^"]*"[\s\S]*?<\/button>\s*<HighlightedCode/,
   );
-  // code scrolling up fades out under the header row
   assert.match(
     parts,
     /\[mask-image:linear-gradient\(to_bottom,transparent,#000_0\.75rem\)\]/,
   );
-  // Language and Platform keep the old usage-example pills; what the example does is a toggle
   assert.match(parts, /variant = "pills"/);
   assert.match(
     parts,
@@ -97,7 +91,6 @@ test("Request and Image or video are toggles above the code box; Audio keeps its
     );
     assert.ok(toggle > 0, key);
     assert.ok(toggle < src.indexOf("<ExampleCodeBox"), key);
-    // the box header holds only the Language pills (and its own Platform pills)
     assert.match(
       src,
       /pills=\{\s*<ExampleToggle\s*label=\{t\("settings\.apiKeys\.exampleLanguage"\)\}[^/]*\/>\s*\}/,
@@ -125,12 +118,11 @@ test("the example code box starts short, drags taller, and its copy button is ic
   const src = readSrc("features/settings/components/api-example-parts.tsx");
   assert.match(src, /const START_LINES = 8;/);
   assert.match(src, /code\.split\("\\n"\)\.length > START_LINES/);
-  // the cap is lifted so a drag can grow it; a height is set, from the drag once there is one
   assert.match(
     src,
     /"relative \[&>section\]:max-h-none \[&>section\]:min-h-24 \[&>section\]:pr-8 \[&_\[data-streamdown=code-block-header\]\]:hidden",\s*height === null\s*\? fitContent\s*\? "\[&>section\]:max-h-\[60dvh\]"\s*: tall && "\[&>section\]:h-46"\s*: "\[&>section\]:h-\(--example-h\)"/,
   );
-  // our own handle: CSS resize draws a native grabber the rounded corner clips into an arc
+  // Own handle: a CSS resize grabber gets clipped into an arc by the rounded corner.
   assert.doesNotMatch(src, /resize-y|webkit-resizer/);
   assert.match(src, /onPointerDown=\{startResize\}/);
   assert.match(src, /setPointerCapture\(event\.pointerId\)/);

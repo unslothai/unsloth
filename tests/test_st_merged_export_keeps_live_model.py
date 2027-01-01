@@ -2,10 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 
-"""The fast-encoder merged export must merge a copy and leave the live LoRA model training (unsloth#14246)."""
+"""Merged export must merge a copy, keeping the live LoRA model (unsloth#14246)."""
 
 import ast
 import copy
+import json
+import os
+import types
 from pathlib import Path
 
 import pytest
@@ -17,21 +20,17 @@ transformers = pytest.importorskip("transformers")
 ST_PY = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "sentence_transformer.py"
 
 
-def _helper():
+def _helper(name = "_copy_sentence_encoder_for_merge", **names):
     src = ST_PY.read_text(encoding = "utf-8")
-    node = [
-        n
-        for n in ast.parse(src).body
-        if isinstance(n, ast.FunctionDef) and n.name == "_copy_sentence_encoder_for_merge"
-    ]
-    assert node, "_copy_sentence_encoder_for_merge not found"
-    ns = {"copy": copy, "torch": torch}
+    node = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == name]
+    assert node, f"{name} not found"
+    ns = {"copy": copy, "torch": torch, "os": os, "json": json, **names}
     exec(ast.get_source_segment(src, node[0]), ns)
-    return ns["_copy_sentence_encoder_for_merge"]
+    return ns[name]
 
 
 class _FakeQuantBert(transformers.BertModel):
-    """Takes the bitsandbytes rebuild branch on CPU: flagged 4bit, dequantize is a no-op."""
+    """Flagged 4bit to take the bitsandbytes rebuild branch on CPU."""
 
     def dequantize(self, dtype = None):
         return self
@@ -98,3 +97,40 @@ def test_quantized_rebuild_merges_the_trained_weights(init):
     assert isinstance(live, peft.PeftModel)
     assert not getattr(merged, "is_loaded_in_4bit", False)
     torch.testing.assert_close(_out(merged, IDS), expected, atol = 1e-5, rtol = 1e-4)
+
+
+@pytest.mark.parametrize(
+    "architecture, merged", [("RobertaForMaskedLM", True), ("BertModel", False)]
+)
+def test_gguf_converts_the_encoder_and_not_the_masked_lm_of_its_base(
+    tmp_path, architecture, merged
+):
+    """The converter knows RobertaModel, and the merge of the GGUF saver would write the base's class."""
+    live = _lora(_bert())
+    live.config.architectures = [architecture]
+    expected = _out(live, IDS)
+    converted = []
+
+    class Sentence(list):
+        tokenizer = object()
+        _unsloth_fast_encoder = True
+        _dtype = torch.float32
+
+        def save_pretrained(self, folder):
+            pass
+
+    save = _helper(
+        "_save_pretrained_gguf",
+        _copy_sentence_encoder_for_merge = _helper(),
+        unsloth_save_pretrained_gguf = lambda model, **kwargs: converted.append(model) or {},
+        FastSentenceTransformer = types.SimpleNamespace(_add_unsloth_branding = lambda folder: None),
+    )
+    save(Sentence([types.SimpleNamespace(auto_model = live)]), str(tmp_path))
+
+    assert isinstance(converted[0], peft.PeftModel) is not merged
+    torch.testing.assert_close(_out(converted[0], IDS), expected)
+    if merged:
+        converted[0].save_pretrained(tmp_path / "merged")
+        config = json.loads((tmp_path / "merged" / "config.json").read_text())
+        assert config["architectures"] == ["BertModel"]
+    assert isinstance(live, peft.PeftModel) and live.config.architectures == [architecture]

@@ -77,6 +77,12 @@ def run_rank(rank, port, queue, cases):
         for name, kind, env, args in cases:
             saved = {k: os.environ.get(k) for k in env}
             os.environ.update(env)
+            size = (
+                defaults._LARGE_LORA_GRAD_BYTES
+                if hasattr(defaults, "_LARGE_LORA_GRAD_BYTES")
+                else None
+            )
+            defaults._LARGE_LORA_GRAD_BYTES = 1 if name.endswith(("_large", "_large_off")) else size
             try:
                 accelerator.ddp_handler = None
                 accelerator.prepare_model = types.MethodType(
@@ -85,8 +91,14 @@ def run_rank(rank, port, queue, cases):
                 trainer = types.SimpleNamespace(
                     accelerator = accelerator, args = types.SimpleNamespace(**args)
                 )
+                if name.startswith("grpo"):
+                    trainer.training_step = types.SimpleNamespace(
+                        _unsloth_grpo_ddp_sync_wrapped = True
+                    )
                 installed = defaults.install_unsloth_ddp_comm_defaults(trainer)
                 model = build(kind)
+                if name.startswith("ep_"):
+                    model._unsloth_ep = object()
                 ddp = accelerator.prepare_model(model)
                 opt = torch.optim.SGD(ddp.parameters(), lr = 0.1)
                 x, y = batch(rank)
@@ -110,6 +122,7 @@ def run_rank(rank, port, queue, cases):
                     params = [p.detach().tolist() for p in ddp.module.parameters()],
                 )
             finally:
+                defaults._LARGE_LORA_GRAD_BYTES = size
                 for k, v in saved.items():
                     if v is None:
                         os.environ.pop(k, None)

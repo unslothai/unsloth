@@ -71,8 +71,8 @@ def _serialize_github_credentials(handler):
     return wrapped
 
 
-def _load_bundle(provider_id: str) -> dict | None:
-    raw = credential_secrets.get_secret(OAUTH_KIND, provider_id)
+def _load_bundle(provider_id: str, *, strict: bool = False) -> dict | None:
+    raw = credential_secrets.get_secret(OAUTH_KIND, provider_id, strict = strict)
     return json.loads(raw) if raw else None
 
 
@@ -145,7 +145,7 @@ async def resolve_access(
             encrypted_api_key,
             allow_saved_key = allow_saved_key,
         )
-    bundle = _load_bundle(provider_id)
+    bundle = _load_bundle(provider_id, strict = True)
     if bundle is None:
         return resolve_provider_api_key_or_400(provider_id, None)
     access = _usable_access(bundle, time.time())

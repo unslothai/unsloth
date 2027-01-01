@@ -8,58 +8,125 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAuiState } from "@assistant-ui/react";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
-import { type ReactNode, useEffect, useState } from "react";
-import { type FoundEdit, editsByFile, foundEdits } from "../lib/chat-edits";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { getNetChanges } from "../api/chat-api";
+import { useChatProjects } from "../hooks/use-chat-projects";
+import {
+  type FoundEdit,
+  editsByFile,
+  editsOfTurn,
+  foundEdits,
+  replyIds,
+  withNetChanges,
+} from "../lib/chat-edits";
 import { stableList } from "../lib/stable-list";
 import { useChatActive } from "../runtime-provider";
 import { useEditsStore } from "../stores/chat-edits-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
-import { useFilesProjectId } from "./chat-files-menu";
+import {
+  useFilesProjectId,
+  useFilesProjectTurns,
+  withCutOffNote,
+} from "./chat-files-menu";
+
+// The server finishes a comparison even if nobody waits for it, so only one is asked for at a time.
+let comparing: Promise<void> | undefined;
 
 export function EditsBridge() {
   const projectId = useFilesProjectId();
   const remoteId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
-  const session =
-    sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId) ??
-    "";
+  const threadId = remoteId ?? activeThreadId ?? "";
+  const session = sandboxSessionIdFor(threadId || undefined, projectId) ?? "";
   const [stable] = useState(() => stableList<FoundEdit>());
   const found = useAuiState(({ thread }) => {
     const live = thread.isRunning ? thread.messages.at(-1) : undefined;
     return stable(session ? foundEdits(thread.messages, live) : []);
   });
   const shown = useChatActive();
+  const { projects } = useChatProjects();
+  const { folder, unmarkedFolder } = projects.find(({ id }) => id === projectId) ?? {};
+  const finished = useAuiState(({ thread }) =>
+    thread.isRunning
+      ? (thread.messages.at(-1)?.content ?? []).filter(
+          (part) => part.type === "tool-call" && part.result !== undefined,
+        ).length
+      : 0,
+  );
+  const turns = useFilesProjectTurns();
+  const files = useMemo(
+    () => (shown ? editsByFile(found, session, folder, unmarkedFolder) : []),
+    [found, session, shown, folder, unmarkedFolder],
+  );
+  const turnId = files[0]?.edits.at(-1)?.turnId;
+  const reply = useAuiState(({ thread }) =>
+    turnId === undefined ? "" : replyIds(thread.messages, turnId).join("\n"),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finished and turns only ask again
   useEffect(() => {
-    useEditsStore.setState({
-      files: shown ? editsByFile(found, session) : [],
+    const listed = {
+      files,
+      latest: turnId === undefined ? [] : editsOfTurn(files, turnId),
       session,
-    });
-  }, [found, session, shown]);
-  useEffect(() => () => useEditsStore.setState({ files: [] }), []);
+      folder,
+      threadId,
+    };
+    // This chat keeps its last answer until the next one, so an undone edit does not flash up.
+    if (!files.length || useEditsStore.getState().threadId !== threadId)
+      useEditsStore.setState(listed);
+    if (turnId === undefined) return;
+    let current = true;
+    const latestReply = { turn_id: turnId, ids: reply.split("\n") };
+    const compare = async () => {
+      if (!current) return;
+      const net = await getNetChanges(threadId, files, latestReply).catch(() => null);
+      if (!current) return;
+      useEditsStore.setState(
+        net
+          ? {
+              ...listed,
+              files: withNetChanges(files, net.files.map(withCutOffNote)),
+              latest: withNetChanges(listed.latest, net.latest.map(withCutOffNote)),
+            }
+          : listed,
+      );
+    };
+    comparing = comparing ? comparing.then(compare, compare) : compare();
+    return () => {
+      current = false;
+    };
+  }, [files, turnId, reply, session, threadId, folder, finished, turns]);
+  useEffect(() => () => useEditsStore.setState({ files: [], latest: [] }), []);
   return null;
 }
 
 export function Counts({
   added,
   removed,
+  zeros = false,
   className,
-}: { added: number; removed: number; className?: string }) {
+}: { added: number; removed: number; zeros?: boolean; className?: string }) {
+  const locale = useLocale();
   if (!added && !removed) return null;
   return (
-    <span className={cn("shrink-0 text-xs tabular-nums", className)}>
-      {added ? (
-        <span className="text-emerald-700 dark:text-emerald-400">+{added}</span>
+    <span dir="ltr" className={cn("shrink-0 text-xs tabular-nums", className)}>
+      {added || zeros ? (
+        <span className="text-emerald-700 dark:text-emerald-400">
+          +{added.toLocaleString(locale)}
+        </span>
       ) : null}
-      {added && removed ? " " : null}
-      {removed ? (
-        <span className="text-red-700 dark:text-red-400">−{removed}</span>
+      {(added && removed) || zeros ? " " : null}
+      {removed || zeros ? (
+        <span className="text-red-700 dark:text-red-400">
+          −{removed.toLocaleString(locale)}
+        </span>
       ) : null}
     </span>
   );

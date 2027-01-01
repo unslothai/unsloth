@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA+ (loraplus_lr_ratio) and embedding_learning_rate under pipeline parallel (UNSLOTH_PP_SIZE=2, gloo CPU).
-
-Each stage builds its optimizer from the parameters it holds, so its groups differ by stage: a stage with no LoRA B
-(adapters on the last layer only) or no embedding table must still train, and UnslothTrainer, which only adds those
-groups to SFTTrainer, runs like SFTTrainer. The pipeline's trained weights must match one process exactly as far as
-fp32 reduction order allows, so every parameter got its requested rate. Whole-model misconfigurations (LoRA+ with no
-LoRA B anywhere) are refused on every rank before the split, as one process refuses them."""
+"""Optimizer groups differ by stage, yet every parameter must train at its requested rate."""
 
 from __future__ import annotations
 
@@ -260,7 +254,7 @@ def test_pp_refuses_loraplus_without_lora_b_on_every_rank(tmp_path):
 _LAYOUT = types.SimpleNamespace(env_vars = "UNSLOTH_PP_SIZE=2")
 
 
-def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
+def test_pp_schedule_runs_unsloth_trainer_but_not_its_overrides(tmp_path):
     from unsloth import UnslothTrainer, UnslothTrainingArguments
     from unsloth.models import pp_env
 
@@ -273,15 +267,16 @@ def test_pp_admits_unsloth_trainer_but_not_its_overrides(tmp_path):
         def compute_loss(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides compute_loss"):
-        pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    # Their own step runs on the last stage (pp_driver.py): the schedule would skip the override.
+    assert pp_env.driver_reason(UnslothTrainer, args) is None
+    pp_env.pp_trainer_refusals(CustomLoss, args, _LAYOUT)
+    assert "overrides compute_loss" in pp_env.driver_reason(CustomLoss, args)
 
     class MyTrainer(UnslothTrainer):  # a user subclass: its own overrides are still checked
         def training_step(self, *a, **k):
             raise AssertionError
 
-    with pytest.raises(NotImplementedError, match = "overrides training_step"):
-        pp_env.pp_trainer_refusals(MyTrainer, args, _LAYOUT)
+    assert "overrides training_step" in pp_env.driver_reason(MyTrainer, args)
     q_galore = types.SimpleNamespace(
         **{k: getattr(args, k) for k in ("loss_type",) if hasattr(args, k)}
     )
@@ -331,7 +326,7 @@ _SAVE_PROBE = (
 
 
 def test_pp_checkpoint_scheduler_covers_every_stage(tmp_path):
-    # Regression: scheduler.pt was stage 0's (frozen, base-rate groups), so a 1-GPU resume ran LoRA B at 1x.
+    # scheduler.pt must cover every stage's groups, or a 1-GPU resume runs LoRA B at 1x.
     import torch
 
     if not _pp_ok():

@@ -32,7 +32,8 @@ async def check(url, engine):
             page = await browser.new_page(viewport = {"width": 900, "height": 1100})
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            await page.goto(url)
+            # Vite builds the page on its first load, which takes a slow machine over 30 seconds.
+            await page.goto(url, timeout = 120_000)
             # The older reply's bar is autohidden, the path that unmounted its card.
             for reply, prompt in (("older", "457ms"), ("newest", "458ms")):
                 await page.mouse.move(890, 50)
@@ -81,8 +82,7 @@ async def check(url, engine):
             await page.mouse.move(890, 50, steps = 6)
             await page.wait_for_timeout(300)
             assert await older.locator(TRIGGER).count() == 1, "focused reply lost its bar"
-            # Already focused (a click in the reply), then drag-select inside the card: the blur must not
-            # unmount it mid-selection.
+            # Drag-selecting in the card of an already focused reply must not unmount it on blur.
             await page.mouse.click(890, 50)
             await older.focus()
             await page.mouse.move(box["x"] + 20, box["y"] + 40, steps = 3)

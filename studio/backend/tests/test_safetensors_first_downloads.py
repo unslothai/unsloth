@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Image / video downloads and diffusers loads put .safetensors first: a pickle beside its safetensors twin is never
-fetched, a pickle that is the only copy still is, and use_safetensors=True is passed where the folder ships
-safetensors."""
-
 from __future__ import annotations
 
 import ast
@@ -53,9 +49,6 @@ def _pipeline(tmp_path: Path, components: dict) -> Path:
     return root
 
 
-# --- download filters -------------------------------------------------------------------------------------------
-
-
 _DIFFUSERS_REPO = [
     "model_index.json",
     "unet/config.json",
@@ -66,7 +59,7 @@ _DIFFUSERS_REPO = [
     "safety_checker/pytorch_model.bin",  # its only copy: kept
     "vae/diffusion_pytorch_model.fp16.safetensors",  # a variant does not make the .bin redundant
     "vae/diffusion_pytorch_model.bin",
-    "sd_xl_base_1.0.ckpt",  # root pickle with no safetensors twin: the only copy, kept
+    "sd_xl_base_1.0.ckpt",  # only copy: kept
     "image_encoder/open_clip.pth",
     "Wan2.2-T2V-A14B-FP8.pt",  # pre-quant hosted only as .pt: kept
     "Wan2.2-T2V-A14B-INT8.pt",
@@ -107,7 +100,7 @@ def test_a_modular_pipeline_repo_is_filtered_too():
 
 
 def test_an_unrelated_safetensors_never_drops_the_only_bin(tmp_path):
-    # An adapter / aux .safetensors beside a .bin-only component is not that component's weights.
+    # An adapter / aux .safetensors beside a .bin is not that component's weights.
     names = [
         "model_index.json",
         "transformer/diffusion_pytorch_model.bin",
@@ -127,7 +120,7 @@ def test_an_unrelated_safetensors_never_drops_the_only_bin(tmp_path):
 
 
 def test_a_non_pipeline_repo_keeps_its_files():
-    # LLM / audio repos keep their own rules: no manifest, nothing extra is skipped here.
+    # LLM / audio repos have no manifest, so nothing extra is skipped.
     names = [
         "config.json",
         "model.safetensors",
@@ -171,7 +164,7 @@ def test_the_frontend_size_estimate_mirrors_the_pipeline_pickle_filter():
     assert "function diffusersPickleFiles(" in src
     assert '"model_index.json", "modular_model_index.json"' in src
     assert r"/\.(pt|pth|ckpt|pkl|pickle)$/i" in src
-    # The same component-weight matcher as the backend: an adapter / variant safetensors never drops the .bin.
+    # Frontend matcher must equal the backend's: adapter / variant files never drop the .bin.
     backend = ds._MODEL_SAFETENSORS.pattern
     assert (
         backend == r"^(diffusion_pytorch_model|model)(-\d+-of-\d+)?\.safetensors(\.index\.json)?$"
@@ -225,9 +218,6 @@ def test_the_dense_encoder_fetch_without_a_listing_drops_only_never_read_pickles
     assert "text_encoder/*.pt" in patterns
 
 
-# --- use_safetensors=True ---------------------------------------------------------------------------------------
-
-
 def test_a_folder_shipping_safetensors_everywhere_loads_with_use_safetensors(tmp_path):
     root = _pipeline(
         tmp_path,
@@ -255,14 +245,13 @@ def test_a_bin_only_component_keeps_the_library_default(tmp_path):
 
 
 def test_a_partly_cached_snapshot_is_unknown_not_complete(tmp_path):
-    """A weight-bearing component that is missing, or present with its config only (a partly cached snapshot),
-    could still be .bin-only on the Hub: never force safetensors on it."""
+    """A missing or config-only weight component may be .bin-only on the Hub."""
     root = _pipeline(tmp_path, {"transformer": ["diffusion_pytorch_model.safetensors"]})
     index = json.loads((root / "model_index.json").read_text())
     index["text_encoder"] = ["transformers", "CLIPTextModel"]
     index["tokenizer"] = ["transformers", "CLIPTokenizer"]
     (root / "model_index.json").write_text(json.dumps(index))
-    # tokenizer and scheduler hold no weights, so their absence or config-only folder is no evidence either way
+    # tokenizer and scheduler hold no weights
     assert ds.pipeline_safetensors_kwargs(str(root)) == {}
     (root / "text_encoder").mkdir()
     (root / "text_encoder" / "config.json").write_text("{}")
@@ -362,7 +351,7 @@ def test_every_dense_diffusers_load_asks_for_safetensors():
 
 
 def test_a_pinned_revision_is_judged_on_its_own_snapshot(tmp_path):
-    # Cached main ships safetensors, the pinned commit only a .bin: the pinned load must not be forced to safetensors.
+    # Cached main ships safetensors; the pinned commit only a .bin.
     cache = tmp_path / "hub"
     repo = cache / "models--o--pipe"
     main_rev, pinned = "a" * 40, "b" * 40

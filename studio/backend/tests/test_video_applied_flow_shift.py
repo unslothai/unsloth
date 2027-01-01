@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""scheduler_flow_shift reports the static shift a video scheduler samples at, or None, never a wrong value."""
-
 from __future__ import annotations
 
 import types
@@ -97,5 +95,5 @@ def test_gallery_record_keeps_the_applied_shift():
     )
     clip = GalleryVideo(**record).model_dump()
     assert clip["flow_shift"] is None and clip["applied_flow_shift"] == 8.0
-    record.pop("applied_flow_shift")  # sidecars written before the field read it as null
+    record.pop("applied_flow_shift")  # Older sidecars lack the field.
     assert GalleryVideo(**record).applied_flow_shift is None

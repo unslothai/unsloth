@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Captured at Send: initialize() can run late; blank thread ids can be reused across views. */
 export type ThreadCreationClaim = {
   projectId: string | null;
   incognito: boolean;
+  memoryOff?: boolean;
   modelId: string;
   modelGgufVariant: string | null;
   createdAt: number;
@@ -12,7 +12,7 @@ export type ThreadCreationClaim = {
 
 const claimsByThreadId = new Map<string, ThreadCreationClaim & { claimedAt: number }>();
 
-/** TTL, not consume-on-read: initialize() and the run adapter both read it in any order. */
+/** TTL, not consume-on-read: initialize() and the run adapter both read it. */
 const CLAIM_TTL_MS = 10 * 60 * 1000;
 const MAX_CLAIMS = 64;
 
@@ -41,7 +41,6 @@ export function claimThreadCreation(
   gc(now);
 }
 
-/** Returns the whole claim so a null/false value stays distinct from no claim. */
 export function readThreadCreationClaim(
   threadId: string,
 ): ThreadCreationClaim | undefined {
@@ -54,12 +53,9 @@ export function readThreadCreationClaim(
   return {
     projectId: claim.projectId,
     incognito: claim.incognito,
+    ...(claim.memoryOff ? { memoryOff: true } : {}),
     modelId: claim.modelId,
     modelGgufVariant: claim.modelGgufVariant,
     createdAt: claim.createdAt,
   };
-}
-
-export function __resetThreadCreationClaimsForTests(): void {
-  claimsByThreadId.clear();
 }

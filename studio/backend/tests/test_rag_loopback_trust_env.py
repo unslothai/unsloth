@@ -1,12 +1,11 @@
-"""AST test locking in the RAG loopback trust_env fix: every httpx client/call in the RAG
-package (all target the local 127.0.0.1 llama-server) must set trust_env=False."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""RAG httpx calls hit local llama-server, so they must set trust_env=False."""
 
 import ast
 import os
 
 RAG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "core", "rag")
 HTTPX_CALLEES = {"get", "post", "stream", "request", "Client", "AsyncClient"}
-# Talks to a user's saved connection, not loopback, so it follows chat's proxy policy instead.
 REMOTE_CLIENT_FILES = {"embed_connection.py"}
 
 
@@ -36,7 +35,6 @@ def _sets_trust_env_false(call):
 
 
 def test_rag_loopback_httpx_clients_disable_trust_env():
-    # Scan every .py in the package so a new file with an httpx call can't bypass this.
     checked = 0
     for fname in sorted(
         f for f in os.listdir(RAG_DIR) if f.endswith(".py") and f not in REMOTE_CLIENT_FILES

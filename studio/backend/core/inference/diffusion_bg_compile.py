@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Dense denoisers (offloaded too) compile in background while renders run eager; a render mid-
-compile waits for it; any failure ends the attempt and the next render compiles inline;
-UNSLOTH_DIFFUSION_BG_COMPILE=0 disables"""
+"""Dense denoisers compile in the background while renders run eager; any failure falls back to inline compile."""
 
 from __future__ import annotations
 
@@ -11,7 +9,9 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import inspect
 import json
+import logging
 import os
 import re
 import sys
@@ -25,17 +25,17 @@ from .diffusion_compiling import install as install_thread_compiling
 
 _ENV = "UNSLOTH_DIFFUSION_BG_COMPILE"
 OFFLOADED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OFFLOADED"
-# ``0`` compiles a Radeon denoiser inside the third image again, its compile check included.
+# 0 compiles a Radeon denoiser inside the third image, its compile check included.
 ROCM_ENV = "UNSLOTH_DIFFUSION_ROCM_BG_COMPILE"
 YIELD_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_YIELD"
 # Seconds of compile a render lets run before it pauses it; unset = this load's fastest eager render.
 SLICE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_SLICE_S"
 _SLICE_MAX_S = 30.0
-# A gap between two yield points longer than this compiled a block graph (a cached block call takes milliseconds).
+# A longer gap between two yield points means a block graph compiled; cached calls take milliseconds.
 _GRAPH_SEGMENT_S = 0.25
 _MAX_SAMPLES = 4
 
-# ContextVars, not thread-locals: diffusion_render_thread.run copies the caller's context onto the render thread.
+# ContextVars, not thread-locals: diffusion_render_thread.run copies the caller's context to its thread.
 _FORCE_EAGER: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "unsloth_diffusion_force_eager", default = False
 )
@@ -83,7 +83,6 @@ _POOL_WARMED = False
 
 
 def warm_compile_pool(logger: Any = None) -> bool:
-    """Start inductor's compile worker pool ahead of the deferred compile."""
     global _POOL_WARMED
     if _POOL_WARMED or not enabled():
         return False
@@ -96,6 +95,12 @@ def warm_compile_pool(logger: Any = None) -> bool:
         from torch._inductor.async_compile import AsyncCompile
 
         diffusion_compile_config.apply()
+        try:
+            from . import diffusion_compile_workers
+            diffusion_compile_workers.install()
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.debug("diffusion.bg_compile: PyTorch's own compile workers: %s", exc)
         AsyncCompile.warm_pool()
         AsyncCompile.wakeup()
     except Exception as exc:  # noqa: BLE001 - the compile warms its own pool as before
@@ -131,7 +136,7 @@ def _triton_key_fn() -> Optional[Callable[[], Any]]:
 
 
 def warm_triton_key(logger: Any = None) -> bool:
-    """Fill Triton's per-process ``triton_key()`` cache (1-1.5 s, paid by the first JIT even on a warm disk cache)."""
+    """Fill Triton's per-process triton_key() cache, which the first JIT pays even on a warm disk cache."""
     fn = _triton_key_fn()
     if fn is None:
         return False
@@ -148,7 +153,7 @@ def warm_triton_key(logger: Any = None) -> bool:
 
 
 def warm_inductor_key(logger: Any = None) -> bool:
-    """Fill inductor's per-process ``torch_key()`` (a hash of torch's sources), paid by the first compile otherwise."""
+    """Fill inductor's per-process torch_key() cache, which the first compile pays otherwise."""
     try:
         from torch._inductor.codecache import torch_key
     except Exception:  # noqa: BLE001 - another torch layout: the first compile computes it as before
@@ -163,8 +168,6 @@ def warm_inductor_key(logger: Any = None) -> bool:
 
 
 def warm_engage_imports(logger: Any = None) -> int:
-    """Model-free first-use work of the engagement; returns how many steps ran."""
-
     def _zoo_patch_utils() -> None:
         # Import only: the UNSLOTH_IS_PRESENT retry lives in diffusion_patch_backend._helpers().
         import unsloth_zoo.temporary_patches.utils  # noqa: F401
@@ -186,14 +189,7 @@ def warm_engage_imports(logger: Any = None) -> int:
 
 
 def warm_fx_interpreter_shim(logger: Any = None, *, import_missing: bool = True) -> bool:
-    """Fill inductor's cached ``InterpreterShim._dummy_gm()`` on the calling thread, before a compile thread exists.
-
-    Its first call runs ``torch.fx.symbolic_trace``, which patches ``nn.Module.__call__`` process-wide while it
-    traces, so a module called on another thread at that moment goes through the tracer and fails. Paying it
-    here (about 1 ms) leaves only the cached result for the compile thread. ``import_missing=False`` skips the
-    work when inductor's loop_body is not imported yet (its import costs about 1 s). Torch without the
-    attribute: no-op.
-    """
+    """Call before a compile thread exists: the first _dummy_gm() patches nn.Module.__call__ process-wide."""
     if not import_missing and "torch._inductor.loop_body" not in sys.modules:
         return False
     try:
@@ -213,7 +209,6 @@ def warm_fx_interpreter_shim(logger: Any = None, *, import_missing: bool = True)
 
 
 def start_deferred_prewarm(logger: Any = None) -> bool:
-    """Run the warm-ups on a side thread so none of it lands inside a render; ``PREWARM_ENV=0`` warms the pool inline."""
     global _PREWARM_THREAD
     if not prewarm_enabled():
         return warm_compile_pool(logger)
@@ -225,7 +220,7 @@ def start_deferred_prewarm(logger: Any = None) -> bool:
             t0 = time.perf_counter()
             warm_compile_pool(logger)
             try:
-                # Import only (off the caller's thread): kick() then fills the fx shim cache without the import.
+                # Imported here so that kick() can fill the fx shim cache without paying for the import.
                 import torch._inductor.loop_body  # noqa: F401
             except Exception:  # noqa: BLE001 - another torch layout
                 pass
@@ -246,7 +241,7 @@ def start_deferred_prewarm(logger: Any = None) -> bool:
 
 
 def wait_prewarm(timeout: Optional[float] = 60.0) -> bool:
-    """Join the side warm-up before the profile engages (no second pool start, no second key hash)."""
+    """Join the warm-up before the profile engages, to avoid a second pool start or key hash."""
     with _PREWARM_LOCK:
         thread = _PREWARM_THREAD
     if thread is None or thread is threading.current_thread():
@@ -256,7 +251,6 @@ def wait_prewarm(timeout: Optional[float] = 60.0) -> bool:
 
 
 def slice_seconds(eager_render_s: Optional[float]) -> float:
-    """Compile seconds: SLICE_ENV, else fastest eager render (0 if untimed), clamped [0, 30]."""
     raw = (os.environ.get(SLICE_ENV) or "").strip()
     value: Optional[float] = None
     if raw:
@@ -276,7 +270,7 @@ IDLE_GRACE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_IDLE_S"
 # Resume delay after a render: covers sending the response and a back-to-back client's next request.
 _IDLE_GRACE_S = 1.0
 _IDLE_GRACE_MAX_S = 60.0
-# The compile thread's innermost frame unchanged this long = blocked without the GIL: the render stops waiting.
+# Compile thread's innermost frame unchanged this long = blocked without the GIL: the render stops waiting.
 _FREEZE_QUIET_S = 0.02
 _FREEZE_POLL_S = 0.002
 
@@ -289,7 +283,7 @@ def _innermost(ident: Optional[int]) -> Optional[tuple]:
 
 
 def idle_only_enabled() -> bool:
-    """Per-block compiles run only while no render runs (default). ``=0`` restores the slice a render let run."""
+    """Per-block compiles run only while no render runs (default); =0 lets a render run a compile slice."""
     raw = (os.environ.get(IDLE_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
@@ -306,7 +300,7 @@ def idle_grace_seconds() -> float:
 
 
 STARVED_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_STARVED_S"
-# Limit ~ compile seconds / saved share of a render: denoiser 8-16 s (4-7 s warm) for 21-26%, SDXL per block 74-136 s.
+# Limits scale with compile seconds / saved share of a render, so per-block compiles get far more.
 _STARVED_S = 40.0
 _STARVED_WARM_S = 25.0
 _STARVED_BLOCKS_S = 1000.0
@@ -325,8 +319,7 @@ def starved_limit_seconds(per_block: bool = False, warm: bool = False) -> float:
     return value if value > 0 else float("inf")
 
 
-# Mid-trace freeze via sys.monitoring PY_START (3.12+): park only the compile thread, only inside torch's compile,
-# never with a lock-taking module frame (or a Studio frame inside a lock block) on its stack.
+# Mid-trace freeze (sys.monitoring, 3.12+) of the compile thread only, in torch's compile, never under a lock.
 _FREEZE_TOOL_IDS = (4, 3)
 _FREEZE_TOOL: list = [None]  # None = not tried, False = unavailable, else the tool id
 _FREEZE_TARGET: list = [None]
@@ -362,7 +355,7 @@ _FREEZE_DENY_ROOTS = frozenset(
         "gc",
     }
 )
-# (torch._inductor.async_compile takes no lock: it only hands kernels to the pool, whose locks compile_worker holds.)
+# torch._inductor.async_compile is left out because it takes no lock; compile_worker holds the pool's locks.
 _FREEZE_DENY_MODULES = (
     "torch._logging",
     "torch._inductor.compile_worker",
@@ -371,7 +364,7 @@ _FREEZE_DENY_MODULES = (
     "core.inference.diffusion_compile_config",
     __name__,
 )
-# Studio frames are refused only inside their own lock-holding code, decided once per code object from its source.
+# Studio frames are refused only inside their own lock-holding code.
 _STUDIO_ROOTS = ("core.", "studio.")
 _LOCKISH = re.compile(r"lock|LOCK|_IDLE\b|_cv\b|hold_off_capture|held_work|capture_hold")
 # code -> True (bare acquire: whole function) or (first, last) line spans of lock-holding ``with`` blocks
@@ -428,13 +421,33 @@ def _holds_lock(frame: Any) -> bool:
 
 # Park only inside the compile: outside it runs eager Studio / diffusers code whose locks no list can name.
 _FREEZE_INSIDE = ("torch._dynamo.", "torch._inductor.", "torch._functorch.")
+# Beside a later size's compile, compiled pictures run: a guard check frozen there would hang them.
+# Python that dynamo's cache lookup calls has only eval_frame below it, so that root is left out.
+_FREEZE_INSIDE_LATER = ("torch._dynamo.convert_frame", "torch._inductor.", "torch._functorch.")
+
+
+def _blocks_compiled_calls(frame: Any) -> Optional[str]:
+    name, code = frame.f_globals.get("__name__"), frame.f_code
+    if name == "torch._dynamo.guards":
+        if code.co_name in ("check", "check_verbose") or "<locals>" in code.co_qualname:
+            return "a guard check"
+    elif name == "torch.fx._symbolic_trace" and "_is_fx_tracing_flag" in frame.f_globals:
+        return "an fx trace"  # below torch 2.14 this flag is process-wide and makes every compiled call raise
+    return None
+
+
+def _global_module_hooks() -> int:
+    """Inductor's flop counter hooks every module of the process for a moment: a compiled picture would compile the hook."""
+    hooks = sys.modules.get("torch.nn.modules.module")
+    return len(getattr(hooks, "_global_forward_pre_hooks", ())) + len(
+        getattr(hooks, "_global_forward_hooks", ())
+    )
 
 
 FREEZE_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_FREEZE"
 
 
 def freeze_enabled() -> bool:
-    """Idle-only and ``FREEZE_ENV`` not off and the interpreter can (``=0``: stop only at block boundaries)."""
     raw = (os.environ.get(FREEZE_ENV) or "").strip().lower()
     if raw in ("0", "false", "no", "off"):
         return False
@@ -453,13 +466,17 @@ def _freeze_tool() -> Optional[int]:
         if mon is None:
             return None
         try:
-            # dynamo would try to trace the callback when it fires between two compiled frames on the compile thread
+            # dynamo would try to trace the callback when it fires between two compiled frames.
             from torch._dynamo.eval_frame import skip_code
             for fn in (
                 _on_py_start,
+                _disarm_stop,
+                _set_stop_events,
                 _freeze_safe,
                 _freeze_refusal,
                 _frame_refusal,
+                _blocks_compiled_calls,
+                _global_module_hooks,
                 _holds_lock,
                 _lock_spans,
                 _compile_lock_owned,
@@ -494,7 +511,66 @@ def _set_freeze_events(on: bool) -> None:
         mon.set_events(tool, mon.events.PY_START if on else 0)
 
 
+# Calls where torch expects an error itself; a compile ended at one unwinds as after that error.
+_STOP_POINTS = (
+    ("torch._dynamo.symbolic_convert", "InstructionTranslatorBase.step"),
+    ("torch.fx.interpreter", "Interpreter.run_node"),
+    ("torch._inductor.graph", "GraphLowering.run_node"),
+    ("torch._inductor.scheduler", "Scheduler.create_scheduler_node"),
+    ("torch._inductor.scheduler", "Scheduler.can_fuse"),
+    ("torch._inductor.codecache", "LambdaFuture.result"),
+)
+_STOP_TARGET: list = [None]
+_STOP_CODES: list = [frozenset()]
+_STOP_LOCK = threading.Lock()
+
+
+def _stop_codes() -> frozenset:
+    codes = set()
+    for name, path in _STOP_POINTS:
+        found: Any = sys.modules.get(name)
+        for part in path.split("."):
+            found = getattr(found, part, None)
+        code = getattr(inspect.unwrap(found), "__code__", None) if callable(found) else None
+        if code is not None:
+            codes.add(code)
+    return frozenset(codes)
+
+
+def _set_stop_events(on: bool) -> None:
+    mon = sys.monitoring
+    for code in _STOP_CODES[0]:
+        with contextlib.suppress(Exception):
+            mon.set_local_events(_FREEZE_TOOL[0], code, mon.events.PY_START if on else 0)
+
+
+def _arm_stop(job: Any) -> None:
+    if _freeze_tool() is None:
+        return
+    # The lock: a stop that fires while its events still go on would leave the later ones on.
+    with _STOP_LOCK:
+        if _STOP_TARGET[0] is None and not job._stop_sent:
+            _STOP_CODES[0] = _stop_codes()
+            _STOP_TARGET[0] = job
+            _set_stop_events(True)
+
+
+def _disarm_stop(job: Any) -> bool:
+    with _STOP_LOCK:
+        if _STOP_TARGET[0] is not job:
+            return False
+        _STOP_TARGET[0] = None
+        _set_stop_events(False)
+        return True
+
+
 def _on_py_start(code: Any, offset: int) -> Any:
+    ending = _STOP_TARGET[0]
+    if ending is not None and _thread_ident() == ending._tid and code in _STOP_CODES[0]:
+        # Once per job: the clean-up of the compile passes these calls too.
+        ending._stop_sent = True
+        if _disarm_stop(ending):
+            raise _Closed()
     bg = _FREEZE_TARGET[0]
     if bg is None or _thread_ident() != bg._tid:
         return None
@@ -503,7 +579,6 @@ def _on_py_start(code: Any, offset: int) -> Any:
 
 
 def _frame_refusal(frame: Any) -> Optional[str]:
-    """Why ``frame`` alone forbids a park (a module or function that may hold a lock a render takes), else None."""
     name = frame.f_globals.get("__name__") or ""
     if name.partition(".")[0] in _FREEZE_DENY_ROOTS:
         return name
@@ -515,11 +590,16 @@ def _frame_refusal(frame: Any) -> Optional[str]:
     return None
 
 
-def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
-    """None when the compile thread may park at ``frame``, else why not. ``memo`` caches per-frame verdicts."""
+def _freeze_refusal(
+    frame: Any,
+    memo: Optional[dict] = None,
+    later: bool = False,
+) -> Optional[str]:
+    """None when the compile thread may park at frame, else why not; memo caches per-frame verdicts."""
     chain = []
     depth = 0
     run_code = BackgroundCompile._run.__code__
+    roots = _FREEZE_INSIDE_LATER if later else _FREEZE_INSIDE
     refusal: Optional[str] = None
     inside = False
     f = frame
@@ -542,9 +622,9 @@ def _freeze_refusal(frame: Any, memo: Optional[dict] = None) -> Optional[str]:
         depth += 1
     for g in reversed(chain):
         if refusal is None:
-            refusal = _frame_refusal(g)
+            refusal = (_blocks_compiled_calls(g) if later else None) or _frame_refusal(g)
         if not inside:
-            inside = (g.f_globals.get("__name__") or "").startswith(_FREEZE_INSIDE)
+            inside = (g.f_globals.get("__name__") or "").startswith(roots)
         if memo is not None:
             memo[id(g)] = (g, refusal, inside)
     if refusal is None and not inside:
@@ -565,8 +645,7 @@ def _freeze_safe(frame: Any) -> bool:
 
 
 class _CompileLockProxy:
-    """dynamo's ``compile_lock``, unchanged, except that a thread blocked on it while the background compile is frozen
-    mid-trace (holding it) thaws that compile, so the wait ends when its block graph does instead of never."""
+    """dynamo's compile_lock, but a thread blocked on it thaws a frozen compile that would hold it forever."""
 
     _unsloth_bg_proxy = True
 
@@ -648,8 +727,7 @@ def _install_compile_lock_proxy() -> bool:
 
 
 def yield_point() -> None:
-    """Called before a guarded compiled block runs. On a background compile thread with a pause requested, parks
-    here (between two block graphs, never inside a trace) until the render resumes it. Elsewhere a no-op."""
+    """Call before a guarded compiled block runs: parks a background compile between block graphs on request."""
     bg = _ACTIVE.get()
     if bg is not None:
         bg._yield_point()
@@ -679,7 +757,7 @@ def _tensorify_state() -> Any:
 
 
 def _code_digest(code: Any) -> str:
-    """Bytecode plus constants; a nested code object (lambda, genexpr) by its own digest, never its address."""
+    """Nested code objects go by their own digest: their repr contains an address."""
     h = hashlib.sha256(code.co_code)
     for const in code.co_consts:
         if hasattr(const, "co_code"):
@@ -690,7 +768,6 @@ def _code_digest(code: Any) -> str:
 
 
 def _code_signature(module: Any) -> Optional[str]:
-    """The traced code a seed list belongs to: torch build plus every repeated block class's forward bytecode."""
     try:
         import torch
 
@@ -755,9 +832,7 @@ def _write_float_seeds(path: Path, signature: str, names: set) -> bool:
 FLOAT_SEED_DEFAULTS_ENV = "UNSLOTH_DIFFUSION_FLOAT_SEED_DEFAULTS"
 # Only repeat blocks: never change one block's trace.
 _LAYER_COUNT_KEYS = frozenset({"num_layers", "num_single_layers", "n_layers", "n_refiner_layers"})
-# Names a first compile learns, recorded on CUDA (torch 2.13, diffusers 0.42.1) from one random-weight layer through
-# the load patches and _compile_repeated_blocks. SymFloat ids hash the source name (ShapeEnv._generate_unique_id), not
-# sizes. Any key not listed compiles as before.
+# Recorded on CUDA (torch 2.13, diffusers 0.42.1); SymFloat ids hash the source name, not sizes.
 _FLOAT_SEED_DEFAULTS: dict[str, str] = {
     # FLUX.2-klein-4B, FLUX.2-klein-base-4B
     "5dd2ab806177446849627b4464e399c23085a03960a47640163a005ead876c76": (
@@ -823,7 +898,7 @@ def _callable_id(fn: Any) -> str:
 
 
 def _traced_code(fn: Any) -> list:
-    """``fn`` plus the module-level functions it calls by name, so swapping either moves the key."""
+    """Includes the module-level functions fn calls by name, so swapping either moves the key."""
     fn = getattr(fn, "__func__", fn)
     out = [f"{_callable_id(fn)}:{_source_digest(fn)}"]
     code = getattr(fn, "__code__", None)
@@ -854,7 +929,6 @@ def _block_layout(block: Any) -> list:
 
 
 def _default_float_seed_key(module: Any) -> Optional[str]:
-    """Portable key of the block trace: torch minor, diffusers version, config, and the code each block runs."""
     try:
         import diffusers
         import torch
@@ -920,7 +994,6 @@ def _seed_floats(modules: Any, seed_dir: Optional[Path]) -> tuple[Optional[tuple
 
 
 def _keep_floats(seeded: Optional[tuple]) -> int:
-    """Save the specialised names if changed or built-in; returns how many are new."""
     if seeded is None:
         return 0
     state, path, signature, before, seeds, builtin = seeded
@@ -937,8 +1010,7 @@ def _keep_floats(seeded: Optional[tuple]) -> int:
 
 
 class InlineFloatSeeds:
-    """Float seeds for a compile inside a render (video's first clip): ``seed`` at denoise entry, ``keep`` at decode
-    entry, so only the denoiser's names are saved. Never raises."""
+    """Call seed at denoise entry and keep at decode entry, so only the denoiser's names are saved."""
 
     def __init__(
         self,
@@ -989,7 +1061,6 @@ class InlineFloatSeeds:
 
 
 def float_seed_dits(pipe: Any) -> list:
-    """DiTs compiled with ``dynamic=True`` (SymFloat restarts); static and torchao compiles never restart."""
     try:
         from .diffusion_speed import _guarded_dits
 
@@ -1005,7 +1076,7 @@ def float_seed_dits(pipe: Any) -> list:
 
 @contextlib.contextmanager
 def seed_before_first_forward(float_seeds: Any):
-    """Also seed at the first DiT forward, for a loop that opens no progress bar (H3 modular's is its loop wrapper's)."""
+    """Also seeds at the first DiT forward, for a loop that opens no progress bar."""
     handles = []
 
     def _pre(*_args: Any) -> None:
@@ -1023,7 +1094,7 @@ def seed_before_first_forward(float_seeds: Any):
 
 
 def load_time_enabled() -> bool:
-    """Opt-in (``=1``): render 1 eager and render 2 compiled would break "same seed twice repeats"."""
+    """Opt-in: render 1 eager and render 2 compiled would break "same seed twice repeats"."""
     raw = (os.environ.get(_ENV) or "").strip().lower()
     return raw in ("1", "true", "yes", "on", "all")
 
@@ -1074,8 +1145,7 @@ def auxiliary_pass():
 
 
 def gate_compiled_eager(modules: Any) -> Callable[[], None]:
-    """Route ``Module.compile``d modules to eager ``_call_impl`` under ``force_eager``; returns the restore.
-    Without it force_eager only reaches regional blocks and graph wrappers, which still call the compiled U-Net."""
+    """Without this gate, force_eager misses the compiled U-Net that graph wrappers still call."""
     installed: list = []
     for module in modules or ():
         inner = getattr(module, "_compiled_call_impl", None)
@@ -1122,9 +1192,161 @@ def force_eager(on: bool = True):
         _FORCE_EAGER.reset(token)
 
 
+NEW_SIZES_ENV = "UNSLOTH_DIFFUSION_UNET_COMPILE_NEW_SIZES"
+
+
+def size_key(args: tuple, kwargs: dict) -> tuple:
+    named = dict(zip(("sample", "timestep", "encoder_hidden_states"), args))
+    named.update(kwargs)
+    return tuple(
+        tuple(getattr(named.get(name), "shape", ())) for name in ("sample", "encoder_hidden_states")
+    )
+
+
+_SIZE_PICTURES = 3
+# SDXL adds 13 versions of one block per size; past 256 of them the whole model drops to eager.
+_MAX_SIZES = 16
+
+
+class PictureSizes:
+    """A new picture size runs uncompiled at once, compiles later while no render runs, and no render waits."""
+
+    def __init__(
+        self,
+        module: Any,
+        first: Any = None,
+        logger: Any = None,
+        seed_dir: Any = None,
+        resident: bool = True,
+    ) -> None:
+        self.module = module
+        self.logger = logger
+        self.seed_dir = seed_dir
+        # Under offload a compile keeps the denoiser on the card: the next render would wait for it.
+        self.resident = resident
+        self._job = first
+        self._compiled: set = set()
+        self._given_up: set = set()
+        self._pictures: dict = {}
+        self._told = False
+
+    def _collect(self) -> None:
+        job = self._job
+        if job is None or job.pending():
+            return
+        self._job = None
+        if job.state == "done":
+            self._compiled |= job.sizes
+        else:
+            self._given_up |= job.sizes
+
+    def compiles(
+        self,
+        key: tuple,
+        learns: bool = False,
+    ) -> bool:
+        self._collect()
+        if (learns and self._room()) or not self._compiled:
+            self._compiled.add(key)
+        return key in self._compiled
+
+    def _room(self) -> bool:
+        waiting = len(self._job.samples) if self._job is not None else 0
+        # A failed compile may have left versions behind.
+        return len(self._compiled) + len(self._given_up) + waiting < _MAX_SIZES
+
+    def due(self, key: tuple) -> bool:
+        if not self.resident or key in self._given_up:
+            return False
+        if self._job is not None and self._job.state != "recording":
+            return False
+        return self._room() and self._pictures.get(key, 0) + 1 >= _SIZE_PICTURES
+
+    def record(self, key: tuple, args: tuple, kwargs: dict) -> None:
+        if self._job is None:
+            self._job = BackgroundCompile(self.module, logger = self.logger, seed_dir = self.seed_dir)
+            self._job.later = True
+        # Hires fix keeps its refine pass out of the first compile only.
+        token = _NO_RECORD.set(False)
+        try:
+            self._job._record(self.module, args, kwargs)
+        finally:
+            _NO_RECORD.reset(token)
+        if self._job.state == "failed":
+            self._job = None
+            self._given_up.add(key)
+
+    def drawn(self, keys: Any) -> Any:
+        for key in keys:
+            self._pictures[key] = self._pictures.get(key, 0) + 1
+        job = self._job
+        return job if job is not None and job.state == "recording" and job.samples else None
+
+    def render(self, learns: bool = False) -> "_SizeRender":
+        return _SizeRender(self, learns)
+
+
+class _SizeRender:
+    def __init__(self, sizes: PictureSizes, learns: bool) -> None:
+        self.sizes = sizes
+        self.learns = learns
+        self._eager: dict = {}
+        self._token = _FORCE_EAGER.set(_FORCE_EAGER.get())
+        self._handle = sizes.module.register_forward_pre_hook(self._before, with_kwargs = True)
+
+    @property
+    def eager(self) -> bool:
+        return any(self._eager.values())
+
+    def _before(self, _module: Any, args: tuple, kwargs: dict) -> None:
+        sizes, key = self.sizes, size_key(args, kwargs)
+        # Once per render: a compile that ends beside it must not switch its later steps.
+        eager = self._eager.get(key)
+        first_call = eager is None
+        if first_call:
+            eager = self._eager[key] = not sizes.compiles(key, self.learns)
+        _FORCE_EAGER.set(eager)
+        if not eager or not first_call:
+            return
+        if sizes.due(key):
+            sizes.record(key, args, kwargs)
+        if not sizes._told and sizes.logger is not None:
+            sizes._told = True
+            sizes.logger.info(
+                "diffusion.speed: this picture size is not compiled yet, so it runs uncompiled instead of waiting; "
+                "from its picture %d on it compiles while no picture is made (%s=1 compiles inside the picture)",
+                _SIZE_PICTURES,
+                NEW_SIZES_ENV,
+            )
+
+    def finished(self) -> Any:
+        return self.sizes.drawn([key for key, eager in self._eager.items() if eager])
+
+    def close(self) -> None:
+        self._handle.remove()
+        _FORCE_EAGER.reset(self._token)
+
+
+def picture_sizes(
+    module: Any,
+    first: Any,
+    backend: Any,
+    logger: Any = None,
+    *,
+    seed_dir: Any = None,
+    resident: bool = True,
+) -> Any:
+    raw = (os.environ.get(NEW_SIZES_ENV) or "").strip().lower()
+    # No first job: background compiles are off, or this load (quantised, step cache) compiles inline.
+    if raw in ("1", "true", "yes", "on") or backend != "cuda" or first is None:
+        return None
+    if not getattr(module, "_unsloth_bg_yield", False):
+        return None
+    return PictureSizes(module, first, logger, seed_dir, resident)
+
+
 def recording(module: Any) -> bool:
-    """True when a call into ``module`` now records inputs for its pending background compile; callers that reshape
-    compiled calls (Z-Image CFG split) must reshape this one too, or the compile builds a graph nothing runs."""
+    """Callers that reshape compiled calls must reshape a recording one too, or its graph is never run."""
     if not eager_forced() or _NO_RECORD.get():
         return False
     for hook in tuple((getattr(module, "_forward_pre_hooks", None) or {}).values()):
@@ -1143,10 +1365,10 @@ def _cuda_graph_helpers() -> tuple[Callable, Callable, Callable]:
     return _flatten_sample, _rebuild_sample, graph_key
 
 
-# Plain state objects in a call (Qwen-Image-2.1's ``QwenImage21KVCache``) are recorded as fresh instances of cloned tensors.
+# Plain state objects in a call are recorded as fresh instances of cloned tensors.
 OBJECTS_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_OBJECTS"
 _OBJECT_DEPTH = 3
-# A prefix holding a condition image is ~2.2 GiB: such a call keeps compiling on the render.
+# A call holding a larger state object keeps compiling on the render.
 _OBJECT_MAX_BYTES = 1 << 30
 
 
@@ -1199,7 +1421,7 @@ def _flatten_sample(
     if held is not None:
         held.update(range(first, len(out)))
     if depth == 0:
-        # The outermost object's slice holds every nested one's: charging each level would count a tensor twice.
+        # The outermost slice holds every nested tensor: charging each level would count a tensor twice.
         budget[0] += sum(t.numel() * t.element_size() for t in out[first:])
     if budget[0] > _OBJECT_MAX_BYTES:
         raise TypeError(
@@ -1226,7 +1448,7 @@ def _rebuild_sample(spec: tuple, tensors: list) -> Any:
 
 
 def _capture_armed(module: Any) -> bool:
-    """Whether a live CUDA-graph wrapper sits on ``module`` (forward slot for a DiT, compiled slot for a U-Net)."""
+    """Whether a live CUDA-graph wrapper sits on module: forward slot for a DiT, compiled slot for a U-Net."""
     try:
         from .diffusion_cuda_graph import GraphedForward, _outer_layer
     except Exception:  # noqa: BLE001
@@ -1263,14 +1485,13 @@ def _stance_mark() -> tuple:
         return (0, False)
 
 
-# Every armed denoiser, image or video, so a process-wide set_stance can stay off while any of them compiles.
+# Every armed denoiser: a process-wide set_stance must stay off while any of them compiles.
 _INSTANCES: "weakref.WeakSet[BackgroundCompile]" = weakref.WeakSet()
-# A load arms one while a render scans: a WeakSet iterates in Python, so an unlocked add raises mid-scan.
+# A WeakSet iterates in Python, so an unlocked add from a load raises mid-scan.
 _INSTANCES_LOCK = threading.Lock()
 
 
 def any_compiling() -> bool:
-    """A background compile thread (any backend) is compiling now: set_stance is process wide."""
     with _INSTANCES_LOCK:
         armed = list(_INSTANCES)
     for bg in armed:
@@ -1308,15 +1529,19 @@ class BackgroundCompile:
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._closed = threading.Event()
+        self._stop_sent = False
+        # Ended early for a LoRA: the caller arms a new compile once no LoRA is on.
+        self.stopped = False
         # recording -> compiling -> done | failed
         self.state = "recording"
         self.error: Optional[str] = None
         self.compile_s: Optional[float] = None
         self.eager_generations = 0
+        self.sizes: set = set()
         self._cv = threading.Condition(threading.Lock())
         self._pause_depth = 0
         self._parked = False
-        # Bumped when the last pause is released: a parked thread leaves on it even if a new pause is already held.
+        # Bumped when the last pause is released: a parked thread leaves on it even if a new pause is held.
         self._release_epoch = 0
         self.pauses = 0
         self.paused_s = 0.0
@@ -1325,10 +1550,13 @@ class BackgroundCompile:
         self.graph_s: Optional[float] = None
         self._last_yield: Optional[float] = None
         self._owe_graph = False
-        # Idle-only: a pause stops the compile at once; it resumes idle_grace_seconds() after the last render.
+        # Idle-only: a pause stops the compile; it resumes idle_grace_seconds() after the last render.
         self.idle = idle_only_enabled()
-        # A render that meets this compile waits for its end instead of pausing it (``arm(waits=True)``).
+        # A render that meets this compile waits for its end instead of pausing it.
         self.waits = False
+        # A further size of a compiled load: renders neither wait for it nor turn eager.
+        self.later = False
+        self._module_hooks = 0
         self._idle_grace_s = idle_grace_seconds()
         self._release_at = 0.0
         self.held_s = 0.0
@@ -1376,10 +1604,7 @@ class BackgroundCompile:
         poll_s: float = 0.05,
         freeze: bool = False,
     ) -> tuple[float, bool]:
-        """Let the compile run ``budget_s`` more seconds, then park it at its next yield point. Returns
-        ``(seconds waited, paused)``; ``paused`` means a pause is held and the caller MUST ``resume()``. A compile
-        that ends inside the budget returns ``paused=False`` (the render then runs compiled). Idle-only ignores the
-        budget; ``freeze`` (resident denoiser) stops it at its next Python call inside the trace."""
+        """Returns (seconds waited, paused); when paused is True the caller MUST resume()."""
         t0 = time.perf_counter()
         thread = self._thread
         if thread is None or thread is threading.current_thread() or not thread.is_alive():
@@ -1428,8 +1653,7 @@ class BackgroundCompile:
                     _set_freeze_events(True)
             self._cv.notify_all()
             if not nested:
-                # Frozen and blocked without the GIL: costs the render nothing, the armed freeze stops it on wake.
-                # Unfrozen (offloaded): it would move the render's weights, so wait for the block-boundary park.
+                # A compile blocked without the GIL costs the render nothing; if it may not be frozen, wait until it parks.
                 last = _innermost(thread.ident)
                 quiet_since = time.perf_counter()
                 while thread.is_alive() and not self._parked:
@@ -1440,7 +1664,11 @@ class BackgroundCompile:
                     here = _innermost(thread.ident)
                     if here != last:
                         last, quiet_since = here, now
-                    elif self._freeze_ok and now - quiet_since >= _FREEZE_QUIET_S:
+                    elif (
+                        self._freeze_ok
+                        and now - quiet_since >= _FREEZE_QUIET_S
+                        and not self._blocks_pictures(thread.ident)
+                    ):
                         break
         waited = time.perf_counter() - t0
         self.pause_wait_s += waited
@@ -1486,7 +1714,7 @@ class BackgroundCompile:
             self._cv.notify_all()
 
     def starved(self, warm: bool = False) -> bool:
-        if not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
+        if self.later or not self.idle or self.held_s < starved_limit_seconds(self.yields(), warm):
             return False
         # Under a held pause or stance the compile cannot run: waiting for it could hang.
         return (
@@ -1546,8 +1774,7 @@ class BackgroundCompile:
             _FREEZE_TARGET[0] = None
 
     def _thaw_for_lock(self) -> None:
-        """Another thread waits on dynamo's compile_lock: a compile frozen holding it runs on to the end of its frame
-        (it releases the lock there) and freezes again at its next safe call."""
+        """Another thread waits on dynamo's compile_lock: a compile frozen holding it must run on to release it."""
         if _thread_ident() == self._tid:
             return
         with self._cv:
@@ -1561,6 +1788,18 @@ class BackgroundCompile:
                     _set_freeze_events(True)
                 self._cv.notify_all()
 
+    def _blocks_pictures(self, ident: Optional[int]) -> bool:
+        if not self.later:
+            return False
+        if _global_module_hooks() > self._module_hooks:
+            return True
+        frame = sys._current_frames().get(ident)
+        while frame is not None:
+            if _blocks_compiled_calls(frame):
+                return True
+            frame = frame.f_back
+        return False
+
     def _maybe_freeze(self) -> None:
         if not self._pause_depth or self._parked or self._closed.is_set() or not self._freeze_ok:
             return
@@ -1571,14 +1810,16 @@ class BackgroundCompile:
         memo = self._frame_memo
         if len(memo) > 200_000:
             memo.clear()
-        why = _freeze_refusal(frame, memo)
+        if self.later and _global_module_hooks() > self._module_hooks:
+            why: Optional[str] = "a hook on every module"
+        else:
+            why = _freeze_refusal(frame, memo, self.later)
         if why is not None:
             self._refusals[why] = self._refusals.get(why, 0) + 1
             return
         self._park(frozen = True)
 
     def _park(self, frozen: bool) -> None:
-        """Idle-only park until unpaused and the grace elapsed, close, or (frozen) a thaw."""
         now = time.perf_counter()
         with self._cv:
             if not self._pause_depth and now >= self._release_at:
@@ -1617,9 +1858,11 @@ class BackgroundCompile:
                 self._last_yield = end
 
     def _yield_point(self) -> None:
-        self.yield_points += 1
         if self._closed.is_set():
             raise _Closed()
+        if not self.yields():
+            return  # a transformer never parks between its blocks, it is frozen instead
+        self.yield_points += 1
         now = time.perf_counter()
         if self._last_yield is not None and now - self._last_yield > _GRAPH_SEGMENT_S:
             seg = now - self._last_yield
@@ -1663,7 +1906,6 @@ class BackgroundCompile:
             return False
 
     def _install_gate(self) -> None:
-        """``Module.compile`` serves every call from ``_compiled_call_impl``: route it eager under ``force_eager``."""
         inner = getattr(self.module, "_compiled_call_impl", None)
         if inner is None:
             return
@@ -1709,8 +1951,7 @@ class BackgroundCompile:
             held: set = set()
             spec = _flatten((args, kwargs), live, 0, [0, held])
             if _capture_armed(module):
-                # Like the capture's static buffers (made outside inference mode): dynamo guards on inference-ness.
-                # Tensors inside a state object are not graph inputs: they keep the inference-ness they arrived with.
+                # Dynamo guards on inference-ness: only tensors inside a state object keep the one they arrived with.
                 clones = []
                 for index, t in enumerate(live):
                     with torch.inference_mode(index in held and t.is_inference()):
@@ -1720,6 +1961,7 @@ class BackgroundCompile:
             else:
                 clones = [t.detach().clone() for t in live]
             self._keys.add(key)
+            self.sizes.add(size_key(args, kwargs))
             self.samples.append(
                 (
                     spec,
@@ -1732,7 +1974,7 @@ class BackgroundCompile:
         except Exception as exc:  # noqa: BLE001 - an uncloneable tree just means no background compile
             self.state = "failed"
             self.error = f"record: {type(exc).__name__}: {exc}"
-            # Not _finish: the hook is running, and removing it mid-dispatch would mutate the dict torch iterates.
+            # Not _finish: removing the running hook mid-dispatch would mutate the dict torch iterates.
             self.samples = []
             if self.logger is not None:
                 self.logger.info(
@@ -1772,7 +2014,6 @@ class BackgroundCompile:
         cancel: Any = None,
         poll_s: float = 0.25,
     ) -> float:
-        """Block until an in-flight background compile ends; returns the seconds waited. ``cancel`` aborts the wait."""
         t0 = time.perf_counter()
         thread = self._thread
         if thread is None or thread is threading.current_thread():
@@ -1783,8 +2024,25 @@ class BackgroundCompile:
             thread.join(poll_s)
         return time.perf_counter() - t0
 
+    def stop(self, cancel: Any = None) -> float:
+        self.stopped = True
+        self._end_early()
+        waited = self.wait(cancel)
+        self._ended()
+        return waited
+
+    def _end_early(self) -> None:
+        self._closed.set()
+        if self.compiling():
+            _arm_stop(self)
+        with self._cv:
+            self._cv.notify_all()
+
+    def _ended(self) -> None:
+        if not self.compiling():
+            _disarm_stop(self)  # the compile had ended before the events were on
+
     def kick(self) -> bool:
-        """Start the background compile once samples exist. Idempotent; returns whether a thread is running."""
         with self._lock:
             if self.state == "compiling":
                 return True
@@ -1797,6 +2055,7 @@ class BackgroundCompile:
             # Before the thread starts: the compiled trace must not contain the hook.
             self._remove_hook()
             self.state = "compiling"
+            self._module_hooks = _global_module_hooks()
             if self.idle:
                 self._release_at = time.perf_counter() + self._idle_grace_s
                 self._lock_proxy = (
@@ -1813,7 +2072,7 @@ class BackgroundCompile:
             return True
 
     def abandon(self, reason: str) -> bool:
-        """Give up while still recording, so the next render compiles inline. False once a compile started or ended."""
+        """Give up while still recording; False once a compile started or ended."""
         with self._lock:
             if self.state != "recording":
                 return False
@@ -1833,14 +2092,15 @@ class BackgroundCompile:
     def _run(self) -> None:
         t0 = time.perf_counter()
         token = _NO_CAPTURE.set(True)
-        _ACTIVE.set(self if self.yields() else None)
+        _ACTIVE.set(self)
         self._tid = threading.get_ident()
         try:
             import torch
 
             from . import diffusion_compile_config
+            from .rocm_card_room import card_room
 
-            # torch 2.12+ keeps compile config per context: a fresh thread would compile without the recorded knobs.
+            # torch 2.12+ keeps compile config per context: a fresh thread would miss the recorded knobs.
             diffusion_compile_config.apply()
             seeds = self._seed_floats()
             _flatten, _rebuild, graph_key = _cuda_graph_helpers()
@@ -1855,13 +2115,17 @@ class BackgroundCompile:
                     args, kwargs = _rebuild(spec, clones)
                     # Past the gate: a frame of this module on the stack refuses every freeze.
                     call = self._gate[1] if self._gate is not None else self.module
-                    # Inline (the freeze refuses helper frames): a held stance runs eager; wait it out and redo any overlapped call.
+                    # Inline, as the freeze refuses helper frames; a call that overlaps a stance ran eager and is redone.
                     for _attempt in range(_STANCE_RETRIES):
                         self._wait_out_stance()
                         before = _stance_mark()
                         mode = torch.inference_mode() if inference else torch.set_grad_enabled(grad)
-                        with mode:
-                            call(*args, **kwargs)
+                        with card_room(device, logger = self.logger), mode:
+                            try:
+                                call(*args, **kwargs)
+                            except _Closed:
+                                self._leave_ended_forward(args, kwargs)
+                                raise
                         after = _stance_mark()
                         # a stance taken after the wait and dropped during the call still ran it eager
                         if not before[1] and not after[1] and after[0] == before[0]:
@@ -1912,6 +2176,7 @@ class BackgroundCompile:
                 )
             exc.__traceback__ = None
         finally:
+            _disarm_stop(self)
             _NO_CAPTURE.reset(token)
             _ACTIVE.set(None)
             with self._cv:
@@ -1933,8 +2198,42 @@ class BackgroundCompile:
             with self._cv:
                 self._parked = False
 
+    def _leave_ended_forward(self, args: tuple, kwargs: dict) -> None:
+        """_Closed is no Exception: torch skips the always_call hooks that put back what a pre-hook set."""
+        hooks = self.module._forward_hooks
+        for key in list(self.module._forward_hooks_always_called):
+            with_kwargs = key in self.module._forward_hooks_with_kwargs
+            try:
+                hooks[key](self.module, args, *([kwargs] if with_kwargs else ()), None)
+            except Exception as exc:  # noqa: BLE001
+                if self.logger is not None:
+                    self.logger.warning(
+                        "diffusion.bg_compile: a hook of the ended compile failed: %s", exc
+                    )
+
+    def _offload_groups_of_an_ended_forward(self) -> None:
+        from .diffusion_memory import _offload_groups
+        from .diffusion_offload_prefetch import module_prefetchers
+
+        ends = [functools.partial(p.end, aborted = True) for p in module_prefetchers(self.module)]
+        ends += [
+            group.offload_
+            for group in _offload_groups(self.module)
+            if getattr(group, "_unsloth_prefetcher", None) is None
+        ]
+        for end in ends:
+            try:
+                end()
+            except Exception as exc:  # noqa: BLE001
+                if self.logger is not None:
+                    self.logger.warning(
+                        "diffusion.bg_compile: offload after the ended compile failed: %s", exc
+                    )
+
     def _offload(self) -> None:
-        """Under model offload nothing else moves the denoiser back before the next render's text encoder loads."""
+        """Under model offload nothing else offloads the denoiser before the next render's text encoder loads."""
+        if self._closed.is_set():
+            self._offload_groups_of_an_ended_forward()
         hook = getattr(self.module, "_hf_hook", None)
         if hook is None:
             return
@@ -1947,7 +2246,6 @@ class BackgroundCompile:
                 self.logger.debug("diffusion.bg_compile: offload after the compile failed: %s", exc)
 
     def _seed_floats(self) -> Optional[tuple]:
-        """Pre-seed the SymFloat specialisations this key's last compile learned; returns what ``_keep_floats`` needs."""
         seeded, self.float_seeds = _seed_floats(self.module, self.seed_dir)
         return seeded
 
@@ -1955,18 +2253,16 @@ class BackgroundCompile:
         self.float_seeds_learned = _keep_floats(seeded)
 
     def close(self, timeout: Optional[float] = None) -> None:
-        """Stop recording and wait for an in-flight compile (it holds the module); used on unload."""
-        self._closed.set()
-        with self._cv:
-            self._cv.notify_all()  # a parked compile wakes, sees closed and ends
+        self._end_early()
         self._remove_hook()
         thread = self._thread
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             if self.logger is not None:
                 self.logger.info(
-                    "diffusion.bg_compile: waiting for the background compile before unloading"
+                    "diffusion.bg_compile: ending the background compile before unloading"
                 )
             thread.join(timeout)
+        self._ended()
         if self.pending():
             self._finish("failed", "closed")
         # Unload uninstalls the CUDA-graph layer by identity: the gate in front of it goes first.
@@ -1992,15 +2288,16 @@ class BackgroundCompile:
 
 
 def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
-    """Call ``halt()`` before each module runs; returns the restore, after which ``halt`` never runs.
-    A compiled module gets it around its compiled call: a hook would become part of the graph,
-    and the next image would compile everything again."""
+    """Wraps a compiled module's call: a hook would become part of the graph and force a recompile."""
     undo: list = []
     active = [True]
     for module in modules or ():
         inner = getattr(module, "_compiled_call_impl", None)
         if inner is None:
-            undo.append(module.register_forward_pre_hook(halt).remove)
+            with contextlib.suppress(AttributeError):
+                halt._unsloth_stop_hook = True
+            # first, so a stopped block has not onloaded its weights yet
+            undo.append(module.register_forward_pre_hook(halt, prepend = True).remove)
             continue
 
         @functools.wraps(inner)
@@ -2033,8 +2330,7 @@ def stop_between(modules: Any, halt: Callable[..., None]) -> Callable[[], None]:
     return restore_all
 
 
-# Int8 models with LoRAs baked in at load only: a dense one would reload for its first LoRA
-# and redo it all a second later.
+# Int8 models with LoRAs baked in at load only: a dense one would reload for its first LoRA.
 AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_COMPILE_AFTER_LOAD"
 _AFTER_LOAD_IDLE_S = 1.0
 _AFTER_LOAD_POLL_S = 0.25
@@ -2043,8 +2339,7 @@ _AFTER_LOAD_PASS = threading.Lock()
 
 
 def wait_after_load_pass(timeout: float = 10.0) -> None:
-    """Stop the pass and wait until it lets go of its model. Each turn stops it again: a render it starts now would
-    wait for the slot the teardown holds."""
+    """Each turn stops the pass again: a render it starts now would wait for the slot the teardown holds."""
     from . import diffusion_batch_idle_race as batch_idle_race
 
     deadline = time.monotonic() + timeout
@@ -2058,6 +2353,29 @@ def wait_after_load_pass(timeout: float = 10.0) -> None:
 def after_load_enabled() -> bool:
     raw = (os.environ.get(AFTER_LOAD_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+@contextlib.contextmanager
+def quiet_block_errors():
+    """A request ends the pass with an exception, whose traceback diffusers logs once per pipeline block."""
+    from .diffusion_batch_idle_race import may_compile
+
+    def keep(_record: Any) -> bool:
+        return not may_compile()
+
+    log = logging.getLogger("diffusers.modular_pipelines.modular_pipeline")
+    log.addFilter(keep)
+    try:
+        yield
+    finally:
+        log.removeFilter(keep)
+
+
+def nvidia_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
+    """Even with every kernel cached, a new process still traces a quantised denoiser's blocks in the first image."""
+    # Not beside the rule for Radeon: any edit to that file makes every install check its kernels again.
+    from .diffusion_transformer_quant import _rocm_cuda
+    return bool(engaged) and getattr(target, "device", None) == "cuda" and not _rocm_cuda(target)
 
 
 def after_load(
@@ -2124,11 +2442,7 @@ def select_module(
     backend: Any,
     denoiser_hooked: bool,
 ) -> Any:
-    """The one dense default-tier CUDA denoiser whose compile may move off the render, or None.
-
-    Not torchao (~30x slower eager), GGUF (compiles only its dequant), a step cache (toggles graphs per step) or
-    max-autotune (an explicit request to pay the compile). An offloaded denoiser only with ``offloaded_enabled``, on
-    ROCm never."""
+    """Not torchao (very slow eager), GGUF (compiles only its dequant) or a step cache (toggles graphs per step)."""
     if not enabled():
         return None
     if "compiled" not in tuple(speed_optims or ()) or not default_tier:
@@ -2146,7 +2460,7 @@ def select_module(
         return None
     from .diffusion_tp2 import is_installed
 
-    # replays rebuild the prefix KV cache objects TPStack keys its per-card caches on, and share its comm buffers
+    # Replays rebuild the KV cache objects TPStack keys its per-card caches on, and share its comm buffers.
     return None if is_installed(modules[0]) else modules[0]
 
 
@@ -2157,8 +2471,7 @@ def arm(
     seed_dir: Any = None,
     waits: bool = False,
 ) -> Optional[BackgroundCompile]:
-    """A recording ``BackgroundCompile`` on ``module``, or None (disabled / no hook). ``waits``: a render waits for the
-    whole compile, so the two never run at the same time and back-to-back renders cannot starve it."""
+    """With waits, a render waits for the whole compile, so back-to-back renders cannot starve it."""
     if module is None or not enabled():
         return None
     bg = BackgroundCompile(module, logger = logger, seed_dir = seed_dir)

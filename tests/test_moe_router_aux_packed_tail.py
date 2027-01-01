@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A packed (padding-free) row padded to pad_to_multiple_of has no attention_mask, so its filler tail must not
-enter the MoE load-balancing loss: the loss and router gradients equal an unpacked batch's over the same
-documents. Without a tail nothing changes."""
+"""A packed row's pad_to_multiple_of tail has no attention_mask but must not enter the MoE aux loss."""
 
 import pytest
 import torch
@@ -90,7 +88,6 @@ def _run(model, batch):
 
 
 def _reference(model, batch):
-    """Unpacked semantics: the same router logits, real rows only, through transformers' own loss."""
     from transformers.models.qwen3_moe import modeling_qwen3_moe
 
     real = sum(_LENS)
@@ -106,7 +103,7 @@ def _reference(model, batch):
 
 def test_packed_tail_aux_and_router_grads_match_unpacked(restore_globals):
     model = _model()
-    _install(model)  # main has no installer: the comparison below shows the tail leaking in
+    _install(model)
     batch = _packed(_TAIL)
     out, grads = _run(model, batch)
     ref, ref_grads = _reference(model, batch)
@@ -119,8 +116,7 @@ def test_packed_tail_aux_and_router_grads_match_unpacked(restore_globals):
 
 
 def test_padded_unpacked_batch_equals_packed_tail(restore_globals):
-    """Same documents as a right-padded batch with an attention mask (eager attention: same router inputs
-    only when every row sees its own document, so compare the loss over the packed row's router logits)."""
+    """Eager attention differs when padded, so compare the loss over the packed row's router logits."""
     from transformers.models.qwen3_moe import modeling_qwen3_moe
 
     model = _model()
@@ -182,7 +178,6 @@ def test_kill_switch_keeps_previous_behavior(restore_globals, monkeypatch):
 
 
 def test_composes_with_statistics_wrapper():
-    """transformers < 5.16 installs the statistics form first; the tail mask reaches it."""
     if not hasattr(moe_router_aux, "_packed_mask_load_balancing_loss"):
         pytest.fail("install_packed_router_aux_mask is missing")
     from transformers.models.qwen3_moe import modeling_qwen3_moe
@@ -208,8 +203,7 @@ def test_composes_with_statistics_wrapper():
 
 
 def test_tail_is_sliced_not_masked(restore_globals):
-    """transformers < 5.16's masked path divides by a float16 count that overflows: hand the original the
-    real-token prefix and no mask."""
+    """transformers < 5.16's masked path overflows a float16 count: pass the real prefix, no mask."""
     seen = []
 
     def original(
@@ -230,7 +224,6 @@ def test_tail_is_sliced_not_masked(restore_globals):
 
 
 def test_other_signatures_are_left_alone(restore_globals):
-    """A family whose loss takes extra arguments (num_keys) keeps its own function: no TypeError."""
     model = _model()
     scope = _forward_globals(model)
     current = scope["load_balancing_loss_func"]
@@ -250,7 +243,6 @@ def test_other_signatures_are_left_alone(restore_globals):
 
 
 def test_failed_forward_does_not_leak_the_row(restore_globals):
-    """A forward that raises after the decoder ran leaves no packed row for the next loss on this thread."""
     model = _model()
     assert _install(model)
     batch = _packed(_TAIL)
@@ -261,8 +253,7 @@ def test_failed_forward_does_not_leak_the_row(restore_globals):
 
 
 def test_composite_owner_reads_coefficient_from_text_config():
-    """A composite (Qwen3.5 MoE) has no router_aux_loss_coef attribute; the owner is the module whose
-    forward calls load_balancing_loss_func."""
+    """A composite (Qwen3.5 MoE) has no router_aux_loss_coef attribute."""
     from types import SimpleNamespace
 
     class Composite(torch.nn.Module):
@@ -287,7 +278,6 @@ def test_composite_owner_reads_coefficient_from_text_config():
 
 
 def test_statistics_install_after_packing_keeps_both(restore_globals):
-    """Packing installed first (one model) does not stop the statistics form for a later model."""
     from transformers.models.qwen3_moe import modeling_qwen3_moe
 
     model = _model()
@@ -297,19 +287,15 @@ def test_statistics_install_after_packing_keeps_both(restore_globals):
     base = getattr(base, "_unsloth_statistics_original", base)
     scope["load_balancing_loss_func"] = base
     assert _install(model)
-    installed = moe_router_aux.install_statistics_load_balancing_loss(_model())
+    assert moe_router_aux.install_statistics_load_balancing_loss(_model())
     current = scope["load_balancing_loss_func"]
     inner = current._unsloth_packed_mask_original
-    if "one_hot" in base.__code__.co_names:
-        assert installed and inner._unsloth_statistics_original is base
-    else:
-        assert not installed and inner is base
+    assert inner._unsloth_statistics_original is base
     assert modeling_qwen3_moe is not None
 
 
 def test_context_parallel_shards_exclude_the_tail(monkeypatch):
-    """Under Ulysses cp the lengths stay global: each shard masks its tokens at or past their sum, so the
-    statistics summed over the shards equal one process's over the real rows."""
+    """Under Ulysses cp the lengths stay global: each shard masks tokens at or past their sum."""
     from types import SimpleNamespace
 
     from unsloth import context_parallel
@@ -332,6 +318,7 @@ def test_context_parallel_shards_exclude_the_tail(monkeypatch):
     for rank in range(size):
         manager = SimpleNamespace(
             router_aux_scale = 1.0,
+            router_aux_full_mask = False,
             size = size,
             in_training_step = True,
             packed_seq_lengths = torch.tensor(_LENS, dtype = torch.int32),
@@ -364,7 +351,6 @@ def test_fused_lm_head_loss_gets_the_prefix(restore_globals):
         seen = {}
 
         def fused_forward(**kwargs):
-            # TRL's fused head replaces the CausalLM forward: backbone, then Mixtral's loss.
             kwargs.pop("packed_seq_lengths", None)
             out = model.model(**kwargs)
             seen["logits"] = out.router_logits
@@ -379,7 +365,6 @@ def test_fused_lm_head_loss_gets_the_prefix(restore_globals):
 
 
 def test_statistics_install_leaves_context_parallel_chain(restore_globals):
-    """A context parallel wrapper outermost (it copies the packed marker) is never replaced."""
     model = _model()
     scope = _forward_globals(model)
     sentinel = lambda gate_logits, num_experts = None, top_k = 2, attention_mask = None: 0  # noqa: E731
@@ -391,7 +376,7 @@ def test_statistics_install_leaves_context_parallel_chain(restore_globals):
 
 
 def test_causal_lm_dropping_kwargs_still_excludes_the_tail(restore_globals):
-    """Qwen2-MoE's CausalLM (transformers 4.x) does not pass **kwargs to self.model: the CausalLM records."""
+    """Qwen2-MoE's CausalLM (transformers 4.x) does not pass **kwargs to self.model."""
     from transformers import Qwen2MoeConfig, Qwen2MoeForCausalLM
     from transformers.models.qwen2_moe import modeling_qwen2_moe
 
@@ -430,7 +415,6 @@ def test_causal_lm_dropping_kwargs_still_excludes_the_tail(restore_globals):
 
 
 def test_context_parallel_records_nothing(restore_globals, monkeypatch):
-    """Under cp the lengths are global and the shard local: the cp loss masks the tail, the wrapper stays out."""
     from types import SimpleNamespace
 
     from unsloth import context_parallel
@@ -445,13 +429,12 @@ def test_context_parallel_records_nothing(restore_globals, monkeypatch):
 
 
 def test_direct_decoder_call_does_not_leak_into_next_forward(restore_globals):
-    """A backbone call that never reaches the loss (returning or raising) leaves nothing for the next forward."""
     model = _model()
     assert _install(model)
     batch = _packed(_TAIL)
     total = batch["input_ids"].shape[1]
     model.model(**batch, output_router_logits = True)
-    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None  # outside a model forward
+    assert getattr(moe_router_aux._PACKED_ROWS, "value", None) is None
     ids = torch.randint(1, 97, (2, total // 2), generator = torch.Generator().manual_seed(7))
     got = model(input_ids = ids, output_router_logits = True)
     want_fn = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
@@ -469,7 +452,6 @@ def test_direct_decoder_call_does_not_leak_into_next_forward(restore_globals):
     try:
         raise ValueError("handled")
     except ValueError:
-        # A forward run inside an except block still drops the tail.
         out = model(**batch, output_router_logits = True)
     rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
     torch.testing.assert_close(out.aux_loss, want_fn(rows, _E, _K, None))
@@ -516,7 +498,7 @@ def _skip_unless_fullgraph_compiles(batch):
 
 
 def test_whole_model_fullgraph_compile_traces(restore_globals):
-    """Without a host lengths copy the record reads a tensor sum: skipped while compiling, no graph break."""
+    """Without a host lengths copy the record reads a tensor sum, skipped while compiling."""
     batch = _packed(_TAIL)
     _skip_unless_fullgraph_compiles(batch)
     model = _model()
@@ -528,7 +510,6 @@ def test_whole_model_fullgraph_compile_traces(restore_globals):
 
 
 def test_kill_switch_reaches_installed_hooks(restore_globals, monkeypatch):
-    """UNSLOTH_MOE_AUX_PACKED_MASK=0 set after a first install (a second trainer) restores the old loss."""
     model = _model()
     assert _install(model)
     monkeypatch.setenv("UNSLOTH_MOE_AUX_PACKED_MASK", "0")
@@ -539,7 +520,7 @@ def test_kill_switch_reaches_installed_hooks(restore_globals, monkeypatch):
 
 
 def test_prepended_prompt_rows_are_not_cut(restore_globals):
-    """PEFT prompt tuning prepends virtual rows below the outer model: the outer row decides, nothing is cut."""
+    """PEFT prompt tuning prepends virtual rows below the outer model, so nothing is cut."""
     model = _model()
     virtual = 4
 
@@ -624,8 +605,6 @@ def test_families_with_other_coefficient_or_decoder_names(name, restore_globals)
 
 @pytest.mark.parametrize("reference_hooked", [False, True])
 def test_reference_model_in_the_same_step_keeps_its_rows(restore_globals, reference_hooked):
-    """A second model run inside the packed model's forward, e.g. a reference model, keeps all its rows,
-    hooked or not; the packed model still drops its tail."""
     student = _model()
     reference = _model(seed = 2)
     assert _install(student)
@@ -652,7 +631,6 @@ def test_reference_model_in_the_same_step_keeps_its_rows(restore_globals, refere
 
 
 def test_context_parallel_tail_mask_traces_fullgraph(monkeypatch):
-    """Without a host lengths copy the cp tail mask is a tensor comparison: no data-dependent branch."""
     from types import SimpleNamespace
 
     from unsloth import context_parallel
@@ -673,7 +651,7 @@ def test_context_parallel_tail_mask_traces_fullgraph(monkeypatch):
 
 
 def test_context_parallel_tail_mask_compiles_once_across_splits():
-    """A host lengths copy does not specialize the compiled cp tail mask on each document split."""
+    """A host lengths copy must not specialize the compiled cp tail mask per document split."""
     from types import SimpleNamespace
 
     from unsloth import context_parallel
@@ -763,7 +741,7 @@ def test_moe_load_logger_counts_what_the_loss_counted(restore_globals):
 
 
 def test_tuple_return_decoder_logits_are_tagged(restore_globals):
-    """return_dict=False decoders (GraniteMoeHybrid on transformers 4.x) return the router logits last."""
+    """return_dict=False decoders (GraniteMoeHybrid on transformers 4.x) return router logits last."""
     inner = object()
     logits = tuple(torch.zeros(32, _E) for _ in range(2))
     moe_router_aux._PACKED_ROWS.claimed = [(21, 32)]
@@ -772,7 +750,6 @@ def test_tuple_return_decoder_logits_are_tagged(restore_globals):
 
 
 def test_second_call_of_the_same_model_in_one_forward_keeps_its_rows(restore_globals):
-    """A reference pass of the same model inside the packed forward (adapters disabled) is not cut."""
     model = _model()
     assert _install(model)
     batch = _packed(_TAIL)
@@ -801,7 +778,7 @@ def test_second_call_of_the_same_model_in_one_forward_keeps_its_rows(restore_glo
 def test_pad_document_gets_no_gradient_when_trl_turns_the_loss_on(
     restore_globals, monkeypatch, cut
 ):
-    """TRL passes output_router_logits per call. With an all zero pad embedding any gradient there grows in every norm."""
+    """With an all zero pad embedding any gradient there grows in every norm."""
     monkeypatch.setenv("UNSLOTH_MOE_AUX_PACKED_MASK", "1" if cut else "0")
     model = _model().train()
     model.config.output_router_logits = False

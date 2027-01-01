@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""CPU checks for beam search on the fast decode path (issue #1099), against unsloth/models/llama.py."""
-
 import types
 
 import torch
@@ -17,7 +15,7 @@ def _llama():
 
 
 def _attention_with_buffer(seq_len):
-    # Same layout LlamaAttention_fast_forward_inference allocates: (seq, 2, bsz, kv_heads, head_dim).
+    # Buffer layout: (seq, 2, bsz, kv_heads, head_dim).
     attn = types.SimpleNamespace()
     attn.paged_attention = torch.randn(seq_len + SLACK, 2, BEAMS, HEADS, DIM)
     attn.paged_attention_K = attn.paged_attention[:, 0]
@@ -61,7 +59,7 @@ def test_decode_buffers_are_reordered_in_place():
 
 def test_prefill_tuples_without_buffers_are_index_selected():
     past = [(torch.randn(BEAMS, HEADS, 4, DIM), torch.randn(BEAMS, HEADS, 4, DIM))]
-    attn = types.SimpleNamespace()  # Buffers are dropped by the prefill forward.
+    attn = types.SimpleNamespace()
     beam_idx = torch.tensor([1, 0, 0])
 
     out = _llama()._fast_reorder_cache(_model([attn]), past, beam_idx)

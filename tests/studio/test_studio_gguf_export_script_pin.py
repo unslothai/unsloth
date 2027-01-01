@@ -1,4 +1,4 @@
-"""The converter pin is scoped to the conversion via internal_scripts_dir_pin, never left set."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _find_pin_try(tree: ast.AST):
     return None
 
 
-# Anything still catching ImportError counts, so widening the handler does not break this.
+# Broader handlers count too, so widening the except does not break this.
 _CATCHES_IMPORT_ERROR = ("ImportError", "Exception", "BaseException")
 
 
@@ -74,7 +74,6 @@ def _covers_half_built_zoo(handler: ast.ExceptHandler) -> bool:
 
 
 def _load_pin_helper(*, is_mlx = False, logger = None):
-    """The real helper, executed on its own so these cases run the shipped code."""
     node = _pin_helper_node(TREE)
     assert node is not None, f"expected a {PIN_HELPER} helper in export.py"
     namespace = {
@@ -101,7 +100,6 @@ def _install_fake_zoo(
     internal_pin = True,
     incomplete = False,
 ):
-    """A stand-in unsloth_zoo.llama_cpp whose pin is as non-reentrant as the real one."""
     calls = {"internal": []}
     fake = types.ModuleType("unsloth_zoo.llama_cpp")
     if default_dir is not None:
@@ -161,9 +159,7 @@ def test_constant_and_resolver_imported_in_same_try():
 
 
 def test_the_pin_is_never_left_in_the_environment():
-    """No setdefault, and every direct write is answered by a pop in a finally. The
-    setdefault this replaced is what made the converter tag inert and turned
-    UNSLOTH_CONVERTER_SCAN_STRICT into a warning for every Studio export."""
+    """A setdefault made the converter tag inert and UNSLOTH_CONVERTER_SCAN_STRICT only a warning."""
     setdefaults = []
     for node in ast.walk(TREE):
         if (
@@ -202,8 +198,7 @@ def test_the_pin_is_never_left_in_the_environment():
 
 
 def test_pin_prefers_the_internal_helper():
-    """unsloth_zoo exempts a user pin from the strict converter scan, so Studio's own routing must
-    be marked internal or the exemption goes to an unreviewed converter."""
+    """unsloth_zoo exempts user pins from the strict converter scan, so Studio's must be marked internal."""
     helper = _pin_helper_node(TREE)
     assert helper is not None
     imported = [
@@ -230,7 +225,7 @@ def test_warning_handler_gated_on_module_flag():
     assert try_node is not None
     handlers = [h for h in try_node.handlers if _catches_import_error(h)]
     assert handlers
-    # A revert to ImportError alone would still satisfy _catches_import_error above.
+    # A revert to ImportError alone would still pass _catches_import_error.
     covering = [h for h in handlers if _covers_half_built_zoo(h)]
     assert (
         covering
@@ -285,8 +280,7 @@ def test_pin_preserves_an_explicit_user_override(monkeypatch):
 
 
 def test_converter_tag_is_not_overridden(monkeypatch):
-    """UNSLOTH_LLAMA_CPP_SCRIPTS_DIR outranks the tag, so pinning while a tag is set is
-    what made the tag do nothing."""
+    """UNSLOTH_LLAMA_CPP_SCRIPTS_DIR outranks the tag, so pinning would make the tag do nothing."""
     _fake, calls = _install_fake_zoo(monkeypatch)
     monkeypatch.setenv(CONVERTER_TAG, "b9999")
     pin, _ns = _load_pin_helper()
@@ -306,8 +300,7 @@ def test_incomplete_install_is_not_pinned(monkeypatch):
 
 
 def test_mlx_does_not_nest_the_pin(monkeypatch):
-    """unsloth_zoo's MLX save path pins the converter itself and its pin holds a plain
-    threading.Lock across the conversion, so a second entry hangs the export."""
+    """unsloth_zoo's MLX save pins under a non-reentrant lock, so a second entry hangs."""
     fake, calls = _install_fake_zoo(monkeypatch)
     pin, _ns = _load_pin_helper(is_mlx = True)
 
@@ -328,7 +321,6 @@ def test_older_zoo_without_the_internal_helper_still_unwinds(monkeypatch):
 
 
 def test_warning_fires_at_most_once_across_calls(monkeypatch):
-    """A zoo with no local-script resolver: warn once, keep exporting."""
     _fake, _calls = _install_fake_zoo(monkeypatch, resolver = False)
     emits = []
     logger = types.SimpleNamespace(warning = lambda message, *a, **k: emits.append(message))

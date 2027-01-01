@@ -6,6 +6,8 @@ import test, { type TestContext } from "node:test";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
 import ts from "./helpers/typescript.mjs";
 import * as images from "../src/features/chat/image-normalize.ts";
+import * as photos from "../src/features/chat/photo-edit.ts";
+import { draftFileNow } from "../src/features/chat/utils/draft-files.ts";
 import { ImageInputUnavailableError } from "../src/features/chat/utils/image-input-support.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -24,10 +26,13 @@ function adapter(overrides: Record<string, unknown> = {}) {
   const toastIds: unknown[] = [];
   const deps = {
     ...images,
+    ...photos,
+    draftFileNow,
     ImageInputUnavailableError,
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
     parseExternalModelId: () => null,
     chatModelLoaded: () => false,
+    characterModelAnswers: () => false,
     mcpToolOnlyEnabled: async () => false,
     isMcpToolOnly: () => false,
     toast: {
@@ -222,3 +227,20 @@ for (const [label, refusal, expected, overrides] of [
     assert.equal(toastIds[0], toastIds[1]);
   });
 }
+
+test("a character with its own model takes an image the loaded model would refuse", async (t) => {
+  const reads = installReader(t);
+  const { add, errors } = adapter({
+    chatModelLoaded: () => true,
+    characterModelAnswers: () => true,
+    getImageInputUnavailableReason: () => "No vision",
+  });
+  assert.equal((await nextAttachment(add)).status.type, "running");
+  const ready = nextAttachment(add);
+  const [reader] = reads;
+  assert.ok(reader);
+  reader.readyState = 2;
+  reader.onload();
+  assert.equal((await ready).status.type, "requires-action");
+  assert.deepEqual(errors, []);
+});

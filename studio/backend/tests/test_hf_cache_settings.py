@@ -321,8 +321,7 @@ def test_diffusion_loader_calls_pin_the_cache_dir():
                 ), f"{rel}:{index} calls {call} without a pinned cache_dir"
 
 
-# Skipping the DB read avoids creating studio.db for `unsloth train`; runs in a subprocess
-# because the skip needs storage.studio_db out of sys.modules.
+# Subprocess: the skip needs studio_db unimported.
 _GUARD_PROBE = """
 import json, os, sys
 

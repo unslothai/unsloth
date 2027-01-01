@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FrozenFp8Linear hands _scaled_mm a row-major first operand for any input layout: CUDA's _scaled_mm refuses a
-column-major mat1 ("self must be row_major"), so a transposed activation or grad_y must be made contiguous before
-it is quantised. CPU emulation of that contract, since the fp8 GEMM itself is CUDA-only."""
-
 from __future__ import annotations
 
 import pytest
@@ -14,8 +10,12 @@ import torch.nn as nn
 import core.training.diffusion_frozen_fp8 as f8
 
 
-def _strict_scaled_mm(a, b):
-    # The CUDA _scaled_mm layout contract: mat1 row-major, mat2 column-major.
+def _strict_scaled_mm(
+    a,
+    b,
+    one = None,
+):
+    # CUDA _scaled_mm requires a row-major mat1 and column-major mat2.
     if not a.is_contiguous():
         raise RuntimeError("self must be row_major")
     if not b.t().is_contiguous():
@@ -56,7 +56,7 @@ def test_column_major_input_and_grad_match_contiguous():
 
 
 def test_batch_one_transposed_activation():
-    # (1, K, T).transpose(1, 2) reshapes to a column-major (T, K) view: the batch-1 case the audit names.
+    # This transpose reshapes column-major.
     layer = _layer()
     torch.manual_seed(2)
     x = torch.randn(1, 64, 40, dtype = torch.bfloat16).transpose(1, 2)
@@ -75,3 +75,24 @@ def test_column_major_grad_alone():
     _, gx_cm = _run(layer, x, gy_cm)
     _, gx_c = _run(layer, x, gy_cm.contiguous())
     assert torch.equal(gx_cm, gx_c)
+
+
+def test_every_product_gets_the_kept_scale(monkeypatch):
+    monkeypatch.undo()
+    seen = []
+
+    def spy(a, b, scale_a, scale_b, out_dtype):
+        seen.extend([scale_a, scale_b])
+        return (a.float() @ b.float()).to(out_dtype)
+
+    monkeypatch.setattr(torch, "_scaled_mm", spy)
+    layer = _layer()
+    assert "unit_scale" not in layer.state_dict()
+    x, gy = torch.randn(48, 64, dtype = torch.bfloat16), torch.randn(48, 32, dtype = torch.bfloat16)
+    for active in (False, True):
+        monkeypatch.setattr(f8.BACKWARD_WEIGHTS, "active", active)
+        _run(layer, x, gy)
+        _run(layer, x, gy)
+    assert len(seen) == 16
+    assert {one.data_ptr() for one in seen} == {layer.unit_scale.data_ptr()}
+    assert float(layer.unit_scale) == 1.0

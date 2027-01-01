@@ -85,7 +85,7 @@ run_case() { # shell, label, state, input, isolate, home, xdg-state, xdg, root, 
     _mode=$3
     _message=$4
     _launch=$5
-    # The marker is a selector input and cases share one root, so each starts from _PRESET_MARKER.
+    # Cases share one root and the marker is a selector input, so each resets it.
     if [ "${_KEEP_MARKER:-0}" != 1 ]; then
         rm -f "$_root/cache/uv-cache-dir" 2>/dev/null || true
         if [ -n "${_PRESET_MARKER:-}" ]; then
@@ -220,7 +220,7 @@ for shell in sh bash; do
         "reusing existing shared cache ($BUILDS_CACHE) to avoid duplicate Torch/CUDA downloads; use --isolated-uv-cache to isolate" \
         "$STUDIO_CACHE"
 
-    # `find` needs -L to descend a symlink; Get-ChildItem -Recurse already does.
+    # `find` needs -L to descend a symlink.
     LINK_CACHE="$CASE/symlinked bucket/uv"
     LINK_TARGET="$CASE/symlinked bucket/elsewhere"
     mkdir -p "$LINK_CACHE" "$LINK_TARGET/pkg"
@@ -256,9 +256,8 @@ for shell in sh bash; do
         chmod 755 "$DEEP_CACHE/archive-v0/aaa hidden" 2>/dev/null || true
     fi
 
-    # Content cannot tell an installer-filled Studio cache from one a runtime install touched.
     MARKER="$ROOT/cache/uv-cache-dir"
-    check_marker() { # label, expected
+    check_marker() {
         if [ "$(cat "$MARKER" 2>/dev/null)" = "$2" ]; then
             ok "$shell: $1"
         else
@@ -291,15 +290,13 @@ for shell in sh bash; do
         "$HOME_DIR" unset "" "$ROOT" "$BUILDS_CACHE" "$STUDIO_CACHE" isolated \
         "forced Unsloth Studio cache isolation ($STUDIO_CACHE); already-cached packages may download again" \
         "$STUDIO_CACHE"
-    # A marker naming an existing but cold cache loses to uv's default.
     mkdir -p "$CASE/coldrec/uv"
     _PRESET_MARKER="$CASE/coldrec/uv"
     run_case "$shell" "a cold recorded cache falls through to shared" unset "" false \
         "$HOME_DIR" unset "" "$ROOT" "$BUILDS_CACHE" "$BUILDS_CACHE" shared \
         "reusing existing shared cache ($BUILDS_CACHE) to avoid duplicate Torch/CUDA downloads; use --isolated-uv-cache to isolate" \
         "$STUDIO_CACHE"
-    # A marker naming a missing dir is a stale pointer: abandoning cached Torch for uv's default
-    # breaks offline installs.
+    # A missing recorded dir keeps Studio: abandoning cached Torch breaks offline installs.
     _PRESET_MARKER="$CASE/gone/uv"
     run_case "$shell" "a marker naming a deleted cache keeps Studio" unset "" false \
         "$HOME_DIR" unset "" "$ROOT" "$STUDIO_CACHE" "$STUDIO_CACHE" studio \
@@ -316,7 +313,6 @@ for shell in sh bash; do
         "$STUDIO_CACHE"
     check_marker "isolated mode records the Studio cache" "$STUDIO_CACHE"
 
-    # A custom cache is recorded too; the caller still wins on any run that sets the variable.
     printf '%s\n' "$STUDIO_CACHE" > "$MARKER"
     run_case "$shell" "custom mode is still preserved" value "$OVERRIDE" false \
         "$HOME_DIR" unset "" "$ROOT" "$BUILDS_CACHE" "$OVERRIDE" custom \
@@ -477,8 +473,7 @@ EXPORTED
         bad "$shell: custom cache exported as [$_exp], wanted [$CASE/relcache]"
     fi
 
-    # UV_NO_CACHE leaves UV_CACHE_DIR empty (uv 0.10.7), so recording it would point the next
-    # repair at a cache this install never filled.
+    # UV_NO_CACHE leaves UV_CACHE_DIR empty (uv 0.10.7); recording it would mislead the next repair.
     NOCACHE_PROBE="$WORK/$shell nocache.sh"
     for _nc_mode in custom isolated; do
         {
@@ -533,11 +528,9 @@ RECORDED
     done
     rm -f "$MARKER"
 
-    # An unwritable STUDIO_HOME skips the marker, never fails the install.
     rm -rf "$ROOT/cache"
     if [ "$(id -u 2>/dev/null || echo 0)" != 0 ] && mkdir -p "$ROOT" && chmod 500 "$ROOT" 2>/dev/null; then
-        # The launch keeps the shared cache: repointing at the Studio one with an unwritable root
-        # would hand the backend a cache uv aborts on.
+        # Launch keeps the shared cache: uv aborts on a Studio cache under an unwritable root.
         run_case "$shell" "an unwritable Studio root still installs" unset "" false \
             "$HOME_DIR" unset "" "$ROOT" "$BUILDS_CACHE" "$BUILDS_CACHE" shared \
             "reusing existing shared cache ($BUILDS_CACHE) to avoid duplicate Torch/CUDA downloads; use --isolated-uv-cache to isolate" \

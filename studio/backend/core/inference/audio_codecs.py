@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Loads and decodes TTS audio codecs: SNAC (Orpheus), CSM (Sesame), BiCodec (Spark), DAC (OuteTTS)."""
-
 from __future__ import annotations
 
 import io
@@ -117,7 +115,6 @@ def resolve_bicodec_repo_path(
 
 
 def _numpy_to_wav_bytes(waveform: np.ndarray, sample_rate: int) -> bytes:
-    """Convert a float32 numpy waveform to WAV bytes (16-bit PCM)."""
     waveform = waveform.flatten()
     peak = max(abs(waveform.max()), abs(waveform.min()))
     if peak > 1.0:
@@ -135,8 +132,6 @@ def _numpy_to_wav_bytes(waveform: np.ndarray, sample_rate: int) -> bytes:
 
 
 class AudioCodecManager:
-    """Manages loading and caching of audio codec models for TTS decoding."""
-
     def __init__(self):
         self._snac_model = None
         self._bicodec_tokenizer = None
@@ -144,7 +139,7 @@ class AudioCodecManager:
         self._bicodec_code_dir = None
         self._dac_audio_codec = None
         self._outetts_code_dir = None
-        # Loaders reuse a resident codec, so later requests keep the first placement, not their own
+        # Loaders reuse a resident codec, so later requests keep the first placement.
         self._codec_devices: dict = {}
 
     def load_codec(
@@ -237,12 +232,11 @@ class AudioCodecManager:
         logger.info("Loaded DAC audio codec")
 
     def decode_snac(self, generated_ids: torch.Tensor, device: str) -> Tuple[bytes, int]:
-        """Decodes the codes after the START_OF_SPEECH marker 128257, drops EOS 128258; 7 codes per frame into 3 SNAC layers; 24000 Hz WAV"""
+        """128257 is START_OF_SPEECH, 128258 EOS; 7 codes per frame; output is 24000 Hz WAV."""
         token_indices = (generated_ids == 128257).nonzero(as_tuple = True)
         if len(token_indices[1]) > 0:
             cropped = generated_ids[:, token_indices[1][-1] + 1 :]
         else:
-            # Fall back to the entire output if the marker is missing
             logger.warning("No START_OF_SPEECH token (128257) found — using full generated output")
             cropped = generated_ids
         row = cropped[0]
@@ -253,7 +247,6 @@ class AudioCodecManager:
         if len(row) == 0:
             raise ValueError("No valid audio codes found after START_OF_SPEECH token")
 
-        # One host copy; .tolist() yields the same Python scalars per element as .item()
         codes = [t - 128266 for t in row.tolist()]
 
         # Redistribute into 3 SNAC layers (7 codes per frame → 1+2+4)
@@ -278,12 +271,10 @@ class AudioCodecManager:
         return _numpy_to_wav_bytes(waveform, 24000), 24000
 
     def decode_csm(self, audio_values: torch.Tensor) -> Tuple[bytes, int]:
-        """Decode CSM output (already a waveform). Returns (wav_bytes, 24000)."""
         waveform = audio_values[0].to(torch.float32).cpu().numpy()
         return _numpy_to_wav_bytes(waveform, 24000), 24000
 
     def decode_bicodec(self, generated_text: str, device: str) -> Tuple[bytes, int]:
-        """Reads Spark-TTS bicodec_semantic_N and bicodec_global_N tokens out of the generated text."""
         semantic_matches = re.findall(r"<\|bicodec_semantic_(\d+)\|>", generated_text)
         global_matches = re.findall(r"<\|bicodec_global_(\d+)\|>", generated_text)
 
@@ -298,7 +289,7 @@ class AudioCodecManager:
 
         semantic_ids = torch.tensor([int(t) for t in semantic_matches]).long().unsqueeze(0)
 
-        # Speaker encoder expects exactly 32 global tokens (token_num=32); pad with zeros or truncate.
+        # The speaker encoder expects exactly 32 global tokens (token_num=32).
         GLOBAL_TOKEN_NUM = 32
         if global_matches:
             raw = [int(t) for t in global_matches]
@@ -320,7 +311,6 @@ class AudioCodecManager:
         return _numpy_to_wav_bytes(wav_np, sr), sr
 
     def decode_dac(self, generated_text: str, device: str) -> Tuple[bytes, int]:
-        """Reads OuteTTS c1_N and c2_N codec code tokens from the text; always returns 24000 Hz audio."""
         c1 = list(map(int, re.findall(r"<\|c1_(\d+)\|>", generated_text)))
         c2 = list(map(int, re.findall(r"<\|c2_(\d+)\|>", generated_text)))
 
@@ -345,7 +335,7 @@ class AudioCodecManager:
         token_ids: Optional[list] = None,
         text: Optional[str] = None,
     ) -> Tuple[bytes, int]:
-        """device is only a preference; a resident codec decodes where it lives, since cross-device inputs fail for SNAC and DAC and BiCodec would take VRAM"""
+        """A resident codec decodes where it lives; SNAC and DAC fail on cross-device inputs."""
         device = self._codec_devices.get(audio_type, device)
         if audio_type == "snac":
             if not token_ids:
@@ -362,7 +352,6 @@ class AudioCodecManager:
         raise ValueError(f"Cannot decode audio_type: {audio_type}")
 
     def unload(self) -> None:
-        """Release all codec models from memory."""
         if self._snac_model is not None:
             del self._snac_model
             self._snac_model = None

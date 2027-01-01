@@ -1,10 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VLM dataset utilities that generate instructions from content analysis and heuristics."""
-
 import re
 from itertools import islice
+
+
+_QUESTION_COLUMNS = ("question", "query", "problem")
+
+
+def empty_question_instruction(
+    question_column,
+    text_column,
+    medium = "image",
+):
+    """For a row whose question cell is empty: the question is in the picture, unless the text is a caption."""
+    asks = question_column.lower() in _QUESTION_COLUMNS or "answer" in text_column.lower()
+    if asks and not any(word in text_column.lower() for word in ("caption", "description")):
+        return f"Answer the question in this {medium}."
+    return "Describe this image in detail." if medium == "image" else "Describe this video."
 
 
 def generate_smart_vlm_instruction(
@@ -14,7 +27,7 @@ def generate_smart_vlm_instruction(
     dataset_name = None,
     fallback_instruction = None,
 ):
-    """selects a VLM instruction from explicit columns, heuristics, an LLM, or the default. fallback_instruction, when set, replaces everything after the explicit question-column scan."""
+    """A set fallback_instruction replaces everything after the explicit question-column scan."""
     sample = next(iter(dataset))
     column_names = set(sample.keys())
 
@@ -47,7 +60,7 @@ def generate_smart_vlm_instruction(
                     "confidence": 1.0,
                 }
 
-    # Per-row questions win; only a split without them takes the caller's prompt (the training one, for eval).
+    # Per-row questions win; only a split without them takes the caller's prompt.
     if fallback_instruction is not None:
         return {
             "instruction": fallback_instruction,
@@ -59,44 +72,53 @@ def generate_smart_vlm_instruction(
 
     text_col_lower = text_column.lower()
 
-    # Hints read the rows the question scan reads, not row 0: a seeded row bound reorders train before formatting.
+    # MathVerse holds slices whose questions are all in the pictures, so the column is empty.
+    if "answer" in text_col_lower:
+        for col in columns:
+            if col.lower() in _QUESTION_COLUMNS and all(
+                row.get(col) is None or isinstance(row[col], str) for row in islice(dataset, 100)
+            ):
+                return {
+                    "instruction": None,
+                    "instruction_column": col,
+                    "instruction_type": "explicit",
+                    "uses_dynamic_instruction": True,
+                    "confidence": 1.0,
+                }
+
+    # Read the rows the question scan reads: a seeded row bound reorders train before formatting.
     text_rows = dataset
     fmt = getattr(dataset, "format", None)
-    # A set_transform / with_transform callback may read the columns a projection drops: keep whole rows then.
+    # set_transform callbacks may read dropped columns, so keep whole rows then.
     if hasattr(dataset, "select_columns") and not (
         isinstance(fmt, dict) and fmt.get("type") == "custom"
     ):
         try:
-            # Only the text column: full rows decode 100 images, about a second per split on Radiology_mini.
+            # Select only the text column so images are not decoded.
             text_rows = dataset.select_columns([text_column])
         except Exception:
             text_rows = dataset
     text_samples = [str(row.get(text_column, ""))[:500] for row in islice(text_rows, 100)]
 
-    # Task-specific keywords and their instructions
     task_patterns = {
-        # OCR / Transcription
         "ocr": {
             "keywords": ["ocr", "transcribe", "transcript"],
             "content_hints": [r"[A-Za-z\u0600-\u06FF]{10,}"],
             "instruction": "Transcribe all the text shown in this image.",
             "confidence": 0.9,
         },
-        # LaTeX / Math
         "latex": {
             "keywords": ["latex", "math", "formula", "equation"],
             "content_hints": [r"\\[a-z]+\{", r"\^", r"_", r"\\frac"],
             "instruction": "Convert this image to LaTeX notation.",
             "confidence": 0.95,
         },
-        # Caption / Description
         "caption": {
             "keywords": ["caption", "description", "describe"],
             "content_hints": [],
             "instruction": "Provide a detailed description of this image.",
             "confidence": 0.85,
         },
-        # Medical / Radiology
         "medical": {
             "keywords": [
                 "medical",
@@ -111,21 +133,18 @@ def generate_smart_vlm_instruction(
             "instruction": "Analyze this medical image and describe the key findings.",
             "confidence": 0.9,
         },
-        # Code / Programming
         "code": {
             "keywords": ["code", "program", "function", "algorithm"],
             "content_hints": [r"def |class |function|import |return "],
             "instruction": "Explain what this code visualization shows.",
             "confidence": 0.85,
         },
-        # Chart / Graph
         "chart": {
             "keywords": ["chart", "graph", "plot", "visualization", "diagram"],
             "content_hints": [r"\b(axis|legend|bar|line|pie|scatter)\b"],
             "instruction": "Describe this chart or graph, including key data points and trends.",
             "confidence": 0.85,
         },
-        # Document / Text Recognition
         "document": {
             "keywords": ["document", "page", "paragraph", "article"],
             "content_hints": [r"\n.*\n.*\n"],
@@ -134,7 +153,6 @@ def generate_smart_vlm_instruction(
         },
     }
 
-    # Score each task by column/dataset name and content matches
     best_match = None
     best_score = 0.0
     best_hits = 0
@@ -157,7 +175,7 @@ def generate_smart_vlm_instruction(
         if hits:
             score += 0.4
 
-        # A tie goes to the task whose hints match more rows (LaTeX rows can also hold a long word).
+        # A tie goes to more matching rows: LaTeX rows can also hold a long word.
         if (score, hits) > (best_score, best_hits):
             best_score, best_hits = score, hits
             best_match = task_info

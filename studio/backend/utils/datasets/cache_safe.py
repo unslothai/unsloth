@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Retries load_dataset in an Unsloth-owned cache on Errno 13 from a shared HF cache; on Windows
-only WinError 1314 does, in regular-file mode; JSON rows adding keys get a full schema."""
-
+import json
 import logging
 import os
 
@@ -13,13 +11,12 @@ logger = logging.getLogger(__name__)
 
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
-# Raise this in any change that prepares the same training data into different rows. datasets hashes a map
-# function but not the helpers it imports, so it would keep serving the rows the old code prepared.
-PREPARATION_VERSION = 2
+# Bump when the same training data prepares into different rows: datasets does not hash imported helpers.
+PREPARATION_VERSION = 7
 
 
 def with_preparation_version(dataset):
-    """Every map and filter result is cached under a name derived from this key. Apply once per load."""
+    """Apply once per load."""
     fingerprint = getattr(dataset, "_fingerprint", None)
     if isinstance(fingerprint, str):
         from datasets.fingerprint import Hasher
@@ -45,11 +42,7 @@ def _is_retryable_cache_error(error: OSError) -> bool:
 
 
 class _NoSymlinkSupport(dict):
-    """Answers "already probed, unsupported" for every cache dir.
-
-    Hub before 1.9 has no disable flag and re-probes any dir missing from this
-    mapping, losing the same race again, so leave it nothing to probe.
-    """
+    """Hub before 1.9 has no disable flag and re-probes missing dirs, so report all as unsupported."""
 
     def __contains__(self, cache_dir) -> bool:
         return True
@@ -59,9 +52,8 @@ class _NoSymlinkSupport(dict):
 
 
 def _disable_hf_symlinks_for_process() -> None:
-    """Switch an affected worker to HF's regular-file cache fallback."""
     os.environ["HF_HUB_DISABLE_SYMLINKS"] = "1"
-    # huggingface_hub is already imported, so its live state must be updated too; Hub 1.9 added the constant.
+    # huggingface_hub is already imported, so update its live state too.
     try:
         from huggingface_hub import constants, file_download
     except ImportError:  # never mask the load error we are recovering
@@ -71,7 +63,7 @@ def _disable_hf_symlinks_for_process() -> None:
         constants.HF_HUB_DISABLE_SYMLINKS = True
     symlink_support = getattr(file_download, "_are_symlinks_supported_in_dir", None)
     if isinstance(symlink_support, dict):
-        # Flipped in place too, for anything already holding the old dict.
+        # Also flipped in place for anything holding the old dict.
         for cache_dir in tuple(symlink_support):
             symlink_support[cache_dir] = False
         file_download._are_symlinks_supported_in_dir = _NoSymlinkSupport(symlink_support)
@@ -84,19 +76,25 @@ def studio_datasets_cache() -> str:
 
 
 def load_dataset_cache_safe(*args, **kwargs):
-    """Load a dataset with narrow retries for known cache permission and JSON schema failures."""
     return with_preparation_version(_load_dataset(*args, **kwargs))
 
 
 def _load_dataset(*args, **kwargs):
     from datasets import load_dataset
 
-    # datasets is in sys.modules exactly now.
+    # Must run after datasets is imported.
     from loggers.config import quiet_third_party_progress_bars
 
     quiet_third_party_progress_bars()
 
     files = _local_json_files(args, kwargs)
+    tried = None
+    if files is not None:
+        from utils.datasets.json_rows import start_mixed
+        if start_mixed(files):
+            tried = _try_rebuild(files, kwargs)
+            if tried[0] is not None:
+                return tried[0]
     try:
         dataset = _load_with_cache_retries(load_dataset, args, kwargs)
     except Exception as error:
@@ -104,10 +102,17 @@ def _load_dataset(*args, **kwargs):
             raise
         from datasets.exceptions import DatasetGenerationError
 
-        if not isinstance(error, DatasetGenerationError):
+        if isinstance(error, DatasetGenerationError):
+            rebuilt, bad_line = tried or _try_rebuild(files, kwargs)
+        elif isinstance(error, ValueError):
+            # Newer datasets let the JSON parser's own error through.
+            rebuilt, bad_line = None, True
+        else:
             raise
-        rebuilt = _json_rows_rebuild(files, kwargs)
         if rebuilt is None:
+            from utils.datasets.json_rows import invalid_json_line
+            if bad_line and (line := invalid_json_line(files)):
+                raise DatasetGenerationError(line) from error
             raise
         logger.warning(
             "Rows of %s do not share one structure (%s); reloaded with a schema covering every row",
@@ -118,11 +123,14 @@ def _load_dataset(*args, **kwargs):
     features = getattr(dataset, "features", None)
     if files is None or features is None:
         return dataset
-    from utils.datasets.json_rows import has_timestamp
+    from utils.datasets.json_rows import file_text_beside_parts, has_timestamp, parses_text
 
-    if not has_timestamp(features.arrow_schema):
-        return dataset
-    return _json_rows_rebuild(files, kwargs) or dataset
+    # Newer datasets open text beside parts, but read answers like '{"a": 1}' or "null" as JSON.
+    if parses_text(features):
+        reread = not tried and file_text_beside_parts(files)
+    else:
+        reread = has_timestamp(features.arrow_schema)
+    return (_try_rebuild(files, kwargs)[0] if reread else None) or dataset
 
 
 def _local_json_files(args, kwargs):
@@ -141,8 +149,14 @@ def _local_json_files(args, kwargs):
     return files
 
 
+def _try_rebuild(files, kwargs):
+    try:
+        return _json_rows_rebuild(files, kwargs), False
+    except json.JSONDecodeError:
+        return None, True
+
+
 def _json_rows_rebuild(files, kwargs):
-    """Rows as ``json`` parses them: one schema across rows, and date strings kept as written."""
     from functools import partial
 
     from datasets.exceptions import DatasetGenerationError
@@ -174,7 +188,7 @@ def _load_with_cache_retries(load_dataset, args, kwargs):
             try:
                 return load_dataset(*args, **kwargs)
             except OSError as retry_error:
-                # A second 1314 is a cache dir Hub had not probed; the Unsloth-owned cache is probed fresh too.
+                # A second 1314 is a cache dir Hub had not probed yet.
                 if _is_retryable_cache_error(retry_error):
                     return _retry_in_studio_cache(load_dataset, args, kwargs, retry_error)
                 raise
@@ -191,7 +205,7 @@ def _retry_in_studio_cache(load_dataset, args, kwargs, error):
         fallback,
     )
     kwargs["cache_dir"] = fallback
-    # Nested builders read the env var during the load; restore it after so other datasets still try the shared cache first.
+    # Nested builders read this env var; restore it so other datasets try the shared cache first.
     old_env = os.environ.get("HF_DATASETS_CACHE")
     os.environ["HF_DATASETS_CACHE"] = fallback
     try:

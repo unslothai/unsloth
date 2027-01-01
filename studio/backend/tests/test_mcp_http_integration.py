@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fastmcp here is sessionless, so the server keys its state on each held-open TCP connection."""
+"""This fastmcp server is sessionless and keys its state on each held-open TCP connection."""
 
 from __future__ import annotations
 
@@ -266,7 +266,7 @@ def _conn(text: str) -> str:
 
 
 def test_the_server_comes_up_when_a_port_the_harness_could_pick_is_taken(tmp_path, monkeypatch):
-    # Under xdist another worker can steal a chosen port; the server must bind and report its own.
+    # Another xdist worker can steal a chosen port, so the server must report its own.
     held = socket.socket(socket.AF_INET)
     held.bind(("127.0.0.1", 0))
     held.listen()
@@ -295,7 +295,6 @@ def test_the_server_comes_up_when_a_port_the_harness_could_pick_is_taken(tmp_pat
 
 
 def test_a_note_survives_to_the_next_tool_call_in_one_chat(server):
-    """A shared session keeps server state; reconnecting per call loses what the server kept."""
     saved = _call(server, "save_note", {"text": "buy milk"}, scope = SCOPE)
     listed = _call(server, "list_notes", scope = SCOPE)
     assert "buy milk" in listed, listed
@@ -338,8 +337,6 @@ def test_state_survives_a_long_run_of_calls_in_one_chat(server):
 
 
 def test_parallel_calls_in_one_chat_are_not_serialized(server):
-    """Regression: sharing a session must not serialize calls; MCP Streamable HTTP posts each
-    message separately, so there is nothing to interleave."""
     _call(server, "reset_stats", scope = "s=admin:t=admin")
     results: list[str] = []
     lock = threading.Lock()
@@ -363,12 +360,11 @@ def test_parallel_calls_in_one_chat_are_not_serialized(server):
 
 
 def test_an_expired_session_is_replaced_before_the_users_call_fails(monkeypatch, server):
-    """No HTTP transport exposes a liveness probe and a server may drop a session at any time, so
-    the idle recheck, not the user's call, must find it."""
+    """No HTTP transport has a liveness probe, so the idle recheck must find dropped sessions."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     _call(server, "list_notes", scope = SCOPE)
     _call(server, "expire_me", scope = SCOPE)
-    # A terminated session answers 404 per spec; the recheck must reconnect, not fail the call.
+    # A terminated session answers 404 per spec.
     second = _call(server, "list_notes", scope = SCOPE)
     assert not second.startswith("Error:"), second
 
@@ -394,7 +390,6 @@ def test_ipv6_loopback_works(tmp_path):
 
 
 def test_a_json_rpc_error_does_not_cost_the_chat_its_state(server):
-    """A JSON-RPC error still proves the connection is live, so chat notes must survive."""
     _call(server, "save_note", {"text": "before-the-error"}, scope = SCOPE)
     failed = _call(server, "protocol_error", scope = SCOPE)
     assert failed.startswith("Error:"), failed

@@ -3,8 +3,7 @@
 
 import { Z_LAYER } from "@/lib/z-layers"
 
-// One fixed overlay owns the drag cursor and hit testing. Not `html[data-panel-resizing] *` or
-// inherited cursor / user-select / pointer-events on <body> or the inset: those restyle the whole DOM.
+// Not set on <body>: that would restyle the whole DOM.
 const DRAG_OVERLAY_SLOT = "panel-resize-drag-overlay"
 const PANEL_RESIZING_ATTRIBUTE = "data-panel-resizing"
 let dragOverlayOwners = 0
@@ -36,7 +35,7 @@ export function acquireDragOverlay(): void {
   s.inset = "0"
   s.zIndex = String(Z_LAYER.DRAG_CURSOR_OVERLAY)
   s.background = "transparent"
-  // The hit target for the whole viewport: keeps hover and click off the content below.
+  // Blocks hover and click below.
   s.pointerEvents = "auto"
   s.cursor = "col-resize"
   s.userSelect = "none"

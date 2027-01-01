@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# _previous_torch_pin keeps the previous torch RELEASE on a re-run regardless of flavor tag:
-# the pin installs from the freshly chosen index. Per-leaf windows still win.
+# The pin keeps the torch release, not the flavor tag; per-leaf windows still win.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -31,7 +30,6 @@ assert_eq "Intel xpu wheel"              "torch==2.9.0"  "$(_previous_torch_pin 
 assert_eq "local suffix stripped"        "torch==2.9.1"  "$(_previous_torch_pin '2.9.1+cu128' 'torch>=2.4,<2.12.0')"
 
 echo "=== _previous_torch_pin: raised floors reject older releases ==="
-# rocm7.2 / Strix leaves raise TORCH_CONSTRAINT before the pin is evaluated.
 assert_eq "old 2.10 vs rocm7.2 floor"    "" "$(_previous_torch_pin '2.10.0+rocm7.1' 'torch>=2.11.0,<2.12.0')"
 assert_eq "2.11 passes the rocm7.2 floor" "torch==2.11.0" "$(_previous_torch_pin '2.11.0+rocm7.2' 'torch>=2.11.0,<2.12.0')"
 
@@ -41,7 +39,6 @@ assert_eq "garbage version"              "" "$(_previous_torch_pin 'not-a-versio
 assert_eq "traceback fragment"           "" "$(_previous_torch_pin "ModuleNotFoundError: No module named 'torch'" 'torch>=2.4,<2.12.0')"
 
 echo "=== _previous_torch_pin: nightly / dev / source builds never pin ==="
-# No stable index carries nightlies, so pinning one would burn a doomed resolve.
 assert_eq "nightly dev build"            "" "$(_previous_torch_pin '2.11.0.dev20250704+cu128' 'torch>=2.4,<2.12.0')"
 assert_eq "source build a0 tag"          "" "$(_previous_torch_pin '2.9.0a0+gitabc1234' 'torch>=2.4,<2.12.0')"
 assert_eq "release candidate"            "" "$(_previous_torch_pin '2.11.0rc1+cu130' 'torch>=2.4,<2.12.0')"
@@ -71,7 +68,7 @@ assert_eq "upgrade env set"    "" "$(UNSLOTH_TORCH_UPGRADE=1 _previous_torch_pin
 assert_eq "upgrade env 0"      "torch==2.10.0" "$(UNSLOTH_TORCH_UPGRADE=0 _previous_torch_pin '2.10.0+cu126' 'torch>=2.4,<2.12.0')"
 
 echo "=== the preservation probe reads off disk, not through the interpreter ==="
-# import torch can block forever on a wedged Intel driver; the test executes a recording stub.
+# import torch can block forever on a wedged Intel driver.
 _PREVBLK=$(mktemp)
 {
     sed -n '/^_run_bounded()/,/^}/p' "$INSTALL_SH"
@@ -101,27 +98,23 @@ assert_eq "falls back with no version.py" "9.9.9+fromimport|called"  "$(_prev_pr
 rm -f "$_PREVBLK"
 
 echo "=== install.sh wiring ==="
-# The probe must run against the OLD venv, before it is moved aside for rollback.
 _probe_line=$(grep -n '_PREV_TORCH_VER=\$(' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _move_line=$(grep -n '_start_studio_venv_replacement "\$VENV_DIR"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "probe exists"                  "yes" "$([ -n "$_probe_line" ] && echo yes)"
 assert_eq "probe before venv replacement" "yes" "$([ -n "$_probe_line" ] && [ -n "$_move_line" ] && [ "$_probe_line" -lt "$_move_line" ] && echo yes)"
-# The pin must be evaluated after the last index/constraint decision (Strix raises the floor).
 _pin_line=$(grep -n '_prev_pin=\$(_previous_torch_pin' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _strix_line=$(grep -n 'Strix Halo / Strix Point:' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "pin evaluated after the Strix reroute" "yes" "$([ -n "$_pin_line" ] && [ -n "$_strix_line" ] && [ "$_pin_line" -gt "$_strix_line" ] && echo yes)"
 assert_eq "resolve-failure fallback wired" "yes" "$(grep -q 'TORCH_CONSTRAINT="\$_PREV_FALLBACK_CONSTRAINT"' "$INSTALL_SH" && echo yes)"
 assert_eq "pin gated on SKIP_TORCH"        "yes" "$(grep -q 'if \[ "\$SKIP_TORCH" = false \]; then' "$INSTALL_SH" && echo yes)"
-# All --default-index torch installs use the kept-release helper; a missing pin never aborts.
 _helper_uses=$(grep -c '_install_torch_default_index' "$INSTALL_SH")
 assert_eq "kept-release helper used by all default-index paths" "yes" "$([ "$_helper_uses" -ge 8 ] && echo yes)"
 _repair_uses=$(grep -c '_install_torch_default_index --force-reinstall' "$INSTALL_SH")
 assert_eq "ROCm repairs routed through the kept-release helper" "yes" "$([ "$_repair_uses" -ge 2 ] && echo yes)"
-# The flavor repair runs under set -e, so a direct uv call with a bad pin would abort.
+# The flavor repair runs under set -e, so a bad pin in a direct uv call aborts.
 assert_eq "flavor repair routed through the kept-release helper" "yes" "$(grep -q '_install_torch_default_index \\' "$INSTALL_SH" && grep -q -- '--reinstall-package torch --reinstall-package torchvision --reinstall-package torchaudio' "$INSTALL_SH" && echo yes)"
-# torchaudio no longer exact-pins torch, so unconstrained it resolves a mismatched build.
+# torchaudio no longer exact-pins torch, so unconstrained it mismatches.
 assert_eq "kept-release install pairs torchvision/torchaudio to the kept minor" "yes" "$(grep -q '_itdi_ta=\$(_torchaudio_for_torch_minor "\$_itdi_minor")' "$INSTALL_SH" && grep -q 'torchvision==0.\$((_itdi_minor + 15)).\*' "$INSTALL_SH" && echo yes)"
-# Radeon direct wheels: exact kept-trio first; newest-trio search only if that finds nothing.
 _radeon_kept_line=$(grep -n '_kept_torch=\$(_pick_radeon_wheel "torch" *"\${_prev_kept_base}"' "$INSTALL_SH" | head -1 | cut -d: -f1)
 _radeon_loop_line=$(grep -n 'Loop downwards to find the first complete matching trio' "$INSTALL_SH" | head -1 | cut -d: -f1)
 assert_eq "Radeon kept-trio attempt before the newest-trio search" "yes" "$([ -n "$_radeon_kept_line" ] && [ -n "$_radeon_loop_line" ] && [ "$_radeon_kept_line" -lt "$_radeon_loop_line" ] && echo yes)"

@@ -3,48 +3,144 @@
 
 export interface PasteNode {
   nodeType: number;
+  style?: { textDecorationLine?: string };
   nodeName: string;
   childNodes: ArrayLike<PasteNode>;
   textContent: string | null;
   getAttribute?: (name: string) => string | null;
 }
 
-// white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
-type Ctx = { space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean };
+type Ctx = {
+  space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; strike?: boolean;
+  buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
+  table?: { needsPlainRows: boolean };
+  math?: { converted: boolean };
+};
 
-// Everything convert() can turn into Markdown, styled spans included.
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
-  "SVG", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
+  "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
   "AUDIO", "IFRAME", "OBJECT", "CANVAS",
 ]);
 const BLOCK = new Set([
-  "P", "DIV", "SECTION", "ARTICLE", "HEADER", "FOOTER", "MAIN", "ASIDE",
-  "NAV", "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
+  "P", "DIV", "SECTION", "ARTICLE", "MAIN", "ASIDE",
+  "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
 ]);
+const SCOPE = new Set(["ARTICLE", "ASIDE", "MAIN", "SECTION"]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
-// Tag a fence as inline code or a code block, so it is told apart from preserved whitespace.
 const CODE = "\u0004";
 const CODE_BLOCK = "\u0005";
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const STRIKE = "\u0006";
+const BOLD = "\u0007";
+const ITALIC = "\u000e";
+const PAIRED: Record<string, string> = { [STRIKE]: "~~", [BOLD]: "**", [ITALIC]: "*" };
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
   return node.getAttribute?.(name) ?? "";
 }
 
+function wikiImage(node: PasteNode): boolean {
+  return node.nodeName.toUpperCase() === "IMG" &&
+    /(?:^|\s)mwe-math-fallback-image(?:-inline|-display|-block)?(?:\s|$)/.test(attr(node, "class"));
+}
+
+function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
+  if (tag !== "IMG" && !/(?:^|\s)mwe-math-element(?:\s|$)/.test(attr(node, "class"))) return "";
+  const data = tag !== "IMG" && attr(node, "data-mw");
+  let source: unknown;
+  let display = attr(node, "display") === "block" || attr(node, "class").includes("mwe-math-element-block");
+  if (data) {
+    try {
+      const math = JSON.parse(data);
+      source = math?.body?.extsrc;
+      display ||= math?.attrs?.display === "block";
+    } catch {
+      return "";
+    }
+  } else {
+    const image = tag === "SPAN" ? elements(node).find(wikiImage) : node;
+    if (!image || !wikiImage(image)) return "";
+    display ||= /mwe-math-fallback-image-(?:display|block)\b/.test(attr(image, "class"));
+    source = attr(image, "alt").trim().replace(/^\{\\(?:display|text)style\b((?:[^{}]|\{[^{}]*\})*)\}$/, "$1");
+  }
+  if (typeof source !== "string") return "";
+  let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
+  if (!tex) return "";
+  if (ctx.math) ctx.math.converted = true;
+  if (!display && /[\r\n]/.test(tex)) {
+    if (tex.includes("%")) display = true;
+    else tex = tex.replace(/[\r\n]+/g, " ");
+  }
+  if (ctx.table && (display || tex.includes("|"))) ctx.table.needsPlainRows = true;
+  if (display) return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
+  let delimiter = "$";
+  for (const [run] of tex.matchAll(/\$+/g)) {
+    if (run.length >= delimiter.length) delimiter = `${run}$`;
+  }
+  const pad = tex.startsWith("$") || tex.endsWith("$") ? " " : "";
+  return `${FENCE_OPEN}${CODE}${delimiter}${pad}${tex}${pad}${delimiter}${FENCE_CLOSE}`;
+}
+
 function elements(node: PasteNode): PasteNode[] {
   return Array.from(node.childNodes).filter((child) => child.nodeType === 1);
 }
 
+const FLEX = /display:\s*(?:inline-)?(?:flex|grid)/i;
+
+const struck = (node: PasteNode, ctx: Ctx) =>
+  !ctx.strike && /(?:^|\s)line-through(?:\s|$)/.test(node.style?.textDecorationLine ?? "");
+const holdsBlocks = (node: PasteNode): boolean =>
+  elements(node).some((child) => /^(?:UL|OL|TABLE|PRE|BLOCKQUOTE|H[1-6])$/i.test(child.nodeName) || holdsBlocks(child));
+
 function children(node: PasteNode, ctx: Ctx): string {
-  return Array.from(node.childNodes)
-    .map((child) => convert(child, ctx))
-    .join("");
+  if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
+  const parts = Array.from(node.childNodes);
+  const flex = ctx.labels && FLEX.test(attr(node, "style"));
+  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
+  // Button parts copy with no space, so add one where the parts are visibly apart.
+  let said = "";
+  const inner = parts.map((part, i) => {
+    const words = convert(part, ctx);
+    const next = words.trim() ? text(part) : words;
+    const boxes = part.nodeType === 1 && parts[i - 1]?.nodeType === 1;
+    const apart = (flex || boxes) && Boolean(said && next);
+    const space = apart && !continues(said, next) ? " " : "";
+    said = `${said}${apart ? "\n" : ""}${next}`.slice(-32);
+    return space + words;
+  });
+  return inner.join("");
+}
+
+function named(node: PasteNode, ctx: Ctx): string {
+  if (ctx.buttons !== "disclosure") return children(node, ctx);
+  const all: Ctx = { ...ctx, buttons: "all" };
+  const says = (words: string) => /[\p{L}\p{N}]/u.test(words);
+  const buttons = (at: PasteNode): number =>
+    at.nodeName.toUpperCase() === "BUTTON"
+      ? Number(says(convert(at, all)))
+      : elements(at).reduce((count, child) => count + buttons(child), 0);
+  const inner = children(node, { ...ctx, buttons: "none" });
+  return says(inner) || buttons(node) > 1 ? inner : children(node, all);
+}
+
+function continues(said: string, next: string): boolean {
+  if (/\s$/.test(said) || /^[\s.,:;!?%)\]]/.test(next) || /[\p{Sc}#@([]$/u.test(said)) return true;
+  if (/^\p{N}/u.test(next)) {
+    if (/(?:\p{N}\n[.,:]|(?:^|\s)[-+−±])$/u.test(said)) return true;
+    if (/(?:^|\n)\p{N}{1,2}:$/u.test(said)) return /^\p{N}{2}(?:$|:|\s*[ap]m\b)/iu.test(next);
+    if (!/\p{N}[.,]$/u.test(said)) return false;
+    // 1234. 56 is one amount; Step 1. 2 minutes and 2024, 25 people are not.
+    const short = /(?:^|\P{N})\p{N}{1,3}[.,]$/u.test(said);
+    const words = [/\p{L}[^\n]*$/u.test(said), /^[\p{N}.,]+\s*\p{L}/u.test(next)].filter(Boolean).length;
+    return words < (short ? 2 : 1);
+  }
+  return /\p{N}$/u.test(said) && /^\/\p{L}/u.test(next);
 }
 
 const FENCED = new RegExp(`${FENCE_OPEN}[\\s\\S]*?${FENCE_CLOSE}`, "g");
@@ -57,7 +153,7 @@ function trimLineEnd(line: string): string {
 
 function clean(text: string): string {
   const fences: string[] = [];
-  // Per-line index trim: a `[ \t\u00a0]+\n` regex is quadratic on long non-breaking space runs.
+  // Trim per line: a `[ \t\u00a0]+ ` regex is quadratic on long space runs.
   return text
     .replace(FENCED, (block) => `${FENCE_OPEN}${fences.push(block) - 1}${FENCE_CLOSE}`)
     .split("\n")
@@ -73,9 +169,9 @@ const EDGE = new RegExp(`[\\s${FENCE_OPEN}${FENCE_CLOSE}]`);
 const MARKS = new RegExp(`[${FENCE_OPEN}${FENCE_CLOSE}]`, "g");
 const NOT_MARKS = new RegExp(`[^${FENCE_OPEN}${FENCE_CLOSE}]`, "g");
 
-// Edge whitespace moves out past fence marks, so `**bold **` never forms; it stays fenced if it was.
+// Move edge whitespace past fence marks, so `**bold **` never forms.
 function edges(inner: string): [string, string, string] {
-  // Index scans, not a regex: a backtracking edge match is quadratic on long whitespace runs.
+  // A backtracking edge regex is quadratic on long whitespace runs.
   let start = 0;
   let end = inner.length;
   while (start < end && EDGE.test(inner[start])) start++;
@@ -91,8 +187,8 @@ function edges(inner: string): [string, string, string] {
 
 const PARAGRAPH = new RegExp(`\\n[ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*\\n`, "g");
 const CODE_RANGE = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}][^${FENCE_CLOSE}]*${FENCE_CLOSE}`, "g");
+const MATH_OR_BRACKET = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}]\\$[^${FENCE_CLOSE}]*${FENCE_CLOSE}|[[\\]]`, "g");
 
-// Paragraph breaks outside code, as [text, break, text, ...].
 function paragraphs(body: string): string[] {
   const code = [...body.matchAll(CODE_RANGE)].map((m) => [m.index, m.index + m[0].length]);
   const parts: string[] = [];
@@ -108,7 +204,7 @@ function paragraphs(body: string): string[] {
   return parts;
 }
 
-// Emphasis and link text cannot span paragraphs or open a code block, so each paragraph is built alone.
+// Emphasis and link text cannot span paragraphs, so each paragraph is built alone.
 function perParagraph(inner: string, build: (body: string) => string): string {
   const [lead, body, trail] = edges(inner);
   const core = body.replaceAll(`${FENCE_OPEN}${FENCE_CLOSE}`, "");
@@ -116,7 +212,6 @@ function perParagraph(inner: string, build: (body: string) => string): string {
   if (block || !body.replace(MARKS, "")) return inner;
   const parts = paragraphs(body);
   if (parts.length === 1) return `${lead}${build(body)}${trail}`;
-  // A split can cut a fence; close it at each piece's end and reopen it in the next.
   let open = false;
   const pieces = parts.map((part, i) => {
     const reopen = open ? FENCE_OPEN : "";
@@ -144,11 +239,32 @@ function codeSpan(text: string): string {
   return `${ticks}${pad}${text}${pad}${ticks}`;
 }
 
-// textContent drops <br>, which some editors use for the line breaks in code.
+function isLine(node: PasteNode): boolean {
+  const classes = attr(node, "class").split(/\s+/);
+  return (
+    BLOCK.has(node.nodeName.toUpperCase()) ||
+    /^(?:li|tr)$/i.test(node.nodeName) ||
+    // Prism calls pieces of a line "token line" and "token block".
+    (!classes.includes("token") && (classes.includes("block") || classes.includes("line"))) ||
+    /(?:^|;)\s*display:\s*(?:block|flex|grid)/i.test(attr(node, "style"))
+  );
+}
+
+// textContent drops <br> and block-drawn line ends.
 function preText(node: PasteNode): string {
   if (node.nodeType === 3) return text(node);
   if (node.nodeName.toUpperCase() === "BR") return "\n";
-  return Array.from(node.childNodes).map(preText).join("");
+  const parts: string[] = [];
+  let ended = false;
+  for (const child of Array.from(node.childNodes)) {
+    const part = preText(child);
+    if (!part) continue;
+    const line = isLine(child);
+    if ((line || (ended && !part.startsWith("\n"))) && parts.at(-1)?.endsWith("\n") === false) parts.push("\n");
+    parts.push(part);
+    ended = line;
+  }
+  return parts.join("");
 }
 
 function preBlock(node: PasteNode): string {
@@ -161,7 +277,8 @@ function preBlock(node: PasteNode): string {
 }
 
 function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
-  let index = Number.parseInt(attr(node, "start"), 10) || 1;
+  const start = Number.parseInt(attr(node, "start"), 10);
+  let index = Number.isNaN(start) ? 1 : start;
   const lines: string[] = [];
   for (const item of elements(node)) {
     const tag = item.nodeName.toUpperCase();
@@ -171,7 +288,6 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
       continue;
     }
     const marker = ordered ? `${index++}.` : "-";
-    // Blank lines are kept only inside fenced code.
     let fenced = false;
     const body = clean(children(item, resolve(item, ctx)))
       .split("\n")
@@ -199,7 +315,7 @@ function tableRows(node: PasteNode, ctx: Ctx): [PasteNode, Ctx][] {
   return rows;
 }
 
-// Split, not `/\s*\n\s*/`, which is quadratic on long whitespace runs; input is already trimmed.
+// `/\s* \s*/` is quadratic on long whitespace runs.
 const flatten = (text: string) =>
   text
     .split("\n")
@@ -213,14 +329,14 @@ function span(cell: PasteNode, name: string, max: number): number {
 }
 
 function table(node: PasteNode, ctx: Ctx): string {
-  const physical = tableRows(node, ctx);
-  // Lay merged cells onto the grid so every value stays under its own header.
+  const layout = { needsPlainRows: false };
+  const physical = tableRows(node, { ...ctx, table: layout });
   const rows: string[][] = physical.map(() => []);
   physical.forEach(([row, rowCtx], r) => {
     let c = 0;
     for (const cell of elements(row).filter((child) => /^T[DH]$/i.test(child.nodeName))) {
       while (rows[r][c] !== undefined) c++;
-      const text = flatten(clean(children(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
+      const text = clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "");
       const cols = span(cell, "colspan", 1000);
       const down = span(cell, "rowspan", physical.length - r);
       for (let dr = 0; dr < down; dr++)
@@ -231,10 +347,16 @@ function table(node: PasteNode, ctx: Ctx): string {
   const width = Math.max(0, ...rows.map((row) => row.length));
   if (rows.length === 0 || width === 0) return children(node, ctx);
   const line = (cells: string[]) =>
-    `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+    `| ${Array.from({ length: width }, (_, i) => flatten(cells[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
   const [head, ...body] = rows;
   const caption = elements(node).find((child) => child.nodeName.toUpperCase() === "CAPTION");
-  const title = caption ? flatten(clean(children(caption, resolve(caption, ctx)))) : "";
+  const captionText = caption ? clean(children(caption, resolve(caption, ctx))) : "";
+  const title = captionText.includes(CODE_BLOCK) ? captionText : flatten(captionText);
+  if (layout.needsPlainRows) {
+    if (ctx.table) ctx.table.needsPlainRows = true;
+    const plain = rows.map((row) => row.join(row.some((cell) => cell.includes("\n")) ? "\n\n" : "\t").trim());
+    return [title, ...plain].filter(Boolean).join("\n\n");
+  }
   return [...(title ? [title, ""] : []), line(head), `| ${Array(width).fill("---").join(" | ")} |`, ...body.map(line)].join("\n");
 }
 
@@ -243,6 +365,68 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   if (declared === undefined) return parent;
   const space = declared === "pre-line" ? "line" : /^(?:pre|break-spaces)/.test(declared) ? "pre" : "collapse";
   return space === parent.space ? parent : { ...parent, space };
+}
+
+const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "mathbb", script: "mathcal", fraktur: "mathfrak" };
+
+function mathText(node: PasteNode, asShown: boolean): string | null {
+  const tag = node.nodeName.toUpperCase();
+  const parts = elements(node);
+  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? (asShown ? " " : "\\;") : "";
+  if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
+    if (parts.length) return null;
+    const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");
+    const variant = attr(node, "mathvariant");
+    if (variant && variant !== "normal") {
+      const letters = LETTERS[variant];
+      return letters && !asShown && /^[A-Za-z0-9]+$/.test(shown) ? `\\${letters}{${shown}}` : null;
+    }
+    const operator = tag !== "MTEXT" && /^\p{L}{2}/u.test(shown);
+    if (asShown) return operator ? null : shown;
+    if (!shown.trim()) return shown;
+    if (/[\\^~]/.test(shown)) return null;
+    const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ").replaceAll("|", tag === "MTEXT" ? "\\textbar{}" : "\\vert{}");
+    if (tag === "MTEXT") return `\\text{${tex}}`;
+    return operator ? `\\operatorname{${tex}}` : tex;
+  }
+  const inner = parts.map((part) => mathText(part, asShown));
+  if (inner.includes(null)) return null;
+  if (tag === "MROW" || tag === "MSTYLE") return inner.join("");
+  if (asShown) return null;
+  if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
+  const [left, right, power] = inner as string[];
+  if (!left || !right) return null;
+  if (tag === "MFRAC" && Number.parseFloat(attr(node, "linethickness")) === 0) return `{${left} \\atop ${right}}`;
+  if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
+  const base = left.length === 1 ? left : `{${left}}`;
+  if (tag === "MSUP") return `${base}^{${right}}`;
+  if (tag === "MSUB") return `${base}_{${right}}`;
+  return tag === "MSUBSUP" && power ? `${base}_{${right}}^{${power}}` : null;
+}
+
+function katex(node: PasteNode): string | null {
+  if (!/(?:^|\s)katex(?:\s|$)/.test(attr(node, "class"))) return null;
+  const [accessible, visual, extra] = elements(node);
+  if (!accessible || !visual || extra) return null;
+  if (attr(accessible, "class") !== "katex-mathml" || attr(visual, "class") !== "katex-html") return null;
+  const [math] = elements(accessible);
+  if (math?.nodeName.toUpperCase() !== "MATH") return null;
+  const [semantics] = elements(math);
+  if (semantics?.nodeName.toUpperCase() !== "SEMANTICS") return null;
+  const [expression, annotation] = elements(semantics);
+  if (!expression) return null;
+  const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
+    ? text(annotation).trim()
+    : "";
+  const block = attr(math, "display") === "block";
+  if (!block) {
+    const shown = tex ? !/[\^_\\{*]/.test(tex) && tex.replaceAll("~", " ") : mathText(expression, true)?.trim();
+    if (shown) return shown;
+  }
+  // Even an escaped dollar would end the formula.
+  const value = tex ? tex.replaceAll("\\$", "\\textdollar ") : mathText(expression, false)?.trim();
+  if (!value) return null;
+  return block ? `\n\n$$\n${value}\n$$\n\n` : `$${value}$`;
 }
 
 function convert(node: PasteNode, parent: Ctx): string {
@@ -257,12 +441,25 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (node.nodeType !== 1) return "";
   const tag = node.nodeName.toUpperCase();
+  if (tag === "MATH" || tag === "IMG" || tag === "SPAN") {
+    const formula = wikiMath(node, tag, parent);
+    if (formula) return formula;
+  }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);
   switch (tag) {
     case "BR":
       return "\n";
+    case "BUTTON": {
+      const discloses = /^(?:true|false)$/.test(attr(node, "aria-expanded")) && /^(?:false)?$/.test(attr(node, "aria-haspopup"));
+      if (ctx.buttons === "none" || (ctx.buttons === "disclosure" && !discloses)) return "";
+      return ` ${children(node, { ...ctx, labels: true })} `;
+    }
+    case "NAV":
+    case "HEADER":
+    case "FOOTER":
+      return `\n\n${children(node, tag !== "NAV" && ctx.scoped ? ctx : { ...ctx, buttons: "none" })}\n\n`;
     case "HR":
       return "\n\n---\n\n";
     case "A": {
@@ -273,23 +470,26 @@ function convert(node: PasteNode, parent: Ctx): string {
       const [lead, text, trail] = edges(inner);
       const plain = text.replace(MARKS, "");
       if (!plain || plain === raw || plain === href || `mailto:${plain}` === raw) return `${lead}${href}${trail}`;
-      const linked = perParagraph(inner, (body) => `[${body.replace(/([[\]])/g, "\\$1")}](${href})`);
-      // Only code blocks inside: no link syntax can hold them, so keep the destination after them.
+      const linked = perParagraph(inner, (body) => {
+        const label = body.replace(MATH_OR_BRACKET, (part) => part.length === 1 ? `\\${part}` : part);
+        return `[${label}](${href})`;
+      });
+      // Link syntax cannot hold code blocks, so the URL goes after them.
       return linked === inner ? `${inner.trimEnd()}\n\n${href}\n\n` : linked;
     }
     case "STRONG":
     case "B":
       // Google Docs wraps every copy in <b style="font-weight:normal">.
       if (ctx.bold || /font-weight:\s*(?:normal|[1-4]00)/.test(style)) return children(node, ctx);
-      return wrap("**", children(node, { ...ctx, bold: true }));
+      return wrap(BOLD, children(node, { ...ctx, bold: true }));
     case "EM":
     case "I":
       if (ctx.italic) return children(node, ctx);
-      return wrap("*", children(node, { ...ctx, italic: true }));
+      return wrap(ITALIC, children(node, { ...ctx, italic: true }));
     case "DEL":
     case "S":
     case "STRIKE":
-      return wrap("~~", children(node, ctx));
+      return ctx.strike ? children(node, ctx) : wrap(STRIKE, children(node, { ...ctx, strike: true }));
     case "CODE":
       return `${FENCE_OPEN}${CODE}${codeSpan(text(node))}${FENCE_CLOSE}`;
     case "PRE":
@@ -299,8 +499,10 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "H3":
     case "H4":
     case "H5":
-    case "H6":
-      return `\n\n${"#".repeat(Number(tag[1]))} ${clean(children(node, { ...ctx, bold: true })).replace(/\n+/g, " ")}\n\n`;
+    case "H6": {
+      const title = clean(named(node, { ...ctx, bold: true })).replace(/\n+/g, " ");
+      return title ? `\n\n${"#".repeat(Number(tag[1]))} ${title}\n\n` : "\n\n";
+    }
     case "BLOCKQUOTE":
       return `\n\n${clean(children(node, ctx))
         .split("\n")
@@ -312,28 +514,44 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {
-      let inner = children(node, {
+      const strike = struck(node, ctx);
+      const formula = katex(node);
+      if (ctx.math && formula !== null) ctx.math.converted = true;
+      let inner = formula ?? children(node, {
         ...ctx,
+        strike: ctx.strike || strike,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
       });
-      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap("*", inner);
-      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap("**", inner);
-      return inner;
+      if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap(ITALIC, inner);
+      if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap(BOLD, inner);
+      return strike ? wrap(STRIKE, inner) : inner;
     }
     default:
-      return BLOCK.has(tag) ? `\n\n${children(node, ctx)}\n\n` : children(node, ctx);
+      if (!BLOCK.has(tag)) return children(node, ctx);
+      return `\n\n${children(node, SCOPE.has(tag) ? { ...ctx, scoped: true } : ctx)}\n\n`;
   }
 }
 
-// Non-breaking spaces outside fences are layout; inside code they may be data.
-const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const TOUCHING = new RegExp(`([${STRIKE}${BOLD}${ITALIC}])\\1`, "g");
+const ADJACENT_SPANS = new RegExp("([`$])" + FENCE_CLOSE + FENCE_OPEN + CODE + "\\1", "g");
+// Outside fences non-breaking spaces are layout; in code they may be data.
+const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${STRIKE}${BOLD}${ITALIC}]|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
-export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false })).replace(
+// Runs that touch share one pair of marks: Markdown does not read ~~a~~~~b~~.
+function joined(marked: string): string {
+  const next = marked.replace(TOUCHING, "");
+  return next === marked ? marked : joined(next);
+}
+
+export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string {
+  const math = requireMath ? { converted: false } : undefined;
+  const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
+  if (math && !math.converted) return "";
+  return joined(clean(result)).replace(ADJACENT_SPANS, `$1${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$1`).replace(
     FINAL,
     (mark, fenced?: string) =>
-      fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
+      PAIRED[mark] ?? (fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : ""),
   );
 }
 
@@ -344,22 +562,21 @@ export function richPasteMarkdown(
   parse: (html: string) => PasteNode | null = parseHtml,
 ): string | null {
   if (!data) return null;
-  // Skip VS Code and other editors' syntax-colored HTML.
   if (Array.from(data.types ?? []).includes("vscode-editor-data")) return null;
   const html = data.getData("text/html");
-  if (!html || !STRUCTURE.test(html)) return null;
+  if (!html) return null;
+  const structured = STRUCTURE.test(html);
+  if (!structured && !html.includes("katex-mathml") && !html.includes("mwe-math-")) return null;
   const root = parse(html);
   if (!root) return null;
-  const markdown = htmlNodeToMarkdown(root).trim();
+  const markdown = htmlNodeToMarkdown(root, !structured).trim();
   const plain = data.getData("text/plain");
   if (!markdown || squash(markdown) === squash(plain)) return null;
-  // Restore the copied text's edge whitespace, which conversion trims.
   return `${plain.slice(0, plain.length - plain.trimStart().length)}${markdown}${plain.slice(plain.trimEnd().length)}`;
 }
 
 function parseHtml(html: string): PasteNode | null {
   if (typeof DOMParser === "undefined") return null;
-  // Inert document: nothing in it runs or loads.
   return new DOMParser().parseFromString(html, "text/html").body as unknown as PasteNode;
 }
 
@@ -369,9 +586,17 @@ export function insertAtCaret(
   fallback: (next: string, caret: number) => void,
 ): void {
   input.focus();
+  const { selectionStart, selectionEnd, value } = input;
+  if (value && text.includes("$$\n")) {
+    if (selectionStart && value[selectionStart - 1] !== "\n" && /^[ \t]*\$\$\n/.test(text)) {
+      text = "\n\n" + text.trimStart();
+    }
+    if (selectionEnd < value.length && value[selectionEnd] !== "\n" && /\n\$\$[ \t]*$/.test(text)) {
+      text = text.trimEnd() + "\n\n";
+    }
+  }
   // execCommand is the only insertion that joins the native undo stack.
   if (document.execCommand?.("insertText", false, text)) return;
-  const { selectionStart, selectionEnd, value } = input;
   fallback(value.slice(0, selectionStart) + text + value.slice(selectionEnd), selectionStart + text.length);
 }
 
@@ -386,7 +611,7 @@ export function pasteAsMarkdown(
   setText: (next: string) => void,
   parse?: (html: string) => PasteNode | null,
 ): void {
-  // Files go to the input's own paste handling, so a copied image still attaches.
+  // Let the input handle files, so a copied image still attaches.
   if (event.clipboardData?.files?.length) return;
   const markdown = richPasteMarkdown(event.clipboardData, parse);
   if (markdown === null) return;

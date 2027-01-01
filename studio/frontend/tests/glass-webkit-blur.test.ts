@@ -17,7 +17,6 @@ function ruleAt(selectorStart: string): string {
   return CSS.slice(at, CSS.indexOf("}", at) + 1);
 }
 
-/** Every rule keyed on the WebKitGTK flag, with the properties it sets. */
 function cpuRules(): { selector: string; props: string[]; topLevel: boolean }[] {
   const found: { selector: string; props: string[]; topLevel: boolean }[] = [];
   postcss.parse(CSS).walkRules((rule) => {
@@ -46,7 +45,6 @@ test("the CPU glass flag is WebKitGTK only and follows the layer flag's material
 
 test("WebKitGTK glass keeps its live blur, its fills and its strength", () => {
   const rules = cpuRules();
-  // The flag only swaps paint costs: nothing under it may touch a blur, a fill or the strength variables.
   const allowed = new Set(["background-image", "--glass-rim", "--glass-glow", "--glass-lift", "--popup-shadow"]);
   for (const rule of rules) {
     for (const prop of rule.props) assert.ok(allowed.has(prop), `${rule.selector} sets ${prop}`);
@@ -67,7 +65,7 @@ test("WebKitGTK Frosted drops only its grain tile", () => {
     "the Frosted grain (an SVG turbulence tile) is rendered again on every paint there",
   );
   assert.doesNotMatch(rule, /backdrop-filter|background-color/);
-  // Every surface the grain rule paints must be covered: the title bar frame is a pseudo-element the :is() list cannot hold.
+  // The title bar frame is a pseudo-element the :is() list cannot hold.
   const grain = postcss.parse(CSS).nodes.find(
     (node): node is postcss.Rule => node.type === "rule" && node.toString().includes("feTurbulence"),
   );
@@ -102,7 +100,7 @@ test("WebKitGTK liquid 3D draws its wide inner glows as gradients, not blurred s
 });
 
 test("WebKit liquid glass drops the sheen, which bands into stripes without dithering", () => {
-  // data-glass-layers is the WebKit flag (macOS and Linux apps, Safari); Chromium dithers the gradient and keeps it.
+  // data-glass-layers is the WebKit flag; Chromium dithers the gradient.
   assert.match(MATERIAL, /"data-glass-layers",\s*WEBKIT_LAYERS && material !== "solid" && material !== "transparent" && here,/);
   const rule = ruleAt('html[data-glass^="liquid"][data-glass-layers],');
   assert.ok(

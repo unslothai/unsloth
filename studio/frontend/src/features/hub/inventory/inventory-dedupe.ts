@@ -20,6 +20,13 @@ function repoKey(repoId: string | null | undefined): string | null {
   return repoId?.trim().toLowerCase() || null;
 }
 
+export function isUnfinishedRow(row: {
+  partial?: boolean;
+  oneFileReady?: boolean;
+}): boolean {
+  return row.partial === true && row.oneFileReady !== true;
+}
+
 export type PartialFormatFamily = "gguf" | "model";
 
 function partialFormatFamily(
@@ -29,10 +36,7 @@ function partialFormatFamily(
   return modelFormat === "gguf" ? "gguf" : "model";
 }
 
-/**
- * Family an unclassified partial row can be proven to belong to, or null. An absent transport
- * does not mean GGUF: snapshot partials without a marker report none too.
- */
+/** Absent transport does not mean GGUF for a partial. */
 export function provenUnknownPartialFamily(
   row: Pick<CachedInventoryRow | LocalInventoryRow, "partialTransport">,
 ): PartialFormatFamily | null {
@@ -137,21 +141,23 @@ export function markDownloadingRows<
   return changed ? next : rows;
 }
 
-export function partialSetFromRows<T extends { partial?: boolean }>(
+export function partialSetFromRows<
+  T extends { partial?: boolean; oneFileReady?: boolean },
+>(
   rows: readonly T[],
   getRepoId: (row: T) => string | null | undefined,
 ): Set<string> {
   const complete = new Set<string>();
   for (const row of rows) {
     const repoId = getRepoId(row);
-    if (repoId && !row.partial) complete.add(repoId.toLowerCase());
+    if (repoId && !isUnfinishedRow(row)) complete.add(repoId.toLowerCase());
   }
   const partial = new Set<string>();
   for (const row of rows) {
     const repoId = getRepoId(row);
     if (!repoId) continue;
     const key = repoId.toLowerCase();
-    if (row.partial && !complete.has(key)) partial.add(key);
+    if (isUnfinishedRow(row) && !complete.has(key)) partial.add(key);
   }
   return partial;
 }
@@ -257,6 +263,11 @@ export function dedupeSameSourceHubCacheRows({
     const key = repoFormatKey(row.repoId, row.modelFormat);
     return !(row.partial && key && completeHfCacheLocalKeys.has(key));
   });
+  const partsByRepo = new Map<string, LocalInventoryRow>();
+  for (const row of localRows) {
+    const repo = repoKey(row.repoId);
+    if (repo && row.partOf) partsByRepo.set(repo, row);
+  }
   const retainedCachedKeys = new Set(
     filteredCachedRows.flatMap((row) => {
       const key = repoFormatKey(row.repoId, row.modelFormat);
@@ -264,8 +275,15 @@ export function dedupeSameSourceHubCacheRows({
     }),
   );
 
+  const borrowedRepos = new Set(
+    filteredCachedRows.filter((row) => row.companionPrefetch).map((row) => repoKey(row.repoId)),
+  );
+
   return {
-    cachedRows: filteredCachedRows,
+    cachedRows: filteredCachedRows.map((row) => {
+      const parts = row.partial ? partsByRepo.get(repoKey(row.repoId) ?? "") : undefined;
+      return parts ? { ...row, partOf: parts.partOf, missingParts: parts.missingParts } : row;
+    }),
     localRows: localRows.filter((row) => {
       if (row.source !== "hf_cache") {
         return true;
@@ -275,6 +293,12 @@ export function dedupeSameSourceHubCacheRows({
         return false;
       }
       const repo = repoKey(row.repoId);
+      if (row.partOf && repo && partialFormatFamilies.has(repo)) {
+        return false;
+      }
+      if (row.companionPrefetch && row.modelFormat === "unknown" && borrowedRepos.has(repo)) {
+        return false;
+      }
       if (
         row.partial &&
         row.modelFormat === "unknown" &&
