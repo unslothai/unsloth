@@ -4,10 +4,18 @@
 import functools
 import re
 import sys
+import time
 
 import torch
 
-__all__ = ["is_out_of_memory", "out_of_memory_errors", "load_triton_kernels_on_a_full_card"]
+__all__ = [
+    "is_out_of_memory",
+    "out_of_memory_errors",
+    "load_triton_kernels_on_a_full_card",
+    "load_on_a_full_card",
+    "wait_for_room",
+    "NoRoomForKernel",
+]
 
 _OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 # The card is named, so host memory or a user's own "out of memory" does not count.
@@ -37,6 +45,41 @@ def out_of_memory_errors():
     if not compiling and is_out_of_memory(error):
         return (_OUT_OF_MEMORY, type(error))
     return (_OUT_OF_MEMORY,)
+
+
+class NoRoomForKernel(RuntimeError):
+    """One of our own CUDA or HIP kernels did not load: this call runs without it, a later one tries again."""
+
+
+_LOAD_TRIES, _LOAD_WAIT = 3, 10.0  # failed loads in this process, seconds between two of them
+_LOADS = {"failed": 0, "again": 0.0}
+_LOAD_FULL = 2  # CUDA_ERROR_OUT_OF_MEMORY, hipErrorOutOfMemory
+
+
+def wait_for_room():
+    """Before a kernel is built: no new try right after one that found no room."""
+    if _LOADS["failed"] < _LOAD_TRIES and time.monotonic() < _LOADS["again"]:
+        if torch.cuda.is_current_stream_capturing():
+            raise _OUT_OF_MEMORY("CUDA out of memory: the GPU has no room for a kernel")
+        raise NoRoomForKernel("the GPU had no room for a kernel a moment ago")
+
+
+def load_on_a_full_card(load):
+    """The driver's code of load(). On a full card PyTorch gives its unused memory back and load() runs once more."""
+    recording = torch.cuda.is_current_stream_capturing()
+    code = load()
+    if code == _LOAD_FULL and not recording:  # memory freed while a graph records is unsafe
+        torch.cuda.empty_cache()
+        code = load()
+    if code != _LOAD_FULL:
+        return code
+    _LOADS["failed"] += 1
+    _LOADS["again"] = time.monotonic() + _LOAD_WAIT
+    if _LOADS["failed"] >= _LOAD_TRIES:
+        return code
+    if recording:  # a graph with the slower way would keep it: end the recording instead
+        raise _OUT_OF_MEMORY("CUDA out of memory: the GPU has no room for a kernel")
+    raise NoRoomForKernel("the GPU has no room for a kernel")
 
 
 def load_triton_kernels_on_a_full_card():

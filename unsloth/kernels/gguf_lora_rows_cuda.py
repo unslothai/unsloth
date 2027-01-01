@@ -17,7 +17,7 @@ import torch
 from . import cuda_runtime as C
 from . import nf4_lora_rows_cuda as NF4
 from ..rocm_build import is_rocm_torch
-from ..out_of_memory import out_of_memory_errors
+from ..out_of_memory import NoRoomForKernel, out_of_memory_errors
 
 __all__ = ["gguf_lora_rows", "gguf_lora_linear", "takes", "MAX_ROWS", "STATS", "TYPES"]
 
@@ -638,6 +638,8 @@ def packed_lora_linear(X, W, ggml_type, N, A, B, scale, bias, out, kept):
             torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
         with torch.cuda.device(device.index):
             launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
+    except NoRoomForKernel:
+        return None
     except out_of_memory_errors():
         raise
     except Exception as error:

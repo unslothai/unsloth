@@ -14,6 +14,8 @@ import threading
 
 import torch
 
+from ..out_of_memory import load_on_a_full_card, wait_for_room
+
 __all__ = ["MATRIX_OPS", "arch", "check", "function", "library", "processors"]
 
 MATRIX_OPS = r"""
@@ -116,13 +118,7 @@ def _nvrtc_linux():
     return [f for f in found if os.path.exists(f)] + [f"libnvrtc.so.{major}"]
 
 
-_FULL = 2  # CUDA_ERROR_OUT_OF_MEMORY
-
-
 def check(code, what):
-    if code == _FULL and not what.startswith("nvrtc"):
-        # PyTorch's own error: the callers run again with more room instead of giving the kernel up for good.
-        raise torch.cuda.OutOfMemoryError(f"CUDA out of memory: error {code} in {what}")
     if code != 0:
         raise RuntimeError(f"CUDA error {code} in {what}")
 
@@ -239,13 +235,11 @@ def function(kernels, key, index, name, source, defines):
         found = kernels.get(key)
         if found is None:
             cuda = library("cuda")
+            wait_for_room()
             data = _build(source, options_for(arch(index), defines))
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
             load, arguments = cuda.cuModuleLoadData, (ctypes.byref(module), ctypes.c_char_p(data))
-            code = load(*arguments)
-            if code == _FULL and not torch.cuda.is_current_stream_capturing():
-                torch.cuda.empty_cache()  # the driver cannot use what PyTorch keeps unused
-                code = load(*arguments)
+            code = load_on_a_full_card(lambda: load(*arguments))
             launch_failed(code, load, arguments, "cuModuleLoadData")
             check(
                 cuda.cuModuleGetFunction(ctypes.byref(found), module, name.encode()),

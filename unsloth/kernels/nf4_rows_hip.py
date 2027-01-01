@@ -10,7 +10,7 @@ import torch
 
 from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
-from ..out_of_memory import out_of_memory_errors
+from ..out_of_memory import NoRoomForKernel, out_of_memory_errors
 
 __all__ = ["applies", "nf4_linear", "nf4_rows", "supported", "MAX_ROWS"]
 
@@ -328,6 +328,8 @@ def nf4_linear(
             int(quant_state.shape[0]),
             bias,
         )
+    except NoRoomForKernel:
+        return None
     except out_of_memory_errors():
         raise
     except Exception as error:
