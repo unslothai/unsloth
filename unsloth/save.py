@@ -10019,6 +10019,34 @@ def _restamp_index_total_size(save_directory, variant = None):
 
 
 @contextmanager
+def _replaces_the_other_layout(save_directory, variant = None):
+    """One file and several files are read through different names, and a loader takes the single file first. What an
+    earlier save left under the other name would be loaded instead of this save, so it goes when this save is written."""
+    infix = f".{variant}" if variant else ""
+    single = os.path.join(save_directory, f"model{infix}.safetensors")
+    index = os.path.join(save_directory, f"model.safetensors.index{infix}.json")
+
+    def stamp(path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    before = {path: stamp(path) for path in (single, index)}
+    yield
+    after = {path: stamp(path) for path in (single, index)}
+    written = [path for path in before if after[path] not in (None, before[path])]
+    if len(written) == 1:
+        other = index if written[0] == single else single
+        if after[other] is not None:
+            os.remove(other)
+            print(
+                f"Unsloth: Removed {os.path.basename(other)}, which an earlier save left in {save_directory}."
+            )
+
+
+@contextmanager
 def _unmerge_flags_on_error(streamed):
     try:
         yield
@@ -10355,7 +10383,10 @@ def unsloth_generic_save(
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
         with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
-            with _cast_shards if _cast_shards is not None else nullcontext():
+            with (
+                _cast_shards if _cast_shards is not None else nullcontext(),
+                _replaces_the_other_layout(save_directory, variant),
+            ):
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
                 # This transformers wrote through another function, uncast: write it again eagerly.
@@ -10369,7 +10400,8 @@ def unsloth_generic_save(
                     _save_kwargs["state_dict"] = _cast_state_dict_16bit(
                         model, _uncast_state_dict, _target_dtype
                     )
-                model.save_pretrained(save_directory, **_save_kwargs)
+                with _replaces_the_other_layout(save_directory, variant):
+                    model.save_pretrained(save_directory, **_save_kwargs)
             elif _cast_shards is not None:
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None

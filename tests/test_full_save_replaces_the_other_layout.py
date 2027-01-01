@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
+"""A full finetune saved twice into one folder, once as one file and once as several: the folder holds the last save."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+
+from unsloth import save
+
+TESTS = Path(__file__).resolve().parent
+ONE, SEVERAL = {}, {"max_shard_size": "40KB"}
+
+
+def _model(value):
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 4,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = LlamaForCausalLM(config)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.fill_(value)
+    return model
+
+
+@pytest.mark.parametrize("eager", ["0", "1"])
+@pytest.mark.parametrize(
+    "first, second", [(ONE, SEVERAL), (SEVERAL, ONE), (ONE, ONE), (SEVERAL, SEVERAL)]
+)
+def test_the_last_save_is_the_one_that_loads(tmp_path, monkeypatch, first, second, eager):
+    monkeypatch.setenv("UNSLOTH_SAVE_EAGER_CAST", eager)
+    (tmp_path / "notes.txt").write_text("mine")
+    for value, options in ((0.25, first), (0.5, second)):
+        save.unsloth_generic_save(
+            _model(value), None, str(tmp_path), save_method = "merged_16bit", **options
+        )
+    names = {name for name in os.listdir(tmp_path) if name.startswith("model")}
+    assert ("model.safetensors" in names) == (second is ONE)
+    assert ("model.safetensors.index.json" in names) == (second is SEVERAL)
+    assert (tmp_path / "notes.txt").read_text() == "mine"
+    loaded = type(_model(0)).from_pretrained(tmp_path, dtype = torch.float32)
+    assert all((parameter == 0.5).all() for parameter in loaded.parameters())
+
+
+def test_a_failed_save_removes_nothing(tmp_path):
+    (tmp_path / "model.safetensors").write_bytes(b"old")
+    with pytest.raises(OSError):
+        with save._replaces_the_other_layout(str(tmp_path)):
+            (tmp_path / "model.safetensors.index.json").write_text("{}")
+            raise OSError("disk full")
+    assert (tmp_path / "model.safetensors").read_bytes() == b"old"
+
+
+def test_a_variant_leaves_the_files_without_one(tmp_path):
+    (tmp_path / "model.safetensors").write_bytes(b"old")
+    with save._replaces_the_other_layout(str(tmp_path), "fp16"):
+        (tmp_path / "model.safetensors.index.fp16.json").write_text("{}")
+    assert (tmp_path / "model.safetensors").exists()
+
+
+@pytest.mark.parametrize("training", ["full", "lora"])
+@pytest.mark.parametrize("base", ["modules", "plain_decoder"])
+def test_a_sentence_model_writes_its_encoder_once_and_stays_trainable(base, training):
+    pytest.importorskip("triton")
+    pytest.importorskip("sentence_transformers")
+    path = [str(TESTS.parent), str(TESTS), os.environ.get("PYTHONPATH")]
+    result = subprocess.run(
+        [sys.executable, str(TESTS / "_st_merged_save_worker.py"), base, training],
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, path))},
+        capture_output = True,
+        text = True,
+        timeout = 600,
+    )
+    assert "WORKER OK" in result.stdout, (result.stdout + result.stderr)[-4000:]
