@@ -317,6 +317,7 @@ import { CompareSlider } from "./compare-slider";
 import { explainedEdit, restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
+  HOST_RAM_REFUSAL,
   type DownloadOffer,
   type OfferPlan,
   offerPickMeta,
@@ -492,7 +493,7 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
-import { toPng } from "./edit-bar/edit-canvas";
+import { toPng, vanishesOnWhite } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
@@ -931,7 +932,8 @@ async function encodeExport(
     throw new Error("canvas 2d context unavailable");
   }
   if (format === "jpeg") {
-    ctx.fillStyle = "#ffffff";
+    // Byte 25 of a PNG: 6 = it can be transparent.
+    ctx.fillStyle = original[25] === 6 && vanishesOnWhite(el) ? "#000000" : "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   ctx.drawImage(el, 0, 0);
@@ -5388,7 +5390,7 @@ export function ImagesPage({
         if (downloadOnly && plan.plan_failed) {
           throw new Error("Required asset metadata is incomplete. Retry when it is available.");
         }
-        incompatible = plan.incompatible_reason ?? null;
+        incompatible = downloadOnly && plan.incompatible_code === HOST_RAM_REFUSAL ? null : (plan.incompatible_reason ?? null);
         incompatibleCode = plan.incompatible_code ?? null;
         if (!incompatible && entries.length > 0) {
           if (!downloadOnly) {

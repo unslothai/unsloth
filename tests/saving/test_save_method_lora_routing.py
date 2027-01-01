@@ -244,6 +244,7 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
         "_restamp_index_total_size",
+        "_replaces_the_other_layout",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",
@@ -314,6 +315,7 @@ def _routing_environment(monkeypatch, model, **overrides):
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
         _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
+        _replaces_the_other_layout = lambda folder, variant = None: contextlib.nullcontext(),
         _CastShardsOnWrite = _not_reached,
         ExitStack = contextlib.ExitStack,
         sys = sys,
@@ -411,7 +413,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         monkeypatch,
         model,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )
     generic_save(
@@ -437,7 +439,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         _collect_garbage = lambda before = None: None,
         clean_gpu_cache = None,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )["unsloth_save_model"]
     written.clear()

@@ -513,6 +513,51 @@ def _not_wan_module(keys: Iterable[str]) -> Optional[str]:
     return None
 
 
+# Wan's models share their layer names, so only the width of a layer tells them apart.
+_WAN_WIDTHS = {
+    "wan2.2-ti2v-5b": 3072,
+    "wan2.1-t2v-1.3b": 1536,
+    "wan2.1-t2v-14b": 5120,
+    "wan2.2-t2v-a14b": 5120,
+}
+_WAN_MADE_FOR = {1536: "Wan 2.1 1.3B", 3072: "Wan 2.2 5B", 5120: "Wan 2.1 or 2.2 14B"}
+_WAN_FULL_WIDTH_INPUT = re.compile(
+    r"blocks\.\d+\.(?:attn[12]\.to_(?:[qkv]|out\.0)|ffn\.net\.0\.proj)$"
+)
+_WAN_START_PICTURE = re.compile(r"blocks\.\d+\.attn2\.add_[kv]_proj$")
+
+
+def _other_wan_size(name: str, shapes: Any, family: Optional[str]) -> Optional[str]:
+    width = _WAN_WIDTHS.get(family or "")
+    if width is None:
+        return None
+    made_for = None
+    for key, shape in shapes.items():
+        if not key.endswith(_A_SUFFIXES) or len(shape) != 2:
+            continue
+        module = _diffusers_module_name(next(iter(_adapted_modules([key]))))
+        if _WAN_START_PICTURE.match(module):
+            made_for = "Wan 2.1 image to video"
+            break
+        if _WAN_FULL_WIDTH_INPUT.match(module) and shape[1] != width:
+            made_for = _WAN_MADE_FOR.get(shape[1])
+            break
+    if made_for is None:
+        return None
+    here = _WAN_MADE_FOR[width]
+    return f"'{name}' was made for {made_for}, not for {here}. Pick a LoRA made for {here}."
+
+
+def _other_wan_size_of_file(name: str, path: str, family: Optional[str]) -> Optional[str]:
+    from .diffusion_lora import lora_file_shapes
+    if family not in _WAN_WIDTHS:
+        return None
+    try:
+        return _other_wan_size(name, lora_file_shapes(str(path)), family)
+    except (OSError, ValueError):  # the load names what is wrong with the file
+        return None
+
+
 def _not_h3_module(keys: Iterable[str]) -> Optional[str]:
     for name in _adapted_modules(keys):
         module = h3_kohya_module(name) or name
@@ -533,19 +578,18 @@ def _hub_lora_keys(
     family: Optional[str],
     hf_token: Optional[str],
     task: Optional[str] = None,
-) -> tuple[list[tuple[str, list[str]]], Optional[Exception]]:
-    """``(file name, its keys)`` from the Hub headers of the files the load will fetch, and what cut the reading short."""
-    from .diffusion_lora import lora_file_keys, lora_sources
+) -> tuple[list[tuple[str, dict[str, list[int]]]], Optional[Exception]]:
+    from .diffusion_lora import lora_file_shapes, lora_sources
 
     slots = _HUB_PLAN_READERS
-    read: list[tuple[str, list[str]]] = []
+    read: list[tuple[str, dict[str, list[int]]]] = []
     ended: list[Optional[Exception]] = []
 
     def read_all() -> None:
         try:
             for source in lora_sources(loras, family = family, hf_token = hf_token, task = task):
                 name = Path(source if isinstance(source, str) else source[1]).name
-                read.append((name, lora_file_keys(source, hf_token)))
+                read.append((name, lora_file_shapes(source, hf_token)))
             ended.append(None)
         except Exception as exc:  # noqa: BLE001 - handed to the caller
             ended.append(exc)
@@ -615,6 +659,7 @@ def refuse_unusable_loras(
                 f"Pick a LoRA made for {label}."
             )
         refusal = _kind_refusal(name, _unbakeable_keys(keys), keys, family)
+        refusal = refusal or _other_wan_size(name, keys, family)
         if refusal:
             raise ValueError(refusal)
     refusal = None if error is None else lora_refusal(error)
@@ -785,6 +830,7 @@ def resolve(
             refusal = kind and _kind_refusal(
                 r.id, kind, diffusion_lora.lora_file_keys(path), family
             )
+            refusal = refusal or _other_wan_size_of_file(r.id, path, family)
             if refusal:
                 raise diffusion_lora.LoraSelectionError(refusal)
         if _names_no_file(r.id):

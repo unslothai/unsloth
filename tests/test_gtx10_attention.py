@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import types
+import weakref
 
 import pytest
 
@@ -395,3 +396,120 @@ def test_packed_rows_take_the_same_way(monkeypatch, on_a_gtx10):
     seen.clear()
     packed._efficient_varlen(q.float(), k.float(), v.float(), torch.tensor([0, 20]), 20, 0.25, None)
     assert seen == [(torch.float32, 6, True)]
+
+
+def test_one_query_stays_float16_on_a_timed_card_only(monkeypatch):
+    _cards(monkeypatch, (7, 5), (6, 1))
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {0})
+    for index, queries, expected in ((0, 1, False), (0, 2, True), (1, 1, True), (1, 2, True)):
+        tensors = [_tensor(index = index) for _ in range(3)]
+        for t in tensors:
+            t.shape = (1, 4, queries, 8)
+        assert G._in_half(*tensors) is expected
+
+
+@pytest.fixture
+def on_a_full_gtx16(monkeypatch):
+    """Dtypes of the calls to the stock function, which finds no memory in float32."""
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {torch.empty(1).device.index})
+    seen = []
+
+    def stock(q, k, v, **kwargs):
+        seen.append(q.dtype)
+        if q.dtype == torch.float32:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return STOCK(q, k, v, **kwargs)
+
+    return stock, seen
+
+
+@pytest.mark.parametrize("at_once", [1, 6])
+def test_a_full_gtx16_goes_on_in_float16(monkeypatch, on_a_full_gtx16, at_once):
+    stock, seen = on_a_full_gtx16
+    qkv, ref = _qkv(grad = True), _qkv(grad = True)
+    _slices(monkeypatch, qkv, at_once)
+    mask = torch.zeros(20, 28, dtype = torch.float16)
+    out = G.wrap(stock)(*qkv, attn_mask = mask)
+    assert seen == [torch.float32, torch.float16]  # at once, not part by part
+    good = STOCK(*ref, attn_mask = mask)
+    assert out.dtype == torch.float16 and torch.allclose(out.float(), good.float(), atol = 4e-3)
+    for t in (out, good):
+        t.float().square().sum().backward()
+    for a, b in zip(qkv, ref):
+        assert a.grad.dtype == torch.float16
+        assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
+def test_a_full_gtx16_gets_every_block_back_before_float16(monkeypatch, on_a_full_gtx16):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    stock, seen = on_a_full_gtx16
+    copies, left = [], []
+
+    class Copies(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if func is torch.ops.aten._to_copy.default and out.dtype == torch.float32:
+                copies.append(weakref.ref(out))
+            return out
+
+    def empty_cache():
+        seen.append("empty")
+        left.extend(c() for c in copies if c() is not None)
+
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    qkv = _qkv(grad = True)
+    _slices(monkeypatch, qkv, 4)
+    with Copies():
+        out = G.wrap(stock)(*qkv)
+        assert copies and not left and seen == [torch.float32, "empty", torch.float16]
+        seen.clear()
+        out.backward(torch.ones_like(out))
+    # One head at a time: the output is computed again, which the stock backward does not need.
+    assert not left and seen == [torch.float32, "empty"] * 2 + [torch.float16] * 6
+
+
+def test_a_full_gtx16_needs_one_set_of_gradients(monkeypatch, on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    q, k, v = _qkv(grad = True)
+    mask = torch.zeros(2, 1, 20, 28, dtype = torch.float16)
+    out = G.wrap(stock)(q, k[:1].expand_as(k), v[:, :1].expand_as(v), attn_mask = mask)
+    sets = []
+    monkeypatch.setattr(torch, "empty_like", lambda t: sets.append(t) or torch.zeros_like(t))
+    monkeypatch.setattr(G, "_parts", lambda *a: [slice(None)])
+    out.float().sum().backward()
+    assert len(sets) == 2 * 3 and seen[-1] == torch.float16  # for the two tries in float32 only
+    assert all(t.grad.dtype == torch.float16 for t in (q, k, v))
+
+
+def test_the_result_lies_in_memory_as_the_stock_one(monkeypatch, on_a_gtx10):
+    rows_first = lambda *qkv, **kwargs: (  # noqa: E731 - as the CUDA kernel
+        STOCK(*qkv, **kwargs).transpose(1, 2).contiguous().transpose(1, 2)
+    )
+    for at_once in (1, 2, 6):
+        qkv = _qkv()
+        _slices(monkeypatch, qkv, at_once)
+        assert G.wrap(rows_first)(*qkv).transpose(1, 2).is_contiguous()
+
+
+def test_dropout_in_training_is_left_to_the_kernel_below_autograd(on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    out = G.wrap(stock)(*_qkv(grad = True), dropout_p = 0.5)
+    out.float().sum().backward()
+    assert out.dtype == torch.float16 and seen == [torch.float16]  # no float32 copy for autograd
+
+
+def test_another_error_on_a_gtx16_is_raised(on_a_full_gtx16):
+    def broken(*args, **kwargs):
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        G.wrap(broken)(*_qkv())

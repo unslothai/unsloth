@@ -2300,9 +2300,9 @@ class _InferenceRuntimeFields(BaseModel):
             "re-enable it (show the update affordance); 'runtime_error' -> the "
             "current build could not run it; 'drafter_not_found' -> the model's "
             "separate MTP or DSpark drafter could not be resolved; "
-            "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
-            "GPU but the drafter's reserve does not, and Auto keeps the context "
-            "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_no_vram' -> an Auto-mode fit downgrade: the drafter's reserve "
+            "does not fit beside the model and its context, and Auto keeps the "
+            "context rather than shrink it; select the drafter in Settings to force it. "
             "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
             "spills so many experts to system RAM that its DSpark sidecar decodes "
             "slower than no drafter, and the sidecar's reserve would spill more; "
@@ -2759,6 +2759,21 @@ class LlamaFlagCatalogResponse(BaseModel):
     )
 
 
+class PictureMemory(BaseModel):
+    missing_mib: int = Field(
+        0,
+        description = "Graphics memory the last picture lacked, so the CPU read it; 0 = read on the card.",
+    )
+    cause: Optional[Literal["other", "own", "no_room"]] = Field(
+        None,
+        description = "other / own: another program / another Unsloth model took that memory after the start; "
+        "no_room: nothing shows that.",
+    )
+    server: Optional[int] = Field(
+        None, description = "The running server; another one after each load."
+    )
+
+
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
@@ -2817,6 +2832,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
+    )
+    picture_memory: Optional[PictureMemory] = Field(
+        None,
+        description = "Whether pictures find room on the graphics card where the vision projector waits in system "
+        "RAM; null for every other model.",
     )
     gpu_memory_squeezed: Optional[bool] = Field(
         None,
@@ -7229,7 +7249,8 @@ class DiffusionDownloadPlanResponse(BaseModel):
     incompatible_code: Optional[str] = Field(
         None,
         description = "Stable code for incompatible_reason: 'unified-memory-load' when the unified-memory "
-        "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
+        "check refused the pick (send allow_oversized_load to attempt it anyway), 'host-ram' when this computer has too "
+        "little RAM, or on Windows RAM plus page file, to load it (its files can still be downloaded), 'no-engine-package' when "
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
@@ -7941,7 +7962,9 @@ class ImageGenerationRequest(BaseModel):
         "auto", description = "'auto' or '<width>x<height>' (256-2048, each a multiple of 16)."
     )
     response_format: Literal["url", "b64_json"] = Field(
-        "url", description = "Return each image as a URL or a base64-encoded PNG."
+        "url",
+        description = "Return each image as a URL or a base64-encoded PNG. Omitted: a URL, or base64 when "
+        "model is one of OpenAI's GPT Image names or stream is set.",
     )
     output_format: Literal["png", "jpeg", "webp"] = Field(
         "png",
@@ -7957,9 +7980,14 @@ class ImageGenerationRequest(BaseModel):
         "100 when omitted. Ignored for png.",
     )
     user: Optional[str] = Field(None, description = "End-user identifier (accepted, unused).")
-    # gpt-image-only; declared so we can reject it clearly instead of returning JSON to a client that asked for an SSE stream.
     stream: Optional[bool] = Field(
-        None, description = "Streaming image generation is not supported; omit or set false."
+        None,
+        description = "Return the finished images as OpenAI's image_generation events instead of JSON.",
+    )
+    partial_images: Optional[int] = Field(
+        None,
+        description = "With stream: more than 0 also sends each finished image as one partial_image "
+        "event. There are no unfinished previews.",
     )
     width: Optional[int] = Field(
         None,
@@ -9383,6 +9411,12 @@ class VideoGenerateRequest(BaseModel):
         "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
         "null keeps the released value.",
     )
+    sampler: Optional[Literal["unipc", "euler"]] = Field(
+        None,
+        description = "Wan on the stable-diffusion.cpp engine: how the clip is sampled. null = UniPC, the sampler "
+        "the makers ship, where the engine has it and the clip runs with guidance; else Euler. An engine without "
+        "UniPC uses Euler, the other models and engines ignore this.",
+    )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
         description = "How reference images are sized: match (default) scales each down to the "
@@ -9468,6 +9502,11 @@ class GalleryVideo(BaseModel):
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
+    )
+    sampler: Optional[str] = Field(
+        None,
+        description = "Sampler of a Wan clip made by the stable-diffusion.cpp engine: unipc | euler. "
+        "Absent on clips saved before the choice existed (those used euler) and on clips made elsewhere.",
     )
     seed: Optional[int] = Field(
         None, description = "Seed used; null when a connection's model takes none"
