@@ -2378,6 +2378,25 @@ def nvidia_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
     return bool(engaged) and getattr(target, "device", None) == "cuda" and not _rocm_cuda(target)
 
 
+# Measured on an RX 9060 XT only; gfx1201 (RX 9070, R9700) was not run.
+RADEON_TRACE_AFTER_LOAD_ARCHS = frozenset({"gfx1200"})
+
+
+def radeon_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
+    from .diffusion_transformer_quant import TQ_INT8, _rocm_cuda
+    if engaged != TQ_INT8 or not _rocm_cuda(target):
+        return False
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+
+        arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
+        return arch in RADEON_TRACE_AFTER_LOAD_ARCHS
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def after_load(
     backend: Any,
     state: Any,

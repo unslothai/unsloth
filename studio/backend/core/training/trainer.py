@@ -1135,7 +1135,7 @@ class UnslothTrainer:
                     f"{model_name} has no tokenizer files at revision {model_revision}, the revision of "
                     "its cached copy. Delete the cached model and retry to use the latest revision."
                 )
-            self.tokenizer = with_loader_repairs(self.tokenizer)
+            self.tokenizer = with_loader_repairs(self.tokenizer, lookup_name)
 
         # Probe and tokenizer load are separate reads; a transient 5xx may affect only one.
         def _retry_audio_detection() -> bool:

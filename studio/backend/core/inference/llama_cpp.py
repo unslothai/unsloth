@@ -6874,6 +6874,10 @@ def _full_kv(argv, env) -> bool:
     return all(_kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(argv, env))
 
 
+class _ReloadWithoutDrafter(_OomReservePlan):
+    """The plan loses the drafter and context, or keeps too little free: reload without the drafter instead."""
+
+
 def _oom_tries(
     today: _OomReservePlan,
     moe: bool,
@@ -6921,6 +6925,8 @@ def _plan_again_after_gpu_oom(load: Callable):
                 if loaded and self._gpu_oom_plans_again():
                     self._gpu_oom_shorter_argv = self._launched_argv
                 return loaded
+            except _ReloadWithoutDrafter:
+                raise
             except _OomReservePlan as plan:
                 if self._cancel_event.is_set() or (
                     load_cancel_event is not None and load_cancel_event.is_set()
@@ -7004,6 +7010,8 @@ def _plan_again_after_gpu_oom(load: Callable):
                     ),
                     default = (today, _OomTry()),
                 )
+                if not _plan.keeps_more and getattr(self, "_gpu_oom_can_drop_drafter", False):
+                    raise _ReloadWithoutDrafter([], {}, 0)
                 return start(replace(wanted, checked = False))
             finally:
                 self._gpu_oom_try = _OomTry(checked = False)
@@ -23485,25 +23493,36 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-def _qwen4_12gb_mapped_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A PC with about 32 GB of RAM: word for word the launch that the groups were timed with."""
+def _qwen4_12gb_rtx40_prompt_groups(
+    cmd: Sequence[str], env: Mapping[str, str], *, pinned: bool
+) -> bool:
+    """Word for word the launch that the groups were timed with, in a PC with 64 GB (pinned) or 32 GB of RAM."""
+    ctx, start, keep, launch = (
+        (_QWEN4_LONG_CTX_PICKED, _KV_LEND_CELLS, None, _qwen4_12gb_wide_prompt_groups)
+        if pinned
+        else (_QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START, "2", _qwen4_q4_k_xl_mapped_prompts)
+    )
     want = (
-        (frozenset({"-c", "--ctx-size"}), str(_QWEN4_LEAN_RAM_CTX)),
+        (frozenset({"-c", "--ctx-size"}), str(ctx)),
         (frozenset(_BATCH_FLAGS), str(_QWEN4_PROMPT_GROUP_BATCH)),
         (frozenset({"--spec-draft-n-max"}), "1"),
     )
     fitted = _cache_fit_target_argv(cmd, env, min(_QWEN4_ARCHS)) or cmd
     return (
-        _qwen4_q4_k_xl_mapped_prompts(cmd, env)
+        launch(cmd, env)
         and all(_last_flag_value(cmd, flags) == value for flags, value in want)
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and _last_flag_value(fitted, frozenset({"--fit-target", "-fitt"})) == "1024"
-        and env.get("LLAMA_KV_LEND") == str(_QWEN4_LEAN_RAM_START)
-        and env.get(_KV_LEND_KEEP_ENV) == _KV_LEND_KEEP_SETS[1][1]
+        and env.get("LLAMA_KV_LEND") == str(start)
+        and env.get(_KV_LEND_KEEP_ENV) == keep
         and all(env.get(name) == mib for name, mib in _QWEN4_PROMPT_ROOM.items())
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
         and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
     )
+
+
+_QWEN4_RTX40_GROUPS_MAPPED = functools.partial(_qwen4_12gb_rtx40_prompt_groups, pinned = False)
+_QWEN4_RTX40_GROUPS_PINNED = functools.partial(_qwen4_12gb_rtx40_prompt_groups, pinned = True)
 
 
 def _qwen4_windows_mapped_prompts(
@@ -26934,24 +26953,31 @@ _PIN_OPT_INS = (
     ),
     # RTX 4070 at PCIe 3.0 x16, 31 GB of RAM, 2027-01-01: 8K / 16K / 32K / 64K prompts 1.20x / 1.47x / 1.42x / 1.19x,
     # writing 1.00x, at least 474 MiB free, also with the context filled.
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_JOIN",
-        "UNSLOTH_MOE_PROMPT_JOIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = "2",
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_12gb_mapped_prompt_groups,
-        host = lambda: _x86_64_linux() and not _is_wsl(),
-        free_mib = _KV_LEND_FREE_MIB,
-        sets = _QWEN4_12GB_GROUP_SETS,
-        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
-        cuda_sms = frozenset({89}),
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    # Pinned experts and 131,072 tokens, RTX 4070 Ti at PCIe 3.0 x16: 1.25x / 1.58x / 1.50x at 8K / 16K / 32K, 1.19x with
+    # the context filled, writing 0.99x, 477 MiB free. With the lookup table in RAM (128 GB): 1.35x / 1.65x / 1.52x.
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_PROMPT_JOIN",
+            "UNSLOTH_MOE_PROMPT_JOIN",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = "2",
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = when,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            free_mib = _KV_LEND_FREE_MIB,
+            sets = _QWEN4_12GB_GROUP_SETS,
+            markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+            cuda_sms = frozenset({89}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+            table_in_ram = extra_mib > 0,
+            table_ram_extra_mib = extra_mib,
+        )
+        for when, extra_mib in ((_QWEN4_RTX40_GROUPS_MAPPED, 0), (_QWEN4_RTX40_GROUPS_PINNED, 300))
     ),
     *(
         _PinOptIn(
@@ -55522,7 +55548,8 @@ class LlamaCppBackend:
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
         if getattr(self, "_qwen4_by_hand", False):
             # Only Studio's own launch was timed.
-            rows = tuple(r for r in rows if r.when is not _qwen4_12gb_mapped_prompt_groups)
+            timed = (_QWEN4_RTX40_GROUPS_MAPPED, _QWEN4_RTX40_GROUPS_PINNED)
+            rows = tuple(r for r in rows if r.when not in timed)
         if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
             lends = {**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}
             raised = margin is None and fit_is_effectively_on(cmd, _env)
@@ -78051,6 +78078,15 @@ class LlamaCppBackend:
                                 self._drop_attempt_files()
                                 _say_held_lines(drop = True)
                                 raise _oom_plan
+                        if (
+                            getattr(self, "_gpu_oom_can_drop_drafter", False)
+                            and not label
+                            and not _spawn_attempt
+                            and self._gpu_oom_costs_drafter_and_context(_spawn_argv, _attempt_env)
+                        ):
+                            self._drop_attempt_files()
+                            _say_held_lines(drop = True)
+                            raise _ReloadWithoutDrafter(_spawn_argv, _attempt_env, 0)
                         _say_held_lines()
                         _former_crash = getattr(_INKLING_MASK_PLAN, "crash", None)
                         _INKLING_MASK_PLAN.crash = None
@@ -84051,6 +84087,89 @@ class LlamaCppBackend:
                 "seen": False,
             }
 
+    def _reload_without_drafter(self, snapshot: GgufLoadIntent) -> tuple[GgufLoadIntent, dict]:
+        """The intent that reloads the running model without MTP, and the state to restore after it."""
+        # llama.cpp appends spec types, so strip them from extras.
+        _ea = list(snapshot.extra_args or ())
+        fallback_extra_args = snapshot.extra_args
+        if _extra_args_requests_mtp(_ea, env = _child_spec_env(_ea)):
+            fallback_extra_args = tuple(
+                strip_shadowing_flags(
+                    _ea,
+                    strip_context = False,
+                    strip_cache = False,
+                    strip_spec = True,
+                    strip_template = False,
+                    strip_split_mode = False,
+                )
+            )
+        # Pin what served: a re-plan without the drafter would change Auto's slots and context.
+        fallback = replace(
+            snapshot,
+            speculative_type = "off",
+            extra_args = fallback_extra_args,
+            n_parallel = self.effective_parallel_slots,
+            n_parallel_from_default = False,
+        )
+        served_ctx = getattr(self, "_kv_cache_context_total", None)
+        if served_ctx:
+            # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
+            fallback = replace(
+                fallback,
+                n_ctx = int(served_ctx),
+                max_seq_length_auto_derived = bool(
+                    snapshot.max_seq_length_auto_derived or int(snapshot.n_ctx) <= 0
+                ),
+            )
+        restored = {
+            # None if extras set --spec-type, as the duplicate-load match expects.
+            "_requested_spec_mode": None
+            if _extra_args_set_spec_type(_ea)
+            else _canonicalize_spec_mode(snapshot.speculative_type),
+            "_spec_fallback_reason": "runtime_error",
+            # The pinned ask must not read as a new load.
+            "_requested_n_ctx": self._requested_n_ctx,
+            "_requested_n_parallel": self._requested_n_parallel,
+            "_slots_cut_for_drafter": self._slots_cut_for_drafter,
+            "_slots_cut_for_host_ram": self._slots_cut_for_host_ram,
+            "_crash_pinned_ask_n_ctx": int(snapshot.n_ctx),
+        }
+        # Keep original extras: a stripped list triggers an MTP reload.
+        if fallback_extra_args is not snapshot.extra_args:
+            restored["_requested_extra_args"] = (
+                self._strip_device_extra_args(_ea)
+                if self._gpu_ids_own_placement(snapshot.gpu_ids)
+                else list(_ea)
+            )
+        # Keep Auto identity so requests match.
+        dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+        if dropped_draft:
+            restored["_mtp_draft_path"] = None
+            restored["_mtp_draft_suppressed_path"] = dropped_draft
+        return fallback, restored
+
+    def _load_without_drafter(
+        self, snapshot: GgufLoadIntent, fallback: GgufLoadIntent, gpu_oom: bool
+    ) -> bool:
+        # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
+        oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
+        with self._lock:
+            moved = self._rekey_oom_strikes(*oom_keys)
+        margins = getattr(self, "_gpu_oom_device_margins", None)
+        if gpu_oom and margins is not None and margins[0] == oom_keys[0]:
+            headroom = self._gpu_oom_headroom_mib(fallback)
+            self._gpu_oom_recovery = (oom_keys[1], dict(margins[1]), headroom)
+        started = False
+        try:
+            with _automatic_recovery_load():
+                started = bool(self.load_model(fallback))
+        finally:
+            self._gpu_oom_recovery = None
+            if not started:
+                with self._lock:
+                    self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
+        return started
+
     def _maybe_recover_from_mtp_crash(
         self,
         exc: Optional[BaseException] = None,
@@ -84075,8 +84194,11 @@ class LlamaCppBackend:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
-        # Stopped from outside, not crashed: the caller's respawn keeps MTP.
-        if not sidecar_oom and proc.poll() is not None and self._respawn_as_stopped(proc):
+        if (
+            not sidecar_oom
+            and proc.poll() is not None
+            and (self._respawn_as_stopped(proc) or self._gpu_oom_respawn_keeps_mtp(proc))
+        ):
             return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
@@ -84093,7 +84215,9 @@ class LlamaCppBackend:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                if not sidecar_oom and self._respawn_as_stopped(proc):
+                if not sidecar_oom and (
+                    self._respawn_as_stopped(proc) or self._gpu_oom_respawn_keeps_mtp(proc)
+                ):
                     # Release first: _respawn_if_dead defers to a reload in progress.
                     with self._mtp_runtime_fallback_lock:
                         self._mtp_runtime_fallback_in_progress = False
@@ -84129,7 +84253,6 @@ class LlamaCppBackend:
                         type(exc).__name__ if exc is not None else "server exited",
                     )
                 # Re-check under the load lock so a newer load isn't clobbered.
-                requested_mode = snapshot.speculative_type
                 with self._serial_load_lock:
                     with self._lock:
                         if self._cancel_event.is_set():
@@ -84149,16 +84272,7 @@ class LlamaCppBackend:
                             return
                         unload_epoch = self._unload_epoch
                         self._crash_reload_done.clear()
-                        dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
-                        # Pin what served: a re-plan without the drafter would change Auto's slots and context.
-                        served_ctx = getattr(self, "_kv_cache_context_total", None)
-                        served_slots = self.effective_parallel_slots
-                        asked = (
-                            self._requested_n_ctx,
-                            self._requested_n_parallel,
-                            self._slots_cut_for_drafter,
-                            self._slots_cut_for_host_ram,
-                        )
+                        fallback, restored = self._reload_without_drafter(snapshot)
                         same_plan = any(x is not None for x in (graphs_dir, cuda_hang, ckpt_key))
                         if same_plan:
                             # Else the identical intent is adopted as already loaded and nothing respawns.
@@ -84194,50 +84308,11 @@ class LlamaCppBackend:
                         )
                         graphs_off_proc = self._process
                         return
-                    # llama.cpp appends spec types, so strip them from extras.
-                    _ea = list(snapshot.extra_args or ())
-                    fallback_extra_args = snapshot.extra_args
-                    if _extra_args_requests_mtp(_ea, env = _child_spec_env(_ea)):
-                        fallback_extra_args = tuple(
-                            strip_shadowing_flags(
-                                _ea,
-                                strip_context = False,
-                                strip_cache = False,
-                                strip_spec = True,
-                                strip_template = False,
-                                strip_split_mode = False,
-                            )
-                        )
-                    fallback = replace(
-                        snapshot,
-                        speculative_type = "off",
-                        extra_args = fallback_extra_args,
-                        n_parallel = served_slots,
-                        n_parallel_from_default = False,
-                    )
-                    if served_ctx:
-                        # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
-                        fallback = replace(
-                            fallback,
-                            n_ctx = int(served_ctx),
-                            max_seq_length_auto_derived = bool(
-                                snapshot.max_seq_length_auto_derived or int(snapshot.n_ctx) <= 0
-                            ),
-                        )
-                    # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
-                    oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
-                    with self._lock:
-                        moved = self._rekey_oom_strikes(*oom_keys)
-                    try:
-                        with _automatic_recovery_load():
-                            started = bool(self.load_model(fallback))
-                    except Exception:
-                        with self._lock:
-                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
-                        raise
-                    if not started:
-                        with self._lock:
-                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
+                    gpu_oom = not sidecar_oom and self._died_of_gpu_oom(proc)
+                    if gpu_oom:
+                        # The reload must keep more free than this launch.
+                        self._note_gpu_oom_strike(snapshot, proc)
+                    if not self._load_without_drafter(snapshot, fallback, gpu_oom):
                         logger.info("MTP-crash reload stopped before the replacement was ready.")
                         return
                     undo_reload = False
@@ -84245,30 +84320,6 @@ class LlamaCppBackend:
                         if self._cancel_event.is_set() or self._unload_epoch != unload_epoch:
                             undo_reload = True
                         else:
-                            restored = {
-                                # None if extras set --spec-type, as the duplicate-load match expects.
-                                "_requested_spec_mode": None
-                                if _extra_args_set_spec_type(_ea)
-                                else _canonicalize_spec_mode(requested_mode),
-                                "_spec_fallback_reason": "runtime_error",
-                                # The pinned ask must not read as a new load.
-                                "_requested_n_ctx": asked[0],
-                                "_requested_n_parallel": asked[1],
-                                "_slots_cut_for_drafter": asked[2],
-                                "_slots_cut_for_host_ram": asked[3],
-                                "_crash_pinned_ask_n_ctx": int(snapshot.n_ctx),
-                            }
-                            # Keep original extras: a stripped list triggers an MTP reload.
-                            if fallback_extra_args is not snapshot.extra_args:
-                                restored["_requested_extra_args"] = (
-                                    self._strip_device_extra_args(_ea)
-                                    if self._gpu_ids_own_placement(snapshot.gpu_ids)
-                                    else list(_ea)
-                                )
-                            # Keep Auto identity so requests match.
-                            if dropped_draft:
-                                restored["_mtp_draft_path"] = None
-                                restored["_mtp_draft_suppressed_path"] = dropped_draft
                             self._apply_crash_pin(restored)
                             # A later plain respawn reapplies these; only a user load clears them.
                             self._crash_pin = restored
@@ -85506,6 +85557,7 @@ class LlamaCppBackend:
                     )
                     _oom_recovery = None
                     _oom_notice = None
+                    _without_drafter = None
                     if self._died_of_gpu_oom(proc):
                         if not self._gpu_oom_respawn_allowed(intent):
                             fallback = (
@@ -85523,6 +85575,9 @@ class LlamaCppBackend:
                                 return False
                             intent, _oom_notice = fallback
                             logger.warning(_oom_notice)
+                        elif self._mtp_runtime_fallback_active:
+                            with self._lock:
+                                _without_drafter = self._reload_without_drafter(intent)
                         self._note_gpu_oom_strike(intent, proc)
                     _dev_margins = getattr(self, "_gpu_oom_device_margins", None)
                     if _dev_margins is not None and _dev_margins[0] == self._metal_oom_key(intent):
@@ -85553,12 +85608,35 @@ class LlamaCppBackend:
                         logger.warning(self._CKPT_CRASH_WARNING, "respawning")
                     self._gpu_oom_recovery = _oom_recovery
                     try:
+                        self._gpu_oom_can_drop_drafter = _without_drafter is not None
                         with _automatic_recovery_load():
                             started = bool(self.load_model(intent))
+                    except _ReloadWithoutDrafter:
+                        # load_model clears the cancel, so an unload during the planning would be lost.
+                        if self._cancel_event.is_set() or self._unload_epoch != epoch:
+                            logger.info(
+                                "Respawn stopped: the model was unloaded during the planning."
+                            )
+                            return False
+                        logger.info(
+                            "No restart with the drafter frees enough memory: reloading without it "
+                            "at the served context."
+                        )
+                        self._gpu_oom_can_drop_drafter = False
+                        try:
+                            started = self._load_without_drafter(
+                                intent, _without_drafter[0], gpu_oom = True
+                            )
+                            if started:
+                                self._crash_pin = _without_drafter[1]
+                        except Exception as exc:
+                            logger.error(f"Reload without the drafter failed: {exc}")
+                            return False
                     except Exception as exc:
                         logger.error(f"Failed to respawn llama-server: {exc}")
                         return False
                     finally:
+                        self._gpu_oom_can_drop_drafter = False
                         self._gpu_oom_recovery = None
                     if started:
                         for _notice in (_oom_notice, cuda_hang and self._CUDA_HANG_NOTICE):
@@ -85724,6 +85802,22 @@ class LlamaCppBackend:
             # Its last lines can still be in the pipe when the exit status lands.
             drain.join(timeout = 2)
         return proc is not None and getattr(self, "_gpu_oom_process", None) is proc
+
+    def _gpu_oom_costs_drafter_and_context(self, argv, env) -> bool:
+        crashed = getattr(self, "_gpu_oom_crashed_launch", None)
+        if crashed is None:
+            return False
+        was, now = _OomReservePlan(*crashed, 0), _OomReservePlan(argv, env, 0)
+        return was.drafter and not now.drafter and now.ctx // now.pools < was.ctx // was.pools
+
+    def _gpu_oom_respawn_keeps_mtp(self, proc) -> bool:
+        if not self._died_of_gpu_oom(proc):
+            return False
+        cap = _gpu_oom_max_respawns()
+        if not cap or int(getattr(self, "_gpu_oom_respawns", None) or 0) < cap:
+            return True
+        # _gpu_oom_fallback cannot drop a drafter the extras ask for; the MTP-free reload strips it.
+        return not _extra_args_set_spec_type(getattr(self._last_load_intent, "extra_args", None))
 
     # Exit codes of an outside stop: TerminateProcess / Stop-Process (1, -1), SIGTERM, SIGINT, a clean exit.
     _EXTERNAL_STOP_EXIT_CODES = frozenset((0, 1, -1, 0xFFFFFFFF, -2, -15))
