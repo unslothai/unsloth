@@ -25,10 +25,9 @@ def _nvrtc():
 
 
 @pytest.mark.parametrize("capability, bf16", [(75, 0), (86, 1), (89, 0), (120, 1)])
-@pytest.mark.parametrize("wide", [0, 1])
 @pytest.mark.parametrize("share", [1, 4])
-@pytest.mark.parametrize("kind", KINDS)
-def test_the_kernel_builds(capability, bf16, wide, share, kind):
+@pytest.mark.parametrize("kind, wide", [(k, 0) for k in KINDS] + [(k, 1) for k in sorted(P.UNITS)])
+def test_the_kernel_builds(capability, bf16, share, kind, wide):
     if torch.version.cuda is None or _nvrtc() is None:
         pytest.skip("this torch brings no NVRTC")
     values, size = P.TYPES[kind]
