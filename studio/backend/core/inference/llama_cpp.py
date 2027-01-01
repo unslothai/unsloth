@@ -19904,6 +19904,15 @@ def _nemochonk_win16_drafts(
             )
         )
         or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+        # A value of the user's own for a variable that this launch sets.
+        or any(
+            name in os.environ
+            for name in (
+                *dict(_NEMOCHONK_WIN16_SETS),
+                _LM_GROW_FLOOR_ENV,
+                "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",
+            )
+        )
         or sm not in (89, 120)
         or (ctx or 0) < 2 * _KV_LEND_CELLS
         or _NEMOCHONK_WIN16_FILES[0] not in _model_file_name(model_path)

@@ -104,7 +104,14 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
         "timed": {**timed, **count},
         "larger": timed,
         "typed": {**timed, **count, "extra_args": ["-c", "65536"]},
-        "variable": {**timed, **count, "env": {"LLAMA_KV_LEND": "20480"}},
+        **{
+            name: {**timed, **count, "env": {name: value}}
+            for name, value in (
+                *lc._NEMOCHONK_WIN16_SETS,
+                (FLOOR, "512"),
+                ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "768"),
+            )
+        },
         "busy": {**timed, **count, "free_mib": 13000},
         "20 GB": {**timed, **count, "total_mib": 20475},
     }
