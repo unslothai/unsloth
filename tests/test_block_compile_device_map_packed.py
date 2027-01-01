@@ -231,7 +231,9 @@ def test_the_hooked_forwards_are_back_after_a_failed_call(frames, old_dynamo):
 @pytest.mark.parametrize("reentrant", [None, True, False], ids = ["kept", "reentrant", "early_stop"])
 def test_every_lora_of_a_split_model_is_still_added_first(frames, monkeypatch, reentrant):
     peft = pytest.importorskip("peft")
-    pytest.importorskip("unsloth")
+    if importlib.util.find_spec("unsloth_zoo") is None:
+        pytest.skip("unsloth_zoo builds PEFT's compiled forward")
+    import unsloth  # noqa: F401
     from peft.tuners.lora.layer import Linear as LoraLinear
     from torch.utils.checkpoint import checkpoint
     from unsloth_zoo.compiler import patch_lora_forwards
