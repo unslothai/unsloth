@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 44,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 47,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -60,6 +60,7 @@ ALL = (
     "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -239,6 +240,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
+    "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -294,6 +296,8 @@ ALL = (
     "GGML_METAL_GDN_BLOCKS",
     "GGML_METAL_MM_ID_SUB",
     "GGML_METAL_MM_ID_MAP_CHUNKS",
+    # NemoChonk on an Apple M5
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -6482,6 +6486,37 @@ def test_other_launches_behind_a_fast_link_stay(tmp_path, linux, monkeypatch, ca
 
 
 @pytest.mark.parametrize(
+    "kv,more,grows",
+    [
+        ((), {}, True),
+        (Q8, {"parked": 2100}, True),
+        ((), {"parked": 3700}, False),
+        (Q8, {"parked": 2000}, False),
+        ((), {"parked": 0, "chats": "1"}, True),
+        ((), {"ram": 56000}, False),
+        ((), {"free": 15300}, False),
+        ((), {"link": PCIE_4_X8}, False),
+        ([x.replace("q8_0", "q5_1") for x in Q8], {}, False),
+    ],
+)
+def test_the_longer_context_needs_ram_for_a_waiting_chat(
+    tmp_path, linux, monkeypatch, kv, more, grows
+):
+    now = {"parked": 5584, "chats": "2", "ram": 56400, "free": 15850, "link": 63.0, **more}
+    args = [*_from_ram("1024"), *LEND_16, *kv]
+    env, _ = _lend_16(tmp_path, monkeypatch, args, link_gbps = now["link"])
+    chats = ["--parallel", now["chats"], "--preempt-ram", str(now["parked"])]
+    cmd, env = ["llama-server", "-m", "m.gguf", *args, *chats], {**ROOM_16, **env}
+    fits = functools.partial(
+        lc._qwen4_16gb_may_grow, free_mib = (now["free"],), available_mib = now["ram"]
+    )
+    assert fits(cmd, env) is grows
+    assert not fits([*cmd, "-c", "131072"], env) and not fits(cmd, ROOM_16)
+    monkeypatch.setenv("UNSLOTH_QWEN4_LONG_CONTEXT", "0")
+    assert not fits(cmd, env)
+
+
+@pytest.mark.parametrize(
     "switch",
     [
         "UNSLOTH_QWEN4_16GB_LEND",
@@ -6516,7 +6551,7 @@ def test_the_fast_link_lending_can_be_turned_off(tmp_path, linux, monkeypatch, s
         {"args": [*_from_ram("1024"), *(a for a in LEND_16 if a not in ("--fit-target", "608"))]},
         {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
         {"args": [*_from_ram("2048"), *LEND_16]},
-        {"args": [*_from_ram("1024"), *LEND_16, "-c", "131072"]},
+        {"args": [*_from_ram("1024"), *LEND_16, "-c", "98304"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--cache-type-k", "q8_0"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--threads", "4"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--n-cpu-moe", "4"]},
@@ -6668,7 +6703,7 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
         assert run(arch = arch) == (False, None), arch
     for backend in ("rocm", "vulkan", "cpu"):
         assert run(backend = backend) == (False, None), backend
-    for other in ({"sm": 89}, {"sm": None}, {"free": 23000}, {"free": 120000}, {"n_gpus": 2}):
+    for other in ({"sm": 89}, {"sm": None}, {"free": 22000}, {"free": 120000}, {"n_gpus": 2}):
         assert run(**other) == (False, None), other
     assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
     monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
@@ -6679,6 +6714,42 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
+
+
+def test_inkling_on_a_24gb_card_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    names = ("LLAMA_KV_RANGE", "LLAMA_INKLING_BANDED_CAUSAL_SEQS")
+    (tmp_path / "llama.dll").write_bytes(b"".join(b"x\0%s\0" % n.encode() for n in names))
+    binary = _build(tmp_path, {})
+
+    def run(
+        *more,
+        sm = 120,
+        free = 22621,
+        **kw,
+    ):
+        _, env = _run(
+            binary,
+            [*IDLE_CHATS, *more],
+            arch = "inkling2_loop",
+            cuda_sm = sm,
+            gpu_free_mib = [free],
+            **kw,
+        )
+        assert names[1] not in env  # slower prompts at micro-batch 512
+        return env.get(names[0])
+
+    assert run() == run(sm = 86) == run(free = 22529) == run(free = 25600) == run(free = 25601) == "1"
+    assert run(sm = 86, free = 25601) is None
+    assert run(free = 22528) is run(sm = 89) is run(n_gpus = 2) is None
+    for kv in ("q8_0", "f16"):
+        assert run("--cache-type-k", kv, "--cache-type-v", kv) is None
+        assert run(env = {"LLAMA_ARG_CACHE_TYPE_K": kv}) is None
+    assert run(*CACHE) is None
+    assert run(env = {names[0]: "0"}) == "0"
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() is None
 
 
 def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):

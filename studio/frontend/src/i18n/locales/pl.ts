@@ -1253,6 +1253,13 @@ export const pl = {
       "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
     reloadDescription:
       "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
+    pictureTitle: "Obrazy są teraz wolne",
+    pictureDescription:
+      "Inny program używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Zamknij go, a następny obraz znów będzie szybki.",
+    pictureOwnDescription:
+      "Inny model Unsloth używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Usuń go z pamięci, a następny obraz znów będzie szybki.",
+    pictureNoRoomDescription:
+      "Część tego modelu, która czyta obrazy, nie mieści się na karcie graficznej obok modelu: brakuje {mib} MiB. Obrazy czyta procesor.",
   },
   chatMenu: {
     more: "Opcje czatu",

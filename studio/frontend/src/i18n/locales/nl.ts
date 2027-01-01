@@ -1255,6 +1255,13 @@ export const nl = {
       "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
     reloadDescription:
       "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
+    pictureTitle: "Afbeeldingen zijn nu traag",
+    pictureDescription:
+      "Een ander programma gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Sluit het en de volgende afbeelding gaat weer snel.",
+    pictureOwnDescription:
+      "Een ander Unsloth-model gebruikt het geheugen van de videokaart, waardoor er {mib} MiB ontbreekt om daar afbeeldingen te lezen. Haal het uit het geheugen en de volgende afbeelding gaat weer snel.",
+    pictureNoRoomDescription:
+      "Het deel van dit model dat afbeeldingen leest, past niet naast het model op de videokaart: er ontbreekt {mib} MiB. De processor leest ze nu.",
   },
   chatMenu: {
     more: "Chatopties",
