@@ -480,7 +480,13 @@ export const de = {
     switchToNewTabsNative: "Seiten in der Desktop-App öffnen neue Tabs immer im Vordergrund.",
     blockAdsSetting: "Werbung und Tracker blockieren",
     blockAdsSettingDescription:
-      "Seiten überspringen bekannte Werbe-, Tracking-, Pop-up- und Malware-Server. Ausschalten, wenn eine Website nicht funktioniert.",
+      "Seiten im integrierten Browser überspringen bekannte Werbe-, Tracking- und Pop-up-Server. Ausschalten, wenn eine Website nicht funktioniert.",
+    blockHarmfulSetting: "Schädliche Websites blockieren",
+    blockHarmfulSettingDescription:
+      "Seiten im integrierten Browser erreichen keine Server, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
+    blockHarmfulOffTitle: "Blockieren schädlicher Websites ausschalten?",
+    blockHarmfulOffDescription:
+      "Seiten im integrierten Browser könnten dann von Servern laden, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Wie groß Seiten beim Öffnen erscheinen. Das Zurücksetzen des Zooms einer Seite kehrt hierzu zurück.",
     newTabPageTitle: "Neuer-Tab-Seite",
@@ -2573,6 +2579,7 @@ export const de = {
     },
     sandbox: {
       title: "Sicherheit",
+      turnOff: "Ausschalten",
       description: "Ob Python- und Terminal-Tool-Aufrufe auf diesem Computer in einer OS-Sandbox laufen.",
       docs: "Dokumentation",
       docsLabel: "Sandbox-Dokumentation öffnen",

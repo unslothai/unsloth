@@ -480,7 +480,13 @@ export const es = {
     switchToNewTabsNative: "Las páginas en la aplicación de escritorio siempre abren las pestañas nuevas en primer plano.",
     blockAdsSetting: "Bloquear anuncios y rastreadores",
     blockAdsSettingDescription:
-      "Las páginas omiten servidores conocidos de anuncios, rastreo, ventanas emergentes y malware. Desactívalo si un sitio no funciona.",
+      "Las páginas del navegador integrado omiten servidores conocidos de anuncios, rastreo y ventanas emergentes. Desactívalo si un sitio no funciona.",
+    blockHarmfulSetting: "Bloquear sitios dañinos",
+    blockHarmfulSettingDescription:
+      "Las páginas del navegador integrado no pueden acceder a servidores conocidos por malware o páginas de inicio de sesión falsas.",
+    blockHarmfulOffTitle: "¿Desactivar el bloqueo de sitios dañinos?",
+    blockHarmfulOffDescription:
+      "Las páginas del navegador integrado podrían entonces cargar desde servidores conocidos por malware o páginas de inicio de sesión falsas.",
     defaultZoomSetting: "Zoom predeterminado",
     defaultZoomSettingDescription: "El tamaño de las páginas al abrirse. Restablecer el zoom de una página vuelve a este valor.",
     newTabPageTitle: "Página de nueva pestaña",
@@ -2570,6 +2576,7 @@ export const es = {
     },
     sandbox: {
       title: "Seguridad",
+      turnOff: "Desactivar",
       description: "Si las llamadas a herramientas de Python y Terminal se ejecutan dentro de un sandbox del sistema en este equipo.",
       docs: "Documentación",
       docsLabel: "Abrir la documentación del sandbox",

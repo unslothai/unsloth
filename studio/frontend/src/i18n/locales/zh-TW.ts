@@ -489,7 +489,13 @@ export const zhTW = {
     switchToNewTabsNative: "桌面版應用程式中的頁面一律會在前景開啟新分頁。",
     blockAdsSetting: "封鎖廣告和追蹤器",
     blockAdsSettingDescription:
-      "頁面會略過已知的廣告、追蹤器、彈出視窗和惡意軟體伺服器。如果某個網站無法正常運作，請關閉此項。",
+      "內建瀏覽器中的頁面會略過已知的廣告、追蹤器和彈出視窗伺服器。如果某個網站無法正常運作，請關閉此項。",
+    blockHarmfulSetting: "封鎖有害網站",
+    blockHarmfulSettingDescription:
+      "內建瀏覽器中的頁面無法連線到已知的惡意軟體或假登入頁面伺服器。",
+    blockHarmfulOffTitle: "要關閉有害網站封鎖嗎？",
+    blockHarmfulOffDescription:
+      "內建瀏覽器中的頁面將可能從已知的惡意軟體或假登入頁面伺服器載入內容。",
     defaultZoomSetting: "預設縮放",
     defaultZoomSettingDescription:
       "頁面開啟時的顯示大小。重設頁面縮放後會回到這個值。",
@@ -2602,6 +2608,7 @@ export const zhTW = {
     },
     sandbox: {
       title: "安全性",
+      turnOff: "關閉",
       description: "Python 與終端機工具呼叫是否在此電腦的作業系統沙箱中執行。",
       docs: "說明文件",
       docsLabel: "開啟沙箱說明文件",

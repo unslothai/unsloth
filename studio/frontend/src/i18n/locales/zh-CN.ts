@@ -480,7 +480,13 @@ export const zhCN = {
     switchToNewTabsNative: "在桌面应用中，页面打开的新标签页始终显示在前台。",
     blockAdsSetting: "拦截广告和跟踪器",
     blockAdsSettingDescription:
-      "页面会跳过已知的广告、跟踪器、弹窗和恶意软件服务器。如果某个网站无法正常使用，请关闭此项。",
+      "内置浏览器中的页面会跳过已知的广告、跟踪器和弹窗服务器。如果某个网站无法正常使用，请关闭此项。",
+    blockHarmfulSetting: "拦截有害网站",
+    blockHarmfulSettingDescription:
+      "内置浏览器中的页面无法访问已知的恶意软件或虚假登录页面服务器。",
+    blockHarmfulOffTitle: "要关闭有害网站拦截吗？",
+    blockHarmfulOffDescription:
+      "内置浏览器中的页面将可能从已知的恶意软件或虚假登录页面服务器加载内容。",
     defaultZoomSetting: "默认缩放",
     defaultZoomSettingDescription: "页面打开时的显示大小。重置页面缩放时会恢复为此值。",
     newTabPageTitle: "新标签页",
@@ -2540,6 +2546,7 @@ export const zhCN = {
     },
     sandbox: {
       title: "安全",
+      turnOff: "关闭",
       description: "Python 和终端工具调用是否在此计算机上的系统沙箱中运行。",
       docs: "文档",
       docsLabel: "打开沙盒文档",

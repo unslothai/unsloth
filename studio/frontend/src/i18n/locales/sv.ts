@@ -491,7 +491,13 @@ export const sv = {
     switchToNewTabsNative: "Sidor i skrivbordsappen öppnar alltid nya flikar i förgrunden.",
     blockAdsSetting: "Blockera annonser och spårare",
     blockAdsSettingDescription:
-      "Sidor hoppar över kända annons-, spårnings-, popup- och skadlig kod-servrar. Stäng av om en webbplats inte fungerar.",
+      "Sidor i den inbyggda webbläsaren hoppar över kända annons-, spårnings- och popup-servrar. Stäng av om en webbplats inte fungerar.",
+    blockHarmfulSetting: "Blockera skadliga webbplatser",
+    blockHarmfulSettingDescription:
+      "Sidor i den inbyggda webbläsaren kan inte nå servrar som är kända för skadlig kod eller falska inloggningssidor.",
+    blockHarmfulOffTitle: "Stänga av blockering av skadliga webbplatser?",
+    blockHarmfulOffDescription:
+      "Sidor i den inbyggda webbläsaren kan då läsas in från servrar som är kända för skadlig kod eller falska inloggningssidor.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Hur stora sidor visas när de öppnas. När du återställer en sidas zoom går den tillbaka till detta.",
     newTabPageTitle: "Ny flik-sida",
@@ -2641,6 +2647,7 @@ export const sv = {
     },
     sandbox: {
       title: "Säkerhet",
+      turnOff: "Stäng av",
       description:
         "Om verktygsanrop för Python och Terminal körs i en OS-sandlåda på den här datorn.",
       docs: "Dokumentation",

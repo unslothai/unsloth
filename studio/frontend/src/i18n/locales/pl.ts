@@ -503,7 +503,13 @@ export const pl = {
       "Strony w aplikacji komputerowej zawsze otwierają nowe karty na pierwszym planie.",
     blockAdsSetting: "Blokuj reklamy i elementy śledzące",
     blockAdsSettingDescription:
-      "Strony pomijają znane serwery reklam, śledzenia, wyskakujących okien i złośliwego oprogramowania. Wyłącz, jeśli strona nie działa.",
+      "Strony we wbudowanej przeglądarce pomijają znane serwery reklam, śledzenia i wyskakujących okien. Wyłącz, jeśli strona nie działa.",
+    blockHarmfulSetting: "Blokuj szkodliwe witryny",
+    blockHarmfulSettingDescription:
+      "Strony we wbudowanej przeglądarce nie mogą łączyć się z serwerami znanymi ze złośliwego oprogramowania lub fałszywych stron logowania.",
+    blockHarmfulOffTitle: "Wyłączyć blokowanie szkodliwych witryn?",
+    blockHarmfulOffDescription:
+      "Strony we wbudowanej przeglądarce będą wtedy mogły wczytywać treści z serwerów znanych ze złośliwego oprogramowania lub fałszywych stron logowania.",
     defaultZoomSetting: "Domyślne powiększenie",
     defaultZoomSettingDescription:
       "Jak duże są strony po otwarciu. Zresetowanie powiększenia strony przywraca tę wartość.",
@@ -2713,6 +2719,7 @@ export const pl = {
     },
     sandbox: {
       title: "Bezpieczeństwo",
+      turnOff: "Wyłącz",
       description:
         "Czy wywołania narzędzi Python i Terminal działają w piaskownicy systemu operacyjnego na tym komputerze.",
       docs: "Dokumentacja",

@@ -489,7 +489,13 @@ export const he = {
     switchToNewTabsNative: "דפים באפליקציית שולחן העבודה תמיד פותחים כרטיסיות חדשות בחזית.",
     blockAdsSetting: "חסימת פרסומות ועוקבים",
     blockAdsSettingDescription:
-      "דפים מדלגים על שרתים ידועים של פרסומות, מעקב, חלונות קופצים ונוזקות. כבו אם אתר לא עובד.",
+      "דפים בדפדפן המובנה מדלגים על שרתים ידועים של פרסומות, מעקב וחלונות קופצים. כבו אם אתר לא עובד.",
+    blockHarmfulSetting: "חסימת אתרים מזיקים",
+    blockHarmfulSettingDescription:
+      "דפים בדפדפן המובנה אינם יכולים להגיע לשרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
+    blockHarmfulOffTitle: "לכבות את חסימת האתרים המזיקים?",
+    blockHarmfulOffDescription:
+      "דפים בדפדפן המובנה יוכלו אז להיטען משרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
     defaultZoomSetting: "גודל תצוגה ברירת מחדל",
     defaultZoomSettingDescription: "באיזה גודל דפים מוצגים כשהם נפתחים. איפוס גודל התצוגה של דף חוזר לערך הזה.",
     newTabPageTitle: "דף כרטיסייה חדשה",
@@ -2603,6 +2609,7 @@ export const he = {
     },
     sandbox: {
       title: "אבטחה",
+      turnOff: "כיבוי",
       description:
         "האם קריאות לכלי Python ו-Terminal רצות בתוך ארגז חול של מערכת ההפעלה במחשב זה.",
       docs: "תיעוד",

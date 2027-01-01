@@ -503,7 +503,13 @@ export const id = {
       "Halaman di aplikasi desktop selalu membuka tab baru di depan.",
     blockAdsSetting: "Blokir iklan dan pelacak",
     blockAdsSettingDescription:
-      "Halaman melewati server iklan, pelacak, pop-up, dan malware yang dikenal. Matikan jika situs tidak berfungsi.",
+      "Halaman di browser bawaan melewati server iklan, pelacak, dan pop-up yang dikenal. Matikan jika situs tidak berfungsi.",
+    blockHarmfulSetting: "Blokir situs berbahaya",
+    blockHarmfulSettingDescription:
+      "Halaman di browser bawaan tidak dapat menjangkau server yang dikenal menyebarkan malware atau halaman login palsu.",
+    blockHarmfulOffTitle: "Matikan pemblokiran situs berbahaya?",
+    blockHarmfulOffDescription:
+      "Halaman di browser bawaan kemudian dapat memuat dari server yang dikenal menyebarkan malware atau halaman login palsu.",
     defaultZoomSetting: "Zoom default",
     defaultZoomSettingDescription:
       "Seberapa besar halaman tampil saat dibuka. Mengatur ulang zoom halaman akan kembali ke nilai ini.",
@@ -2700,6 +2706,7 @@ export const id = {
     },
     sandbox: {
       title: "Keamanan",
+      turnOff: "Matikan",
       description:
         "Apakah panggilan alat Python dan Terminal dijalankan di dalam sandbox OS di komputer ini.",
       docs: "Dokumentasi",

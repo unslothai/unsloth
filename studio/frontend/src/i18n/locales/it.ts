@@ -477,7 +477,13 @@ export const it = {
     switchToNewTabsNative: "Nell'app desktop le pagine aprono sempre le nuove schede in primo piano.",
     blockAdsSetting: "Blocca annunci e tracker",
     blockAdsSettingDescription:
-      "Le pagine saltano i server noti di annunci, tracciamento, pop-up e malware. Disattivalo se un sito non funziona.",
+      "Le pagine nel browser integrato saltano i server noti di annunci, tracciamento e pop-up. Disattivalo se un sito non funziona.",
+    blockHarmfulSetting: "Blocca siti dannosi",
+    blockHarmfulSettingDescription:
+      "Le pagine nel browser integrato non possono raggiungere server noti per malware o false pagine di accesso.",
+    blockHarmfulOffTitle: "Disattivare il blocco dei siti dannosi?",
+    blockHarmfulOffDescription:
+      "Le pagine nel browser integrato potrebbero quindi caricare da server noti per malware o false pagine di accesso.",
     defaultZoomSetting: "Zoom predefinito",
     defaultZoomSettingDescription: "Quanto grandi appaiono le pagine all'apertura. Reimpostare lo zoom di una pagina torna a questo valore.",
     newTabPageTitle: "Pagina nuova scheda",
@@ -2311,6 +2317,7 @@ export const it = {
     },
     sandbox: {
       title: "Sicurezza",
+      turnOff: "Disattiva",
       description: "Indica se le chiamate agli strumenti Python e Terminale vengono eseguite in una sandbox del sistema su questo computer.",
       docs: "Documentazione",
       docsLabel: "Apri la documentazione della sandbox",

@@ -503,7 +503,13 @@ export const vi = {
       "Trong ứng dụng máy tính, trang luôn mở thẻ mới ở phía trước.",
     blockAdsSetting: "Chặn quảng cáo và trình theo dõi",
     blockAdsSettingDescription:
-      "Trang bỏ qua các máy chủ quảng cáo, theo dõi, cửa sổ bật lên và phần mềm độc hại đã biết. Tắt nếu một trang web không hoạt động.",
+      "Trang trong trình duyệt tích hợp bỏ qua các máy chủ quảng cáo, theo dõi và cửa sổ bật lên đã biết. Tắt nếu một trang web không hoạt động.",
+    blockHarmfulSetting: "Chặn trang web gây hại",
+    blockHarmfulSettingDescription:
+      "Trang trong trình duyệt tích hợp không thể truy cập các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
+    blockHarmfulOffTitle: "Tắt chặn trang web gây hại?",
+    blockHarmfulOffDescription:
+      "Khi đó, trang trong trình duyệt tích hợp có thể tải từ các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
     defaultZoomSetting: "Mức thu phóng mặc định",
     defaultZoomSettingDescription:
       "Kích thước hiển thị của trang khi mở. Đặt lại mức thu phóng của trang sẽ trở về giá trị này.",
@@ -2704,6 +2710,7 @@ export const vi = {
     },
     sandbox: {
       title: "Bảo mật",
+      turnOff: "Tắt",
       description:
         "Lệnh gọi công cụ Python và Terminal có chạy bên trong sandbox của hệ điều hành trên máy tính này hay không.",
       docs: "Tài liệu",

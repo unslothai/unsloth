@@ -238,7 +238,6 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.tabsTitle",
     "browser.switchToNewTabsSetting",
     "browser.defaultZoomSetting",
-    "browser.blockAdsSetting",
     "browser.addressBarTitle",
     "browser.searchEngineSetting",
     "browser.showFullUrlSetting",
@@ -539,7 +538,12 @@ export function createSettingsSearchIndex({
         ? (["settings.appearance.gpuRendering.label", key] as const)
         : [key],
     ),
-    browser: [...SETTINGS_SEARCH_INDEX.browser, "browser.downloadLocationSetting"],
+    browser: [
+      ...SETTINGS_SEARCH_INDEX.browser,
+      "browser.blockAdsSetting",
+      "browser.blockHarmfulSetting",
+      "browser.downloadLocationSetting",
+    ],
     about: SETTINGS_SEARCH_INDEX.about.filter(
       (key) => key !== "settings.about.updates",
     ),

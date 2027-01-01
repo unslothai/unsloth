@@ -495,7 +495,13 @@ export const en = {
     switchToNewTabsNative: "Pages in the desktop app always open new tabs in front.",
     blockAdsSetting: "Block ads and trackers",
     blockAdsSettingDescription:
-      "Pages skip known ad, tracker, pop-up and malware servers. Turn off if a site doesn't work.",
+      "Pages in the built-in browser skip known ad, tracker and pop-up servers. Turn off if a site doesn't work.",
+    blockHarmfulSetting: "Block harmful sites",
+    blockHarmfulSettingDescription:
+      "Pages in the built-in browser can't reach servers known for malware or fake login pages.",
+    blockHarmfulOffTitle: "Turn off harmful site blocking?",
+    blockHarmfulOffDescription:
+      "Pages in the built-in browser could then load from servers known for malware or fake login pages.",
     defaultZoomSetting: "Default zoom",
     defaultZoomSettingDescription: "How large pages appear when they open. Resetting a page's zoom returns to this.",
     newTabPageTitle: "New tab page",
@@ -2569,6 +2575,7 @@ export const en = {
     },
     sandbox: {
       title: "Security",
+      turnOff: "Turn off",
       description: "Whether Python and Terminal tool calls run inside an OS sandbox on this computer.",
       docs: "Docs",
       docsLabel: "Open the sandbox docs",

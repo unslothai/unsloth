@@ -481,7 +481,13 @@ export const ja = {
     switchToNewTabsNative: "デスクトップアプリでは、ページは新しいタブを常に前面で開きます。",
     blockAdsSetting: "広告とトラッカーをブロック",
     blockAdsSettingDescription:
-      "既知の広告、トラッカー、ポップアップ、マルウェアのサーバーを読み込みません。サイトが動作しない場合はオフにしてください。",
+      "内蔵ブラウザーのページは、既知の広告、トラッカー、ポップアップのサーバーを読み込みません。サイトが動作しない場合はオフにしてください。",
+    blockHarmfulSetting: "有害なサイトをブロック",
+    blockHarmfulSettingDescription:
+      "内蔵ブラウザーのページは、マルウェアや偽のログインページで知られるサーバーに接続できません。",
+    blockHarmfulOffTitle: "有害なサイトのブロックをオフにしますか？",
+    blockHarmfulOffDescription:
+      "内蔵ブラウザーのページが、マルウェアや偽のログインページで知られるサーバーから読み込まれる可能性があります。",
     defaultZoomSetting: "既定のズーム",
     defaultZoomSettingDescription: "ページを開いたときの表示サイズです。ページのズームをリセットするとこの値に戻ります。",
     newTabPageTitle: "新しいタブページ",
@@ -2546,6 +2552,7 @@ export const ja = {
     },
     sandbox: {
       title: "セキュリティ",
+      turnOff: "オフにする",
       description: "このコンピューターで Python とターミナルのツール呼び出しを OS サンドボックス内で実行するかどうか。",
       docs: "ドキュメント",
       docsLabel: "サンドボックスのドキュメントを開く",

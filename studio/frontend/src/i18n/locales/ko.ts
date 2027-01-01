@@ -480,7 +480,13 @@ export const ko = {
     switchToNewTabsNative: "데스크톱 앱에서는 페이지가 새 탭을 항상 앞에 엽니다.",
     blockAdsSetting: "광고 및 추적기 차단",
     blockAdsSettingDescription:
-      "알려진 광고, 추적기, 팝업, 악성코드 서버를 건너뜁니다. 사이트가 작동하지 않으면 끄세요.",
+      "내장 브라우저의 페이지가 알려진 광고, 추적기, 팝업 서버를 건너뜁니다. 사이트가 작동하지 않으면 끄세요.",
+    blockHarmfulSetting: "유해 사이트 차단",
+    blockHarmfulSettingDescription:
+      "내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에 접속할 수 없습니다.",
+    blockHarmfulOffTitle: "유해 사이트 차단을 끌까요?",
+    blockHarmfulOffDescription:
+      "그러면 내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에서 로드될 수 있습니다.",
     defaultZoomSetting: "기본 확대/축소",
     defaultZoomSettingDescription: "페이지가 열릴 때 표시되는 크기입니다. 페이지의 확대/축소를 재설정하면 이 값으로 돌아갑니다.",
     newTabPageTitle: "새 탭 페이지",
@@ -2544,6 +2550,7 @@ export const ko = {
     },
     sandbox: {
       title: "보안",
+      turnOff: "끄기",
       description: "이 컴퓨터에서 Python 및 터미널 도구 호출을 OS 샌드박스 안에서 실행할지 여부입니다.",
       docs: "문서",
       docsLabel: "샌드박스 문서 열기",

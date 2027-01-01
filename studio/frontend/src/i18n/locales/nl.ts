@@ -504,7 +504,13 @@ export const nl = {
       "In de desktopapp worden nieuwe tabbladen altijd op de voorgrond geopend.",
     blockAdsSetting: "Advertenties en trackers blokkeren",
     blockAdsSettingDescription:
-      "Pagina's slaan bekende advertentie-, tracking-, pop-up- en malwareservers over. Zet dit uit als een site niet werkt.",
+      "Pagina's in de ingebouwde browser slaan bekende advertentie-, tracking- en pop-upservers over. Zet dit uit als een site niet werkt.",
+    blockHarmfulSetting: "Schadelijke sites blokkeren",
+    blockHarmfulSettingDescription:
+      "Pagina's in de ingebouwde browser kunnen geen servers bereiken die bekendstaan om malware of valse inlogpagina's.",
+    blockHarmfulOffTitle: "Blokkeren van schadelijke sites uitzetten?",
+    blockHarmfulOffDescription:
+      "Pagina's in de ingebouwde browser kunnen dan laden van servers die bekendstaan om malware of valse inlogpagina's.",
     defaultZoomSetting: "Standaardzoom",
     defaultZoomSettingDescription:
       "Hoe groot pagina's worden weergegeven als ze openen. Als je de zoom van een pagina opnieuw instelt, wordt deze waarde weer gebruikt.",
@@ -2718,6 +2724,7 @@ export const nl = {
     },
     sandbox: {
       title: "Beveiliging",
+      turnOff: "Uitzetten",
       description:
         "Of toolaanroepen voor Python en Terminal op deze computer in een OS-sandbox worden uitgevoerd.",
       docs: "Documentatie",

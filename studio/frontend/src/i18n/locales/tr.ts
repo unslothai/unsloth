@@ -502,7 +502,13 @@ export const tr = {
       "Masaüstü uygulamasında sayfalar yeni sekmeleri her zaman önde açar.",
     blockAdsSetting: "Reklamları ve izleyicileri engelle",
     blockAdsSettingDescription:
-      "Sayfalar bilinen reklam, izleyici, açılır pencere ve kötü amaçlı yazılım sunucularını atlar. Bir site çalışmazsa kapatın.",
+      "Yerleşik tarayıcıdaki sayfalar bilinen reklam, izleyici ve açılır pencere sunucularını atlar. Bir site çalışmazsa kapatın.",
+    blockHarmfulSetting: "Zararlı siteleri engelle",
+    blockHarmfulSettingDescription:
+      "Yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculara erişemez.",
+    blockHarmfulOffTitle: "Zararlı site engelleme kapatılsın mı?",
+    blockHarmfulOffDescription:
+      "Bu durumda yerleşik tarayıcıdaki sayfalar, kötü amaçlı yazılım veya sahte giriş sayfalarıyla bilinen sunuculardan yüklenebilir.",
     defaultZoomSetting: "Varsayılan yakınlaştırma",
     defaultZoomSettingDescription:
       "Sayfaların açıldığında ne kadar büyük görüneceği. Bir sayfanın yakınlaştırmasını sıfırlamak bu değere döndürür.",
@@ -2697,6 +2703,7 @@ export const tr = {
     },
     sandbox: {
       title: "Güvenlik",
+      turnOff: "Kapat",
       description:
         "Python ve Terminal araç çağrılarının bu bilgisayarda bir işletim sistemi korumalı alanında çalışıp çalışmayacağı.",
       docs: "Belgeler",

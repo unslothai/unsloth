@@ -480,7 +480,13 @@ export const fr = {
     switchToNewTabsNative: "Dans l'application de bureau, les pages ouvrent toujours les nouveaux onglets au premier plan.",
     blockAdsSetting: "Bloquer les publicités et les traqueurs",
     blockAdsSettingDescription:
-      "Les pages ignorent les serveurs connus de publicités, de pistage, de fenêtres pop-up et de logiciels malveillants. Désactivez-le si un site ne fonctionne pas.",
+      "Les pages du navigateur intégré ignorent les serveurs connus de publicités, de pistage et de fenêtres pop-up. Désactivez-le si un site ne fonctionne pas.",
+    blockHarmfulSetting: "Bloquer les sites dangereux",
+    blockHarmfulSettingDescription:
+      "Les pages du navigateur intégré ne peuvent pas joindre les serveurs connus pour des logiciels malveillants ou de fausses pages de connexion.",
+    blockHarmfulOffTitle: "Désactiver le blocage des sites dangereux ?",
+    blockHarmfulOffDescription:
+      "Les pages du navigateur intégré pourraient alors charger depuis des serveurs connus pour des logiciels malveillants ou de fausses pages de connexion.",
     defaultZoomSetting: "Zoom par défaut",
     defaultZoomSettingDescription: "La taille des pages à l'ouverture. Réinitialiser le zoom d'une page revient à cette valeur.",
     newTabPageTitle: "Page Nouvel onglet",
@@ -2574,6 +2580,7 @@ export const fr = {
     },
     sandbox: {
       title: "Sécurité",
+      turnOff: "Désactiver",
       description: "Indique si les appels d'outils Python et Terminal s'exécutent dans un bac à sable du système sur cet ordinateur.",
       docs: "Documentation",
       docsLabel: "Ouvrir la documentation du sandbox",

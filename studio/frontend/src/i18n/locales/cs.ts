@@ -503,7 +503,13 @@ export const cs = {
       "Stránky v desktopové aplikaci vždy otevírají nové karty v popředí.",
     blockAdsSetting: "Blokovat reklamy a sledování",
     blockAdsSettingDescription:
-      "Stránky vynechají známé servery reklam, sledování, vyskakovacích oken a malwaru. Vypněte, pokud web nefunguje.",
+      "Stránky ve vestavěném prohlížeči vynechají známé servery reklam, sledování a vyskakovacích oken. Vypněte, pokud web nefunguje.",
+    blockHarmfulSetting: "Blokovat škodlivé weby",
+    blockHarmfulSettingDescription:
+      "Stránky ve vestavěném prohlížeči se nedostanou na servery známé malwarem nebo falešnými přihlašovacími stránkami.",
+    blockHarmfulOffTitle: "Vypnout blokování škodlivých webů?",
+    blockHarmfulOffDescription:
+      "Stránky ve vestavěném prohlížeči by pak mohly načítat ze serverů známých malwarem nebo falešnými přihlašovacími stránkami.",
     defaultZoomSetting: "Výchozí přiblížení",
     defaultZoomSettingDescription:
       "Jak velké se stránky zobrazí při otevření. Obnovení přiblížení stránky se vrátí na tuto hodnotu.",
@@ -2702,6 +2708,7 @@ export const cs = {
     },
     sandbox: {
       title: "Zabezpečení",
+      turnOff: "Vypnout",
       description:
         "Zda se volání nástrojů Python a Terminál v tomto počítači spouštějí v sandboxu operačního systému.",
       docs: "Dokumentace",

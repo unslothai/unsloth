@@ -126,7 +126,8 @@ struct Pages<'a> {
     opening: bool,
 }
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+/// Whether ads and trackers, and whether harmful hosts are refused.
+static ON: [AtomicBool; 2] = [AtomicBool::new(true), AtomicBool::new(true)];
 static LISTS: RwLock<[Option<List>; SOURCES.len()]> = RwLock::new([const { None }; SOURCES.len()]);
 static FIRST_LIST_BY: Mutex<Option<Instant>> = Mutex::new(None);
 static OPENING: Mutex<VecDeque<(String, Instant)>> = Mutex::new(VecDeque::new());
@@ -241,7 +242,7 @@ impl Rules {
     }
 }
 
-fn listed(lists: &[Option<List>], host: &str, pages: &Pages) -> bool {
+fn listed(lists: &[Option<List>], host: &str, pages: &Pages, on: [bool; 2]) -> bool {
     let host = host.trim_end_matches('.');
     if host.starts_with('[') {
         return false;
@@ -250,14 +251,15 @@ fn listed(lists: &[Option<List>], host: &str, pages: &Pages) -> bool {
         return lists
             .iter()
             .flatten()
-            .any(|list| list.blocked.everywhere.contains(host));
+            .any(|list| on[list.harmful as usize] && list.blocked.everywhere.contains(host));
     }
     [false, true].into_iter().any(|harmful| {
         let mut of_kind = lists
             .iter()
             .flatten()
             .filter(|list| list.harmful == harmful);
-        !of_kind.clone().any(|list| list.allowed.name(host, pages))
+        on[harmful as usize]
+            && !of_kind.clone().any(|list| list.allowed.name(host, pages))
             && of_kind.any(|list| list.blocked.name(host, pages))
     })
 }
@@ -278,7 +280,8 @@ fn is_opening(host: &str) -> bool {
 }
 
 pub(crate) async fn blocks(host: &str) -> bool {
-    if !ENABLED.load(Ordering::Relaxed) {
+    let on = [0, 1].map(|kind| ON[kind].load(Ordering::Relaxed));
+    if on == [false; 2] {
         return false;
     }
     // Started by the first page, so no list is fetched unless pages are opened with blocking on.
@@ -306,12 +309,14 @@ pub(crate) async fn blocks(host: &str) -> bool {
         opening: is_opening(&host),
     };
     let lists = LISTS.read().unwrap_or_else(|e| e.into_inner());
-    listed(&*lists, &host, &pages)
+    listed(&*lists, &host, &pages, on)
 }
 
 #[tauri::command]
-pub fn browser_adblock_set(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+pub fn browser_adblock_set(enabled: bool, harmful: Option<bool>) {
+    ON[0].store(enabled, Ordering::Relaxed);
+    // An older page knows one switch for both.
+    ON[1].store(harmful.unwrap_or(enabled), Ordering::Relaxed);
 }
 
 fn load(at: usize, text: &str) -> bool {
@@ -424,7 +429,7 @@ mod tests {
             open: &open,
             opening: false,
         };
-        listed(lists, host, &pages)
+        listed(lists, host, &pages, [true; 2])
     }
 
     #[test]
@@ -499,6 +504,30 @@ mod tests {
     }
 
     #[test]
+    fn ads_and_harmful_hosts_are_switched_apart() {
+        let mut harmful = parse("||bad.example^\n||203.0.113.9^\n", false);
+        harmful.harmful = true;
+        let lists = [
+            Some(parse("||ads.example^\n||203.0.113.7^\n", false)),
+            Some(harmful),
+        ];
+        let pages = Pages {
+            open: &[],
+            opening: false,
+        };
+        for on in [[true, false], [false, true], [false; 2]] {
+            for (host, kind) in [
+                ("ads.example", 0),
+                ("203.0.113.7", 0),
+                ("bad.example", 1),
+                ("203.0.113.9", 1),
+            ] {
+                assert_eq!(listed(&lists, host, &pages, on), on[kind], "{host} {on:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_trackers_own_site_still_opens() {
         let lists = [
             Some(parse("||tracker.example^$third-party\n", false)),
@@ -516,7 +545,7 @@ mod tests {
             open: &["news.example".to_string()],
             opening: true,
         };
-        assert!(!listed(&lists, "www.tracker.example", &opening));
+        assert!(!listed(&lists, "www.tracker.example", &opening, [true; 2]));
     }
 
     #[test]

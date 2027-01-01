@@ -480,7 +480,13 @@ export const ptBR = {
     switchToNewTabsNative: "No aplicativo para desktop, as páginas sempre abrem novas abas em primeiro plano.",
     blockAdsSetting: "Bloquear anúncios e rastreadores",
     blockAdsSettingDescription:
-      "As páginas ignoram servidores conhecidos de anúncios, rastreamento, pop-ups e malware. Desative se um site não funcionar.",
+      "As páginas no navegador integrado ignoram servidores conhecidos de anúncios, rastreamento e pop-ups. Desative se um site não funcionar.",
+    blockHarmfulSetting: "Bloquear sites nocivos",
+    blockHarmfulSettingDescription:
+      "As páginas no navegador integrado não conseguem acessar servidores conhecidos por malware ou páginas de login falsas.",
+    blockHarmfulOffTitle: "Desativar o bloqueio de sites nocivos?",
+    blockHarmfulOffDescription:
+      "As páginas no navegador integrado poderão então carregar de servidores conhecidos por malware ou páginas de login falsas.",
     defaultZoomSetting: "Zoom padrão",
     defaultZoomSettingDescription: "O tamanho das páginas ao abrir. Redefinir o zoom de uma página volta para este valor.",
     newTabPageTitle: "Página de nova aba",
@@ -2566,6 +2572,7 @@ export const ptBR = {
     },
     sandbox: {
       title: "Segurança",
+      turnOff: "Desativar",
       description: "Indica se as chamadas de ferramentas de Python e Terminal rodam dentro de um sandbox do sistema neste computador.",
       docs: "Documentação",
       docsLabel: "Abrir a documentação do sandbox",
