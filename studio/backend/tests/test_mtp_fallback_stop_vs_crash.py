@@ -159,7 +159,7 @@ def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
     extras = ("--spec-type", "draft-mtp", "--top-k", "5")
     proc = _Proc(-6)
     b = _backend(proc)
-    b._speculative_type = None  # as a launch whose extras own --spec-type
+    b._speculative_type = None
     b._last_load_intent = replace(b._last_load_intent, extra_args = extras)
     b._gpu_oom_process = proc
     b._gpu_oom_respawns = respawns

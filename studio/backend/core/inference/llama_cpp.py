@@ -83697,7 +83697,6 @@ class LlamaCppBackend:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
-        # Stopped from outside or out of GPU memory: the caller's respawn plans the restart and keeps MTP.
         if (
             not sidecar_oom
             and proc.poll() is not None
