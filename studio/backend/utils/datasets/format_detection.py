@@ -150,9 +150,8 @@ def has_message_prompt_completion(dataset) -> bool:
 
 
 def without_columns_read_before_text(dataset, answers_only):
-    """The SFT trainers read a prompt / completion pair before "text", which Studio rendered and showed: they then find
-    no chat markers to mask by, and mask the prompt when masking is off. With masking a prompt of messages stays, as it
-    tells the answer from the history; `messages` always stays, or TRL adds a second BOS."""
+    """Drop the prompt/completion pair that SFT trainers read before "text", unless masking and every prompt is
+    a chat (which tells the answer from the history). `messages` always stays, or TRL adds a second BOS."""
     if dataset is None:
         return dataset
     columns = resolve_column_names(dataset)
