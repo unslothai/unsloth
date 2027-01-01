@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Float32 products for float16 tensors on Turing cards without tensor cores."""
-
 from __future__ import annotations
 
 import logging
@@ -14,15 +12,15 @@ import torch
 
 logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SLOW_HALF_FLOAT32"
-# Inherited by spawned workers: timing again would cost each of them 190 MiB on the card.
+# Spawned workers inherit this; timing again would cost each 190 MiB of GPU memory.
 _FOUND = "_UNSLOTH_SLOW_HALF_FOUND"
 _TURING = (7, 5)
-# TU116 has 24 processors at most and TU117 has 16; the smallest Turing chip with tensor cores comes with 30.
+# TU116 has at most 24 processors; the smallest Turing chip with tensor cores has 30.
 _MOST_PROCESSORS = 24
 _LEAD = 1.5
 PART_BYTES = 16 << 20
 FEW_ROWS = 2
-# Measured on a GTX 1660 Super, where float32 wins from this much work (sizes floored as in _wanted).
+# Measured on a GTX 1660 Super (sizes floored as in _wanted).
 LEAST_WORK = 1 << 25
 BATCH_ROWS = 16
 # The attention kernel of older PyTorch versions takes no larger batch.
@@ -287,7 +285,7 @@ def _baddbmm_(
 
 
 def _wide_mask(mask):
-    """Float32 copy with rows padded to a multiple of 16 columns, as the kernel demands; heads sharing a mask share it."""
+    """Float32 copy padded to 16-column rows, as the kernel demands; heads sharing a mask share it."""
     if mask is None:
         return None
     columns = mask.shape[-1]
@@ -420,7 +418,7 @@ def _convolve(out, *arguments):
 
 
 def _convolve_backward(*arguments):
-    # The function that PyTorch registers for CUDA under this key too.
+    # The stock CUDA function; the CUDA key would reach our override and loop back.
     key = torch._C.DispatchKey.CompositeExplicitAutograd
     return torch.ops.aten.convolution_backward.default._op_dk(key, *arguments)
 
@@ -543,7 +541,7 @@ def _find(cards) -> set:
     if found.startswith(visible):
         return {int(index) for index in found[len(visible) :].split()}
     slow = {i for i in cards if without_tensor_cores(i) and _timed(i) >= _LEAD}
-    # Python kernels answer for every visible card, so a quicker first card, where models load, goes without.
+    # Python kernels serve every visible card, so a quicker card 0 (where models load) disables all.
     slow = slow if 0 in slow else set()
     os.environ[_FOUND] = visible + " ".join(map(str, sorted(slow)))
     return slow
