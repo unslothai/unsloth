@@ -268,3 +268,74 @@ for (const failure of ["HTTP", "transport"]) {
     assert.deepEqual(stops, Array(2).fill("/api/benchmarks/llama-bench/run?expected_id=" + RUNNING.id));
   });
 }
+
+function withTransport(benchmarkFetch: (url: string, init?: RequestInit) => Promise<Response>) {
+  const modules = new URL("../src/features/benchmarks/llama-bench/", import.meta.url);
+  const policy = { benchmarkAccountActive: () => true, benchmarkFetch };
+  const api = loadWithStubs(new URL("llama-bench-api.ts", modules), {
+    "../lib/benchmark-account": policy,
+  });
+  return loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-store.ts")>(
+    new URL("llama-bench-store.ts", modules),
+    {
+      zustand: { create },
+      "zustand/middleware": { persist: (init: unknown) => init, createJSONStorage: () => undefined },
+      "../lib/benchmark-account": policy,
+      "./llama-bench-api": api,
+    },
+  ).useLlamaBenchStore;
+}
+
+test("a failed Past runs delete explains the failure and can be retried", async () => {
+  let attempts = 0;
+  const store = withTransport(async (url, init) => {
+    if (init?.method !== "DELETE") return Response.json({ runs: [{ id: "saved" }] });
+    assert.equal(url, "/api/benchmarks/runs/saved");
+    return new Response(null, { status: ++attempts === 1 ? 503 : 204 });
+  });
+  const { loadRuns, show, remove } = store.getState();
+  await loadRuns();
+  show("saved");
+  await remove("saved");
+  assert.match(store.getState().deleteError ?? "", /503/);
+  assert.equal(store.getState().shownId, "saved");
+  assert.equal(store.getState().runs.length, 1);
+  await remove("saved");
+  assert.equal(store.getState().deleteError, null);
+  assert.equal(store.getState().shownId, null);
+  assert.equal(store.getState().runs.length, 0);
+});
+
+test("a Past runs refresh started before deletion cannot bring the removed run back", async () => {
+  let release!: (response: Response) => void;
+  const slow = new Promise<Response>((resolve) => { release = resolve; });
+  let reads = 0;
+  const saved = { runs: [{ id: "saved" }] };
+  const store = withTransport(async (_url, init) => {
+    if (init?.method === "DELETE") return new Response(null, { status: 204 });
+    return ++reads === 1 ? Response.json(saved) : slow;
+  });
+  const { loadRuns, remove } = store.getState();
+  await loadRuns();
+  const before = loadRuns();
+  await remove("saved");
+  release(Response.json(saved));
+  await before;
+  assert.deepEqual(store.getState().runs, []);
+});
+
+test("a late Past runs list cannot erase a subsequently saved result", async () => {
+  let release!: (response: Response) => void;
+  const slow = new Promise<Response>((resolve) => { release = resolve; });
+  let reads = 0;
+  const store = withTransport(async (url) => {
+    if (url.endsWith("/status")) return Response.json({ job: { ...RUNNING, status: "done" } });
+    return ++reads === 1 ? slow : Response.json({ runs: [{ id: RUNNING.id }] });
+  });
+  const before = store.getState().loadRuns();
+  await store.getState().refresh();
+  release(Response.json({ runs: [] }));
+  await before;
+  assert.equal(store.getState().reportedId, RUNNING.id);
+  assert.equal(store.getState().runs[0]?.id, RUNNING.id);
+});

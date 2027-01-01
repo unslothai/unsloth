@@ -537,6 +537,7 @@ function SavedRuns(): ReactElement | null {
   const shownId = useLlamaBenchStore((s) => s.shownId);
   const show = useLlamaBenchStore((s) => s.show);
   const remove = useLlamaBenchStore((s) => s.remove);
+  const deleteError = useLlamaBenchStore((s) => s.deleteError);
   const locale = useLocale();
   if (runs.length === 0) return null;
   const current = shownId ?? runs[0]?.id;
@@ -548,6 +549,7 @@ function SavedRuns(): ReactElement | null {
           {runs.length}
         </span>
       </h2>
+      {deleteError && <ErrorNote>{deleteError}</ErrorNote>}
       <ScrollX className="@container/runs mt-3">
         <table className="w-full border-collapse text-ui-12">
           <thead>

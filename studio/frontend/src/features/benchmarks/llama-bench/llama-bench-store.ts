@@ -37,6 +37,7 @@ interface LlamaBenchState {
   starting: boolean;
   stoppingId: string | null;
   error: string | null;
+  deleteError: string | null;
   /** The last finished run whose outcome this browser has shown, so each is reported once. */
   reportedId: string | null;
   runs: SavedLlamaBenchRun[];
@@ -55,6 +56,10 @@ interface LlamaBenchState {
 export const isRunning = (s: Pick<LlamaBenchState, "job" | "starting">) =>
   s.starting || s.job?.status === "running";
 
+// Apply successful polls in order, without starving slow polls when a newer read fails.
+let nextList = 0;
+let appliedList = 0;
+
 export const useLlamaBenchStore = create<LlamaBenchState>()(
   persist(
     (set, get) => ({
@@ -66,6 +71,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       starting: false,
       stoppingId: null,
       error: null,
+      deleteError: null,
       reportedId: null,
       runs: [],
       shownId: null,
@@ -91,11 +97,14 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           job.status === "error" ? (job.error ?? "llama-bench failed") : null;
         set({ error: [failed, job.notice].filter(Boolean).join(" ") || null });
         // Its rows show from the saved list from now on, so a failed read is retried next time.
-        if ((await get().loadRuns()) && benchmarkAccountActive()) set({ reportedId: job.id });
+        if ((await get().loadRuns()) && get().job?.id === job.id && benchmarkAccountActive())
+          set({ reportedId: job.id });
       },
       loadRuns: async () => {
+        const order = ++nextList;
         const runs = await listLlamaBenchRuns().catch(() => null);
-        if (!runs || !benchmarkAccountActive()) return false;
+        if (!runs || order < appliedList || !benchmarkAccountActive()) return false;
+        appliedList = order;
         set({ runs });
         return true;
       },
@@ -135,9 +144,17 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       },
       show: (id) => set({ shownId: id }),
       remove: async (id) => {
-        await deleteLlamaBenchRun(id);
+        try {
+          await deleteLlamaBenchRun(id);
+        } catch (err) {
+          if (benchmarkAccountActive() && get().runs.some((run) => run.id === id))
+            set({ deleteError: err instanceof Error ? err.message : String(err) });
+          return;
+        }
         if (!benchmarkAccountActive()) return;
+        appliedList = ++nextList;
         set({
+          deleteError: null,
           runs: get().runs.filter((r) => r.id !== id),
           shownId: get().shownId === id ? null : get().shownId,
         });
