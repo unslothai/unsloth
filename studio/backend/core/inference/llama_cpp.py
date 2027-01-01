@@ -16568,9 +16568,8 @@ _ROCM_REGISTERED_FREE_MIB = 2048
 _ROCM_REGISTERED_MIN_CACHE_RAM_MIB = 2240
 # On ROCm, a pinned load without room for the expert cache takes the memory-mapped cache; "0" disables this.
 _ROCM_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_ROCM_CACHE_PIN_FALLBACK"
-# The same on CUDA builds that copy the mapped experts: "0" disables it, "1" takes it beyond the launch that was timed.
 _CUDA_CACHE_PIN_FALLBACK_ENV = "UNSLOTH_CUDA_CACHE_PIN_FALLBACK"
-# Prompt cache beside that mapped file: half of llama.cpp's default, as saved chats must not push experts out of RAM.
+# Half of llama.cpp's default prompt cache: saved chats must not push experts out of RAM.
 _CUDA_MAPPED_CACHE_RAM_MIB = 4096
 _ROCM_PIN_KEEPS_CHATS_ENV = "UNSLOTH_ROCM_PIN_KEEPS_CHATS"
 _ROCM_PIN_MIN_PROMPT_CACHE_MIB = 2048
@@ -67633,7 +67632,6 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok,
                             _moe_cache_lazy_table,
                         ) = _price_moe_cache_ram()
-                        # A typed load mode or lock keeps its launch: RAM must then hold the whole file.
                         _typed_args = [
                             *(intent.extra_args or ()),
                             *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
@@ -67796,7 +67794,6 @@ class LlamaCppBackend:
                                 or (_moe_table_bytes > 0 and _rocm_cached_pin_keeps(True))
                             )
                         )
-                        # A pin that leaves saved chats less room than the mapped plan loses to it.
                         _cuda_try_mapped = bool(
                             _cuda_plain_pin
                             and _moe_pin_for_cache
@@ -68182,7 +68179,6 @@ class LlamaCppBackend:
                                 "MoE cache: the load stays memory-mapped and the cache needs a "
                                 "pinned load; launching without --moe-cache-mib."
                             )
-                        # A cache of a fixed size leaves saved chats no RAM.
                         if (
                             _cuda_try_mapped
                             and _moe_cache_ram_ok
@@ -68196,7 +68192,6 @@ class LlamaCppBackend:
                             _fit_load_mode, _pin_refused = self._FIT_LOAD_MODE, False
                             _moe_cache_ram_ok, _moe_cache_lazy_table = _rocm_pin_plan
                             if _cuda_try_mapped:
-                                # Neither holds the cache beside a useful prompt cache: the plain pinned launch.
                                 _moe_cache_ram_ok = _moe_cache_lazy_table = False
                                 _moe_cache_on_mmap = _moe_cache_copy_cuda = False
                                 _pin_cache_ram_cap = False
@@ -68529,7 +68524,6 @@ class LlamaCppBackend:
                             else None,
                         )
                         if _cuda_uncopied_plan and _moe_cache_on_mmap:
-                            # The default fits here only while part of the experts is counted on the card.
                             _planned_cache_ram = min(
                                 _LLAMA_CACHE_RAM_DEFAULT_MIB
                                 if _planned_cache_ram is None

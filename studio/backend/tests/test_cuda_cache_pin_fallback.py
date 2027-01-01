@@ -109,7 +109,6 @@ def test_the_launch_with_the_cache_keeps_context_chats_and_drafter(plans, gb):
     assert _flag(on, "--load-mode") is None
     for name in ("-c", "--parallel", "--spec-type", "--spec-draft-n-max"):
         assert _flag(on, name) == _flag(off, name), name
-    # Half of the default: saved chats keep a useful room and push no expert out of RAM.
     assert _flag(on, "--cache-ram") == "4096"
 
 
