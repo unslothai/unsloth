@@ -251,7 +251,7 @@ export function HistoryGrid({
                             BADGE[state],
                           )}
                         >
-                          {state === "running" ? "Running" : "Stopped early"}
+                          {state === "running" ? "Running" : run.finishedAt ? "Stopped early" : "Incomplete"}
                         </span>
                       )}
                     </span>

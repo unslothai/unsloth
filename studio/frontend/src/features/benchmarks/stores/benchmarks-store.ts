@@ -95,7 +95,7 @@ let starting = false;
 let pendingList: Set<string> | null = null;
 
 /** Saves collapse to one in flight plus one pending, so a fast sweep never queues a save per token. */
-function makeSaver(): {
+function makeSaver(holder: string): {
   save: (run: BenchRun) => void;
   drain: () => Promise<void>;
 } {
@@ -106,7 +106,7 @@ function makeSaver(): {
       const next = pending;
       pending = null;
       try {
-        await saveBenchRun(next);
+        await saveBenchRun(next, holder);
       } catch {
         // The final save reports; a missed mid-run save is caught by the next one.
       }
@@ -301,7 +301,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           live: { run: placeholder, progress: "Reading the loaded model" },
           error: null,
         });
-        const save = makeSaver();
+        const save = makeSaver(holder);
         const patchLive = (
           fn: (run: BenchRun) => BenchRun,
           progress?: string,
@@ -359,7 +359,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             try {
               // Queued saves first: every PUT replaces all rows, so a late partial must not land after this.
               await save.drain();
-              saved = await saveBenchRun(run);
+              saved = await saveBenchRun(run, holder);
             } catch (err) {
               set({
                 error: `The run finished but could not be saved: ${err instanceof Error ? err.message : String(err)}`,

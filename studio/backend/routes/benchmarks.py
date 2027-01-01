@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Callable, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -152,14 +152,27 @@ def put_run(
     run_id: str,
     run: BenchmarkRun,
     current_subject: str = Depends(get_current_subject),
+    holder: Optional[str] = Header(default = None, alias = "X-Unsloth-Bench-Lease"),
 ):
     if run.id != run_id:
         raise HTTPException(status_code = 400, detail = "ID mismatch")
+    # Bind the partial row before it becomes visible to another tab. An unfinished
+    # row on its own may just be an interrupted run, which can still be deleted.
+    with _lease_lock:
+        if _lease and _lease["holder"] == holder and _lease["kind"] == "sweep":
+            _lease["writer"] = (current_subject, run_id)
     return upsert_run(run.model_dump())
 
 
 @router.delete("/runs/{run_id}", status_code = 204)
 def remove_run(run_id: str, current_subject: str = Depends(get_current_subject)):
+    with _lease_lock:
+        if (
+            _lease
+            and _lease.get("writer") == (current_subject, run_id)
+            and _lease["expires"] > time.monotonic()
+        ):
+            raise HTTPException(status_code = 409, detail = "This benchmark is still running.")
     if not delete_run(run_id):
         raise HTTPException(status_code = 404, detail = "Benchmark run not found")
 
@@ -246,6 +259,7 @@ def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
             "kind": lease.kind,
             "expires": now + LEASE_TTL_SECONDS,
             "outside": outside,
+            "writer": _lease.get("writer") if _lease and _lease["holder"] == lease.holder else None,
         }
     return outside
 
