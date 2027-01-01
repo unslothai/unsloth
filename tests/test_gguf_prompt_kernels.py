@@ -73,7 +73,6 @@ def test_which_cards_were_timed(arch, rocm, timed, monkeypatch):
 
 @pytest.mark.parametrize("triton,switch", [(True, None), (True, "0"), (False, None)])
 def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
-    # Radeon on Windows has no Triton: the zoo's own fallback needs several times the memory of the reference.
     reference, eager = types.SimpleNamespace(name = "reference"), object()
     _with_triton(monkeypatch, triton)
     if switch is not None:

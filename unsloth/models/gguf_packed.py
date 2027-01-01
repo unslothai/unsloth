@@ -276,7 +276,7 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 @functools.cache
 def _zoo_unpacks_with_triton(device):
-    """Without Triton (Radeon on Windows) the zoo unpacks with PyTorch operations: same bits as _ref, but more memory."""
+    """Without Triton the zoo unpacks with PyTorch operations: same bits as _ref, but slower."""
     if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
         return False
     try:
