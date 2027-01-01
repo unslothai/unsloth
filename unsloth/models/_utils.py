@@ -18050,6 +18050,10 @@ def _tokenized_row_lengths(dataset):
     """Tokens per row, prompt plus longest answer; None when unknown or when rows can come out longer."""
     import pyarrow.compute as pc
 
+    # Reading `data` would prepare every row of a dataset that a run reads a part of.
+    lengths = getattr(dataset, "_unsloth_token_lengths", None)
+    if lengths is not None:
+        return lengths()
     table = getattr(dataset, "data", None)
     names = list(getattr(dataset, "column_names", None) or ())
     if (

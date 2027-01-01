@@ -148,6 +148,7 @@ ALL = (
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
+    "LLAMA_KV_LEND_KEEP",
     "LLAMA_MOE_PROMPT_CHAIN",
     "GGML_CUDA_HC_UPMIX",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -287,6 +288,8 @@ ALL = (
     "GGML_CUDA_GET_ROWS_JOIN",
     "LLAMA_MOE_CACHE_IDS_IN_PLACE",
     "GGML_CUDA_CACHE_ASSIGN_QUICK",
+    "LLAMA_MTP_DRAFT_HEAD_TYPE",
+    "LLAMA_MTP_DRAFT_HEAD_TYPE",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_MOE_CPU_MISS",
@@ -302,6 +305,7 @@ ALL = (
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
     "LLAMA_MOE_PROMPT_IDS_ONCE",
+    "LLAMA_SPEC_DEPTH_LOAD",
     "GGML_METAL_FA_SPARSE_TENSOR",
     "GGML_METAL_CONV_ROWS",
     "GGML_METAL_GDN_BLOCKS",
@@ -2102,6 +2106,8 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert run() and run(["-c", "284416"], gpu_free_mib = (24130,))
+    for slots in ("1", "3", "4"):
+        assert run(["--parallel", slots])
     # "on" must not reach what was not timed either.
     for value in (None, "on"):
         if value:
@@ -2112,8 +2118,7 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
             ["--model-draft", drafter.replace("Q8_0", "BF16")],
             ["--spec-type", "ngram-mod"],
             ["--spec-draft-n-max", "4"],
-            ["--parallel", "1"],
-            ["--parallel", "4"],
+            ["--parallel", "5"],
             ["-c", "65536"],
             ["--ubatch-size", "2048"],
             ["--batch-size", "4096"],
@@ -2143,6 +2148,58 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert not run()
+
+
+def test_nemochonk_draft_head_stays_off_where_studio_lowers_the_micro_batch_of_a_typed_context(
+    monkeypatch,
+):
+    seen = []
+    monkeypatch.setattr(lc, "_pin_opt_in_env", lambda *a, rows, **kw: seen.append(rows) or [])
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "nemochonk"
+    cmd = ["llama-server", "-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    for lowered in (False, True):
+        backend._nemochonk_ub_by_studio = lowered
+        backend._pin_opt_in_spawn_env(cmd, {}, (0,))
+    for when in (lc._nemochonk_draft_head_24gb, lc._nemochonk_gives_back_24gb):
+        assert [any(r.when is when for r in rows) for rows in seen] == [True, False]
+
+
+def test_nemochonk_gives_the_context_memory_back_on_the_measured_24gb_launch(tmp_path, monkeypatch):
+    keep, shrink, first = (
+        "LLAMA_KV_LEND_KEEP",
+        "LLAMA_KV_LEND_SHRINK",
+        "LLAMA_KV_LEND_SHRINK_FIRST",
+    )
+    marker = lc._KV_LEND_KEEP_MARKER.decode()
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (keep, shrink, first, marker)})
+    plan = ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    plan += ["--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP, *CACHE]
+    plan += ["--load-mode", "none", "--parallel", "1", "-c", "441344", "--ubatch-size", "1024"]
+    plan += ["--fit-target", "1815", "--fit", "on"]
+
+    def run(extra = (), **change):
+        card = {"gpu_free_mib": (23736,), "cuda_sm": 89, "cuda_name": "NVIDIA GeForce RTX 4090"}
+        env = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+        _run(binary, [*plan, *extra], env = env, arch = "nemochonk", **{**card, **change})
+        assert "LLAMA_KV_LEND_STEP" not in env
+        return tuple(env.get(name) for name in (keep, shrink, first))
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    nothing = (None, None, None)
+    assert run() == ("2", "1", "1")
+    for extra in (
+        ["--parallel", "2"],
+        ["--parallel", "4"],
+        ["-c", "65536"],
+        ["--fit-target", "736"],
+    ):
+        assert run(extra) == nothing, extra
+    assert run(cuda_sm = 86, cuda_name = "NVIDIA GeForce RTX 3090") == nothing
+    monkeypatch.setenv("UNSLOTH_KV_LEND_KEEP", "0")
+    assert run() == nothing
 
 
 def test_nemochonk_draft_head_on_a_spark_that_holds_the_model(tmp_path, monkeypatch):
