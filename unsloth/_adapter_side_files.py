@@ -60,7 +60,7 @@ def _remove(path):
 
 
 def install():
-    """Idempotent. On the class, as trainer checkpoints and pushes all end there."""
+    """Idempotent. On the class, as trainer checkpoints, pushes and the parallel savers all end there."""
     try:
         from peft import PeftModel
     except ImportError:
