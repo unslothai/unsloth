@@ -4458,7 +4458,7 @@ def test_the_link_is_the_one_of_the_launch_card(
 
 LEND = "LLAMA_KV_LEND"
 LENT_24 = {
-    LEND: "8192",
+    LEND: "40960",
     "LLAMA_KV_LEND_KEEP": "2",
     "LLAMA_KV_LEND_SHRINK": "1",
     "LLAMA_KV_LEND_SHRINK_FIRST": "1",
