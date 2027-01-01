@@ -44,9 +44,10 @@ _NO_FLASH_MAX_PADDING = (
     1.5  # padded tokens per real token: at 1.76 padded already lost on an RTX 3060
 )
 _NO_FLASH_MAX_TOKENS = 512  # padded tokens per micro batch, the longest measured
-# Compiled padding-free rows there: 1.5x the worst measured cell, up to the rows a batch of 8 makes.
-_NO_FLASH_MIN_MICROBATCHES_PACKED = 1400
-_NO_FLASH_MAX_PACKED_TOKENS = 2048
+# Compiled padding-free rows there: batches of 4 or more repaid the compile within 143 micro batches, smaller ones
+# within 934. The longest row measured, a batch of 8, had about 2800 tokens.
+_NO_FLASH_MIN_MICROBATCHES_PACKED = {1: 1400, 4: 400}  # from this batch size on
+_NO_FLASH_MAX_PACKED_TOKENS = 3072
 _SAMPLE_ROWS = 512
 _SIM_BATCHES = 256
 
@@ -160,11 +161,14 @@ def packed_blocks_repay_without_flash(trainer):
         or getattr(trainer.args, "n_gpu", 1) > 1
     ):
         return False
-    state = trainer.state
-    left = (state.max_steps - state.global_step) * trainer.args.gradient_accumulation_steps
+    args, state = trainer.args, trainer.state
+    batch = args.per_device_train_batch_size
+    needed = _NO_FLASH_MIN_MICROBATCHES_PACKED[4 if batch >= 4 else 1]
+    left = (state.max_steps - state.global_step) * args.gradient_accumulation_steps
     config = getattr(trainer.model, "config", None)
     return (
-        left >= _NO_FLASH_MIN_MICROBATCHES_PACKED
+        left >= needed
+        and not getattr(args, "packing", False)  # not measured
         and any(c.__name__ == "SFTTrainer" for c in type(trainer).__mro__)  # the one measured
         and config is not None
         and not _is_moe(config)

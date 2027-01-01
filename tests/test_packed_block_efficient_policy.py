@@ -99,7 +99,7 @@ def test_prepare_cache_rechecks_the_efficient_policy(efficient_env):
 
 
 class SFTTrainer:
-    """1,400 micro batches, as one device in native Windows trains them."""
+    """1,400 micro batches of 2 rows, as one device in native Windows trains them."""
 
     def __init__(
         self,
@@ -107,10 +107,17 @@ class SFTTrainer:
         step = 0,
         accumulation = 4,
         n_gpu = 1,
+        batch = 2,
+        packing = False,
         **config,
     ):
         self.state = transformers.TrainerState(max_steps = max_steps, global_step = step)
-        self.args = types.SimpleNamespace(gradient_accumulation_steps = accumulation, n_gpu = n_gpu)
+        self.args = types.SimpleNamespace(
+            gradient_accumulation_steps = accumulation,
+            n_gpu = n_gpu,
+            per_device_train_batch_size = batch,
+            packing = packing,
+        )
         self.model = types.SimpleNamespace(config = types.SimpleNamespace(**config))
 
 
@@ -155,6 +162,12 @@ def test_long_runs_on_windows_compile_their_packed_rows(windows):
         assert windows(SFTTrainer(**short)) is False, short
 
 
+@pytest.mark.parametrize("batch, steps", [(1, 350), (2, 350), (3, 350), (4, 100), (8, 100)])
+def test_larger_batches_repay_the_compile_earlier(windows, batch, steps):
+    assert windows(SFTTrainer(batch = batch, max_steps = steps)) == "auto"
+    assert windows(SFTTrainer(batch = batch, max_steps = steps - 1)) is False
+
+
 def test_the_answer_holds_for_the_whole_run(windows):
     trainer = SFTTrainer()
     assert windows(trainer) == "auto"
@@ -162,7 +175,9 @@ def test_the_answer_holds_for_the_whole_run(windows):
     assert AD._packed_efficient_wanted() == "auto"
 
 
-@pytest.mark.parametrize("other", ["linux", "flash", "card", "cards", "ranks", "moe", "trainer"])
+@pytest.mark.parametrize(
+    "other", ["linux", "flash", "card", "cards", "ranks", "moe", "packing", "trainer"]
+)
 def test_what_was_not_measured_keeps_its_blocks_uncompiled(windows, other):
     patch, trainer = windows.patch, SFTTrainer()
     if other == "linux":
@@ -177,6 +192,8 @@ def test_what_was_not_measured_keeps_its_blocks_uncompiled(windows, other):
         patch.setenv("WORLD_SIZE", "2")
     elif other == "moe":
         trainer = SFTTrainer(num_experts = 8)
+    elif other == "packing":
+        trainer = SFTTrainer(packing = True)
     else:
         trainer = GRPOTrainer()
     assert windows(trainer) is False
@@ -191,7 +208,12 @@ def test_the_switch_wins_over_the_length_of_the_run(windows):
 
 @pytest.mark.parametrize(
     "lengths, heads, auto",
-    [((700, 700), 16, True), ((1000, 1100), 16, False), ((1500,), 16, False)],
+    [
+        ((700, 700), 16, True),
+        ((1000, 1100), 16, False),
+        ((1500,), 16, False),
+        ((600,) * 6, 16, False),
+    ],
 )
 def test_long_documents_keep_cudnn_unless_compiling_was_asked_for(windows, lengths, heads, auto):
     """From heads * length ** 2 = 2 ** 25 the uncompiled blocks train a document faster, through cuDNN."""
