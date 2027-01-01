@@ -111,5 +111,7 @@ def test_the_sft_trainer_asks():
 
     from trl import SFTTrainer
 
+    if hasattr(SFTTrainer, "_unsloth_mlx_trainer_name"):
+        pytest.skip("the MLX trainer takes its vision path by the model, not by a collator")
     source = inspect.getsource(SFTTrainer.__init__)
     assert "warn_unread_pictures(model, data_collator, train_dataset" in source
