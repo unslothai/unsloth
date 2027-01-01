@@ -307,7 +307,6 @@ def _unsloths_own_patch():
 
 @pytest.mark.parametrize("build", ["int8", "rotated int8"])
 def test_a_chat_model_loaded_later_leaves_the_picture_layers_alone(monkeypatch, build):
-    """It imports unsloth, whose DoRA patch then lies over the one of the pictures."""
     core = _unsloths_own_patch()
     from peft.tuners.lora import dora as peft_dora
 
