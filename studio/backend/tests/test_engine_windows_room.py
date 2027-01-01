@@ -13,7 +13,12 @@ from core.inference import diffusion_small_host, sd_cpp_args, sd_cpp_backend, sd
 from core.inference import sd_cpp_windows_room as windows_room
 
 # File sizes in MiB: denoiser Q4_K_M, text encoder BF16, VAE.
-SIZES = {"flux.2-klein": (2_484, 7_678, 320), "z-image": (3_672, 7_678, 319)}
+SIZES = {
+    "flux.2-klein": (2_484, 7_678, 320),
+    "z-image": (3_672, 7_678, 319),
+    "flux.3-klein": (3_497, 4_082, 320),
+    "qwen-image-2.1": (4_005, 4_910, 644),
+}
 CARD = {8: 7_288, 12: 11_388, 16: 15_476}
 OFFLOAD = ("--offload-to-cpu", "--diffusion-fa", "--vae-tiling", "--vae-tile-size", "1536")
 # What Studio itself held before the load in the measurement.
@@ -155,6 +160,23 @@ def test_the_need_matches_the_measured_peak(pc, family, card, peak):
     weights = windows_room.weights_of(files, family)
     needs = windows_room.own_placement_needs(weights, CARD[card], 113_000)
     assert abs(STUDIO + windows_room.ENGINE_MIB["cuda"] + needs - peak) < 400
+
+
+@pytest.mark.parametrize(
+    "family, auto_12, auto_8, from_files",
+    [("flux.3-klein", 9_978, 11_112, 4_562), ("qwen-image-2.1", 15_481, 10_447, 8_054)],
+)
+def test_other_models_need_no_more_than_the_rule_says(pc, family, auto_12, auto_8, from_files):
+    pc(0, 12, family)
+    files = types.SimpleNamespace(diffusion_model = "dit", llm = "te", vae = "vae")
+    weights = windows_room.weights_of(files, family)
+    engine = windows_room.ENGINE_MIB["vulkan"]
+    for needs, peak, spare in (
+        (windows_room.own_placement_needs(weights, CARD[12], 60_000), auto_12, 1_500),
+        (windows_room.own_placement_needs(weights, CARD[8], 60_000), auto_8, 2_600),
+        (windows_room.offload_needs(weights, (*OFFLOAD, "--mmap")), from_files, 1_000),
+    ):
+        assert -100 <= engine + needs - peak < spare
 
 
 def test_the_need_matches_the_measured_peak_on_the_vulkan_build(pc):

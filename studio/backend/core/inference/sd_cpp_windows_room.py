@@ -16,6 +16,8 @@ _FIT_CARD_MIB = 512
 _FIT_COMPUTE_MIB = 2_048
 # Part of the text encoder that is read: klein stops after layer 27 of 36.
 _ENCODER_READ = {"flux.2-klein": 0.775, "z-image": 0.975}
+# The decode of a whole picture.
+_DECODE_MIB = {"qwen-image-2.1": 6_480}
 
 
 class Weights(NamedTuple):
@@ -24,6 +26,7 @@ class Weights(NamedTuple):
     vae: int
     encoder_read: int
     vae_read: int
+    decode: int = 2_816
 
 
 def weights_of(files: Any, family: Optional[str]) -> Weights:
@@ -32,7 +35,14 @@ def weights_of(files: Any, family: Optional[str]) -> Weights:
     encoder = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
     vae = file_mib(getattr(files, "vae", None))
     read = int(encoder * _ENCODER_READ.get(family or "", 1.0))
-    return Weights(file_mib(getattr(files, "diffusion_model", None)), encoder, vae, read, vae // 2)
+    return Weights(
+        file_mib(getattr(files, "diffusion_model", None)),
+        encoder,
+        vae,
+        read,
+        vae // 2,
+        _DECODE_MIB.get(family or "", 2_816),
+    )
 
 
 def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
@@ -52,7 +62,7 @@ def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
         if size <= ram:
             ram -= size
             held += read
-    on_card = w.denoiser + w.encoder_read
+    on_card = w.denoiser + max(w.encoder_read, w.vae_read + w.decode)
     if not off_card:
         on_card += w.vae + _PICTURE_MIB
     return held + min(card, on_card)
@@ -62,7 +72,7 @@ def offload_needs(w: Weights, flags: Sequence[str]) -> int:
     """Weights wait in RAM or in their files and pass through the card one part at a time."""
     encoder = 0 if "--clip-on-cpu" in flags else w.encoder_read
     held = 0 if "--mmap" in flags else w.denoiser + w.encoder_read + w.vae_read
-    return held + max(encoder, w.denoiser + _PICTURE_MIB)
+    return held + max(encoder, w.denoiser + _PICTURE_MIB, w.vae_read + w.decode)
 
 
 def resident_needs(w: Weights) -> int:
@@ -74,7 +84,7 @@ def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]
     out = tuple(flags)
     if "--mmap" not in out:
         out += ("--mmap",)
-    if "--clip-on-cpu" not in out and offload_needs(w, out) + _SPARE_MIB > room_mib:
+    if "--clip-on-cpu" not in out and w.encoder_read + _SPARE_MIB > room_mib:
         at = out.index("--offload-to-cpu") + 1
         out = (*out[:at], "--clip-on-cpu", *out[at:])
     return out
