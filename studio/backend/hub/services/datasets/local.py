@@ -437,7 +437,6 @@ def _stream_file_preview_slice(
 
 # Digest of the file versions -> rows; written only after every page of them decoded in this process.
 _DECODED_PARQUET_MAX = 256
-# Larger files are not decoded as a whole before their first rows are shown.
 _PARQUET_DECODE_MAX_BYTES = 1 << 30
 _decoded_parquet: "OrderedDict[bytes, int]" = OrderedDict()
 _decoded_parquet_lock = threading.Lock()
@@ -489,7 +488,7 @@ def _large_parquet_preview(files: list[Path], preview_size: int):
 
     total = sum(pq.read_metadata(path).num_rows for path in files)
     for path in files:
-        # Only the first file with rows is shown: later ones may carry other metadata, as pandas writes it.
+        # Only the first file with rows is shown: later files may carry other pandas metadata.
         if rows := pq.read_metadata(path).num_rows:
             preview = _read_parquet_preview([path], preview_size, rows)
             return None if preview is None else (preview[0], total)
@@ -694,12 +693,10 @@ def add_local_dataset_response(
     json_columns: bool = False,
     csv_delimiter: str = ",",
 ) -> UploadDatasetResponse:
-    """For a browser on this computer, which never learns where a file it is given lies."""
     return _add_local_dataset(_server_dataset_path(server_path), json_columns, csv_delimiter)
 
 
 def find_local_dataset(name: str, size: int, modified_ms: int) -> str | None:
-    """Where a file dropped on the page lies, if it is in a usual folder: same name, size and time."""
     _require_server_path_permitted()
     if Path(name).name != name or Path(name).suffix.lower() not in LOCAL_UPLOAD_EXTS:
         return None
@@ -799,14 +796,13 @@ def _add_local_dataset(path: Path, json_columns: bool, csv_delimiter: str) -> Up
 
 
 def _link_dataset(path: Path) -> UploadDatasetResponse:
-    """Nothing is copied: the owner's file or folder trains where it is, whatever its size."""
     from storage.studio_db import link_dataset
     from utils.datasets.saved import saved_split_folder
     from utils.paths import dataset_files_in_dir
     from utils.paths.external_media import is_local_filesystem_root
     from utils.paths.storage_roots import studio_root
 
-    # The desktop app's spelling on Windows, which Arrow and the datasets library do not take.
+    # Windows desktop paths carry a \\?\ prefix, which Arrow and datasets reject.
     path = Path(str(path).removeprefix("\\\\?\\"))
     if path.is_dir():
         if is_local_filesystem_root(str(path)) or path_is_same_or_child(studio_root(), path):
@@ -927,7 +923,6 @@ def _finish_upload(
     csv_delimiter: str,
     source: Path | None = None,
 ) -> Path:
-    """`source`: a file of the user to convert, instead of the partial upload. It is only read."""
     if json_columns:
         return _finish_pandas_json_upload(partial_path, stored_path, max_bytes, max_label, source)
     if csv_delimiter != ",":

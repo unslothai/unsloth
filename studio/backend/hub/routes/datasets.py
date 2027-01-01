@@ -64,12 +64,10 @@ def list_local_datasets(
     return local.list_local_datasets_response()
 
 
-# Sync defs: they read the disk.
 @router.post("/local/link", response_model = UploadDatasetResponse)
 def link_local_dataset(
     request: LinkDatasetRequest, current_subject: str = Depends(get_current_subject)
 ) -> UploadDatasetResponse:
-    """Trains on a file or folder of this computer where it is."""
     return local.add_local_dataset_response(
         request.path, request.json_columns, request.csv_delimiter
     )

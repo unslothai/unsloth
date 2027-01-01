@@ -80,8 +80,6 @@ class LinkDatasetRequest(BaseModel):
 
 
 class FindDatasetRequest(BaseModel):
-    """What a browser knows about a dropped file."""
-
     name: str = Field(..., max_length = 255)
     size: int = Field(..., ge = 0)
     modified_ms: int

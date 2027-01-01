@@ -106,7 +106,6 @@ export function useDatasetUploads() {
   const isOwner = useIsAccountOwner();
   const nativeLeases = useNativePathLeasesSupported();
   const serverPaths = useServerFolderPick(isOwner);
-  // A dataset of this computer is used where it is. Everyone else uploads a copy.
   const nativePicker = isTauri && isOwner && nativeLeases;
   const inPlace = nativePicker || serverPaths;
   const [browsingFor, setBrowsingFor] = useState<DatasetPurpose | null>(null);
@@ -253,7 +252,6 @@ export function useDatasetUploads() {
     }
     try {
       const intent = await register();
-      // An account that is not the owner's gets a copy, so its limit still counts.
       const latestLimit = isOwner ? null : await getLatestUploadLimit();
       if (
         latestLimit &&
@@ -308,7 +306,6 @@ export function useDatasetUploads() {
     }
   };
 
-  /** False: this Studio cannot name a path, so the caller opens the browser's own file dialog. */
   const chooseDataset = (purpose: DatasetPurpose, folder = false): boolean => {
     if (!inPlace) {
       return false;
@@ -333,7 +330,6 @@ export function useDatasetUploads() {
     return true;
   };
 
-  /** True when a file given to the page needs no upload. */
   const usedInPlace = async (file: File): Promise<boolean> => {
     if (isTauri || !serverPaths) {
       return false;

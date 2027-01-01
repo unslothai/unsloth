@@ -2781,7 +2781,6 @@ def remove_scan_folder(id: int) -> bool:
 
 
 def list_linked_datasets() -> list[dict]:
-    """Files and folders that train where they are: {id, path, created_at}."""
     rows = _shared_read_rows("SELECT id, path, created_at FROM linked_datasets", ())
     return [dict(row) for row in rows]
 

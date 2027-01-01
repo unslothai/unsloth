@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A dataset on this computer is used where it is: no copy, no size limit."""
-
 import os
 from pathlib import Path
 
@@ -31,7 +29,7 @@ def home(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr("routes.models._build_browse_allowlist", lambda: [home])
     monkeypatch.setattr(policy, "server_folder_pick_permitted", lambda: True)
-    # macOS keeps its temporary folders under /private/var, a folder of the system.
+    # macOS temp folders live under /private/var, which counts as a system folder.
     monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda path: False)
     return home
 

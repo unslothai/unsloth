@@ -92,7 +92,6 @@ interface ModelRowMenuDelete {
   local?: { path: string; id?: string };
   trainedPath?: string;
   successMessage: string;
-  /** Only leaves the list: the button says Remove, as nothing is deleted. */
   keepsFiles?: boolean;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */

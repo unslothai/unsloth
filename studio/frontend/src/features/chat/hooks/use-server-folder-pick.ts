@@ -6,7 +6,6 @@ import { getProjectFolderAccess } from "../api/chat-api";
 
 let serverPickAllowed: Promise<boolean> | null = null;
 
-/** Whether Studio runs on this computer alone, so its own folder browser may name a path. */
 export function useServerFolderPick(enabled: boolean): boolean {
   const [allowed, setAllowed] = useState(false);
   useEffect(() => {

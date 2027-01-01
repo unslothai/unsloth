@@ -84,7 +84,6 @@ function DatasetImportOption({
   );
 }
 
-/** Over an SSH tunnel the server looks local, but the file is on the computer with the browser. */
 function UploadInstead({
   uploads,
   input,
@@ -170,7 +169,6 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
       <div className="flex items-center justify-between gap-2 text-ui-10 text-muted-foreground">
         <p className="truncate">{TRAINING_UPLOAD_LABEL}</p>
         {uploads.nativePicker && (
-          // The system's dialog shows either files or folders.
           <button
             type="button"
             disabled={uploads.isUploading}

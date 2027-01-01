@@ -1336,7 +1336,6 @@ def _refuse_network_share_dataset(raw: str) -> None:
 
 
 def linked_dataset(path: Path) -> Path | None:
-    """`path` when the owner added it to train on where it is, as a file or as part of a folder."""
     if not is_owner_context() or not path.is_absolute():
         return None
     from storage.studio_db import list_linked_datasets

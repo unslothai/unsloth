@@ -60,7 +60,6 @@ export async function pickNativeWorkingFolder(): Promise<string | null> {
 
 export interface NativeDatasetPick {
   name: string;
-  /** Null for a PDF or text file, which has to be made into a dataset first. */
   intent: NativeIntent | null;
 }
 

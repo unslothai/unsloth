@@ -120,7 +120,6 @@ export function uploadTrainingDataset(
   return uploadTrainingDatasetForm(form);
 }
 
-/** Adds a file or folder of this computer by its path; nothing is uploaded. */
 export async function linkTrainingDataset(
   path: string,
   options: DatasetImportOptions = {},
@@ -142,7 +141,6 @@ export async function linkTrainingDataset(
   return res.json();
 }
 
-/** A page is never told where a dropped file lies: Studio looks in the usual folders. */
 export async function findTrainingDataset(file: File): Promise<string | null> {
   const res = await authFetch("/api/hub/datasets/local/find", {
     method: "POST",

@@ -462,7 +462,6 @@ pub async fn pick_native_model(
 #[serde(rename_all = "camelCase")]
 pub struct NativeDatasetPick {
     name: String,
-    /// None for a PDF or text file, which has to be made into a dataset first.
     intent: Option<NativeIntent>,
 }
 

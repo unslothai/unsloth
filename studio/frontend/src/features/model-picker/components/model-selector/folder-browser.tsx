@@ -71,7 +71,6 @@ export interface FolderBrowserProps {
   confirmLabel?: string;
   showModelHints?: boolean;
   acceptUnbrowsable?: boolean;
-  /** Also lists files with these endings; `onSelect` then gets a file or a folder. */
   files?: readonly string[];
 }
 
@@ -350,7 +349,6 @@ export function FolderBrowser({
   function openEntry(entry: Entry) {
     if (!listing) return;
     if (entry.file) {
-      // Once picks a file, twice takes it.
       if (picked === entry.name) void handleConfirm();
       else setPicked(entry.name);
       return;

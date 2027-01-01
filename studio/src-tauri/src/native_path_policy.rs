@@ -143,7 +143,6 @@ pub const TOOL_ONLY_ATTACHMENT_EXTS: &[&str] = &[
     "fits",
 ];
 pub const TRAINING_DATASET_EXTS: &[&str] = &["csv", "json", "jsonl", "parquet"];
-/// Not datasets, but the page explains how to make one of them.
 pub const TRAINING_DOCUMENT_EXTS: &[&str] = &["pdf", "docx", "txt", "md"];
 
 /// Keep in sync with `text-attachment-accept.ts`. RAG types are absent so .txt/.md stay indexed.
