@@ -3241,6 +3241,7 @@ class H3NativeServerSlot:
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
         self.render_flags: Optional[tuple[str, ...]] = None
+        self.limit_to_room = True
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -3304,6 +3305,7 @@ class H3NativeServerSlot:
             )
             self.attempted_flags = launch_tuple
             server = SdCppServer(self.server_binary)
+            server.limit_to_room = self.limit_to_room
             managed = is_managed_binary(self.server_binary)
             self._server = server
             self._signature = wanted
@@ -3413,6 +3415,14 @@ class H3NativeServerSlot:
                 return False
             self._stop_locked(reason)
             return True
+
+    def lift_room_limit(self, error: str) -> bool:
+        from .sd_cpp_args import is_vram_refusal_text
+
+        if not getattr(self._server, "room_cap", None) or not is_vram_refusal_text(error):
+            return False
+        self.limit_to_room = False
+        return self.restart_for_retry("the clip does not fit beside other programs")
 
     def stop(self, reason: str = "stopped") -> None:
         with self._lock:
