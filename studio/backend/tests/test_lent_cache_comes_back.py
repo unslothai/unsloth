@@ -160,7 +160,7 @@ def _radeon(
 def test_qwen4_on_an_rx_9060_xt_gets_its_cache_back(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert _radeon(tmp_path) == {**LENDS, **RETURNS, "GGML_HIP_LENDABLE": "1"}
-    assert _radeon(tmp_path, hip = b"GGML_HIP") == LENDS  # this build cannot give memory back
+    assert _radeon(tmp_path, hip = b"GGML_HIP") == LENDS
     own = {"LLAMA_KV_LEND_KEEP": "0"}
     assert _radeon(tmp_path, env = own) == {**LENDS, **own}
     for chip in ("gfx1201", "gfx1101", None):
