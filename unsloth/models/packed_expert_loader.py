@@ -2,11 +2,13 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
+import contextlib
 import functools
 import inspect
 import math
 import os
 import re
+import sys
 from typing import Optional
 
 import torch
@@ -21,6 +23,8 @@ __all__ = [
 PACKED_EXPERTS_ENV = "UNSLOTH_PACKED_EXPERTS"
 _PLAN_ATTR = "_unsloth_packed_expert_plan"
 _PLACEHOLDER = "unsloth_packed_"
+# unsloth_zoo may leave the stacks of layers that load into host RAM on meta.
+FILLS_HOST_LAYERS = True
 
 _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
@@ -534,7 +538,12 @@ class _Shards:
         return self.files[path].get_tensor(key)
 
 
-def _fill(item, shards):
+def _fill(
+    item,
+    shards,
+    to_host = False,
+    card = None,
+):
     pe = _zoo()
     module, entries, fmt = item["module"], item["entries"], item["fmt"]
     keep = (
@@ -555,17 +564,22 @@ def _fill(item, shards):
             if f"{_PLACEHOLDER}{stack}_{k}" in module._parameters
         }
         device = holders["codes"].device
+        if to_host:
+            # Unpacking to 16 bit is the card's work; the result goes to host RAM below.
+            device = torch.device("cpu") if keep or card is None else card
         if device.type == "meta":
             raise RuntimeError(
                 f"Unsloth: the packed experts of {item['name']} were offloaded to disk; packed expert stacks "
                 "need a GPU or CPU device map. Load with an explicit device_map that keeps the experts off disk."
             )
+        # offload_layers swaps the codes only: the scales belong on the card.
+        side = card if to_host and card is not None else device
         # Fresh buffers in the storage dtypes: a load-time cast of the placeholders must not round the scales.
         codes = torch.empty(tuple(holders["codes"].shape), dtype = torch.uint8, device = device)
         scale_dtype = torch.float32 if fmt == "fp8_row" else torch.uint8
-        scales = torch.empty(tuple(holders["scales"].shape), dtype = scale_dtype, device = device)
+        scales = torch.empty(tuple(holders["scales"].shape), dtype = scale_dtype, device = side)
         glob = (
-            torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = device)
+            torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = side)
             if "global" in holders
             else None
         )
@@ -636,9 +650,10 @@ def _fill(item, shards):
         if keep:
             module._parameters[stack] = param
         else:
-            module._parameters[stack] = torch.nn.Parameter(
-                param.dequantize(dtype), requires_grad = False
-            )
+            dense = param.dequantize(dtype)
+            if to_host:
+                dense = dense.cpu()
+            module._parameters[stack] = torch.nn.Parameter(dense, requires_grad = False)
         if cut is not None:
             _mark_cut(module, stack, param, cut)
     module._unsloth_packed_expert_format = fmt if keep else None
@@ -663,8 +678,6 @@ def _check_headers(item, projs, rows, code_cols, scale_cols, code_key, glob_key,
 
 def _mark_cut(module, stack, packed, cut):
     """The logical shape stays the whole stack: PEFT sizes the expert LoRA for every expert."""
-    import sys
-
     tpn = sys.modules[__name__.rpartition(".")[0] + ".tp_native"]
     new = module._parameters[stack]
     mark = cut[2]
@@ -693,6 +706,22 @@ def _drop_idle_decompress_hook(model):
         pass
 
 
+def _threads_within_cpu_limit():
+    """torch takes a thread per core it sees: above a container's CPU limit they wait for each other at every copy."""
+    try:
+        from unsloth_zoo.host_copy import threads_within_cpu_limit
+    except ImportError:
+        return contextlib.nullcontext()
+    return threads_within_cpu_limit()
+
+
+def _card_of_host_layers(model):
+    """The output layer's card: with several GPUs, finish_block_swap_load runs the layers in RAM there."""
+    head = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
+    weights = (getattr(head, "weight", None), *model.parameters())
+    return next((w.device for w in weights if w is not None and w.device.type == "cuda"), None)
+
+
 def finalize_packed_experts(model) -> int:
     plan = model.__dict__.pop(_PLAN_ATTR, None)
     if not plan:
@@ -703,12 +732,21 @@ def finalize_packed_experts(model) -> int:
         return 0
     model.__dict__.pop("_unsloth_packed_ignore_backup", None)
     shards = _Shards()
+    swap = sys.modules.get("unsloth_zoo.block_swap")
+    loads_to_host = getattr(swap, "loads_to_host", None)
+    card = _card_of_host_layers(model)
+    hosted = False
     with torch.no_grad():
         for item in plan:
-            _fill(item, shards)
+            to_host = loads_to_host is not None and loads_to_host(model, item["name"])
+            with _threads_within_cpu_limit() if to_host else contextlib.nullcontext():
+                _fill(item, shards, to_host, card)
+                if to_host:
+                    swap.packed_experts_filled(model, item["name"])
+                    hosted = True
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
-    if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
+    if hosted or any(p.device.type == "cuda" for i in plan for p in i["module"].parameters()):
         restore_expert_merges(model)
     names = {
         "nvfp4": "NVFP4",

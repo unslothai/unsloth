@@ -166,3 +166,27 @@ def test_a_switch_or_an_own_value_keeps_the_shorter_context(plans):
     for env, other in zip(OFF[1:], plans[1]):
         assert H.flag(other[2], "-c") == "32768" and "LLAMA_KV_LEND" not in other[0]["env_added"]
         assert other[2] == off[2] or env == {"UNSLOTH_MOE_PROMPT_FREE_FLOOR": "off"}
+
+
+ROOM_BY_HAND = (
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+    "GGML_CUDA_GRAPH_RESERVE_MIB",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+)
+
+
+def test_an_own_prompt_room_keeps_the_launch_from_before(tmp_path):
+    H.needs_fork()
+    profiles = {"auto8": _card(), "typed8": _card(ctx = 131072)}
+    for card in profiles.values():
+        card.pop("gen", None)
+    ids = [CELL.format("linux", "q4kxl", 5, name) for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    runs = [(ids, {name: "300", **off}, release) for name in ROOM_BY_HAND for off in ({}, OFF[0])]
+    plans = H.plan_variants(tmp_path, runs, profiles)
+    for i, name in enumerate(ROOM_BY_HAND):
+        for cell in ids:
+            on, off = (plans[2 * i + k][cell] for k in (0, 1))
+            assert on[2] == off[2], (name, cell)
+            assert on[0]["env_added"] == off[0]["env_added"], (name, cell)
+            assert "LLAMA_KV_LEND" not in on[0]["env_added"], (name, cell)

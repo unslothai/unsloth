@@ -143,6 +143,7 @@ pub const TOOL_ONLY_ATTACHMENT_EXTS: &[&str] = &[
     "fits",
 ];
 pub const TRAINING_DATASET_EXTS: &[&str] = &["csv", "json", "jsonl", "parquet"];
+pub const TRAINING_DOCUMENT_EXTS: &[&str] = &["pdf", "docx", "txt", "md"];
 
 /// Keep in sync with `text-attachment-accept.ts`. RAG types are absent so .txt/.md stay indexed.
 pub const TEXT_ATTACHMENT_EXTS: &[&str] = &[
@@ -815,10 +816,10 @@ pub fn classify_native_document_folder(path: &Path) -> Result<ClassifiedPath, St
 
 pub fn classify_native_dataset_path(path: &Path) -> Result<ClassifiedPath, String> {
     let classified = classify_existing_path(path)?;
-    if classified.path_type != NativePathType::File {
-        return Err("Only files can be imported as training datasets.".to_string());
-    }
-    if !TRAINING_DATASET_EXTS
+    if classified.path_type == NativePathType::Directory {
+        reject_document_folder_root(&classified.canonical_path)?;
+        reject_sensitive_document_folder(&classified.canonical_path)?;
+    } else if !TRAINING_DATASET_EXTS
         .iter()
         .any(|ext| has_extension(&classified.canonical_path, ext))
     {
@@ -1102,7 +1103,7 @@ fn reject_sensitive_artifact(path: &Path) -> Result<(), String> {
 
 fn reject_document_folder_root(path: &Path) -> Result<(), String> {
     if path.parent().is_none() {
-        Err("A filesystem root cannot be linked as a document folder.".to_string())
+        Err("A filesystem root cannot be linked.".to_string())
     } else {
         Ok(())
     }
@@ -1310,7 +1311,7 @@ fn reject_network_or_device_path(path: &Path) -> Result<(), String> {
     reject_nul(path)
 }
 
-fn has_extension(path: &Path, expected: &str) -> bool {
+pub(crate) fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case(expected))
@@ -1388,7 +1389,14 @@ mod tests {
         ] {
             assert!(is_text_attachment_name(Path::new(name)), "{name}");
         }
-        for name in ["notes(1)", ".env (1)", "copy", "(1)", "LICENSE(x)", "notes.txt(1)"] {
+        for name in [
+            "notes(1)",
+            ".env (1)",
+            "copy",
+            "(1)",
+            "LICENSE(x)",
+            "notes.txt(1)",
+        ] {
             assert!(!is_text_attachment_name(Path::new(name)), "{name}");
         }
     }
@@ -1697,6 +1705,17 @@ mod tests {
             .allowed_operations
             .contains(&NativePathOperation::Attach));
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_folder_is_a_training_dataset_too() {
+        let folder = temp_path("dataset_folder");
+        fs::create_dir_all(&folder).unwrap();
+        let classified = classify_native_dataset_path(&folder).unwrap();
+        assert_eq!(classified.path_kind, NativePathKind::Dataset);
+        assert_eq!(classified.path_type, NativePathType::Directory);
+        let _ = fs::remove_dir(folder);
+        assert!(classify_native_dataset_path(Path::new("/")).is_err());
     }
 
     #[test]

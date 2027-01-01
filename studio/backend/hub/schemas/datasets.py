@@ -73,6 +73,22 @@ class UploadDatasetResponse(BaseModel):
     stored_path: str = Field(..., description = "Absolute path stored on backend")
 
 
+class LinkDatasetRequest(BaseModel):
+    path: str = Field(..., max_length = 4096, description = "File or folder on the server's disk")
+    json_columns: bool = False
+    csv_delimiter: Literal[",", ";"] = ","
+
+
+class FindDatasetRequest(BaseModel):
+    name: str = Field(..., max_length = 255)
+    size: int = Field(..., ge = 0)
+    modified_ms: int
+
+
+class FindDatasetResponse(BaseModel):
+    path: Optional[str] = None
+
+
 class LocalDatasetItem(BaseModel):
     class Metadata(BaseModel):
         actual_num_records: Optional[int] = None
@@ -84,7 +100,7 @@ class LocalDatasetItem(BaseModel):
     id: str
     label: str
     path: str
-    source: Literal["recipe", "upload"]
+    source: Literal["recipe", "upload", "linked"]
     rows: Optional[int] = None
     updated_at: Optional[float] = None
     metadata: Optional[Metadata] = None

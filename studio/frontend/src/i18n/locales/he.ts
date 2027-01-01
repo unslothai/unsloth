@@ -1361,6 +1361,7 @@ export const he = {
     cancel: "ביטול",
     close: "סגירה",
     delete: "מחיקה",
+    remove: "הסרה",
     discard: "ביטול שינויים",
     done: "סיום",
     error: "שגיאה",
@@ -5772,12 +5773,12 @@ export const he = {
       streaming: {
         label: "הפעל הזרמה (Streaming)",
         description:
-          "הזרם מערכי נתוני טקסט מ-Hugging Face במקום להוריד אותם במלואם.",
+          "קרא מערכי נתוני טקסט מ-Hugging Face או מקבצים מקומיים במהלך האימון, במקום להוריד או להכין תחילה את כל הנתונים.",
         unavailable: "הזרמה אינה זמינה. כדי להפעיל:",
         completionsUnavailable: "אינו זמין כאשר הזרמת מערך נתונים מופעלת.",
         blockers: {
           source:
-            "השתמש במערך נתונים מ-Hugging Face (לא קובץ מקומי או מקור S3).",
+            "השתמש במערך נתונים מ-Hugging Face או במערך נתונים מקומי (לא מקור S3).",
           maxSteps:
             "הגדר מקסימום צעדים (Max Steps) > 0 — למערכי נתונים מוזרמים אין אורך ידוע מראש.",
           trainOnCompletions: 'כבה את "השלמות עוזר בלבד".',
@@ -5818,6 +5819,17 @@ export const he = {
       endPlaceholder: "סוף",
       clear: "נקה",
       dropFileOrClick: "גרור קובץ לכאן או לחץ להעלאה",
+      addLocalLabel: "שימוש בקובץ או בתיקייה מקומיים",
+      dropOrChoose: "גררו או בחרו קובץ או תיקייה",
+      inPlaceDetails:
+        "נעשה בו שימוש במקומו, ללא העתקה ובכל גודל. קובצי PDF, DOCX ו-TXT אינם מערכי נתונים מוכנים לאימון, לכן המירו אותם קודם ב-Learning Recipes.",
+      chooseFolder: "בחירת תיקייה",
+      chooseTitle: "בחירת מערך נתונים",
+      chooseConfirm: "בחירה",
+      chooseEvalFile: "בחירת קובץ הערכה",
+      chooseLargeFile: "בחרו כאן את {file} כדי להשתמש בו ללא העתקה.",
+      datasetAdded: "מערך הנתונים נוסף",
+      usedInPlace: "נעשה שימוש ב-{file} במקומו. דבר לא הועתק.",
       uploadDetails: "פרטי העלאה",
       uploadDetailsTooltip:
         "עד {limit} לקובץ. PDF, DOCX ו-TXT אינם מערכי נתונים מוכנים לאימון, לכן המר אותם ב-Learning Recipes תחילה.",

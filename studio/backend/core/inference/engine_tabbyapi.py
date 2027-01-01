@@ -173,6 +173,7 @@ class TabbyAPI(ServerEngine):
         return Command(
             [
                 self._python(launch.env_path),
+                Path(__file__).with_name("tabbyapi_server.py"),
                 source / "main.py",
                 "--host",
                 "127.0.0.1",
