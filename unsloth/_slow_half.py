@@ -26,10 +26,11 @@ _MOST_PROCESSORS = 24
 _LEAD = 1.5
 # No float32 copy of an operand or a result is larger.
 PART_BYTES = 16 << 20
-# A single row or column is quick in float16. Otherwise its time follows rows x inner x columns, each counted as at least
-# 64: 0.28 ms for 2**26, where float32 with its copies takes 0.22. Below that the copies cost more than they save.
+# A single row or column is quick in float16. Otherwise its time follows rows x inner x columns, where rows and columns
+# count as at least 64 and inner as at least 32: 0.12 ms for 2**25, and 0.09 in float32 with the copies. On a GTX 1660
+# Super this picks the quicker way for 87 of 88 shapes.
 FEW_ROWS = 2
-LEAST_WORK = 1 << 26
+LEAST_WORK = 1 << 25
 # A batch of products with fewer rows, the attention of a generated token, is quick in float16.
 BATCH_ROWS = 16
 HALF, FULL = torch.float16, torch.float32
@@ -118,7 +119,7 @@ def _wanted(out, start, a, b, out_dtype) -> bool:
         and a.device.index in SLOW
         and few >= (FEW_ROWS if batch == 1 else BATCH_ROWS)
         and batch * inner > 0
-        and batch * max(few, 64) * max(inner, 64) * max(many, 64) >= LEAST_WORK
+        and batch * max(few, 64) * max(inner, 32) * max(many, 64) >= LEAST_WORK
     )
 
 

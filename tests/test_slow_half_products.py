@@ -311,11 +311,13 @@ def test_small_products_stay_float16(monkeypatch, on_the_cpu):
     for rows, inner, columns, wide in (
         (1, 1024, 65536, False),
         (2, 64, 1024, False),
-        (2, 512, 1024, False),
-        (2, 1024, 1024, True),
+        (2, 512, 512, False),
+        (2, 1024, 512, True),
         (32, 1024, 16, False),  # LoRA of a short prompt
         (32, 1024, 3072, True),
         (1024, 1024, 16, True),  # LoRA of a training step
+        (1024, 16, 512, False),
+        (1024, 16, 1024, True),
         (2048, 2048, 1, False),
     ):
         a, b = torch.zeros(rows, inner).half(), torch.zeros(inner, columns).half()
