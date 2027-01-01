@@ -221,14 +221,13 @@ def test_a_file_on_a_container_disk_may_report_another_device(tmp_path, save_mod
     import types as _types
 
     output = tmp_path / "model.Q4_K_M.gguf"
-    with open(output, "wb") as f:
-        f.truncate(5 * GB)
+    output.touch()
     real_stat = os.stat
 
     def overlay_stat(path, *args, **kwargs):
         found = real_stat(path, *args, **kwargs)
-        device = found.st_dev + (str(path) == str(output))
-        return _types.SimpleNamespace(st_size = found.st_size, st_dev = device)
+        on_file = str(path) == str(output)
+        return _types.SimpleNamespace(st_size = 5 * GB, st_dev = found.st_dev + on_file)
 
     monkeypatch.setattr(
         save_mod, "os", _types.SimpleNamespace(stat = overlay_stat, path = os.path, getcwd = os.getcwd)
