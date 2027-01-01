@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The backward pass of a check must not train: layerwise optimizers step from hooks on the weights."""
-
 import os
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -26,7 +24,6 @@ SIZES = dict(
 
 
 def _layerwise(model):
-    """GaLore and APOLLO, as Transformers hooks them."""
     optimizers = {p: torch.optim.AdamW([p], lr = 0.1) for p in model.parameters()}
 
     def hook(p):
@@ -40,7 +37,6 @@ def _layerwise(model):
 
 
 def _lomo(model):
-    """LOMO: the hook on one gradient steps the weights that already have theirs."""
     params = list(model.parameters())
 
     def step(grad = None):
@@ -107,7 +103,6 @@ def test_a_check_leaves_the_weights_and_the_next_step_trains(optimizer, make):
 
 
 def test_a_check_keeps_no_gradients_of_a_layerwise_optimizer():
-    """Such an optimizer is chosen when the gradients of all weights do not fit together."""
     model, check, _ = _packing_check()
     _layerwise(model)
     live = []

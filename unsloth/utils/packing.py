@@ -930,8 +930,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
 
 @contextlib.contextmanager
 def hooks_that_step_wait(params):
-    """Layerwise GaLore / APOLLO, LOMO and Unsloth's own in-backward optimizers step from hooks on the
-    weights: in the backward pass of a check those hooks only free the gradient."""
+    """In a check's backward, layerwise and in-backward optimizers' step hooks only free the gradient."""
 
     def free(p):
         p.grad = None
