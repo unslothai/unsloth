@@ -4238,6 +4238,7 @@ class _GroupedShape:
 
 
 def joined_rec(module: Any) -> Optional[tuple]:
+    """``_swapped_rec``, also for packed Linears: callers that write into the weight must not use it."""
     d = module.__dict__
     own = d.get(_GROUPED)
     if own is None:
