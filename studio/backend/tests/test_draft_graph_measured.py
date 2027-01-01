@@ -120,3 +120,39 @@ def test_other_cards_keep_their_launch(tmp_path):
     for name, cid in ids.items():
         same = [Path(x).name for x in new[cid][2]] == [Path(x).name for x in old[cid][2]]
         assert same == (name != "larger"), name
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_freed_memory_never_costs_context(tmp_path):
+    """f16 reaches its target only with the measured reserve, and 8 bit has far more context without it."""
+    rtx3090 = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24576}
+    a6000 = {"cuda_card": ("NVIDIA RTX A6000", "8.6"), "total_mib": 49140}
+    text = {"extra_args": ["--no-mmproj"]}
+    profiles = {
+        "q8_3090": {**rtx3090, **text, "free_mib": 23900},
+        "f16_3090": {**rtx3090, **text, "free_mib": 24150},
+        "q8_a6000": {**a6000, "free_mib": 25500},
+        "typed": {**rtx3090, **text, "free_mib": 23900, "ctx": 200000},
+    }
+    ids = {
+        n: f"cuda-linux|inkling2_mini_q4kxl_dspark|v{48 if 'a6000' in n else 24}|g4|r64|{n}"
+        for n in profiles
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
+        profiles = {n: {"width": 16, **p} for n, p in profiles.items()},
+    )
+
+    def plan(rows, name):
+        argv = rows[ids[name]][0]["argv"]
+        kv = argv[argv.index("--cache-type-k") + 1] if "--cache-type-k" in argv else "f16"
+        return int(argv[argv.index("-c") + 1]), kv
+
+    for name in profiles:
+        (ctx, kv), (before, kv_before) = plan(new, name), plan(old, name)
+        assert kv == kv_before == ("f16" if name == "f16_3090" else "q8_0"), name
+        assert ctx == before if name == "typed" else ctx > before, name
+    typed = [[Path(x).name for x in rows[ids["typed"]][2]] for rows in (new, old)]
+    assert typed[0] == typed[1]

@@ -57558,6 +57558,8 @@ class LlamaCppBackend:
                         low, high = _DRAFT_GRAPH_FREE_MIB
                         if not (
                             _draft_graph_gate["on"]
+                            # A context set by hand starts as before.
+                            and not explicit_ctx
                             and _x86_64_linux()
                             and not _is_wsl()
                             # With a second card the longer context would move the model to another one.
@@ -61245,6 +61247,30 @@ class LlamaCppBackend:
                                 ),
                             )
                             _kv_step_chosen, _kv_step_reaches = _kv_step_ask()
+                            if (
+                                _kv_step_chosen is None
+                                and not explicit_ctx
+                                and _draft_graph_gate["on"]
+                                and _draft_graph_gate["spare"] > 0
+                            ):
+                                # f16 may reach its target only with the measured reserve: it must not cost context that q8_0 has without it.
+                                _draft_graph_gate["on"] = False
+                                try:
+                                    _former_type, _former_reaches = _kv_step_ask()
+                                finally:
+                                    _draft_graph_gate["on"] = True
+                                if (
+                                    _former_type is not None
+                                    and dict(_former_reaches)[_former_type]
+                                    > dict(_kv_step_reaches)["f16"]
+                                ):
+                                    _kv_step_chosen = _former_type
+                                    _kv_step_reaches = [
+                                        (_n, _kv_step_reach(None if _n == "f16" else _n))
+                                        for _n, _c in _former_reaches
+                                    ]
+                                else:
+                                    _kv_step_reach(None)
                             if self._inkling2_hip_prompts:
                                 # The ROCm prompt kernel's smaller buffers can lift f16 past the target; keep the longer plain plan.
                                 _kv_step_notes = (
