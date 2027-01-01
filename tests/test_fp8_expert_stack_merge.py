@@ -116,6 +116,17 @@ def _dense(experts, name):
     return getattr(experts, name).detach().float() * scale
 
 
+def _delta(wrapper):
+    """The exact LoRA part: PEFT 0.18 returns it in the type of the parameter, here rounded to FP8."""
+    experts, name = wrapper.get_base_layer(), wrapper.parameter_name
+    codes = experts._parameters[name]
+    experts._parameters[name] = torch.nn.Parameter(codes.detach().float(), requires_grad = False)
+    try:
+        return wrapper.get_delta_weight("default").detach().float()
+    finally:
+        experts._parameters[name] = codes
+
+
 def _expected(model):
     """{(layer, stack): base + LoRA} from the model before a merge."""
     want = {}
@@ -123,7 +134,7 @@ def _expected(model):
         if isinstance(module, layer_module.ParamWrapper):
             index = int(name.split(".layers.")[1].split(".")[0])
             experts = module.get_base_layer()
-            delta = module.get_delta_weight("default").detach().float()
+            delta = _delta(module)
             assert delta.abs().max() > 1e-3
             want[index, module.parameter_name] = _dense(experts, module.parameter_name) + delta
     return want
@@ -186,9 +197,9 @@ def test_a_light_lora_survives_the_rounding_to_16_bit(checkpoint):
     base = _dense(experts, name)
     # About a tenth of the distance between two bfloat16 values.
     wrapper.lora_B["default"].weight.data *= (
-        2.0**-11 * base.norm() / wrapper.get_delta_weight("default").norm()
+        2.0**-11 * base.norm() / _delta(wrapper).norm()
     ).item()
-    delta = wrapper.get_delta_weight("default").detach().float()
+    delta = _delta(wrapper)
     model.merge_and_unload()
     kept = (
         (getattr(experts, name).float() - base).flatten() @ delta.flatten() / delta.square().sum()
@@ -205,7 +216,7 @@ def test_a_refused_merge_leaves_the_codes(checkpoint, broken, final):
     if broken == "nan":
         weight[:] = float("nan")
     else:
-        weight *= 1e6 / wrapper.get_delta_weight("default").abs().max().item()
+        weight *= 1e6 / _delta(wrapper).abs().max().item()
     dtype = lora_merge._MODEL_DTYPE.set(torch.float16)
     names = lora_merge._FINAL_MERGE.set({id(wrapper): "experts"} if final else None)
     try:
@@ -245,6 +256,10 @@ def test_unmerge_after_a_final_merge_that_stopped_halfway(checkpoint):
 
 
 def test_a_refused_second_adapter_leaves_neither_merged(checkpoint):
+    from packaging.version import Version
+
+    if Version(pytest.importorskip("peft").__version__) < Version("0.19"):
+        pytest.skip("this PEFT allows one adapter with target_parameters")
     model = _lora(checkpoint)
     model.add_adapter("second", model.peft_config["default"])
     wrapper = next(m for m in model.modules() if isinstance(m, layer_module.ParamWrapper))

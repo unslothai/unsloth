@@ -13,6 +13,7 @@ import peft
 import pytest
 import torch
 import transformers
+from packaging.version import Version
 from peft import LoraConfig, get_peft_model
 from unsloth.models import _mixed_adapters
 
@@ -454,6 +455,8 @@ def test_rows_of_a_hybrid_model(split, monkeypatch, name, kind):
         linear_key_head_dim = 16, linear_value_head_dim = 16, linear_num_key_heads = 4, linear_num_value_heads = 4,
     )  # fmt: skip
     if name == "Qwen3_5Moe":
+        if Version(peft.__version__) < Version("0.19"):
+            pytest.skip("this PEFT allows one adapter with target_parameters")
         sizes |= dict(moe_intermediate_size = 256, shared_expert_intermediate_size = 64)
         sizes |= dict(num_experts = 8, num_experts_per_tok = 2)
     torch.manual_seed(0)

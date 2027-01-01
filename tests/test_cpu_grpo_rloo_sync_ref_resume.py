@@ -62,6 +62,8 @@ reward = lambda completions, **kw: [float(len(c)) for c in completions]  # noqa:
 def run(folder, sync, resume, seen):
     torch.manual_seed(0)
     model = Qwen3ForCausalLM.from_pretrained(tiny, dtype = torch.float32)
+    if not hasattr(model, "warnings_issued"):
+        model.warnings_issued = {}  # older TRL writes into it, Transformers 5 has none; Unsloth's own loads add it
     values = dict(
         output_dir = folder, per_device_train_batch_size = 4, num_generations = 2, max_completion_length = 4,
         max_steps = 2, learning_rate = 1e-2, beta = 0.1, use_vllm = False,

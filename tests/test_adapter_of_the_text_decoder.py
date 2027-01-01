@@ -81,10 +81,10 @@ def test_the_lora_of_the_text_decoder_works_in_the_full_model(full_and_text, tmp
         model = peft.PeftModel.from_pretrained(
             full, str(tmp_path), torch_device = "cpu", **names["peft_load_kwargs"]
         ).eval()
+    # Transformers 5.5 cannot fill a cache for a Qwen3.5 that has full attention layers only.
+    call = dict(input_ids = IDS, use_cache = False)
     with torch.no_grad():
-        torch.testing.assert_close(
-            model(input_ids = IDS).logits, trained(input_ids = IDS).logits, atol = 1e-5, rtol = 0
-        )
+        torch.testing.assert_close(model(**call).logits, trained(**call).logits, atol = 1e-5, rtol = 0)
 
 
 def test_an_older_unsloth_zoo_still_loads(monkeypatch, tmp_path):
