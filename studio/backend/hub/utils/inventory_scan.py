@@ -4,15 +4,26 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
+import os
 import re
 import stat
 import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Awaitable, Callable, Hashable, NamedTuple, Optional, TypeVar
+from typing import (
+    TYPE_CHECKING,
+    Awaitable,
+    Callable,
+    Hashable,
+    NamedTuple,
+    Optional,
+    Sequence,
+    TypeVar,
+)
 
 from loggers import get_logger
 from utils.checkpoint_config import (
@@ -20,7 +31,19 @@ from utils.checkpoint_config import (
     has_checkpoint_config,
     holds_mistral_release,
 )
-from utils.scan_memo import in_scan_memo, invalidate_scan_memos
+from utils.scan_listing import (
+    folder_entries,
+    note_unreadable,
+    relative_name,
+    scan_bytes,
+    scan_is_dir,
+    scan_is_file,
+    scan_resolve,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
+from utils.scan_memo import in_scan_memo, invalidate_scan_memos, scan_asked, scan_memo
 
 logger = get_logger(__name__)
 
@@ -50,12 +73,16 @@ from hub.utils.hf_cache_state import (
     iter_repo_cache_dirs,
     latest_snapshot_dir,
     repo_cache_dir_has_incomplete_blobs,
+    snapshot_selection_key,
 )
 from utils.paths.path_utils import (
     drop_appledouble_metadata,
     is_appledouble_metadata,
     is_network_or_device_path,
 )
+
+if TYPE_CHECKING:
+    from hub.utils.download_manifest import Manifest
 
 # App cache mutations invalidate explicitly, so the TTL only bounds staleness from outside edits.
 _HF_CACHE_SCANS_TTL_SECONDS = 15.0
@@ -81,22 +108,67 @@ _hf_cache_scans_epoch: int = 0
 _T = TypeVar("_T")
 
 
+# The longest any scan waits for others: a dead network folder must not block every list.
+_SCAN_TURN_SECONDS = 3.0
+
+
+class _ScanTurn:
+    def __init__(self, kind: Hashable) -> None:
+        self.kind = kind
+        self.asked = scan_asked()
+        self.started_at: Optional[float] = None
+        self.ended = asyncio.Event()
+
+
+_last_scan_turn: dict[asyncio.AbstractEventLoop, _ScanTurn] = {}
+_flight_turns: dict[asyncio.Task, _ScanTurn] = {}
+
+
+async def _in_turn(turn: _ScanTurn, factory: Callable[[], Awaitable[_T]]) -> _T:
+    """Scans that run at once fight for the interpreter lock: together they take twice as long as in turn."""
+    loop = asyncio.get_running_loop()
+    before = _last_scan_turn.get(loop)
+    _last_scan_turn[loop] = turn
+    try:
+        # A new scan of the same list replaces one that a change on disk has made worthless.
+        if before is not None and before.kind != turn.kind:
+            now = time.monotonic()
+            running = 0.0 if before.started_at is None else now - before.started_at
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(before.ended.wait(), max(_SCAN_TURN_SECONDS - running, 0))
+        turn.started_at = time.monotonic()
+        with scan_memo(fresh = True, asked = turn.asked):
+            return await factory()
+    finally:
+        turn.ended.set()
+        if _last_scan_turn.get(loop) is turn:
+            del _last_scan_turn[loop]
+
+
 async def shared_scan(
-    flights: dict[Hashable, asyncio.Task[_T]], key: Hashable, factory: Callable[[], Awaitable[_T]]
+    flights: dict[Hashable, asyncio.Task[_T]],
+    key: Sequence[Hashable],
+    factory: Callable[[], Awaitable[_T]],
 ) -> _T:
     flight_key = (asyncio.get_running_loop(), key)
     flight = flights.get(flight_key)
     if flight is None or flight.done():
-        flight = asyncio.create_task(factory())
+        turn = _ScanTurn((id(flights), key[:1]))
+        flight = asyncio.create_task(_in_turn(turn, factory))
         flights[flight_key] = flight
+        _flight_turns[flight] = turn
 
         def clear(task: asyncio.Task[_T]) -> None:
+            _flight_turns.pop(task, None)
             if flights.get(flight_key) is task:
                 flights.pop(flight_key, None)
             if not task.cancelled():
                 task.exception()
 
         flight.add_done_callback(clear)
+    elif flight in _flight_turns:
+        # A scan still waiting for its turn must be new enough for whoever joins it.
+        _flight_turns[flight].asked = scan_asked()
     return await asyncio.shield(flight)
 
 
@@ -262,7 +334,7 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
         try:
             if ref_path.is_dir() or ref_path.name in _CACHE_ENTRIES_TO_IGNORE:
                 continue
-            commit = ref_path.read_text(encoding = "utf-8")
+            commit = scan_text(ref_path)
         except (OSError, UnicodeDecodeError):
             return None
         refs_by_commit.setdefault(commit, set()).add(str(ref_path.relative_to(refs_dir)))
@@ -478,16 +550,16 @@ def default_ref_snapshot(repo_dir: Path) -> Optional[Path]:
     ref_path = repo_dir / "refs" / "main"
     try:
         # No strip: huggingface_hub matches raw ref contents to the dir name.
-        commit = ref_path.read_text(encoding = "utf-8")
+        commit = scan_text(ref_path)
     except (OSError, UnicodeDecodeError):
         return None
     if not commit:
         return None
     snapshot = repo_dir / "snapshots" / commit
     try:
-        if not snapshot.is_dir():
+        if not scan_is_dir(snapshot):
             return None
-        return snapshot.resolve()
+        return scan_resolve(snapshot)
     except (OSError, ValueError):
         return None
 
@@ -503,10 +575,7 @@ def token_fingerprint(hf_token: HfTokenArg) -> str:
 
 def resolve_hf_cache_realpath(repo_dir: Path) -> Optional[str]:
     try:
-        latest = latest_snapshot_dir(repo_dir)
-        if latest is not None:
-            return str(latest.resolve())
-        return str(repo_dir.resolve())
+        return str(scan_resolve(latest_snapshot_dir(repo_dir) or repo_dir))
     except Exception:
         return None
 
@@ -531,7 +600,7 @@ def main_or_newest_checkpoint(repo_dir: Path, newest: Optional[Path]) -> Optiona
         )
 
     try:
-        if main == newest.resolve() or _offered_gguf_quants(newest):
+        if main == scan_resolve(newest) or _offered_gguf_quants(newest):
             return newest
         return main if whole(main) and whole(newest) else newest
     except OSError:
@@ -548,7 +617,7 @@ def resolve_snapshot_dir_for_scan(
         if latest is None:
             return None
         try:
-            return latest.resolve()
+            return scan_resolve(latest)
         except OSError:
             return None
     for repo_dir in iter_repo_cache_dirs(repo_type, repo_id):
@@ -556,7 +625,7 @@ def resolve_snapshot_dir_for_scan(
         if latest is None:
             continue
         try:
-            return latest.resolve()
+            return scan_resolve(latest)
         except OSError:
             continue
     return None
@@ -581,20 +650,15 @@ def _legacy_partial(
 
 
 def _repo_cache_dir_incomplete_hashes(repo_cache_dir: Path) -> set[str]:
-    blobs_dir = repo_cache_dir / "blobs"
-    if not blobs_dir.is_dir():
-        return set()
     hashes: set[str] = set()
     try:
-        entries = list(blobs_dir.iterdir())
+        entries = folder_entries(repo_cache_dir / "blobs")
     except OSError:
         return hashes
     for blob in entries:
+        blob_hash = incomplete_blob_hash(blob.name)
         try:
-            if not blob.is_file():
-                continue
-            blob_hash = incomplete_blob_hash(blob.name)
-            if blob_hash is not None:
+            if blob_hash is not None and blob.is_file():
                 hashes.add(blob_hash)
         except OSError:
             continue
@@ -607,18 +671,10 @@ def _repo_cache_dir_has_non_gguf_broken_snapshot_symlinks(
     target = snapshot_dir if snapshot_dir is not None else latest_snapshot_dir(repo_cache_dir)
     if target is None:
         return False
-    try:
-        entries = list(target.rglob("*"))
-    except OSError:
-        return False
-    for entry in entries:
+    for entry in tree_entries(target):
         try:
-            if not entry.is_symlink() or entry.exists():
-                continue
-            rel = entry.relative_to(target).as_posix()
-            if is_gguf_filename(rel):
-                continue
-            return True
+            if entry.is_broken_link() and not is_gguf_filename(entry.name):
+                return True
         except OSError:
             continue
     return False
@@ -629,7 +685,7 @@ def _is_latest_snapshot(repo_cache_dir: Path, snapshot_dir: Path) -> bool:
     if latest is None:
         return False
     try:
-        return latest.resolve() == snapshot_dir.resolve()
+        return scan_resolve(latest) == scan_resolve(snapshot_dir)
     except OSError:
         return latest == snapshot_dir
 
@@ -638,13 +694,13 @@ def _default_ref_names_an_absent_snapshot(repo_cache_dir: Path) -> bool:
     """A missing refs/main does not count as naming an absent snapshot: commit-pinned fetches never write one."""
     ref_path = repo_cache_dir / "refs" / "main"
     try:
-        commit = ref_path.read_text(encoding = "utf-8")
+        commit = scan_text(ref_path)
     except (OSError, UnicodeDecodeError):
         return False
     if not commit:
         return False
     try:
-        return not (repo_cache_dir / "snapshots" / commit).is_dir()
+        return not scan_is_dir(repo_cache_dir / "snapshots" / commit)
     except (OSError, ValueError):
         return False
 
@@ -700,35 +756,33 @@ def _repo_signal_applies_to_snapshot(
     )
 
 
+def _gguf_variant_manifests(
+    repo_id: str,
+    repo_cache_dir: Optional[Path],
+    variant_state = None,
+):
+    from hub.utils import download_manifest
+
+    if variant_state is not None:
+        yield from variant_state.manifests()
+        return
+    hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
+    for variant, _path in download_manifest.iter_variant_manifests(
+        "model", repo_id, hub_cache = hub_cache
+    ):
+        yield (
+            variant,
+            download_manifest.read_manifest("model", repo_id, variant, hub_cache = hub_cache),
+        )
+
+
 def _gguf_variant_manifest_blob_hashes(
     repo_id: str,
     repo_cache_dir: Optional[Path] = None,
     variant_state = None,
 ) -> frozenset[str]:
-    from hub.utils import download_manifest
-
     hashes: set[str] = set()
-    hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
-    if variant_state is not None:
-        manifests = variant_state.manifests()
-    else:
-        manifests = (
-            (
-                variant,
-                download_manifest.read_manifest(
-                    "model",
-                    repo_id,
-                    variant,
-                    hub_cache = hub_cache,
-                ),
-            )
-            for variant, _path in download_manifest.iter_variant_manifests(
-                "model",
-                repo_id,
-                hub_cache = hub_cache,
-            )
-        )
-    for _variant, manifest in manifests:
+    for _variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state):
         if manifest is None:
             continue
         for expected in manifest.expected_files:
@@ -797,24 +851,18 @@ def _completed_gguf_variants(snapshot_dir: Optional[Path]) -> set[str]:
     split_paths: dict[tuple[str, tuple[str, str, int], int], Path] = {}
     # Sorted because lister and loader take the first file; None means the name has no shard total.
     selected: dict[str, object] = {}
-    try:
-        paths = sorted(snapshot_dir.rglob("*"))
-    except OSError:
-        return set()
-    for path in paths:
+    for entry in sorted(tree_entries(snapshot_dir), key = lambda entry: entry.path):
+        path = entry.path
+        if not is_gguf_filename(entry.name):
+            continue
         try:
-            if not path.is_file():
+            if not entry.is_file():
                 continue
-            empty = path.stat().st_size <= 0
+            empty = entry.stat().st_size <= 0
         except OSError:
             continue
-        rel = path.relative_to(snapshot_dir).as_posix()
-        if (
-            not is_gguf_filename(rel)
-            or is_mmproj_filename(rel)
-            or is_mtp_drafter_path(rel)
-            or is_imatrix_filename(rel)
-        ):
+        rel = relative_name(path, snapshot_dir)
+        if is_mmproj_filename(rel) or is_mtp_drafter_path(rel) or is_imatrix_filename(rel):
             continue
         # AppleDouble sidecars must not vouch for shards of a torn set.
         if is_appledouble_metadata(path):
@@ -919,9 +967,9 @@ def _root_file_is_empty(snapshot_dir: Path, name: str) -> Optional[bool]:
     """None if not a root file, else whether empty; the filesystem decides case sensitivity."""
     path = snapshot_dir / name
     try:
-        if not path.is_file():
+        if not scan_is_file(path):
             return None
-        return path.stat().st_size <= 0
+        return scan_stat(path).st_size <= 0
     except OSError:
         return None
 
@@ -930,9 +978,11 @@ def _required_config_is_unreadable(path: Path, empty: bool) -> bool:
     if empty:
         return True
     try:
-        with path.open("rb") as handle:
-            return not isinstance(json.load(handle), dict)
-    except (OSError, ValueError):
+        return not isinstance(json.loads(scan_bytes(path)), dict)
+    except OSError:
+        note_unreadable(path)
+        return True
+    except ValueError:
         return True
 
 
@@ -945,7 +995,7 @@ def _shard_family_is_whole(family: tuple, indices: set) -> bool:
 def _weight_shard_family(snapshot_dir: Path, path: Path, match) -> tuple:
     """Suffix is in the key so .safetensors and .bin half sets never merge; bad indices still count."""
     return (
-        path.parent.relative_to(snapshot_dir).as_posix(),
+        relative_name(path, snapshot_dir).rpartition("/")[0] or ".",
         path.name[: match.start()],
         int(match.group(2)),
         path.suffix.lower(),
@@ -982,21 +1032,19 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
     nested: set[str] = set()
     unreachable_root: set[str] = set()
     unreadable: set[str] = set()
-    try:
-        paths = drop_appledouble_metadata(list(snapshot_dir.rglob("*")))
-    except OSError:
-        return None
-    for path in paths:
+    root = os.fspath(snapshot_dir)
+    for entry in tree_entries(snapshot_dir):
+        path = entry.path
+        name = path.name.lower()
+        if is_gguf_filename(name) or is_appledouble_metadata(path):
+            continue
         try:
-            if not path.is_file():
+            if not entry.is_file():
                 continue
-            empty = path.stat().st_size <= 0
+            empty = entry.stat().st_size <= 0
         except OSError:
             continue
-        name = path.name.lower()
-        if is_gguf_filename(name):
-            continue
-        at_root = path.parent == snapshot_dir
+        at_root = os.path.dirname(path) == root
         if name in ("config.json", "adapter_config.json"):
             continue
         if empty:
@@ -1089,7 +1137,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
     for suffix, canonical in base_weights.items():
         index_path = snapshot_dir / f"{canonical}.index.json"
         try:
-            if not index_path.is_file():
+            if not scan_is_file(index_path):
                 continue
         except OSError:
             continue
@@ -1100,7 +1148,7 @@ def _snapshot_payload(snapshot_dir: Path) -> Optional[_SnapshotPayload]:
         canonical = base_weights.get(family[3])
         index_path = snapshot_dir / family[0] / f"{canonical}.index.json"
         try:
-            present = canonical is not None and index_path.is_file()
+            present = canonical is not None and scan_is_file(index_path)
         except OSError:
             present = False
         if not present:
@@ -1142,13 +1190,19 @@ def _index_cannot_serve_its_shards(
     return not family_files <= named and not named.isdisjoint(family_files)
 
 
+_PLAIN_NAME_RE = re.compile(r"\w[\w.-]*")
+
+
 def _read_index_shards(index_path: Path):
     try:
-        if not index_path.is_file() or index_path.stat().st_size <= 0:
+        if not scan_is_file(index_path) or scan_stat(index_path).st_size <= 0:
             return False
         with index_path.open(encoding = "utf-8") as handle:
             index = json.load(handle)
-    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+    except OSError:
+        note_unreadable(index_path)
+        return False
+    except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError escapes callers' fail-open guards, and the loader could not parse such an index.
         return False
     weight_map = index.get("weight_map") if isinstance(index, dict) else None
@@ -1162,6 +1216,9 @@ def _read_index_shards(index_path: Path):
     for shard in names:
         if not isinstance(shard, str) or not shard:
             return False
+        if _PLAIN_NAME_RE.fullmatch(shard):
+            shards.add(PurePosixPath(shard))
+            continue
         parts = PurePosixPath(shard.replace("\\", "/"))
         # PurePosixPath reads "C:/x" as relative, but on Windows the join would replace the index dir.
         windows = PureWindowsPath(shard)
@@ -1170,7 +1227,7 @@ def _read_index_shards(index_path: Path):
         shards.add(parts)
     for shard in shards:
         try:
-            shard_stat = (index_path.parent / shard).stat()
+            shard_stat = scan_stat(index_path.parent / shard)
             if not stat.S_ISREG(shard_stat.st_mode) or shard_stat.st_size <= 0:
                 return False
         except (OSError, ValueError):
@@ -1436,9 +1493,12 @@ def snapshot_is_encoder_companion(
         return False
     try:
         from hub.utils.companion_assets import hosted_supporting_names
+        from hub.utils.model_files_here import holds_one_file_model
 
         hosted = hosted_supporting_names(repo_id)
         if not hosted or snapshot_has_pipeline_index(snapshot):
+            return False
+        if holds_one_file_model(repo_id):
             return False
         if _repo_has_a_dangling_ref(repo_cache_dir):
             return False
@@ -1545,6 +1605,7 @@ _DENOISER_WEIGHT_SUFFIXES = (".safetensors", ".bin")
 _DEFAULT_DENOISER_WEIGHTS = frozenset(
     f"diffusion_pytorch_model{suffix}" for suffix in _DENOISER_WEIGHT_SUFFIXES
 )
+_FP16_DENOISER = "diffusion_pytorch_model.fp16.safetensors"
 # A default load (no variant or use_safetensors set) resolves only this sharded index name.
 _SELECTED_DENOISER_INDEX = "diffusion_pytorch_model.safetensors.index.json"
 
@@ -1554,9 +1615,9 @@ def snapshot_has_pipeline_index(snapshot: Optional[Path]) -> bool:
         return False
     try:
         root = Path(snapshot)
-        return (root / "model_index.json").is_file() or (
+        return scan_is_file(root / "model_index.json") or scan_is_file(
             root / "modular_model_index.json"
-        ).is_file()
+        )
     except OSError:
         return False
 
@@ -1615,7 +1676,21 @@ def _component_weights_complete(component: Path) -> bool:
             name.lower().endswith(_DENOISER_WEIGHT_SUFFIXES) for name in shards
         )
     # Without an index the loader opens only these default names, never a numbered shard.
-    return any((component / name).is_file() for name in _DEFAULT_DENOISER_WEIGHTS)
+    return any(
+        (component / name).is_file() for name in _DEFAULT_DENOISER_WEIGHTS
+    ) or _loads_from_fp16_files(component)
+
+
+def _loads_from_fp16_files(unet: Path) -> bool:
+    if unet.name != "unet" or not (unet / _FP16_DENOISER).is_file():
+        return False
+    for part in unet.parent.iterdir():
+        if not part.is_dir():
+            continue
+        weights = {f.name for f in part.iterdir() if f.name.endswith(_DENOISER_WEIGHT_SUFFIXES)}
+        if weights and not weights & {_FP16_DENOISER, "model.fp16.safetensors"}:
+            return False
+    return True
 
 
 def snapshot_pipeline_missing_denoiser(snapshot: Optional[Path]) -> bool:
@@ -1764,6 +1839,72 @@ def is_variant_partial(
     )
 
 
+def whole_recorded_copy(
+    repo_id: str,
+    variant: str,
+    repo_cache_dir: Optional[Path],
+    snapshot_dir: Optional[Path] = None,
+    variant_state = None,
+) -> Optional["Manifest"]:
+    """The newest complete copy matching its own record; partial signals only describe the latest attempt."""
+    from hub.utils import download_manifest
+
+    manifest = (
+        variant_state.manifest_for(variant)
+        if variant_state is not None
+        else download_manifest.read_manifest(
+            "model", repo_id, variant, hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
+        )
+    )
+    if manifest is None or manifest.commit_hash is None:
+        return None
+    snapshots = (
+        [snapshot_dir]
+        if snapshot_dir is not None
+        else _manifest_snapshot_dirs("model", repo_id, repo_cache_dir)
+    )
+    recorded = {**manifest.older_copies, manifest.commit_hash: manifest.expected_files}
+    for commit, files in reversed(recorded.items()):
+        own = replace(manifest, commit_hash = commit, expected_files = files)
+        for snapshot in snapshots:
+            if (
+                snapshot.name == commit
+                and download_manifest.verify_against_disk(own, snapshot).ok
+                # A revision published without all of its shards has a record that is short too.
+                and variant.lower() in map(str.lower, complete_snapshot_variants(str(snapshot)))
+            ):
+                return own
+    return None
+
+
+def kept_copy_snapshot(
+    repo_id: str,
+    repo_cache_dir: Path,
+    snapshot_dir: Path,
+    variant_state = None,
+) -> Optional[Path]:
+    """The snapshot to show and load when snapshot_dir holds only what stopped updates left there."""
+    updates = [
+        (variant, manifest)
+        for variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state)
+        if manifest is not None
+        and snapshot_dir.name in (manifest.commit_hash, *manifest.older_copies)
+    ]
+    if not any(manifest.older_copies for _variant, manifest in updates):
+        return None
+    kept = []
+    for variant, _manifest in updates:
+        copy = whole_recorded_copy(repo_id, variant, repo_cache_dir, variant_state = variant_state)
+        if copy is not None:
+            if copy.commit_hash == snapshot_dir.name:
+                return None
+            kept.append(snapshot_dir.with_name(copy.commit_hash))
+    served = {variant.lower() for variant in complete_snapshot_variants(str(snapshot_dir))}
+    if not kept or served - {variant.lower() for variant, _manifest in updates}:
+        return None
+    return max(kept, key = snapshot_selection_key)
+
+
 def _sibling_snapshot_has_complete_gguf(snapshot_dir: Optional[Path]) -> bool:
     if snapshot_dir is None or snapshot_dir.parent.name != "snapshots":
         return False
@@ -1801,26 +1942,7 @@ def is_gguf_repo_partial(
     complete_here = _completed_gguf_variants(snapshot_dir)
     variants: set[str] = set(complete_here)
     hub_cache = _hub_cache_for_repo_dir(repo_cache_dir)
-    if variant_state is not None:
-        manifests = variant_state.manifests()
-    else:
-        manifests = (
-            (
-                variant,
-                download_manifest.read_manifest(
-                    "model",
-                    repo_id,
-                    variant,
-                    hub_cache = hub_cache,
-                ),
-            )
-            for variant, _path in download_manifest.iter_variant_manifests(
-                "model",
-                repo_id,
-                hub_cache = hub_cache,
-            )
-        )
-    for variant, manifest in manifests:
+    for variant, manifest in _gguf_variant_manifests(repo_id, repo_cache_dir, variant_state):
         if manifest is not None:
             variants.add(variant)
     if variant_state is not None:
@@ -1854,6 +1976,8 @@ def is_gguf_repo_partial(
             # A quant whole in the pinned snapshot loads whatever a newer attempt says.
             repo_signal_applies = repo_signal_applies or variant not in complete_here,
             variant_state = variant_state,
+        ) and not whole_recorded_copy(
+            repo_id, variant, repo_cache_dir, variant_state = variant_state
         ):
             has_broken = True
         else:

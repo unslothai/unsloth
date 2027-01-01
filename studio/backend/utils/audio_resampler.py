@@ -1,13 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""PyAV 18.1.1 resamplers form cycles that keep FFmpeg threads until GC."""
+"""PyAV 18.1.1 resampler cycles keep FFmpeg threads until GC."""
 
 from __future__ import annotations
 
 import contextlib
 import gc
 from typing import Any
+
+
+def first_aac_frame(av: Any, frame: Any) -> Any:
+    # FFmpeg 9 can stall when sound follows an all-zero first AAC frame.
+    if av.library_versions["libavcodec"][0] < 63:
+        return frame
+    samples = frame.to_ndarray()
+    if samples.any():
+        return frame
+    samples.fill(1e-6)
+    quiet = av.AudioFrame.from_ndarray(samples, format = frame.format.name, layout = frame.layout.name)
+    quiet.sample_rate, quiet.pts, quiet.time_base = frame.sample_rate, frame.pts, frame.time_base
+    return quiet
 
 
 def free_resampler(owner: Any) -> None:
@@ -22,7 +35,7 @@ def free_resampler(owner: Any) -> None:
 
 
 class AudioResampler:
-    """Copied in unsloth/import_fixes.py; keep in sync."""
+    """Copied in unsloth/import_fixes.py: sync both."""
 
     def __init__(self, av: Any, **options: Any) -> None:
         self._resampler = av.AudioResampler(**options)

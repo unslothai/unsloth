@@ -32,12 +32,22 @@ import {
   chatOwnedSamplingKeys as heldSamplingKeys,
   inheritedSystemPrompt as newChatInheritedSystemPrompt,
   mergeThreadScopedSettingsIntoRow,
+  reasoningDefaultVersion,
+  samplingEditVersion,
   sendThreadScopedSettingsBeacon,
   settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
+  threadCapturesSampling as chatCapturesSampling,
   threadScopedDefault,
   useChatRuntimeStore,
 } from "./chat-runtime-store";
-import { type ComparePaneKey, useCompareReasoningStore, withComparePaneReasoning } from "./compare-reasoning-store";
+import {
+  type ComparePaneChoice,
+  type ComparePaneKey,
+  type CompareThinking,
+  isComparePaneKey,
+  useCompareReasoningStore,
+  withComparePaneReasoning,
+} from "./compare-reasoning-store";
 
 type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
 type Values = Partial<PresetOwnedParams>;
@@ -216,6 +226,18 @@ function maxTokensIn(threadId: string | null | undefined): number | undefined {
   return useCompareSettingsStore.getState().maxTokensByChat[threadId ?? ""];
 }
 
+export function threadCapturesSampling(): boolean {
+  return useCompareSettingsStore.getState().openId !== null || chatCapturesSampling();
+}
+
+export function samplingPlace() {
+  const { openId } = useCompareSettingsStore.getState();
+  const { activeThreadId, params } = useChatRuntimeStore.getState();
+  if (openId !== null) return { id: openId, own: true, version: edits };
+  const own = heldSamplingKeys().length > 0 || params.repetitionPenalty !== threadScopedDefault("repetitionPenalty");
+  return { id: activeThreadId, own, version: samplingEditVersion };
+}
+
 export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
   const held = heldSamplingKeys();
   const own = maxTokensIn(useChatRuntimeStore.getState().activeThreadId) !== undefined;
@@ -242,14 +264,33 @@ export function withCompareSettings<T extends ChatRuntime>(
   if (threadId !== undefined) {
     const known = rows.get(pairId);
     known?.set(threadId, {
+      pane,
       sent: known.get(threadId)?.sent,
       model: run.params.checkpoint,
       recommended: pick(recommendation(run), RECOMMENDED_SAMPLING_KEYS),
       ranSinceSave: true,
+      thought: { choice: thinkingOf(run), version: reasoningDefaultVersion() },
     });
   }
   if (own) noteRun(run, pairId, own);
+  if (pane) keepThinking(pairId, pane, thinkingOf(run));
   return ran;
+}
+
+function keepThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
+  const { byPair, setChoice } = useCompareReasoningStore.getState();
+  const chosen = byPair[pairId];
+  if (!chosen || chosen[pane] || Object.keys(choice).length === 0) return;
+  setChoice(pairId, pane, choice);
+  keep(pairId);
+}
+
+function thinkingOf(run: ChatRuntime): ComparePaneChoice {
+  if (!run.supportsReasoning) return {};
+  return {
+    ...(run.supportsReasoningOff && !run.reasoningAlwaysOn && { enabled: run.reasoningEnabled }),
+    ...(run.reasoningStyle !== "enable_thinking" && { effort: run.reasoningEffort }),
+  };
 }
 
 function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
@@ -275,10 +316,12 @@ const SAVE_DELAY_MS = 400;
 const UNSAVED_KEY = "chat-draft-compare-settings";
 
 interface Row {
+  pane?: ComparePaneKey;
   model?: string;
   recommended?: Values;
   sent?: string;
   ranSinceSave?: boolean;
+  thought?: { choice: ComparePaneChoice; version: string };
 }
 
 interface Outgoing {
@@ -353,6 +396,7 @@ interface Slot {
   pairId: string;
   own?: CompareSettings;
   waiting?: Waiting;
+  thinking?: CompareThinking;
 }
 
 function readSlot(pairId: string): Slot | undefined {
@@ -366,7 +410,7 @@ function readSlot(pairId: string): Slot | undefined {
 
 function writeSlot(slot: Slot): void {
   try {
-    if (slot.own || slot.waiting) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(slot));
+    if (slot.own || slot.waiting || slot.thinking) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(slot));
     else if (readSlot(slot.pairId)) sessionStorage.removeItem(UNSAVED_KEY);
   } catch {
     // Storage is full or off: the settings last until the page goes.
@@ -377,9 +421,8 @@ function saveNow(leaving = false): void {
   clearTimeout(saveTimer);
   for (const pairId of unsaved.keys()) {
     const own = useCompareSettingsStore.getState().byPair[pairId];
-    if (!own) continue;
     for (const [id, row] of rows.get(pairId) ?? []) {
-      const settings = toRow(own, row);
+      const settings = { ...(own && toRow(own, row)), ...thinkingToRow(pairId, row.pane) };
       const sent = JSON.stringify(settings);
       if (row.sent !== sent) outbox.set(id, { settings });
       Object.assign(row, { sent, ranSinceSave: false });
@@ -420,7 +463,10 @@ if (typeof window !== "undefined") {
 
 function keep(pairId: string, edited = false): void {
   const unasked = !rows.get(pairId)?.size;
-  if (unasked || readSlot(pairId)) writeSlot({ pairId, own: useCompareSettingsStore.getState().byPair[pairId] });
+  if (unasked || readSlot(pairId)) {
+    const { byPair, waiting } = useCompareSettingsStore.getState();
+    writeSlot({ pairId, own: byPair[pairId], waiting: waiting[pairId], thinking: useCompareReasoningStore.getState().byPair[pairId] });
+  }
   if (unasked) return;
   clearTimeout(saveTimer);
   unsaved.set(pairId, edited || unsaved.get(pairId) === true);
@@ -429,22 +475,42 @@ function keep(pairId: string, edited = false): void {
 
 export function adoptCompareSettings(
   pairId: string,
-  read: readonly { id: string; modelId?: string; settings?: ThreadScopedSettings | null }[],
+  read: readonly { id: string; modelId?: string; pane?: string; settings?: ThreadScopedSettings | null }[],
 ): void {
   const known = rows.get(pairId) ?? new Map<string, Row>();
   rows.set(pairId, known);
-  for (const { id, modelId, settings } of read) {
+  // Match the pane selector: history is newest first.
+  const active = new Map<ComparePaneKey, string>();
+  const selected = read.filter(({ id, pane }) => {
+    if (!isComparePaneKey(pane)) return true;
+    if (active.has(pane)) return false;
+    active.set(pane, id);
+    return true;
+  });
+  for (const [id, { pane }] of known) {
+    if (pane && active.has(pane) && active.get(pane) !== id) known.delete(id);
+  }
+  for (const { id, modelId, pane, settings } of selected) {
     const row = known.get(id) ?? {};
+    if (isComparePaneKey(pane)) row.pane = pane;
+    if (row.pane && !useCompareReasoningStore.getState().byPair[pairId]?.[row.pane]) {
+      adoptThinking(pairId, row.pane, settings);
+    }
     if (!row.recommended) recall(row, settings, row.model ?? modelId);
     known.set(id, row);
   }
   const slot = readSlot(pairId);
   if (!useCompareSettingsStore.getState().byPair[pairId]) {
-    const own = fromRows(read.map(({ settings }) => settings)) ?? slot?.own;
+    const own = fromRows(selected.map(({ settings }) => settings)) ?? slot?.own;
     if (own) put("byPair", pairId, own);
   }
   if (slot?.waiting && !useCompareSettingsStore.getState().waiting[pairId]) {
     put("waiting", pairId, slot.waiting);
+  }
+  if (slot?.thinking) {
+    useCompareReasoningStore.setState(({ byPair }) => ({
+      byPair: { ...byPair, [pairId]: { ...slot.thinking, ...byPair[pairId] } },
+    }));
   }
   settleCompareSettings(pairId);
 }
@@ -463,10 +529,39 @@ function withHeld(state: ChatRuntime, held: Waiting, own = unchanged(held.newCha
   return held.changes.reduce(withChange, own);
 }
 
-export function compareSettingsForRow(pairId: string, rowId: string): ThreadScopedSettings | undefined {
-  adoptCompareSettings(pairId, [{ id: rowId }]);
+export function compareSettingsForRow(pairId: string, rowId: string, pane?: string): ThreadScopedSettings | undefined {
+  adoptCompareSettings(pairId, [{ id: rowId, pane }]);
   const own = useCompareSettingsStore.getState().byPair[pairId];
-  return own && toRow(own);
+  const row = { ...(own && toRow(own)), ...thinkingToRow(pairId, rows.get(pairId)?.get(rowId)?.pane) };
+  return Object.keys(row).length > 0 ? row : undefined;
+}
+
+function thinkingToRow(pairId: string, pane: ComparePaneKey | undefined): ThreadScopedSettings {
+  const { enabled, effort } = (pane && useCompareReasoningStore.getState().byPair[pairId]?.[pane]) ?? {};
+  return {
+    ...(enabled !== undefined && { reasoningEnabled: enabled }),
+    ...(effort !== undefined && { reasoningEffort: effort }),
+  };
+}
+
+function adoptThinking(pairId: string, pane: ComparePaneKey, settings: ThreadScopedSettings | null | undefined): void {
+  const { reasoningEnabled: enabled, reasoningEffort: effort } = normalizeSavedThreadScopedSettings(settings);
+  if (enabled === undefined && effort === undefined) return;
+  useCompareReasoningStore.getState().setChoice(pairId, pane, { enabled, effort });
+}
+
+export function setCompareThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
+  const { modelByPane, setChoice } = useCompareReasoningStore.getState();
+  edits += 1;
+  setChoice(pairId, pane, choice);
+  keep(pairId, true);
+  const live = useChatRuntimeStore.getState();
+  for (const { pane: side, model, thought } of rows.get(pairId)?.values() ?? []) {
+    if (!side || !model || modelByPane[side] !== model) continue;
+    // Only the last loaded model owns the live settings.
+    if (model === live.params.checkpoint) keepThinking(pairId, side, thinkingOf(live));
+    else if (thought?.version === reasoningDefaultVersion()) keepThinking(pairId, side, thought.choice);
+  }
 }
 
 export function compareRowSaved(pairId: string): void {
@@ -491,17 +586,19 @@ async function readCompareSettings(pairId: string): Promise<void> {
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((thread) => thread?.settings));
   const here = useCompareSettingsStore.getState().byPair[pairId];
-  if (!own || edits !== before || ids.some((id) => outbox.has(id)) || turn < (appliedReads.get(pairId) ?? 0)) return;
+  if (edits !== before || turn < (appliedReads.get(pairId) ?? 0)) return;
+  if (ids.some((id) => outbox.has(id) || !rows.get(pairId)?.has(id))) return;
   appliedReads.set(pairId, turn);
-  const models = { ...here?.models, ...own.models };
+  const models = { ...here?.models, ...own?.models };
   known.forEach(([id, asked], index) => {
     const row = rows.get(pairId)?.get(id) ?? asked;
     row.sent = undefined;
+    if (row.pane) adoptThinking(pairId, row.pane, read[index]?.settings);
     const ranHere = row.ranSinceSave && row.model && here?.models[row.model];
     if (ranHere) models[row.model as string] = ranHere;
     if (!row.ranSinceSave && row === asked) recall(row, read[index]?.settings);
   });
-  put("byPair", pairId, { ...own, newChat: here?.newChat, models });
+  if (own) put("byPair", pairId, { ...own, newChat: here?.newChat, models });
 }
 
 export function openCompareSettings(pairId: string): void {
@@ -547,7 +644,7 @@ function change(next: Change): void {
       changes: [...(waiting[openId]?.changes ?? []), next],
     };
     put("waiting", openId, held);
-    writeSlot({ pairId: openId, waiting: held });
+    writeSlot({ pairId: openId, waiting: held, thinking: readSlot(openId)?.thinking });
     return;
   }
   edit(state, openId, withChange(own ?? unchanged(newChatNow(state)), next));
@@ -637,6 +734,7 @@ function pickInNewChat(preset: Preset): void {
     minPChoiceEdited: true,
     fromPreset: true,
     pinsSampling: source === "custom",
+    syncPresetDefaults: true,
   });
   state.setActivePreset(preset.name);
   state.setActivePresetSource(source);
@@ -696,7 +794,7 @@ function shownChat(state: ChatRuntime): ChatRuntime {
 function shownCompare(state: ChatRuntime, { byPair, waiting, pane }: CompareSettingsState, pairId: string): ChatRuntime {
   const held = waiting[pairId];
   const own = byPair[pairId] ?? (held && withHeld(state, held));
-  const model = withComparePaneReasoning(state, pane);
+  const model = withComparePaneReasoning(state, pane, pairId);
   return {
     ...state,
     ...presetIn(model, own),
@@ -715,6 +813,14 @@ export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
   return useChatRuntimeStore((state) => selector(shownState(state)));
 }
 useRunSettingsStore.getState = () => shownState(useChatRuntimeStore.getState());
+useRunSettingsStore.whenIdle = () => new Promise<void>((resolve) => {
+  if (!useChatRuntimeStore.getState().modelLoading) return resolve();
+  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    if (state.modelLoading) return;
+    unsubscribe();
+    resolve();
+  });
+});
 
 export function inheritedSystemPrompt(): string | undefined {
   const prompt = newChatInheritedSystemPrompt();

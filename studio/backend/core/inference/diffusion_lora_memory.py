@@ -8,11 +8,13 @@ from __future__ import annotations
 import inspect
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 LORA_MEASURED_ENV = "UNSLOTH_DIFFUSION_LORA_MEASURED"
 PRICED_ATTR = "_unsloth_lora_priced"
+KEPT_ATTR = "_unsloth_lora_kept"
+_UNPRICED_MIB = 640
 _DENOISERS = ("transformer", "transformer_2", "unconditional_transformer", "unet")
 # DiT: one image token per 16x16 pixels plus joint text tokens
 _DIT_PIXELS_PER_TOKEN = 16 * 16
@@ -44,9 +46,11 @@ def enabled() -> bool:
 
 
 def lora_signature(pipe: Any) -> tuple:
+    files = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
     return tuple(
         sorted(
-            (str(entry[0]), str(entry[1])) for entry in getattr(pipe, "_unsloth_loras", ()) or ()
+            (str(entry[0]), str(entry[1]), *files.get(entry[1], ()))
+            for entry in getattr(pipe, "_unsloth_loras", ()) or ()
         )
     )
 
@@ -238,6 +242,26 @@ def price_attached_loras(
         return None
 
 
+def price_kept_lora(
+    pipe: Any,
+    modules: list,
+    cfg: bool = False,
+    itemsize: int = 2,
+) -> LoraPricing:
+    """A LoRA added after the load, priced like a load-time set; unpriceable layers get a flat room."""
+    from .diffusion_lora_files import kron_names
+
+    text = _text_window(pipe)
+    unet = any(m is getattr(pipe, "unet", None) for m in modules)
+    widest = [_widest_layer_bytes_per_token(m, itemsize) for m in modules]
+    if kron_names(pipe) or None in widest:
+        per = (_UNPRICED_MIB << 20) // _tokens(unet, None, None, text)
+        return LoraPricing((), per, unet, 1, _UNPRICED_MIB, text)
+    branches = 2 if cfg else 1
+    mib = _mib(max(widest), unet, branches, None, None, 1, text)
+    return LoraPricing((), max(widest), unet, branches, mib, text)
+
+
 def priced(pipe: Any) -> Optional[LoraPricing]:
     pricing = getattr(pipe, PRICED_ATTR, None)
     if not isinstance(pricing, LoraPricing):
@@ -260,7 +284,7 @@ def request_extra_mib(
     batch_size: int = 1,
     extra_pixels: int = 0,
 ) -> int:
-    pricing = priced(pipe)
+    pricing = priced(pipe) or getattr(pipe, KEPT_ATTR, None)
     if pricing is None:
         return 0
     need = _mib(
@@ -274,3 +298,9 @@ def request_extra_mib(
         extra_pixels,
     )
     return max(0, int(need) - int(pricing.mib))
+
+
+def resign_priced_loras(pipe: Any) -> None:
+    pricing = getattr(pipe, PRICED_ATTR, None)
+    if isinstance(pricing, LoraPricing):
+        setattr(pipe, PRICED_ATTR, replace(pricing, signature = lora_signature(pipe)))

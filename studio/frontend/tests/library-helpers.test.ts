@@ -212,6 +212,26 @@ test("a hit is the same URL, and stays valid while anyone holds it", async () =>
   second.release();
 });
 
+test("a picture scrolled past before it loaded is not loaded, and coming back asks again", async () => {
+  clearCachedObjectUrls();
+  const signals: AbortSignal[] = [];
+  const never = (signal: AbortSignal) => {
+    signals.push(signal);
+    return new Promise<Blob>(() => undefined);
+  };
+  const one = acquireObjectUrl("passed", never);
+  const other = acquireObjectUrl("passed", never);
+  one.release();
+  assert.equal(signals[0].aborted, false, "somebody still waits");
+  other.release();
+  assert.equal(signals[0].aborted, true);
+  assert.equal(cachedObjectUrlCount(), 0);
+  const back = acquireObjectUrl("passed", blob);
+  assert.match(await back.url, /^blob:/);
+  back.release();
+  assert.equal(cachedObjectUrlCount(), 1, "a loaded one stays for the next visit");
+});
+
 // A Wednesday afternoon, local time. ICU may put a narrow no-break space before AM.
 const now = new Date(2026, 8, 23, 15, 0).getTime();
 const at = (month: number, day: number, year = 2026) => new Date(year, month, day, 10, 30).getTime();
@@ -278,6 +298,21 @@ table("sort orders by recency, name and size", sortedNames, [
   [["name"], ["a", "b 9", "b 10"]],
   [["size"], ["a", "b 10", "b 9"]],
 ]);
+
+test("names keep the order of localeCompare, with one collator for the whole sort", () => {
+  const names = ["b 10", "b 9", "B 9", "a", "Ä", "ä 2", "z", "", " x", "10", "9", "é", "e", "E", "日本", "ß", "ss", "_a", "-a", "b 09"];
+  const rows = Array.from({ length: 40 }, (_, i) => names.map((name) => ({ name: i % 2 ? name : `${name} ${40 - i}`, updatedAt: 0, sizeBytes: 0 }))).flat();
+  const expected = [...rows].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const { Collator } = Intl;
+  let built = 0;
+  Intl.Collator = new Proxy(Collator, { construct: (target, args) => (built++, new target(...args)) });
+  try {
+    assert.deepEqual([...rows].sort(compareBySort(SORT_STATES.name)), expected);
+  } finally {
+    Intl.Collator = Collator;
+  }
+  assert.equal(built, 1);
+});
 
 table("a column click flips its direction or starts a new column naturally", (key: LibrarySortKey) => nextSort(SORT_STATES.size, key), [
   [["size"], { key: "size", desc: false }],

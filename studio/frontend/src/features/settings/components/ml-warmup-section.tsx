@@ -3,15 +3,16 @@
 
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import {
   type MlWarmupFeature,
-  type MlWarmupSettings,
   hardwareWarmupRequired,
+  keepsMediaAutomatic,
   loadMlWarmupSettings,
   updateMlWarmupSettings,
   updateWarmupSelection,
 } from "../api/ml-warmup";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -26,47 +27,17 @@ const FEATURE_ROWS = [
 /** Installation-wide choices; mounted only for the owner and applied on restart. */
 export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
   const t = useT();
-  const [settings, setSettings] = useState<MlWarmupSettings | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { settings, error, saving, save } = useServerSetting({
+    load: loadMlWarmupSettings,
+    loadError: t("settings.general.mlWarmup.loadError"),
+    saveError: t("settings.general.mlWarmup.saveError"),
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    void loadMlWarmupSettings()
-      .then((next) => {
-        if (cancelled) return;
-        setSettings(next);
-        setError(null);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setError(
-          err instanceof Error
-            ? err.message
-            : t("settings.general.mlWarmup.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  const save = async (feature: MlWarmupFeature, enabled: boolean) => {
+  const toggle = (feature: MlWarmupFeature, enabled: boolean) => {
     if (!settings || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const selected = updateWarmupSelection(settings.features, feature, enabled);
-      setSettings(await updateMlWarmupSettings(selected));
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t("settings.general.mlWarmup.saveError"),
-      );
-    } finally {
-      setSaving(false);
-    }
+    const selected = updateWarmupSelection(settings.features, feature, enabled);
+    const keep = keepsMediaAutomatic(settings, feature);
+    void save(() => updateMlWarmupSettings(selected, keep));
   };
 
   const hardwareRequired = hardwareWarmupRequired(settings?.features ?? []);
@@ -91,17 +62,24 @@ export function MlWarmupSection({ children }: { children?: ReactNode } = {}) {
           <SettingsRow
             label={t(`settings.general.mlWarmup.${label}`)}
             description={
-              t(`settings.general.mlWarmup.${description}`) +
-              (required
-                ? " " + t("settings.general.mlWarmup.requiredBySelections")
-                : "")
+              <>
+                {t(`settings.general.mlWarmup.${description}`)}
+                {required
+                  ? " " + t("settings.general.mlWarmup.requiredBySelections")
+                  : null}
+                {settings?.automaticFeatures.includes(feature) ? (
+                  <span className="block">
+                    {t("settings.general.mlWarmup.mediaAutomatic")}
+                  </span>
+                ) : null}
+              </>
             }
           >
             <Switch
               aria-label={t(`settings.general.mlWarmup.${label}`)}
               checked={settings?.effectiveFeatures.includes(feature) ?? false}
               disabled={!settings || saving || settings.disabledByEnv || required}
-              onCheckedChange={(enabled) => void save(feature, enabled)}
+              onCheckedChange={(enabled) => toggle(feature, enabled)}
             />
           </SettingsRow>
         );

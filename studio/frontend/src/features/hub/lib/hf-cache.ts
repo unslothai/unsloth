@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ModelEntry, modelInfo } from "@huggingface/hub";
+import { modelInfo } from "@/lib/hf-hub-client";
+import type { ModelEntry } from "@huggingface/hub";
 
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";

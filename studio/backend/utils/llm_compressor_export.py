@@ -10,6 +10,7 @@ import shutil
 import sys
 from typing import Any, Dict
 
+from utils.mlx_repair import shell_line, uv_install_line
 from utils.transformers_version import (
     _VENV_LLMCOMPRESSOR_DIR,
     _llmcompressor_main_disabled,
@@ -79,9 +80,9 @@ def probe_llm_compressor_for_compressed_export() -> Dict[str, Any]:
         "consent_kind": consent_kind,
         "install_summary": install_summary,
         "workspace_install_command": (
-            f"{sys.executable} -m pip install '{spec}'"
+            shell_line([sys.executable, "-m", "pip", "install", spec])
             if has_pip
-            else f"uv pip install --python {sys.executable} '{spec}'"
+            else uv_install_line(spec)
         ),
         "shadow_path": _VENV_LLMCOMPRESSOR_DIR,
         "autoinstall_disabled": autoinstall_disabled,

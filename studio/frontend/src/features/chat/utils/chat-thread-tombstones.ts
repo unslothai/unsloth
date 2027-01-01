@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Reads accept both legacy plain strings and {id, deletedAt}. */
+/** Reads accept legacy plain strings and {id, deletedAt}. */
 
 interface Tombstone {
   id: string;
   deletedAt: number;
+  pending?: boolean;
 }
 
 const TOMBSTONES_KEY = "unsloth_chat_deleted_thread_ids";
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const TOMBSTONE_MAX_COUNT = 5000;
+const DELETE_REQUEST_MAX_MS = 2 * 60 * 1000;
 
 const deletedThreads = new Map<string, Tombstone>();
 
@@ -71,7 +73,7 @@ function persist(): void {
     const arr = Array.from(deletedThreads.values());
     localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(arr));
   } catch {
-    // ignore quota / serialization failures
+    // ignore quota errors
   }
 }
 
@@ -83,7 +85,7 @@ gc();
 const deletedListeners = new Set<(threadIds: string[], pairIds: string[]) => void>();
 
 export function markChatThreadDeleted(threadId: string): void {
-  deletedThreads.set(threadId, { id: threadId, deletedAt: nowMs() });
+  deletedThreads.set(threadId, { id: threadId, deletedAt: nowMs(), pending: true });
   gc();
   persist();
   for (const listener of deletedListeners) listener([threadId], []);
@@ -94,12 +96,12 @@ export function onChatThreadsDeleted(listener: (threadIds: string[], pairIds: st
   return () => deletedListeners.delete(listener);
 }
 
-/** `quiet` skips listeners, for a delete that can still fail and roll back. */
+/** `quiet` skips listeners, for deletes that can still fail and roll back. */
 export function markChatThreadsDeleted(threadIds: Iterable<string>, { quiet = false } = {}): void {
   const now = nowMs();
   const ids = [...threadIds];
   for (const id of ids) {
-    deletedThreads.set(id, { id, deletedAt: now });
+    deletedThreads.set(id, { id, deletedAt: now, pending: quiet || undefined });
   }
   gc();
   persist();
@@ -110,8 +112,15 @@ export function notifyChatThreadsDeleted(threadIds: string[], pairIds: string[])
   for (const listener of deletedListeners) listener(threadIds, pairIds);
 }
 
-export function isChatThreadDeleted(threadId: string): boolean {
-  return deletedThreads.has(threadId);
+export function isChatThreadDeleted(threadId: string, askedAt = 0): boolean {
+  const tombstone = deletedThreads.get(threadId);
+  if (!tombstone) return false;
+  return tombstone.deletedAt + (tombstone.pending ? DELETE_REQUEST_MAX_MS : 0) >= askedAt;
+}
+
+// Servers never list deleted chats.
+export function noteThreadsListed(threadIds: string[], askedAt: number): void {
+  removeChatThreadTombstones(threadIds.filter((id) => !isChatThreadDeleted(id, askedAt)));
 }
 
 export function removeChatThreadTombstones(threadIds: Iterable<string>): void {

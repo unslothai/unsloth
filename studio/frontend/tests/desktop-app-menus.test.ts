@@ -151,15 +151,12 @@ test("Close keeps the native close so Cmd+W still reaches the window's close han
 test("Open Folder makes the folder the working folder and reuses the project already there", () => {
   const openFolder = readSrc("features/chat/utils/open-folder-as-project.ts");
   const landing = readSrc("features/chat/chat-page.tsx");
-  assert.match(
-    openFolder,
-    /return await createChatProject\(\s*selected\.displayName,\s*selected\.token,\s*undefined,\s*\{ reuseExisting: true \},\s*\);/,
-  );
+  assert.match(openFolder, /return await projectForFolder\(selected\);/);
   assert.doesNotMatch(openFolder, /createLinkedFolder|markProjectSourcesPending|@\/features\/rag/);
   assert.doesNotMatch(openFolder, /deleteChatProject/);
   assert.match(landing, /hasProjectSourcesPending\(projectId\) \? "sources" : "chats"/);
   assert.match(landing, /<ProjectLanding\s+key=\{baseView\.projectId\}/);
-  assert.match(ROOT, /void openFolderAsProject\(\)\.then\(\(project\) => \{\s*if \(!project\) return;/);
+  assert.match(ROOT, /void openFolderAsProject\(pickFolder\)\.then\(\(project\) => \{\s*if \(!project\) return;/);
   assert.match(ROOT, /setActiveProjectId\(project\.id\);\s*void navigate\(\{ to: "\/chat", search: \{ project: project\.id \} \}\);/);
 });
 
@@ -206,7 +203,7 @@ test("Open Folder is disabled until the open in progress finishes", () => {
   const openFolder = readSrc("features/chat/utils/open-folder-as-project.ts");
   assert.match(openFolder, /if \(opening\) return null;\s*setOpening\(true\);/);
   assert.match(openFolder, /\} finally \{\s*setOpening\(false\);/);
-  assert.match(ROOT, /routeShortcutEnabled && pathLeasesSupported && !openingFolder/);
+  assert.match(ROOT, /routeShortcutEnabled && pickFolder && !openingFolder/);
   assert.doesNotMatch(ROOT, /ragUnavailable/);
 });
 

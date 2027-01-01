@@ -2015,6 +2015,8 @@ if [ -d "$SCRIPT_DIR/frontend/dist" ]; then
 fi
 [ ! -e "$_FRONTEND_BUILD_MARK" ] || _NEED_FRONTEND_BUILD=true
 fi  # end packaged/Tauri guard
+# A wheel brings the finished pages and no source: a build there can only fail.
+[ -d "$SCRIPT_DIR/frontend/src" ] || [ ! -f "$SCRIPT_DIR/frontend/dist/index.html" ] || _NEED_FRONTEND_BUILD=false
 
 # OXC validator needs node/npm whenever its dir exists, even if dist is current.
 _OXC_DIR="$SCRIPT_DIR/backend/core/data_recipe/oxc-validator"
@@ -3388,7 +3390,6 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 fi
 
-# Only the dependency pass runs _ensure_xpu_torch, which fixes a non-XPU torch on XPU installs.
 if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     _setup_xpu_torch_stale=false
     if command -v timeout >/dev/null 2>&1; then
@@ -3401,9 +3402,9 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
     if [ "$_setup_xpu_torch_stale" = true ]; then
         if [ "${_OFFLINE_FAST_PATH:-false}" = true ] || _uv_offline_requested; then
-            substep "installed PyTorch is not the XPU build this install chose but UV_OFFLINE is set -- left for the next online update"
+            substep "installed PyTorch is not the XPU build for this Intel GPU but UV_OFFLINE is set -- left for the next online update"
         else
-            substep "installed PyTorch is not the XPU build this install chose -- forcing dependency pass to repair..."
+            substep "installed PyTorch is not the XPU build for this Intel GPU -- forcing dependency pass to repair..."
             _SKIP_PYTHON_DEPS=false
         fi
     fi
@@ -3422,6 +3423,7 @@ else
             >/dev/null 2>&1 || true
     fi
     _hnsw_backfill || true
+    "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --add-missing-wheels || true
     "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --retry-security-floors || true
 fi
 _frontend_bg_reap
@@ -3773,7 +3775,7 @@ _setup_amd_smi_gpu_records() {
 }
 
 # Intel XPU. There is no vendor probe here like nvidia-smi / rocminfo -- Linux Intel support is
-# an explicit index pin, not autodetection -- so the installed runtime IS the signal. The local
+# decided by the dependency pass or an index pin -- so the installed runtime IS the signal. The local
 # label is read off disk first so a CPU-only host never pays for an `import torch`.
 _setup_torch_is_xpu=false
 _setup_xpu_ready=false
@@ -4182,7 +4184,7 @@ elif [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$(uname -m 2>/dev/null)" = "
     step "gpu" "Apple Silicon (Metal, unified memory)"
 else
     step "gpu" "none (chat-only / GGUF)" "$C_WARN"
-    substep "Training and GPU inference require an NVIDIA or AMD ROCm GPU."
+    substep "Training and GPU inference require an NVIDIA, AMD ROCm or Intel Arc GPU."
 fi
 
 _frontend_bg_reap
@@ -5371,6 +5373,9 @@ else
             : > "$WHISPER_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
         rm -f "$_WHISPER_LOG"
+    elif [ "$_WHISPER_STATUS" -eq 3 ] && [ ! -d "$WHISPER_CPP_DIR" ]; then
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
+        rm -f "$_WHISPER_LOG"
     elif [ "$_WHISPER_STATUS" -eq 3 ]; then
         step "whisper.cpp" "install busy; keeping existing runtime" "$C_WARN"
         rm -f "$_WHISPER_LOG"
@@ -5415,6 +5420,7 @@ PY
     fi
 fi
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"
@@ -5453,10 +5459,14 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
+    elif [ "$_AUDIO_CPP_STATUS" -eq 3 ] && [ ! -d "$AUDIO_CPP_DIR" ]; then
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
     elif [ "$_AUDIO_CPP_STATUS" -eq 3 ]; then
         step "audio.cpp" "install busy; keeping existing runtime" "$C_WARN"
+    elif grep -Fq "keeping the installed runtime" "$_AUDIO_CPP_LOG"; then
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "$C_WARN"
     else
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "$C_WARN"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "$C_WARN"
     fi
     rm -f "$_AUDIO_CPP_LOG"
 fi

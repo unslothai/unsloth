@@ -292,6 +292,7 @@ def remote_access_status(app_state) -> dict:
         "password_pending": password_pending,
         # Quick tunnels buffer streamed GETs until close (no header fixes it); Unsloth streams use POST.
         "streaming_supported": status["url"] is None,
+        "waiting_for_address": state == "starting" and bool(status.get("waiting_for_address")),
     }
 
 
@@ -336,12 +337,13 @@ def start_remote_access(app_state) -> dict:
     owner = "launch" if getattr(app_state, "remote_access_launch_managed", False) else "settings"
 
     def _start() -> None:
-        from cloudflare_tunnel import start_studio_tunnel
+        from cloudflare_tunnel import ADDRESS_WAIT, start_studio_tunnel
         url = start_studio_tunnel(
             port,
             managed_by = owner,
             admission = admission,
             origin_host = origin_host,
+            address_wait = ADDRESS_WAIT,
         )
         if url:
             logger.info("Secure link access via Cloudflare: %s", url)

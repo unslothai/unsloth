@@ -9,6 +9,8 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from .hub_reachability import only_looks
+
 MAX_PROBE_BYTES = 64 * 1024 * 1024
 TIMEOUT_SECONDS = 20.0
 
@@ -24,7 +26,7 @@ MAX_JSON_STRUCTURE = 1_000_000
 
 
 def _json_within(raw: Any) -> bool:
-    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings are counted too."""
+    """Whether raw is small enough for json.loads; counted on raw text, so nested JSON strings count too."""
     if isinstance(raw, str):
         raw = raw.encode("utf-8", "surrogatepass")
     if len(raw) > MAX_SAFETENSORS_HEADER_BYTES:
@@ -104,7 +106,6 @@ def read_local_checkpoint_header(path: str) -> Optional[dict]:
 
 
 def _hub_range_reader(url: str, headers: dict, deadline: float) -> ReadRange:
-    """Anything but a 206 of exactly the asked length raises."""
     from huggingface_hub.utils import get_session
 
     from .diffusion_compat import _interrupt_read, _iter_body, _ranged_stream
@@ -184,14 +185,16 @@ def read_hub_checkpoint_header(
     token: Optional[str] = None,
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
+    insist: bool = False,
 ) -> tuple:
-    """(header or None, exists); exists is False only on a definite 404."""
+    """(header or None, exists); exists: False = a definite 404, None = no answer. ``insist`` asks a slow Hub too."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import build_hf_headers
     except Exception:  # noqa: BLE001
         return None, None
     deadline = time.monotonic() + timeout_seconds
+    looks = only_looks.set(not insist)
     try:
         meta = get_hf_file_metadata(
             hf_hub_url(repo_id, filename, revision = revision),
@@ -200,6 +203,8 @@ def read_hub_checkpoint_header(
         )
     except Exception as exc:  # noqa: BLE001
         return None, (False if _is_not_found(exc) else None)
+    finally:
+        only_looks.reset(looks)
     size = getattr(meta, "size", None)
     if not size:
         return None, True
@@ -214,12 +219,22 @@ def read_hub_checkpoint_header(
         headers = dict(build_hf_headers(token = token))
     except Exception:  # noqa: BLE001
         return None, True
-    out = read_checkpoint_header(filename, _hub_range_reader(url, headers, deadline), int(size))
+    read = _hub_range_reader(url, headers, deadline)
+    broken: list = []
+
+    def watched(start: int, end: int) -> bytes:
+        try:
+            return read(start, end)
+        except Exception:
+            broken.append(start)
+            raise
+
+    out = read_checkpoint_header(filename, watched, int(size))
     if out is not None:
         _header_cache_put(etag, filename, int(size), out)
         out["size"] = int(size)
         out["commit"] = getattr(meta, "commit_hash", None)
-    return out, True
+    return out, (None if out is None and broken else True)
 
 
 # "0" makes every fresh process read a hosted header over the network again.

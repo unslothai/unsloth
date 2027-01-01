@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -420,4 +421,61 @@ test("a write from elsewhere the first poll already counted is read after this t
   server.value = { revision: 15, threads: { a: 8 } };
   await sync.poll();
   assert.equal(recovered, 1);
+});
+
+test("a session with more open chats than one request allows keeps syncing", async () => {
+  const route = readFileSync(
+    new URL("../../backend/routes/chat_history.py", import.meta.url),
+    "utf8",
+  );
+  const limit = Number(/^_REVISION_THREADS_MAX = (\d+)$/m.exec(route)?.[1]);
+  assert.ok(limit > 0);
+  const ids = Array.from({ length: 2 * limit + 1 }, (_, i) => `t${i}`);
+  ids[0] = "__proto__";
+  const revisions = new Map(ids.map((id) => [id, 1]));
+  let revision = 1;
+  const requests: string[][] = [];
+  let historyChanges = 0;
+  const recovered: string[] = [];
+  const sync = createRemoteHistorySync({
+    fetchRevision: async (asked) => {
+      requests.push([...asked]);
+      if (asked.length > limit) throw new Error("400");
+      return {
+        revision,
+        threads: Object.fromEntries(
+          asked.map((id) => [id, revisions.get(id) ?? 0]),
+        ),
+      };
+    },
+    onHistoryChanged: () => {
+      historyChanges += 1;
+    },
+    isVisible: () => true,
+  });
+  for (const id of ids) {
+    sync.watch({
+      threadId: () => id,
+      onThreadChanged: async () => {
+        recovered.push(id);
+        return true;
+      },
+    });
+  }
+  await sync.poll();
+  assert.deepEqual(requests.flat(), ids);
+  assert.deepEqual(
+    requests.map((asked) => asked.length),
+    [limit, limit, 1],
+  );
+
+  for (const id of [ids[0], ids[limit], ids[2 * limit]]) {
+    revision += 1;
+    revisions.set(id, revision);
+    await sync.poll();
+    assert.equal(recovered.at(-1), id);
+  }
+  await sync.poll();
+  assert.equal(recovered.length, 3);
+  assert.equal(historyChanges, 3);
 });

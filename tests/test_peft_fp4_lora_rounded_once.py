@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NVFP4 and MXFP4 bases under PEFT's LoRA forward (FastModel) and compiled grad-enabled matmul_lora:
-base + LoRA is rounded once, without saving a 16-bit dequantized weight for backward."""
+"""Base + LoRA is rounded once, with no 16-bit dequant saved."""
 
 import pytest
 import torch
@@ -213,6 +212,30 @@ def test_compiled_peft_fp4_rounds_once_and_saves_no_16bit_weight(kind):
     assert torch.equal(comp_y.detach(), eager_y.detach())
     for a, b in zip(comp_grads, eager_grads):
         torch.testing.assert_close(a, b, rtol = 2e-2, atol = 1e-4)
+
+
+@pytest.mark.parametrize("base_bias", [False, True])
+@pytest.mark.parametrize("kind", ["nvfp4", "mxfp4"])
+def test_tensor_parallel_shard_rounds_once_as_one_gpu(kind, base_bias):
+    from unsloth.models import tp_native as tp
+
+    maker = _make_nvfp4_base if kind == "nvfp4" else _make_mxfp4_base
+    base, dense = maker(base_bias = base_bias)
+    layer = _wrap_peft(base, dense)
+    g = torch.Generator().manual_seed(11)
+    x = torch.randn(2, M // 2, K, generator = g, dtype = BF16, requires_grad = True)
+    dy = torch.randn(2, M // 2, N, generator = g, dtype = BF16)
+    params = [p for p in layer.parameters() if p.requires_grad]
+    one = layer(x)
+    want = (one, *torch.autograd.grad(one, [x, *params], dy))
+    base.__dict__["_unsloth_tp_packed4"] = (kind, tp.COLWISE)
+    layer._unsloth_tp_style = tp.COLWISE
+    shard = tp._tp_projection_compute(layer, x)
+    got = (shard, *torch.autograd.grad(shard, [x, *params], dy))
+    assert all(torch.equal(a, b) for a, b in zip(got, want))
+    if not tp._TP_LORA_NO_COMPILED_ADDMM:
+        run = torch.compile(tp._tp_projection_compute, backend = "aot_eager", fullgraph = True)
+        assert torch.equal(run(layer, x), one)
 
 
 def test_compiled_grad_enabled_matmul_lora_nvfp4_rounds_once():

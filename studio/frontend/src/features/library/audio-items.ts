@@ -17,9 +17,16 @@ export function audioWorkflow(item: LibraryItem): LibraryAudioWorkflow | null {
 
 const MUSIC_MODES: Record<string, string> = { sfx: "Sound effect", edit: "Edit" };
 
+export const SPOKEN_ROLES: Record<string, string> = {
+  story: "Story",
+  talk: "Podcast",
+  long: "Reading",
+};
+
 export function audioDetail(item: LibraryItem): string | null {
   const audio = item.audio;
   if (!audio) return null;
+  if (audio.workflow === "speak") return SPOKEN_ROLES[audio.role ?? ""] ?? null;
   if (audio.workflow === "separate") return audio.role ? stemLabel(audio.role) : null;
   if (audio.workflow !== "music") return null;
   const kind = MUSIC_MODES[audio.role === "edit" ? "edit" : (audio.mode ?? "")] ?? "Song";

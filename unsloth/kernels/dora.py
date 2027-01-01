@@ -12,6 +12,14 @@ import torch
 import torch.nn.functional as F
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -288,7 +296,7 @@ def _cross_term_fp32(weight, lora_A_weight):
             return _cuda_cross_term(lora_A_weight, weight)
         try:
             return _cuda_cross_term(lora_A_weight, weight)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             if type(e).__module__.startswith("torch._dynamo"):
@@ -517,6 +525,7 @@ def _peek_cached_norm(
     return entry[5]
 
 
+@torch.no_grad()  # PEFT returns a Conv1D's transposed weight as a new Parameter, which requires grad
 def _cached_base_norm(weight, base_weight, scales):
     # Cached for a frozen base only: a trainable base can change without a version bump.
     if base_weight.requires_grad:
@@ -613,7 +622,7 @@ def _one_pass_norm(weight, lora_A_weight, lora_B_weight, base_weight, scaling, d
         weight = base_weight
     try:
         norm = _ROW_NORM(weight, lora_A_weight, lora_B_weight, scaling, dtype, nf4)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as e:
         _ROW_NORM = False
@@ -984,6 +993,7 @@ def patch_peft_dora_factored_norm():
         return False
     if getattr(forward, "_unsloth_factored_norm", False):
         return True
+    takes = getattr(forward, "_unsloth_takes_layer", None)
 
     @functools.wraps(forward)
     def dora_forward(
@@ -997,6 +1007,18 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        # Studio keeps the norm of a quantized image layer ready: below would unpack its weight at every call.
+        if takes is not None and takes(self, base_layer, base_result):
+            return forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         # Misaligned layers go eager without the copy op or in PEFT's fallback, unless a graph break is fatal.
         misaligned = (
             base_result is not None
@@ -1183,7 +1205,7 @@ def dora_scale_backward(
                     enable_fp_fusion = True,
                 )
             return out, part.sum(0)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             _scale_kernel_failed("scale backward", e)
@@ -1233,7 +1255,7 @@ def dora_scale_forward(
                     enable_fp_fusion = True,
                 )
             return Y.view(shape)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             _scale_kernel_failed("scale forward", e)
@@ -1264,7 +1286,7 @@ def dora_glu_forward(ez, gz, cg, cu):
                     ez, gz, cg.contiguous(), cu.contiguous(), h, M, N, bm, bn, enable_fp_fusion = True
                 )
             return h
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             _scale_kernel_failed("GLU forward", e)
@@ -1312,7 +1334,7 @@ def dora_glu_backward(
                     enable_fp_fusion = True,
                 )
             return h, dgz, dez, part_g.sum(0), part_u.sum(0)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             # A launch error is raised before the kernel writes, so the inputs are intact.

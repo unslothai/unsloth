@@ -163,7 +163,7 @@ export function getPresetOwnedParams(
     maxTokens: params.maxTokens,
     systemPrompt: params.systemPrompt ?? "",
     systemVariables: params.systemVariables ?? "",
-    // Older presets without seed must not read as modified.
+    // Older seedless presets must not read as modified.
     seed: params.seed ?? null,
   };
 }

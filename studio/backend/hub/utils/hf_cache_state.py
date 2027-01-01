@@ -6,13 +6,13 @@ from __future__ import annotations
 import errno
 import os
 import re
-import shutil
 import stat as stat_module
 import sys
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Optional
 
 from utils.checkpoint_config import mistral_release_config
+from utils.scan_listing import folder_entries, scan_resolve, scan_stat, tree_entries
 from utils.scan_memo import memoized
 
 
@@ -207,12 +207,12 @@ def resolve_destructive_case_matches(target: str, candidates: Iterable[str]) -> 
 
 def _blob_dir_is_partial(blobs_dir: Path) -> bool:
     try:
-        for blob in blobs_dir.iterdir():
-            if blob.is_file() and blob.name.endswith(INCOMPLETE_SUFFIX):
-                return True
+        return any(
+            blob.name.endswith(INCOMPLETE_SUFFIX) and blob.is_file()
+            for blob in folder_entries(blobs_dir)
+        )
     except OSError:
         return False
-    return False
 
 
 def blob_bytes_present(path: Path) -> int:
@@ -275,11 +275,11 @@ def _windows_allocated_size(path: Path) -> Optional[int]:
 def snapshot_selection_key(snapshot: Path) -> tuple[float, str]:
     """mtime alone can tie; every selector must break ties by path alike."""
     try:
-        mtime = snapshot.stat().st_mtime
+        mtime = scan_stat(snapshot).st_mtime
     except OSError:
         mtime = 0.0
     try:
-        return mtime, str(snapshot.resolve())
+        return mtime, str(scan_resolve(snapshot))
     except (OSError, RuntimeError, ValueError):
         return mtime, str(snapshot)
 
@@ -293,11 +293,9 @@ def latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
 def _latest_snapshot_dir(repo_dir: Path) -> Optional[Path]:
     snapshots_dir = repo_dir / "snapshots"
     try:
-        if not snapshots_dir.is_dir():
-            return None
-        snapshots = [entry for entry in snapshots_dir.iterdir() if entry.is_dir()]
-        if not snapshots:
-            return None
+        snapshots = [entry.path for entry in folder_entries(snapshots_dir) if entry.is_dir()]
+        if len(snapshots) < 2:
+            return snapshots[0] if snapshots else None
         return max(snapshots, key = snapshot_selection_key)
     except OSError:
         return None
@@ -375,10 +373,40 @@ def validated_repo_cache_path(
 _CACHE_REPO_TYPES = ("model", "dataset", "space")
 
 
+def _links_to_file(path: Path) -> list[Path]:
+    """The file links that lead from path to its file, the closest to the file first."""
+    links: list[Path] = []
+    hop = path
+    while len(links) < 40 and hop.name not in ("", ".."):
+        hop = hop.parent.resolve(strict = True) / hop.name
+        if not hop.is_symlink():
+            break
+        links.append(hop)
+        hop = hop.parent / os.readlink(hop)
+    return links[::-1]
+
+
+def _repo_blobs_of_stored_file(file: Path) -> list[Path]:
+    """Hub >= 1.32 lists the repo blobs that <cache>/blobs/<xx>/<hash> was stored for in <hash>.refs."""
+    store = file.parent.parent
+    if store.name.lower() != "blobs":
+        return []
+    try:
+        lines = file.with_name(f"{file.name}.refs").read_text(encoding = "utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    blobs = [store.parent / line for line in lines]
+    # An entry can outlive its link: a forced download, or a repo folder deleted by hand.
+    return sorted(blobs, key = lambda blob: not same_existing_path(blob, file))
+
+
 def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     """None means not the operator's cache (fail-open); candidates walk outward, not deepest-first."""
     try:
-        resolved = Path(path).expanduser().resolve(strict = True)
+        given = Path(path).expanduser()
+        resolved = given.resolve(strict = True)
+        # Hub >= 1.32 keeps files in <cache>/blobs: the links to one name its repo, else its .refs.
+        locations = (resolved, *_links_to_file(given), *_repo_blobs_of_stored_file(resolved))
     except (OSError, RuntimeError, ValueError):
         return None
     scan_errors: list = []
@@ -396,7 +424,7 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
         return resolved_roots
 
     fallback: Optional[tuple[str, str]] = None
-    for candidate in (resolved, *resolved.parents):
+    for candidate in (c for location in locations for c in (location, *location.parents)):
         name = candidate.name
         lowered = name.lower()
         for repo_type in _CACHE_REPO_TYPES:
@@ -412,9 +440,28 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     return fallback
 
 
+def _is_shared_blob_of_same_cache(path: Path, file: Path) -> bool:
+    """Hub >= 1.32: <cache>/models--org--repo/blobs/<etag> links to <cache>/blobs/<xx>/<hash>."""
+    links = _links_to_file(path)
+    return (
+        bool(links)
+        and re.fullmatch(r"[0-9a-f]{64}", file.name) is not None
+        and file.parent.name == file.name[:2]
+        and same_existing_path(links[0].parent.parent.parent / "blobs", file.parent.parent)
+    )
+
+
 def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optional[str]:
+    """Stricter than cached_repo_ref_for_path: a repo's link to a file the Hub did not put there names no model."""
     ref = cached_repo_ref_for_path(path)
     if ref is None or ref[1] != repo_type:
+        return None
+    try:
+        given = Path(path).expanduser()
+        file = given.resolve(strict = True)
+        if cached_repo_ref_for_path(file) != ref and not _is_shared_blob_of_same_cache(given, file):
+            return None
+    except (OSError, RuntimeError, ValueError):
         return None
     return ref[0]
 
@@ -522,12 +569,9 @@ def latest_snapshot_from_cache_path(
 def snapshot_has_broken_symlinks(snapshot: Path) -> bool:
     """Checks this snapshot's links only: shared blobs/ partials may belong to another revision."""
     try:
-        for entry in snapshot.rglob("*"):
-            if entry.is_symlink() and not entry.exists():
-                return True
+        return any(entry.is_broken_link() for entry in tree_entries(snapshot))
     except OSError:
         return False
-    return False
 
 
 def _repo_dir_has_broken_snapshot_symlinks(repo_dir: Path) -> bool:
@@ -716,12 +760,14 @@ def purge_repo_cache_dirs(
     *,
     root: Optional[Path] = None,
 ) -> bool:
+    from hub.utils.common_store import remove_repo_dir
+
     removed = False
     for entry in iter_destructive_repo_cache_dirs(repo_type, repo_id, root = root):
         try:
             if entry.is_symlink() or not entry.is_dir():
                 continue
-            shutil.rmtree(entry)
+            remove_repo_dir(entry)
             removed = True
         except FileNotFoundError:
             continue
@@ -730,10 +776,19 @@ def purge_repo_cache_dirs(
 
 def scoped_delete_root(repo_type: str, repo_id: str, cache_path: Optional[str]) -> Optional[Path]:
     """None means cache_path is outside every known cache; the caller should reject."""
+    from utils.account_context import is_owner_context
     from utils.hf_cache_settings import get_hf_cache_paths
+    from utils.paths.path_utils import is_network_or_device_path
+    from utils.paths.storage_roots import share_outside_account
 
     if not cache_path:
         return Path(get_hf_cache_paths().hub_cache).resolve(strict = False)
+    if (
+        not is_owner_context()
+        and is_network_or_device_path(cache_path)
+        and share_outside_account(cache_path, *hf_cache_roots())
+    ):
+        return None
     try:
         resolved = Path(cache_path).expanduser().resolve(strict = False)
     except (OSError, RuntimeError, ValueError):

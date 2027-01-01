@@ -18,7 +18,7 @@ export type ResolvedInventoryResource = {
   localRow: LocalInventoryRow | null;
 };
 
-function repoKey(value: string | null | undefined): string {
+export function repoKey(value: string | null | undefined): string {
   return value?.trim().toLowerCase() ?? "";
 }
 

@@ -857,7 +857,7 @@ def _hub_files(monkeypatch, files):
     hub = SimpleNamespace(tags = ["mlx"], library_name = None, pipeline_tag = None, siblings = siblings)
     info = SimpleNamespace(model_info = lambda *a, **k: hub if files else 1 / 0)
     monkeypatch.setattr("huggingface_hub.HfApi", lambda token = None: _TOKENS.append(token) or info)
-    monkeypatch.setattr("hub.utils.mlx_variants._HUB_SIBLINGS", {})  # the Hub's contents changed
+    monkeypatch.setattr("hub.utils.gguf._hub_listings", {})  # the Hub's contents changed
     for name in (
         "UNSLOTH_STUDIO_HUB_SOURCE",
         "TRANSFORMERS_OFFLINE",
@@ -1343,3 +1343,46 @@ def test_a_finder_file_does_not_veto_a_bootstrapped_folder(monkeypatch, tmp_path
     v.download_precision_folder(_REPO, "8-bit", None)
     (old / ".DS_Store").write_bytes(b"rewritten by Finder")
     assert v.cached_precision_folders(_REPO)["4-bit"] == old
+
+
+def test_an_update_check_asks_the_hub_once_for_a_repo(monkeypatch, tmp_path):
+    from hub.utils import mlx_variants
+
+    snapshot = _cached_repo(monkeypatch, tmp_path, _REPO, "")
+    _blob_cached(snapshot, _WEIGHTS)
+    monkeypatch.setattr(gguf_variants, "hf_upstream_siblings", lambda repo: [])
+    _hub_files(monkeypatch, {**_WEIGHTS, _SHARDS[1]: _C, "config.json": _C})
+
+    # The picker's order: the variants of the row, then the whole checkpoint.
+    before = len(_TOKENS)
+    asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO))
+    assert len(_TOKENS) == before + 1
+    assert asyncio.run(gguf_variants.checkpoint_update_response(_REPO, None)).update_available
+    assert len(_TOKENS) == before + 1
+
+    # Another credential gets its own answer.
+    assert mlx_variants.root_checkpoint_update_available(_REPO, "hf_other") is True
+    assert _TOKENS[before + 1 :] == ["hf_other"]
+
+
+def test_an_update_check_waits_out_a_rate_limit(monkeypatch, tmp_path):
+    snapshot = _cached_repo(monkeypatch, tmp_path, _REPO, "")
+    _blob_cached(snapshot, _WEIGHTS)
+    _hub_files(monkeypatch, _WEIGHTS)
+    asked = []
+
+    class _Limited(Exception):
+        response = SimpleNamespace(status_code = 429, headers = {"Retry-After": "30"})
+
+    def model_info(*_args, **_kwargs):
+        asked.append(1)
+        raise _Limited
+
+    monkeypatch.setattr(
+        "huggingface_hub.HfApi", lambda token = None: SimpleNamespace(model_info = model_info)
+    )
+    for _ in range(2):
+        with pytest.raises(gguf_variants.HTTPException, match = "did not answer") as limited:
+            asyncio.run(gguf_variants.checkpoint_update_response(_REPO, None))
+        assert limited.value.status_code == 503
+    assert len(asked) == 1

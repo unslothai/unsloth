@@ -64,6 +64,7 @@ def studio_embedder(monkeypatch):
         *,
         model_name = None,
         normalize = True,
+        prompt_tokens = None,
     ):
         return rag_embeddings.encode(texts, model_name = model_name, normalize = normalize), IDENTITY
 
@@ -530,23 +531,51 @@ def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimens
         np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
 
 
+@pytest.mark.parametrize(
+    "stored_in", ["repo", "shared", "moved", "outside", "loose", "other cache"]
+)
 def test_qwen_gguf_loaded_from_cache_supports_shortening(
-    qwen_gguf_proxy, studio_embedder, tmp_path
+    qwen_gguf_proxy, studio_embedder, tmp_path, stored_in
 ):
     from hub.utils import hf_cache_state
 
     _, backend = qwen_gguf_proxy
-    repo = tmp_path / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
+    cache = tmp_path / "hub"
+    repo = cache / "models--Qwen--Qwen3-Embedding-0.6B-GGUF"
     blob = repo / "blobs" / "weights"
     blob.parent.mkdir(parents = True)
-    blob.touch()
+    if stored_in == "repo":
+        blob.touch()
+    else:
+        # huggingface_hub >= 1.32: the repo blob links on to <cache>/blobs/<xx>/<hash>.
+        digest = "7e" * 32
+        stored = {
+            "shared": cache / "blobs" / "7e" / digest,
+            "moved": cache / "blobs" / "7e" / digest,
+            "outside": tmp_path / "another-model.gguf",
+            "loose": cache / "another-model.gguf",
+            "other cache": tmp_path / "hub2" / "blobs" / "7e" / digest,
+        }[stored_in]
+        if stored_in == "moved":
+            # The user keeps the shared folder on another disk.
+            (tmp_path / "disk").mkdir()
+            (cache / "blobs").symlink_to(tmp_path / "disk", target_is_directory = True)
+        stored.parent.mkdir(parents = True, exist_ok = True)
+        stored.touch()
+        blob.symlink_to(stored)
     snapshot = repo / "snapshots" / "revision" / "Qwen3-Embedding-0.6B-Q8_0.gguf"
     snapshot.parent.mkdir(parents = True)
     snapshot.symlink_to(blob)
-    studio_embedder.setattr(hf_cache_state, "hf_cache_roots", lambda scan_errors: [tmp_path])
+    studio_embedder.setattr(
+        hf_cache_state, "hf_cache_roots", lambda scan_errors = None: [cache, tmp_path / "hub2"]
+    )
     backend.hf_repo = None
     backend.model_identifier = backend.gguf_path = str(snapshot)
 
+    if stored_in not in ("repo", "shared", "moved"):
+        # Nothing shows that this file is the Qwen model.
+        assert _http_error({"input": "alpha", "dimensions": 128}).status_code == 400
+        return
     payload = _call({"input": ["alpha", "beta"], "dimensions": 128})
     assert [len(row["embedding"]) for row in payload["data"]] == [128, 128]
 
@@ -1153,7 +1182,7 @@ def _gguf(tmp_path, entries):
 
 
 def test_gguf_context_length_is_read_from_the_header(tmp_path):
-    from core.rag import embed_llama_server
+    from utils.models.gguf_metadata import read_gguf_arch_uint
 
     path = _gguf(
         tmp_path,
@@ -1164,8 +1193,8 @@ def test_gguf_context_length_is_read_from_the_header(tmp_path):
             ("bert.context_length", 10, 512),
         ],
     )
-    assert embed_llama_server._gguf_context_length(path) == 512
-    assert embed_llama_server._gguf_context_length(str(tmp_path / "missing.gguf")) is None
+    assert read_gguf_arch_uint(path, "context_length") == 512
+    assert read_gguf_arch_uint(str(tmp_path / "missing.gguf"), "context_length") is None
 
 
 def test_llama_max_tokens_comes_from_the_gguf_minus_its_special_tokens(tmp_path, monkeypatch):
@@ -1654,6 +1683,7 @@ def test_alias_match_pins_the_model_for_the_request(studio_embedder):
         *,
         model_name = None,
         normalize = True,
+        prompt_tokens = None,
     ):
         seen.append(model_name)
         return _vectors(texts), IDENTITY

@@ -38,7 +38,7 @@ pydantic==2.13.5
 pydantic-core==2.46.5
 pygments==2.21.0
 pyjwt==2.15.1
-pymupdf==1.27.2.3
+pymupdf==1.28.2
 pymupdf4llm==0.3.4
 pytest==9.1.1
 python-docx==1.2.0
@@ -58,6 +58,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.4
 urllib3==2.8.0
 usearch==2.26.6
+uvicorn==0.52.1
 hypothesis==6.167.1
 playwright==1.62.0
 selenium==4.48.0

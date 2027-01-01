@@ -37,7 +37,7 @@ def _backend(
     monkeypatch.setattr(diffusion, "_set_lora_fuse_status", lambda *a, **k: None)
     monkeypatch.setattr(diffusion, "_lora_weights_only_change", lambda *a, **k: False)
     monkeypatch.setattr(diffusion, "_lora_file_sigs", lambda d: ())
-    monkeypatch.setattr(diffusion, "restore_unfused_projections", lambda *a, **k: None)
+    monkeypatch.setattr(diffusion, "unfuse_qkv", lambda *a, **k: None)
     calls = []
     monkeypatch.setattr(
         diffusion, "invalidate_cfg_replica", lambda *a, **k: calls.append("replica")

@@ -9,12 +9,13 @@ import uuid
 from typing import Annotated, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.scheduled_tasks.schedule import InvalidSchedule, Schedule, next_run_after, parse_schedule
 from storage import scheduled_tasks_db as db
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 

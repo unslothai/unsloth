@@ -278,7 +278,7 @@ test("the Detailer control learns about a finished SAM 3 download without a relo
 test("an imported default ADetailer run does not keep geometry stored from an earlier run", () => {
   // An infotext carries no crop factor, guide size or max size.
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  assert.match(page, /setDetailerOptions\(\{ \.\.\.readDetailerOptions\(\), \.\.\.detail\.options \}\)/);
+  assert.match(page, /setDetailerOptionsState\(\{ \.\.\.readDetailerOptions\(\), \.\.\.detail\.options \}\)/);
   const stored = { ...DETAILER_DEFAULTS, cropFactor: 6, guideSize: 1536, maxSize: 2048, guideSizeFor: "crop_region" as const };
   const parsed = parseA1111Parameters(STUDIO_INFOTEXT);
   assert.ok(parsed);
@@ -313,11 +313,11 @@ test("the Detailer's own CFG sends the main negative prompt it inherits", () => 
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: " [SEP] bad teeth" }, 1), true);
   assert.equal(detailerEngagesNegative(true, true, { ...cfg, negativePrompt: "bad teeth [SEP] [SKIP]" }, 1), false);
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
-  const gate = page.indexOf("const negativeEngaged =");
+  const gate = page.indexOf("const negativeEngagedFor =");
   assert.ok(gate > page.indexOf("const detailerReady ="));
   assert.match(
     page.slice(gate, gate + 600),
-    /detailerEngagesNegative\(detailerOn, detailerReady, detailerOptions, negativeMinGuidance\)/,
+    /detailerEngagesNegative\(form\.detailerOn, detailerReady, form\.detailerOptions, negativeMinGuidance\)/,
   );
-  assert.match(page, /negative_prompt: negativeEngaged \? negativePrompt\.trim\(\) \|\| undefined : undefined/);
+  assert.match(page, /negative_prompt: negativeEngaged \? requestedNegative\(negativeChoice\) : undefined/);
 });

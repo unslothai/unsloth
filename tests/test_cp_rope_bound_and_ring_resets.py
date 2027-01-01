@@ -105,3 +105,25 @@ def test_ring_keeps_ascending_and_right_padded_positions():
     }
     _manager(0, backend = "ring")._prepare_inputs(inputs)
     assert inputs["shift_labels"].tolist() == [[2, 3, -100, -100]]
+
+
+def test_every_micro_batch_reads_a_position_row_that_stands_for_all():
+    manager = _manager(0)
+    whole = torch.arange(8)[None]
+    for positions in (whole, whole.expand(4, -1)):
+        state = {"positions": positions, "bound": None, "packed": None}
+        for start in (0, 2):
+            with manager.stage_scope(state, start, 2):
+                assert torch.equal(manager.full_position_ids, positions[:2])
+        assert manager.full_position_ids is None
+
+
+@pytest.mark.parametrize("given", [1, 4])
+def test_the_schedule_reads_one_position_row_for_every_row_of_a_micro_batch(given):
+    manager = _manager(1)
+    whole = torch.arange(8)[None]
+    ids = torch.ones(4, 8, dtype = torch.long)
+    batch = {"input_ids": ids, "labels": ids.clone(), "position_ids": whole.expand(given, -1)}
+    with manager.stage_batch(batch, 2):
+        assert torch.equal(manager.full_position_ids, whole.expand(2, -1))
+        assert torch.equal(batch["position_ids"], whole[:, 4:].expand(given, -1))

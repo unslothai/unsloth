@@ -92,12 +92,13 @@ def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
     return commands
 
 
-# Jobs running some of another job's test files, picked by .github/scripts/distributed_ci_plan.py.
 PLANNED = {
     "affected-cpu-tests": "distributed-cpu-tests",
     "affected-cp-floor-pins": "cp-floor-pins",
     "affected-core-repo-tests": "core-repo-tests",
     "record-core-repo-tests": "core-repo-tests",
+    "affected-pytest": "pytest",
+    "record-pytest": "pytest",
 }
 
 
@@ -244,6 +245,14 @@ BENIGN_TIMING = {
     ("test_video_batch_ltx25.py", "_wait_idle"),
     ("test_video_batch_resident_compile.py", "_wait"),
     ("test_video_batch_resident_compile.py", "_wait_ready"),
+    # CPU time, which stands still while descheduled.
+    (
+        "test_command_checks_grow_with_the_text.py",
+        "test_twice_the_text_is_not_four_times_the_work",
+    ),
+    ("test_web_page_footer.py", "test_a_huge_footer_takes_no_longer_than_the_same_text"),
+    ("test_tool_path_values.py", "test_long_scripts_stay_cheap"),
+    ("test_html_to_md_disclosure.py", "test_unterminated_noscript_starts_stay_linear"),
 }
 
 

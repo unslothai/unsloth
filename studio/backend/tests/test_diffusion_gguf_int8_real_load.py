@@ -308,7 +308,7 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
     _write_gguf(hub / name, model)
     model.save_pretrained(str(hub / "transformer"))
     weights = "transformer/diffusion_pytorch_model.safetensors"
-    files = {str(f.relative_to(hub)): f for f in hub.rglob("*") if f.is_file()}
+    files = {f.relative_to(hub).as_posix(): f for f in hub.rglob("*") if f.is_file()}
     assert weights in files
 
     class _Hub:
@@ -390,7 +390,7 @@ def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_i
             "unsloth/FLUX.2-klein-base-9B-GGUF",
             "black-forest-labs/FLUX.2-klein-base-9B",
             "flux-2-klein-base-9b",
-            False,
+            True,
         ),
         # the plan names the stock 9B as base of a KV repo, and the file need not say KV
         ("x/FLUX.2-klein-9B-KV-GGUF", "black-forest-labs/FLUX.2-klein-9B", "m", False),
@@ -863,3 +863,48 @@ def test_the_first_checks_run_once_without_the_lock_and_give_way(monkeypatch, ou
     assert ran == ["rotation", "product"] + ["rotation", "product", "product"]
     assert [level for level, _ in lines] == ["info" if outcome == "exact" else "warning"]
     assert {k: dict(v) for k, v in native._STATE.items() if isinstance(v, dict)} == before
+
+
+def test_a_training_run_that_starts_during_the_check_stops_it(monkeypatch):
+    from core.inference import diffusion_native_w8a8_cuda as native
+
+    _stand_in_for_the_checks(monkeypatch)
+    running, builds, engaged = [False], [], []
+    service = types.SimpleNamespace(is_training_active = lambda: running[0])
+    monkeypatch.setitem(
+        sys.modules, "core.training.training", types.SimpleNamespace(_training_backend = service)
+    )
+
+    def build(*_args):
+        builds.append(1)
+        running[0] = len(builds) == 1
+
+    monkeypatch.setattr(native, "_prebuild", build)
+    pipe, linear = _waiting_pipe()
+    thread = gi8.check_on_idle(
+        pipe,
+        None,
+        threading.Lock(),
+        renders = lambda: 1,
+        engaged = lambda: engaged.append(1),
+    )
+    thread.join(1.5)
+    assert thread.is_alive() and builds == [1] and not engaged
+    running[0] = False
+    thread.join(10)
+    assert not thread.is_alive() and engaged == [1] and getattr(linear, w8._MARK) == 1
+
+
+def test_a_card_without_the_kernels_stops_promising_them(monkeypatch):
+    _stand_in_for_the_checks(monkeypatch)
+    monkeypatch.setattr(w8, "_multiply_refusal", lambda index: "no INT8 kernels on this card")
+    pipe, linear = _waiting_pipe()
+    backend = d.DiffusionBackend()
+    entry = {"reason": gi8.FIRST_START_REASON}
+    backend._state = types.SimpleNamespace(
+        pipe = pipe, generation_count = 1, resolved = {"transformer_quant": entry}
+    )
+    backend._check_gguf_int8_on_idle(backend._state, None)
+    _wait_for_the_check()
+    assert entry["reason"] != gi8.FIRST_START_REASON
+    assert entry["reason"] == gi8.REFUSED_REASON and not getattr(linear, w8._MARK, 0)

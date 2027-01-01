@@ -145,25 +145,3 @@ export function audioModelsForTask(task: AudioTask): ModelOption[] {
   return AUDIO_MODEL_OPTIONS.filter(matches);
 }
 
-const CAPABILITY_LABEL: Record<
-  AudioTask | "music" | "clone" | "edit" | "convert" | "separate",
-  string
-> = {
-  music: "Music generation",
-  separate: "Source separation",
-  clone: "Voice cloning",
-  edit: "Speech editing",
-  convert: "Voice conversion",
-  tts: "Text-to-speech",
-  stt: "Speech-to-text",
-};
-
-export function audioCapabilityLine(
-  task: AudioTask | "music" | "clone" | "edit" | "convert" | "separate",
-  detail?: string | null,
-): string {
-  const base = CAPABILITY_LABEL[task];
-  // GGUF audio types are runtime-wide internal names, meaningless to users.
-  const shown = detail && AUDIO_CPP_AUDIO_TYPES.has(detail) ? "GGUF" : detail;
-  return shown ? `${base} · ${shown}` : base;
-}

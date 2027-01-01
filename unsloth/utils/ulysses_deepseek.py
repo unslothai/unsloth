@@ -13,6 +13,7 @@ import torch.nn.functional as F
 
 from ..device_type import DEVICE_TYPE_TORCH
 from .ulysses import _AllToAll
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DEEPSEEK_ULYSSES_ATTENTION_CLASSES",
@@ -419,7 +420,8 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     k_full = torch.cat(k_parts, dim = 1)  # [B, S, D]
     full_seq = k_full.shape[1]
 
-    weights = indexer.weights_proj(hidden_states.to(indexer.weights_proj.weight.dtype)).float()
+    scorer = getattr(indexer, "selector", indexer)  # transformers >= 5.28 moved the scoring there
+    weights = scorer.weights_proj(hidden_states.to(scorer.weights_proj.weight.dtype)).float()
     weights = weights * (indexer.n_heads**-0.5)
     # einsum, not matmul with k as [B, 1, D, S]: for B > 1 that broadcast copies the keys once per query row.
     k_f = k_full.float()
@@ -434,7 +436,7 @@ def _v32_global_topk(indexer, hidden_states, q_resid, position_embeddings, group
     for s in range(0, local_seq, chunk):
         e = min(local_seq, s + chunk)
         scores = torch.einsum("bchd,bsd->bchs", q[:, s:e].float(), k_f)
-        scores = F.relu(scores * indexer.softmax_scale)
+        scores = F.relu(scores * scorer.softmax_scale)
         index_scores = torch.matmul(weights[:, s:e].unsqueeze(-2), scores).squeeze(-2)  # [B, c, S]
         q_pos = torch.arange(q_start + s, q_start + e, device = hidden_states.device)
         causal = q_pos[:, None] >= k_idx[None, :]
@@ -547,7 +549,7 @@ def _sparse_mla_kernel(q, k, v, topk, scaling):
     # Unforced, a flex failure would run the zoo's torch fold, which needs far more memory than the chunked path.
     try:
         return sparse_gqa_attn(q, k, v, idx, scaling, backend = "flex").contiguous()
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         if q.is_cuda and torch.cuda.is_current_stream_capturing():

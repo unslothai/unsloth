@@ -142,8 +142,20 @@ def test_auto_and_a_page_lock_are_mapped_as_before(tmp_path, monkeypatch, asked)
     assert KEPT not in (backend.last_load_warning or "")
 
 
-def test_windows_without_the_commit_for_it_still_maps(tmp_path, monkeypatch):
+_PAGEFILES = pytest.mark.parametrize("growth_gb", [None, 0, 64])
+
+
+def _pagefile(monkeypatch, growth_gb):
+    state = (
+        None if growth_gb is None else llama_cpp_module._WindowsPagefile("system", growth_gb * 1024)
+    )
+    monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
+
+
+@_PAGEFILES
+def test_windows_without_the_commit_for_it_still_maps(tmp_path, monkeypatch, growth_gb):
     backend, gguf = _host(tmp_path, monkeypatch, igpu = False, avail_gb = 12, commit_gb = 13)
+    _pagefile(monkeypatch, growth_gb)
 
     cmd = _launch(backend, gguf, **MANUAL, load_mode = "none")["cmd"]
 
@@ -164,8 +176,11 @@ def test_the_cpu_replay_keeps_it_too(tmp_path, monkeypatch, free_gb):
     assert warning.count(KEPT) == 1 and "memory-mapped, so" not in warning, warning
 
 
+@_PAGEFILES
 @pytest.mark.parametrize("commit_gb, kept", [(64, True), (14, False)], ids = ["room", "short"])
-def test_the_cpu_replay_on_windows_needs_the_commit_for_it(tmp_path, monkeypatch, commit_gb, kept):
+def test_the_cpu_replay_on_windows_needs_the_commit_for_it(
+    tmp_path, monkeypatch, commit_gb, kept, growth_gb
+):
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -175,7 +190,7 @@ def test_the_cpu_replay_on_windows_needs_the_commit_for_it(tmp_path, monkeypatch
     monkeypatch.setattr(
         llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: commit_gb * 1024
     )
-    monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
+    _pagefile(monkeypatch, growth_gb)
 
     env: dict = {}
     replay, _cwd, note = backend._prepare_cpu_fallback_launch(
@@ -245,6 +260,8 @@ def test_amd_cards_keep_the_faster_path(tmp_path, names, argv, env, off):
     assert llama_cpp_module._vulkan_qsa_view_off(cmd, env, "qwen4exp", devices) is off
 
 
+# Counts the hand-overs of one plan.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_the_launch_hands_over_the_devices_it_already_read(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(

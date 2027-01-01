@@ -15,6 +15,7 @@ import { useIsAccountOwner } from "@/features/auth";
 import {
   BulkExportItems,
   CHAT_IMPORT_ACCEPT,
+  SIDEBAR_SECTIONS_IMPORTED_EVENT,
   type FineTuneFormat,
   type ImportSource,
   bulkExportConversationsByScope,
@@ -955,7 +956,10 @@ export function ImportExportTab() {
       <UnslothImportDialog
         open={unslothImportOpen}
         onOpenChange={setUnslothImportOpen}
-        onImported={(result) => void announceImport(result, "Unsloth")}
+        onImported={(result) => {
+          window.dispatchEvent(new Event(SIDEBAR_SECTIONS_IMPORTED_EVENT));
+          void announceImport(result, "Unsloth");
+        }}
       />
     </div>
   );

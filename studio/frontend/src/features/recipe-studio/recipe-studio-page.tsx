@@ -63,6 +63,7 @@ import { useRecipeRuntimeVisuals } from "./hooks/use-recipe-runtime-visuals";
 import { useRecipeStudioActions } from "./hooks/use-recipe-studio-actions";
 import { useRecipeStudioStore } from "./stores/recipe-studio";
 import type { RecipeNodeData } from "./types";
+import { withDraftNames } from "./utils/draft-names";
 import { getGraphWarnings } from "./utils/graph-warnings";
 import {
   FIT_VIEW_DURATION_MS,
@@ -70,7 +71,7 @@ import {
   FIT_VIEW_PADDING,
   getFitViewTargetNodes,
 } from "./utils/graph/fit-view";
-import { buildRecipePayload } from "./utils/payload";
+import { buildStudioPayload } from "./utils/payload";
 import type { RecipePayload } from "./utils/payload/types";
 import { buildDefaultSchemaTransform } from "./utils/processors";
 import { buildDialogOptions } from "./utils/recipe-studio-view";
@@ -80,6 +81,7 @@ const EDGE_TYPES: EdgeTypes = {
   canvas: DataEdge,
   semantic: RecipeGraphSemanticEdge,
 };
+const DEFAULT_EDGE_OPTIONS = { type: "canvas", data: { path: "smoothstep" } };
 const COMPLETE_ISLAND_VISIBLE_MS = 7_000;
 const TAB_SWITCH_FIT_DELAY_MS = 110;
 /** Max RAF frames (~333 ms) to wait for ResizeObserver to fill `node.measured` before fitView. */
@@ -119,6 +121,7 @@ export function RecipeStudioPage({
     auxNodePositions,
     llmAuxVisibility,
     configs,
+    nameDrafts,
     processors,
     sheetOpen,
     sheetView,
@@ -160,6 +163,7 @@ export function RecipeStudioPage({
       auxNodePositions: state.auxNodePositions,
       llmAuxVisibility: state.llmAuxVisibility,
       configs: state.configs,
+      nameDrafts: state.nameDrafts,
       processors: state.processors,
       sheetOpen: state.sheetOpen,
       sheetView: state.sheetView,
@@ -291,7 +295,9 @@ export function RecipeStudioPage({
   });
 
   const configList = useMemo(() => Object.values(configs), [configs]);
-  const config = activeConfigId ? configs[activeConfigId] : null;
+  const config = activeConfigId
+    ? withDraftNames(configs, nameDrafts)[activeConfigId]
+    : null;
   const dialogOptions = useMemo(
     () => buildDialogOptions(configList),
     [configList],
@@ -303,29 +309,32 @@ export function RecipeStudioPage({
 
   const payloadResult = useMemo(
     () =>
-      buildRecipePayload(
+      buildStudioPayload({
         configs,
+        nameDrafts,
         nodes,
         edges,
         processors,
         layoutDirection,
         auxNodePositions,
-      ),
-    [auxNodePositions, configs, edges, layoutDirection, nodes, processors],
+      }),
+    [
+      auxNodePositions,
+      configs,
+      edges,
+      layoutDirection,
+      nameDrafts,
+      nodes,
+      processors,
+    ],
   );
-  const getCurrentPayloadFromStore = useCallback((): RecipePayload => {
-    const state = useRecipeStudioStore.getState();
-    return buildRecipePayload(
-      state.configs,
-      state.nodes,
-      state.edges,
-      state.processors,
-      state.layoutDirection,
-      state.auxNodePositions,
-    ).payload;
-  }, []);
+  const getCurrentPayloadFromStore = useCallback(
+    (): RecipePayload => buildStudioPayload(useRecipeStudioStore.getState()).payload,
+    [],
+  );
   const {
     initialRecipeReady,
+    loadError,
     workflowName,
     setWorkflowName,
     saveLoading,
@@ -659,10 +668,7 @@ export function RecipeStudioPage({
         proOptions={{ hideAttribution: true }}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
-        defaultEdgeOptions={{
-          type: "canvas",
-          data: { path: "smoothstep" },
-        }}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={onConnect}
@@ -800,11 +806,13 @@ export function RecipeStudioPage({
     );
   } else {
     editorContent = (
-      <div className="flex h-full items-center justify-center px-6">
+      <div className="flex h-full w-full items-center justify-center px-6">
         <div className="rounded-2xl border border-border/70 bg-background/80 px-5 py-4 text-center shadow-border backdrop-blur-[1px]">
-          <p className="text-sm font-medium text-foreground">Loading recipe</p>
+          <p className="text-sm font-medium text-foreground">
+            {loadError ? "Could not open recipe" : "Loading recipe"}
+          </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Restoring the studio graph and saved settings.
+            {loadError ?? "Restoring the studio graph and saved settings."}
           </p>
         </div>
       </div>
@@ -852,7 +860,7 @@ export function RecipeStudioPage({
             className="flex min-h-0 w-full flex-1 rounded-t-none"
             ref={flowContainerRef}
           >
-            {activeView === "easy" ? (
+            {activeView === "easy" && !loadError ? (
               <GithubCrawlerEasyView
                 configs={configs}
                 rows={fullRows}
@@ -865,7 +873,7 @@ export function RecipeStudioPage({
                 runErrors={runErrors}
                 onSwitchToAdvanced={() => setActiveView("editor")}
               />
-            ) : activeView === "editor" ? (
+            ) : activeView !== "executions" ? (
               editorContent
             ) : (
               <ExecutionsView

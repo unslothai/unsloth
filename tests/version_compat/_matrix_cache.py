@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Every xdist worker needs the same matrix or the run aborts."""
+"""All xdist workers need the same matrix or the run aborts."""
 
 from __future__ import annotations
 

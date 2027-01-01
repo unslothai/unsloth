@@ -7,7 +7,7 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
-from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.chat_template_helpers import joined_to_partial, partial_joiner
 from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
@@ -19,6 +19,7 @@ import os
 import signal
 from loggers import get_logger
 from core.inference.inference_gate import holds_inference
+from core.inference.usage_cap import TokenLimitReached, meters_worker_reply
 from core.inference import pc_restart_guard
 from core.inference.engine_specs import is_managed_engine
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
@@ -457,6 +458,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
         "is_vision": model_info.get("is_vision", False),
+        "vision_needs_gpu": model_info.get("vision_needs_gpu", False),
         "is_lora": model_info.get("is_lora", False),
         "model_type": model_info.get("model_type"),
         "is_mlx": model_info.get("is_mlx", False),
@@ -481,8 +483,10 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "audio_family": model_info.get("audio_family"),
         "audio_options": model_info.get("audio_options"),
         "gguf_variant": model_info.get("gguf_variant"),
+        "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
+        "audio_tools": model_info.get("audio_tools"),
         "audio_reference_text": model_info.get("audio_reference_text"),
         "audio_required_inputs": model_info.get("audio_required_inputs"),
         "audio_clone": model_info.get("audio_clone"),
@@ -520,12 +524,18 @@ def _load_settings(sub_config: dict) -> dict:
     }
 
 
+def _delete_resume_dir(manifest) -> None:
+    import shutil
+    shutil.rmtree(manifest["dir"], ignore_errors = True)
+
+
 class InferenceOrchestrator:
     """Same API surface as InferenceBackend; all heavy ML work runs in a persistent subprocess."""
 
     _replies_read = 0
 
     _load_download_keys: Sequence[str] = ()
+    _held_resume: Optional[dict] = None
 
     def __init__(self):
         self._managed_engine = None
@@ -854,7 +864,11 @@ class InferenceOrchestrator:
                 return None
             request_id = str(uuid.uuid4())
             with self._send_order_lock:
-                from utils.hardware import get_visible_gpu_utilization, gpu_query
+                from utils.hardware import (
+                    device_free_vram_gb,
+                    get_visible_gpu_utilization,
+                    gpu_query,
+                )
 
                 live_free: dict[int, float] = {}
                 total_by_index: dict[int, float] = {}
@@ -864,10 +878,9 @@ class InferenceOrchestrator:
                     try:
                         index = int(device["index"])
                         total = float(device["vram_total_gb"])
-                        used = float(device["vram_used_gb"])
+                        live_free[index] = float(device_free_vram_gb(device))
                     except (KeyError, TypeError, ValueError):
                         continue
-                    live_free[index] = max(total - used, 0.0)
                     total_by_index[index] = total
                 if not live_free:
                     return None
@@ -927,6 +940,7 @@ class InferenceOrchestrator:
             self._stop_shutdown_drainer()
             self._proc = None
             pc_restart_guard.note_unload(self)
+            self.drop_held_kv()
             return True
 
         self._teardown_going_out()
@@ -988,6 +1002,7 @@ class InferenceOrchestrator:
         self._stop_ledger = None
         self._pending_teardowns = None
         self._reset_worker_scoped_state()
+        self.drop_held_kv()
         logger.info("Inference subprocess shut down")
         return True
 
@@ -1122,7 +1137,7 @@ class InferenceOrchestrator:
 
     @staticmethod
     def _free_vram_mib() -> Optional[dict[int, int]]:
-        from utils.hardware import get_visible_gpu_utilization
+        from utils.hardware import device_free_vram_gb, get_visible_gpu_utilization
         try:
             from utils.hardware import gpu_query
 
@@ -1132,9 +1147,7 @@ class InferenceOrchestrator:
                 devices = get_visible_gpu_utilization().get("devices", [])
             for device in devices:
                 index = int(device["index"])
-                total = float(device["vram_total_gb"])
-                used = float(device["vram_used_gb"])
-                result[index] = max(int((total - used) * 1024), 0)
+                result[index] = max(int(float(device_free_vram_gb(device)) * 1024), 0)
             return result or None
         except (KeyError, TypeError, ValueError, OverflowError):
             return None
@@ -1217,7 +1230,11 @@ class InferenceOrchestrator:
     @staticmethod
     def _describe_vram_shortfall(expected_free_gb: dict[int, float]) -> str:
         try:
-            from utils.hardware import get_visible_gpu_utilization, gpu_query
+            from utils.hardware import (
+                device_free_vram_gb,
+                get_visible_gpu_utilization,
+                gpu_query,
+            )
             with gpu_query.fresh_reads():
                 devices = get_visible_gpu_utilization().get("devices", [])
         except Exception:
@@ -1229,7 +1246,7 @@ class InferenceOrchestrator:
                 needed = expected_free_gb.get(index)
                 if needed is None:
                     continue
-                free = max(float(device["vram_total_gb"]) - float(device["vram_used_gb"]), 0.0)
+                free = float(device_free_vram_gb(device))
                 parts.append(
                     f"free {free:.1f} GiB of the {float(needed):.1f} GiB needed on cuda:{index}"
                 )
@@ -2428,8 +2445,13 @@ class InferenceOrchestrator:
                 sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
+                from core.inference.audio_cpp_server import runs_off_torch_gpu
+
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
+                sub_config["gguf_variant"] = (
+                    config.audio_cpp.exact_file or sub_config["gguf_variant"]
+                )
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
@@ -2441,6 +2463,8 @@ class InferenceOrchestrator:
             ):
                 # No card for CPU audio: multiple GPUs are rejected and the settle wait raises on a busy card.
                 resolved_gpu_ids, gpu_selection = None, {"selection_mode": "cpu_audio"}
+            elif audio_cpp_model and runs_off_torch_gpu():
+                resolved_gpu_ids, gpu_selection = None, {"selection_mode": "other_vendor_audio"}
             else:
                 resolved_gpu_ids, gpu_selection = prepare_gpu_selection(
                     gpu_ids,
@@ -3051,10 +3075,10 @@ class InferenceOrchestrator:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
         **options,
-    ) -> None:
+    ) -> Optional[Callable[[], None]]:
         """``device`` is the user's audio device preference (``auto``/``cpu``/``gpu``)."""
         from core.inference import stt_registry
-        stt_registry.load(model, engine, request_cancel_event, device = device, **options)
+        return stt_registry.load(model, engine, request_cancel_event, device = device, **options)
 
     def unload_stt_model(
         self,
@@ -3333,6 +3357,7 @@ class InferenceOrchestrator:
         turn_record = None,
         recalled_message_ids: Optional[set[int]] = None,
         recall_limited: bool = False,
+        branch_states: Optional[list] = None,
     ) -> dict:
         """Fit one prompt into the served window; never raises: a failed fit returns the request unchanged."""
         unchanged = {
@@ -3362,9 +3387,11 @@ class InferenceOrchestrator:
                 estimate_message_tokens,
                 messages_without_unpriced_media,
                 prompt_budget,
+                reply_lends,
                 retrieval_budget,
                 truncate_oldest_messages,
             )
+            from core.inference.earlier_recalls import room_line
             from core.inference.mcp_images import image_marker_parts
             from core.inference.llama_cpp import (
                 _archive_and_recall,
@@ -3467,6 +3494,7 @@ class InferenceOrchestrator:
                     context_policy = context_policy,
                     can_reset = can_reset,
                     compaction_headroom_ratio = compaction_headroom_ratio,
+                    branch_states = branch_states,
                 )
                 if replay_boundary
                 else (0, False, False)
@@ -3552,11 +3580,22 @@ class InferenceOrchestrator:
                 # A forged tool exchange is only safe when the request advertises the tool.
                 style = "tool" if recall_offered else "inline",
                 force_recall = bool(truncation.get("checkpoint_started", True)),
+                first_step = recall_offered and replay_boundary,
+                stays_within = room_line(
+                    prompt_budget(context_length, fit_max_tokens), compaction_headroom_ratio
+                )
+                - int(truncation.get("prompt_tokens_after") or 0),
+                lent = reply_lends(
+                    context_length,
+                    fit_max_tokens,
+                    int(truncation.get("prompt_tokens_after") or 0),
+                ),
                 # A rescued refusal may evict messages; archive them without recall.
                 recall_done = (recall_done and not released) or not truncation["fits"],
                 recall_budget_tokens = recall_budget,
                 count_tokens = _count,
                 cancel_check = lambda: bool(cancel_event is not None and cancel_event.is_set()),
+                background = True,
             )
             fitted = recall["conversation"]
             truncation = {**truncation, **recall["counts"]}
@@ -3717,12 +3756,27 @@ class InferenceOrchestrator:
                 logger.debug("MLX prompt cache save failed: %s", resp["error"])
             elif resp is not None:
                 manifest = resp.get("result")
+                held, self._held_resume = self._held_resume, None
+                if held is not None and (manifest or {}).get("dir") != held["dir"]:
+                    _delete_resume_dir(held)
             return manifest
         finally:
             self._gen_lock.release()
-            if not manifest and directory is not None:
-                import shutil
-                shutil.rmtree(directory, ignore_errors = True)
+            if directory is not None and (manifest or {}).get("dir") != str(directory):
+                _delete_resume_dir({"dir": directory})
+
+    def held_kv_bytes(self) -> int:
+        held = self._held_resume
+        total = 0
+        for slot in (held or {}).get("slots") or ():
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(os.path.join(held["dir"], slot["filename"]))
+        return total
+
+    def drop_held_kv(self) -> None:
+        held, self._held_resume = self._held_resume, None
+        if held is not None:
+            _delete_resume_dir(held)
 
     def restore_prompt_cache_for_resume(
         self,
@@ -3748,7 +3802,12 @@ class InferenceOrchestrator:
                 "timed out" if resp is None else resp["error"],
             )
             return 0
-        return int(resp.get("result") or 0)
+        restored = int(resp.get("result") or 0)
+        if restored:
+            self.drop_held_kv()
+            self._held_resume = dict(manifest)
+            manifest["slots"] = []
+        return restored
 
     def generate_completion(
         self,
@@ -3852,6 +3911,34 @@ class InferenceOrchestrator:
             thought_goes_on = thought_goes_on,
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
+
+    async def stream_managed_chat(
+        self,
+        *,
+        frequency_penalty: float = 0.0,
+        **kwargs,
+    ):
+        managed = self._managed_engine
+        if managed is None:
+            yield GenStreamError("Error: Inference subprocess is not running", public = True)
+            return
+        from .engine_transport import EngineHTTPError
+
+        join = partial_joiner(kwargs["messages"], kwargs.get("continue_final_message", False))
+        cumulative = ""
+        try:
+            async with contextlib.aclosing(
+                managed.stream(frequency_penalty = frequency_penalty, **kwargs)
+            ) as deltas:
+                async for delta in deltas:
+                    cumulative += delta
+                    yield join(cumulative) if join else cumulative
+        except (EngineHTTPError, TokenLimitReached):
+            raise
+        except Exception as exc:
+            yield GenStreamError(
+                str(exc), public = True, openai_param = getattr(exc, "openai_param", None)
+            )
 
     def generate_chat_batch(
         self,
@@ -4015,7 +4102,7 @@ class InferenceOrchestrator:
                 top_p = top_p,
                 top_k = top_k,
                 min_p = min_p,
-                max_new_tokens = notes_tokens or cut_replies.cap(max_new_tokens),
+                max_new_tokens = notes_tokens or cut_replies.cap(reply_cap),
                 repetition_penalty = repetition_penalty,
                 cancel_event = cancel_event,
                 tools = turn_tools,
@@ -4060,6 +4147,9 @@ class InferenceOrchestrator:
                     if isinstance(chunk, str):
                         last = chunk
                     yield chunk
+            except TokenLimitReached:
+                turn_stats["stats"] = {"finish_reason": "length"}
+                raise
             finally:
                 if close_stream:
                     close = getattr(stream, "close", None)
@@ -4087,12 +4177,19 @@ class InferenceOrchestrator:
                             turn.update(finish_reason = "length", thought_cut = True)
                     stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
-        initial = list(messages)
+        from core.inference.earlier_recalls import RECORD, EarlierRecalls, room_line
+        from core.inference.tool_loop_controller import restore_replayed_tool_results
+
+        _earlier = EarlierRecalls(
+            thread_id, restore_replayed_tool_results(messages), self.active_model_name
+        )
+        initial = list(_earlier.messages)
         if system_prompt:
             initial = [{"role": "system", "content": system_prompt}] + initial
 
         # Same profile as the renderer, so no tool is dropped over a marker this model ignores.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -4104,6 +4201,7 @@ class InferenceOrchestrator:
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
         from core.inference.context_window import (
+            estimate_messages_tokens_dense,
             goes_on_from_notes,
             local_fit_limits,
             prompt_budget,
@@ -4119,6 +4217,10 @@ class InferenceOrchestrator:
             else None,
             max_new_tokens,
             reasoning_prefilled,
+        )
+        # Without a cap transformers sizes the reply to the free room; MLX reads the window as no cap itself.
+        reply_cap = (
+            max_new_tokens if _model_info.get("is_mlx") or cut_replies.left is not None else None
         )
         _request_branch = list(initial)
         _request_ids = {id(message) for message in initial}
@@ -4171,36 +4273,40 @@ class InferenceOrchestrator:
                     asked = [id(m) for m in conversation[:index] if m.get("role") == "user"]
                     pinned = pinned | {id(message), *asked[-1:]}
                     break
-            result = self.compact_chat_context(
-                conversation,
-                tools = active_tools,
-                context_overflow = context_overflow,
-                context_policy = context_policy,
-                compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = percent,
-                max_tokens = max_new_tokens,
-                thread_id = thread_id,
-                cancel_event = cancel_event,
-                enable_thinking = enable_thinking,
-                reasoning_effort = reasoning_effort,
-                preserve_thinking = preserve_thinking,
-                continue_final_message = continue_final_message,
-                tool_loop = True,
-                anchor_ids = pinned,
-                replay_boundary = not _sticky_boundary_applied,
-                force_reset = compact_context and not _sticky_boundary_applied,
-                recovering_thought = recovering_thought,
-                recall_done = _conversation_recall_done,
-                request_branch = _request_branch,
-                live_branch = live_branch,
-                keeps_boundary = _loop_cut,
-                turn_record = _turn_record,
-                recalled_message_ids = _epoch_recall_ids,
-                recall_limited = _recall_released,
-                images = loop_images,
-                on_compacting = _compaction_reporter(perf_callback),
-                audios = loop_audios,
-            )
+            with _earlier.left_out(
+                conversation, lambda rows: _count_prompt(rows, active_tools) or 0
+            ):
+                result = self.compact_chat_context(
+                    conversation,
+                    tools = active_tools,
+                    context_overflow = context_overflow,
+                    context_policy = context_policy,
+                    compaction_headroom_ratio = compaction_headroom_ratio,
+                    compaction_percent = percent,
+                    max_tokens = max_new_tokens,
+                    thread_id = thread_id,
+                    cancel_event = cancel_event,
+                    enable_thinking = enable_thinking,
+                    reasoning_effort = reasoning_effort,
+                    preserve_thinking = preserve_thinking,
+                    continue_final_message = continue_final_message,
+                    tool_loop = True,
+                    anchor_ids = pinned,
+                    replay_boundary = not _sticky_boundary_applied,
+                    force_reset = compact_context and not _sticky_boundary_applied,
+                    recovering_thought = recovering_thought,
+                    recall_done = _conversation_recall_done,
+                    request_branch = _request_branch,
+                    live_branch = live_branch,
+                    keeps_boundary = _loop_cut,
+                    turn_record = _turn_record,
+                    recalled_message_ids = _epoch_recall_ids,
+                    recall_limited = _recall_released,
+                    branch_states = _earlier.states,
+                    images = loop_images,
+                    on_compacting = _compaction_reporter(perf_callback),
+                    audios = loop_audios,
+                )
             if result.get("thoughts_off"):
                 preserve_thinking = False
             for gone in reversed(result.get("dropped_audio") or ()):
@@ -4223,8 +4329,54 @@ class InferenceOrchestrator:
                     # Inline recall rewrites the user's own turn, which no reset may drop.
                     if message.get("role") != "user":
                         _epoch_recall_ids.add(id(message))
+            _place_earlier_recalls(result, active_tools, percent)
             result["stand_ins"] = [m for m in result["messages"] if _turn_record.owns(m)]
             return result
+
+        def _place_earlier_recalls(result: dict, active_tools: list, percent) -> None:
+            fits = next((e for e in result.get("events") or () if "fits" in e), {})
+            tokens = None
+            if fits.get("checkpoint_started"):
+                shorter = _earlier.drop(result["messages"], (_request_branch,))
+                if shorter is not result["messages"]:
+                    result["messages"] = shorter
+                    tokens = _count_prompt(shorter, active_tools)
+            if _earlier.held:
+                size = [None]
+
+                def leaves_room(whole: list) -> bool:
+                    size[0] = _count_prompt(whole, active_tools) if _fits else 0
+                    if size[0] is None and fits.get("prompt_tokens_after"):
+                        # Pictures and audio are priced by the fit alone.
+                        held = [message for _, message in _earlier.held]
+                        size[0] = fits["prompt_tokens_after"] + estimate_messages_tokens_dense(held)
+                    line = prompt_budget(
+                        *local_fit_limits(
+                            int(_model_info.get("context_length") or 0), max_new_tokens, percent
+                        )
+                    )
+                    if not _earlier.matched:
+                        line = room_line(line, compaction_headroom_ratio)
+                    return size[0] is not None and size[0] <= line
+
+                settled = _earlier.settle(
+                    result["messages"],
+                    (_request_branch,),
+                    leaves_room,
+                    own = bool(fits)
+                    and (
+                        not fits.get("fits")
+                        or bool(fits.get("checkpoint_started"))
+                        or bool(result.get("recalled"))
+                    ),
+                )
+                if settled is not result["messages"]:
+                    result["messages"], tokens = settled, size[0]
+            if fits:
+                if tokens:
+                    fits["prompt_tokens_after"] = tokens
+                if _earlier.left:
+                    fits[RECORD] = dict(_earlier.left)
 
         def _count_prompt(conversation: list, active_tools: list) -> Optional[int]:
             if loop_images or loop_audios:
@@ -4340,6 +4492,8 @@ class InferenceOrchestrator:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,
@@ -4379,6 +4533,7 @@ class InferenceOrchestrator:
             count_text = _count_text if _counts else None,
         )
 
+    @meters_worker_reply
     def generate_with_adapter_control(
         self,
         use_adapter: Optional[Union[bool, str]] = None,
@@ -4410,6 +4565,7 @@ class InferenceOrchestrator:
             if callable(close):
                 close()
 
+    @meters_worker_reply
     @holds_inference
     def _generate_inner(
         self,
@@ -4893,6 +5049,8 @@ class InferenceOrchestrator:
                             entry = self.models.get(expected_model)
                             if entry is not None:
                                 entry.update(resp["audio_runtime"])
+                                if entry.get("audio_cpu"):
+                                    entry.pop("audio_memory_warning", None)
 
                         if rtype == "audio_done":
                             if cancel_event is not None and cancel_event.is_set():
@@ -4982,6 +5140,7 @@ class InferenceOrchestrator:
             extra_audio_arrays = extra_audio_arrays,
         )
 
+    @functools.partial(meters_worker_reply, in_pieces = True)
     @holds_inference
     def generate_audio_input_response(
         self,

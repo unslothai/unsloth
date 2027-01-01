@@ -113,6 +113,8 @@ runs:
       shell: bash
       env:
         UNSLOTH_ZOO_REF: ${{ inputs.unsloth-zoo-ref }}
+        GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+        GIT_HTTP_LOW_SPEED_TIME: '60'
       run: |
         set -euxo pipefail
         # A commit SHA ref is rejected by `clone --branch`.

@@ -21,7 +21,7 @@ from core.inference.llama_cpp import (
     LlamaCppBackend,
 )
 from core.inference.tensor_fallback import TensorSplitRefused
-from utils.hardware import hardware as hw
+from utils.hardware import hardware as hw, nvidia
 
 MiB = 1024 * 1024
 GIB = 1024**3
@@ -137,6 +137,7 @@ def _apply_os(
     monkeypatch.setattr(hw.sys, "platform", platform_name)
     monkeypatch.setattr(hw.platform, "system", lambda: system_name)
     monkeypatch.setattr(hw, "IS_ROCM", is_rocm)
+    monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
     if platform_name == "linux" and not hasattr(os, "uname"):
         uname = types.SimpleNamespace(machine = "x86_64", release = "6.8.0")
         monkeypatch.setattr(os, "uname", lambda: uname, raising = False)
@@ -877,6 +878,8 @@ class TestEveryDeviceUncoveredDownstream:
         assert cmd[cmd.index("--fit") + 1] == "on"
         assert _visibility(env) == {}
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_cuda_host_with_no_gpu_does_not_reprobe(self, tmp_path, monkeypatch, probe_env):
         _apply_os(monkeypatch, "linux", is_rocm = False)
         torch = _fake_torch([], vendor = "nvidia")
@@ -1524,6 +1527,8 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
 
         return _shortfall
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_discrete_survivor_waives_the_refusal(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []
@@ -1544,6 +1549,8 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         _cmd, env = launches[0]
         assert _visibility(env) == {"ROCR_VISIBLE_DEVICES": "0", "CUDA_VISIBLE_DEVICES": "0"}
 
+    # Counts the questions of one plan.
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_a_surviving_apu_still_warns(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []
@@ -1562,6 +1569,7 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         assert launches, "the oversized APU load never reached the child"
         assert "only about 8 GB" in (capture["backend"].last_load_warning or "")
 
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_the_forced_cpu_host_still_warns(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []

@@ -13,6 +13,8 @@ import threading
 
 import torch
 
+from .._triton_dual_issue import affected_arch, enabled
+
 __all__ = ["MATRIX_OPS", "arch", "check", "function", "library"]
 
 MATRIX_OPS = r"""
@@ -226,6 +228,9 @@ def function(kernels, key, index, name, source, defines):
                 f"-DGFX={12 if name_of_arch.startswith('gfx12') else 11}",
                 *(f"-D{macro}={int(value)}" for macro, value in defines.items()),
             ]
+            if enabled() and affected_arch(name_of_arch):
+                # Disables dual issue, which can read stale registers here (see _triton_dual_issue).
+                options += ["-mllvm", "-amdgpu-enable-vopd=0"]
             data = _build(source, options)
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
             check(

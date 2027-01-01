@@ -69,7 +69,7 @@ test("every deleteCachedModel behind an impact dialog passes the listed copies",
   const read = (path: string) =>
     readFileSync(new URL(`../src/features/${path}`, import.meta.url), "utf8");
   for (const [path, calls] of [
-    ["model-picker/components/model-selector/pickers.tsx", 9],
+    ["model-picker/components/model-selector/pickers.tsx", 6],
     ["hub/catalog/models-catalog-rows.tsx", 1],
     ["hub/catalog/gguf-download-card.tsx", 1],
     ["hub/catalog/local-on-device-card.tsx", 1],
@@ -79,4 +79,39 @@ test("every deleteCachedModel behind an impact dialog passes the listed copies",
     const passed = read(path).match(/false,\s*(together|listedDependents\(\w+\)),\s*\)/g);
     assert.equal(passed?.length, calls, path);
   }
+});
+
+test("a file in the user's own folder and an unreadable folder are both named", () => {
+  const { DeleteImpactSummary } = loadWithStubs<{
+    DeleteImpactSummary: (props: { impact: unknown }) => unknown;
+  }>(new URL("../src/features/hub/catalog/delete-impact.tsx", import.meta.url), {
+    react: {},
+    "react/jsx-runtime": stubJsxRuntime(),
+    "@/features/hub/lib/format": { formatBytes: String },
+    "@/i18n": {
+      useT: () => (key: string, values?: object) =>
+        `${key.split(".").at(-1)}:${Object.values(values ?? {}).join()}`,
+    },
+    "../inventory": {},
+    "../stores/hf-token-store": {},
+  });
+  const said = (impact: object) =>
+    JSON.stringify(
+      DeleteImpactSummary({
+        impact: {
+          repo_id: "Org/Base",
+          reclaimed_bytes: 1,
+          retained_companions: [],
+          freeable_companions: [],
+          blocked_by: [],
+          ...impact,
+        },
+      }),
+    );
+  const blocked = said({ blocked_by: ["my.gguf"], own_files_blocking: ["my.gguf"] });
+  assert.match(blocked, /blocked:my\.gguf/);
+  assert.match(blocked, /ownFiles:my\.gguf/);
+  assert.doesNotMatch(said({ blocked_by: ["Org/Quant"] }), /ownFiles/);
+  assert.match(said({ unread_folders: ["D:/models"] }), /unread:D:\/models/);
+  assert.doesNotMatch(said({}), /unread/);
 });

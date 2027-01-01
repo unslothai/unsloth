@@ -23,6 +23,7 @@ _MODEL_LOAD_UNQUANTIZED = "unquantized"
 # `prequantized_{sorted unique widths joined by _}bit`; the {4} case keeps v1 markers valid.
 _MODEL_LOAD_PREQUANTIZED_4BIT = "prequantized_4bit"
 _MODEL_LOAD_RUNTIME_4BIT = "runtime_4bit"
+_MODEL_LOAD_GGUF_PACKED = "gguf_packed"
 _PREQUANTIZED_MODE_RE = re.compile(r"prequantized_(?:1[0-6]|[1-9])(?:_(?:1[0-6]|[1-9])){0,7}bit")
 _REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _COMMIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -85,10 +86,16 @@ _DATASET_METADATA_FILENAMES = frozenset(
 
 
 def initialize_resource_provenance(config: dict[str, Any]) -> None:
-    config[RESOURCE_PROVENANCE_KEY] = {
-        "version": RESOURCE_PROVENANCE_VERSION,
-        "status": "pending",
-    }
+    marker = {"version": RESOURCE_PROVENANCE_VERSION, "status": "pending"}
+    if config.get("resume_from_checkpoint"):
+        # Pins were just checked, so a resume that dies while loading can be resumed again.
+        exact = config.get("require_exact_resume_resources")
+        if exact or config.get("require_exact_model_resource"):
+            marker["model_status"] = _ATTESTED
+            marker["model_load_mode"] = config.get("resume_model_load_mode")
+        if exact or config.get("require_exact_dataset_resource"):
+            marker["dataset_status"] = _ATTESTED
+    config[RESOURCE_PROVENANCE_KEY] = marker
 
 
 class ExactResumeResourcesUnavailable(ValueError):
@@ -318,6 +325,35 @@ def exact_model_snapshot_path(path_value: Any, repo_id: Any) -> Optional[str]:
     if not same_existing_path(resolved, requested) or not _snapshot_has_model_weights(resolved):
         return None
     return str(resolved)
+
+
+def exact_gguf_snapshot_path(gguf_file: Any, repo_id: Any) -> Optional[str]:
+    repo_id = _normalized_repo_id(repo_id)
+    if repo_id is None or not isinstance(gguf_file, str) or not gguf_file.strip():
+        return None
+    # Not resolved: a snapshot's GGUF is a symlink to an extensionless blob.
+    path = Path(os.path.abspath(Path(gguf_file).expanduser()))
+    if path.suffix.lower() != ".gguf":
+        return None
+
+    from hub.utils.hf_cache_state import latest_snapshot_from_cache_path, same_existing_path
+    from utils.models.model_config import colocated_split_shards
+
+    for parent in path.parents:
+        if parent.parent.name != "snapshots":
+            continue
+        relative = path.relative_to(parent).as_posix()
+        validated = latest_snapshot_from_cache_path(str(parent), "model", repo_id, (relative,))
+        if validated is None or not same_existing_path(Path(validated), parent):
+            return None
+        snapshot = Path(validated)
+        shards, complete = colocated_split_shards(snapshot.joinpath(*relative.split("/")))
+        if not complete or not shards:
+            return None
+        if any(_resolved_model_snapshot_file(snapshot, shard) is None for shard in shards):
+            return None
+        return str(snapshot)
+    return None
 
 
 def exact_model_snapshot_for_commit(repo_id: Any, commit: Any) -> Optional[str]:
@@ -587,6 +623,14 @@ def _loaded_model_is_4bit(model: Any) -> bool:
     return False
 
 
+def _cpu_loaded_16bit_instead(model: Any) -> bool:
+    """On a CPU, Unsloth answers a 4-bit request with 16-bit weights when they fit in RAM."""
+    return any(
+        isinstance(_object_value(current, "_unsloth_cpu_4bit_skipped"), str)
+        for current in _loaded_model_objects(model)
+    )
+
+
 def _loaded_model_refs(model: Any) -> set[tuple[str, str]]:
     refs: set[tuple[str, str]] = set()
     for current in _loaded_model_objects(model):
@@ -628,6 +672,11 @@ def attest_loaded_model(
     if selected_repo is None:
         from utils.utils import canonical_model_repo_id
         selected_repo = canonical_model_repo_id(str(config.get("model_name") or ""))
+    if config.get("gguf_file"):
+        snapshot = exact_gguf_snapshot_path(config["gguf_file"], selected_repo)
+        if snapshot is None:
+            return None, None, None, "model_gguf_unattested"
+        return _normalized_repo_id(selected_repo), snapshot, _MODEL_LOAD_GGUF_PACKED, None
     direct = exact_model_snapshot_path(
         load_target,
         selected_repo,
@@ -667,7 +716,7 @@ def streamed_dataset_revision(config: dict[str, Any]) -> Optional[str]:
 
 
 def _dataset_reason(config: dict[str, Any]) -> str:
-    if config.get("dataset_streaming"):
+    if config.get("dataset_streaming") and not config.get("local_datasets"):
         return "dataset_streaming_unattested"
     if config.get("s3_config") or config.get("dataset_source") == "s3":
         return "dataset_s3_mutable"
@@ -686,11 +735,12 @@ def build_worker_provenance_event(
     model_load_in_4bit: bool,
     dataset_loaded_from_exact_snapshot: bool,
 ) -> dict[str, Any]:
+    cpu_4bit_skipped = model_load_in_4bit and _cpu_loaded_16bit_instead(model)
     model_repo_id, model_snapshot, model_load_mode, model_reason = attest_loaded_model(
         config,
         model,
         load_target = model_load_target,
-        load_in_4bit = model_load_in_4bit,
+        load_in_4bit = model_load_in_4bit and not cpu_4bit_skipped,
     )
 
     dataset_snapshot = None
@@ -714,6 +764,7 @@ def build_worker_provenance_event(
             "repo_id": model_repo_id,
             "snapshot_path": model_snapshot,
             "load_mode": model_load_mode,
+            **({"cpu_4bit_skipped": True} if cpu_4bit_skipped else {}),
         },
         "dataset": {
             "status": _ATTESTED if dataset_snapshot or dataset_revision else _INCOMPLETE,
@@ -760,10 +811,24 @@ def normalize_worker_provenance_event(
     model_repo_id = _normalized_repo_id(model_event.get("repo_id"))
     model_snapshot = None
     model_load_mode = None
-    if (
+    load_mode_updates: dict[str, Any] = {}
+    model_attested = (
         event.get("version") == RESOURCE_PROVENANCE_VERSION
         and model_event.get("status") == _ATTESTED
-    ):
+    )
+    if model_attested and config.get("gguf_file"):
+        # Check this process's own GGUF, never a path the worker names.
+        pinned = exact_gguf_snapshot_path(config["gguf_file"], model_repo_id)
+        event_snapshot = model_event.get("snapshot_path")
+        if (
+            pinned is not None
+            and model_event.get("load_mode") == _MODEL_LOAD_GGUF_PACKED
+            and isinstance(event_snapshot, str)
+            and os.path.realpath(event_snapshot) == os.path.realpath(pinned)
+        ):
+            model_snapshot = pinned
+            model_load_mode = _MODEL_LOAD_GGUF_PACKED
+    elif model_attested:
         model_snapshot = exact_model_snapshot_path(
             model_event.get("snapshot_path"),
             model_repo_id,
@@ -786,8 +851,16 @@ def normalize_worker_provenance_event(
                     if load_in_4bit and not snapshot_widths:
                         model_load_mode = _MODEL_LOAD_RUNTIME_4BIT
                 elif event_load_mode == _MODEL_LOAD_UNQUANTIZED:
-                    if not load_in_4bit and not snapshot_widths:
+                    cpu_loaded_16bit = (
+                        load_in_4bit
+                        and model_event.get("cpu_4bit_skipped") is True
+                        and config.get("device_backend") == "cpu"
+                    )
+                    if (cpu_loaded_16bit or not load_in_4bit) and not snapshot_widths:
                         model_load_mode = _MODEL_LOAD_UNQUANTIZED
+                        if cpu_loaded_16bit:
+                            # The run keeps what it trained on, so a resume loads the same weights.
+                            load_mode_updates["load_in_4bit"] = False
             if model_load_mode is None:
                 model_snapshot = None
     if model_snapshot is None:
@@ -815,6 +888,7 @@ def normalize_worker_provenance_event(
 
     complete = model_snapshot is not None and dataset_attested
     return {
+        **load_mode_updates,
         "actual_model_repo_id": model_repo_id,
         "model_snapshot_path": model_snapshot,
         "dataset_snapshot_path": dataset_snapshot,
@@ -843,6 +917,8 @@ def validate_exact_model_pin(config: dict[str, Any]) -> str:
     stored_load_mode = config.get("resume_model_load_mode")
     if stored_load_mode is None and isinstance(marker, dict):
         stored_load_mode = marker.get("model_load_mode")
+    if stored_load_mode == _MODEL_LOAD_GGUF_PACKED:
+        return _validate_exact_gguf_pin(config)
     load_in_4bit = bool(config.get("load_in_4bit"))
     expected_widths = _prequantized_mode_widths(stored_load_mode)
     if expected_widths is not None:
@@ -887,6 +963,24 @@ def validate_exact_model_pin(config: dict[str, Any]) -> str:
     return model_snapshot
 
 
+def _validate_exact_gguf_pin(config: dict[str, Any]) -> str:
+    model_repo_id = config.get("actual_model_repo_id")
+    if model_repo_id is None:
+        from utils.utils import canonical_model_repo_id
+        model_repo_id = canonical_model_repo_id(str(config.get("model_name") or ""))
+    snapshot = exact_gguf_snapshot_path(config.get("gguf_file"), model_repo_id)
+    stored = config.get("model_snapshot_path")
+    if (
+        snapshot is None
+        or not isinstance(stored, str)
+        or os.path.realpath(stored) != os.path.realpath(snapshot)
+    ):
+        raise ExactResumeResourcesUnavailable(
+            "The exact GGUF this run was trained on is no longer available."
+        )
+    return snapshot
+
+
 def validate_exact_dataset_pin(config: dict[str, Any]) -> Optional[str]:
     """The dataset snapshot to pin, or None for a stream, which is pinned by its commit instead."""
     if config.get("dataset_streaming"):
@@ -925,7 +1019,53 @@ def _provenance_awaiting_attestation(marker: dict[str, Any], config: dict[str, A
     return True
 
 
+_LEGACY_GGUF_MODEL_REASONS = frozenset({"model_snapshot_unattested", "model_event_invalid"})
+
+
+def with_gguf_run_attestation(config: dict[str, Any]) -> dict[str, Any]:
+    marker = config.get(RESOURCE_PROVENANCE_KEY)
+    gguf_file = config.get("gguf_file")
+    if (
+        not gguf_file
+        or not isinstance(marker, dict)
+        or marker.get("version") != RESOURCE_PROVENANCE_VERSION
+        or marker.get("status") != "incomplete"
+        or marker.get("model_status") == _ATTESTED
+    ):
+        return config
+    reasons = _normalized_reasons(marker.get("reasons"))
+    # Anything but a dataset reason counts, so a failed attestation stays refused.
+    model_reasons = {reason for reason in reasons if not reason.startswith("dataset_")}
+    if "model_snapshot_unattested" not in model_reasons or (
+        not model_reasons <= _LEGACY_GGUF_MODEL_REASONS
+    ):
+        return config
+
+    from utils.paths import is_local_path
+    from utils.utils import canonical_model_repo_id
+
+    model_name = str(config.get("model_name") or "")
+    if is_local_path(model_name):
+        return config
+    repo_id = _normalized_repo_id(canonical_model_repo_id(model_name))
+    snapshot = exact_gguf_snapshot_path(gguf_file, repo_id)
+    if snapshot is None:
+        return config
+    return {
+        **config,
+        "actual_model_repo_id": repo_id,
+        "model_snapshot_path": snapshot,
+        RESOURCE_PROVENANCE_KEY: {
+            **marker,
+            "model_status": _ATTESTED,
+            "model_load_mode": _MODEL_LOAD_GGUF_PACKED,
+            "reasons": [reason for reason in reasons if reason not in model_reasons],
+        },
+    }
+
+
 def exact_resume_resource_requirements(config: dict[str, Any]) -> tuple[bool, bool]:
+    config = with_gguf_run_attestation(config)
     marker = config.get(RESOURCE_PROVENANCE_KEY)
     if marker is None:
         return False, False

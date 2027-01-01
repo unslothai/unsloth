@@ -361,7 +361,7 @@ test("a read does not repaint over a write issued while it was in the air", () =
 test("Manual with automatic layers still shows the budget", () => {
   assert.match(
     pageSource.replace(/\s+/g, " "),
-    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow showMoeReserve=\{!isManual\} \/> \)\}/,
+    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow showMoeReserve=\{plannedGpuMemoryMode\(mode, gpuLayers, config\.selectedGpuIds\) === "auto"\} \/> \)\}/,
   );
 });
 

@@ -55,10 +55,12 @@ from core.inference import (
     hub_replay,
     mlx_diffusion_convert as convert,
 )
+from core.inference.mlx_diffusion_copies import link_from_another_copy
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
+from utils.hf_cache_settings import carry_media_hub_cache
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 
 logger = get_logger(__name__)
@@ -85,7 +87,7 @@ _INT8_PREVERIFY_ROWS = 256
 
 
 class MlxCancelled(Exception):
-    """Raised in the mflux step callback to stop at the next step."""
+    """Raised at a weight slice or denoising step when Studio cancels the operation."""
 
 
 def clear_exception_locals(exc: Optional[BaseException]) -> None:
@@ -225,11 +227,11 @@ def text_encoder_resident_bytes(
     return int(bf16_bytes * (bits + _TE_GROUP_OVERHEAD_BITS) / 16) + int(retained_bytes)
 
 
-def working_set_bytes(ram_bytes: Optional[int] = None) -> int:
+def working_set_bytes(ram_bytes: Optional[int] = None, *, allow_import: bool = True) -> int:
     """Metal's recommendedMaxWorkingSetSize: what one process can keep resident before macOS pages it."""
     try:
         from utils.hardware.hardware import _metal_recommended_working_set_bytes
-        recommended = int(_metal_recommended_working_set_bytes() or 0)
+        recommended = int(_metal_recommended_working_set_bytes(allow_import = allow_import) or 0)
     except Exception:  # noqa: BLE001 -- unreadable: estimate from RAM below
         recommended = 0
     if recommended > 0:
@@ -642,6 +644,52 @@ def adapter_has_lokr(path: str) -> bool:
     return any(key.rsplit(".", 1)[-1] in _LOKR_SUFFIXES for key in _adapter_keys(path))
 
 
+def _plain_lora_name(name: str) -> str:
+    from core.inference.diffusion_lora import native_lora_key
+    from core.inference.diffusion_lora_files import _strip
+
+    name = _strip(native_lora_key(name, "z-image")).replace(".default.", ".")
+    name = name.replace(".attention.out.", ".attention.to_out.0.")
+    name = re.sub(r"\.lora(?:_A|\.down)(?=\.|$)", ".lora_down", name)
+    name = re.sub(r"\.lora(?:_B|\.up)(?=\.|$)", ".lora_up", name)
+    return re.sub(r"(\.lora_(?:down|up))$", r"\1.weight", name)
+
+
+def with_published_names(targets: list[Any], keys: list[str]) -> list[Any]:
+    """mflux skips a layer spelled in a way it does not list: add the spellings of this file that it lacks."""
+    import dataclasses
+
+    fields = ("possible_up_patterns", "possible_down_patterns", "possible_alpha_patterns")
+    names = {
+        re.sub(r"((?:layers|refiner)[._])\d+", r"\1{block}", key, count = 1): None for key in keys
+    }
+    known, filled = set(), set()
+    for target in targets:
+        for field in fields:
+            for pattern in getattr(target, field):
+                spellings = {pattern, pattern.removesuffix(".weight")}
+                known |= spellings
+                if not names.keys().isdisjoint(spellings):
+                    filled.add((target.model_path, field))
+    missing: dict[str, str] = {}
+    for name in names:
+        if name not in known:
+            missing.setdefault(_plain_lora_name(name.replace("{block}", "0")), name)
+    if not missing:
+        return targets
+    out = []
+    for target in targets:
+        added = {}
+        for field in fields:
+            have = getattr(target, field)
+            if (target.model_path, field) not in filled:
+                plain = dict.fromkeys(_plain_lora_name(p.replace("{block}", "0")) for p in have)
+                have = have + [missing[name] for name in plain if name in missing]
+            added[field] = have
+        out.append(dataclasses.replace(target, **added))
+    return out
+
+
 def _lycoris_names(stem: str) -> list[str]:
     """Includes the lycoris__ spelling, which mflux's Flux mapping reads."""
     if stem.startswith("lora_unet_"):
@@ -819,13 +867,24 @@ class MfluxRuntime:
     """The only code that imports mlx / mflux; tests replace it through backend.runtime_factory."""
 
     def build(
-        self, model_path: str, *, model_config: str, precision: str, te_bits: Optional[int]
+        self,
+        model_path: str,
+        *,
+        model_config: str,
+        precision: str,
+        te_bits: Optional[int],
+        cancel_event: Optional[threading.Event] = None,
     ) -> Any:
         import mlx.core as mx
         import mlx.nn as nn
         from mflux.models.common.config.model_config import ModelConfig
         from mflux.models.z_image import ZImage
 
+        def check_cancelled() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise MlxCancelled("cancelled")
+
+        check_cancelled()
         config = getattr(ModelConfig, model_config.replace("-", "_"))()
         model = ZImage(
             model_config = config,
@@ -833,6 +892,7 @@ class MfluxRuntime:
             quantize = None,
             compute_precision = mx.float16 if precision == "float16" else None,
         )
+        check_cancelled()
         if te_bits:
             _quantize_text_encoder(nn, model.text_encoder, te_bits)
         # Materialize in slices so peak memory stays near the quantized size, not the bf16 checkpoint.
@@ -841,7 +901,9 @@ class MfluxRuntime:
         for component in (model.transformer, model.vae, model.text_encoder):
             arrays = [a for _name, a in tree_flatten(component.parameters())]
             for start in range(0, len(arrays), 32):
+                check_cancelled()
                 mx.eval(arrays[start : start + 32])
+        check_cancelled()
         mx.eval(model.parameters())
         model._unsloth_te_bits = te_bits
         try:  # mflux without this module cannot rebuild the encoder, so never release it
@@ -860,7 +922,7 @@ class MfluxRuntime:
         if not snapshot or getattr(model, "text_encoder", None) is None:
             return False
         path = Path(snapshot)
-        if not path.exists():
+        if not path.exists() and not link_from_another_copy(path):
             tmp = path.with_name(path.name + ".partial.safetensors")
             try:
                 mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
@@ -931,6 +993,7 @@ class MfluxRuntime:
     def apply_loras(self, model: Any, loras: list[tuple[str, float]]) -> None:
         """LoRAs stay unbaked, since baking requantizes; [] restores the base layers."""
         import mlx.core as mx
+        from core.inference.diffusion_lora import _check_native_lora
         from mflux.models.common.lora.mapping.lora_loader import LoRALoader
         from mflux.models.z_image.weights.z_image_lora_mapping import ZImageLoRAMapping
 
@@ -950,13 +1013,18 @@ class MfluxRuntime:
                     for path, _scale in loras:
                         check_lokr_adapter(path, mapping)
                     stack.enter_context(exact_lokr_width(LoKrLinear, nn.QuantizedLinear))
-                LoRALoader.load_and_apply_lora(
-                    lora_mapping = mapping,
-                    transformer = model.transformer,
-                    lora_paths = [path for path, _scale in loras],
-                    lora_scales = [float(scale) for _path, scale in loras],
-                    bake_lora = False,
-                )
+                for path, scale in loras:
+                    keys = _adapter_keys(path)
+                    _check_native_lora(
+                        dict.fromkeys(keys, {}), "z-image", Path(path).name, engine = "MLX"
+                    )
+                    LoRALoader.load_and_apply_lora(
+                        lora_mapping = with_published_names(mapping, keys),
+                        transformer = model.transformer,
+                        lora_paths = [path],
+                        lora_scales = [float(scale)],
+                        bake_lora = False,
+                    )
             mx.eval(model.transformer.parameters())
         except BaseException:
             self.strip_loras(model)
@@ -1157,6 +1225,7 @@ class _MlxState:
     gguf_path: Optional[str] = None
     hf_token: Optional[str] = None
     loras: tuple = ()
+    lora_files: dict = field(default_factory = dict)
     load_lora_specs: tuple[tuple[str, float], ...] = ()
     int8_prefill: dict = field(default_factory = dict)
     int8_scope: Optional[Callable] = None
@@ -1389,7 +1458,9 @@ def resolve_variant_base(
 ) -> str:
     """Same base as the diffusers loader: trusted base_model tag, variant name, default; cache-only: recorded first."""
     if local_files_only or (_offline_cache_enabled() and hub_reachability.offline_mode()):
-        return _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        from core.inference.diffusion_compat import klein_base_for_pick
+        base = _cached_variant_base(repo_id, fam, gguf_filename, fallback)
+        return klein_base_for_pick(fam, base, repo_id, gguf_filename, allow_network = False)
     if Path(repo_id).expanduser().exists():
         named = _named_mlx_base(fam, repo_id, gguf_filename)
         if named:
@@ -1568,8 +1639,9 @@ class MlxDiffusionBackend:
         gpu_ids: Optional[list[int]] = None,
         gpu_ordinal: Optional[int] = None,
         allow_oversized_load: bool = False,
-        # Accepted and ignored: MLX has no Studio INT8 attention kernel.
+        # Accepted and ignored: MLX has no Studio INT8 attention kernel and merges no LoRA for speed.
         int8_attention: Optional[str] = None,
+        lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
         **_ignored: Any,
     ) -> dict[str, Any]:
@@ -1615,7 +1687,7 @@ class MlxDiffusionBackend:
                 repo_id = repo_id, base_repo = base, fetch_repo = _companion_mirror(base)
             )
             worker = account_thread(
-                target = hub_replay.carry(self._run_load),
+                target = carry_media_hub_cache(hub_replay.carry(self._run_load)),
                 kwargs = dict(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -1782,7 +1854,10 @@ class MlxDiffusionBackend:
                 model_config = model_config,
                 precision = precision,
                 te_bits = te_bits,
+                cancel_event = _cancel_event,
             )
+            if _cancel_event.is_set():
+                return
             runtime.cache_text_encodings(model)
             timings["build_s"] = round(time.perf_counter() - t2, 3)
             t3 = time.perf_counter()
@@ -1957,6 +2032,9 @@ class MlxDiffusionBackend:
         allow_oversized: bool = False,
         # Interface parity with the other engines; a Hires fix request is refused.
         hires: Any = None,
+        live_preview: Optional[bool] = None,  # noqa: ARG002
+        mask_blur: Optional[int] = None,  # noqa: ARG002
+        extending: bool = False,  # noqa: ARG002
     ) -> dict[str, Any]:
         if hires is not None:
             raise ValueError("Hires fix is not available on the MLX engine.")
@@ -2018,9 +2096,15 @@ class MlxDiffusionBackend:
                 self._active_generate_account = current_account_id()
                 self._gen = _MlxGen(total_steps = steps * batch)
             try:
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                make_room_for_render(w * h, cancel)
                 runtime = self._rt()
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None
+                if negative_prompt is None and cfg and cfg > 1.0:
+                    from core.inference.diffusion import _default_negative_prompt
+                    negative_prompt = _default_negative_prompt(state)
                 images = []
                 seeds_out = []
                 per_image: list[dict[str, float]] = []
@@ -2150,14 +2234,22 @@ class MlxDiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         desired = tuple((r.path, float(r.weight)) for r in resolved)
-        if desired == state.loras:
+        paths = [path for path, _weight in desired]
+        replaced = diffusion_lora.replaced_files(state.lora_files, paths)
+        if desired == state.loras and not replaced:
             return
-        state.loras = ()
+        state.loras, state.lora_files = (), {}
+        files = {p: s for p in paths if (s := diffusion_lora.file_stamp(p)) is not None}
         try:
             runtime.apply_loras(state.model, list(desired))
         except Exception as exc:  # noqa: BLE001 -- surface as a clean 400; the base layers are restored
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
-        state.loras = desired
+        try:
+            diffusion_lora.refuse_rewritten(files)
+        except diffusion_lora.LoraSelectionError:
+            runtime.apply_loras(state.model, [])
+            raise
+        state.loras, state.lora_files = desired, files
 
     def generate_progress(self) -> dict[str, Any]:
         gen = self._gen
@@ -2243,7 +2335,7 @@ class MlxDiffusionBackend:
                 # Barrier: on return the cancelled generation has released the model.
                 with self._generate_lock:
                     pass
-                # A build cannot be interrupted, and callers treat this return as "memory is free".
+                # Wait for the active build slice and cleanup before reporting memory free.
                 if worker is not None and worker is not threading.current_thread():
                     worker.join()
                 with self._lock:
@@ -2293,9 +2385,13 @@ class MlxDiffusionBackend:
         from core.inference.diffusion_lora import lora_unavailable_reason
         from hub.utils.gguf import extract_quant_token
 
+        from .diffusion import file_generation_defaults
+
         conditioning = conditioning_capabilities(state.family, ["txt2img"])
         conditioning["reference_resolutions"] = []
         conditioning["notes"] = []
+        from core.inference.diffusion import _default_negative_prompt
+
         try:
             guided = bool(self._rt().supports_guidance(state.model))
         except Exception:  # noqa: BLE001
@@ -2314,6 +2410,7 @@ class MlxDiffusionBackend:
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
             "gguf_variant": extract_quant_token(state.gguf_filename),
+            **file_generation_defaults(state),
             "cpu_offload": False,
             "offload_policy": "none",
             # Decided per generation; this is the last one's.
@@ -2343,6 +2440,10 @@ class MlxDiffusionBackend:
             "supports_negative_prompt": guided,
             # CFG, and with it the negative prompt, engages only above guidance 1.
             "negative_prompt_min_guidance": 1.0 if guided else None,
+            "default_negative_prompt": _default_negative_prompt(state) if guided else None,
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": guided,
             "supports_live_preview": False,
             "prompt_hint": state.family.prompt_hint,

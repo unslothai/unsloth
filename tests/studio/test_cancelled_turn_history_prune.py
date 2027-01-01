@@ -104,7 +104,7 @@ def _send_path_slice() -> str:
     prelude = (
         "export async function buildSendPathOutbound(messages: any, isExternalRequest: boolean) {\n"
         "  const supportsStudioToolsForThisTurn = false, studioLocalCodeTools: string[] = [];\n"
-        "  const sandboxSessionId = undefined;\n"
+        "  const sandboxSessionId = undefined, projectFolder = undefined;\n"
         # An ordinary chat: prepareCharacterRun (stubbed in HARNESS) answers null.
         "  const resolvedThreadId = undefined, runConfig = undefined;\n"
         "  const characterTurn = null, speakerModelMeta = undefined;\n"
@@ -112,7 +112,7 @@ def _send_path_slice() -> str:
         "  const providerCompactionTargetConnectionKey = null;\n"
         "  const toExternalBackendProviderType = (providerType: any) => providerType;\n"
         "  const runtime: any = { models: [] }, params: any = {};\n"
-        "  const queuedRunSettings = undefined, continuation = undefined;\n"
+        "  const queuedRunSettings = undefined, continuation = undefined, carriedTurn = undefined;\n"
         "  const isServedByLlamaCpp = (_: any) => false;\n"
         "  const previousAudioTurn = (..._: any[]): any => undefined;\n"
         # The provider-dependent flag is covered by external-preserve-thinking.test.ts.

@@ -11,6 +11,7 @@ import {
   recordRecentDictation,
   requestSttDownload,
   resolveModelDictationLanguage,
+  type SttDevice,
   sttModelVariant,
   useSettingsDialogStore,
   useVoiceSettingsStore,
@@ -76,7 +77,7 @@ interface ChatAudioUploadSnapshot extends ChatAudioUploadFence {
   /** quant of a package folder model, pinned with it */
   ggufVariant: string | null;
   language: string;
-  device: "auto" | "cpu";
+  device: SttDevice;
   chatId: string | undefined;
 }
 
@@ -235,7 +236,12 @@ export function useChatAudioUpload({
           return;
         }
         try {
-          const status = await fetchSttStatus(undefined, targetModel, signal);
+          const status = await fetchSttStatus(
+            undefined,
+            targetModel,
+            signal,
+            target.engine,
+          );
           // status tracks rows; a pinned quant is ready only when its own files are
           const quantDownloaded = await sttQuantDownloaded(
             targetModel,

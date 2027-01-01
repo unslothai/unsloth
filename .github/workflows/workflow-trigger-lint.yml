@@ -1,4 +1,4 @@
-# Refuses pull_request_target and cache keys shared by PR and publish workflows (fork poisoning); never add a paths filter.
+# Fork-poisoning lint. Never add a paths filter.
 
 name: Workflow trigger lint
 
@@ -15,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   workflow-trigger-lint:
     name: workflow-trigger lint (pull_request_target / cache-poisoning)
@@ -22,7 +26,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true
@@ -60,7 +64,7 @@ jobs:
       - name: Backend still runs on the oldest interpreter the matrix claims
         run: python3 scripts/lint_backend_python_floor.py
 
-      # No security gates here: apt shellcheck needs a weaker harden-runner policy.
+      # No security gates here: apt shellcheck needs a laxer harden-runner policy.
       - name: Workflow guard suites
         run: |
           PYTHONPATH=tests/_shared python3 -m pytest -q -n 4 -p libyaml_safe_load \
@@ -74,6 +78,7 @@ jobs:
             tests/studio/test_agent_guides_verdicts.py \
             tests/studio/test_agent_guides_openclaw_node.py \
             tests/studio/test_apt_steps_are_bounded.py \
+            tests/studio/test_git_downloads_give_up_when_stalled.py \
             tests/studio/test_backend_ci_matrix.py \
             tests/studio/test_backend_ci_parallel_isolation.py \
             tests/studio/test_cache_budget_discipline.py \
@@ -138,6 +143,7 @@ jobs:
             tests/studio/test_windows_small_checks_stay_on_their_image.py \
             tests/studio/test_windows_installer_paths_cover_inputs.py \
             tests/studio/test_windows_sac_probe.py \
+            tests/studio/test_windows_bundled_job_phases.py \
             tests/studio/test_windows_ui_lanes_are_isolated.py \
             tests/studio/test_workflow_guards_run_unfiltered.py \
             tests/studio/test_wsl_shortcut_script_is_valid_powershell.py \
@@ -152,14 +158,14 @@ jobs:
             --ignore=tests/security/test_inherited_custom_dtype_is_neutralized.py
 
 
-  # Suites that import torch; --ignore them above.
+  # These import torch; --ignore them above.
   security-regression-suites:
     name: security suites (torch-dependent)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true

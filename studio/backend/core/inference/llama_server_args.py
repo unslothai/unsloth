@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -48,6 +49,8 @@ CTX_CHECKPOINT_HOST_BUDGET_FRACTION = 0.05
 CTX_CHECKPOINT_HOST_BUDGET_FLOOR_BYTES = 1024**3
 # Zero forces a full prompt re-ingest after divergence.
 CTX_CHECKPOINTS_MIN_USEFUL = 2
+# With fewer, llama-server b13729 reads the whole chat again after an edit of the last message, with 2 at every new message.
+CTX_CHECKPOINTS_FOR_EDITS = 5
 
 _PARALLEL_FLAGS: frozenset[str] = frozenset({"-np", "--parallel", "--n-parallel"})
 
@@ -286,6 +289,7 @@ def max_extra_args_bytes() -> int:
     return MAX_EXTRA_ARGS_BYTES_WINDOWS if sys.platform == "win32" else MAX_EXTRA_ARGS_BYTES
 
 
+@functools.lru_cache(maxsize = 1024)
 def _flag_name(token: str) -> Optional[str]:
     token = token.strip()
     if not token.startswith("-") or token in {"-", "--"}:
@@ -313,6 +317,393 @@ def iter_flag_values(
         if flag in flags:
             _, eq, inline = raw.partition("=")
             yield flag, inline if eq else (tokens[i + 1] if i + 1 < len(tokens) else "")
+
+
+_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
+# Flags that change no memory, placement or speed a plan counts on.
+_NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--samplers",
+        "-s",
+        "--seed",
+        "--sampler-seq",
+        "--sampling-seq",
+        "--temp",
+        "--temperature",
+        "--top-k",
+        "--top-p",
+        "--min-p",
+        "--top-nsigma",
+        "--top-n-sigma",
+        "--xtc-probability",
+        "--xtc-threshold",
+        "--typical",
+        "--typical-p",
+        "--repeat-last-n",
+        "--repeat-penalty",
+        "--presence-penalty",
+        "--frequency-penalty",
+        "--dry-multiplier",
+        "--dry-base",
+        "--dry-allowed-length",
+        "--dry-penalty-last-n",
+        "--dry-sequence-breaker",
+        "--adaptive-target",
+        "--adaptive-decay",
+        "--dynatemp-range",
+        "--dynatemp-exp",
+        "--mirostat",
+        "--mirostat-lr",
+        "--mirostat-ent",
+        "-l",
+        "--logit-bias",
+        "-n",
+        "--predict",
+        "--n-predict",
+        "--log-colors",
+        "-lv",
+        "--verbosity",
+        "--log-verbosity",
+        "--tags",
+        "-to",
+        "--timeout",
+        "--sse-ping-interval",
+        "--threads-http",
+        "--chat-template",
+        "--chat-template-file",
+        "--chat-template-kwargs",
+        "--reasoning-format",
+        "-rea",
+        "--reasoning",
+        "--reasoning-budget",
+        "--reasoning-budget-message",
+        # How a draft is made and dropped; its longest length and memory stay Auto's.
+        "--spec-draft-p-min",
+        "--draft-p-min",
+        "--spec-draft-p-split",
+        "--draft-p-split",
+        "--spec-draft-n-min",
+        "--spec-draft-sampling",
+        "--spec-draft-prio",
+        "--prio-draft",
+        "--spec-draft-prio-batch",
+        "--prio-batch-draft",
+        "--spec-draft-poll",
+        "--poll-draft",
+        "--spec-draft-poll-batch",
+        "--poll-batch-draft",
+        "--prio",
+        "--prio-batch",
+        "--poll",
+        "--poll-batch",
+        # The planner prices its value, as it does for the setting.
+        *_CACHE_RAM_FLAGS,
+    }
+)
+_NEUTRAL_SWITCHES: frozenset[str] = frozenset(
+    {
+        "--metrics",
+        "--no-metrics",
+        "--props",
+        "--slots",
+        "--no-slots",
+        "--perf",
+        "--no-perf",
+        "--ignore-eos",
+        "--jinja",
+        # Studio passes it itself.
+        "--no-context-shift",
+        "--skip-chat-parsing",
+        "--no-skip-chat-parsing",
+        "--prefill-assistant",
+        "--no-prefill-assistant",
+        "-v",
+        "--verbose",
+        "--log-verbose",
+        "--log-prefix",
+        "--no-log-prefix",
+        "--log-timestamps",
+        "--no-log-timestamps",
+        "--spec-draft-adaptive",
+        "--spec-draft-backend-sampling",
+        "--no-spec-draft-backend-sampling",
+    }
+)
+# They change nothing that a plan is about, but today's launch may give more than Auto's: both are compared.
+_FREE_SWITCHES: frozenset[str] = frozenset({"--offline", "--warmup", "--no-warmup"})
+_NO_PICTURES: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
+
+
+def args_that_plan(args: Optional[Iterable[str]]) -> list[str]:
+    return split_neutral_args(args)[0]
+
+
+def split_neutral_args(
+    args: Optional[Iterable[str]],
+    switches: frozenset[str] = _NEUTRAL_SWITCHES,
+    value_flags: frozenset[str] = _NEUTRAL_VALUE_FLAGS,
+) -> tuple[list[str], list[str]]:
+    tokens = [str(a) for a in args or ()]
+    left: list[str] = []
+    neutral: list[str] = []
+    i = 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        inline = "=" in tokens[i]
+        if flag in switches and not inline:
+            neutral.append(tokens[i])
+            i += 1
+            continue
+        value = tokens[i].partition("=")[2] if inline else "".join(tokens[i + 1 : i + 2])
+        # Studio turns flash attention on itself.
+        same = flag in ("-fa", "--flash-attn") and value.strip().lower() == "on"
+        given = inline or (i + 1 < len(tokens) and _flag_name(tokens[i + 1]) is None)
+        if given and (flag in value_flags or same):
+            end = i + (1 if inline else 2)
+            neutral += tokens[i:end]
+            i = end
+            continue
+        left.append(tokens[i])
+        i += 1
+    return left, neutral
+
+
+_SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
+    frozenset(group)
+    for group in (
+        {"-c", "--ctx-size"},
+        {"-ctk", "--cache-type-k"},
+        {"-ctv", "--cache-type-v"},
+        {"-b", "--batch-size"},
+        {"-ub", "--ubatch-size"},
+        {"-ngl", "--gpu-layers", "--n-gpu-layers"},
+        {"-fit", "--fit"},
+        {"-fitt", "--fit-target"},
+        {"-fitc", "--fit-ctx"},
+        {"-fa", "--flash-attn"},
+        {"-sm", "--split-mode"},
+        {"-ts", "--tensor-split"},
+        {"-dev", "--device"},
+        {"-devd", "--device-draft", "--spec-draft-device"},
+        {"-mm", "--mmproj"},
+        {"-md", "--model-draft", "--spec-draft-model"},
+        {"-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft", "--spec-draft-ngl"},
+        {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"},
+        {"-ctvd", "--cache-type-v-draft", "--spec-draft-type-v"},
+        {"-td", "--threads-draft", "--spec-draft-threads"},
+        {"-tbd", "--threads-batch-draft", "--spec-draft-threads-batch"},
+        {"-t", "--threads"},
+        {"-tb", "--threads-batch"},
+        {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"},
+        {"--spec-draft-n-ubatch"},
+        {"-np", "--parallel"},
+        {"--spec-draft-n-max", "--draft-max"},
+        {"-lm", "--load-mode"},
+        {"-cram", "--cache-ram"},
+        {"-lzm", "--lazy-mode"},
+        {"-ot", "--override-tensor"},
+        {"-otd", "--override-tensor-draft", "--spec-draft-override-tensor"},
+    )
+)
+_SAME_SWITCHES: tuple[tuple[frozenset[str], frozenset[str]], ...] = tuple(
+    (frozenset(on), frozenset(off))
+    for on, off in (
+        ({"-kvu", "--kv-unified"}, {"-no-kvu", "--no-kv-unified"}),
+        ({"--mmproj-offload"}, {"--no-mmproj-offload"}),
+        ({"--mmproj-auto"}, {"--no-mmproj", "--no-mmproj-auto"}),
+        ({"--repack"}, {"-nr", "--no-repack"}),
+        ({"--cache-idle-slots"}, {"--no-cache-idle-slots"}),
+    )
+)
+_SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
+    next(g for g in _SAME_VALUE_FLAGS if flag in g): (env_name, value)
+    for flag, env_name, value in (
+        ("-ngl", "LLAMA_ARG_N_GPU_LAYERS", "auto"),
+        ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", "auto"),
+        ("-fa", "LLAMA_ARG_FLASH_ATTN", "auto"),
+        ("-b", "LLAMA_ARG_BATCH", "2048"),
+        ("-ub", "LLAMA_ARG_UBATCH", "512"),
+        ("-ctk", "LLAMA_ARG_CACHE_TYPE_K", "f16"),
+        ("-ctv", "LLAMA_ARG_CACHE_TYPE_V", "f16"),
+        ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
+        ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
+        # 0 means the main micro-batch.
+        ("--spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "0"),
+    )
+}
+_THREAD_COUNTS, _DRAFT_THREAD_COUNTS = (
+    tuple(next(g for g in _SAME_VALUE_FLAGS if f in g) for f in flags)
+    for flags in (("-t", "-tb"), ("-td", "-tbd"))
+)
+_LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
+_FLASH_ATTN = next(g for g in _SAME_VALUE_FLAGS if "-fa" in g)
+_LOAD_MODE_SWITCHES: dict[str, str] = {
+    "--no-mmap": "none",
+    "-no-mmap": "none",
+    "--mmap": "mmap",
+    "--direct-io": "dio",
+    "-dio": "dio",
+}
+_ADDING_FLAGS: tuple[Any, ...] = (*_SAME_VALUE_FLAGS[-2:], "--spec-type")
+
+
+def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
+    values: dict[Any, list[str]] = {}
+    tokens = [str(a) for a in args]
+    for i, token in enumerate(tokens):
+        flag = _flag_name(token)
+        if flag is None:
+            continue
+        key: Any = next((g for g in _SAME_VALUE_FLAGS if flag in g), flag)
+        inline = token.partition("=")
+        if inline[1]:
+            value = [inline[2]]
+        else:
+            value = []
+            for text in tokens[i + 1 :]:
+                if _flag_name(text) is not None:
+                    break
+                value.append(text)
+        for on, off in _SAME_SWITCHES:
+            if flag in on or flag in off:
+                key, value = on, [*value, str(flag in on)]
+        if flag in _LOAD_MODE_SWITCHES and not value:
+            key, value = _LOAD_MODES, [_LOAD_MODE_SWITCHES[flag]]
+        if value == ["-1"] and _SERVER_DEFAULTS.get(key, ("", ""))[1] == "auto":
+            value = ["auto"]
+        values.setdefault(key, []).append(" ".join(v.strip() for v in value))
+    return values
+
+
+def last_arguments(command: Iterable[str]) -> dict[Any, str]:
+    return {
+        key: "\n".join(sorted(set(values))) if key in _ADDING_FLAGS else values[-1]
+        for key, values in _argument_values(command).items()
+    }
+
+
+def _same_value(a: str, b: str) -> bool:
+    try:
+        return float(a) == float(b)
+    except ValueError:
+        return a == b
+
+
+def only_thread_counts(args: list[str], threads: Optional[int]) -> bool:
+    flags = frozenset().union(*_THREAD_COUNTS, *_DRAFT_THREAD_COUNTS)
+    return (
+        bool(threads and args)
+        and len(args) % 2 == 0
+        and all(
+            flag in flags and value == str(threads) for flag, value in zip(args[::2], args[1::2])
+        )
+    )
+
+
+def args_are_server_defaults(
+    args: Optional[Iterable[str]],
+    threads: Optional[int] = None,
+    load_mode: Optional[str] = None,
+) -> bool:
+    by_hand = _argument_values(args_set_by_hand(args))
+    defaults = {
+        **{key: value for key, (_env, value) in _SERVER_DEFAULTS.items()},
+        **dict.fromkeys((*_THREAD_COUNTS, *_DRAFT_THREAD_COUNTS), threads and str(threads)),
+        _LOAD_MODES: load_mode,
+    }
+    return bool(by_hand) and all(
+        defaults.get(key) and _same_value(typed[-1], defaults[key])
+        for key, typed in by_hand.items()
+    )
+
+
+def args_repeat(
+    args: Optional[Iterable[str]],
+    command: Iterable[str],
+    threads: Optional[int] = None,
+    flash_attn_auto_is_on: bool = False,
+) -> bool:
+    has = _argument_values(command)
+    for key, (name, value) in _SERVER_DEFAULTS.items():
+        # llama-server takes a value from the environment once the typed one is left out.
+        inherited = (os.environ.get(name) or "").strip()
+        if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
+            has.setdefault(key, [value])
+    if threads:
+        has.setdefault(_THREAD_COUNTS[0], [str(threads)])
+    if _THREAD_COUNTS[0] in has:
+        has.setdefault(_THREAD_COUNTS[1], has[_THREAD_COUNTS[0]])
+    # MTP drafters take the main counts; DFlash defaults to one thread.
+    if has.get("--spec-type", [""])[-1] == "draft-mtp":
+        main = has.get(_THREAD_COUNTS[0])
+        for key, counts in zip(_DRAFT_THREAD_COUNTS, (main, has.get(_THREAD_COUNTS[1]) or main)):
+            if counts:
+                has.setdefault(key, counts)
+    by_hand = split_neutral_args(args_set_by_hand(args), _FREE_SWITCHES, frozenset())[0]
+    for key, typed in _argument_values(by_hand).items():
+        there = has.get(key)
+        if not there:
+            return False
+        if key is _FLASH_ATTN and flash_attn_auto_is_on:
+            typed, there = (
+                ["on" if v == "auto" else v for v in values] for values in (typed, there)
+            )
+        if key in _ADDING_FLAGS:
+            if not all(any(_same_value(t, h) for h in there) for t in typed):
+                return False
+        elif not _same_value(typed[-1], there[-1]):
+            return False
+    return True
+
+
+_BATCH, _DRAFT_DEPTH, _KV_K, _KV_V = (
+    next(g for g in _SAME_VALUE_FLAGS if flag in g)
+    for flag in ("-b", "--spec-draft-n-max", "-ctk", "-ctv")
+)
+_DRAFT_DEPTH_NO_MEMORY = 3
+
+
+def args_beside_autos_memory(
+    args: Optional[Iterable[str]], command: Iterable[str]
+) -> dict[str, str]:
+    typed, has = _argument_values(args_set_by_hand(args)), last_arguments(command)
+    kept: dict[str, str] = {}
+    if typed.get(_BATCH, [""])[-1] == "2048" and _int(has.get(_BATCH)) > 2048:
+        kept["batch"] = "2048"
+    depth = typed.get(_DRAFT_DEPTH, [""])[-1]
+    if (
+        has.get("--spec-type") == "draft-mtp"
+        and 0 < _int(depth) <= _DRAFT_DEPTH_NO_MEMORY
+        and _int(depth) != _int(has.get(_DRAFT_DEPTH))
+    ):
+        kept["depth"] = depth
+    if {typed.get(k, [""])[-1] for k in (_KV_K, _KV_V)} == {"q8_0"} and {
+        has.get(k, "f16") for k in (_KV_K, _KV_V)
+    } == {"f16"}:
+        kept["kv"] = "q8_0"
+    return kept
+
+
+def _int(text: Optional[str]) -> int:
+    try:
+        return int(text or 0)
+    except ValueError:
+        return 0
+
+
+def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
+    """The arguments that may keep Auto from its own launch: also a prompt cache size, which Auto then leaves as it is."""
+    return split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[0]
+
+
+def args_set_a_launch(args: Optional[Iterable[str]]) -> bool:
+    """Whether an argument plans any part of the launch; pictures switched off do not."""
+    return bool(split_neutral_args(args_set_by_hand(args), _NO_PICTURES, frozenset())[0])
+
+
+def args_beside_auto(args: Optional[Iterable[str]]) -> tuple[list[str], list[str]]:
+    neutral = split_neutral_args(args, value_flags = _NEUTRAL_VALUE_FLAGS - _CACHE_RAM_FLAGS)[1]
+    return neutral, split_neutral_args(args_that_plan(args), _FREE_SWITCHES)[1]
 
 
 def last_flag_text(args: Optional[Iterable[str]], flags: Collection[str]) -> Optional[str]:
@@ -550,7 +941,7 @@ _SPEC_FLAGS: frozenset[str] = frozenset(
         "--spec-ngram-size",
         "--draft-min",
         "--draft-max",
-        # Drafter selectors are stripped; tuning knobs like -ngld are not, because the VRAM budget reads them.
+        # Tuning knobs like -ngld are not stripped, because the VRAM budget reads them.
         "--model-draft",
         "-md",
         "--spec-draft-model",
@@ -572,7 +963,6 @@ _TEMPLATE_FLAGS: frozenset[str] = frozenset(
         "--chat-template",
         "--chat-template-file",
         "--chat-template-kwargs",
-        # Takes a value, so it is not in _BOOLEAN_SHADOWING_FLAGS.
         "--reasoning",
         "-rea",
         "--jinja",
@@ -585,7 +975,6 @@ _SPLIT_SHADOWING_FLAGS: frozenset[str] = _SPLIT_MODE_FLAGS | _TENSOR_SPLIT_FLAGS
 # Stripped only when gpu_ids is set.
 _DEVICE_FLAGS: frozenset[str] = frozenset({"--device", "-dev", "--main-gpu", "-mg"})
 
-# Stripped only when manual GPU Memory mode owns offload.
 _GPU_LAYER_FLAGS: frozenset[str] = frozenset({"-ngl", "--gpu-layers", "--n-gpu-layers"})
 # Stripped only when n_batch / n_ubatch is set.
 _BATCH_FLAGS: frozenset[str] = frozenset({"-b", "--batch-size"})
@@ -594,7 +983,6 @@ _UBATCH_FLAGS: frozenset[str] = frozenset({"-ub", "--ubatch-size"})
 _CTX_CHECKPOINTS_FLAGS: frozenset[str] = frozenset(
     {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"}
 )
-_CACHE_RAM_FLAGS: frozenset[str] = frozenset({"-cram", "--cache-ram"})
 # One control sets both, so an inherited K/V pair is stripped whole.
 _SPEC_DRAFT_CACHE_K_FLAGS: frozenset[str] = frozenset(
     {"-ctkd", "--cache-type-k-draft", "--spec-draft-type-k"}
@@ -606,7 +994,6 @@ _SPEC_DRAFT_CACHE_FLAGS: frozenset[str] = _SPEC_DRAFT_CACHE_K_FLAGS | _SPEC_DRAF
 _FIT_FLAGS: frozenset[str] = frozenset({"-fit", "--fit"})
 # Never stripped, so a pass-through value is what the child keeps free.
 _FIT_TARGET_FLAGS: frozenset[str] = frozenset({"-fitt", "--fit-target"})
-# The fitter's context floor, never stripped.
 _FIT_CTX_FLAGS: frozenset[str] = frozenset({"-fitc", "--fit-ctx"})
 _LAYER_OFFLOAD_FLAGS: frozenset[str] = _GPU_LAYER_FLAGS | _FIT_FLAGS
 _MOE_OFFLOAD_FLAGS: frozenset[str] = frozenset({"-ncmoe", "--n-cpu-moe", "-cmoe", "--cpu-moe"})
@@ -884,7 +1271,7 @@ def resolve_reasoning_budget_message_with_env(
 
 
 def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
-    """Last -ngl value from extras; must be read before Manual mode strips the flags."""
+    """Must be read before Manual mode strips the flags."""
     raw_value = _last_flag_value(args, _GPU_LAYER_FLAGS, preserve_raw = True)
     if raw_value is None:
         return None
@@ -902,6 +1289,38 @@ def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
     if value < -1:
         raise ValueError("llama-server GPU layers flag requires an integer value of at least -1")
     return value
+
+
+MANUAL_AUTO_LAYERS_ENV = "UNSLOTH_PLAN_MANUAL_AUTO_LAYERS"
+
+
+def plans_manual_auto_layers() -> bool:
+    switch = str(os.environ.get(MANUAL_AUTO_LAYERS_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
+def planned_gpu_memory_mode(
+    gpu_memory_mode: Optional[str],
+    gpu_layers: Optional[int],
+    extra_args: Optional[Iterable[str]] = None,
+    *,
+    card_count: Optional[int] = None,
+) -> Optional[str]:
+    """Manual without a layer count sets nothing by hand, so one GPU is planned as "auto".
+
+    On several GPUs it stays manual: that is how a user gets all of them, where "auto" takes
+    the fewest that hold the model."""
+    if gpu_memory_mode != "manual" or (card_count or 0) > 1:
+        return gpu_memory_mode
+    if not plans_manual_auto_layers():
+        return gpu_memory_mode
+    try:
+        typed = parse_gpu_layers_override(extra_args)
+    except ValueError:
+        # The load refuses this argument by name.
+        return gpu_memory_mode
+    layers = gpu_layers if typed is None else typed
+    return "auto" if layers is None or layers < 0 else gpu_memory_mode
 
 
 def _as_emitted(value: float) -> float:
@@ -1131,12 +1550,11 @@ def _tensor_parallel_matches_loaded(
     return requested == loaded_tensor_parallel
 
 
-_MMPROJ_DISABLE_FLAGS: frozenset[str] = frozenset({"--no-mmproj", "--no-mmproj-auto"})
 _MMPROJ_ENABLE_FLAGS: frozenset[str] = frozenset({"--mmproj-auto"})
 
 
 def extra_args_disable_mmproj(args: Optional[Iterable[str]]) -> bool:
-    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS) is False
+    return last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES) is False
 
 
 def _extra_args_positive_int(
@@ -1184,7 +1602,7 @@ def extra_args_mmproj_auto(
         raw = source_env.get("LLAMA_ARG_MMPROJ_AUTO")
         if raw is not None:
             enabled = str(raw).strip().lower() in _ENV_TRUE_VALUES
-    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _MMPROJ_DISABLE_FLAGS)
+    asked = last_toggle(args, _MMPROJ_ENABLE_FLAGS, _NO_PICTURES)
     return enabled if asked is None else asked
 
 
@@ -1325,7 +1743,6 @@ def keep_resident_lock_flags(supports_load_mode: Optional[bool]) -> list[str]:
 
 
 def keep_resident_lock_applicable(host_resident: bool, supports_load_mode: Optional[bool]) -> bool:
-    """An unknown build gets no lock, so a reload must not ask for one."""
     return bool(host_resident) and supports_load_mode is not None
 
 
@@ -1643,7 +2060,7 @@ OVERSIZED_KEEP_MLOCK_ENV = "UNSLOTH_OVERSIZED_KEEP_MLOCK"
 
 
 def oversized_lock_drop_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether an oversized load loses its page-lock; locking more than the RAM left is an OOM kill."""
+    """Locking more than the RAM left is an OOM kill."""
     source = os.environ if env is None else env
     raw = source.get(OVERSIZED_KEEP_MLOCK_ENV)
     return raw is None or raw.strip().lower() not in _ENV_TRUE_VALUES
@@ -1677,7 +2094,7 @@ def _pageable_env_value(
         # Only when already shadowed: resurrecting it would page-lock the oversized mapping
         return drop_shadowed_mlock and normalized in _ENV_TRUE_VALUES, None
     if name in {"LLAMA_ARG_NO_MMAP", "LLAMA_ARG_NO_DIO"}:
-        # Presence alone selects mode "none", whatever the value says.
+        # Presence alone selects mode "none".
         return True, None
     if name in {"LLAMA_ARG_MMAP", "LLAMA_ARG_DIO"}:
         return normalized in _ENV_FALSE_VALUES, None
@@ -1775,6 +2192,62 @@ _LEGACY_LOAD_MODE_FLAGS: dict[str, list[str]] = {
 }
 _LOAD_MODE_MLOCK_VALUES = frozenset({"mlock", "mmap+mlock"})
 _LOAD_MODE_RESERVING_VALUES = frozenset({"none", "mlock"})
+
+
+_OLD_LOAD_MODE_FLAGS: frozenset[str] = _MLOCK_FLAGS | _LOAD_MODE_ALIAS_FLAGS
+_OLD_LOAD_MODE_ENV: dict[str, str] = {
+    "LLAMA_ARG_MLOCK": "--mlock",
+    "LLAMA_ARG_MMAP": "--mmap",
+    "LLAMA_ARG_NO_MMAP": "--no-mmap",
+    "LLAMA_ARG_DIO": "--direct-io",
+    "LLAMA_ARG_NO_DIO": "--no-direct-io",
+}
+
+
+def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
+    mlock, reserves_ram, direct_io, auto = state
+    if auto:
+        return None
+    if direct_io:
+        return "dio"
+    if mlock:
+        # Old --mlock kept mmap, so only a --no-mmap before it means a full copy.
+        return "mlock" if reserves_ram else "mmap+mlock"
+    return "none" if reserves_ram else "mmap"
+
+
+def old_load_mode_as_load_mode(
+    argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
+) -> Optional[tuple[list[str], dict[str, str]]]:
+    known = frozenset(known_flags or ())
+    if "--load-mode" not in known:
+        return None
+    tokens = [str(a) for a in argv]
+    new_env = dict(env)
+    old_vars = [n for n, flag in _OLD_LOAD_MODE_ENV.items() if n in env and flag not in known]
+    if old_vars:
+        mode = _load_mode_of(_resolve_load_state((), env))
+        for name in old_vars:
+            new_env.pop(name)
+        if mode is not None:
+            new_env["LLAMA_ARG_LOAD_MODE"] = mode
+    if not any(_flag_name(t) in _OLD_LOAD_MODE_FLAGS - known for t in tokens):
+        return (tokens, new_env) if old_vars else None
+    out: list[str] = []
+    last, i = 0, 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        step = 1
+        if flag in _LOAD_MODE_FLAGS:
+            step = 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
+        elif flag not in _OLD_LOAD_MODE_FLAGS:
+            out.append(tokens[i])
+            i += 1
+            continue
+        last = len(out)
+        i += step
+    mode = _load_mode_of(_resolve_load_state(tokens, env)) or "auto"
+    return [*out[:last], "--load-mode", mode, *out[last:]], new_env
 
 
 def resolve_effective_memory_state(
@@ -2047,7 +2520,6 @@ def merge_chat_template_kwargs_argv(
     for i in range(first, user_spans[-1][0] + len(cmd_list) + 1):
         if i in values:
             obj = _chat_template_kwargs_object(values[i])
-            # A non-object value stays verbatim so llama-server still reports it.
             if obj is None:
                 return cmd_list, extras_list
             merged.update(obj)

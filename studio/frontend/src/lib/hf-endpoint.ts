@@ -173,13 +173,17 @@ export function useMissingHubPageBase(): string | null {
   return useStore(store, missingHubPageBase);
 }
 
-export function getHubWebEndpoint(): string {
-  if (getHubSource() === "modelscope" || missingHubPageBase()) return DEFAULT_HF_ENDPOINT;
-  return hubWebUrl(getHfEndpoint());
-}
-
 export function getHfEndpoint(): string {
   return store.getState().endpoint;
+}
+
+export function isCustomHfEndpoint(): boolean {
+  const { endpoint, source } = store.getState();
+  return source === "huggingface" && endpoint !== DEFAULT_HF_ENDPOINT;
+}
+
+export function useIsCustomHfEndpoint(): boolean {
+  return useStore(store, isCustomHfEndpoint);
 }
 
 export function getHubSource(): HubSource {

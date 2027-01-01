@@ -440,3 +440,75 @@ def test_a_ddp_plan_counts_the_gradient_buckets():
     ]
     ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7, world_size = 2))
     assert len(state.extended) == 1 and len(state.extended[0]) == 1
+
+
+@pytest.mark.parametrize(
+    "size, name, length, more",
+    [
+        (3 * GIB, "layers.0.mlp.lora_A", 2048, 3),
+        (3 * GIB, "layers.0.mlp.experts.lora_A", 2048, 5),
+        (3 * GIB, "layers.0.mlp.experts.lora_A", 256, 4),
+        (GIB // 2, "layers.0.mlp.experts.lora_A", 2048, 0),
+    ],
+)
+def test_a_ddp_plan_makes_room_for_the_gradients_of_a_large_lora_at_the_planned_batch(
+    size, name, length, more
+):
+    ns, state, model = _loaded(free = 2 * GIB, swapped = 3)
+    model.max_seq_length = length
+    model._unsloth_offload_layers_auto_ddp = True
+    p = types.SimpleNamespace(
+        nbytes = size, requires_grad = True, numel = lambda: 0, element_size = lambda: 4
+    )
+    model.parameters = lambda: [p]
+    model.named_parameters = lambda: [(name, p)]
+    ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 2, world_size = 2))
+    assert sum(map(len, state.extended)) == more
+    model._unsloth_offload_layers_auto_ddp = False
+    assert ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 2)) is not None
+    assert sum(map(len, state.extended)) == more  # one process: nothing changes
+
+
+def _expert_lora(size = 3 * GIB, free = 2 * GIB):
+    ns, state, model = _loaded(free = free, swapped = 3)
+    model._unsloth_offload_layers_auto_ddp = True
+    p = types.SimpleNamespace(
+        nbytes = size, requires_grad = True, numel = lambda: 0, element_size = lambda: 4
+    )
+    model.parameters = lambda: [p]
+    model.named_parameters = lambda: [("layers.0.mlp.experts.lora_A", p)]
+    return ns, state, model
+
+
+@pytest.mark.parametrize(
+    "mark, more",
+    [
+        (None, 5),
+        ("_unsloth_tp", 0),
+        ("_unsloth_pp", 0),
+        ("_unsloth_ep", 0),
+        ("_unsloth_fsdp2_native", 0),
+    ],
+)
+def test_a_layout_that_cuts_the_model_keeps_its_plan_with_a_large_lora(mark, more):
+    ns, state, model = _expert_lora()
+    if mark:
+        setattr(model, mark, object())
+    ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 2, world_size = 2))
+    assert sum(map(len, state.extended)) == more
+
+
+@pytest.mark.parametrize("mini_batch, more", [(None, 0), (1, 5)])
+def test_grpo_that_sizes_its_own_forwards_keeps_its_plan_with_a_large_lora(mini_batch, more):
+    ns, state, model = _expert_lora()
+    trainer = _named("UnslothGRPOTrainer", model, batch_size = 2, world_size = 2)
+    trainer.args.unsloth_grpo_mini_batch = mini_batch
+    ns["replan_auto_offload_for_trainer"](trainer)
+    assert sum(map(len, state.extended)) == more
+
+
+def test_a_small_expert_lora_is_priced_as_before_at_a_larger_batch():
+    # 7.25 GiB for the rows and 0.5 of buckets fit exactly; 0.25 of bf16 copies would not.
+    ns, state, model = _expert_lora(size = GIB // 2, free = 7 * GIB + 3 * GIB // 4)
+    ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7, world_size = 2))
+    assert not state.extended

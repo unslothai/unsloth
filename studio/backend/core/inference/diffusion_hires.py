@@ -125,6 +125,19 @@ def steps_run(num_inference_steps: int, strength: float, rule: str) -> int:
     return n - t_start
 
 
+_UPSCALE_START_SHIFT = 3.0
+
+
+def upscale_schedule(shift: Optional[float], steps: int, strength: float) -> Optional[list[float]]:
+    """Pre-shift levels from Z-Image's noise at this strength (shift 3); FLUX.3's shift of 16 would redraw the picture."""
+    if not shift or shift <= _UPSCALE_START_SHIFT or strength >= 1.0:
+        return None
+    start = _UPSCALE_START_SHIFT * strength / (1.0 + (_UPSCALE_START_SHIFT - 1.0) * strength)
+    share = start / (shift - (shift - 1.0) * start)
+    count = max(1, math.ceil(share * int(steps) - 1e-9))
+    return [share * (count - i) / count for i in range(count)]
+
+
 def min_inference_steps(steps: int, strength: float, rule: str) -> int:
     n = max(1, int(steps))
     s = float(strength)
@@ -216,7 +229,10 @@ def unavailable_reason(family: Any) -> Optional[str]:
     if family is None or getattr(family, "edit", False):
         return None
     if not getattr(family, "img2img_pipeline_class", None):
-        return f"Hires fix needs an image-to-image path, which {getattr(family, 'name', 'this model')} does not have yet."
+        name = getattr(family, "name", "this model")
+        if getattr(family, "redraws_itself", False):
+            return f"Hires fix is not available for {name}. Use Upscale on the finished picture."
+        return f"Hires fix needs an image-to-image path, which {name} does not have yet."
     return None
 
 
@@ -328,7 +344,6 @@ class SdCppHiresPlan:
     base_width: int
     base_height: int
     target: tuple[int, int]
-    # Steps the Hires pass actually samples.
     refine_steps: int
     # The steps sent so sd.cpp samples the requested count; None = requested.
     request_steps: Optional[int] = None
@@ -605,9 +620,20 @@ def _base_cache_copy(base: dict) -> dict:
     return out
 
 
+def _lora_stamps(state: Any) -> dict:
+    pipe = getattr(state, "pipe", None)
+    read = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+    on = [path for _n, path, weight in getattr(pipe, "_unsloth_loras", ()) or () if weight]
+    return {path: read[path] for path in on if path in read}
+
+
 def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
+    from .diffusion_lora import file_stamp
+
     entry = getattr(state, _BASE_CACHE_ATTR, None) if key is not None else None
     if entry is None or entry[0] != key:
+        return None
+    if any(file_stamp(path) != stamp for path, stamp in entry[2].items()):
         return None
     base = _base_cache_copy(entry[1])
     base["warmup_render"] = False
@@ -644,7 +670,7 @@ def _admit_base_cache_hit(backend: Any, state: Any, kwargs: dict) -> None:
 def _base_cache_put(state: Any, key: Optional[str], base: dict) -> None:
     if state is None:
         return
-    entry = (key, _base_cache_copy(base)) if key is not None else None
+    entry = (key, _base_cache_copy(base), _lora_stamps(state)) if key is not None else None
     try:
         object.__setattr__(state, _BASE_CACHE_ATTR, entry)
     except Exception:  # noqa: BLE001
@@ -694,10 +720,11 @@ def run_hires(
     params = hires
     refine_steps = 0
     target = (width, height)
+    renders = None
     refine = False
 
     def _plan() -> None:
-        nonlocal params, refine_steps, target, refine
+        nonlocal params, refine_steps, target, renders, refine
         state = getattr(backend, "_state", None)
         if state is None:
             raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
@@ -709,14 +736,14 @@ def run_hires(
             )
         params = resolve_params(hires, fam.name)
         refine_steps = int(params.steps or base_steps)
-        target = hires_target_size(
-            width,
-            height,
-            params.scale,
+        renders = functools.partial(
+            hires_target_size,
+            scale = params.scale,
             multiple = int(getattr(fam, "dimension_multiple", 16) or 16),
             max_side = min(MAX_SIDE, int(getattr(fam, "max_output_side", MAX_SIDE) or MAX_SIDE)),
             max_pixels = int(getattr(fam, "max_output_pixels", 0) or 0) or None,
         )
+        target = renders(width, height)
         check_output_size(fam, *target)
         if upscalers.is_model_upscaler(params.upscaler) and not upscalers.spandrel_available():
             raise ValueError(
@@ -727,6 +754,10 @@ def run_hires(
     def _preflight(guard_kwargs: dict) -> None:
         if not refine:
             return
+        advice = guard_kwargs.get("advice")
+        if advice is not None:
+            # this check streams nothing, and the size the user sets is the base pass's
+            advice = replace(advice, streamable_mib = 0, entered = (width, height), renders = renders)
         try:
             raise_on_image_activation_shortfall(
                 **{
@@ -739,6 +770,7 @@ def run_hires(
                     "controlnet": False,
                     # the refine pass carries no reference images, so no reference K/V cache
                     "persistent_mib": 0,
+                    "advice": advice,
                 }
             )
         except ImageActivationShortfallError as exc:
@@ -859,7 +891,7 @@ def run_hires(
                 refine = True,
             )
             pass_ctx.stats["refine_steps"] = refine_steps
-            pass_kwargs["steps"] = refine_steps  # converted to num_inference_steps inside the call
+            pass_kwargs["steps"] = refine_steps
             try:
                 from core.inference import diffusion_bg_compile
                 with diffusion_bg_compile.no_record():

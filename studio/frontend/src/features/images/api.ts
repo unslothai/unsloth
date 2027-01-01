@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
+import { requestPlan } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -15,6 +16,7 @@ import {
   MemoryEstimateRefusalError,
 } from "./lib/memory-refusal";
 import { isLoraReloadRefusal, LoraReloadRefusalError } from "./lib/lora-reload";
+import type { ExtendCanvas } from "./lib/inpaint-options";
 import type { DetailerRecord, DetailerRequest } from "./lib/detailer";
 import type { PromptEnhancement } from "./lib/prompt-enhance";
 import type { HiresCapability, HiresRequest } from "./lib/hires-choice";
@@ -39,12 +41,15 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
+  model_ref?: string | null;
   chat_swap_available?: boolean;
   chat_swap_model?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
-  // False: another account's model; the response carries nothing else.
+  // False: another account's model; nothing else is sent.
   yours?: boolean;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -56,14 +61,16 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
-  // Text-to-image start size for this load when unusual (512x512 on CPU).
+  // This load's text-to-image start size if unusual (512x512 on CPU).
   default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   component_files?: Record<string, string> | null;
   gguf_variant?: string | null;
   cpu_offload: boolean;
-  // ENGAGED runtime build, not the load request. null = the GGUF ran as-is.
+  // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -76,6 +83,7 @@ export interface DiffusionStatus {
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
   baked_lora_specs?: LoraSpecInput[] | null;
+  lora_slots?: number;
   tp_lora?: boolean;
   lora_fuse?: string | null;
   multi_gpu?: MultiGpuStatus | null;
@@ -88,9 +96,9 @@ export interface DiffusionStatus {
   // UNSLOTH_DIFFUSION_ENGINE pin; a load's engine pick is ignored while set.
   engine_forced?: string | null;
   native_engine_eligible?: boolean;
+  workflows_on_other_engine?: string[];
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
@@ -99,6 +107,8 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
@@ -109,7 +119,14 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  weights_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
+  processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
+  /** The file says which model it is, so its name does not decide the recipe. */
+  generation_defaults_from_header?: boolean;
   supports_prompt_upsampler?: boolean;
   prompt_upsampler_default?: boolean;
   hires?: HiresCapability | null;
@@ -130,11 +147,13 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
+  min_output_pixels?: number;
   reference_resolutions: number[];
   edit_output_resolution?: number | null;
   unified_edit: boolean;
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
+  restores_unchanged_areas?: boolean;
   notes?: string[];
 }
 
@@ -146,12 +165,13 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp) means denoise.
-  phase?: "enhance" | "encode" | "denoise" | "decode" | null;
+  phase?: "waiting" | "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
+  run?: string | null;
+  arriving?: number;
   finished?: string[];
 }
 
@@ -173,6 +193,7 @@ export interface DiffusionLoadProgress {
 export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   // Pipelines: only unsloth org repos, official bases or local paths.
   model_kind?: "gguf" | "single_file" | "pipeline";
@@ -184,11 +205,13 @@ export interface DiffusionLoadRequest {
   text_encoder_file?: string | string[];
   vae_file?: string;
   local_files_only?: boolean;
+  download_dir?: string;
+  same_folder?: boolean;
   require_cached_text_encoder?: "fp8" | "int8" | null;
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
   transformer_quant?: "auto" | "none" | "off" | "int8" | "fp8" | "nvfp4" | "mxfp8";
-  // "none"/"off" pin bf16; omitted lets the family choose; 409 if the host cannot run it.
+  // "none"/"off" pin bf16; omitted: family chooses; 409 if the host can't run it.
   text_encoder_quant?:
     | "auto"
     | "none"
@@ -219,8 +242,19 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
+  saved_prompt?: string;
+  source_image?: string;
+  init_has_marks?: boolean;
+  temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -228,7 +262,7 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
-  // The seed was drawn here, so the server may batch this request with others.
+  // Seed was drawn here, so server may batch this request with others.
   seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
@@ -243,6 +277,7 @@ export interface DiffusionGenerateRequest {
   allow_oversized?: boolean;
   reference_images?: string[];
   workflow?: "edit" | "reference" | "outpaint";
+  extend_canvas?: ExtendCanvas;
   reference_resolution?: number;
   localized_edit?: { mode: LocalizedEditMode; image: string };
   loras?: LoraSpecInput[];
@@ -262,6 +297,12 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  draft?: DraftSpec;
+  snapback?: boolean;
+  source_image_id?: string;
+  provider_id?: string;
+  model?: string;
+  connection_options?: Record<string, string>;
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
 
@@ -313,9 +354,15 @@ export interface DiffusionLoraInfo {
   expert_pair?: boolean;
 }
 
+export interface ImageSourceRef {
+  id?: string;
+  key?: string;
+}
+
 export interface GalleryImage {
   id: string;
   url: string;
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -347,6 +394,7 @@ export interface GalleryImage {
   loras?: string[];
   controlnet?: string | null;
   workflow?: string | null;
+  extend_canvas?: ExtendCanvas | null;
   strength?: number | null;
   upscale?: number | null;
   controlnet_guidance?: string | null;
@@ -372,6 +420,7 @@ export interface GalleryImage {
   inpaint_padding?: number | null;
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -379,6 +428,20 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  edit_match_source?: boolean | null;
+  snapback?: boolean | null;
+  sources?: {
+    init?: ImageSourceRef;
+    mask?: ImageSourceRef;
+    marks?: ImageSourceRef;
+    viewer_marked?: boolean;
+    references?: ImageSourceRef[];
+  } | null;
+  parent_id?: string | null;
+  connection_options?: Record<string, string> | null;
+  provider_name?: string | null;
+  provider_type?: string | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };
@@ -387,7 +450,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -427,6 +489,15 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
+export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+  const response = await authFetch("/api/inference/images/model-tools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_ids: repoIds }),
+  });
+  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
+}
+
 export interface ChatImageModel {
   name: string;
   repo_id: string | null;
@@ -437,8 +508,8 @@ export interface ChatImageModel {
   loaded: boolean;
 }
 
-export async function listChatImageModels(): Promise<ChatImageModel[]> {
-  const response = await authFetch("/api/inference/images/chat-models");
+export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
+  const response = await authFetch(`/api/inference/images/chat-models${edits ? "?edits=true" : ""}`);
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
@@ -460,8 +531,9 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
+export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
+  const query = run ? `?run=${encodeURIComponent(run)}` : "";
+  return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));
 }
 
 export class VramBudgetSaveError extends Error {
@@ -471,7 +543,7 @@ export class VramBudgetSaveError extends Error {
   }
 }
 
-/** Settles a VRAM budget edit first: the backend snapshots the budget for a load and its download plan. */
+/** Settle VRAM budget edits first: a load and its download plan snapshot it. */
 export async function withSettledVramBudget<T>(run: () => Promise<T>): Promise<T> {
   const budgetSave = settleVramBudgetSave();
   if (!budgetSave) return run();
@@ -514,28 +586,31 @@ export interface DiffusionDownloadPlan {
     repo_id: string;
     files: string[];
     bytes: number;
+    /** Files that another model on this PC has; not in `bytes`. */
+    shared_bytes?: number;
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[];
+  download_dir?: string | null;
+  folder_notice?: string | null;
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
+  engine?: "diffusers" | "sd_cpp" | "mlx" | null;
   incompatible_reason?: string | null;
   memory_notice?: string | null;
   incompatible_code?: string | null;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
-    await authFetch("/api/inference/images/download-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withAllowOversizedLoad(body)),
-    }),
+  return parseLoadJson(
+    await requestPlan(authFetch, "/api/inference/images/download-plan", withAllowOversizedLoad(body)),
   );
 }
 
@@ -567,16 +642,21 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
-/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds the next job for the next run. */
+/** The server then refuses the request when another window or device has loaded another model. */
+const expectModelQuery = (model?: string | null): string =>
+  model ? `?expect_model=${encodeURIComponent(model)}` : "";
+
+/** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
+  expectModel?: string | null,
 ): Promise<DiffusionGenerateResponse> {
   let response: Response;
   try {
     // No retry: a re-sent POST re-runs the generation.
     const reply = await authFetch(
-      "/api/inference/images/generate",
+      `/api/inference/images/generate${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: {
@@ -597,7 +677,7 @@ export async function generateDiffusionImage(
   }
   if (!response.ok && RESPONSE_LOST_STATUSES.has(response.status)) {
     const detail = await readFastApiError(response);
-    // A JSON error throws; a non-JSON proxy reply may mean the run continues.
+    // Non-JSON proxy reply: the run may continue.
     if ((response.headers.get("content-type") || "").toLowerCase().includes("application/json")) {
       throw new Error(detail);
     }
@@ -615,14 +695,16 @@ export async function generateDiffusionImage(
   return parseJson(response);
 }
 
+/** With `sequence` only the run sent with that id stops; without it whatever is drawing does. */
 export async function cancelDiffusionGeneration(
   signal?: AbortSignal,
+  sequence?: string | null,
 ): Promise<{ cancelled: boolean }> {
   return parseJson(
     // No retry: a newer run could be cancelled.
     await authFetch(
       "/api/inference/images/generate/cancel",
-      { method: "POST", signal },
+      { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
       { retryNetworkErrors: false },
     ),
   );
@@ -657,11 +739,14 @@ function queueJobs(body: unknown): ImageQueueJob[] {
   return Array.isArray(jobs) ? (jobs as ImageQueueJob[]) : [];
 }
 
-export async function enqueueDiffusionImage(body: DiffusionGenerateRequest): Promise<ImageQueueJob> {
+export async function enqueueDiffusionImage(
+  body: DiffusionGenerateRequest,
+  expectModel?: string | null,
+): Promise<ImageQueueJob> {
   // No retry: a re-sent POST queues the run twice.
   return parseJson(
     await authFetch(
-      "/api/inference/images/queue",
+      `/api/inference/images/queue${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -696,12 +781,15 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+export async function unloadDiffusionModel(expectedLoadId?: string | null): Promise<DiffusionStatus> {
+  return statusAfterUnload<DiffusionStatus>(
+    await parseJson(await authFetch("/api/inference/images/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
-export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
-  const qs = family ? `?family=${encodeURIComponent(family)}` : "";
+export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {
+  const task = family && h3Task ? `&h3_task=${encodeURIComponent(h3Task)}` : "";
+  const qs = family ? `?family=${encodeURIComponent(family)}${task}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
     await authFetch(`/api/models/diffusion-loras${qs}`),
   );
@@ -721,9 +809,15 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
+}
+
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {
@@ -734,8 +828,16 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE" });
+export async function deleteGalleryImage(
+  id: string,
+  keepalive = false,
+  scope?: "archive",
+): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
+  const res = await authFetch(
+    `/api/inference/images/gallery/${id}${query}`,
+    { method: "DELETE", keepalive },
+  );
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
@@ -803,7 +905,7 @@ export interface DiffusionTrainingStartRequest {
   save_total_limit?: number;
   sample_every?: number;
   sample_prompts?: string[];
-  // Resumes from output_dir or one checkpoint-<N> dir; train_steps is then the target total.
+  // Resumes from output_dir or a checkpoint-<N> dir; train_steps becomes total.
   resume_from_checkpoint?: string | null;
   resumed_from_job_id?: string | null;
   hf_token?: string | null;
@@ -992,7 +1094,7 @@ export interface DiffusionTrainableFamily {
   recommended_precision?: string;
   supports_compile?: boolean;
   supports_block_swap?: boolean;
-  // Undefined (older backend) reads as true.
+  // Undefined (older backend): true.
   supports_checkpoints?: boolean;
   supports_samples?: boolean;
   is_video?: boolean;
@@ -1033,10 +1135,12 @@ export async function uploadDiffusionDataset(
   name: string,
   files: File[],
   createOnly = false,
+  replaceCaptions = false,
 ): Promise<DiffusionDatasetUploadResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("create_only", createOnly ? "true" : "false");
+  form.append("replace_captions", replaceCaptions ? "true" : "false");
   for (const f of files) form.append("files", f);
   return parseJson(
     await authFetch("/api/train/diffusion/dataset", { method: "POST", body: form }),
@@ -1064,6 +1168,8 @@ export interface DiffusionDatasetImages {
   name: string;
   path: string;
   images: DiffusionDatasetImageRecord[];
+  caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(

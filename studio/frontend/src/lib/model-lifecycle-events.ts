@@ -159,7 +159,7 @@ async function settleWhenLoadEnds(
   }
 }
 
-/** Older WebKitGTK lacks AbortSignal.timeout. */
+/** Old WebKitGTK lacks AbortSignal.timeout. */
 async function boundedRead(
   readPhase: (signal: AbortSignal) => Promise<LoadPhase>,
   readTimeoutMs: number,
@@ -173,4 +173,21 @@ async function boundedRead(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** With `loadId` (`resident_load_id` of the status) only that load is unloaded, never one another device started. */
+export const unloadRequest = (loadId?: string | null): RequestInit => ({
+  method: "POST",
+  ...(loadId && {
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ expected_load_id: loadId }),
+  }),
+});
+
+/** The server answers 200 `{unloaded: false}` when another load, or none, is there by now. */
+export function statusAfterUnload<Status extends object>(answer: Status | { unloaded: false }): Status {
+  if ("unloaded" in answer && answer.unloaded === false) {
+    throw new Error("The model shown here is not the loaded one any more. Nothing was unloaded.");
+  }
+  return answer as Status;
 }

@@ -676,20 +676,12 @@ function Get-PathDenialDetail {
 
     if ([string]::IsNullOrWhiteSpace($Path)) { return "" }
 
-    # Read attributes through the filesystem API rather than Get-Item. Getting
-    # attributes needs only FILE_READ_ATTRIBUTES, which survives the ACLs that
-    # deny reading the directory itself, so Get-Item returns nothing in exactly
-    # the case this detail is meant to describe and the caller silently loses
-    # every hint below.
+    # GetAttributes, not Get-Item: it still works when ACLs deny reading the directory.
     $attrs = $null
     try { $attrs = [System.IO.File]::GetAttributes($Path) } catch { $attrs = $null }
     if ($null -eq $attrs) { return "" }
 
-    # Ordered by how much each one changes the fix. takeown/icacls cannot help
-    # with any of the first three, so name them before falling back to ACLs.
-    # On a directory this attribute only means new descendants are encrypted
-    # by default, so listing it never needs the key and a denial there is an
-    # ACL. Only a file's own streams are unreadable without the certificate.
+    # Check causes takeown/icacls cannot fix before ACLs; an EFS directory flag does not block listing.
     $isDirectory = ([int]$attrs -band [int][System.IO.FileAttributes]::Directory) -ne 0
     if (-not $isDirectory -and ($attrs -band [System.IO.FileAttributes]::Encrypted)) {
         return " (it is EFS-encrypted, so it stays unreadable even elevated unless the encrypting account or its recovery certificate is available)"
@@ -727,12 +719,7 @@ function Get-SecuritySoftwareNote {
     if ($mode -eq 1) {
         return "Controlled folder access is ON here, and it gates writes to protected folders whatever your privileges are, so where it is the cause takeown and icacls will not clear it: Windows Defender Operational events 1123 and 1124 say whether it stopped this path, and Virus & threat protection > Ransomware protection > Allow an app is where to allow Unsloth"
     }
-    # SecurityCenter2 is the registration every consumer antivirus makes, and
-    # it is absent on Server SKUs, so this stays best-effort. productState
-    # packs the running state in 0xF000: 0x1000 on, 0x2000 snoozed, 0 off.
-    # A product that is not running cannot be holding the folder and naming it
-    # sends the user to the wrong console; a state we cannot read proves
-    # nothing either way, so it is kept.
+    # Best-effort (no SecurityCenter2 on Server); skip stopped products (0xF000), keep unreadable state.
     $others = @()
     try {
         $others = @(Get-CimInstance -Namespace "root/SecurityCenter2" -ClassName AntiVirusProduct -ErrorAction Stop |
@@ -776,8 +763,6 @@ function Write-PathAccessDenied {
     substep "takeown /F `"$Path`" /R /D Y" "Yellow"
     substep "icacls `"$Path`" /reset /T" "Yellow"
     substep "Antivirus or Controlled folder access can deny this path too; allow or exclude it, then retry" "Yellow"
-    # After the generic line, since this one either confirms it or rules it
-    # out, and an empty answer must leave the generic advice standing.
     $securitySoftware = Get-SecuritySoftwareNote
     if ($securitySoftware) { substep $securitySoftware "Yellow" }
     if ($UserSupplied) {
@@ -873,13 +858,9 @@ function Invoke-ManagedLlamaCppPreflight {
     $dir = Get-ManagedLlamaCppDir -StagingRoot $StagingRoot
     if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     Write-StudioLine ""
-    # A denied custom home cannot be claimed as an Unsloth-managed cache. Computed rather
-    # than read off $RuntimeRootIsCustom: this runs beside the line that defines it.
+    # A denied custom home isn't our cache. Not $RuntimeRootIsCustom: this runs beside the line defining it.
     $homeIsCustom = (Test-StudioHomeIsCustom) -or [bool](Get-MasterRootOverride)
-    # Preserve user-supplied wording when either override names this tree, or
-    # names a build inside it: moving or deleting this folder takes that build
-    # with it, and the later --with-llama-cpp-dir check then aborts on a path
-    # we made disappear.
+    # Keep user-supplied wording if an override names this tree or a build in it: moving it takes the build.
     $suppliedDir = if ($WithLlamaCppDir) { $WithLlamaCppDir } else { $env:UNSLOTH_LOCAL_LLAMA_CPP_DIR }
     # Walking the ancestors beats comparing the two canonical strings: an
     # override that does not exist yet cannot be resolved, so a prefix test
@@ -942,7 +923,6 @@ function Invoke-ManagedLlamaCppPreflight {
             $moved = $true
         } catch {
             # Expected when the denial covers the rename; fall through to guidance.
-            # Nothing to clean up: Directory.Move creates nothing when it throws.
         }
         if ($moved) {
             step "permissions" "llama.cpp install at $dir could not be read, so it was moved aside" "Yellow"
@@ -951,9 +931,7 @@ function Invoke-ManagedLlamaCppPreflight {
             Write-StudioLine ""
             return $null
         }
-        # This runs before the install lock, so a second run can have moved
-        # the folder in between. Re-probe rather than report a denial for a
-        # path that is no longer there and stop an install that can proceed.
+        # No install lock yet: a second run may have moved the folder, so probe again.
         if ((Get-LlamaCppInstallReadState -Path $dir) -ne "Denied") { return $null }
     }
 
@@ -4410,7 +4388,11 @@ $_rocmWheelArches = @(
 $AmdHasGpuWheels = [bool]($script:ROCmGfxArch -and ($_rocmWheelArches -contains $script:ROCmGfxArch))
 if ($script:ProbeAmdBesideNvidia) {
     # UNSLOTH_ROCM_GFX_ARCH names an arch, not a card: hipinfo or WMI must see one.
-    if ($AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)) {
+    $useAmd = $AmdHasGpuWheels -and ($HasROCm -or @($script:ROCmGpuLabels).Count -gt 0)
+    $keepCuda = $useAmd -and -not $nvMaskHidesAll -and $script:ShadowingIntegratedGfx -contains $script:ROCmGfxArch -and
+        -not "$env:HIP_VISIBLE_DEVICES$env:ROCR_VISIBLE_DEVICES$env:UNSLOTH_ROCM_GFX_ARCH".Trim() -and
+        -not (Test-VenvTorchIsRocm -VenvPath $VenvDir)
+    if ($useAmd -and -not $keepCuda) {
         # Treat as an AMD host, so the stale check keeps ROCm torch rather than restoring CUDA.
         $HasNvidiaSmi = $false
         $_rocmWhy = if (-not (Test-RocmTorchExplicitlyRequested)) { "CUDA_VISIBLE_DEVICES hides the NVIDIA GPU" }
@@ -4422,7 +4404,9 @@ if ($script:ProbeAmdBesideNvidia) {
             Write-CudaMaskHidesAmdWarning
         }
     } else {
-        if ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
+        if ($keepCuda -and $env:SKIP_STUDIO_BASE -ne "1") {
+            substep "Keeping CUDA rather than switching to the integrated GPU $script:ROCmGfxArch. Set HIP_VISIBLE_DEVICES or UNSLOTH_ROCM_GFX_ARCH=$script:ROCmGfxArch to select it." "Cyan"
+        } elseif ((Test-RocmTorchExplicitlyRequested) -and $env:SKIP_STUDIO_BASE -ne "1") {
             substep "[WARN] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run), but no ROCm wheel index could be selected for this host; keeping CUDA." "Yellow"
         }
         $HasROCm = $false; $HipSdkInstalled = $false; $ROCmGpuLabel = $null; $ROCmGpuName = $null
@@ -5193,11 +5177,14 @@ $PackagedFrontend = Test-PackagedFrontend `
     -LocalInstall "$($env:STUDIO_LOCAL_INSTALL)" `
     -IndexPath (Join-Path $DistDir "index.html") `
     -ProjectFilePath (Join-Path $PackageDir "pyproject.toml")
+# A wheel brings the finished pages and no source: a build there can only fail.
+$NothingToBuild = (Test-Path -LiteralPath (Join-Path $DistDir "index.html") -PathType Leaf) -and
+    -not (Test-Path -LiteralPath (Join-Path $FrontendDir "src") -PathType Container)
 $NeedFrontendBuild = $true
 if ($SkipFrontend) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (Tauri)"
-} elseif ($IsPipInstall -or $PackagedFrontend) {
+} elseif ($IsPipInstall -or $PackagedFrontend -or $NothingToBuild) {
     $NeedFrontendBuild = $false
     step "frontend" "bundled (pip install)"
 } elseif (Test-Path $DistDir) {
@@ -6537,6 +6524,23 @@ function Test-WinArm64Venv {
     return $false
 }
 
+function Use-SignedCopies {
+    param([string[]]$Folders, [switch]$Say)
+    $exit = $LASTEXITCODE
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        $file = Join-Path (Split-Path -Parent $PSScriptRoot) "unsloth\_windows_signed_files.py"
+        $py = Join-Path $VenvDir "Scripts\python.exe"
+        if ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1 -and (Test-Path -LiteralPath $file) -and (Test-Path -LiteralPath $py)) {
+            $all = @(Join-Path $VenvDir "Lib\site-packages") + @($Folders | Where-Object { $_ })
+            $said = & $py -I $file @all 2>$null | Select-Object -Last 1
+            if ($Say -and $said -and $said -notmatch '^0 ') { substep "Smart App Control: $said" }
+        }
+    } catch {}
+    $global:LASTEXITCODE = $exit
+}
+Use-SignedCopies -Say
+
 $installedTorchTag = $null
 $script:PinChangedForceReinstall = $false
 $script:TorchImportDefinitivelyFailed = $false
@@ -6550,6 +6554,11 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
     if (Test-Path -LiteralPath $VenvPyExe) {
         $_verProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code 'import torch; print(torch.__version__)'
         $torchVer = $_verProbe.Output.Trim()
+        # A reinstall brings the same file back, and unsigned again.
+        $_torchRefused = $_verProbe.Error -match 'WinError 4551'
+        if ($_torchRefused) {
+            substep "Windows blocked a PyTorch library for now -- keeping the installed PyTorch." "Yellow"
+        }
         if ($_verProbe.Ok -and $torchVer) {
             if ($torchVer -match '\+(cu\d+)') {
                 $installedTorchTag = $Matches[1]
@@ -6574,14 +6583,18 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
         } elseif (Test-VenvTorchIsCuda -VenvPath $VenvDir) {
             # Keep the CUDA family, or the no-wipe escape has nothing to preserve.
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
-            substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
-            substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            if (-not $_torchRefused) {
+                substep "PyTorch did not respond but this venv holds a $installedTorchTag build -- keeping it." "Yellow"
+                substep "If training fails, reboot and update the NVIDIA driver." "Yellow"
+            }
             $torchVer = Get-VenvTorchCudaVersion -VenvPath $VenvDir
             # A half-written torch leaves a +cu* version.py too; force the reinstall.
-            if ($_verProbe -and -not $_verProbe.TimedOut) {
+            if ($_verProbe -and -not $_verProbe.TimedOut -and -not $_torchRefused) {
                 $script:TorchImportDefinitivelyFailed = $true
                 substep "PyTorch failed to import rather than timing out -- reinstalling the same family in place." "Yellow"
             }
+        } elseif ($_torchRefused) {
+            $installedTorchTag = "cpu"
         } else {
             $shouldRebuild = $true
         }
@@ -7299,10 +7312,11 @@ function Fast-Install {
         if ($UseUv) {
             $VenvPy = (Get-Command python).Source
             $result = & uv pip install --python $VenvPy @Args_ 2>&1
-            if ($LASTEXITCODE -eq 0) { return }
+            if ($LASTEXITCODE -eq 0) { Use-SignedCopies; return }
         }
         $pipArgs = Remove-UvOnlyResolverFlags -Arguments $Args_
         & python -m pip install @pipArgs 2>&1
+        if ($LASTEXITCODE -eq 0) { Use-SignedCopies }
     }
     finally {
         if ($pinned) {
@@ -8241,7 +8255,7 @@ if ($ROCmIndexUrl) {
     if ($installedTorchTag -eq "rocm" -and $rocmForce.Count -eq 0 -and $VenvPyExe -and (Test-Path -LiteralPath $VenvPyExe)) {
         # PyPI companions can satisfy pins without ROCm, so check them as well as torch.
         $_companionNames = if ($WinArm64NoAudio) { "('torchvision',)" } else { "('torchvision', 'torchaudio')" }
-        $_companionProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code "import csv, io, re, importlib.util as u, importlib.metadata as m, os`ndef rocmver(s):`n    hit = re.search(r'rocm(\d+(?:\.\d+)*)', s.lower())`n    return hit.group(1) if hit else ''`ntry:`n    torchrocm = rocmver(m.distribution('torch').version)`nexcept m.PackageNotFoundError:`n    torchrocm = ''`nout = []`nfor n in $($_companionNames):`n    try:`n        d = m.distribution(n)`n    except m.PackageNotFoundError:`n        continue`n    v = d.version`n    if u.find_spec(n) is None:`n        out.append(n + '==' + v + ' (payload missing)')`n        continue`n    rec = d.read_text('RECORD')`n    damaged = not rec`n    for row in csv.reader(io.StringIO(rec or '')):`n        if damaged or len(row) < 3 or not row[0] or row[0].endswith('.pyc') or not row[2]:`n            continue`n        try:`n            damaged = os.stat(d.locate_file(row[0])).st_size != int(row[2])`n        except (OSError, ValueError):`n            damaged = True`n    if damaged:`n        out.append(n + '==' + v + ' (payload damaged)')`n        continue`n    t = (v.split('+', 1) + [''])[1].lower()`n    if not t or t.startswith('cpu') or t.startswith('cu') or t.startswith('xpu'):`n        out.append(n + '==' + v)`n    elif torchrocm and rocmver(t) and rocmver(t) != torchrocm:`n        out.append(n + '==' + v + ' (rocm' + rocmver(t) + ' beside torch rocm' + torchrocm + ')')`nprint(' '.join(out))"
+        $_companionProbe = Invoke-BoundedPythonProbe -PythonExe $VenvPyExe -Code "import csv, io, re, importlib.util as u, importlib.metadata as m, os`ndef rocmver(s):`n    hit = re.search(r'rocm(\d+(?:\.\d+)*)', s.lower())`n    return hit.group(1) if hit else ''`ntry:`n    torchrocm = rocmver(m.distribution('torch').version)`nexcept m.PackageNotFoundError:`n    torchrocm = ''`nout = []`nfor n in $($_companionNames):`n    try:`n        d = m.distribution(n)`n    except m.PackageNotFoundError:`n        continue`n    v = d.version`n    if u.find_spec(n) is None:`n        out.append(n + '==' + v + ' (payload missing)')`n        continue`n    rec = d.read_text('RECORD')`n    damaged = not rec`n    for row in csv.reader(io.StringIO(rec or '')):`n        if damaged or len(row) < 3 or not row[0] or row[0].endswith('.pyc') or not row[2]:`n            continue`n        try:`n            damaged = os.stat(d.locate_file(row[0])).st_size < int(row[2])`n        except (OSError, ValueError):`n            damaged = True`n    if damaged:`n        out.append(n + '==' + v + ' (payload damaged)')`n        continue`n    t = (v.split('+', 1) + [''])[1].lower()`n    if not t or t.startswith('cpu') or t.startswith('cu') or t.startswith('xpu'):`n        out.append(n + '==' + v)`n    elif torchrocm and rocmver(t) and rocmver(t) != torchrocm:`n        out.append(n + '==' + v + ' (rocm' + rocmver(t) + ' beside torch rocm' + torchrocm + ')')`nprint(' '.join(out))"
         $_companionMismatch = if ($_companionProbe.Ok) { $_companionProbe.Output.Trim() } else { "probe did not answer" }
         if ($_companionMismatch) {
             substep "torchvision/torchaudio do not match the ROCm torch ($_companionMismatch); reinstalling the trio" "Yellow"
@@ -8850,7 +8864,7 @@ if (Test-SetupScriptReplaced) {
         } catch {}
     }
     Invoke-HnswBackfill
-    try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --add-missing-triton-helper } catch {}
+    try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --add-missing-wheels } catch {}
     try { & python (Join-Path $PSScriptRoot "install_python_stack.py") --retry-security-floors } catch {}
     $ErrorActionPreference = $prevEAP
 }
@@ -9176,6 +9190,8 @@ if ($_NeedT5_510) {
     step "transformers" "5.15.1 sidecar current"
     Repair-SidecarTiktoken -TargetDir $VenvT5_510Dir -DirName ".venv_t5_510"
 }
+# Also when no package changed: the signed-copy list grows between releases.
+Use-SignedCopies -Say -Folders @($VenvT5_530Dir, $VenvT5_550Dir, $VenvT5_510Dir)
 $ErrorActionPreference = $script:PrevEAP_T5
 
 # PHASE 3.4: Prefer prebuilt llama.cpp; path was resolved and preflighted before phase 1.
@@ -9623,6 +9639,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $WhisperCppDir "Container")) {
             Mark-StudioOwned -Path $WhisperCppDir
         }
+    } elseif ($whisperExit -eq 3 -and -not (Test-PathQuiet $WhisperCppDir "Container")) {
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($whisperExit -eq 3) {
         step "whisper.cpp" "install busy; keeping existing runtime" "Yellow"
     } elseif ($whisperExit -eq 2) {
@@ -9644,6 +9662,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     }
 }
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 $AudioCppDir = Join-Path $UnslothHome "audio.cpp"
 $AudioCppInstaller = Join-Path $PSScriptRoot "install_audio_cpp_prebuilt.py"
 if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
@@ -9693,13 +9712,17 @@ if ($env:AUDIOCPP_SERVER_PATH -or $env:UNSLOTH_AUDIO_CPP_PATH) {
         if ($RuntimeRootIsCustom -and (Test-PathQuiet $AudioCppDir "Container")) {
             Mark-StudioOwned -Path $AudioCppDir
         }
+    } elseif ($audioCppExit -eq 3 -and -not (Test-PathQuiet $AudioCppDir "Container")) {
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "Yellow"
     } elseif ($audioCppExit -eq 3) {
         step "audio.cpp" "install busy; keeping existing runtime" "Yellow"
+    } elseif ($audioCppOutput -match "keeping the installed runtime") {
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "Yellow"
     } elseif ($audioCppOutput -match "cannot be read by this account") {
         # An elevated run left it Administrator-owned (#14052); only an elevated shell can remove it.
         step "audio.cpp" "$AudioCppDir is unreadable (left by an elevated run); in an elevated PowerShell run Remove-Item -Recurse -Force `"$AudioCppDir`", then unsloth studio update" "Yellow"
     } else {
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "Yellow"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "Yellow"
     }
 }
 

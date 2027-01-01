@@ -66,14 +66,18 @@ def live_free_mib(device: Any) -> Optional[tuple[int, int]]:
 
         from utils.hardware import trusted_mem_get_info
 
-        from .diffusion_memory import _graph_held_cache_bytes, user_budget_reserve_bytes
+        from .diffusion_memory import (
+            _graph_held_cache_bytes,
+            credit_page_cache,
+            user_budget_reserve_bytes,
+        )
 
         dev = torch.device(device)
         if dev.type != "cuda":
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in trusted_mem_get_info(dev))
+        free, total = credit_page_cache(*(int(x) for x in trusted_mem_get_info(dev)), dev)
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -330,6 +334,7 @@ class EncoderResidency:
     def _release_plain(self, reason: str) -> int:
         import torch
 
+        from .diffusion_memory import _mapped_denoiser_mib
         from .diffusion_vae_oom import _empty_cache, _host_free_mib, _return_to
 
         if not self._still_plain():
@@ -337,7 +342,7 @@ class EncoderResidency:
                 action = "keep", why = "the encoders are no longer whole on the card", reason = reason
             )
             return 0
-        host = _host_free_mib()
+        host = _host_free_mib(_mapped_denoiser_mib(self._pipe()))
         if host is not None and self.mib + HOST_MARGIN_MIB > host:
             self._record(action = "keep", why = f"host RAM is short ({host} MiB free)", reason = reason)
             _note(self.logger, "warning", "diffusion.te_residency: %d MiB of text encoders stay on the card for %s: "
@@ -348,8 +353,8 @@ class EncoderResidency:
         done: list[Any] = []
         try:
             for module in modules.values():
+                done.append(module)  # first: a move that fails halfway goes back too
                 module.to("cpu")
-                done.append(module)
                 _apply_stream(module, self.device, self.logger)
         except Exception as exc:  # noqa: BLE001 - back as it was: whole on the card
             from .diffusion_memory import _remove_group_offload_hooks
@@ -481,9 +486,16 @@ class EncoderResidency:
 
     def before_encode(self, need_mib: Optional[int]) -> Optional[dict]:
         with self._lock:
-            if not self.streamed:
+            if not self.streamed and self.kind != KIND_GROUPS:
                 return None
             live = live_free_mib(self.device)
+            if self.kind == KIND_GROUPS and (not self.streamed or self.resident_mib() > 0):
+                from .diffusion_memory import _ENCODE_SLACK_MIB
+                if live is not None and live[0] < _ENCODE_SLACK_MIB:
+                    # too little even for the encode itself: what the render needs leaves now, not after it
+                    return self.after_encode(need_mib)
+            if not self.streamed:
+                return None
             if live is None or need_mib is None:
                 return self._record(
                     action = "stay_streamed", why = "free memory or render peak unknown"

@@ -56,15 +56,20 @@ def test_the_idle_job_swaps_the_table_under_the_generation_lock(windows, monkeyp
     monkeypatch.setattr(dm, "own_copies_of_mapped_leftovers", lambda m: [(m.table, fresh)])
     monkeypatch.setattr(dm, "_encoder_slab_pins", lambda: True)
     job = dm._BackgroundHostCopy(module, [module], lock, lambda: False, None)
-    monkeypatch.setattr(job, "_wait_quiet", lambda: seen.append(lock.locked()) or True)
+    table = module.table.data_ptr()
+
+    def wait_quiet():
+        seen.append((lock.locked(), module.table.data_ptr() == table))
+        if len(seen) == 3:
+            lock.release()
+        return True
+
+    monkeypatch.setattr(job, "_wait_quiet", wait_quiet)
     monkeypatch.setattr(job, "_next_group", lambda: None)
     lock.acquire()
-    releaser = threading.Timer(0.05, lock.release)
-    releaser.start()
     job._run()
-    releaser.join()
     assert module.table.data_ptr() == fresh.data_ptr() and not lock.locked()
-    assert len(seen) >= 2
+    assert seen[:3] == [(True, True)] * 3, "the table moved while a render held the lock"
 
 
 def test_the_trim_walks_every_region_of_its_file_and_no_other(monkeypatch):

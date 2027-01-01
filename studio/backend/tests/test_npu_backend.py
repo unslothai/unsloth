@@ -10,7 +10,9 @@ import json
 import os
 import sys
 import textwrap
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -365,22 +367,23 @@ def test_load_reports_the_context_lemond_started_with(npu, monkeypatch):
 
 
 def test_qwen38_is_held_to_its_engine_limit_not_its_checkpoint_metadata(npu, monkeypatch):
-    # Above 8192 FastFlowLM fails to load Qwen3.8, yet lemond reports ready and the first reply fails.
+    # Checkpoint metadata is 262k; since FastFlowLM 1.0.13 the engine stops at 16377 (#19066).
     monkeypatch.setenv("FAKE_LEMOND_DOWNLOADED", '["qwen3.8-mtp-27b-FLM"]')
     npu.enable()
     by_id = {model.id: model for model in npu.catalog()}
-    assert by_id["qwen3.8-mtp-27b-FLM"].max_context_length == 8192
+    assert by_id["qwen3.8-mtp-27b-FLM"].max_context_length == 16377
     assert by_id["qwen3-0.6b-FLM"].max_context_length == 32768
 
-    npu.load("qwen3.8-mtp-27b-FLM", 16384)
+    npu.load("qwen3.8-mtp-27b-FLM", 262144)
     load = [r["body"] for r in _requests(npu) if r["path"] == "/v1/load"][-1]
-    assert load["ctx_size"] == 8192
-    assert npu.loaded_context_length == 8192
-    assert npu.resident().requested_context_length == 16384
+    assert load["ctx_size"] == 16377
+    assert npu.loaded_context_length == 16377
+    assert npu.resident().requested_context_length == 262144
 
 
 @pytest.mark.parametrize(
-    "reported, expected", [(262144, 8192), (4096, 4096), (None, 8192), (0, 8192)]
+    "reported, expected",
+    [(262144, 16377), (8192, 8192), (4096, 4096), (None, 16377), (0, 16377)],
 )
 def test_a_runtime_limit_caps_whatever_lemond_reports(reported, expected):
     assert nb._max_context_length("qwen3.8-mtp:27b", reported) == expected
@@ -1030,6 +1033,52 @@ def test_a_port_taken_before_lemond_binds_it_is_retried_on_a_new_one(tmp_path, m
         server.close()
 
 
+def test_a_squatter_answering_health_never_sees_the_key(tmp_path, monkeypatch):
+    seen = []
+
+    class Squatter(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    squatter = ThreadingHTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target = squatter.serve_forever, daemon = True).start()
+    ports = [squatter.server_port, LemonadeServer._find_free_port()]
+    monkeypatch.setattr(LemonadeServer, "_find_free_port", staticmethod(lambda: ports.pop(0)))
+    server = _server(tmp_path, _binary(tmp_path))
+    try:
+        server.start(timeout = 30)
+        assert server.port != squatter.server_port
+        assert server.request("GET", "/v1/health").json()["status"] == "ok"
+        assert seen == []
+    finally:
+        server.close()
+        squatter.shutdown()
+        squatter.server_close()
+
+
+def test_a_start_whose_port_owner_is_unknown_goes_on(tmp_path, monkeypatch):
+    psutil = pytest.importorskip("psutil")
+
+    def denied(*args, **kwargs):
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil.Process, "net_connections", denied, raising = False)
+    monkeypatch.setattr(psutil, "net_connections", denied)
+    server = _server(tmp_path, _binary(tmp_path))
+    try:
+        server.start(timeout = 30)
+        assert server.is_alive()
+    finally:
+        server.close()
+
+
 def test_a_port_that_stays_taken_gives_up_after_the_attempts(tmp_path, monkeypatch):
     holder, taken = _held_port()
     handed = []
@@ -1056,6 +1105,7 @@ def test_a_port_that_stays_taken_gives_up_after_the_attempts(tmp_path, monkeypat
         ("bind: EADDRINUSE", True),
         ("OSError: [WinError 10048] Normalerweise darf jede Socketadresse nur einmal", True),
         ("socket error 10048", True),
+        ("PermissionError: [WinError 10013] Der Zugriff auf einen Socket war unzulässig", True),
         ("Only one usage of each socket address is normally permitted", True),
         ("listening on port 10048", False),
         ("bind failed", False),

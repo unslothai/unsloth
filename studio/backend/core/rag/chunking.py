@@ -12,7 +12,7 @@ from typing import Callable
 from .parsers import Page
 
 TokenCounter = Callable[[str], int]
-SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", " ", "")
+SEPARATORS = ("\n# ", "\n## ", "\n### ", "\n\n", "\n", ". ", "。", "！", "？", "।", "۔", " ", "")
 
 
 @dataclass(frozen = True)
@@ -35,6 +35,16 @@ class _Piece:
     token_count: int
 
 
+def _restore_separator(parts: list[str], sep: str) -> list[str]:
+    # The newline ends the previous passage, but comment and heading markers start the next.
+    if sep.startswith("\n#"):
+        return [
+            (sep[1:] if i else "") + part + ("\n" if i < len(parts) - 1 else "")
+            for i, part in enumerate(parts)
+        ]
+    return [part + sep for part in parts[:-1]] + parts[-1:]
+
+
 def _split(
     text: str,
     seps: tuple[str, ...],
@@ -52,7 +62,7 @@ def _split(
         if len(parts) <= 1:
             continue
         if sep:
-            parts = [p + sep for p in parts[:-1]] + parts[-1:]
+            parts = _restore_separator(parts, sep)
         out: list[_Piece] = []
         for p in parts:
             if not p:
@@ -97,7 +107,7 @@ def _split_all(
             if len(parts) <= 1:
                 continue
             if sep:
-                parts = [p + sep for p in parts[:-1]] + parts[-1:]
+                parts = _restore_separator(parts, sep)
             levels.setdefault(i, []).append((idx, [p for p in parts if p]))
             break
         else:

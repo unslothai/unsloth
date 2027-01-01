@@ -3,10 +3,10 @@
 
 """Prompt storage API routes backed by studio.db."""
 
-from typing import Annotated
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from storage.studio_db import (
@@ -19,6 +19,7 @@ from storage.studio_db import (
     upsert_prompt_entry,
     upsert_prompt_list,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
@@ -32,6 +33,8 @@ class PromptEntry(BaseModel):
     text: str = Field(max_length = 100_000)
     createdAt: SqliteInt
     updatedAt: SqliteInt
+    kind: Optional[Literal["image", "video", "audio", "music"]] = None
+    itemId: Optional[str] = Field(default = None, max_length = 512)
 
 
 class PromptList(BaseModel):
@@ -50,9 +53,14 @@ class BulkListsRequest(BaseModel):
     lists: list[PromptList]
 
 
+def _listed_entry(entry: dict) -> dict:
+    from core.library import prompt_key
+    return {**entry, **prompt_key(" ".join(entry["text"].split()))}
+
+
 @router.get("/entries")
 def get_entries(current_subject: str = Depends(get_current_subject)):
-    return {"entries": list_prompt_entries()}
+    return {"entries": [_listed_entry(entry) for entry in list_prompt_entries()]}
 
 
 @router.put("/entries/{entry_id}")
@@ -63,7 +71,7 @@ def put_entry(
 ):
     if entry.id != entry_id:
         raise HTTPException(status_code = 400, detail = "ID mismatch")
-    return upsert_prompt_entry(entry.model_dump())
+    return _listed_entry(upsert_prompt_entry(entry.model_dump()))
 
 
 @router.delete("/entries/{entry_id}", status_code = 204)

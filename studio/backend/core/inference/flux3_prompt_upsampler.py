@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager, suppress
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+from core.inference import torch_free
+from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
 from utils.windows_power import full_speed_without_window
 
@@ -266,6 +269,8 @@ _REQUEST_TIMEOUT_SECONDS = 600.0
 _NUM_LAYERS = 32
 # KV cache (8 full-attention layers at 16k), recurrent state and compute buffers on top of the weights.
 _GPU_OVERHEAD_MIB = 2560
+# Without PyTorch: the default file took 270 MiB above its size (RTX 3060 through CUDA, Radeon 8060S through Vulkan).
+_MEASURED_OVERHEAD_MIB = 512
 # Qwen3.5-9B f16 KV bytes/token: 8 full-attention layers x 4 KV heads x 256 dims x (K + V) x 2 bytes.
 _KV_BYTES_PER_TOKEN = 8 * 4 * 256 * 2 * 2
 
@@ -276,13 +281,16 @@ def _context_kwargs(context_tokens: Optional[int]) -> dict:
 
 def _overhead_mib(context_tokens: Optional[int] = None) -> float:
     extra = max(0, int(context_tokens or _CONTEXT_TOKENS) - _CONTEXT_TOKENS)
-    return _GPU_OVERHEAD_MIB + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
+    base = _MEASURED_OVERHEAD_MIB if torch_free.torch_absent() else _GPU_OVERHEAD_MIB
+    return base + extra * _KV_BYTES_PER_TOKEN / (1024 * 1024)
 
 
 _MIN_GPU_LAYERS = 4
+_MOST_GPU_LAYERS = 24
 # Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
 _TIGHT_FREE_MIB = 6144
 _TIGHT_FREE_FRACTION = 0.20
+_ROOMY_SECONDS = 5.0
 _CACHE_ENTRIES = 128
 
 # By default a generate skips the upsampler when the whole GGUF does not fit, since CPU layers are too slow.
@@ -291,6 +299,16 @@ ENV_ALLOW_PARTIAL_OFFLOAD = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
 _GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "flux3_prompt_upsampler_generate_needs_full_offload", default = False
 )
+
+
+def _too_few_layers(layers: Optional[int]) -> bool:
+    if _partial_offload_allowed():
+        return False
+    return not (torch_free.torch_absent() and (layers or 0) >= _MOST_GPU_LAYERS)
+
+
+def _caption_too_slow(layers: Optional[int]) -> bool:
+    return _GENERATE_NEEDS_FULL_OFFLOAD.get() and _too_few_layers(layers)
 
 
 def _partial_offload_allowed() -> bool:
@@ -306,6 +324,7 @@ STATUS_APPLIED = "applied"
 STATUS_OFF = "off"
 STATUS_UNAVAILABLE = "unavailable"
 STATUS_FAILED = "failed"
+STATUS_TOKEN_LIMIT = "token_limit"
 
 
 class UpsamplerUnavailableError(RuntimeError):
@@ -877,15 +896,17 @@ def status() -> dict:
             if _cached_at_any_revision(name) is None
         ]
     )
+    size = (
+        size or UPSAMPLER_FILE_SIZES.get(model_name) or UPSAMPLER_FILE_SIZES[UPSAMPLER_MODEL_FILE]
+    )
+    download = download_status()
     return {
         "supported": find_llama_server_binary() is not None,
         "downloaded": model is not None,
         "loaded": get_sidecar().loaded,
         "repo": UPSAMPLER_REPO,
         "filename": model_name,
-        "size_bytes": size
-        or UPSAMPLER_FILE_SIZES.get(model_name)
-        or UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MODEL_FILE),
+        "size_bytes": size,
         "mmproj_filename": UPSAMPLER_MMPROJ_FILE,
         "mmproj_size_bytes": UPSAMPLER_FILE_SIZES.get(UPSAMPLER_MMPROJ_FILE),
         "mmproj_downloaded": mmproj is not None,
@@ -893,7 +914,14 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(UPSAMPLER_FILE_SIZES.get(name, 0) for name in missing),
         "override": overridden,
-        "download": download_status(),
+        "memory": memory_status(
+            size,
+            download["downloading"],
+            projector_bytes = _edit_projector_bytes(
+                mmproj, 0 if model or overridden else UPSAMPLER_FILE_SIZES[UPSAMPLER_MMPROJ_FILE]
+            ),
+        ),
+        "download": download,
     }
 
 
@@ -1002,9 +1030,11 @@ def _vulkan_pin_possible(binary: str, torch) -> bool:
 
 def _prefetch_vulkan_rows(binary: str, cancel: Optional[threading.Event] = None) -> None:
     """Probe before the render slot, cancellably: its 15 s timeout must not block an unload."""
+    torch = None
     try:
-        import torch
-        if not _vulkan_pin_possible(binary, torch):
+        if not torch_free.torch_absent():
+            import torch
+        if not (_vulkan_pin_possible(binary, torch) if torch else _vulkan_build(binary)):
             return
     except Exception:  # noqa: BLE001
         return
@@ -1015,7 +1045,7 @@ def _prefetch_vulkan_rows(binary: str, cancel: Optional[threading.Event] = None)
                 binary, retry_empty = True, throttle_retry = True
             )
             # One row on one torch card launches unpinned, so it needs no card lookup.
-            if rows and (len(rows) > 1 or torch.cuda.device_count() > 1):
+            if torch and rows and (len(rows) > 1 or torch.cuda.device_count() > 1):
                 ordinal = _resident_cuda_ordinal()
                 if ordinal is not None and ordinal >= 0:
                     _vulkan_card_name(ordinal, torch)
@@ -1047,6 +1077,8 @@ def _wait_for_vulkan_probe(timeout: float = 20.0) -> None:
 
 def _vulkan_rows_came_back_empty(binary: str) -> bool:
     try:
+        if torch_free.torch_absent():
+            return _vulkan_build(binary) and not _vulkan_rows(binary)
         import torch
         return (
             torch.cuda.device_count() > 1
@@ -1160,11 +1192,95 @@ def _vulkan_device_args(
         return None
 
 
+def _vulkan_build(binary: str) -> bool:
+    from core.inference.llama_cpp import LlamaCppBackend
+    return bool(LlamaCppBackend._is_vulkan_backend(binary))
+
+
+def _cards_without_torch() -> Optional[list[tuple[int, Optional[int]]]]:
+    """(free, total) MiB of the cards llama-server spreads over; [] on the processor, None when unreadable."""
+    from core.inference.llama_cpp import LlamaCppBackend, _windows_amd_others_bytes
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    if metal_without_torch():
+        from types import SimpleNamespace
+
+        from core.inference.diffusion_memory import snapshot_device_memory
+
+        snap = snapshot_device_memory(SimpleNamespace(device = "mps", backend = "mps"))
+        return None if snap.free_mib is None else [(snap.free_mib, snap.total_mib)]
+    binary = find_llama_server_binary()
+    if LlamaCppBackend._build_cannot_use_gpu(binary):
+        return []
+    rows = LlamaCppBackend._get_gpu_memory(binary, for_llama_server = True)
+    if not rows:
+        from utils.hardware.hardware import get_physical_gpu_inventory
+        found = get_physical_gpu_inventory()
+        return None if found.get("devices") or found.get("unknown") else []
+    # Vulkan on Windows leaves out what other processes hold on a Radeon.
+    # llama-server leaves a chip that shares the RAM (total 0) alone beside a real card.
+    cards = [(int(free), int(total)) for _index, free, total in rows if total > 0]
+    if not cards:
+        held = _windows_amd_others_bytes() or 0
+        free = max(0, int(rows[0][1]) - (held >> 20))
+        return [(int(LlamaCppBackend._igpu_backed_usable_mib(free)), None)]
+    if len(cards) == 1:
+        free, total = cards[0]
+        held = _windows_amd_others_bytes(total << 20) or 0
+        cards = [(max(0, min(free, total - (held >> 20))), total)]
+    return cards
+
+
+def _memory_without_torch() -> tuple[Optional[int], Optional[int], str]:
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    cards = _cards_without_torch()
+    if cards is None:
+        return None, None, "unknown"
+    if not cards:
+        return None, None, "cpu"
+    total = sum(card[1] or 0 for card in cards)
+    return sum(card[0] for card in cards), total or None, "mps" if metal_without_torch() else "cuda"
+
+
+# RTX 5090, FLUX.2 klein 4B through sd.cpp: 12000 MiB above the weights at 2048x2048.
+_LARGE_PICTURE_MIB = 12000
+
+
+def _picture_need_mib(pixels: Optional[int] = None) -> Optional[int]:
+    # sd.cpp keeps the weights in RAM or on disk until a picture is drawn.
+    if not torch_free.torch_absent():
+        return None
+    try:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.gpu_residency import FIT_MARGIN_MIB, _weights_place
+        from core.inference.sd_cpp_multigpu import TEXT_ENCODER_FIELDS, file_mib
+
+        state = get_active_diffusion_engine()._state
+        model, vae = file_mib(state.files.diffusion_model), file_mib(state.files.vae)
+        if not model:
+            return None
+        flags = tuple(getattr(state, "offload_flags", None) or ())
+        encoder = sum(file_mib(getattr(state.files, name, None)) for name in TEXT_ENCODER_FIELDS)
+        if "--clip-on-cpu" in flags or any("te=cpu" in str(flag) for flag in flags):
+            encoder = 0
+        place = _weights_place(DIFFUSION)
+        # From RAM the parts take turns on the card.
+        waiting = {"card": 0, "ram": max(model, encoder)}.get(place, model + encoder + vae)
+        beyond = min(1.0, max(0.0, (pixels or 0) / 1024**2 - 1) / 3)
+        return waiting + int(beyond * _LARGE_PICTURE_MIB) + FIT_MARGIN_MIB
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _accelerator_memory_mib(
     ordinal: Optional[int] = None,
 ) -> tuple[Optional[int], Optional[int], str]:
     """free and total are in MiB; free is None when unknown."""
     try:
+        if torch_free.torch_absent():
+            return _memory_without_torch()
         import torch
         from types import SimpleNamespace
 
@@ -1210,9 +1326,110 @@ def plan_gpu_layers(
     return layers if layers >= _MIN_GPU_LAYERS else 0
 
 
-def vram_is_tight(free_mib: Optional[int], total_mib: Optional[int]) -> bool:
+def _plan_start(
+    model_bytes: int,
+    mmproj_bytes: int,
+    context_tokens: Optional[int] = None,
+) -> tuple[int, bool, Optional[int], str]:
+    from core.inference.stt_sidecar import _training_active
+
+    free_mib, _total, device = _accelerator_memory_mib(_resident_cuda_ordinal())
+    # With no GPU owner, offloaded layers would sit outside every eviction.
+    cpu_only = _training_active() or _gpu_unowned()
+    layers = plan_gpu_layers(
+        free_mib,
+        model_bytes,
+        mmproj_bytes,
+        device,
+        cpu_only,
+        overhead_mib = _overhead_mib(context_tokens),
+    )
+    split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
+    return layers, split, free_mib, device
+
+
+def _picture_in_the_making() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+        engine = get_active_diffusion_engine()
+        return _engine_loading(engine) or engine._generate_lock.locked()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _reading_needs_a_cuda_context() -> bool:
+    """A start may create the permanent context; the page asking about memory may not."""
+    if torch_free.torch_absent():
+        return False
+    torch = sys.modules.get("torch")
+    return torch is None or (torch.cuda.is_available() and not torch.cuda.is_initialized())
+
+
+def _edit_projector_bytes(path: Optional[str], before_download: int) -> int:
+    """0 for a model that is here without its projector: it rewrites an edit from the words alone."""
+    if path is None:
+        return before_download
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def memory_status(
+    model_bytes: int,
+    downloading: bool = False,
+    *,
+    projector_bytes: int = 0,
+    edit_context: Optional[int] = None,
+) -> dict:
+    """Whether a start now would fit in free memory; ``fits`` is None when unknown or when something else decides.
+    ``edit_needs_free_bytes``: only when a prompt with one picture would be used as typed, as the picture takes more."""
+    from core.inference.stt_sidecar import _training_active
+
+    sidecar = get_sidecar()
+    try:
+        if (
+            downloading
+            or sidecar.loaded
+            or sidecar.is_loading()
+            or find_llama_server_binary() is None
+            or _gpu_unowned()
+            or not _image_model_owns_gpu()
+            or _picture_in_the_making()
+            or _training_active()
+            or _reading_needs_a_cuda_context()
+        ):
+            return {"fits": None}
+        layers, split, free_mib, device = _plan_start(model_bytes, 0)
+    except Exception:  # noqa: BLE001
+        return {"fits": None}
+    if free_mib is None:
+        return {"fits": None}
+    share = _MOST_GPU_LAYERS / _NUM_LAYERS if torch_free.torch_absent() else 1.0
+    memory = {
+        "fits": not (split and _too_few_layers(layers)),
+        "needs_free_bytes": int(model_bytes * share + _overhead_mib() * (1 << 20)),
+        "free_bytes": int(free_mib) << 20,
+    }
+    if projector_bytes and device == "cuda":
+        overhead = _overhead_mib(edit_context)
+        layers = plan_gpu_layers(free_mib, model_bytes, projector_bytes, overhead_mib = overhead)
+        if layers != 99 and _too_few_layers(layers):
+            memory["edit_needs_free_bytes"] = int(
+                model_bytes * share + projector_bytes + overhead * (1 << 20)
+            )
+    return memory
+
+
+def vram_is_tight(
+    free_mib: Optional[int],
+    total_mib: Optional[int],
+    need_mib: Optional[int] = None,
+) -> bool:
     if free_mib is None:
         return False
+    if need_mib is not None:
+        return free_mib < need_mib
     floor = _TIGHT_FREE_MIB
     if total_mib:
         floor = max(floor, int(total_mib * _TIGHT_FREE_FRACTION))
@@ -1249,6 +1466,8 @@ class PromptUpsamplerSidecar:
         # None = the 16k default.
         self._context_tokens: Optional[int] = None
         self._warming = False
+        # (server generation, pixels, time) of the last reading that left room for a picture.
+        self._roomy: Optional[tuple[int, int, float]] = None
 
     @property
     def loaded(self) -> bool:
@@ -1387,7 +1606,10 @@ class PromptUpsamplerSidecar:
 
         if _training_active() or _gpu_unowned():
             return None
-        if _accelerator_memory_mib(_resident_cuda_ordinal())[2] == "cpu":
+        if (
+            not torch_free.torch_absent()
+            and _accelerator_memory_mib(_resident_cuda_ordinal())[2] == "cpu"
+        ):
             return None
         try:
             from core.inference.diffusion_engine_router import get_active_diffusion_engine
@@ -1421,7 +1643,6 @@ class PromptUpsamplerSidecar:
             _llama_server_child_env,
             _reap,
         )
-        from core.inference.stt_sidecar import _training_active
         from utils.process_lifetime import (
             adopt_pid,
             child_popen_kwargs,
@@ -1432,20 +1653,8 @@ class PromptUpsamplerSidecar:
         model_bytes = os.path.getsize(model)
         mmproj_bytes = os.path.getsize(mmproj) if mmproj else 0
         ordinal = _resident_cuda_ordinal()
-        free_mib, _total, device = _accelerator_memory_mib(ordinal)
-        training = _training_active()
-        # With no GPU owner, offloaded layers would sit outside every eviction.
-        cpu_only = training or _gpu_unowned()
-        layers = plan_gpu_layers(
-            free_mib,
-            model_bytes,
-            mmproj_bytes,
-            device,
-            cpu_only,
-            overhead_mib = _overhead_mib(context_tokens),
-        )
-        split = not cpu_only and device == "cuda" and free_mib is not None and layers != 99
-        if split and _GENERATE_NEEDS_FULL_OFFLOAD.get() and not _partial_offload_allowed():
+        layers, split, free_mib, device = _plan_start(model_bytes, mmproj_bytes, context_tokens)
+        if split and _caption_too_slow(layers):
             raise UpsamplerUnavailableError(
                 f"{Path(model).name} does not fit in the {free_mib} MiB the image model leaves free on the GPU "
                 f"(-ngl {layers} of {_NUM_LAYERS}); a partly CPU caption takes minutes, so this render skips it. "
@@ -1482,6 +1691,7 @@ class PromptUpsamplerSidecar:
             LlamaCppBackend,
             _llama_server_api_key_enabled,
             _llama_server_key_launch,
+            keep_vulkan_kernels,
         )
 
         api_key = key_file = None
@@ -1506,7 +1716,15 @@ class PromptUpsamplerSidecar:
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
         log_file = open(log_path, "ab") if log_path else None
         try:
-            env = {**_llama_server_child_env(binary), **key_env, **_child_device_mask(ordinal)}
+            env = {**_llama_server_child_env(binary), **key_env}
+            if mask := _child_device_mask(ordinal):
+                env.update(mask)
+                # The ordinal counts in Studio's own card order.
+                order = os.environ.get("CUDA_DEVICE_ORDER")
+                if env.pop("CUDA_DEVICE_ORDER", None) and order:
+                    env["CUDA_DEVICE_ORDER"] = order
+            if layers:
+                keep_vulkan_kernels(env, binary)
             # PDEATHSIG fires when the forking thread exits, so fork from the process-lifetime thread.
             process = spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
@@ -1588,8 +1806,7 @@ class PromptUpsamplerSidecar:
                 if (
                     self.loaded
                     and self._split_on_accelerator
-                    and _GENERATE_NEEDS_FULL_OFFLOAD.get()
-                    and not _partial_offload_allowed()
+                    and _caption_too_slow(self._gpu_layers)
                 ):
                     raise UpsamplerUnavailableError(
                         f"the running server holds only -ngl {self._gpu_layers} of {_NUM_LAYERS} layers on the GPU; "
@@ -1606,7 +1823,14 @@ class PromptUpsamplerSidecar:
                     generated_only = self._penalize_prompt_supported
                 if generated_only:
                     payload = {**payload, **GENERATED_ONLY_PENALTIES}
-                return _post_chat(port, payload, api_key = api_key, cancel_event = cancel_event)
+                with ModelCall(LOCAL, payload) as metered:
+                    return _post_chat(
+                        port,
+                        payload,
+                        api_key = api_key,
+                        cancel_event = cancel_event,
+                        metered = metered,
+                    )
             finally:
                 with self._lock:
                     self._active_requests -= 1
@@ -1627,12 +1851,24 @@ class PromptUpsamplerSidecar:
     def cancel_warm_start(self) -> bool:
         return self._warming and self.cancel_pending_load()
 
-    def release_if_tight(self) -> bool:
+    def release_if_tight(self, pixels: Optional[int] = None) -> bool:
         if not self.holds_vram():
             return False
-        free_mib, total_mib, _device = _accelerator_memory_mib(self._gpu_ordinal)
-        if not vram_is_tight(free_mib, total_mib):
-            return False
+        if torch_free.torch_absent():
+            try:
+                cards = _cards_without_torch()
+            except Exception:  # noqa: BLE001
+                cards = None
+            need_mib = _picture_need_mib(pixels)
+            # Any card may draw the picture; an unreadable one counts as full.
+            free_mib, total_mib = min(cards or [(None, None)], key = lambda card: card[0] or 0)
+            if cards is not None and not any(vram_is_tight(*card, need_mib) for card in cards):
+                self._roomy = (self._generation, pixels or 0, time.monotonic())
+                return False
+        else:
+            free_mib, total_mib, _device = _accelerator_memory_mib(self._gpu_ordinal)
+            if not vram_is_tight(free_mib, total_mib):
+                return False
         logger.info(
             "flux3.prompt_upsampler: unloading after the call (free %s of %s MiB)",
             free_mib,
@@ -1640,6 +1876,27 @@ class PromptUpsamplerSidecar:
         )
         self.unload(wait = False)
         return True
+
+    def make_room_for_render(self, pixels: int, cancel: threading.Event) -> None:
+        """Call with the render slot held: then no caption can start a new server."""
+        roomy = self._roomy
+        if (
+            roomy is not None
+            and roomy[0] == self._generation
+            and roomy[1] >= pixels
+            and time.monotonic() - roomy[2] < _ROOMY_SECONDS
+        ):
+            return
+        # release_if_tight leaves a server alone while it writes a caption.
+        if not self.release_if_tight(pixels):
+            return
+        while self.holds_vram() and not cancel.is_set():
+            if self._request_lock.acquire(timeout = 0.2):
+                try:
+                    self.release_if_tight(pixels)
+                finally:
+                    self._request_lock.release()
+                return
 
     @property
     def stop_epoch(self) -> int:
@@ -1771,7 +2028,9 @@ class PromptUpsamplerSidecar:
                     context_tokens = self._context_tokens,
                 )
             # The same floor release_if_tight applies after a call.
-            if vram_is_tight(int(free_mib + reclaim_mib - need_mib), total_mib):
+            if vram_is_tight(
+                int(free_mib + reclaim_mib - need_mib), total_mib, _picture_need_mib()
+            ):
                 return "tight"
             with self._lock:
                 if self._load_cancel.is_set() or self._stopping or epoch != self._stop_epoch:
@@ -1820,10 +2079,21 @@ def _footprint_mib(
 
 def _cuda_device_count() -> int:
     try:
+        if torch_free.torch_absent():
+            return len(_cards_without_torch() or ())
         import torch
         return torch.cuda.device_count() if torch.cuda.is_available() else 0
     except Exception:  # noqa: BLE001
         return 0
+
+
+def make_room_for_render(pixels: int, cancel: threading.Event) -> None:
+    if _sidecar is None or not torch_free.torch_absent():
+        return
+    try:
+        _sidecar.make_room_for_render(pixels, cancel)
+    except Exception as exc:  # noqa: BLE001 -- never fails the picture
+        logger.warning("flux3.prompt_upsampler: could not make room for the picture (%s)", exc)
 
 
 def cancel_warm_start() -> bool:
@@ -1934,6 +2204,7 @@ def _post_chat(
     *,
     api_key: Optional[str] = None,
     cancel_event: Optional[threading.Event] = None,
+    metered: Optional[ModelCall] = None,
 ) -> str:
     from core.inference.stt_sidecar import _close_connection_on_cancel
 
@@ -1962,6 +2233,8 @@ def _post_chat(
             if not 200 <= response.status < 300:
                 raise RuntimeError(f"The prompt upsampler returned HTTP {response.status}.")
         body = json.loads(raw.decode("utf-8"))
+        if metered is not None:
+            metered.read(body)
     except Exception:
         if cancel_event is not None and cancel_event.is_set():
             raise UpsamplerCancelledError("Cancelled.")
@@ -2183,6 +2456,7 @@ def enhance_for_generation(
     enhance_prompt: Optional[bool],
     reference_images: Optional[list] = None,
     cancel_event: Optional[threading.Event] = None,
+    pixels: Optional[int] = None,
 ) -> EnhanceOutcome:
     """Raises only on cancel; a failed prompt stays as typed with a status."""
     if not supports_family(family_name):
@@ -2244,6 +2518,8 @@ def enhance_for_generation(
                 except UpsamplerUnavailableError as exc:
                     logger.warning("flux3.prompt_upsampler: unavailable (%s); prompt as typed", exc)
                     systemic = STATUS_UNAVAILABLE
+                except TokenLimitReached:
+                    systemic = STATUS_TOKEN_LIMIT
                 except Exception as exc:  # noqa: BLE001 -- an upsampler failure never fails the image
                     if cancel_event.is_set():
                         raise UpsamplerCancelledError("Cancelled.") from exc
@@ -2264,7 +2540,7 @@ def enhance_for_generation(
     finally:
         _GENERATE_NEEDS_FULL_OFFLOAD.reset(full_offload)
         with suppress(Exception):
-            sidecar.release_if_tight()
+            sidecar.release_if_tight(pixels)
     if outcome.statuses and not outcome.captions:
         outcome.status = next(iter(outcome.statuses.values()))
     return outcome

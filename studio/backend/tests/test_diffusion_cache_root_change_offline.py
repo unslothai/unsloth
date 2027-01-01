@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -16,6 +18,7 @@ QWEN21_BASE = "Qwen/Qwen-Image-2.1"
 QWEN21_HOSTED_REPO = "unsloth/Qwen-Image-2.1-FP8"
 QWEN21_HOSTED_FILE = "vae/qwen_image_2.1_vae_bf16.safetensors"
 KREA2_BASE = "krea/Krea-2-Turbo"
+MOSS_BASE = "OpenMOSS-Team/MOSS-Image-SFT"
 
 
 def _tokenizer():
@@ -191,6 +194,148 @@ def _tiny_krea2():
     )
 
 
+def _tiny_moss(folder: Path):
+    import json
+
+    from core.inference import diffusion_moss_image as moss
+
+    torch.manual_seed(0)
+    text = {
+        "vocab_size": 10,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 16,
+        "linear_num_value_heads": 4,
+        "linear_num_key_heads": 2,
+        "linear_key_head_dim": 16,
+        "linear_value_head_dim": 16,
+        "full_attention_interval": 4,
+        "layer_types": ["linear_attention"] * 3 + ["full_attention"],
+    }
+    vision = {
+        "depth": 1,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_heads": 2,
+        "out_hidden_size": 64,
+    }
+    config = transformers.Qwen3_5Config(text_config = text, vision_config = vision)
+    parts = {
+        "tokenizer": _tokenizer(),
+        "text_encoder": transformers.Qwen3_5Model(config).to(torch.bfloat16),
+        "transformer": moss.MOSSImageTransformer(
+            dim = 64, ffn_dim = 128, num_heads = 2, num_layers = 2, text_dim = 64
+        ),
+        "vae": diffusers.AutoencoderKLFlux2(
+            block_out_channels = [32, 32, 32, 32],
+            decoder_block_out_channels = [16, 16, 16, 16],
+            norm_num_groups = 8,
+            layers_per_block = 1,
+            latent_channels = 32,
+        ),
+        "scheduler": moss.MOSSImageScheduler(),
+    }
+    for name, part in parts.items():
+        part.save_pretrained(folder / name)
+    index = {
+        "_class_name": "MOSSImagePipeline",
+        "scheduler": ["pipeline_moss_image", "MOSSImageScheduler"],
+        "text_encoder": ["transformers", "Qwen3_5Model"],
+        "tokenizer": ["transformers", "Qwen2Tokenizer"],
+        "transformer": ["pipeline_moss_image", "MOSSImageTransformer"],
+        "vae": ["diffusers", "AutoencoderKLFlux2"],
+    }
+    (folder / "model_index.json").write_text(json.dumps(index))
+    return SimpleNamespace(**parts)
+
+
+def _tiny_wan(experts: int = 1):
+    from transformers import UMT5Config, UMT5EncoderModel
+
+    def transformer():
+        return diffusers.WanTransformer3DModel(
+            num_attention_heads = 2,
+            attention_head_dim = 16,
+            in_channels = 4,
+            out_channels = 4,
+            text_dim = 16,
+            freq_dim = 16,
+            ffn_dim = 64,
+            num_layers = 2,
+            rope_max_seq_len = 32,
+        )
+
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKLWan(
+        base_dim = 16,
+        z_dim = 4,
+        dim_mult = [1, 1],
+        num_res_blocks = 1,
+        attn_scales = [],
+        temperal_downsample = [False],
+        latents_mean = [0.0] * 4,
+        latents_std = [1.0] * 4,
+    )
+    config = UMT5Config(vocab_size = 16, d_model = 16, d_kv = 8, d_ff = 16, num_layers = 1, num_heads = 2)
+    return diffusers.WanPipeline(
+        tokenizer = _tokenizer(),
+        text_encoder = UMT5EncoderModel(config).eval(),
+        vae = vae,
+        scheduler = diffusers.UniPCMultistepScheduler(
+            prediction_type = "flow_prediction", use_flow_sigmas = True
+        ),
+        transformer = transformer(),
+        transformer_2 = transformer() if experts == 2 else None,
+        boundary_ratio = 0.875 if experts == 2 else None,
+    )
+
+
+def _tiny_ltx2(**overrides):
+    return diffusers.LTX2VideoTransformer3DModel(
+        in_channels = 4,
+        out_channels = 4,
+        num_attention_heads = 2,
+        attention_head_dim = 16,
+        cross_attention_dim = 32,
+        audio_in_channels = 4,
+        audio_out_channels = 4,
+        audio_num_attention_heads = 2,
+        audio_attention_head_dim = 16,
+        audio_cross_attention_dim = 32,
+        num_layers = 1,
+        caption_channels = 32,
+        **overrides,
+    )
+
+
+def _write_model(
+    module,
+    path: Path,
+    prefix = "",
+):
+    state = {prefix + name: value for name, value in module.state_dict().items()}
+    if path.suffix != ".gguf":
+        from safetensors.torch import save_file
+        save_file(state, str(path))
+        return
+    gguf = pytest.importorskip("gguf")
+    q8 = gguf.GGMLQuantizationType.Q8_0
+    writer = gguf.GGUFWriter(str(path), "tiny")
+    for name, value in state.items():
+        array = value.float().numpy()
+        if array.ndim == 2 and array.shape[1] % 32 == 0:
+            writer.add_tensor(name, gguf.quants.quantize(array, q8), raw_dtype = q8)
+        else:
+            writer.add_tensor(name, array)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
 @pytest.fixture
 def two_roots(monkeypatch, tmp_path, tmp_cache_home_allowed):
     """``(original, active)``: the import-time hub root and the Settings root chosen afterwards."""
@@ -224,6 +369,19 @@ def two_roots(monkeypatch, tmp_path, tmp_cache_home_allowed):
         hf_cache_settings.set_hf_cache_home(None)
 
 
+def _hub_does_not_connect(monkeypatch):
+    from huggingface_hub import constants
+
+    from core.inference import hub_reachability
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(constants, "ENDPOINT", "http://127.0.0.1:9")
+    monkeypatch.setitem(
+        hub_reachability._UNREACHABLE, hub_reachability.endpoint(), time.monotonic()
+    )
+
+
 def _snapshot(root: Path, repo: str, revision: str) -> Path:
     folder = root / ("models--" + repo.replace("/", "--"))
     (folder / "refs").mkdir(parents = True, exist_ok = True)
@@ -233,12 +391,18 @@ def _snapshot(root: Path, repo: str, revision: str) -> Path:
     return path
 
 
-def _load_offline(repo: str, **kwargs):
+def _load_offline(
+    repo: str,
+    model_kind = "pipeline",
+    backend = None,
+    **kwargs,
+):
     from core.inference import diffusion as d
 
-    loader = d.DiffusionBackend()
+    loader = backend or d.DiffusionBackend()
     loader._pick_device_and_dtype = lambda *a, **k: ("cpu", torch.bfloat16)
-    loader.begin_load(repo, model_kind = "pipeline", local_files_only = True, **kwargs)
+    kwargs.setdefault("local_files_only", True)
+    loader.begin_load(repo, model_kind = model_kind, **kwargs)
     deadline = time.monotonic() + 240
     while loader.load_progress()["phase"] not in ("error", "ready") and time.monotonic() < deadline:
         time.sleep(0.1)
@@ -287,6 +451,55 @@ def test_qwen21_hosted_decoder_loads_offline_after_a_cache_change(
     assert loaded and all(torch.equal(v, state[k]) for k, v in loaded.items())
 
 
+@pytest.mark.parametrize("base_in", ["the folder", "the Models folder"])
+def test_qwen21_hosted_decoder_loads_from_the_folder_of_the_request(
+    two_roots, monkeypatch, tmp_path, base_in
+):
+    from core.inference import diffusion_hosted_vae as hv
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_MIRROR_ENV
+
+    monkeypatch.delenv(hv.HOSTED_VAE_ENV, raising = False)
+    monkeypatch.delenv(TE_PREQUANT_MIRROR_ENV, raising = False)
+    original, _active = two_roots
+    folder = tmp_path / "usb" / "hub"
+    state = _qwen21_cache(folder if base_in == "the folder" else original, folder)
+    settings = {"text_encoder_quant": "off", "transformer_quant": "off", "speed_mode": "off"}
+    progress, _pipe = _load_offline(QWEN21_BASE, **settings)
+    assert progress["phase"] == "error"
+    with hf_cache_settings.media_hub_cache(folder):
+        progress, pipe = _load_offline(QWEN21_BASE, **settings)
+    assert progress["phase"] == "ready", progress.get("error")
+    loaded = pipe.vae.state_dict()
+    assert loaded and all(torch.equal(v, state[k]) for k, v in loaded.items())
+
+
+@pytest.mark.parametrize(
+    "name", ["Z-Image-Turbo-FP8.safetensors", "Z-Image-Turbo-INT8-ConvRot.safetensors"]
+)
+def test_a_hosted_denoiser_is_found_in_the_folder_of_the_request(
+    two_roots, tmp_path, monkeypatch, name
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_prequant as pq
+
+    monkeypatch.setattr(pq, "restricted_prequant_load_supported", lambda *_: True)
+
+    source = pq.PrequantSource(kind = "repo", location = "unsloth/Z-Image-Turbo-FP8", filename = name)
+    folder = tmp_path / "usb" / "hub"
+    file = _snapshot(folder, source.location, "c" * 40) / name
+    file.write_bytes(b"x")
+
+    def path() -> str:
+        return pq._resolve_checkpoint_path(source, None, d.hub_cache_dir(), local_files_only = True)
+
+    assert not pq.prequant_checkpoint_cached(source, cache_dir = d.hub_cache_dir(), online = False)
+    with pytest.raises(OSError):
+        path()
+    with hf_cache_settings.media_hub_cache(folder):
+        assert pq.prequant_checkpoint_cached(source, cache_dir = d.hub_cache_dir(), online = False)
+        assert Path(path()) == file
+
+
 def test_qwen21_hosted_decoder_prefers_the_active_root(two_roots, monkeypatch):
     from safetensors.torch import save_file
 
@@ -330,10 +543,410 @@ def test_krea2_offline_snapshot_assembles_after_a_cache_change(two_roots, snapsh
         ), name
 
 
+@pytest.mark.parametrize("companions_in", ["original", "active"])
+@pytest.mark.parametrize(
+    "family, base_repo, tiny, suffix, hub_down",
+    [
+        ("krea-2", KREA2_BASE, _tiny_krea2, ".safetensors", False),
+        ("krea-2", KREA2_BASE, _tiny_krea2, ".gguf", False),
+        ("krea-2", KREA2_BASE, _tiny_krea2, ".safetensors", True),
+        ("qwen-image-2.1", QWEN21_BASE, _tiny_qwen21, ".safetensors", False),
+        ("qwen-image-2.1", QWEN21_BASE, _tiny_qwen21, ".gguf", False),
+        ("qwen-image-2.1", QWEN21_BASE, _tiny_qwen21, ".safetensors", True),
+        ("moss-image", MOSS_BASE, _tiny_moss, ".safetensors", False),
+    ],
+    ids = lambda v: v if isinstance(v, str) and "/" not in v else None,
+)
+def test_a_single_file_finds_its_companions_after_a_cache_change(
+    two_roots, monkeypatch, tmp_path, family, base_repo, tiny, suffix, hub_down, companions_in
+):
+    from core.inference import diffusion as d
+
+    if hub_down:
+        _hub_does_not_connect(monkeypatch)
+    root = two_roots[["original", "active"].index(companions_in)]
+    base = _snapshot(root, d.prefer_ungated_mirror(base_repo, None), "a" * 40)
+    if tiny is _tiny_moss:
+        source = tiny(base)
+    else:
+        source = tiny()
+        source.save_pretrained(base)
+    folder = tmp_path / "files"
+    folder.mkdir()
+    _write_model(source.transformer, folder / ("model" + suffix))
+    progress, pipe = _load_offline(
+        str(folder),
+        "gguf" if suffix == ".gguf" else "single_file",
+        gguf_filename = "model" + suffix,
+        family_override = family,
+        text_encoder_quant = "off",
+        speed_mode = "off",
+        local_files_only = not hub_down,
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+    if suffix == ".gguf":
+        assert any(hasattr(p, "quant_type") for p in pipe.transformer.parameters())
+    for name in ("vae", "text_encoder"):
+        expected = getattr(source, name).state_dict()
+        actual = getattr(pipe, name).state_dict()
+        assert actual and all(torch.equal(v, expected[k].to(v.dtype)) for k, v in actual.items())
+
+
+@pytest.mark.parametrize("companions_in", ["original", "active"])
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
+    two_roots, monkeypatch, tmp_path, suffix, companions_in
+):
+    import json
+    import struct
+
+    from core.inference import diffusion as d
+
+    from ._whole_model_files import write_whole
+    from .test_sdxl_whole_pipeline_gguf import _SHAPES
+
+    root = two_roots[["original", "active"].index(companions_in)]
+    base = _snapshot(
+        root, d.prefer_ungated_mirror("stabilityai/stable-diffusion-xl-base-1.0", None), "a" * 40
+    )
+    (base / "unet").mkdir()
+    (base / "unet" / "config.json").write_text('{"_class_name": "UNet2DConditionModel"}')
+    (base / "model_index.json").write_text('{"_class_name": "StableDiffusionXLPipeline"}')
+    folder = tmp_path / "files"
+    folder.mkdir()
+    path = folder / ("RealVisXL_V4.0" + suffix)
+    if suffix == ".gguf":
+        write_whole(path, _SHAPES)
+    else:
+        header = {
+            k: {"dtype": "F16", "shape": v, "data_offsets": [0, 0]} for k, v in _SHAPES.items()
+        }
+        raw = json.dumps(header).encode()
+        path.write_bytes(struct.pack("<Q", len(raw)) + raw)
+    seen = {}
+
+    def stop(*args, **kwargs):
+        seen.update(args[3] if suffix == ".gguf" else kwargs)
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(d, "load_whole_pipeline_gguf", stop)
+    monkeypatch.setattr(diffusers.StableDiffusionXLPipeline, "from_single_file", stop)
+    progress, _ = _load_offline(
+        str(folder),
+        "gguf" if suffix == ".gguf" else "single_file",
+        gguf_filename = path.name,
+        speed_mode = "off",
+    )
+    assert "far enough" in progress["error"]
+    diffusers.StableDiffusionXLPipeline.load_config(
+        seen["config"], cache_dir = seen["cache_dir"], local_files_only = True
+    )
+    if suffix == ".gguf":
+        diffusers.UNet2DConditionModel.load_config(
+            seen["config"], subfolder = "unet", local_files_only = True
+        )
+
+
+@pytest.fixture
+def video_backend(monkeypatch):
+    from core.inference import diffusion_content
+    from core.inference import video as v
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    cpu = DiffusionDeviceTarget("cpu", torch.float32, "cpu", None, False, False, False)
+    monkeypatch.setattr(v, "resolve_diffusion_device_target", lambda *a, **k: cpu)
+    monkeypatch.setattr(v, "refuse_video_cpu_host_ram", lambda *a, **k: None)
+    monkeypatch.setattr(diffusion_content, "assert_local_pick_is_dit", lambda *a, **k: None)
+    return v.VideoBackend()
+
+
+@pytest.mark.parametrize("companions_in", ["original", "active"])
+@pytest.mark.parametrize(
+    "kind, hub_down",
+    [("pipeline", False), ("single_file", False), ("gguf", False), ("single_file", True)],
+)
+@pytest.mark.parametrize("family, experts", [("wan2.2-ti2v-5b", 1), ("wan2.2-t2v-a14b", 2)])
+def test_a_wan_model_finds_its_companions_after_a_cache_change(
+    two_roots, video_backend, monkeypatch, tmp_path, family, experts, kind, hub_down, companions_in
+):
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.video_families import detect_video_family
+
+    if hub_down:
+        _hub_does_not_connect(monkeypatch)
+    base_repo = detect_video_family(family, family).base_repo
+    root = two_roots[["original", "active"].index(companions_in)]
+    source = _tiny_wan(experts)
+    source.save_pretrained(_snapshot(root, prefer_ungated_mirror(base_repo, None), "a" * 40))
+    options = {"speed_mode": "off", "transformer_quant": "off", "text_encoder_quant": "off"}
+    options["local_files_only"] = not hub_down
+    repo = base_repo
+    if kind != "pipeline":
+        folder = tmp_path / "files"
+        folder.mkdir()
+        suffix = ".gguf" if kind == "gguf" else ".safetensors"
+        names = ["wan_high_noise" + suffix, "wan_low_noise" + suffix][:experts]
+        for part, name in zip(("transformer", "transformer_2"), names):
+            _write_model(getattr(source, part), folder / name)
+        repo = str(folder)
+        options |= {"gguf_filename": names[0], "family_override": family}
+    progress, _ = _load_offline(repo, kind, backend = video_backend, **options)
+    assert progress["phase"] == "ready", progress.get("error")
+
+
+def _base_copy(
+    source,
+    root: Path,
+    repo: str,
+    revision: str,
+    marker: float,
+    state: str = "whole",
+):
+    import shutil
+
+    with torch.no_grad():
+        source.vae.post_quant_conv.weight.fill_(marker)
+    path = _snapshot(root, repo, revision)
+    source.save_pretrained(path)
+    if state == "no_ref":
+        shutil.rmtree(path.parents[1] / "refs")
+    if state == "partial":
+        shutil.rmtree(path / "vae")
+    return path
+
+
+@pytest.mark.parametrize("hub_down", [False, True])
+@pytest.mark.parametrize("kind", ["pipeline", "single_file"])
+@pytest.mark.parametrize("family", ["qwen-image-2.1", "wan2.2-ti2v-5b"])
+@pytest.mark.parametrize(
+    "original, active, loads",
+    [
+        ("whole", "partial", 1.0),
+        ("no_ref", None, 1.0),
+        ("updated", None, 1.0),
+        (None, "updated", 2.0),
+        ("whole", "no_ref", 2.0),
+        ("whole", "whole", 2.0),
+        ("partial", "whole", 2.0),
+        ("partial", "partial", None),
+    ],
+)
+def test_the_complete_copy_of_a_base_loads(
+    two_roots, video_backend, monkeypatch, tmp_path, original, active, loads, family, kind, hub_down
+):
+    from core.inference.diffusion_families import prefer_ungated_mirror
+
+    if hub_down:
+        _hub_does_not_connect(monkeypatch)
+    video = family.startswith("wan")
+    base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers" if video else QWEN21_BASE
+    source = _tiny_wan() if video else _tiny_qwen21()
+    repo = prefer_ungated_mirror(base_repo, None)
+    for root, state, revision, marker in zip(two_roots, (original, active), "ab", (1.0, 2.0)):
+        if state == "updated":
+            os.utime(_base_copy(source, root, repo, "f" * 40, 3.0), (1e9, 1e9))
+            state = "no_ref"
+        if state:
+            _base_copy(source, root, repo, revision * 40, marker, state)
+    options = {"speed_mode": "off", "text_encoder_quant": "off", "local_files_only": not hub_down}
+    if video:
+        options["transformer_quant"] = "off"
+    if kind != "pipeline":
+        folder = tmp_path / "files"
+        folder.mkdir()
+        _write_model(source.transformer, folder / "model.safetensors")
+        base_repo = str(folder)
+        options |= {"gguf_filename": "model.safetensors", "family_override": family}
+    opened = []
+    cls = type(source.vae)
+    load = cls.from_pretrained.__func__
+
+    def spy(owner, *args, **kwargs):
+        vae = load(owner, *args, **kwargs)
+        opened.append(float(vae.post_quant_conv.weight.flatten()[0]))
+        return vae
+
+    monkeypatch.setattr(cls, "from_pretrained", classmethod(spy))
+    progress, _ = _load_offline(
+        base_repo, kind, backend = video_backend if video else None, **options
+    )
+    if loads is None:
+        assert progress["phase"] == "error"
+        assert "Error no file named" in progress["error"]
+    else:
+        assert progress["phase"] == "ready", progress.get("error")
+        assert set(opened) == {loads}
+
+
+@pytest.mark.parametrize("state", ["whole", "partial"])
+def test_training_opens_an_ltx2_download_without_the_hub(two_roots, state):
+    import json
+
+    from core.training.diffusion_dit_trainer import _load_pipe_without_transformer
+
+    base = _snapshot(two_roots[1], "Lightricks/LTX-2", "a" * 40)
+    index = {"_class_name": "LTX2Pipeline"}
+    source = _tiny_wan()
+    for name, part in (("transformer", _tiny_ltx2()), ("vae", source.vae)):
+        part.save_pretrained(base / name)
+        index[name] = ["diffusers", type(part).__name__]
+    (base / "model_index.json").write_text(json.dumps(index))
+    if state == "partial":
+        (base / "vae" / "config.json").unlink()
+    asked = []
+
+    class Pipe:
+        @classmethod
+        def from_pretrained(cls, repo, **_options):
+            asked.append(repo)
+            if repo == "Lightricks/LTX-2":
+                raise FileNotFoundError("latent_upsampler/diffusion_pytorch_model.safetensors")
+            return SimpleNamespace(vae = source.vae)
+
+    cfg = SimpleNamespace(base_model = "Lightricks/LTX-2", hf_token = None)
+    if state == "whole":
+        assert _load_pipe_without_transformer(Pipe, cfg, "cpu")[1] is source.vae
+        assert asked == ["Lightricks/LTX-2", str(base)]
+    else:
+        with pytest.raises(FileNotFoundError, match = "latent_upsampler"):
+            _load_pipe_without_transformer(Pipe, cfg, "cpu")
+
+
+def test_a_base_without_the_second_experts_config_is_not_complete(
+    two_roots, video_backend, tmp_path
+):
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.video_families import detect_video_family
+
+    family = "wan2.2-t2v-a14b"
+    repo = prefer_ungated_mirror(detect_video_family(family, family).base_repo, None)
+    source = _tiny_wan(2)
+    _base_copy(source, two_roots[0], repo, "a" * 40, 1.0)
+    active = _base_copy(source, two_roots[1], repo, "b" * 40, 2.0)
+    (active / "transformer_2" / "config.json").unlink()
+    names = ["wan_high_noise.safetensors", "wan_low_noise.safetensors"]
+    for part, name in zip(("transformer", "transformer_2"), names):
+        _write_model(getattr(source, part), tmp_path / name)
+    progress, _ = _load_offline(
+        str(tmp_path),
+        "single_file",
+        backend = video_backend,
+        gguf_filename = names[0],
+        family_override = family,
+        speed_mode = "off",
+        transformer_quant = "off",
+        text_encoder_quant = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+
+
+def test_a_pinned_base_is_never_swapped_for_another_commit(two_roots):
+    from core.inference.diffusion_offline_source import offline_base_snapshot, offline_config_source
+
+    original, active = two_roots
+    source = _tiny_wan()
+    first = _base_copy(source, original, "org/base", "a" * 40, 1.0)
+    second = _base_copy(source, original, "org/base", "b" * 40, 2.0)
+    third = _base_copy(source, active, "org/base", "c" * 40, 3.0)
+    assert offline_base_snapshot(("org/base",), revision = "a" * 40) == str(first)
+    assert offline_base_snapshot(("org/base",), revision = "b" * 40) == str(second)
+    assert offline_base_snapshot(("org/base",), revision = "c" * 40) is None
+    assert offline_base_snapshot(("org/base",), revision = "d" * 40) is None
+    config = {"local_files_only": True}
+    assert offline_config_source("org/base", revision = "c" * 40, **config) == str(third)
+    assert offline_config_source("org/base", revision = "d" * 40, **config) == "org/base"
+
+
+def test_online_and_local_bases_are_passed_on_unchanged(two_roots, monkeypatch, tmp_path):
+    from core.inference.diffusion_offline_source import offline_base_snapshot, offline_config_source
+
+    source = _tiny_wan()
+    cached = _base_copy(source, two_roots[1], "org/base", "a" * 40, 1.0)
+    assert offline_config_source("org/base", str(cached), local_files_only = False) == "org/base"
+    assert offline_config_source("org/base", local_files_only = True) == str(cached)
+    source.save_pretrained(tmp_path / "work" / "org" / "base")
+    monkeypatch.chdir(tmp_path / "work")
+    assert offline_config_source("org/base", local_files_only = True) == "org/base"
+    assert offline_base_snapshot(("org/base",)) is None
+
+
+@pytest.mark.parametrize("companions_in", ["original", "active"])
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+def test_an_ltx23_file_finds_its_companions_after_a_cache_change(
+    two_roots, video_backend, monkeypatch, tmp_path, suffix, companions_in
+):
+    import json
+
+    from core.inference import video_ltx2
+    from core.inference.diffusion_families import prefer_ungated_mirror
+
+    root = two_roots[["original", "active"].index(companions_in)]
+    base = _snapshot(root, prefer_ungated_mirror("Lightricks/LTX-2", None), "a" * 40)
+    wan = _tiny_wan()
+    parts = {
+        "scheduler": diffusers.FlowMatchEulerDiscreteScheduler(),
+        "tokenizer": wan.tokenizer,
+        "text_encoder": wan.text_encoder,
+    }
+    index = {"_class_name": "LTX2Pipeline"}
+    for name, part in parts.items():
+        part.save_pretrained(base / name)
+        library = "diffusers" if name == "scheduler" else "transformers"
+        index[name] = [library, type(part).__name__]
+    (base / "model_index.json").write_text(json.dumps(index))
+    _tiny_ltx2().save_pretrained(base / "transformer")
+    monkeypatch.setattr(video_ltx2, "load_ltx23_connectors", lambda *a, **k: None)
+    monkeypatch.setattr(video_ltx2, "load_ltx23_vae", lambda *a, **k: None)
+    monkeypatch.setattr(
+        video_ltx2, "load_ltx23_audio_vae_and_vocoder", lambda *a, **k: (None, None)
+    )
+    folder = tmp_path / "files"
+    folder.mkdir()
+    name = "ltx-2.3-distilled" + suffix
+    dit = _tiny_ltx2(**video_ltx2.LTX_2_3_TRANSFORMER_CONFIG_OVERRIDES)
+    _write_model(dit, folder / name, prefix = "model.diffusion_model.")
+    progress, _ = _load_offline(
+        str(folder),
+        "gguf" if suffix == ".gguf" else "single_file",
+        backend = video_backend,
+        gguf_filename = name,
+        family_override = "ltx-2",
+        speed_mode = "off",
+        transformer_quant = "off",
+        text_encoder_quant = "off",
+    )
+    assert progress["phase"] == "ready", progress.get("error")
+
+
+@pytest.mark.parametrize("companions_in", ["original", "active"])
+@pytest.mark.parametrize("suffix", [".safetensors", ".gguf"])
+def test_an_ltx25_file_finds_its_config_after_a_cache_change(
+    two_roots, tmp_path, suffix, companions_in
+):
+    from core.inference.video_ltx25 import load_ltx25_transformer
+
+    root = two_roots[["original", "active"].index(companions_in)]
+    source = _tiny_ltx2()
+    source.save_pretrained(
+        _snapshot(root, "Lightricks/LTX-2.5-Diffusers", "a" * 40) / "transformer"
+    )
+    path = tmp_path / ("model" + suffix)
+    _write_model(source, path, prefix = "model.diffusion_model.")
+    loaded = load_ltx25_transformer(
+        path,
+        base_repo = "Lightricks/LTX-2.5-Diffusers",
+        torch_dtype = torch.float32,
+        is_gguf = suffix == ".gguf",
+        hf_token = None,
+        cache_dir = str(two_roots[1]),
+        local_files_only = True,
+    )
+    assert loaded.config.num_layers == 1
+
+
 @pytest.mark.parametrize("case", ["current", "stale", "partial", "disabled"])
 def test_krea_online_reuses_only_the_complete_listed_snapshot(two_roots, monkeypatch, case):
     import json
-    from types import SimpleNamespace
 
     from core.inference import diffusion as d
 

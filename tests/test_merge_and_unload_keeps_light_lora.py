@@ -52,19 +52,35 @@ def test_16_bit_rounding_keeps_near_zero_values_on_older_torch(monkeypatch):
     assert torch.equal(rounded, base)
 
 
-def test_16_bit_merge_and_unload_keeps_a_light_lora(monkeypatch):
+def _gguf_layer(columns, rows):
+    import numpy as np
+    from unsloth.models.gguf_packed import UnslothGGUFLinear
+
+    # Q8_0: a float16 scale and 32 int8 codes per block.
+    raw = np.random.default_rng(4).integers(0, 256, (rows * columns // 32, 34), np.uint8)
+    raw[:, :2] = np.array([1.7e-4], np.float16).view(np.uint8)
+    blocks = torch.from_numpy(raw.reshape(rows, -1))
+    return UnslothGGUFLinear.from_packed(blocks, 8, columns, rows, compute_dtype = torch.bfloat16)
+
+
+@pytest.mark.parametrize("packed", [False, True], ids = ["16_bit", "gguf"])
+def test_merge_and_unload_keeps_a_light_lora(monkeypatch, packed):
     from peft import LoraConfig, get_peft_model
 
     shares = {}
     for mode in ("nearest", "auto"):
         monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
         torch.manual_seed(4)
-        layer = nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16)
+        if packed:
+            layer = _gguf_layer(1024, 256)
+            base = layer.dequantize_weight(torch.float32)
+        else:
+            layer = nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16)
+            base = layer.weight.detach().float().clone()
         model = get_peft_model(
             _Tiny(layer), LoraConfig(r = 8, target_modules = ["q_proj"], init_lora_weights = False)
         )
         wrapped = model.base_model.model.q_proj
-        base = layer.weight.detach().float().clone()
         with torch.no_grad():
             wrapped.lora_B["default"].weight *= (
                 5e-4 * base.norm() / wrapped.get_delta_weight("default").float().norm()
@@ -156,6 +172,8 @@ def test_safe_merge_refuses_a_broken_lora_and_leaves_the_layer(monkeypatch, kind
     wrapped = model.base_model.model.q_proj
     with torch.no_grad():
         for name in names:
+            # PEFT 0.18 leaves the second adapter in float16, which cannot hold 1e6.
+            wrapped.lora_A[name].float(), wrapped.lora_B[name].float()
             wrapped.lora_B[name].weight[0] = 1e6
         if kind == "second_nan":
             wrapped.lora_B["default"].weight[0] = 0.0
@@ -172,24 +190,45 @@ def test_safe_merge_refuses_a_broken_lora_and_leaves_the_layer(monkeypatch, kind
 
 _CPU_PROBE = r"""
 import json
+import threading
 import torch
 from unsloth import _cpu_init
 import peft
 
+if GGUF:  # its patches wrap the same PEFT methods
+    _cpu_init._import_without_triton("models.gguf_packed").patch_peft_for_gguf_packed_linears()
 torch.manual_seed(4)
-net = torch.nn.Sequential(torch.nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16))
-base = net[0].weight.detach().float().clone()
-net = peft.get_peft_model(net, peft.LoraConfig(r = 8, target_modules = ["0"], init_lora_weights = False))
-layer = net.base_model.model[0]
-with torch.no_grad():
-    layer.lora_B["default"].weight *= 5e-4 * base.norm() / layer.get_delta_weight("default").float().norm()
-delta = (layer.lora_B["default"].weight.float() @ layer.lora_A["default"].weight.float()).detach()
-change = net.merge_and_unload()[0].weight.detach().float() - base
-print("PROBE " + json.dumps(float((change * delta).sum() / delta.square().sum())))
+start, shares = threading.Barrier(3), []
+
+
+def model():
+    net = torch.nn.Sequential(torch.nn.Linear(1024, 256, bias = False, dtype = torch.bfloat16))
+    base = net[0].weight.detach().float().clone()
+    net = peft.get_peft_model(net, peft.LoraConfig(r = 8, target_modules = ["0"], init_lora_weights = False))
+    layer = net.base_model.model[0]
+    with torch.no_grad():
+        layer.lora_B["default"].weight *= 5e-4 * base.norm() / layer.get_delta_weight("default").float().norm()
+    delta = (layer.lora_B["default"].weight.float() @ layer.lora_A["default"].weight.float()).detach()
+    return net, base, delta
+
+
+def merge(net, base, delta):
+    start.wait()
+    change = net.merge_and_unload()[0].weight.detach().float() - base
+    shares.append(float((change * delta).sum() / delta.square().sum()))
+
+
+threads = [threading.Thread(target = merge, args = model()) for _ in range(3)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print("PROBE " + json.dumps(shares))
 """
 
 
-def test_the_cpu_backend_keeps_a_light_lora():
+@pytest.mark.parametrize("gguf", [False, True])
+def test_the_cpu_backend_keeps_a_light_lora(gguf):
     """Runs in a subprocess: importing unsloth._cpu_init installs the CPU backend process-wide."""
     root = Path(__file__).resolve().parents[1]
     env = dict(
@@ -201,7 +240,7 @@ def test_the_cpu_backend_keeps_a_light_lora():
     )
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root), env.get("PYTHONPATH")]))
     out = subprocess.run(
-        [sys.executable, "-c", _CPU_PROBE],
+        [sys.executable, "-c", f"GGUF = {gguf}\n{_CPU_PROBE}"],
         capture_output = True,
         text = True,
         env = env,
@@ -210,4 +249,7 @@ def test_the_cpu_backend_keeps_a_light_lora():
     )
     lines = [line for line in out.stdout.splitlines() if line.startswith("PROBE ")]
     assert lines, out.stdout[-2000:] + out.stderr[-4000:]
-    assert 0.95 < json.loads(lines[0][6:]) < 1.05, out.stdout[-3000:] + out.stderr[-3000:]
+    shares = json.loads(lines[0][6:])
+    assert len(shares) == 3 and all(0.95 < share < 1.05 for share in shares), (
+        out.stdout[-3000:] + out.stderr[-3000:]
+    )

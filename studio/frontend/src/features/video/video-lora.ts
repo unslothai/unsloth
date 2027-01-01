@@ -7,7 +7,7 @@ import type { VideoStatus } from "./api";
 
 export const MAX_VIDEO_LORAS = 8;
 
-/** Trims ids, drops weight 0, keeps the first duplicate; undefined means a plain load. */
+/** Undefined means a plain load. */
 export function videoLoraSpecs(
   selection: readonly LoraSpecInput[] | null | undefined,
   keepZero = false,
@@ -31,6 +31,24 @@ export function heldVideoLoraSpecs(status: VideoStatus | null | undefined): Lora
 
 export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): LoraSpecInput[] {
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
+}
+
+export function clipLorasNotLoaded(
+  made: readonly string[] | null | undefined,
+  status: VideoStatus | null | undefined,
+): string[] {
+  const held = new Set(status?.loaded ? status.baked_loras : []);
+  return (made ?? []).filter((name) => !held.has(name));
+}
+
+/** With the file where Studio picked one. */
+export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
+  const files = status?.baked_lora_files ?? {};
+  const specs = bakedVideoLoraSpecs(status);
+  return (status?.baked_loras ?? []).map((name, i) => {
+    const file = specs[i] && files[specs[i].id];
+    return file ? `${name} (${file})` : name;
+  });
 }
 
 function specKey(specs: readonly LoraSpecInput[] | undefined): string {
@@ -67,6 +85,26 @@ export function videoLoraStrengthOnly(
   return switchable.length > 0 && JSON.stringify(picked) === JSON.stringify(kept);
 }
 
+export function videoLoraMayStay(
+  selection: readonly LoraSpecInput[],
+  status: VideoStatus | null | undefined,
+): boolean {
+  return Boolean(
+    status?.lora_change_in_place &&
+      videoLoraSpecs(selection) &&
+      videoLoraReloadNeeded(selection, status),
+  );
+}
+
+/** The plan's own answer to the selected LoRAs. Without one, the load may still find them on disk. */
+export function videoLoraRefusal(
+  error: unknown,
+  selection: readonly LoraSpecInput[] | null | undefined,
+): string | null {
+  const refused = error instanceof Error && (error as { status?: number }).status === 400;
+  return refused && videoLoraSpecs(selection) ? error.message : null;
+}
+
 export function videoLoraKind(kind: string | null | undefined): boolean {
   return kind === "pipeline" || kind === "gguf";
 }
@@ -75,7 +113,6 @@ export function videoLoraCapable(status: VideoStatus | null | undefined): boolea
   return Boolean(status?.loaded && videoLoraKind(status.model_kind) && !status.lora_refusal);
 }
 
-/** A trained adapter's catalog id is its file stem. */
 export function trainedLoraId(catalogPath: string): string {
   const base = catalogPath.replace(/\\/g, "/").split("/").pop() ?? "";
   return base.replace(/\.(safetensors|gguf)$/i, "");

@@ -6,11 +6,11 @@ export type TranslateLanguage = {
   name: string;
   /** BCP 47 tag for Intl.DisplayNames, if not `code`. */
   intl?: string;
-  /** Not a Hy-MT2 language: offered only with a chat model. */
+  /** Not in Hy-MT2: only offered with a chat model. */
   chatOnly?: true;
 };
 
-/** Ordered most used first, chat-only last. */
+/** Most used first, chat-only last. */
 export const TRANSLATE_LANGUAGES: readonly TranslateLanguage[] = [
   { code: "en", name: "English" },
   { code: "zh", name: "Chinese", intl: "zh-Hans" },
@@ -90,10 +90,10 @@ export function translateLanguageLabel(
     const label = new Intl.DisplayNames([locale], { type: "language" }).of(
       language.intl ?? language.code,
     );
-    // An unknown tag comes back unchanged.
+    // Unknown tags return unchanged.
     if (label && label !== (language.intl ?? language.code)) return label;
   } catch {
-    // Older engines throw on a tag they cannot parse.
+    // Older engines throw on unparseable tags.
   }
   return language.name;
 }

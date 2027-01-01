@@ -2,11 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import importlib.util
+import logging
 import os
 
 
 def _load_import_fixes():
-    """Loads unsloth/import_fixes.py by path, since importing unsloth would init the GPU stack."""
+    """unsloth import inits GPU stack"""
     spec = importlib.util.find_spec("unsloth")
     for root in list(spec.submodule_search_locations or []) if spec else []:
         path = os.path.join(root, "import_fixes.py")
@@ -19,7 +20,7 @@ def _load_import_fixes():
 
 
 def install() -> None:
-    """Call after sidecar joins sys.path, before from_pretrained."""
+    """After sidecar joins sys.path, before from_pretrained."""
     fixes = _load_import_fixes()
     fixes.fix_transformers_untrusted_config_fields()
     fixes.fix_transformers_tokenizer_config_vocab_file_override()
@@ -32,6 +33,18 @@ def restore_torch_jit_script() -> None:
             _load_import_fixes().fix_torch_jit_script_removed()
     except Exception:  # noqa: BLE001 - only the models that need it fail, as before
         pass
+
+
+def restore_adapter_loading() -> None:
+    """An embedding model may be the folder of a LoRA the user trained; Transformers 5.5 leaves the LoRA out."""
+    try:
+        fixes = _load_import_fixes()
+        fixes.fix_transformers_lora_of_a_bare_encoder()
+        fixes.fix_transformers_adapter_tensor_names()
+    except Exception as error:  # noqa: BLE001 - the model itself still loads
+        logging.getLogger(__name__).warning(
+            "An embedding model that is a LoRA folder may load without its LoRA: %s", error
+        )
 
 
 def inline_install_source() -> str:

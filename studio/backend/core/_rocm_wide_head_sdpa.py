@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Heads over 256 use SDPA math on Windows ROCm and on Linux gfx11 if torch accepts them (pytorch#189849)."""
+"""Heads over 256 use SDPA math on Windows ROCm and Linux gfx11 if torch accepts them (pytorch#189849)."""
 
 from __future__ import annotations
 
@@ -60,15 +60,16 @@ def _torch_refuses_wide_heads(device: Any) -> Any:
             params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
         except TypeError:
             params = cuda.SDPAParams(q, q, q, None, 0.0, False)
-        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
-            params, False
-        ):
+        with torch.cuda.device(device):  # these two judge the current card, not the tensor's
+            takes = cuda.can_use_flash_attention(params, False)
+            takes = takes or cuda.can_use_efficient_attention(params, False)
+        if takes:
             return False
         return True if settled() else None
 
 
 def _card_untrusted(device: Any) -> bool:
-    """Judged by architecture, since a probe can pass by luck."""
+    """Judged by architecture: a probe can pass by luck."""
     if sys.platform == "win32" or getattr(device, "type", None) != "cuda":
         return True
     try:
@@ -97,6 +98,16 @@ def _card_untrusted(device: Any) -> bool:
         return True
 
 
+def linux_host_may_have_gfx11() -> bool:
+    try:
+        import torch
+
+        from core.inference.rocm_bf16 import is_rocm_torch
+        return sys.platform.startswith("linux") and is_rocm_torch(torch) and _linux_may_have_gfx11()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def linux_wide_heads_untrusted(device: Any = None) -> bool:
     if not sys.platform.startswith("linux"):
         return False
@@ -114,7 +125,7 @@ def linux_wide_heads_untrusted(device: Any = None) -> bool:
         return False
 
 
-# Backend flags are process-wide: the first call in flight saves them and pins math, the last restores them.
+# Process-wide flags: first call in saves, last restores.
 _HELD = [0, None]
 _LOCK = threading.Lock()
 
@@ -124,7 +135,7 @@ def _math_on() -> None:
     with _LOCK:
         if _HELD[0] == 0:
             _HELD[1] = _cur_sdpa_kernel_backends()
-        # Re-pin: another thread's sdpa_kernel may have changed the flags.
+        # Another thread's sdpa_kernel may have changed flags.
         _sdpa_kernel([SDPBackend.MATH])
         _HELD[0] += 1
 
@@ -139,7 +150,7 @@ def _math_off() -> None:
 
 
 def _wide_cuda_head(query: Any) -> bool:
-    # Strided NestedTensor .shape raises, so use size(-1).
+    # Strided NestedTensor .shape raises: use size(-1).
     if getattr(getattr(query, "device", None), "type", None) != "cuda":
         return False
     if getattr(query, "is_nested", False):
@@ -155,7 +166,7 @@ _ORIGINALS: dict = {}
 
 
 def _math_only(token: str, query: Any, key: Any, value: Any, *args: Any, **kwargs: Any) -> Any:
-    """allow_in_graph: Dynamo can't enter the lock; restore run-time, not trace-time, backends."""
+    """allow_in_graph: Dynamo can't enter the lock; restore run-time backends."""
     if not _card_untrusted(getattr(query, "device", None)):
         return _ORIGINALS[token](query, key, value, *args, **kwargs)
     _math_on()
@@ -173,7 +184,7 @@ def guard_sdpa(sdpa: Any) -> Any:
         torch._dynamo.allow_in_graph(_math_only)
     except Exception:  # noqa: BLE001 -- eager calls still take the math backend
         pass
-    token = f"sdpa_{len(_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
+    token = f"sdpa_{len(_ORIGINALS)}"  # str: Dynamo may make an int symbolic
     _ORIGINALS[token] = sdpa
 
     @functools.wraps(sdpa)

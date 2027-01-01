@@ -1091,6 +1091,184 @@ def test_reauthorizing_same_path_refreshes_root_identity_and_retains_mappings(
         assert store.search_lexical(conn, folder["scope"], "remount", 5)
 
 
+@pytest.fixture
+def disk(monkeypatch):
+    if not hasattr(os, "makedev"):
+        pytest.skip(reason = "These disk-number cases require POSIX device IDs")
+    disk = SimpleNamespace(major = 8, number = 0, uuid = "first")
+    root_identity = folder_sync._root_identity
+
+    def numbered(root):
+        return os.makedev(disk.major, disk.number), root_identity(root)[1]
+
+    monkeypatch.setattr(folder_sync, "_root_identity", numbered)
+    monkeypatch.setattr(
+        folder_sync,
+        "project_working_folder_stable_identity",
+        lambda path, identity: disk.uuid and f"fsid:{disk.uuid}:{identity[1]}",
+        raising = False,
+    )
+    return disk
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize("scope_type", ["knowledge_base", "project"])
+def test_folder_keeps_syncing_when_its_disk_gets_a_new_number(
+    rag_home, stub_embeddings, disk, scope_type
+):
+    source, folder = _folder(rag_home, scope_type)
+    for name in ("fees", "hours", "gone1", "gone2"):
+        (source / f"{name}.txt").write_text(f"shared {name}", encoding = "utf-8")
+    assert _run(folder["id"])["status"] == "completed"
+    for number in (1, 2):
+        disk.number = number
+        with _connection() as conn:
+            conn.execute("UPDATE linked_folder_files SET device=device-1")
+            conn.commit()
+        (source / "fees.txt").write_text(f"shared price {number}", encoding = "utf-8")
+        (source / f"new{number}.txt").write_text(f"shared new {number}", encoding = "utf-8")
+        (source / f"gone{number}.txt").unlink()
+
+        job = _run(folder["id"])
+
+        assert (job["status"], job["error"]) == ("completed", None)
+        assert (job["added"], job["changed"], job["deleted"]) == (1, 1, 1)
+        chunks = {row[0]: row[2] for row in _index_rows(folder)["chunks"]}
+        assert f"shared price {number}" in chunks["fees.txt"]
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize(
+    ("major", "saved", "current"),
+    [
+        pytest.param(0, "fsid:first:5", "fsid:second:5", id = "network-drive-with-a-new-id"),
+        pytest.param(0, "fsid:first:5@1.aa", "fsid:first:5@1.bb", id = "git-checkout-in-docker"),
+        pytest.param(
+            8, "apfs:first:5:new", "apfs:first:5:old", id = "restore-of-older-files-on-a-mac"
+        ),
+    ],
+)
+def test_folder_with_the_same_number_keeps_syncing(
+    rag_home, stub_embeddings, disk, monkeypatch, major, saved, current
+):
+    disk.major, stable = major, saved
+    monkeypatch.setattr(
+        folder_sync, "project_working_folder_stable_identity", lambda path, identity: stable
+    )
+    source, folder = _folder(rag_home)
+    assert _run(folder["id"])["status"] == "completed"
+    stable = current
+    (source / "fees.txt").write_text("shared price", encoding = "utf-8")
+
+    job = _run(folder["id"])
+
+    assert (job["status"], job["error"], job["added"]) == ("completed", None, 1)
+    assert folder_sync.get_folder(folder["id"])["root_stable_identity"].endswith(current)
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize(
+    ("number", "uuid", "replacement"),
+    [
+        pytest.param(0, "second", None, id = "other-disk-with-both-numbers-equal"),
+        pytest.param(1, "second", None, id = "other-disk-with-the-same-folder-number"),
+        pytest.param(1, "second", "folder", id = "empty-mount-point"),
+        pytest.param(1, "first", "folder", id = "renamed-and-made-again"),
+        pytest.param(1, "first", "link", id = "link"),
+        pytest.param(1, None, None, id = "disk-without-an-id"),
+    ],
+)
+def test_another_disk_or_folder_at_the_path_is_refused(
+    rag_home, stub_embeddings, disk, number, uuid, replacement
+):
+    source, folder = _folder(rag_home)
+    (source / "mine.txt").write_text("shared mine", encoding = "utf-8")
+    assert _run(folder["id"])["status"] == "completed"
+    before = _index_rows(folder)
+    moved = rag_home / "moved"
+    if replacement:
+        source.rename(moved)
+    if replacement == "folder":
+        source.mkdir()
+    elif replacement == "link":
+        try:
+            source.symlink_to(moved, target_is_directory = True)
+        except OSError:
+            pytest.skip(reason = "This filesystem cannot create directory symlinks")
+    else:
+        (source / "other.txt").write_text("shared other", encoding = "utf-8")
+    disk.number, disk.uuid = number, uuid
+
+    job = _run(folder["id"])
+
+    assert job["status"] == "failed"
+    assert "identity changed" in job["error"] or "regular directory" in job["error"]
+    assert _index_rows(folder) == before
+
+    if replacement:
+        source.rmdir() if replacement == "folder" else source.unlink()
+        moved.rename(source)
+    disk.number, disk.uuid = 0, "first"
+    assert _run(folder["id"])["status"] == "completed"
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize("added_again", [False, True])
+def test_link_from_an_older_build_gains_the_stable_identity(
+    rag_home, stub_embeddings, disk, added_again
+):
+    source, folder = _folder(rag_home)
+    with _connection() as conn:
+        conn.execute("ALTER TABLE linked_folders DROP COLUMN root_stable_identity")
+        conn.commit()
+    rag_db.reset_schema_state_for_tests()
+    assert folder_sync.get_folder(folder["id"])["root_stable_identity"] is None
+
+    disk.number = 1
+    assert "identity changed" in _run(folder["id"])["error"]
+    if added_again:
+        folder_sync.create_folder(scope_type = "knowledge_base", scope_id = "scope-1", path = str(source))
+    else:
+        disk.number = 0
+        assert _run(folder["id"])["status"] == "completed"
+    disk.number = 2
+    assert _run(folder["id"])["status"] == "completed"
+
+
+@requires_sqlite_vec
+def test_folder_added_again_in_an_older_build_replaces_the_stable_identity(
+    rag_home, stub_embeddings, disk
+):
+    source, folder = _folder(rag_home)
+    assert _run(folder["id"])["status"] == "completed"
+    moved, other = rag_home / "moved", rag_home / "other"
+    source.rename(moved)
+    source.mkdir()
+    with _connection() as conn:
+        conn.execute(
+            "UPDATE linked_folders SET root_device=?, root_inode=?",
+            folder_sync._store_identity(folder_sync._root_identity(str(source))),
+        )
+        conn.commit()
+    assert _run(folder["id"])["status"] == "completed"
+    disk.number = 1
+    assert _run(folder["id"])["status"] == "completed"
+    source.rename(other)
+    moved.rename(source)
+    assert "identity changed" in _run(folder["id"])["error"]
+
+
+@requires_sqlite_vec
+def test_failed_disk_id_probe_falls_back_to_the_device_check(rag_home, stub_embeddings, disk):
+    _, folder = _folder(rag_home)
+    disk.uuid = None
+    assert _run(folder["id"])["status"] == "completed"
+    disk.number = 1
+    assert "identity changed" in _run(folder["id"])["error"]
+    disk.uuid = "first"
+    assert _run(folder["id"])["status"] == "completed"
+
+
 @pytest.mark.parametrize("source_name", ["source", "source "])
 def test_directory_lease_contract_preserves_path_and_purpose(rag_home, source_name):
     if source_name.endswith(" ") and os.name == "nt":
@@ -3519,6 +3697,38 @@ def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
     assert attempts == ([1, 1] if provider == "tesseract" else [1])
     with _connection() as conn:
         assert store.search_lexical(conn, folder["scope"], "zebra", 5)
+
+
+@requires_sqlite_vec
+def test_a_partly_read_scan_is_read_again_once_ocr_can_read_it(
+    rag_home, stub_embeddings, monkeypatch
+):
+    from core.rag import captioner, config, pdf_ocr
+    from .test_pdf_local_ocr import scanned_pdf
+
+    monkeypatch.setattr(config, "OCR_SCANNED", True)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", False)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
+    monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a, **kw: {})
+    source, folder = _folder(rag_home)
+    scanned_pdf(source / "mixed.pdf", mixed = True)
+    reads = []
+    parse = ingestion.parsers.parse
+    monkeypatch.setattr(ingestion.parsers, "parse", lambda path: reads.append(path) or parse(path))
+
+    def sync():
+        assert _run(folder["id"])["status"] == "completed"
+        return len(reads)
+
+    assert sync() == 1
+    assert sync() == 1
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+    monkeypatch.setattr(captioner, "_ocr_one", lambda *a: None)
+    assert sync() == 2
+    assert sync() == 2
+    with _connection() as conn:
+        assert store.search_lexical(conn, folder["scope"], "quokka", 5)
 
 
 def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():

@@ -363,16 +363,8 @@ for check in "$@"; do
       if [ ! -d "$root" ]; then
         fail "macho requested but $root does not exist"
       else
-        # SCOPE, part 2: the two payloads the install RUNS ON can live outside $root (a custom
-        # UNSLOTH_STUDIO_HOME keeps both under it, #11327). `uv
-        # venv` links <venv>/bin/python at its base interpreter and the find below has no
-        # -L, so the interpreter that ran every step is invisible to it; the uv that
-        # fetched it lands in $HOME/.local/bin. Both are what Rosetta 2 hides: an x86_64
-        # one runs green here and dies on the factory-fresh Mac this stands in for.
-        # -L follows that symlink; -maxdepth keeps this a bin/ lookup, not a second walk
-        # of site-packages through the venv's lib64 link -- depth 4 covers
-        # <root>/unsloth_studio, the .venv_t5_* sidecars and <root>/studio/unsloth_studio.
-        # In a variable so it can be counted separately from uv.
+        # Also check base Python (-L: venv symlink) and uv, maybe outside $root (#11327): Rosetta 2 hides x86_64 ones.
+        # Depth 4 covers <root>/unsloth_studio, .venv_t5_* and <root>/studio/unsloth_studio without walking site-packages via lib64.
         base_py="$(find -L "$root" -maxdepth 4 -type f -path '*/bin/python' 2>/dev/null)"
         _macho_targets() {
           find "$root" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) 2>/dev/null

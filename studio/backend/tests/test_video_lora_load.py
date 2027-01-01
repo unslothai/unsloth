@@ -513,8 +513,12 @@ def test_a_lora_bias_adapter_is_refused_before_anything_is_baked(monkeypatch, tm
 @pytest.mark.parametrize(
     "extra, config, label",
     [
-        ({"transformer.norm_out.linear.weight": torch.zeros(8, 8)}, None, "full-weight"),
-        ({"transformer.blocks.0.norm1.diff_b": torch.zeros(8)}, None, "full-weight"),
+        (
+            {"transformer.norm_out.linear.weight": torch.zeros(8, 8)},
+            None,
+            "parts that Studio cannot",
+        ),
+        ({"transformer.blocks.0.norm1.diff_b": torch.zeros(8)}, None, r"cannot use \(transformer"),
         ({}, {"r": 4, "lora_alpha": 4, "fan_in_fan_out": True}, "fan_in_fan_out"),
     ],
 )

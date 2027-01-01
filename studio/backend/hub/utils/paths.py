@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.account_context import is_owner_context
 from utils.paths import path_utils as _path_utils
 
 # One policy in utils.paths.storage_roots; a local copy drifted before.
@@ -30,6 +31,7 @@ from utils.paths.storage_roots import (
     ensure_dir,
     legacy_hf_cache_dir,
     hf_default_cache_dir,
+    linked_dataset,
     lmstudio_model_dirs,
     ollama_model_dirs,
     omlx_model_dirs,
@@ -90,6 +92,8 @@ def is_local_path(path: str) -> bool:
     )
     if path.count("/") == 1 and not has_local_syntax:
         return False
+    if _path_utils.is_network_or_device_path(path) and not is_owner_context():
+        return True
     try:
         if has_local_syntax and Path(normalized).expanduser().exists():
             return True
@@ -217,7 +221,7 @@ def path_is_same_or_child(path: Path, root: Path) -> bool:
 
 
 def _refuse_network_share_dataset(raw: str) -> None:
-    """Refuse before realpath(): that alone makes Windows sign in to the share's host (NTLM)."""
+    """Refuse before realpath(): it makes Windows sign in to the share's host (NTLM)."""
     from utils.datasets.remote_images import is_network_share
     if is_network_share(raw) and not any(
         is_network_share(str(root))
@@ -236,13 +240,19 @@ def resolve_dataset_path(path_value: str) -> Path:
     path = Path(normalized).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
-    if path.is_absolute():
+    if _path_utils.names_own_place(path):
+        # "D:name" depends on the working directory, so no root applies.
         for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root()):
+            if not path.root:
+                break
             try:
-                _assert_contained(path, root)
-                return path
+                _assert_contained(root / path, root)
+                return root / path
             except ValueError:
                 continue
+        linked = linked_dataset(path)
+        if linked is not None:
+            return linked
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")
 
     parts = [part for part in Path(normalized).parts if part not in ("", ".")]

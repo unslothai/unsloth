@@ -46,6 +46,7 @@ from .cells import (
     cell_text,
     cell_turns,
     join_question_options,
+    paragraph_needs_options,
     message_list_columns,
     system_column,
     unwrap_message_column,
@@ -113,8 +114,10 @@ def _apply_user_mapping(
             role_groups[canonical].append(col_name)
     message_columns = _mapped_message_columns(dataset, column_roles)
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -122,6 +125,9 @@ def _apply_user_mapping(
             for chatml_role in _CHATML_ROLE_ORDER:
                 for col in role_groups[chatml_role]:
                     if col in examples:
+                        if chatml_role == "system" and not cell_text(examples[col][i]).strip():
+                            # An empty context is no instruction: templates would open a system turn for it.
+                            continue
                         convo.extend(
                             cell_turns(
                                 examples[col][i],
@@ -182,8 +188,10 @@ def _apply_template_mapping(
         f"label_map={list(label_mapping.keys())}"
     )
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -196,7 +204,9 @@ def _apply_template_mapping(
                 if col in examples
             ]
             system_text = "\n\n".join(
-                part for part in (system_prompt, "\n".join(p for p in system_parts if p)) if part
+                part
+                for part in (system_prompt, "\n".join(p for p in system_parts if p.strip()))
+                if part
             )
             if system_text:
                 convo.append({"role": "system", "content": system_text})
@@ -251,8 +261,10 @@ def _apply_user_mapping_alpaca(
         if alpaca_field:
             cols_for[alpaca_field].append(col_name)
 
+    paragraph = paragraph_needs_options(dataset, column_roles)
+
     def _convert(examples):
-        examples = join_question_options(examples, column_roles)
+        examples = join_question_options(examples, column_roles, paragraph)
         num = len(next(iter(examples.values())))
         instructions, inputs, outputs = [], [], []
         for i in range(num):
@@ -508,9 +520,10 @@ def _format_dataset(
                 if custom_mapping:
                     warnings.append(f"Auto-detected column mapping: {custom_mapping}")
                     message_columns = _mapped_message_columns(dataset, custom_mapping)
+                    paragraph = paragraph_needs_options(dataset, custom_mapping)
 
                     def _apply_auto_mapping(examples):
-                        examples = join_question_options(examples, custom_mapping)
+                        examples = join_question_options(examples, custom_mapping, paragraph)
                         conversations = []
                         # SFTTrainer reads these columns first; keep both sides as chat messages.
                         pair = {}
@@ -537,9 +550,12 @@ def _format_dataset(
                                     boundary = len(convo)
                                 for col_name, role in custom_mapping.items():
                                     if role == target_role and col_name in examples:
+                                        cell = examples[col_name][i]
+                                        if role == "system" and not cell_text(cell).strip():
+                                            continue
                                         convo.extend(
                                             cell_turns(
-                                                examples[col_name][i],
+                                                cell,
                                                 role,
                                                 empty_is_messages = col_name in message_columns,
                                             )
@@ -876,6 +892,7 @@ def format_and_template_dataset(
     vlm_fallback_instruction = None,
     prefer_native_alpaca = False,
     seed = 3407,
+    pictures = None,
 ):
     """Non-None custom_prompt_template is rejected: Studio cannot persist a matching inference template."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
@@ -913,6 +930,7 @@ def format_and_template_dataset(
         roles = custom_format_mapping or {}
         vlm_structure = None
         mapping_error = None
+        left_out = []
 
         system_col = system_column([c for c in first if roles.get(c) in (None, "system")])
         if system_col and tokenizer is not None and not takes_system_beside_image(tokenizer):
@@ -1039,6 +1057,8 @@ def format_and_template_dataset(
                         dataset_revision = dataset_revision,
                         seed = seed,
                         system_column = system_col,
+                        pictures = pictures,
+                        left_out = left_out,
                     )
                     require_own_message_images(dataset)
                     warnings.append(
@@ -1056,7 +1076,8 @@ def format_and_template_dataset(
                         "vlm_instruction": instruction,
                         "success": True,
                         "requires_manual_mapping": False,
-                        "warnings": warnings,
+                        "warnings": warnings + left_out,
+                        "dropped_rows_warning": left_out[-1] if left_out else None,
                         "errors": [],
                     }
                 except AmbiguousImageNameError as e:
@@ -1081,6 +1102,7 @@ def format_and_template_dataset(
                     warnings.append(f"{mapping_error} — falling back to auto-detection")
                     logger.info(f"⚠️ User VLM mapping failed, falling back to auto-detection...")
                     custom_format_mapping = None
+                    left_out.clear()
             else:
                 errors.append(
                     f"Invalid VLM mapping: need 'image' and 'text' roles. Got: {custom_format_mapping}"
@@ -1096,12 +1118,18 @@ def format_and_template_dataset(
                     "errors": errors,
                 }
 
-        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset)
+        vlm_structure = vlm_structure or detect_vlm_dataset_structure(dataset, pictures)
         instruction = None
 
         if vlm_structure["format"] == "vlm_messages_llava":
             try:
-                dataset = convert_llava_to_vlm_format(dataset, system_column = system_col)
+                dataset = convert_llava_to_vlm_format(
+                    dataset,
+                    system_column = system_col,
+                    tokenizer = tokenizer,
+                    pictures = pictures,
+                    left_out = left_out,
+                )
                 warnings.append(
                     "Converted from Llava format (image indices) to standard VLM format"
                 )
@@ -1132,7 +1160,9 @@ def format_and_template_dataset(
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
                     system_column = system_col,
+                    left_out = left_out,
                     tokenizer = tokenizer,
+                    pictures = pictures,
                 )
                 warnings.append("Converted from ShareGPT+image format to standard VLM format")
             except Exception as e:
@@ -1289,6 +1319,8 @@ def format_and_template_dataset(
                     dataset_revision = dataset_revision,
                     seed = seed,
                     system_column = system_col,
+                    pictures = pictures,
+                    left_out = left_out,
                 )
 
                 if vlm_instruction:
@@ -1336,6 +1368,8 @@ def format_and_template_dataset(
             require_own_message_images(
                 dataset, videos_checked = vlm_structure["format"] in ("vlm_messages", "video_text")
             )
+            if vlm_structure["format"] == "unknown" and vlm_structure.get("warning"):
+                raise ValueError(vlm_structure["warning"])
         except Exception as e:
             errors.append(f"Failed to read the images of VLM messages rows: {e}")
             return {
@@ -1350,7 +1384,11 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": name_vision_turns(dataset, system_column = system_col),
+            "dataset": name_vision_turns(
+                dataset,
+                system_column = system_col,
+                own_pictures = vlm_structure["format"] == "vlm_messages_own_pictures",
+            ),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",
@@ -1362,7 +1400,8 @@ def format_and_template_dataset(
             "vlm_instruction": instruction,
             "success": True,
             "requires_manual_mapping": False,
-            "warnings": warnings,
+            "warnings": warnings + left_out,
+            "dropped_rows_warning": left_out[-1] if left_out else None,
             "errors": errors,
         }
 

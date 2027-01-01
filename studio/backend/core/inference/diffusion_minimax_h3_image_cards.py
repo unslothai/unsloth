@@ -195,8 +195,10 @@ class EncoderFill:
         self.device, self.resident, self.drop = device, int(resident), drop
         self.error: Optional[BaseException] = None
         self._cancel = threading.Event()
+        self._finish_early = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._handles: list = []
+        self._file_slots: list = []
         self._ahead = ReadAhead(self.layers)
         pipe._unsloth_h3_te_fill = self  # before the first copy: an error drops it with the encoder
         for i, layer in enumerate(self.layers[: self.resident]):
@@ -206,13 +208,89 @@ class EncoderFill:
             layer.to(device)
             # Cached pages of a layer now on the card would push out those the next prompt streams.
             _drop_pages(drop, read)
+        self._stream_file()
+
+    def _stream_file(self) -> None:
+        from . import diffusion_minimax_h3_image as h3i
+
         for i, layer in enumerate(self.layers[self.resident :], self.resident):
             self._handles.append(
                 layer.register_forward_pre_hook(lambda *_a, _i = i: self._ahead.at(_i))
             )
-        self._first = h3i.ModuleListStreamer(self.layers[self.resident :], device, 0)
+        self._first = h3i.ModuleListStreamer(self.layers[self.resident :], self.device, 0)
         self._first._unsloth_role = "text_encoder"
-        pipe._unsloth_h3_streamers.append(self._first)
+        self.pipe._unsloth_h3_streamers.append(self._first)
+
+    def _mapped_slots(self) -> list:
+        import torch
+
+        from . import diffusion_minimax_h3_image as h3i
+
+        if (
+            not sys.platform.startswith("linux")
+            or h3i._env_off("UNSLOTH_H3_IMAGE_KEEP_CARD")
+            or not getattr(getattr(self.pipe, "_unsloth_h3_plan", None), "te_mapped", False)
+        ):
+            return []
+        try:
+            tail = torch.nn.ModuleList(self.layers[self.resident :])
+            mapped, total = h3i.file_mapped_bytes(tail)
+            # Dtype-converted norms can be private; more than 32 MiB of them means a dense checkpoint.
+            if not mapped or total - mapped > (32 << 20):
+                return []
+            slots = []
+            for entries in self._first._host.values():
+                for owner, kind, name, tensor, host in entries:
+                    if type(host) is not torch.Tensor or type(tensor) not in (
+                        torch.Tensor,
+                        torch.nn.Parameter,
+                    ):
+                        return []
+                    table = owner._parameters if kind == "p" else owner._buffers
+                    slots.append((table, name, host))
+            return slots
+        except Exception:  # noqa: BLE001 - optional file accounting
+            return []
+
+    def release_host_copies(self) -> bool:
+        from . import diffusion_minimax_h3_image as h3i
+
+        thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and self._file_slots
+            and not h3i._env_off("UNSLOTH_H3_IMAGE_EARLY_EDIT")
+        ):
+            self._finish_early.set()
+            try:
+                self.wait()  # Stop ends this wait; the copies then go on
+            finally:
+                self._finish_early.clear()
+        if thread is None:  # every layer still comes from the file: nothing to give up
+            return self.error is None and bool(self._mapped_slots())
+        if thread.is_alive() or self.error is not None or not self._file_slots:
+            return False
+        streamers = self.pipe._unsloth_h3_streamers
+        encoders = [s for s in streamers if getattr(s, "_unsloth_role", None) == "text_encoder"]
+        if len(encoders) != 1:
+            return False
+        old = encoders[0]
+        try:
+            old.remove()
+            old._host.clear()
+            streamers.remove(old)
+            # Pinning can replace buffers: resolve each slot here, not when it was recorded.
+            for table, name, host in self._file_slots:
+                table[name].data = host
+            self._file_slots.clear()
+            self._thread = None
+            self._ahead = ReadAhead(self.layers)
+            self._stream_file()
+            return True
+        except Exception as exc:  # noqa: BLE001 - caller drops the whole encoder
+            logger.warning("diffusion.minimax_h3_image: cannot restore mapped encoder: %s", exc)
+            return False
 
     def start(self) -> None:
         """Call once the first prompt is encoded."""
@@ -245,6 +323,7 @@ class EncoderFill:
             ):
                 self._unhook()
                 self._first.remove()
+                self._file_slots = self._mapped_slots()
                 self._first._host.clear()
                 self.pipe._unsloth_h3_streamers.remove(self._first)
                 stream_encoder_layers(
@@ -254,6 +333,7 @@ class EncoderFill:
                     self.device,
                     self.resident,
                     self.drop,
+                    finish_early = self._finish_early,
                 )
         except BaseException as exc:  # noqa: BLE001 - the next prompt reads the encoder again
             self.error = exc
@@ -263,7 +343,7 @@ class EncoderFill:
                 )
 
     def wait(self) -> bool:
-        """False when the copies failed and the encoder must be read again; raises when the request is stopped."""
+        """False when the copies failed and the encoder must be read again; raises on Stop."""
         from . import diffusion_minimax_h3_image as h3i
 
         if self._thread is None:
@@ -284,6 +364,7 @@ class EncoderFill:
         if self._thread is not None:
             self._thread.join()
         self._unhook()
+        self._file_slots.clear()
         self._ahead.close()
 
 
@@ -313,7 +394,14 @@ def _willneed() -> Optional[Any]:
 
 
 def stream_encoder_layers(
-    pipe: Any, owner: Any, layers: Any, device: Any, resident: int, drop: Any
+    pipe: Any,
+    owner: Any,
+    layers: Any,
+    device: Any,
+    resident: int,
+    drop: Any,
+    *,
+    finish_early: Optional[threading.Event] = None,
 ) -> Any:
     """Streams off-card layers from host copies kept between prompts while RAM allows, else from the file."""
     from . import diffusion_minimax_h3_image as h3i
@@ -329,6 +417,8 @@ def stream_encoder_layers(
     def room(layer: Any) -> bool:
         h3i._check_te_stop()
         raise_if_load_stopped()
+        if finish_early is not None and finish_early.is_set():
+            return False
         return host_copies([h3i._module_host_bytes(layer)], h3i._host_available_gb()) == 1
 
     pinned = None
@@ -391,7 +481,7 @@ def record(pipe: Any, plan: Any) -> None:
         )
     if card is not None:
         parts.append(
-            f"large images, or several made together, share each denoiser step with cuda:{card}"
+            f"large images, or several made together, share each denoiser step with cuda:{card} where that is faster"
         )
     mg._record_decision(
         pipe,

@@ -25,7 +25,7 @@ const declarations = [
   .replaceAll("(pathname: string): boolean", "(pathname)")
   .replaceAll("(pathname: string, trainAvailable: boolean): boolean", "(pathname, trainAvailable)");
 
-const guard = /if \(\s*isChatOnly\(\) &&([\s\S]*?)\)\s*\{\s*throw redirect/.exec(src);
+const guard = /if \(\s*isChatOnly\(\) &&([\s\S]*?)\)\s*\{\s*if \(!preload[^\n]*\n\s*throw redirect/.exec(src);
 assert.ok(guard, "could not find the chat-only redirect in beforeLoad");
 const condition = `isChatOnly() &&${guard[1]}`
   .replaceAll("isChatOnly()", "chatOnly")
@@ -72,6 +72,7 @@ test("a measured chat-only host reaches /video and its own explanation", () => {
 test("a measured chat-only host is still redirected off /studio", () => {
   assert.equal(measuredChatOnly("/studio"), true);
   assert.equal(measuredChatOnly("/studio/runs"), true);
+  assert.match(src, /if \(!preload && usePlatformStore\.getState\(\)\.chatOnlyReason === "no_torch"\) openFullInstall\(location\.pathname\);/);
 });
 
 // "no_gpu" with PyTorch: Train runs on CPU, chat stays GGUF-only.

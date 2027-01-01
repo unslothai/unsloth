@@ -73,7 +73,7 @@ def test_krea_auto_takes_int8_on_the_r9700(monkeypatch):
 
 @pytest.mark.parametrize(
     "arch, total_mib",
-    [("gfx1201", RX9070_MIB), ("gfx1200", RX9070_MIB), ("gfx1100", 24_560), ("gfx1201", 65_000)],
+    [("gfx1200", 8_176), ("gfx1100", 24_560), ("gfx1101", RX9070_MIB), ("gfx1201", 65_000)],
 )
 def test_krea_auto_keeps_bf16_where_it_was_not_measured_or_fits(monkeypatch, arch, total_mib):
     assert _auto_reason(monkeypatch, arch = arch, total_mib = total_mib) is None

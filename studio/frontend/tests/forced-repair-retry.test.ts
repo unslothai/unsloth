@@ -23,13 +23,15 @@ const body = lift(
 
 type Run = {
   repairs: boolean[];
+  full: boolean[];
   preflights: number;
   forcedAfter: boolean;
   heldRepairAllowed: boolean;
 };
 
-function runRetry(status: string, forced: boolean): Run {
+function runRetry(status: string, forced: boolean, fullInstall = false): Run {
   const repairs: boolean[] = [];
+  const full: boolean[] = [];
   const forcedRepairRef = { current: forced };
   const allowHeldRuntimeRepairRef = { current: false };
   let preflights = 0;
@@ -37,8 +39,10 @@ function runRetry(status: string, forced: boolean): Run {
   const scope = {
     statusRef: { current: status },
     forcedRepairRef,
+    fullInstallRef: { current: fullInstall },
     allowHeldRuntimeRepairRef,
-    startRepair: (options?: { forceInstaller?: boolean }) => {
+    startRepair: (options?: { forceInstaller?: boolean; fullInstall?: boolean }) => {
+      full.push(options?.fullInstall === true);
       forcedRepairRef.current = options?.forceInstaller === true;
       repairs.push(options?.forceInstaller === true);
       return Promise.resolve();
@@ -70,6 +74,7 @@ function runRetry(status: string, forced: boolean): Run {
   )(...keys.map((key) => (scope as Record<string, unknown>)[key]))();
   return {
     repairs,
+    full,
     preflights,
     forcedAfter: forcedRepairRef.current,
     heldRepairAllowed: allowHeldRuntimeRepairRef.current,
@@ -81,6 +86,21 @@ test("retry after a forced repair re-runs the forced repair", () => {
   assert.deepEqual(run.repairs, [true], "the retry must force the installer again");
   assert.equal(run.preflights, 0, "the preflight would restart the same broken backend");
   assert.equal(run.forcedAfter, true, "startRepair re-arms it for the elevation resume");
+});
+
+test("retry repeats what failed: an upgrade adds PyTorch, a repair keeps the kind of install", () => {
+  assert.deepEqual(runRetry("repair-error", true, true).full, [true]);
+  assert.deepEqual(runRetry("repair-error", true, false).full, [false]);
+});
+
+test("a failed upgrade can be left without running the installer again", () => {
+  assert.match(
+    src,
+    /const keepCurrentInstall = useCallback\(\(\) => \{\s*forcedRepairRef\.current = false;\s*retry\(\);/,
+  );
+  const run = runRetry("repair-error", false, true);
+  assert.deepEqual(run.repairs, []);
+  assert.equal(run.preflights, 1);
 });
 
 test("retry after an automatic repair still runs the preflight", () => {

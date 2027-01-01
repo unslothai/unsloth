@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { type StateStorage, createJSONStorage, persist } from "zustand/middleware";
+import { type PersistStorage, type StorageValue, persist } from "zustand/middleware";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { accountDatabaseName } from "@/lib/account-transition";
 import { syncAcrossWindows } from "@/lib/sync-across-windows";
@@ -23,11 +23,11 @@ export type DownloadItem = {
 
 const MAX_HISTORY = 1000;
 const MAX_DOWNLOADS = 200;
-// Cap page-chosen URLs and titles so history can't fill storage.
+// Page-set URLs and titles could fill storage.
 export const MAX_URL_CHARS = 2048;
 export const MAX_TITLE_CHARS = 200;
 
-/** The extension tells whether the file runs code. */
+/** The extension shows if the file runs code. */
 function boundedName(name: string): string {
   if (name.length <= MAX_TITLE_CHARS) return name;
   const dot = name.lastIndexOf(".");
@@ -52,17 +52,17 @@ function retentionCutoff(): number {
   return days > 0 ? Date.now() - days * DAY_MS : 0;
 }
 
-function deferredLocalStorage(): StateStorage & { flush: () => void } {
-  const pending = new Map<string, string>();
+function deferredLocalStorage<S>(): PersistStorage<S> & { flush: () => void } {
+  const pending = new Map<string, StorageValue<S>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const flush = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
     for (const [name, value] of pending) {
       try {
-        localStorage.setItem(name, value);
+        localStorage.setItem(name, JSON.stringify(value));
       } catch {
-        // Quota or private mode: keep the in-memory history.
+        // Quota or private mode: stays in memory.
       }
     }
     pending.clear();
@@ -75,7 +75,7 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
   }
   return {
     flush,
-    getItem: (name) => pending.get(name) ?? localStorage.getItem(name),
+    getItem: (name) => pending.get(name) ?? JSON.parse(localStorage.getItem(name) ?? "null"),
     setItem: (name, value) => {
       pending.set(name, value);
       timer ??= setTimeout(flush, PERSIST_DELAY_MS);
@@ -87,8 +87,8 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
   };
 }
 
-// Removals flush at once, or another window's older deferred write could undo them.
-const historyStorage = deferredLocalStorage();
+// Flush removals now, or another window's older deferred write may undo them.
+const historyStorage = deferredLocalStorage<BrowserHistoryState>();
 
 let nextId = 0;
 const newId = () => `${Date.now().toString(36)}-${(nextId++).toString(36)}`;
@@ -116,7 +116,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       history: [],
       downloads: [],
       icons: {},
-      // persist rewrites storage on every set(), so no-ops skip it.
+      // persist rewrites storage on every set(), so skip no-ops.
       recordIcon: (host, icon, temporary = false) => {
         const { icons } = get();
         if (!host || icon.length > MAX_URL_CHARS || icons[host] === icon) return;
@@ -151,7 +151,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         }
         return at >= 0;
       },
-      // Not gated on the history setting: an import is asked for.
+      // Ignores the history setting: an import is asked for.
       importVisits: (items) => {
         const state = get();
         const cutoff = retentionCutoff();
@@ -175,7 +175,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         return { added, leftOut: leftOut + fresh.length - added };
       },
       recordDownload: (item, temporary) => {
-        // Pass temporary from download start; else the current chat decides.
+        // Pass temporary from download start, else current chat decides.
         if (!useBrowserPrefsStore.getState().saveDownloadHistory || (temporary ?? useChatRuntimeStore.getState().incognito)) {
           if (item.nativeId) forgetNativeDownloads([item.nativeId]);
           return undefined;
@@ -220,7 +220,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       },
       clearDownloads: () => {
         set((state) => {
-          // The app's registry spans accounts; forget only this one's.
+          // App registry spans accounts; forget only this one's.
           forgetNativeDownloads(state.downloads.flatMap((item) => (item.nativeId ? [item.nativeId] : [])));
           return { downloads: [] };
         });
@@ -235,10 +235,10 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       },
     }),
     {
-      // Per account: a deferred write lands under the account that made it.
+      // Per account: deferred writes land under the writing account.
       name: accountDatabaseName("unsloth_browser_history"),
       version: 1,
-      storage: createJSONStorage(() => historyStorage),
+      storage: historyStorage,
     },
   ),
 );

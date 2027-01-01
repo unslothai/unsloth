@@ -22,6 +22,7 @@ from studio_mcp.outputs import (
     ExportSlot,
     GpuDevice,
     HardwareSlot,
+    ImageLora,
     ImageSlot,
     StudioStatus,
     SttDownload,
@@ -30,7 +31,16 @@ from studio_mcp.outputs import (
     VideoSlot,
     audio_options,
 )
-from studio_mcp.tools import READ_ONLY, as_dict, integer, leaf_name, number, opt_text, try_json
+from studio_mcp.tools import (
+    READ_ONLY,
+    as_dict,
+    integer,
+    leaf_name,
+    number,
+    opt_text,
+    size_names,
+    try_json,
+)
 
 SLOT_ROUTES = {
     "chat": "/api/inference/status",
@@ -98,16 +108,9 @@ def _media(slot: type, payload: dict) -> Any:
             ],
         }
     else:
-        presets = as_dict(payload.get("defaults")).get("resolution_presets")
         overrides = {
             "references": payload.get("supports_references") is True,
-            "size_presets": [
-                f"{preset[0]}x{preset[1]}"
-                for preset in (presets if isinstance(presets, list) else [])
-                if isinstance(preset, list)
-                and len(preset) == 2
-                and all(integer(side) for side in preset)
-            ],
+            "size_presets": size_names(as_dict(payload.get("defaults")).get("resolution_presets")),
         }
     return slot.from_route(payload, loaded = True, model = model, **family, **overrides)
 
@@ -205,6 +208,18 @@ BUILDERS: dict[str, Callable[[dict], Any]] = {
 }
 
 
+LORAS_ROUTE = "/api/inference/images/loaded-loras"
+
+
+def loaded_loras(payload: Any) -> list[ImageLora]:
+    rows = as_dict(payload).get("loras")
+    return [
+        ImageLora.from_route(row, id = row["id"])
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and opt_text(row.get("id"))
+    ]
+
+
 async def _read_slot(caller: Caller, slot: str) -> Any:
     response = await forward(caller, "GET", SLOT_ROUTES[slot])
     if slot == "embedder" and response.status_code == 403:
@@ -212,7 +227,12 @@ async def _read_slot(caller: Caller, slot: str) -> Any:
     payload = raise_for_route(response)
     if not isinstance(payload, dict):
         raise ToolError("unexpected response")
-    return BUILDERS[slot](payload)
+    built = BUILDERS[slot](payload)
+    if slot == "image" and built.loaded and payload.get("supports_lora") is True:
+        built = built.model_copy(
+            update = {"loras": loaded_loras(await try_json(caller, LORAS_ROUTE))}
+        )
+    return built
 
 
 GENERATING_ROUTES = {

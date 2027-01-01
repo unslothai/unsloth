@@ -85,6 +85,11 @@ def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
     name = (base_model or "").lower()
     mode = _CFG_MODES.get(family, "uncond")
     if family == "sdxl":
+        from core.inference.diffusion_families import fast_build_steps
+
+        fast = fast_build_steps(base_model, family = family)
+        if fast is not None:
+            return SampleSettings(fast, 0.0)
         return SampleSettings(4, 0.0) if "turbo" in name else SampleSettings(20, 5.0)
     if family == "z-image":
         if "de-turbo" in name or "turbo" not in name:
@@ -111,7 +116,7 @@ def sample_inference_settings(family: str, base_model: str) -> SampleSettings:
     if family == "moss-image":
         return SampleSettings(25, 2.5)
     if family == "minimax-h3-image":
-        # Distilled to 6 steps and guidance-distilled (no CFG); the trainer runs its own sampler.
+        # Distilled to 6 steps without CFG; the trainer runs its own sampler.
         return SampleSettings(6, 0.0)
     if family == "krea-2":
         if "turbo" in name:

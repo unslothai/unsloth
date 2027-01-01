@@ -102,7 +102,7 @@ def test_the_ram_copy_of_a_streamed_block_changes_too(files, monkeypatch):
     # q: on card with RAM copy; k: streams from RAM; v: resident, copy freed.
     streamed = types.SimpleNamespace(
         cpu_param_dict = {q: q.data.clone(), k: k.data},
-        _unsloth_background_pin = types.SimpleNamespace(wait = waited.append),
+        _unsloth_background_pin = types.SimpleNamespace(settle = waited.append),
     )
     resident = types.SimpleNamespace(cpu_param_dict = {})
     monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [streamed, resident])
@@ -125,6 +125,39 @@ def test_a_ram_copy_made_during_a_render_changes_too(files, monkeypatch):
     video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
     want = _b(_fresh([(files[0], 0.4)]))
     assert all(torch.equal(copies[p], w) and torch.equal(p, w) for p, w in zip(_b(net), want))
+
+
+@pytest.mark.parametrize("policy", ["model", "top"])
+def test_a_denoiser_a_stopped_clip_left_on_the_card(files, policy):
+    from core.inference import diffusion_memory as dm
+
+    net = _fresh([(files[0], 1.0)])
+    if policy == "model":
+        hook = types.SimpleNamespace(init_hook = lambda m: m, pre_forward = lambda m, *a, **k: (a, k))
+        dm._wrap_cpu_offload_hook(hook, net)
+        host = net.__dict__[dm._KEEP_ATTR]["host"]
+    else:
+        group = types.SimpleNamespace(
+            cpu_param_dict = {},
+            stream = None,
+            onload_device = torch.device("cuda"),
+            modules = [net],
+            parameters = [],
+            buffers = [],
+        )
+        hook = types.SimpleNamespace(group = group)
+        net._diffusers_hook = types.SimpleNamespace(get_hook = lambda name: hook)
+        assert dm._skip_top_level_copy_back(net)
+        host = getattr(group, dm.TOP_GROUP_HOST_ATTR)
+    kept = [v for k, v in host.items() if any(v.data_ptr() == p.data_ptr() for p in _b(net))]
+    assert len(kept) == 3
+    for p in _b(net):
+        p.data = p.data.clone()
+    video_lora.rescale_side_branch_(net, [(files[0], 0.4)], family = H3)
+    want = _b(_fresh([(files[0], 0.4)]))
+    assert all(torch.equal(p, w) for p, w in zip(_b(net), want))
+    assert all(any(torch.equal(k, w) for w in want) for k in kept)
+    assert not any(k.data_ptr() == p.data_ptr() for k in kept for p in _b(net))
 
 
 def test_strength_0_is_the_model_without_the_lora_and_comes_back(files):
@@ -170,7 +203,6 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     # A merged LoRA has no side branch to change.
     merged = types.SimpleNamespace(transformer = _net())
     assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
-    # A GGUF branch records no source, so the page must offer a reload.
     gguf = types.SimpleNamespace(transformer = _fresh(held))
     video_lora.mark_baked(gguf, baked, specs)
     assert video_lora.lora_fuse_status(gguf) == video_lora.LORA_FUSE_SIDE_BRANCH
@@ -252,6 +284,31 @@ def test_the_status_keeps_a_lora_at_0(files, ask):
     assert ask(backend, held)
     assert video_lora.baked_lora_names(pipe) == ["l0"]
     assert all(torch.equal(a, b) for a, b in zip(_b(pipe.transformer), _b(_fresh(held))))
+
+
+def test_a_lora_that_another_account_left_in_the_model_has_no_name(files, ask, monkeypatch):
+    from core.inference import diffusion_lora
+    from utils.account_context import AccountContext, run_as
+
+    alice = AccountContext("a" * 32, "alice")
+    monkeypatch.setattr(diffusion_lora, "may_use", lambda lora_id: lora_id == "id0")
+    held = [(files[0], 1.0), (files[1], 0.8)]
+    pipe = _pipe(_fresh(held), held)
+    backend = _backend(pipe)
+    seen = run_as(alice, video_lora.visible_loras, pipe)
+    assert (seen["baked_loras"], seen["baked_lora_specs"], seen["switchable_loras"]) == (
+        ["l0", diffusion_lora.HIDDEN_LORA],
+        [{"id": "id0", "weight": 1.0}],
+        ["id0"],
+    )
+    for account in (None, alice):
+        weight = 0.6 if account else 0.5
+        change = [(files[0], weight)]
+        assert run_as(account, ask, backend, change) if account else ask(backend, change)
+        assert video_lora.visible_loras(pipe)["switchable_loras"] == ["id0", "id1"]
+        seen = run_as(alice, video_lora.visible_loras, pipe)
+        assert seen["baked_lora_specs"] == [{"id": "id0", "weight": weight}]
+        assert (seen["baked_loras"], seen["switchable_loras"]) == (["l0"], ["id0"])
 
 
 def test_a_failed_change_loads_the_model(files, ask, monkeypatch):
@@ -421,6 +478,7 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     # The auto card moves with free memory; a modulation LoRA pins unset precision.
     monkeypatch.setattr(vid, "auto_cuda_ordinal_for_load", lambda: next(cards))
     monkeypatch.setattr(video_lora, "planned_side_branch_quant", lambda *a, **k: "none")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", plan)
     monkeypatch.setattr(backend, "_run_load", worker)
     monkeypatch.setattr(
@@ -430,10 +488,14 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     )
     monkeypatch.setattr(backend, "status", lambda: {})
 
-    def in_place(new, **more):
+    def in_place(
+        new,
+        picked = None,
+        **more,
+    ):
         planned.clear()
         backend._loading = None
-        loras = [{"id": i, "weight": w} for i, w in _asked(new)[0]]
+        loras = [{"id": i, "weight": w} for i, w in picked or _asked(new)[0]]
         backend.begin_load("MiniMaxAI/MiniMax-H3", model_kind = "pipeline", loras = loras, **more)
         assert (backend._loading is None) != bool(planned)
         return not planned
@@ -449,6 +511,10 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
             assert all(torch.equal(a, b) for a, b in zip(got, _b(_fresh([(files[0], strength)]))))
         else:
             assert not any(b.any() for b in got)
+    assert in_place([(files[0], 0.5)], h3_task = "fl2va", int8_attention = "auto")
+    assert in_place([(files[0], 0.7)], int8_attention = "auto")
+    assert not in_place([(files[0], 0.2)], h3_task = "ref2va")
+    assert not in_place([(files[0], 0.2)], int8_attention = "off")
     assert not in_place([(files[0], 0.2)], memory_mode = "low_vram")
     assert not in_place([(files[0], 0.7)])
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.7}]
@@ -467,3 +533,19 @@ def test_a_load_from_the_start(files, ask, monkeypatch):
     assert not in_place([])
     assert in_place([(files[0], 0.7)])
     assert not in_place([], memory_mode = "low_vram")
+    from core.inference import diffusion_small_host
+
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda *_a: (32_000, 16_000))
+    backend._state.h3_residency, backend._state.denoiser_streamed = None, True
+    assert in_place([], picked = [("id1", 0.6)])
+    assert all(
+        torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_fresh([(files[1], 0.6)])))
+    )
+    assert in_place([], picked = [("id1", 0.6), ("id0", 1.0)])
+    both = [(files[1], 0.6), (files[0], 1.0)]
+    assert all(torch.equal(a, b) for a, b in zip(_out(pipe.transformer), _out(_fresh(both))))
+    assert video_lora.baked_lora_specs(pipe) == [
+        {"id": "id1", "weight": 0.6},
+        {"id": "id0", "weight": 1.0},
+    ]
+    assert not in_place([], picked = [("id0", 1.0)], memory_mode = "low_vram")

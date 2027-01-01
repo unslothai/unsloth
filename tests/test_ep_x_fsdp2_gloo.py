@@ -7,12 +7,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 import transformers
 
-from tests._rendezvous_port import free_port
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from _ep_layout_runs import _same_adapter  # noqa: E402
+from _rendezvous_port import free_port  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -81,6 +85,12 @@ if rank == 0:
         kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen, kept = ep_native.EP_KEPT_STATS,
         optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
+if dist.is_initialized():
+    dist.barrier()  # rank 0 hosts the store the other ranks still read after a save
+    dist.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "terminate called without an active exception"
 """
 
 
@@ -187,35 +197,26 @@ def _run(
                 cwd = out,
             )
         )
+    deadline = time.monotonic() + 900
     try:
-        codes = [p.wait(timeout = 900) for p in procs]
+        while time.monotonic() < deadline:
+            codes = [p.poll() for p in procs]
+            if None not in codes or any(codes):  # the first failure ends the others
+                break
+            time.sleep(0.2)
     finally:
         for p in procs:
             if p.poll() is None:
                 p.kill()
+                p.wait()
         text = ""
         for log in logs:
             log.seek(0)
             text += log.read()[-4000:]
             log.close()
-    assert not any(codes), text
+    codes = [p.returncode for p in procs]
+    assert not any(codes), f"exit codes {codes}\n{text}"
     return json.loads((out / f"{name}.json").read_text())
-
-
-def _same_adapter(
-    out,
-    a,
-    b,
-    tolerance = 1e-4,
-    file = "adapter_model.safetensors",
-):
-    from safetensors.torch import load_file
-
-    x, y = (load_file(out / f"{n}_adapter" / file) for n in (a, b))
-    assert x.keys() == y.keys() and x
-    for key in x:
-        assert x[key].shape == y[key].shape, key
-        assert float((x[key] - y[key]).abs().max()) < tolerance, key
 
 
 @pytest.fixture(scope = "module")
@@ -342,7 +343,7 @@ def test_resume_with_other_embedding_bits(work, before, after):
         resume = work / name / "checkpoint-2",
     )
     assert resumed["loss"][-2:] == pytest.approx(saved["loss"][-2:], abs = 1e-3)
-    _same_adapter(work, name, f"{name}_to_{after}", 5e-4, "model.safetensors")
+    _same_adapter(work, name, f"{name}_to_{after}", file = "model.safetensors")
 
 
 def test_own_quantized_experts_keep_their_scales():
@@ -374,7 +375,9 @@ def test_own_experts_do_not_decide_the_dtype_of_the_fsdp2_shards(monkeypatch):
     assert model["base"].weight.dtype == torch.float32
 
 
-def test_pipeline_parallel_stays_refused():
+def test_a_third_axis_stays_refused():
     from unsloth import parallel_env
     with pytest.raises((ValueError, NotImplementedError), match = "ep"):
-        parallel_env.translate(parallel_env.parse_parallel_spec("ep=2,pp=2"), {"WORLD_SIZE": "4"})
+        parallel_env.translate(
+            parallel_env.parse_parallel_spec("ep=2,fsdp=1,pp=2"), {"WORLD_SIZE": "4"}
+        )

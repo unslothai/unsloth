@@ -81,6 +81,27 @@ def test_a_builder_failure_answers_503_without_its_text(client, monkeypatch):
     assert "exploded" not in response.text and "/home/me" not in response.text
 
 
+def test_search_is_filtered_per_account_and_says_when_the_hub_is_away(client, monkeypatch):
+    from core.inference import audio_cpp_search
+    from models.inference import AudioSearchResponse
+
+    def search(query):
+        if query == "offline":
+            raise audio_cpp_search.HubUnreachable("Hugging Face did not answer.")
+        return AudioSearchResponse(models = [KOKORO, DRAMA], pending = 2)
+
+    monkeypatch.setattr(audio_cpp_search, "search", search)
+    monkeypatch.setattr(
+        account_access,
+        "filter_model_rows",
+        lambda rows: [row for row in rows if row["id"] != KOKORO["id"]],
+    )
+    body = client.get("/api/inference/audio/search", params = {"q": "drama"}).json()
+    assert [row["id"] for row in body["models"]] == [DRAMA["id"]] and body["pending"] == 2
+    away = client.get("/api/inference/audio/search", params = {"q": "offline"})
+    assert away.status_code == 503 and "Hugging Face did not answer." in away.text
+
+
 def _sized_host(
     monkeypatch,
     device = "CUDA",

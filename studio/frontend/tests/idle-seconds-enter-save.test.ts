@@ -8,11 +8,14 @@ import type * as SectionModule from "../src/features/settings/components/model-a
 import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 const UNSAVED = "settings.general.modelAutoSwitch.idleUnsaved";
+const PAUSED = "settings.general.modelAutoSwitch.mediaIdlePaused";
 const IDLE_ERROR = "settings.general.modelAutoSwitch.idleError";
 
 Object.assign(globalThis, { window: new EventTarget() });
 
 const Input = () => null;
+const Switch = () => null;
+const SettingsRow = () => null;
 let slots: { value: unknown }[] = [];
 let cursor = 0;
 let mounting = false;
@@ -28,6 +31,10 @@ const react = {
   useEffect(effect: () => void) {
     if (mounting) effect();
   },
+  useEffectEvent: <T>(handler: T) => handler,
+  useRef<T>(initial: T) {
+    return (slots[cursor++] ??= { value: { current: initial } }).value;
+  },
 };
 
 const section = loadWithStubs<typeof SectionModule>(
@@ -37,7 +44,7 @@ const section = loadWithStubs<typeof SectionModule>(
     "react/jsx-runtime": stubJsxRuntime(),
     "@/components/ui/button": { Button: () => null },
     "@/components/ui/input": { Input },
-    "@/components/ui/switch": { Switch: () => null },
+    "@/components/ui/switch": { Switch },
     "@/i18n": { useT: () => (key: string) => key },
     "@/lib/utils": { cn: (...values: unknown[]) => values.filter(Boolean).join(" ") },
     "../api/openai-auto-switch": {
@@ -50,7 +57,11 @@ const section = loadWithStubs<typeof SectionModule>(
         return { ...stored };
       },
     },
-    "./settings-row": { SettingsRow: () => null },
+    "../hooks/use-server-setting": loadWithStubs(
+      new URL("../src/features/settings/hooks/use-server-setting.ts", import.meta.url),
+      { react },
+    ),
+    "./settings-row": { SettingsRow },
     "./settings-section": { SettingsSection: () => null },
   },
 );
@@ -88,6 +99,12 @@ function mount(component: (props: Record<string, never>) => unknown) {
         onKeyDown?: (event: { key: string; nativeEvent: { isComposing: boolean } }) => void;
       };
     },
+    toggle(label: string) {
+      const row = render().find((node) => node.type === SettingsRow && node.props.label === label);
+      const found = walk(row).find((node) => node.type === Switch);
+      assert.ok(found);
+      return found.props.onCheckedChange as (on: boolean) => void;
+    },
     shows: (text: string) => render().some((node) => node.props.children === text),
   };
 }
@@ -114,7 +131,7 @@ test("Enter saves the chat idle field", async () => {
   type(view, "0");
   press(view);
   await flush();
-  assert.deepEqual(puts, [{ enabled: true, autoUnloadIdleSeconds: 0 }]);
+  assert.deepEqual(puts, [{ autoUnloadIdleSeconds: 0 }]);
   assert.equal(view.input().value, "0");
   assert.equal(view.shows(UNSAVED), false);
 });
@@ -178,34 +195,58 @@ test("Enter while a save is running writes nothing more", async () => {
   assert.equal(puts.length, 1);
 });
 
-test("Enter in a field that is off writes nothing", async () => {
-  await chat(60);
+test("the chat idle field saves with the request switch off and leaves the switch alone", async () => {
+  await chat(0);
   stored.enabled = false;
   const off = mount(section.ModelAutoSwitchSection);
   await flush();
-  type(off, "0");
+  type(off, "600");
   press(off);
   await flush();
-  assert.deepEqual(puts, []);
+  assert.deepEqual(puts, [{ autoUnloadIdleSeconds: 600 }]);
 });
 
-test("Enter saves the media idle field alone", async () => {
-  puts = [];
-  hold = null;
-  stored = { enabled: true, autoUnloadIdleSeconds: 60, mediaAutoUnloadIdleSeconds: 120 };
-  const Row = section.MediaIdleUnloadRow;
-  const view = mount((props) => {
-    const element = section.MediaIdleUnloadSetting(props) as unknown as StubElement;
-    assert.equal(element.type, Row);
-    return Row(element.props as Parameters<typeof Row>[0]);
-  });
+test("the request switch saves nothing but itself, not a typed idle time", async () => {
+  const view = await chat(60);
+  type(view, "600");
+  view.toggle("settings.general.modelAutoSwitch.enable")(false);
   await flush();
-  assert.equal(view.input().value, "120");
-  type(view, "0");
-  press(view);
-  await flush();
-  assert.deepEqual(puts, [{ mediaAutoUnloadIdleSeconds: 0 }]);
+  assert.deepEqual(puts, [{ enabled: false }]);
+  assert.equal(view.input().value, "600");
+  assert.equal(view.shows(UNSAVED), true);
 });
+
+test("the chat row says when Keep model in GPU memory holds its idle time", async () => {
+  const view = await chat(60);
+  assert.equal(view.shows(PAUSED), true);
+  stored.idleUnloadActive = true;
+  window.dispatchEvent(new Event("settings-updated"));
+  await flush();
+  assert.equal(view.shows(PAUSED), false);
+});
+
+for (const [kind, field, value] of [
+  ["chat", "autoUnloadIdleSeconds", "60"],
+  ["media", "mediaAutoUnloadIdleSeconds", "120"],
+] as const) {
+  test(`the System row saves the ${kind} idle field alone`, async () => {
+    puts = [];
+    hold = null;
+    stored = { enabled: false, autoUnloadIdleSeconds: 60, mediaAutoUnloadIdleSeconds: 120 };
+    const Row = section.IdleUnloadRow;
+    const view = mount(() => {
+      const element = section.IdleUnloadSetting({ kind }) as unknown as StubElement;
+      assert.equal(element.type, Row);
+      return Row(element.props as Parameters<typeof Row>[0]);
+    });
+    await flush();
+    assert.equal(view.input().value, value);
+    type(view, "0");
+    press(view);
+    await flush();
+    assert.deepEqual(puts, [{ [field]: 0 }]);
+  });
+}
 
 test("a settings change refreshes the idle field and preserves an unsaved edit", async () => {
   const view = await chat(60);

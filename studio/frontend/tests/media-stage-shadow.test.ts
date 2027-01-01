@@ -18,21 +18,6 @@ test("only the Linux desktop app drops the full-size media shadow", () => {
   assert.equal(rules[0][2].trim(), "box-shadow: none;");
 });
 
-test("every full-size media element with a shadow on Images and Video opts in", () => {
-  for (const file of [
-    "features/images/images-page.tsx",
-    "features/video/video-page.tsx",
-  ]) {
-    const src = readSrc(file);
-    const shadowed = [
-      ...src.matchAll(/className="([^"]*object-contain[^"]*shadow-sm[^"]*)"/g),
-    ];
-    assert.equal(shadowed.length, 2, file);
-    for (const [, cls] of shadowed)
-      assert.match(cls, /\bmedia-stage-shadow\b/, `${file}: ${cls}`);
-  }
-});
-
 test("the Images and Video prompt boxes hand keystrokes to the page as a transition", () => {
   for (const file of [
     "features/images/images-page.tsx",

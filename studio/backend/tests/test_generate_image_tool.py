@@ -189,7 +189,15 @@ def test_a_managed_account_refused_the_model_is_not_offered_it(engine, monkeypat
     assert "generate_image" in run_as(ALICE, _select, ["generate_image"])[0]
     monkeypatch.setattr(access, "require_media_generation_access", refuse)
     assert "generate_image" in _select(["generate_image"])[0]  # the owner is never refused
-    assert "generate_image" not in run_as(ALICE, _select, ["generate_image"])[0]
+    from core.inference.chat_media_swap import attached_pictures
+
+    token = attached_pictures.set(("data:image/png;base64,AAAA",))
+    try:
+        assert "edit_picture" in _select(["generate_image"])[0]
+        names = run_as(ALICE, _select, ["generate_image"])[0]
+    finally:
+        attached_pictures.reset(token)
+    assert not {"generate_image", "edit_picture"} & set(names)
 
 
 def test_unselected_loop_is_not_remembered(engine):
@@ -456,6 +464,8 @@ def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monke
     engine.status_dict["supports_negative_prompt"] = True
     tool.run_generate_image({"prompt": "x", "negative_prompt": "blur"}, workdir = str(work))
     assert seen[-1].negative_prompt == "blur"
+    tool.run_generate_image({"prompt": "x", "negative_prompt": " "}, workdir = str(work))
+    assert seen[-1].negative_prompt == ""
 
 
 def test_sentinels_stay_out_of_the_model_text(engine, server_loop, monkeypatch, tmp_path):

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderFilePath } from "@/lib/dropped-folders";
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
-import { terminalJobStatus } from "../types/rag";
+import { folderJobHasWorkLeft, terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -19,6 +20,7 @@ import type {
   RagDocument,
   ReembedJob,
   ReembedStatus,
+  TriedSearch,
   UploadedDocument,
 } from "../types/rag";
 import { noteRagAvailability, noteRagResponse } from "./rag-availability";
@@ -68,8 +70,11 @@ async function ragUpload(
   caption?: boolean,
 ): Promise<DocumentUploadResult> {
   const form = new FormData();
-  if (source instanceof File) form.append("file", source);
-  else form.append("nativePathLease", source.nativePathLease);
+  if (source instanceof File) {
+    form.append("file", source);
+    const path = folderFilePath(source);
+    if (path) form.append("relativePath", path);
+  } else form.append("nativePathLease", source.nativePathLease);
   if (ocr !== undefined) form.append("ocr", String(ocr));
   if (caption !== undefined) form.append("caption", String(caption));
   // No Content-Type: the browser sets the multipart boundary.
@@ -189,6 +194,39 @@ export async function listKnowledgeBaseDocuments(
   return data.documents ?? [];
 }
 
+export function trySearch(
+  scope: { kb_id: string } | { project_id: string },
+  query: string,
+  settings: { chat_top_k: number; min_score: number; mode: string },
+  signal?: AbortSignal,
+): Promise<TriedSearch> {
+  return ragRequest<TriedSearch>("/search/explain", {
+    method: "POST",
+    body: { ...scope, query, ...settings },
+    signal,
+  });
+}
+
+export function checkSearchLanguage(
+  scope: { kbId: string } | { projectId: string },
+): Promise<{ needsMultilingualModel: boolean; suggestedModel: string }> {
+  const query =
+    "kbId" in scope
+      ? `kb_id=${encodeURIComponent(scope.kbId)}`
+      : `project_id=${encodeURIComponent(scope.projectId)}`;
+  return ragRequest(`/language-check?${query}`);
+}
+
+export function retryDocument(
+  documentId: string,
+  vision: { ocr?: boolean; caption?: boolean },
+): Promise<DocumentUploadResult> {
+  return ragRequest<DocumentUploadResult>(
+    `/documents/${encodeURIComponent(documentId)}/retry`,
+    { method: "POST", body: vision },
+  );
+}
+
 const knowledgeBaseUploadsInFlight = new Map<string, number>();
 
 export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
@@ -292,7 +330,7 @@ export async function projectHasSources(projectId: string): Promise<boolean> {
 export const PROJECT_SOURCES_CHANGED_EVENT = "unsloth-project-sources-changed";
 export const PROJECT_SOURCES_UPDATED_EVENT = PROJECT_SOURCES_CHANGED_EVENT;
 
-/** Only drops the cache: a refetch before a mutation would resurrect a row. */
+/** Only drops the cache: refetching before a mutation would revive a row. */
 export function invalidateProjectSources(projectId: string): void {
   projectSourcesCache.delete(projectId);
 }
@@ -385,7 +423,7 @@ function getProjectChannel(): BroadcastChannel | null {
   return projectChannel;
 }
 
-/** BroadcastChannel does not replay, so a newly opened tab must ask for work in flight. */
+/** BroadcastChannel does not replay, so a new tab must ask. */
 function askForWorkInFlight(): void {
   projectChannel?.postMessage({ kind: "work-query" });
 }
@@ -454,7 +492,7 @@ function publishProjectWorkChanged(projectId: string): void {
   );
 }
 
-/** Another tab's work expires, since that tab may close before reporting the end. */
+/** Another tab may close before reporting the end. */
 const REMOTE_WORK_TTL_MS = 120_000;
 const remoteProjectWork = new Map<
   string,
@@ -530,7 +568,7 @@ function noteRemoteProjectWork(
   delta: number,
 ): void {
   const current = remoteSenderCount(projectId, from);
-  // A zero delta is a heartbeat: it only renews this sender's deadline.
+  // A zero delta only renews this sender's deadline.
   if (delta === 0 && current === 0) return;
   setRemoteProjectWork(projectId, from, Math.max(0, current + delta));
 }
@@ -555,25 +593,71 @@ export function projectWorkCount(projectId: string): number {
 
 const MAX_FOLDER_JOB_READ_FAILURES = 20;
 
-const watchedFolderJobs = new Set<string>();
+interface WatchedFolderJob {
+  projectId: string;
+  read: boolean;
+  awaited: boolean;
+  holding: boolean;
+  changes: number;
+}
 
-export function watchProjectFolderJob(projectId: string, jobId: string): void {
-  if (watchedFolderJobs.has(jobId)) {
+const watchedFolderJobs = new Map<string, WatchedFolderJob>();
+
+function holdSends(projectId: string, watched: WatchedFolderJob, hold: boolean): void {
+  if (watched.holding === hold) return;
+  watched.holding = hold;
+  // Announce before release, or a send reads the cached "no sources".
+  if (!hold) announceProjectSourcesUpdated(projectId);
+  noteProjectWork(projectId, hold ? 1 : -1);
+}
+
+/** `background` holds sends only while files are left; `holdUntilRead` also until the first read. */
+export function watchProjectFolderJob(
+  projectId: string,
+  jobId: string,
+  {
+    background = false,
+    holdUntilRead = false,
+  }: { background?: boolean; holdUntilRead?: boolean } = {},
+): void {
+  const known = watchedFolderJobs.get(jobId);
+  if (known) {
+    if (!background) known.awaited = true;
+    if (known.awaited || (holdUntilRead && !known.read)) holdSends(projectId, known, true);
     return;
   }
-  watchedFolderJobs.add(jobId);
-  noteProjectWork(projectId, 1);
+  const watched: WatchedFolderJob = {
+    projectId,
+    read: false,
+    awaited: !background,
+    holding: false,
+    changes: 0,
+  };
+  watchedFolderJobs.set(jobId, watched);
+  if (watched.awaited || holdUntilRead) holdSends(projectId, watched, true);
   void (async () => {
-    // A failed read is not a finished job: the backend may be restarting.
+    // A failed read may be a backend restart.
     let consecutiveFailures = 0;
+    let announced = false;
     try {
       for (let attempt = 0; attempt < 600; attempt += 1) {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
+          const changes =
+            (job.indexedFiles ?? 0) + (job.removedFiles ?? 0) + (job.renamedFiles ?? 0);
           if (terminalJobStatus(job.status)) {
+            announced = changes === watched.changes;
             break;
           }
+          watched.read = true;
+          if (!job.background) watched.awaited = true;
+          const hold = watched.awaited || folderJobHasWorkLeft(job);
+          if (!hold && !watched.holding && changes !== watched.changes) {
+            announceProjectSourcesUpdated(projectId);
+          }
+          watched.changes = changes;
+          holdSends(projectId, watched, hold);
         } catch (error) {
           // An answered 4xx means the job rows are gone.
           if (isRagClientError(error)) break;
@@ -586,36 +670,70 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
       }
     } finally {
       watchedFolderJobs.delete(jobId);
-      // Announce first, or a released send reads cached "no sources".
-      announceProjectSourcesUpdated(projectId);
-      noteProjectWork(projectId, -1);
+      if (watched.holding) holdSends(projectId, watched, false);
+      // Announcing reloads the list, which holds sends.
+      else if (!announced) announceProjectSourcesUpdated(projectId);
     }
   })();
 }
 
 const folderReconcileNotBefore = new Map<string, number>();
 
-/** Shorter than the backend scan interval, so periodic callers aren't skipped. */
+/** Below the backend scan interval, so periodic callers aren't skipped. */
 const FOLDER_RECONCILE_MIN_GAP_MS = 5000;
 
+interface FolderLookup {
+  holds: boolean;
+  done: Promise<void>;
+}
+
+const folderLookups = new Map<string, FolderLookup>();
+
+async function joinFolderLookup(projectId: string): Promise<void> {
+  for (const watched of watchedFolderJobs.values()) {
+    if (watched.projectId === projectId && !watched.read) holdSends(projectId, watched, true);
+  }
+  const lookup = folderLookups.get(projectId);
+  if (!lookup) return;
+  lookup.holds = true;
+  noteProjectWork(projectId, 1);
+  await lookup.done;
+  noteProjectWork(projectId, -1);
+}
+
+/** `quiet` repeats hold no sends, else a slow backend mostly blocks them. */
 export async function reconcileProjectFolderJobs(
   projectId: string,
+  { quiet = false }: { quiet?: boolean } = {},
 ): Promise<void> {
   const now = Date.now();
-  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) return;
+  if ((folderReconcileNotBefore.get(projectId) ?? 0) > now) {
+    return quiet ? undefined : joinFolderLookup(projectId);
+  }
   folderReconcileNotBefore.set(projectId, now + FOLDER_RECONCILE_MIN_GAP_MS);
-  noteProjectWork(projectId, 1);
+  let finish!: () => void;
+  const lookup: FolderLookup = {
+    holds: !quiet,
+    done: new Promise<void>((resolve) => { finish = resolve; }),
+  };
+  folderLookups.set(projectId, lookup);
+  if (!quiet) noteProjectWork(projectId, 1);
   try {
     const folders = await listLinkedFolders({ type: "project", id: projectId });
     for (const folder of folders) {
       if (folder.activeJobId) {
-        watchProjectFolderJob(projectId, folder.activeJobId);
+        watchProjectFolderJob(projectId, folder.activeJobId, {
+          background: Boolean(folder.lastSyncedAt),
+          holdUntilRead: lookup.holds,
+        });
       }
     }
   } catch {
     folderReconcileNotBefore.delete(projectId);
   } finally {
-    noteProjectWork(projectId, -1);
+    if (folderLookups.get(projectId) === lookup) folderLookups.delete(projectId);
+    finish();
+    if (!quiet) noteProjectWork(projectId, -1);
   }
 }
 
@@ -727,6 +845,35 @@ export async function deleteDocument(
   );
   if (projectId) announceProjectSourcesUpdated(projectId);
   return result;
+}
+
+export interface RefusedDelete {
+  id: string;
+  status: number;
+  detail: string;
+}
+
+export async function deleteDocuments(
+  documentIds: string[],
+  projectId?: string | null,
+): Promise<RefusedDelete[]> {
+  try {
+    const { failed } = await ragRequest<{ failed: RefusedDelete[] }>(
+      "/documents/delete",
+      {
+        method: "POST",
+        body: { ids: documentIds, project_id: projectId },
+      },
+    );
+    if (projectId) announceProjectSourcesUpdated(projectId);
+    return failed;
+  } catch (error) {
+    const { status } = error as { status?: number };
+    if (status !== 404 && status !== 405) throw error;
+    // An older backend has only the route for one file.
+    for (const id of documentIds) await deleteDocument(id, projectId);
+    return [];
+  }
 }
 
 export function getReembedStatus(): Promise<ReembedStatus> {

@@ -96,7 +96,7 @@ def _skipif_calls(tree: ast.AST):
                 yield decorator
 
 
-_REAL_PROBES = ("has_real_accelerator", "has_real_cuda")
+_REAL_PROBES = ("has_real_accelerator", "has_real_cuda", "has_real_nvidia")
 
 
 def _is_real_accelerator_call(node: ast.AST) -> bool:
@@ -125,7 +125,7 @@ def _gate_named(node: ast.AST, negated: bool) -> str:
 def _satisfying_gates(call: ast.Call) -> frozenset[str]:
     """has_real_accelerator() is also true on XPU or NPU-only hosts, so it cannot gate torch.cuda."""
     if _dotted(call.func)[:2] == ("torch", "cuda"):
-        return frozenset({"has_real_cuda"})
+        return frozenset({"has_real_cuda", "has_real_nvidia"})
     return frozenset(_REAL_PROBES)
 
 
@@ -375,6 +375,7 @@ def _offenders_in(condition: str) -> list[str]:
     "condition",
     [
         "not has_real_cuda() or torch.cuda.device_count() < 2",
+        "not has_real_nvidia() or torch.cuda.device_count() < 2",
         "has_real_cuda() and torch.cuda.get_device_capability()[0] >= 12",
         "not has_real_cuda() or (torch.cuda.device_count() < 2 or x)",
         "has_real_cuda() and not torch.cuda.is_bf16_supported()",

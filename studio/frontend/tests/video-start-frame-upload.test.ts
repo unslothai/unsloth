@@ -23,7 +23,7 @@ function block(after: string, until: string): string {
 test("support is read per frame from the status, with the legacy flag as fallback", () => {
   assert.match(
     page,
-    /const \{ first: supportsFirstFrame, last: supportsLastFrame \} = keyframeSupport\(status\);/,
+    /const \{ first: supportsFirstFrame, last: supportsLastFrame \} = hosted\s*\? \{ first: hosted\.supports_first_frame, last: hosted\.supports_last_frame \}\s*: keyframeSupport\(status\);/,
   );
 });
 
@@ -56,10 +56,6 @@ test("the section and its wording follow the loaded family", () => {
     page,
     /\{supportsLastFrame \? "Start and end frame" : "Start frame"\}/,
   );
-  assert.match(
-    page,
-    /"Generate a video from a prompt, or animate a start frame"/,
-  );
 });
 
 test("the request carries each frame only where it is supported", () => {
@@ -73,32 +69,48 @@ test("the request carries each frame only where it is supported", () => {
   );
 });
 
-test("a frame the newly loaded model cannot take is dropped, each on its own", () => {
+test("a start frame the newly loaded model cannot take is held and an end frame is set aside", () => {
   assert.match(
     page,
-    /if \(status\?\.loaded && !supportsFirstFrame\) setFirstFrame\(null\);/,
+    /if \(!modelKnown \|\| supportsFirstFrame \|\| !firstFrame\) return;\s*setHeldStart\(\(held\) => held \?\? \{ dataUrl: firstFrame \}\);\s*setFirstFrame\(null\);/,
   );
   assert.match(
     page,
-    /if \(status\?\.loaded && !supportsLastFrame\) setLastFrame\(null\);/,
+    /usable: modelKnown \? supportsLastFrame : null,\s*value: lastFrame,/,
   );
 });
 
+test("a held picture blocks every way to generate, and a restored cloud clip drops it", () => {
+  assert.match(
+    page,
+    /if \(heldStart && modelKnown && !supportsFirstFrame\) \{\s*toast\.error\([\s\S]{0,220}?return;\s*\}\s*if \(hosted && lastFrame/,
+  );
+  assert.equal(page.match(/setHeldStart\(null\);\s*setFirstFrame\(null\);\s*setLastFrame\(null\);/g)?.length, 3);
+});
+
+test("the Default preset gives the length back to the model", () => {
+  assert.match(page, /if \(params === videoDefaultRecipe\) durationChosen\.current = false;/);
+});
+
 test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas", () => {
-  // Preset and keep-canvas families never refuse an aspect.
-  assert.match(
-    page,
-    /const canvasRefusesAspect = !status\?\.defaults\?\.canvas_from_presets;/,
-  );
-  assert.match(
-    page,
-    /\{canvasKeyframe && !matchedResolution && canvasRefusesAspect && autoMatchSource && \(/,
-  );
+  assert.match(page, /const shapeRefused = !hosted && pictureShapeRefused\(keyframeAspect, status\?\.defaults\);/);
+  assert.match(page, /\{canvasKeyframe && shapeRefused && sourceSized && \(/);
+  assert.doesNotMatch(page, /too far from square for MiniMax-H3/);
 });
 
 test("a keyframe selects Match source only where it does not keep the canvas", () => {
   assert.match(page, /const autoMatchSource = keyframeSelectsMatchSource\(status\?\.defaults\);/);
-  assert.match(page, /setMatchSource\(has && autoMatchSource\);/);
-  assert.match(page, /\(\) => requestCanvas\(sourceSized, matchedResolution, videoSize, !autoMatchSource\),/);
+  assert.match(page, /setMatchSource\(has && autoMatchSource && !keepsRestored\);/);
+  assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned && video\.width && video\.height\);/);
+  // A cloud model never renders at the page's size.
+  assert.match(page, /const startStretch =\s*!hosted && keepsCanvas && /);
+  assert.match(page, /restoredClip\.current = null;\s*restoredSizeRef\.current = false;/);
+  assert.match(page, /\(\) => requestCanvas\(sourceSized, matchedResolution, videoSize, keepsCanvas\),/);
   assert.match(page, /\.\.\.generateCanvas,/);
+});
+
+test("a picture's own shape is not kept as the size of the next clip without a picture", () => {
+  assert.match(page, /return \{\s*negativePrompt,\s*width: videoSize\[0\],\s*height: videoSize\[1\],/);
+  // A preset picked beside a picture gives the pixel count, not a stretched picture.
+  assert.match(page, /setMatchSource\(\(on\) => on && keepsCanvas\);/);
 });

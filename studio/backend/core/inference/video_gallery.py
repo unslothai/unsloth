@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from core.inference.video_frames import (
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.code_integrity import refused_library_message
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.relocations import location_dir
 from utils.paths.storage_roots import account_path
@@ -43,6 +45,7 @@ logger = get_logger(__name__)
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _JOB_OUTCOME_KEY = "_worker_outcome"
 _job_lock = threading.Lock()
+_continued: dict[str, str] = {}
 _THUMBNAIL_WIDTH = 192
 # A frame PNG is decoded and encoded whole, so refuse anything past 8K square.
 _FRAME_MAX_PIXELS = 8192 * 8192
@@ -111,7 +114,10 @@ def record_job_outcome(
 
 
 def get_job(video_id: str) -> Optional[dict[str, Any]]:
-    path = _job_path(video_id)
+    try:
+        path = _job_path(video_id)
+    except OSError:  # its drive is away
+        return None
     if path is None:
         return None
     with _job_lock:
@@ -144,8 +150,41 @@ def forget_job(video_id: str) -> bool:
     return True
 
 
+def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> None:
+    import io
+    import shutil
+
+    from core.inference.video_metadata import tagged_header
+
+    with (
+        open(mp4, "rb") if isinstance(mp4, Path) else io.BytesIO(mp4) as src,
+        open(dest, "wb") as out,
+    ):
+        header = tagged_header(src, meta)
+        src.seek(0)
+        if header is not None:
+            start, end, moov = header
+            left = start
+            while left:
+                chunk = src.read(min(left, 1024 * 1024))
+                if not chunk:
+                    raise OSError("The clip ended early while it was copied.")
+                out.write(chunk)
+                left -= len(chunk)
+            out.write(moov)
+            src.seek(end)
+        shutil.copyfileobj(src, out, 1024 * 1024)
+
+
+def note_continued(video_id: str, before: Optional[str]) -> None:
+    if before:
+        while len(_continued) >= 1024:  # renders that failed or were stopped
+            _continued.pop(next(iter(_continued)), None)
+        _continued[video_id] = before
+
+
 def save(
-    mp4_bytes: bytes,
+    mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
     video_id: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -153,13 +192,15 @@ def save(
         video_id = uuid.uuid4().hex
     elif not _ID_RE.match(video_id):
         raise ValueError("Invalid video id.")
+    if before := _continued.pop(video_id, None):
+        meta = {**meta, "continued_from": before}
     directory = gallery_dir()
     mp4_path = directory / f"{video_id}.mp4"
     mp4_tmp = directory / f".{video_id}.mp4.tmp"
     sidecar = directory / f"{video_id}.json"
     sidecar_tmp = directory / f".{video_id}.json.tmp"
     try:
-        mp4_tmp.write_bytes(mp4_bytes)
+        _write_mp4(mp4_tmp, mp4_bytes, meta)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
         os.replace(mp4_tmp, mp4_path)
         os.replace(sidecar_tmp, sidecar)
@@ -242,8 +283,12 @@ def first_frame_webp(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency makes thumbnails unavailable
-        raise RuntimeError("Thumbnail generation needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Thumbnail generation")
+            or "Thumbnail generation needs the 'av' and 'Pillow' packages."
+        ) from exc
     from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+    from utils.media_tracks import picture_track
 
     if isinstance(source, Path):
         target, protocols = str(source), "file"
@@ -254,7 +299,7 @@ def first_frame_webp(
         with av.open(target, format = container, container_options = options) as src:
             if not src.streams.video:
                 raise RuntimeError("Thumbnail generation failed: the clip has no video stream.")
-            stream = src.streams.video[0]
+            stream = src.streams.video[picture_track(src)]
             if max_pixels is not None:
                 if stream.width * stream.height > max_pixels:
                     raise RuntimeError(f"{stream.width}x{stream.height} is too large to thumbnail.")
@@ -308,12 +353,19 @@ def frame_png(
         import av
         from PIL import Image
     except Exception as exc:  # noqa: BLE001 -- a missing decoder dependency
-        raise RuntimeError("Frame extraction needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "Frame extraction")
+            or "Frame extraction needs the 'av' and 'Pillow' packages."
+        ) from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
                 raise ValueError("This clip has no video stream.")
             stream = src.streams.video[0]
+            if stream.codec_context is None:
+                raise ValueError("This clip could not be decoded.")
             if stream.width * stream.height > _FRAME_MAX_PIXELS:
                 raise ValueError(f"{stream.width}x{stream.height} is too large to extract.")
             duration = (src.duration or 0) / 1_000_000
@@ -345,6 +397,7 @@ def frame_png(
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
             image = frame.to_image(**tagged_rgb_kwargs(frame))
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:
@@ -391,12 +444,39 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+def _joined_rate(path: Path, stream: Any) -> Optional[Fraction]:
+    """The recorded rate of a joined clip whose file average counts the hidden pictures of video_join._Copy."""
+    meta = _read_meta(path.with_suffix(".json"))
+    if not meta or not meta.get("frame_rate") or (stream.frames or 0) <= meta["num_frames"]:
+        return None
+    return Fraction(meta["frame_rate"])
+
+
+def _visible(rate: Optional[Fraction]) -> Callable[[Any], list[Any]]:
+    held = slot = None
+
+    def take(frame: Any) -> list[Any]:
+        nonlocal held, slot
+        if rate is None:
+            return [] if frame is None else [frame]
+        # A hidden picture is one tick before the next, so both round to the same place.
+        here = None if frame is None else round(frame.pts * frame.time_base * rate)
+        ready = [held] if held is not None and here != slot else []
+        held, slot = frame, here
+        return ready
+
+    return take
+
+
 @frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     try:
         import av
     except Exception as exc:  # noqa: BLE001 -- no PyAV -> no transcode
-        raise RuntimeError("WebM export needs the 'av' package (PyAV).") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "WebM export")
+            or "WebM export needs the 'av' package (PyAV)."
+        ) from exc
     try:
         with (
             av.open(str(path)) as src,
@@ -405,7 +485,8 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             if not src.streams.video:
                 raise RuntimeError("WebM export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
-            rate = in_v.average_rate or 24
+            joined_rate = _joined_rate(path, in_v)
+            rate = joined_rate or in_v.average_rate or 24
             out_v = dst.add_stream("libvpx-vp9", rate = rate)
             out_v.width = in_v.codec_context.width
             out_v.height = in_v.codec_context.height
@@ -437,11 +518,17 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                     for packet in out_a.encode(frame):
                         dst.mux(packet)
 
+            visible = _visible(joined_rate)
+
+            def _show(decoded: Any) -> None:
+                for frame in visible(decoded):
+                    for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
+                        dst.mux(out_packet)
+
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
                     for frame in packet_frames(packet):
-                        for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
-                            dst.mux(out_packet)
+                        _show(frame)
                     continue
                 for frame in packet.decode():
                     for resampled in resampler.resample(frame):
@@ -449,6 +536,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                         resampled.pts = None
                         fifo.write(resampled)
                     _drain_audio()
+            _show(None)
             for packet in out_v.encode():
                 dst.mux(packet)
             if out_a is not None:
@@ -469,8 +557,8 @@ _GIF_PALETTEUSE_ARGS = "dither=sierra2_4a"
 _GIF_HOLD_BYTES = 160 * 1024 * 1024
 
 
-def _gif_plan(in_v) -> tuple[Fraction, int, int, int]:
-    rate = Fraction(in_v.average_rate or 24)
+def _gif_plan(in_v, joined_rate: Optional[Fraction] = None) -> tuple[Fraction, int, int, int]:
+    rate = joined_rate or Fraction(in_v.average_rate or 24)
     step = max(1, round(float(rate) / 12))
     total = in_v.frames or 0
     kept = (total + step - 1) // step if total else 0
@@ -489,7 +577,11 @@ def _gif_scaled_frames(path: Path, step: int, width: int, height: int):
         in_v = src.streams.video[0]
         in_v.thread_type = "AUTO"
         kept = 0
-        for i, frame in enumerate(src.decode(in_v)):
+        visible = _visible(_joined_rate(path, in_v))
+        shown = (
+            one for frame in itertools.chain(src.decode(in_v), [None]) for one in visible(frame)
+        )
+        for i, frame in enumerate(shown):
             if i % step:
                 continue
             if kept >= _GIF_MAX_FRAMES:
@@ -649,13 +741,16 @@ def _transcode_gif(path: Path) -> bytes:
         import av
         from PIL import Image  # noqa: F401 -- the fallback encoder; checked up front so the error names it
     except Exception as exc:  # noqa: BLE001 -- missing deps -> no transcode
-        raise RuntimeError("GIF export needs the 'av' and 'Pillow' packages.") from exc
+        raise RuntimeError(
+            refused_library_message(exc, "GIF export")
+            or "GIF export needs the 'av' and 'Pillow' packages."
+        ) from exc
     try:
         with av.open(str(path)) as src:
             if not src.streams.video:
                 raise RuntimeError("GIF export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
-            rate, step, width, height = _gif_plan(in_v)
+            rate, step, width, height = _gif_plan(in_v, _joined_rate(path, in_v))
             total = in_v.frames or 0
         kept = min(_GIF_MAX_FRAMES, (total + step - 1) // step) if total else 0
         if _gif_palette_supported():
@@ -789,10 +884,7 @@ def list_videos(
     except OSError:
         return []
     clips.sort(
-        key = lambda c: (
-            gallery_flags.pin_rank(flags, c[0]),
-            gallery_flags.order_rank(flags, c[0], c[1]),
-        ),
+        key = lambda c: gallery_flags.order_rank(flags, c[0], c[1]),
         reverse = True,
     )
     # Page over READABLE records, else orphans skew the window and has_more.
@@ -817,17 +909,11 @@ def list_videos(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    video_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
-    """One lock over check and write, so a concurrent clear cannot delete the pair in between."""
+def set_flags(video_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     with gallery_flags.exclusive(gallery_dir()):
         if owned_video_path(video_id) is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), video_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), video_id, archived = archived)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:
         return None
@@ -851,13 +937,7 @@ def move(video_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
         except OSError:
             paths = []
         keyed = [(p.stem, _mtime(p)) for p in paths]
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), video_id, keyed, after_id = after_id)
         meta = _read_meta(_sidecar_path(video_id))
     if meta is None:

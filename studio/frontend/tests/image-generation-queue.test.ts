@@ -14,6 +14,7 @@ import {
   queueJobSummary,
   runningJob,
   runningJobs,
+  shownQueue,
 } from "../src/features/images/lib/generation-queue.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -88,12 +89,13 @@ test("a row shows a one-line prompt snippet and the settings that tell jobs apar
 
 test("while a render runs the page offers Queue beside Stop, and Generate queues behind waiting jobs", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /\{canQueue && compareRun === null && \(\s*<Button[^>]*onClick=\{handleQueue\}/);
-  // generate-gate.ts turns the button into Queue while jobs wait.
-  assert.match(page, /onClick=\{generateButton\.action === "queue" \? handleQueue : handleGenerateWithRecall\}/);
-  assert.match(page, /queueWaiting,\s*canQueue,\s*\}\);/);
-  assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(i\)\)/);
-  assert.match(page, /res = await generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\);/);
+  assert.match(page, /\{canQueue && compareRun === null && \(\s*<RunArrow label="Queue" onClick=\{queueAnother\}/);
+  assert.match(page, /const queueAnother = \(\) => \{[\s\S]{0,400}?void handleQueue\(\);/);
+  assert.match(page, /if \(generateButton\.action === "queue"\) return void handleQueue\(\);/);
+  assert.match(page, /if \(busy === "generating"\) \{\s*if \(canQueue && compareRun === null\) queueAnother\(\);\s*else if /);
+  assert.match(page, /queueWaiting,\s*canQueue,\s*computerProblem,/);
+  assert.match(page, /if \(toQueue && !compare && !external\) \{[\s\S]*?enqueueDiffusionImage\(requestFor\(taken\), modelShown\)/);
+  assert.match(page, /const sent = generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\},\s*external \? null : modelShown,?\s*\);/);
 });
 
 test("an image picked during a run keeps the stage until the page knows nothing runs or waits", () => {
@@ -104,4 +106,19 @@ test("an image picked during a run keeps the stage until the page knows nothing 
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("next", "running")]) }), false);
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("done", "done"), job("next", "queued")]) }), false);
   assert.equal(pickReleased({ ...idle, queueBusy: queueBusy([job("done", "done")]) }), true);
+});
+
+test("a queue at rest keeps its list, so the page does not redraw at every poll", () => {
+  const shown = [job("a", "done"), job("b", "failed", { error: "no memory" })];
+  assert.equal(shownQueue(shown, structuredClone(shown)), shown);
+  assert.equal(shownQueue([], []).length, 0);
+  const dropped = [shown[1]];
+  assert.equal(shownQueue(shown, dropped), dropped);
+  const renamed = [shown[0], { ...shown[1], error: "stopped" }];
+  assert.equal(shownQueue(shown, renamed), renamed);
+  const cleared: ImageQueueJob[] = [];
+  assert.equal(shownQueue(shown, cleared), cleared);
+  const running = [job("c", "running")];
+  const again = structuredClone(running);
+  assert.equal(shownQueue(running, again), again);
 });

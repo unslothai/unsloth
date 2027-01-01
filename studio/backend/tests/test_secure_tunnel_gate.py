@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,8 +91,6 @@ def test_run_server_accepts_secure_kwarg():
 
 
 def test_final_bound_port_uses_uvicorn_listener_for_ephemeral_bind():
-    from types import SimpleNamespace
-
     import run
 
     sock = SimpleNamespace(getsockname = lambda: ("127.0.0.1", 43123))
@@ -105,7 +105,7 @@ def test_final_bound_port_uses_uvicorn_listener_for_ephemeral_bind():
             "app.state.server_request_host",
             "app.state.remote_access_port",
             "TAURI_PORT={port}",
-            "start_studio_tunnel(",
+            "_start_launch_tunnel(",
         )
     )
     assert "origin_host = app.state.server_request_host" in source[resolved:]
@@ -121,8 +121,6 @@ def test_final_bound_port_uses_uvicorn_listener_for_ephemeral_bind():
     ],
 )
 def test_bound_request_host_uses_the_active_listener_address(address, expected):
-    from types import SimpleNamespace
-
     import run
 
     sock = SimpleNamespace(getsockname = lambda: address)
@@ -131,8 +129,6 @@ def test_bound_request_host_uses_the_active_listener_address(address, expected):
 
 
 def test_bound_request_host_fails_closed_without_a_listener():
-    from types import SimpleNamespace
-
     import run
     with pytest.raises(RuntimeError, match = "did not expose its bound address"):
         run._bound_request_host(SimpleNamespace(servers = []))
@@ -337,8 +333,6 @@ def test_cors_origins_for_mode(api_only, secure, expected):
 
 
 def test_api_only_cors_tracks_published_public_url():
-    from types import SimpleNamespace
-
     from starlette.datastructures import Headers
 
     from main import RemoteAccessCORSMiddleware
@@ -403,8 +397,6 @@ def test_tauri_port_print_is_gated_in_source():
 
 def test_cors_preflight_cache_window_is_short():
     # A cached CORS preflight outlives the tunnel; Starlette's 600s default let requests through after Stop.
-    from types import SimpleNamespace
-
     from starlette.datastructures import Headers
 
     from main import RemoteAccessCORSMiddleware
@@ -432,3 +424,75 @@ def test_cors_preflight_cache_window_is_short():
 
     main_src = (_BACKEND / "main.py").read_text(encoding = "utf-8")
     assert "max_age = 60" in main_src, "the mounted middleware must pin max_age"
+
+
+def _launch(monkeypatch, start, *, secure):
+    import run
+
+    monkeypatch.setitem(
+        sys.modules,
+        "cloudflare_tunnel",
+        SimpleNamespace(ADDRESS_WAIT = 1800, start_studio_tunnel = start),
+    )
+    monkeypatch.setattr(run, "_public_reachable", None)
+    monkeypatch.setattr(run, "_cloudflare_requested", True)
+    monkeypatch.setattr(run, "_cloudflare_url", None)
+    monkeypatch.setattr(run, "_shutdown_event", None)
+    run._start_launch_tunnel(8000, "0.0.0.0", origin_host = "127.0.0.1", secure = secure)
+
+
+def test_a_slow_link_does_not_hold_the_start_and_is_printed_later(capsys, monkeypatch):
+    publish = threading.Event()
+
+    def _start(_port, *, on_address_wait, address_wait, **_kw):
+        assert address_wait == 1800
+        on_address_wait()
+        assert publish.wait(10)
+        run._cloudflare_url = "https://late.trycloudflare.com"
+
+    import run
+
+    _launch(monkeypatch, _start, secure = False)
+    assert run._cloudflare_pending
+    run._print_cloudflare_line()
+    out = capsys.readouterr().out
+    assert "waiting for Cloudflare to publish the link" in out and "failed" not in out
+    publish.set()
+    for worker in threading.enumerate():
+        if worker.name == "cloudflare-launch":
+            worker.join(10)
+    assert not run._cloudflare_pending
+    assert "https://late.trycloudflare.com" in capsys.readouterr().out
+
+
+def test_a_late_link_is_not_printed_when_no_notice_promised_it(capsys, monkeypatch):
+    import run
+
+    done = threading.Event()
+
+    def _start(_port, *, on_address_wait, **_kw):
+        on_address_wait()
+        run._cloudflare_url = "https://late.trycloudflare.com"
+
+    monkeypatch.setattr(run, "_print_cloudflare_line", lambda **_kw: done.set())
+    _launch(monkeypatch, _start, secure = False)
+    for worker in threading.enumerate():
+        if worker.name == "cloudflare-launch":
+            worker.join(10)
+    assert not done.is_set() and capsys.readouterr().out == ""
+
+
+def test_a_secure_start_waits_for_a_slow_link(capsys, monkeypatch):
+    import run
+
+    def _start(_port, *, on_address_wait, **_kw):
+        assert threading.current_thread() is threading.main_thread()
+        on_address_wait()
+        run._cloudflare_url = "https://late.trycloudflare.com"
+
+    gate_ended = []
+    monkeypatch.setattr(run, "_on_secure_link_wait", lambda: gate_ended.append(run._cloudflare_url))
+    _launch(monkeypatch, _start, secure = True)
+    assert gate_ended == [None], "the launch gate must end before the link is there"
+    assert run._cloudflare_url == "https://late.trycloudflare.com" and not run._cloudflare_pending
+    assert "keeps waiting" in capsys.readouterr().err

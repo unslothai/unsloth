@@ -7,7 +7,7 @@ import { toast } from "@/lib/toast";
 import type { ModelSearchFilters } from "../lib/model-search-filters";
 import {
   clearRemoteBackoff,
-  hubAuthFailure,
+  hubResponseFailure,
   type HubFailure,
 } from "../lib/network";
 import { useHubAvailability } from "./use-online-status";
@@ -179,7 +179,7 @@ export function useDiscoverSearch({
   const searchFailure = useMemo(
     () =>
       isDiscoverTab
-        ? (failure ?? hubAuthFailure({ message: rawSearchError }))
+        ? (failure ?? hubResponseFailure({ message: rawSearchError }))
         : null,
     [isDiscoverTab, failure, rawSearchError],
   );
@@ -214,7 +214,7 @@ export function useDiscoverSearch({
     });
   }, [isDiscoverTab, searchError, searchFailure, online, handleRetrySearch, hub]);
 
-  // Reconnect needs a successful request, never a lapsed timer, which caused an offline/online loop.
+  // Reconnect needs a successful request; a lapsed timer causes an offline/online loop.
   const wasUnavailableRef = useRef(phase !== "available");
   const lastReconnectAtRef = useRef(0);
   const selfProbedRef = useRef(false);

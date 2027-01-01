@@ -150,8 +150,11 @@ def test_materialize_moves_streamed_weights_off_the_file(tmp_path):
     assert mib == sh.streamed_encoder_mib(enc) and mib > 0
     for sub in enc.modules():
         if getattr(sub, "_unsloth_mmap_streamed", False):
-            assert sub.weight.dtype == torch.bfloat16
-            assert not _mapped(sub.weight, _file_ranges(path))
+            assert sub._parameters["weight"].dtype == torch.bfloat16
+            assert not _mapped(sub._parameters["weight"], _file_ranges(path))
+    # the layer that must run in float32 was in the file as well, and still says float32
+    wo = enc.block.wo
+    assert wo._unsloth_mmap_streamed and wo.weight.dtype == torch.float32
     with torch.no_grad():
         assert torch.equal(enc(ids), before)
 
@@ -175,7 +178,7 @@ def _route(monkeypatch, tmp_path, available):
     from core.inference.diffusion import DiffusionBackend
 
     enc, _path = _mmap_encoder(tmp_path)
-    monkeypatch.setattr(d, "host_ram_mib", lambda: (KAGGLE_TOTAL, available))
+    monkeypatch.setattr(d, "host_ram_mib", lambda keep_mib = 0: (KAGGLE_TOTAL, available))
     monkeypatch.setattr(d, "host_commit_mib", lambda: None)
     monkeypatch.setattr(
         dm, "_loaded_component_mib", lambda pipe: {"text_encoder_2": (1, "text_encoder")}
@@ -222,6 +225,7 @@ def test_route_keeps_encoder_mapped_on_a_short_host(monkeypatch, tmp_path):
     info = sh.engaged_on(pipe)
     assert info["components"]["text_encoder_2"].startswith("memory-mapped")
     assert any("stay memory-mapped" in line for line in lines)
+    assert pipe.text_encoder_2.block.wo._parameters["weight"].dtype == torch.bfloat16
 
 
 def test_route_kill_switch(monkeypatch, tmp_path):

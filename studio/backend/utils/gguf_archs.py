@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import functools
+import importlib.util
+import os
 from typing import Optional
 
 SPEECH_GGUF_ARCHS = frozenset({"llama-csm", "csm", "csm-tts", "mimi"})
@@ -10,6 +13,20 @@ SPEECH_GGUF_ARCHS = frozenset({"llama-csm", "csm", "csm-tts", "mimi"})
 FOREIGN_ASR_GGUF_ARCHS = frozenset({"parakeet"})
 
 _VOCODER_MARKERS = ("--model-vocoder", "cannot be used as llm")
+
+
+@functools.lru_cache(maxsize = 1)
+def llama_cpp_architectures() -> frozenset[str]:
+    try:
+        # Only the installed table: the package itself imports mistral_common and more, 1.5 s.
+        package = importlib.util.find_spec("gguf")
+        table = os.path.join(os.path.dirname(package.origin), "constants.py")
+        spec = importlib.util.spec_from_file_location("_gguf_constants", table)
+        constants = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(constants)
+    except Exception:  # noqa: BLE001 -- another package layout
+        from gguf import constants
+    return frozenset(name.lower() for name in constants.MODEL_ARCH_NAMES.values())
 
 
 def is_speech_gguf_architecture(architecture: Optional[str]) -> bool:
@@ -40,7 +57,7 @@ DIFFUSION_IMAGE_GGUF_ARCHS = frozenset(
         "moss_image",
     }
 )
-# flux and qwen_image don't name a family: several DiTs ship under them (#14474).
+# flux and qwen_image name no family: several DiTs ship under them (#14474).
 FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}

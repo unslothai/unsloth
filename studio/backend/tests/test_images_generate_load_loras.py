@@ -129,7 +129,7 @@ def test_a_compiled_dense_load_omitting_loras_renders_without_its_named_set(clie
             return {
                 **super().status(),
                 "supports_lora": False,
-                "lora_unavailable_reason": "Speed compiled this model, so LoRAs are off.",
+                "lora_unavailable_reason": "LoRAs cannot be applied to a MXFP8 transformer.",
             }
 
     backend = _Compiled(baked = [], dense = [{"id": "tarot-lora", "weight": 1.0}])

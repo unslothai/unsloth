@@ -2,6 +2,9 @@
  "core/export/decision.py": [
   "modernbert"
  ],
+ "core/export/embedding.py": [
+  "SentenceTransformer"
+ ],
  "core/export/q4nx.py": [
   "qwen35",
   "qwen3_5",
@@ -68,7 +71,8 @@
  "utils/models/model_config.py": [
   "D1Model",
   "d1_omni",
-  "latest"
+  "latest",
+  "voxtral"
  ],
  "utils/transformers_latest.py": [
   "-bnb-4bit",
@@ -83,6 +87,10 @@
   "inkling2",
   "inkling2_loop",
   "latest",
+  "lfm3",
+  "lfm3_audio",
+  "lfm3_omni",
+  "lfm3_vl",
   "nemotron_h"
  ]
 }

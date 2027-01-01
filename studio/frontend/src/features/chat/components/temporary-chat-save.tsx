@@ -97,7 +97,7 @@ export function TemporaryChatSaveBridge() {
               .messages.map((message) => ({
                 role: message.role,
                 content: renderConversationBlocks(
-                  contentBlocksToMarkdownBlocks(message.content),
+                  contentBlocksToMarkdownBlocks(message.content, undefined, message.role),
                 ),
               })),
           ),

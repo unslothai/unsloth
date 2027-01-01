@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Optional, TypeVar, Union, get_args, get_origin
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StrictBool, StrictFloat, StrictInt
+from pydantic import AfterValidator, ConfigDict, StrictBool, StrictFloat, StrictInt
 
 from hub.utils.host_paths import redact_paths_in_text
+from utils.lazy_model import BaseModel
 
 RouteText = Annotated[str, AfterValidator(redact_paths_in_text)]
 
@@ -130,6 +131,12 @@ class ChatSlot(ToolOutput):
     multi_model_mode: Optional[RouteText] = None
 
 
+class ImageLora(ToolOutput):
+    id: str
+    weight: Optional[float] = None
+    trigger: Optional[RouteText] = None
+
+
 class ImageSlot(ToolOutput):
     loaded: bool = False
     model: Optional[RouteText] = None
@@ -140,6 +147,7 @@ class ImageSlot(ToolOutput):
     # Caps init_image and reference_images combined.
     max_condition_images: Optional[int] = None
     reference_resolutions: list[StrictInt] = []
+    loras: list[ImageLora] = []
     prompt_hint: Optional[RouteText] = None
     generating: bool = False
     placement: Optional[Placement] = None
@@ -208,7 +216,16 @@ class GpuDevice(ToolOutput):
     gpu_utilization_pct: Optional[float] = None
     vram_used_gb: Optional[float] = None
     vram_total_gb: Optional[float] = None
+    vram_free_gb: Optional[float] = None
     temperature_c: Optional[float] = None
+
+    def free_gib(self) -> Optional[float]:
+        """An RTX Spark reports its own free figure: total minus used is more than a load can take there."""
+        if self.vram_free_gb is not None:
+            return self.vram_free_gb
+        if self.vram_total_gb is None or self.vram_used_gb is None:
+            return None
+        return self.vram_total_gb - self.vram_used_gb
 
 
 class HardwareSlot(ToolOutput):
@@ -230,6 +247,12 @@ class StudioStatus(ToolOutput):
     unavailable: dict[str, RouteText] = {}
 
 
+class VideoLimits(ToolOutput):
+    size_presets: list[RouteText] = []
+    frame_counts: Optional[RouteText] = None
+    fps: Optional[RouteText] = None
+
+
 class ModelEntry(ToolOutput):
     id: RouteText
     kind: RouteText
@@ -242,6 +265,7 @@ class ModelEntry(ToolOutput):
     low_vram: Optional[bool] = None
     fits_now: Optional[bool] = None
     source: Optional[RouteText] = None
+    video_limits: Optional[VideoLimits] = None
     audio_workflows: Optional[list[RouteText]] = None
 
 
@@ -384,7 +408,6 @@ class ImageRow(ToolOutput):
     height: Optional[int] = None
     seed: Optional[int] = None
     created_at: Optional[float] = None
-    pinned: bool = False
 
 
 class AudioClip(ToolOutput):
@@ -439,7 +462,6 @@ class AudioRow(ToolOutput):
     duration_s: Optional[float] = None
     sample_rate: Optional[int] = None
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class VoiceRow(ToolOutput):
@@ -541,7 +563,6 @@ class VideoRow(ToolOutput):
     seed: Optional[int] = None
     has_audio: bool = False
     created_at: Optional[RouteText] = None
-    pinned: bool = False
 
 
 class MediaPage(ToolOutput):
@@ -740,3 +761,28 @@ class CancelResult(ToolOutput):
     id: Optional[RouteText] = None
     cancelled: bool
     message: Optional[RouteText] = None
+
+
+class SharedApp(ToolOutput):
+    app_id: str
+    app: str
+    tools: list[str] = []
+    problem: Optional[RouteText] = None
+
+
+class AppTool(ToolOutput):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AppTools(ToolOutput):
+    apps: list[SharedApp]
+    tools: list[AppTool] = []
+
+
+class AppToolResult(ToolOutput):
+    text: str

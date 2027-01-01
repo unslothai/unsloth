@@ -267,6 +267,19 @@ def test_a_failed_stream_puts_the_encoders_back_whole():
     assert not r.streamed and not _hooked(pipe.text_encoder) and r.last["action"] == "keep"
 
 
+def test_a_move_that_fails_halfway_puts_the_encoder_back():
+    pipe = _pipe()
+    r = tr.EncoderResidency(pipe, "cpu", tr.KIND_PLAIN)
+    returned = []
+    with (
+        patch("core.inference.diffusion_vae_oom._host_free_mib", return_value = 1 << 20),
+        patch("core.inference.diffusion_vae_oom._return_to", lambda m, d: returned.append(m)),
+        patch.object(pipe.text_encoder, "to", side_effect = RuntimeError("no memory")),
+    ):
+        assert r.release("test") == 0
+    assert returned == [pipe.text_encoder] and not r.streamed
+
+
 @_needs_diffusers
 def test_a_restore_that_runs_out_of_memory_keeps_streaming():
     pipe = _pipe()
@@ -389,6 +402,28 @@ def test_streamed_groups_come_back_at_the_placements_own_fit():
     assert r.moves == [("restore",)]
     plain = _Recorder(kind = tr.KIND_PLAIN)
     assert plain.restore_slack_mib(24_000) == tr.slack_mib(24_000)
+
+
+def test_resident_groups_leave_before_an_encode_that_has_no_room():
+    from core.inference.diffusion_memory import _DECODE_SLACK_MIB, _ENCODE_SLACK_MIB
+
+    r = _Recorder(kind = tr.KIND_GROUPS)
+    with _live(free_mib = _ENCODE_SLACK_MIB):
+        assert r.before_encode(3_072) is None
+    with _live(free_mib = 100):
+        r.before_encode(None)
+        assert not r.moves
+        r.before_encode(3_072)
+    assert r.moves == [("release", 3_072 + _DECODE_SLACK_MIB - 100)]
+    part = _Recorder(kind = tr.KIND_GROUPS)
+    part.streamed, part.released_mib, part.resident_mib = True, 2_600, lambda: 2_000
+    part.release = lambda _why, short_mib = None: part.moves.append(("release", short_mib))
+    with _live(free_mib = 100):
+        part.before_encode(3_072)
+    assert part.moves == r.moves
+    plain = _Recorder(kind = tr.KIND_PLAIN)
+    with _live(free_mib = 100):
+        assert plain.before_encode(3_072) is None and not plain.moves
 
 
 def test_release_resident_groups_can_leave_the_denoiser_alone():

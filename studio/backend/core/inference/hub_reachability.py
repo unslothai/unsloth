@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from typing import Any, Optional
@@ -12,6 +13,11 @@ METADATA_TIMEOUT_SECONDS = 10.0
 
 _UNREACHABLE: dict[str, float] = {}
 _lock = threading.Lock()
+answer_decides: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hub_answer_decides", default = False
+)
+# Set while a question only looks at a file that the load can do without.
+only_looks: contextvars.ContextVar[bool] = contextvars.ContextVar("hub_only_looks", default = False)
 
 
 class HubUnreachableError(ConnectionError):
@@ -19,7 +25,7 @@ class HubUnreachableError(ConnectionError):
 
 
 def httpx_modules() -> tuple:
-    """huggingface_hub 1.x raises httpx errors, 2.x raises httpx2 errors."""
+    """huggingface_hub 1.x raises httpx errors, 2.x httpx2 errors."""
     found = []
     try:
         import httpx
@@ -35,7 +41,7 @@ def httpx_modules() -> tuple:
 
 
 def connection_failed(exc: BaseException) -> bool:
-    """Not proxy errors: huggingface_hub raises those instead of falling back to the cache."""
+    """Not proxy errors: huggingface_hub raises those without falling back to cache."""
     if isinstance(exc, HubUnreachableError):
         return True
     for httpx in httpx_modules():
@@ -60,7 +66,7 @@ def _status(exc: BaseException) -> Optional[int]:
 
 
 def hub_unanswered(exc: BaseException) -> bool:
-    """No usable Hub answer (includes 429 and 5xx); 401 / 403 / 404 are real answers and stay fatal."""
+    """No usable Hub answer (includes 429 and 5xx); 401/403/404 are real answers and stay fatal."""
     if connection_failed(exc):
         return True
     for httpx in httpx_modules():
@@ -91,7 +97,7 @@ def endpoint() -> str:
 
 
 def offline_mode() -> bool:
-    """A temporary force_hf_offline window does not count: the load could not fetch a missing file."""
+    """A temporary force_hf_offline window doesn't count: the load couldn't fetch a missing file."""
     try:
         from utils.utils import force_hf_offline_active, hf_user_offline
         if hf_user_offline():
@@ -150,12 +156,15 @@ def model_info(
         )
     if _is_hf_api(api):
         kwargs.setdefault("timeout", METADATA_TIMEOUT_SECONDS)
+    decides = answer_decides.set(not skip_when_unreachable)
     try:
         info = api.model_info(repo_id, **kwargs)
     except Exception as exc:
         if not note_hub_failure(exc, at) and _answered(exc):
             note_hub_success(at)
         raise
+    finally:
+        answer_decides.reset(decides)
     note_hub_success(at)
     return info
 

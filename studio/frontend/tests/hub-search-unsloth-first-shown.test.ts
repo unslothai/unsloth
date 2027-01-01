@@ -9,7 +9,7 @@ import { LruMap } from "../src/features/hub/lib/lru-map.ts";
 import { fingerprintToken } from "../src/features/hub/lib/token-fingerprint.ts";
 import { mergeTaskIterators } from "../src/features/hub/lib/merge-task-iterators.ts";
 import * as filters from "../src/features/hub/lib/model-search-filters.ts";
-import { isGgufLike } from "../src/features/hub/lib/model-identifiers.ts";
+import { hubRepoIsGguf, isGgufLike } from "../src/features/hub/lib/model-identifiers.ts";
 import * as searchText from "../src/features/hub/lib/search-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -104,7 +104,7 @@ function search(query: string, options: Options) {
         getHfEndpoint: () => "https://huggingface.co",
         useHfEndpoint: () => "https://huggingface.co",
       },
-      "@huggingface/hub": { listModels, modelInfo },
+      "@/lib/hf-hub-client": { listModels, modelInfo },
       "../lib/hf-cache": {
         cachedModelInfo: modelInfo,
         primeCacheFromListing: () => {},
@@ -115,7 +115,7 @@ function search(query: string, options: Options) {
       },
       "../lib/merge-task-iterators": { mergeTaskIterators },
       "../lib/model-capabilities": { detectBaseModel: () => undefined },
-      "../lib/model-identifiers": { isGgufLike },
+      "../lib/model-identifiers": { hubRepoIsGguf, isGgufLike },
       "../lib/fresh-ranking": { rankFresh: (models: unknown[]) => models },
       "../lib/provider-logos": { resolveOwnerProviderLogo: () => null },
       "../lib/provider-search": {

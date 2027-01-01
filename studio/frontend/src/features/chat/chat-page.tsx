@@ -78,6 +78,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { useIsMobile, useIsCompact } from "@/hooks/use-mobile";
 import { holdSidebarPinned, releaseSidebarPinned } from "@/hooks/use-sidebar-pin";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
   DOWNLOAD_KIND,
   dismissStartToast,
@@ -93,7 +94,7 @@ import {
   useDeviceInventorySources,
 } from "@/features/hub/inventory";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
-import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-identity";
+import { modelIdsMatch, servedCheckpoint, withoutNamedQuant } from "@/features/hub/lib/model-identity";
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
@@ -102,7 +103,6 @@ import {
   type NativeIntent,
   NativeAttachmentTargetContext,
   NativeAttachmentDragContext,
-  NativeAttachmentOwnerScopeContext,
   NativeModelChip,
   NativeModelDropOverlay,
   useNativeIntentStore,
@@ -110,7 +110,7 @@ import {
   useNativePathLeasesSupported,
 } from "@/features/native-intents";
 import { useMarkChatCompare } from "@/features/chat-background";
-import { isNpuModelId } from "@/features/npu";
+import { isNpuModelId, useNpuCatalogStore, useNpuStatus } from "@/features/npu";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { isTauri } from "@/lib/api-base";
 // These barrels export only pages, so status comes from api to keep pages out of the chat chunk.
@@ -129,6 +129,7 @@ import { chatModelLoaded } from "./lib/chat-model-loaded";
 import { hasKnownContextWindow } from "./lib/context-window-known";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
+import { watchComposerClearance } from "@/lib/toast-offset";
 import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { setInAppLinkHandler } from "@/lib/open-link";
@@ -149,7 +150,7 @@ import {
 import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -213,7 +214,7 @@ import {
   subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
-import { codeToolCanRun } from "./api/code-tool-placement";
+import { watchProjectApps } from "./api/project-apps";
 import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
@@ -233,8 +234,12 @@ import {
 import { WorkspaceBridges } from "./workspace-surfaces";
 import { ChatModelNotice } from "./components/chat-model-notice";
 import {
+  chatModelLoadedTarget,
+  chatModelSelectableId,
   chatModelSwitchMeta,
   type ChatModelSwitchTarget,
+  resolveChatModelSwitchTarget,
+  stepConnectedModelInLocalChat,
 } from "./components/chat-model-notice-switch";
 import { LiveContextUsageBar } from "./components/live-context-usage-bar";
 import { resolveModelCatalogEntry } from "./model-catalog";
@@ -252,7 +257,7 @@ import {
 import { contextUsageRows } from "./lib/context-usage-bar-state";
 import { ModelLoadInlineStatus } from "./components/model-load-status";
 import { ProjectSwitcher } from "./components/project-switcher";
-import { CastChip, CharacterStage, ChatViewMenu, requestCastReveal } from "@/features/characters";
+import { CastChip, CharacterStage, ChatViewMenu, onlyOwnModelsAnswer, requestCastReveal } from "@/features/characters";
 import { Spinner } from "@/components/ui/spinner";
 import { openProjectSettings } from "./stores/project-settings-dialog-store";
 import { ProjectFolderChip } from "./components/project-folder-chip";
@@ -263,7 +268,6 @@ import {
   isExternalModelId,
   parseExternalModelId,
 
-  providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
 import { checkHardwareOnTyping } from "./hardware-on-typing";
@@ -281,6 +285,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { provideModelReload } from "./hooks/use-gpu-memory-notice";
 import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
@@ -300,15 +305,9 @@ import {
 import {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
-  providerSupportsPreserveThinking,
   getProviderCapabilities,
-  kimiSearchExcludesThinking,
+  providerSupportsPreserveThinking,
   modelCatalogVersion,
-  providerHostsCodeExecution,
-  providerSupportsBuiltinCodeExecution,
-  providerSupportsBuiltinImageGeneration,
-  providerSupportsBuiltinWebFetch,
-  providerSupportsBuiltinWebSearch,
   reasoningFieldsAfterCatalogRefresh,
   resolveExternalReasoningEffort,
   subscribeModelCatalog,
@@ -337,30 +336,28 @@ import {
   registerComparePaneRunPreparer,
 } from "./compare-run-ownership";
 import { checkpointMatchesPick } from "./lib/resident-model-match";
+import {
+  externalModelCapabilities,
+  withNewerChoices,
+} from "./lib/external-model-capabilities";
 import { compareModelDisplayName } from "./lib/external-model-label";
 import { BypassPermissionsConfirmDialog } from "./bypass-permissions-menu-item";
 import { RootSandboxSetupDialog } from "./sandbox-setup-dialog";
 import {
-  CHAT_CODE_TOOLS_ENABLED_KEY,
-  CHAT_TOOLS_ENABLED_KEY,
-  CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
   THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
-  loadOptionalBool,
   localMediaReadyFromStatus,
   noteEffortDisplacedByPin,
   pinHoldsLiveEffort,
   readPendingAttachmentTargetClaim,
   reasoningEffortSaved,
   reconcilePinnedReasoningEffort,
-  takeEffortDisplacedByPin,
-  rememberedModelPill,
-  threadScopedOverride,
   resolvePreserveThinkingOnLoad,
-  resolveToolsEnabledOnLoad,
+  takeEffortDisplacedByPin,
   useChatRuntimeStore,
+  withChatOwnedSettings,
 } from "./stores/chat-runtime-store";
 import {
   cancelContextBreakdownRefresh,
@@ -399,13 +396,17 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isPendingNewThread,
   listStoredChatMessages,
   listStoredChatThreads,
   isThreadIncognito,
 } from "./utils/chat-history-storage";
 import { isCoalescedHistoryEvent } from "./utils/chat-history-revision";
+import { isQueryDraftId, returnDraftFromMemory, takeDraftIntoMemory } from "./utils/composer-draft";
+import { hasPreStreamRunReservation } from "./utils/pre-stream-run-reservation";
 import { persistChatModelSelection } from "./utils/chat-model-selection-persistence";
-import { settleCarriedDraft } from "./utils/draft-project-pick";
+import { trackLocalPick } from "./utils/local-pick";
+import { carryDraftToNewChat, settleCarriedDraft } from "./utils/draft-project-pick";
 import {
   heldPickAfterDelete,
   hubAutoLoadChatKey,
@@ -423,8 +424,9 @@ import {
   currentContextUsageReasoningKey,
   refreshContextUsage,
 } from "./utils/refresh-context-usage";
+import { saveDraftPlaces } from "./utils/draft-files";
 import { orderBySelectedBranch } from "./utils/message-order";
-import { isAttachedAs } from "./utils/project-files";
+import { type ProjectPlace, isAttachedAs, projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import {
   consumeProjectSourcesPending,
@@ -445,6 +447,7 @@ import { ExportFormatItems } from "./components/export-format-items";
 import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
+import { isImeKey } from "@/lib/ime-key";
 
 // Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
 const BrowserPanel = lazyWithoutSuspense(() =>
@@ -509,13 +512,16 @@ function useBrowserChatHost(active: boolean, overlay = false): void {
     useBrowserStore.setState({
       requestEdits: (prompt, file) => {
         const composer = aui.composer();
-        const attached = composer.getState().attachments.some((held) => isAttachedAs((held as { file?: File }).file, file));
-        if (file && !attached) void composer.addAttachment(file).catch(() => undefined);
+        const held = composer.getState().attachments.map((held) => (held as { file?: File }).file).find((held) => isAttachedAs(held, file));
+        const place = projectPlaceOf(file);
+        if (file) withProjectPlace(held ?? file, place && { ...projectPlaceOf(held), ...place, edits: prompt });
+        if (held) saveDraftPlaces([held]);
+        else if (file) void composer.addAttachment(file).catch(() => undefined);
         useChatArtifactsStore.getState().stageFixPrompt(prompt);
         if (overlay) useBrowserStore.getState().closePanel();
       },
-      // No mark sending in the overlay, which would hide the reply; a prompt is staged instead, as in compare.
-      sendAnnotations: overlay ? null : (annotations, files) => sendDocumentAnnotations(aui, annotations, files),
+      // No mark sending in the overlay: it would hide the reply.
+      sendAnnotations: overlay ? null : (annotations, files, place) => sendDocumentAnnotations(aui, annotations, files, place),
       attachToChat: (file) =>
         aui
           .composer()
@@ -682,6 +688,7 @@ function sendDocumentAnnotations(
   aui: ReturnType<typeof useAui>,
   annotations: DocumentAnnotations,
   files: File[] = [],
+  place?: ProjectPlace,
 ): Promise<boolean> {
   const composer = aui.composer();
   const drafted = () => {
@@ -704,7 +711,7 @@ function sendDocumentAnnotations(
         ),
       Promise.resolve(),
     )
-    .then(() => composer.addAttachment(createAnnotationsFile(annotations)))
+    .then(() => composer.addAttachment(withProjectPlace(createAnnotationsFile(annotations), place)))
     .then(() => {
       const form = [
         ...document.querySelectorAll<HTMLFormElement>("form.aui-composer-root"),
@@ -769,14 +776,7 @@ const IMMEDIATE_CONTEXT_PANEL =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
 
-const ARTIFACT_PANEL_DEFAULT_SIZE = "38%";
-const BROWSER_PANEL_DEFAULT_PX = 540;
-
-function browserPanelDefaultSize(split: HTMLElement | null | undefined): string {
-  const width = split?.getBoundingClientRect().width ?? 0;
-  if (width <= 0) return "50%";
-  return `${Math.min(50, Math.max(30, (BROWSER_PANEL_DEFAULT_PX / width) * 100))}%`;
-}
+const ARTIFACT_PANEL_DEFAULT_SIZE = "40%";
 const ARTIFACT_PANEL_TRANSITION_MS = 260;
 const ARTIFACT_LAYOUT_INSTANT_ATTRIBUTE = "data-artifact-layout-instant";
 
@@ -869,12 +869,14 @@ const SingleContent = memo(function SingleContent({
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
     const dockWidth = useBrowserPrefsStore.getState().dockWidth;
-    defaultPanelSizeRef.current = !showBrowserPanel
-      ? ARTIFACT_PANEL_DEFAULT_SIZE
-      : dockWidth === null
-        ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
-        : `${dockWidth}%`;
+    defaultPanelSizeRef.current =
+      showBrowserPanel && dockWidth !== null ? `${dockWidth}%` : ARTIFACT_PANEL_DEFAULT_SIZE;
   });
+  const resetArtifactPanelWidth = () => {
+    artifactPanelWidthRef.current = null;
+    useBrowserPrefsStore.getState().setDockWidth(null);
+    artifactPanelRef.current?.resize(ARTIFACT_PANEL_DEFAULT_SIZE);
+  };
   const showContextPanel = browserDocked;
   const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
   const settingsDockable = browserDocked && !browserFullView && chatActive;
@@ -1165,6 +1167,7 @@ const SingleContent = memo(function SingleContent({
             window.addEventListener("pointermove", moved);
           }}
           onKeyUp={rememberArtifactPanelWidth}
+          onDoubleClick={resetArtifactPanelWidth}
           className={cn(
             "relative z-30 w-5 bg-transparent transition-[width,margin] duration-[260ms] ease-[var(--ease-out-cubic)] hover:bg-transparent hover:shadow-none active:bg-transparent active:shadow-none focus-visible:bg-transparent focus-visible:shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none",
             chatOnRight ? "-ml-4 -mr-1" : "-ml-1 -mr-4",
@@ -1311,12 +1314,11 @@ function useCompareVariant(pairId: string): {
     };
     listStoredChatThreads({ pairId })
       .then(async (threads) => {
-        // The listing leaves the settings out.
         const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
         if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
         adoptCompareSettings(
           pairId,
-          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+          threads.map(({ id, modelId, modelType }, index) => ({ id, modelId, pane: modelType, settings: saved[index]?.thread?.settings })),
         );
         settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
       })
@@ -1545,6 +1547,12 @@ function CompareShell({
   composer: ReactElement;
 }): ReactElement {
   useMarkChatCompare();
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const uiSpaceScale = useUiSpaceScale();
+  useEffect(() => {
+    const column = composerRef.current;
+    return column ? watchComposerClearance(column, uiSpaceScale) : undefined;
+  }, [uiSpaceScale]);
   return (
     <CompareHandlesProvider handlesRef={handlesRef}>
       <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col">
@@ -1559,7 +1567,10 @@ function CompareShell({
           className="shrink-0 bg-background pl-5 pr-5 md:px-[calc(30px*var(--ui-space-scale,1))] pb-2 pt-1"
         >
           {/* unsloth-composer-shell: the size container the single composer's narrow layout queries. */}
-          <div className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]">
+          <div
+            ref={composerRef}
+            className="unsloth-composer-shell mx-auto w-full max-w-[var(--custom-chat-max-width,48rem)]"
+          >
             {/* The panes have their own provider; the shared composer sits outside them. */}
             <ChatProjectScopeContext.Provider value={projectId ?? null}>{composer}</ChatProjectScopeContext.Provider>
           </div>
@@ -1584,6 +1595,9 @@ const LoraCompareContent = memo(function LoraCompareContent({
   const [loraThreadId, setLoraThreadId] = useState<string>();
   const [pairLoraModelId, setPairLoraModelId] = useState<string>();
   const [threadsSettled, setThreadsSettled] = useState(false);
+  const [listedPairId, setListedPairId] = useState<string>();
+  // A new pair's LoRA until a listing names it, so a reply started meanwhile cannot use another one.
+  const runLoraRef = useRef<string | undefined>(undefined);
   const [pairSaved, setPairSaved] = useState<boolean>();
   const [submittedPairId, setSubmittedPairId] = useState<string | null>(null);
   const markInitialHistoryReady = useCompareReloadReadiness(pairId);
@@ -1623,7 +1637,10 @@ const LoraCompareContent = memo(function LoraCompareContent({
         }
       })
       .finally(() => {
-        if (isActive) setThreadsSettled(true);
+        if (!isActive) return;
+        runLoraRef.current = undefined;
+        setThreadsSettled(true);
+        setListedPairId(pairId);
       });
     return () => {
       isActive = false;
@@ -1654,11 +1671,13 @@ const LoraCompareContent = memo(function LoraCompareContent({
   useEffect(
     () =>
       registerComparePaneRunPreparer(pairId, async () => {
-        if (!threadsSettled) throw new Error(translate("chatCompare.loadingHistory"));
+        // Only the first list: one side's finished run starts the next while the other side may be about to answer.
+        if (listedPairId !== pairId) throw new Error(translate("chatCompare.loadingHistory"));
         const store = useChatRuntimeStore.getState();
         const current = store.params.checkpoint;
+        const pairLora = pairLoraModelId ?? runLoraRef.current;
         if (
-          (pairLoraModelId && !modelIdsMatch(pairLoraModelId, current)) ||
+          (pairLora && !modelIdsMatch(pairLora, current)) ||
           checkpointCompareClass({
             checkpoint: current,
             isExternal: isExternalModelId(current),
@@ -1670,8 +1689,9 @@ const LoraCompareContent = memo(function LoraCompareContent({
         ) {
           throw new Error(translate("chatCompare.loadLoraBeforeRunning"));
         }
+        runLoraRef.current = current;
       }, true),
-    [pairId, pairLoraModelId, threadsSettled],
+    [pairId, pairLoraModelId, listedPairId],
   );
 
   return (
@@ -1690,6 +1710,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
             model1ThreadId={baseThreadId}
             model2ThreadId={loraThreadId}
             sendUnavailableReason={sendUnavailableReason}
+            historyLoading={!threadsSettled}
             requireStableCheckpoint={true}
           />
         ) : (
@@ -1713,7 +1734,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground">
                 {t("chatCompare.baseModel")}
               </span>
-              <ComparePaneThinking pane="base" modelId={checkpoint} align="start" />
+              <ComparePaneThinking pairId={pairId} pane="base" modelId={checkpoint} align="start" />
             </div>
           }
         />
@@ -1733,7 +1754,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-primary">
                 {t("chatCompare.fineTuned")}
               </span>
-              <ComparePaneThinking pane="lora" modelId={checkpoint} align="end" />
+              <ComparePaneThinking pairId={pairId} pane="lora" modelId={checkpoint} align="end" />
             </div>
           }
         />
@@ -1748,10 +1769,11 @@ function composerModelChipShown(): boolean {
     document.querySelectorAll<HTMLElement>(
       '[data-chat-page-root] button[data-tour="chat-model-selector"]',
     ),
-  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert]"));
+  ).some((chip) => chip.getClientRects().length > 0 && !chip.closest("[inert], [data-side-chat]"));
 }
 
 function GeneralCompareHeader({
+  pairId,
   models,
   loraModels,
   externalModels,
@@ -1766,6 +1788,7 @@ function GeneralCompareHeader({
   side,
   label,
 }: {
+  pairId: string;
   models: ModelOption[];
   loraModels: LoraModelOption[];
   externalModels: ExternalModelOption[];
@@ -1824,10 +1847,12 @@ function GeneralCompareHeader({
         id: value,
         ggufVariant: selectedGgufVariant ?? null,
         config: selectedConfig ?? null,
+        pairId,
         reasoningPane: side === "left" ? "model1" : "model2",
       },
     }),
     [
+      pairId,
       side,
       models,
       loraModels,
@@ -2132,6 +2157,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
             sendUnavailableReason={
               threadsSettled ? undefined : t("chatCompare.loadingHistory")
             }
+            historyLoading={!threadsSettled}
           />
         ) : (
           <></>
@@ -2150,6 +2176,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           }
           header={
             <GeneralCompareHeader
+              pairId={pairId}
               side="left"
               label={model1Label}
               models={models}
@@ -2187,6 +2214,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
           borderClassName="border-t border-sidebar-border lg:border-t-0 lg:border-l"
           header={
             <GeneralCompareHeader
+              pairId={pairId}
               side="right"
               label={model2Label}
               models={models}
@@ -2761,11 +2789,7 @@ function ProjectLanding({
                               setRenameDraft(event.target.value)
                             }
                             onKeyDown={(event) => {
-                              if (
-                                event.nativeEvent.isComposing ||
-                                event.keyCode === 229
-                              )
-                                return;
+                              if (isImeKey(event.nativeEvent)) return;
                               if (event.key === "Enter") {
                                 event.preventDefault();
                                 skipRenameBlurRef.current = true;
@@ -3096,12 +3120,11 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
 ) {
-  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  const supported = providerSupportsPreserveThinking(provider?.providerType, modelId, provider);
   return {
     supportsPreserveThinking: supported,
     preserveThinking: resolvePreserveThinkingOnLoad({
@@ -3125,6 +3148,7 @@ export function ChatPage({
     (s) => s.showContextWindowUsage,
   );
   const navigate = useNavigate();
+  useEffect(watchProjectApps, []);
 
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
@@ -3145,32 +3169,58 @@ export function ChatPage({
   const toggleIncognito = useCallback(() => {
     const store = useChatRuntimeStore.getState();
     const wasIncognito = store.incognito;
-    store.setIncognito(!store.incognito);
-    // Flip in place only on an empty scratch chat; else start clean so no persisted thread leaks in.
-    const onEmptyScratchChat =
+    const unsent =
       !search.thread &&
       !search.compare &&
-      !search.project &&
-      store.activeThreadId == null;
+      !hasPreStreamRunReservation([store.activeThreadId]) &&
+      (store.activeThreadId == null || isPendingNewThread(store.activeThreadId));
+    const nonce = (unsent && search.new) || crypto.randomUUID();
+    const sharing = useChatPreferencesStore.getState().shareComposerDraft && !isQueryDraftId(nonce);
     if (wasIncognito) {
       requestTemporaryPromptQueueStop();
     }
-    if (onEmptyScratchChat) return;
-    store.setActiveThreadId(null);
+    const sameChat = unsent && (!wasIncognito || returnDraftFromMemory(nonce, sharing));
+    store.setIncognito(!wasIncognito);
+    const inPlace = sameChat && Boolean(search.new) && !search.project;
+    if (!inPlace) store.setActiveThreadId(null);
+    // Last: leaving a chat ends a rewrite in progress, which puts the question back into its draft.
+    if (unsent && !wasIncognito && !sharing) takeDraftIntoMemory(nonce);
+    if (inPlace) return;
+    if (sameChat) carryDraftToNewChat(nonce);
     store.setActiveProjectId(null);
-    navigate({ to: "/chat", search: { new: crypto.randomUUID() } });
+    navigate({
+      to: "/chat",
+      search: { new: sameChat ? nonce : crypto.randomUUID() },
+      replace: sameChat,
+    });
   }, [navigate, search]);
+  const newChatsShown = useRef({ now: undefined as string | undefined, temporary: new Map<string, boolean>() });
+  useLayoutEffect(() => {
+    const { now: left, temporary } = newChatsShown.current;
+    newChatsShown.current.now = active ? search.new : undefined;
+    // A ?q= address is about to become a new chat of the same kind.
+    if (!active || search.q) return;
+    if (!search.new) {
+      const { activeThreadId: shown } = useChatRuntimeStore.getState();
+      const unsent = shown === null || isPendingNewThread(shown);
+      if (left && temporary.get(left) && unsent) setIncognito(newChatsStartTemporary());
+      return;
+    }
+    const before = search.new === left ? undefined : temporary.get(search.new);
+    if (before === undefined) {
+      temporary.set(search.new, incognito);
+      return;
+    }
+    const sent = newChatRef.current?.nonce === search.new ? newChatRef.current.threadId : null;
+    setIncognito(before && (sent === null || isThreadIncognito(sent)));
+  }, [active, incognito, search.new, search.q, setIncognito]);
   const hydratePersistedSettings = useChatRuntimeStore(
     (s) => s.hydratePersistedSettings,
   );
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
   const externalProviders = useExternalProvidersStore((s) => s.providers);
   const chatModelRequest = useExternalProvidersStore((s) => s.chatModelRequest);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
   const setExternalProviders = useExternalProvidersStore((s) => s.setProviders);
-  const externalProvidersForChat = connectionsEnabled ? externalProviders : [];
 
   useEffect(() => {
     void hydratePersistedSettings();
@@ -3343,6 +3393,12 @@ export function ChatPage({
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(
     search.project ?? null,
   );
+  // Set with the new chat, not after it, or its draft first counts as the last chat's project.
+  const [shownDraft, setShownDraft] = useState(search.new);
+  if (search.new !== shownDraft) {
+    setShownDraft(search.new);
+    if (search.new) setCurrentProjectId(search.project ?? null);
+  }
   const {
     projects,
     isLoading: projectsLoading,
@@ -3402,8 +3458,10 @@ export function ChatPage({
   const newChatIdentityBlankedRef = useRef<string | null>(null);
   if (search.new && activeThreadId === null) {
     newChatIdentityBlankedRef.current = search.new;
+  } else if (newChatIdentityBlankedRef.current !== search.new) {
+    newChatIdentityBlankedRef.current = null;
   }
-  // Re-latch after every blank: a nonce whose chat was deleted while hidden comes back on a fresh thread.
+  // Re-latch after every blank: a nonce whose chat was deleted while hidden returns on a fresh thread.
   const newChatRef = useRef<{ nonce: string; threadId: string } | null>(null);
   if (search.new && activeThreadId && newChatIdentityBlankedRef.current === search.new) {
     newChatRef.current = { nonce: search.new, threadId: activeThreadId };
@@ -3430,23 +3488,7 @@ export function ChatPage({
     loadProgress,
     loadToastDismissed,
   } = useChatModelRuntime();
-  const prevConnectionsEnabledRef = useRef(connectionsEnabled);
-  useEffect(() => {
-    const turnedOff = prevConnectionsEnabledRef.current && !connectionsEnabled;
-    if (!connectionsEnabled && isExternalModelId(inferenceCheckpoint)) {
-      clearCheckpoint();
-      if (turnedOff) {
-        toast.info(translate("chatPage.toast.connectionsDisabled"), {
-          description: translate("chatPage.toast.connectionsDisabledDescription"),
-        });
-      }
-    }
-    prevConnectionsEnabledRef.current = connectionsEnabled;
-  }, [
-    clearCheckpoint,
-    connectionsEnabled,
-    inferenceCheckpoint,
-  ]);
+
   const pendingNativeModelIntent = useNativeIntentStore(
     (state) => state.pendingModelIntent,
   );
@@ -3511,10 +3553,10 @@ export function ChatPage({
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
     return (
-      externalProvidersForChat.find((p) => p.id === selection.providerId) ??
+      externalProviders.find((p) => p.id === selection.providerId) ??
       null
     );
-  }, [externalProvidersForChat, inferenceCheckpoint]);
+  }, [externalProviders, inferenceCheckpoint]);
   const activeExternalProviderType =
     activeExternalProvider?.providerType ?? null;
   const autoCompactEnabled = useChatRuntimeStore((s) => s.autoCompactEnabled);
@@ -3593,7 +3635,7 @@ export function ChatPage({
   const activeProviderCapabilities = useMemo(() => {
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return null;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const baseCapabilities = getProviderCapabilities(
@@ -3615,7 +3657,7 @@ export function ChatPage({
       topK: false,
     };
   }, [
-    externalProvidersForChat,
+    externalProviders,
     inferenceCheckpoint,
     reasoningEnabled,
     reasoningStyle,
@@ -3630,7 +3672,7 @@ export function ChatPage({
     const adopted = adoptedExternalCheckpointRef.current === inferenceCheckpoint;
     if (adopted) adoptedExternalCheckpointRef.current = null;
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const reasoningCaps = getExternalReasoningCapabilities(
@@ -3665,105 +3707,19 @@ export function ChatPage({
     if (pinnedEffort && nextReasoningEffort !== state.reasoningEffort) {
       noteEffortDisplacedByPin(state.reasoningEffort);
     }
-    const supportsBuiltinWebSearch = providerSupportsBuiltinWebSearch(
-      provider?.providerType,
-      selection.modelId,
-      provider?.baseUrl,
-    );
-    const supportsBuiltinCodeExecution = providerSupportsBuiltinCodeExecution(
-      provider?.providerType,
-      selection.modelId,
-      provider?.baseUrl,
-      provider?.apiType,
-    );
-    const supportsBuiltinImageGeneration =
-      providerSupportsBuiltinImageGeneration(
-        provider?.providerType,
-        selection.modelId,
-        provider?.baseUrl,
-        provider?.apiType,
-      );
-    const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
-      provider?.providerType,
-    );
-    // Kimi k2.6/k2.5 think by default: Think on, Search off (exclusive). https://platform.kimi.ai/docs/models
-    const isKimi =
-      !adopted &&
-      kimiSearchExcludesThinking(provider?.providerType, selection.modelId);
-    // The chat's saved Thinking: the outgoing model may have constrained the live flag.
-    const adoptedThinking = adopted
-      ? (threadScopedOverride("reasoningEnabled") ?? state.reasoningEnabled)
-      : state.reasoningEnabled;
-    const searchOnByDefault =
-      supportsBuiltinWebSearch &&
-      (provider?.providerType === "anthropic" ||
-        provider?.providerType === "openai");
-    // Prefer the open chat's pills, then New chat's remembered ones, or a model switch reverts to global.
-    const storedToolsEnabled =
-      threadScopedOverride("toolsEnabled") ??
-      rememberedModelPill("toolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_TOOLS_ENABLED_KEY);
-    const storedCodeToolsEnabled =
-      threadScopedOverride("codeToolsEnabled") ??
-      rememberedModelPill("codeToolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-    const storedWebFetchToolsEnabled =
-      threadScopedOverride("webFetchToolsEnabled") ??
-      rememberedModelPill("webFetchToolsEnabled", inferenceCheckpoint) ??
-      loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
-    // Studio runs Search and Code for capable providers, so keying on hosted flags alone drops saved preferences.
-    const supportsStudioToolsHere =
-      providerModelSupportsStudioTools(
-        provider?.providerType,
-        selection.modelId,
-      ) === true;
-    const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
-    const canRunCode = codeToolCanRun({
-      hostedCodeExecutionForThisTurn: supportsBuiltinCodeExecution,
-      providerHostsCodeExecution: providerHostsCodeExecution(
-        provider?.providerType,
-        provider?.baseUrl,
-        provider?.apiType,
-      ),
-      supportsStudioTools: supportsStudioToolsHere,
-    });
-    const nextToolsEnabled = canSearch
-      ? isKimi
-        ? false
-        : (storedToolsEnabled ?? searchOnByDefault)
-      : false;
     useChatRuntimeStore.setState({
-      supportsReasoning: reasoningCaps.supportsReasoning,
-      reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
-      reasoningStyle: reasoningCaps.reasoningStyle,
-      supportsReasoningOff: reasoningCaps.supportsReasoningOff,
-      reasoningEffortLevels: effortLevels,
-      reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
-      reasoningEffort: nextReasoningEffort,
-      reasoningEnabled: reasoningCaps.supportsReasoning
-        ? reasoningCaps.supportsReasoningOff
-          ? isKimi
-            ? true
-            : adoptedThinking
-          : true
-        : adoptedThinking,
+      ...externalModelCapabilities({
+        checkpoint: inferenceCheckpoint,
+        provider,
+        modelId: selection.modelId,
+        reasoning: reasoningCaps,
+        keepsChoices: adopted,
+      }),
       ...connectionPreserveThinking(provider, selection.modelId),
-      supportsTools: supportsStudioToolsHere,
-      deepResearchEnabled: resolveToolsEnabledOnLoad(supportsStudioToolsHere)
-        .deepResearchEnabled,
-      supportsBuiltinWebSearch,
-      supportsBuiltinCodeExecution,
-      supportsBuiltinImageGeneration,
-      supportsBuiltinWebFetch,
-      toolsEnabled: nextToolsEnabled,
-      codeToolsEnabled: canRunCode ? (storedCodeToolsEnabled ?? false) : false,
-      // Fetch defaults off because Anthropic bills per fetch.
-      webFetchToolsEnabled: supportsBuiltinWebFetch
-        ? (storedWebFetchToolsEnabled ?? false)
-        : false,
+      reasoningEffort: nextReasoningEffort,
     });
     // settingsHydrated: this clamps stored pills to the model, so it must rerun after hydration.
-  }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  }, [externalProviders, inferenceCheckpoint, settingsHydrated]);
   useEffect(() => checkHardwareOnTyping(), []);
   useEffect(() => {
     let disposed = false;
@@ -3815,7 +3771,7 @@ export function ChatPage({
     appliedPinnedEffort.current = activePinnedEffort;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const provider = externalProvidersForChat.find(
+    const provider = externalProviders.find(
       (p) => p.id === selection.providerId,
     );
     const caps = getExternalReasoningCapabilities(
@@ -3835,7 +3791,7 @@ export function ChatPage({
       providerType: provider?.providerType,
       apiType: provider?.apiType,
     });
-  }, [activePinnedEffort, externalProvidersForChat, inferenceCheckpoint]);
+  }, [activePinnedEffort, externalProviders, inferenceCheckpoint]);
   // A late catalog refreshes only reasoning fields, so chosen effort and pills survive.
   const modelCatalogChange = useSyncExternalStore(
     subscribeModelCatalog,
@@ -3847,10 +3803,8 @@ export function ChatPage({
     appliedCatalogChange.current = modelCatalogChange;
     const selection = parseExternalModelId(inferenceCheckpoint);
     if (!selection) return;
-    const { providers, connectionsEnabled: enabled } = useExternalProvidersStore.getState();
-    const provider = enabled
-      ? providers.find((p) => p.id === selection.providerId)
-      : undefined;
+    const { providers } = useExternalProvidersStore.getState();
+    const provider = providers.find((p) => p.id === selection.providerId);
     const caps = getExternalReasoningCapabilities(
       provider?.providerType,
       selection.modelId,
@@ -4220,6 +4174,12 @@ export function ChatPage({
       unsubscribe();
     };
   }, [active, incognito, navigate, unroutedThreadId, view, nativeAttachmentTargetKey]);
+  const attachmentThreadId =
+    (baseView?.mode === "single" ? baseView.threadId : undefined) ?? unroutedThreadId;
+  const baseAttachmentTarget = useMemo(
+    () => ({ key: baseAttachmentTargetKey, threadId: attachmentThreadId }),
+    [baseAttachmentTargetKey, attachmentThreadId],
+  );
   const hubChatKey = hubAutoLoadChatKey(search, {
     implicitKey: implicitDropTarget.current,
     projectNonce: projectNewThreadNonce,
@@ -4242,12 +4202,6 @@ export function ChatPage({
       nativeAttachmentTargetKey,
     );
   }
-  const baseAttachmentOwnerScope =
-    baseView?.mode === "project"
-      ? baseAttachmentTargetKey
-      : nativeAttachmentScopesByThread.current.get(
-          baseView?.mode === "single" ? baseView.threadId ?? "" : "",
-        ) ?? null;
   const shownChatKey =
     view.mode === "single"
       ? `single:${view.threadId ?? newChatShownId ?? activeThreadId ?? view.newThreadNonce ?? "new"}`
@@ -4362,6 +4316,7 @@ export function ChatPage({
       }
       if (wantManagerStaging) {
         const intent = readModelLoadEpochs().intent;
+        useChatRuntimeStore.setState(({ localPick }) => (localPick?.id === selection.id ? { localPick: null } : {}));
         setPendingHubAutoLoad((current) =>
           current &&
           current.intent === intent &&
@@ -4408,6 +4363,8 @@ export function ChatPage({
       ) {
         return;
       }
+      // Picked by hand, so it stands even if its chat was saved or opened again meanwhile.
+      userPickCountRef.current += 1;
       void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
     [stageOrLoad, readModelLoadEpochs],
@@ -4645,9 +4602,15 @@ export function ChatPage({
     return () => useChatRuntimeStore.setState({ chatOwnsModel: false });
   }, [chatOwnsModel]);
   const picksAtOpenRef = useRef(0);
+  const leftConnectedModelRef = useRef("");
+  const leaveConnectedModelRef = useRef<(own: ChatModelSwitchTarget) => void>(() => undefined);
   // Layout effect: runs before the notice's passive auto-switch effect in the same commit.
   useLayoutEffect(() => {
+    if (noticeOpenKey && shownDraftRef.current?.threadId === noticeOpenKey) return;
     picksAtOpenRef.current = userPickCountRef.current;
+  }, [noticeOpenKey]);
+  useLayoutEffect(() => {
+    leftConnectedModelRef.current = "";
   }, [noticeOpenKey]);
   const handleCheckpointChange = useCallback(
     (
@@ -4656,20 +4619,15 @@ export function ChatPage({
         adoptOnly?: boolean;
         stillWanted?: () => boolean;
       },
-    ) => {
+    ): Promise<void> | undefined => {
       const store = useChatRuntimeStore.getState();
       const currentCheckpoint = store.params.checkpoint;
       const currentVariant = store.activeGgufVariant;
       if (!meta?.adoptOnly) userPickCountRef.current += 1;
       if (!value) return;
-      // NPU has no adopt path and always loads; an external switch would cancel a load.
       if (
         meta?.adoptOnly &&
-        (isNpuModelId(value) ||
-          (isExternalModelId(value) &&
-            (modelOperationInProgress ||
-              loadingModel ||
-              meta.stillWanted?.() === false)))
+        (isNpuModelId(value) || (isExternalModelId(value) && meta.stillWanted?.() === false))
       ) {
         return;
       }
@@ -4701,10 +4659,11 @@ export function ChatPage({
         return;
       }
       if (isExternalSelection) {
-        const externalIntentId = invalidatePendingModelSelection();
+        const besideLoad = meta?.adoptOnly === true && (isActiveModelLoad || localPicksInFlightRef.current > 0);
+        const externalIntentId = besideLoad ? null : invalidatePendingModelSelection();
         let externalCapabilityPatch: Partial<ReturnType<typeof useChatRuntimeStore.getState>> | null = null;
         // Stop an in-flight local load or it overwrites these fields; invalidate first so a parked preflight yields.
-        if (isActiveModelLoad) {
+        if (isActiveModelLoad && externalIntentId !== null) {
           void cancelLoadingForReplacement(externalIntentId).then((stopped) => {
             if (!isModelSelectionIntentCurrent(externalIntentId)) return;
             if (!stopped) {
@@ -4718,13 +4677,14 @@ export function ChatPage({
             }
             // Cancellation can finish after clearCheckpoint, so reapply the external capability state.
             if (externalCapabilityPatch) {
+              externalCapabilityPatch = withNewerChoices(externalCapabilityPatch, live, value);
               useChatRuntimeStore.setState(externalCapabilityPatch);
             }
           });
         }
         const selectedExternal = parseExternalModelId(value);
         const selectedProvider = selectedExternal
-          ? externalProvidersForChat.find(
+          ? externalProviders.find(
               (p) => p.id === selectedExternal.providerId,
             )
           : null;
@@ -4740,6 +4700,8 @@ export function ChatPage({
           },
         );
         const effortLevels = reasoningCaps.reasoningEffortLevels;
+        const keepsChoices =
+          meta?.adoptOnly === true || value === currentCheckpoint;
         const pinnedEffort = externalReasoningTakesEffort(reasoningCaps)
           ? pinnedReasoningEffort(value, effortLevels)
           : null;
@@ -4753,7 +4715,7 @@ export function ChatPage({
               ? (takeEffortDisplacedByPin() ?? store.reasoningEffort)
               : store.reasoningEffort,
           pinned: pinnedEffort,
-          restore: meta?.adoptOnly === true,
+          restore: keepsChoices,
         });
         if (pinnedEffort && nextReasoningEffort !== store.reasoningEffort) {
           noteEffortDisplacedByPin(store.reasoningEffort);
@@ -4762,73 +4724,7 @@ export function ChatPage({
           selectedProvider?.providerType === "openrouter" &&
           selectedExternal?.modelId === "openrouter/free";
         store.setCheckpoint(value, null);
-        const supportsBuiltinWebSearch = providerSupportsBuiltinWebSearch(
-          selectedProvider?.providerType,
-          selectedExternal?.modelId,
-          selectedProvider?.baseUrl,
-        );
-        const supportsBuiltinCodeExecution =
-          providerSupportsBuiltinCodeExecution(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          );
-        const supportsBuiltinImageGeneration =
-          providerSupportsBuiltinImageGeneration(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          );
-        const supportsBuiltinWebFetch = providerSupportsBuiltinWebFetch(
-          selectedProvider?.providerType,
-        );
-        const isKimi =
-          !meta?.adoptOnly &&
-          kimiSearchExcludesThinking(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-          );
         adoptedExternalCheckpointRef.current = meta?.adoptOnly ? value : null;
-        // Read again: `store` predates the model change, which gives the chat its own Thinking back.
-        const { reasoningEnabled: liveThinking } = useChatRuntimeStore.getState();
-        const adoptedThinking = meta?.adoptOnly
-          ? (threadScopedOverride("reasoningEnabled") ?? liveThinking)
-          : liveThinking;
-        const searchOnByDefault =
-          supportsBuiltinWebSearch &&
-          (selectedProvider?.providerType === "anthropic" ||
-            selectedProvider?.providerType === "openai");
-        const storedToolsEnabled =
-          threadScopedOverride("toolsEnabled") ??
-          loadOptionalBool(CHAT_TOOLS_ENABLED_KEY);
-        const storedCodeToolsEnabled =
-          threadScopedOverride("codeToolsEnabled") ??
-          loadOptionalBool(CHAT_CODE_TOOLS_ENABLED_KEY);
-        const storedWebFetchToolsEnabled =
-          threadScopedOverride("webFetchToolsEnabled") ??
-          loadOptionalBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY);
-        const supportsStudioToolsHere =
-          providerModelSupportsStudioTools(
-            selectedProvider?.providerType,
-            selectedExternal?.modelId,
-          ) === true;
-        const canSearch = supportsBuiltinWebSearch || supportsStudioToolsHere;
-        const canRunCode = codeToolCanRun({
-          hostedCodeExecutionForThisTurn: supportsBuiltinCodeExecution,
-          providerHostsCodeExecution: providerHostsCodeExecution(
-            selectedProvider?.providerType,
-            selectedProvider?.baseUrl,
-            selectedProvider?.apiType,
-          ),
-          supportsStudioTools: supportsStudioToolsHere,
-        });
-        const nextToolsEnabled = canSearch
-          ? isKimi
-            ? false
-            : (storedToolsEnabled ?? searchOnByDefault)
-          : false;
         externalCapabilityPatch = {
           activeGgufVariant: null,
           ...loadedContextFields(null),
@@ -4836,35 +4732,20 @@ export function ChatPage({
           activeNativePathExpiresAtMs: null,
           contextUsage: null,
           contextUsageByThreadId: {},
-          supportsReasoning: reasoningCaps.supportsReasoning,
-          reasoningAlwaysOn: reasoningCaps.reasoningAlwaysOn,
-          reasoningStyle: reasoningCaps.reasoningStyle,
-          supportsReasoningOff: reasoningCaps.supportsReasoningOff,
-          reasoningEffortLevels: effortLevels,
-          reasoningEffortDefault: reasoningCaps.fallbackEffort ?? null,
-          reasoningEffort: nextReasoningEffort,
-          reasoningEnabled: reasoningCaps.supportsReasoning
-            ? reasoningCaps.supportsReasoningOff
-              ? isKimi
-                ? true
-                : adoptedThinking
-              : true
-            : adoptedThinking,
+          ...externalModelCapabilities({
+            checkpoint: value,
+            provider: selectedProvider,
+            modelId: selectedExternal?.modelId,
+            reasoning: reasoningCaps,
+            keepsChoices,
+          }),
           ...connectionPreserveThinking(selectedProvider, selectedExternal?.modelId),
-          supportsTools: supportsStudioToolsHere,
-          supportsBuiltinWebSearch,
-          supportsBuiltinCodeExecution,
-          supportsBuiltinImageGeneration,
-          supportsBuiltinWebFetch,
-          toolsEnabled: nextToolsEnabled,
-          codeToolsEnabled: canRunCode
-            ? (storedCodeToolsEnabled ?? false)
-            : false,
-          webFetchToolsEnabled: supportsBuiltinWebFetch
-            ? (storedWebFetchToolsEnabled ?? false)
-            : false,
+          reasoningEffort: nextReasoningEffort,
           ...(stillOnOpenRouterFree ? {} : { lastOpenRouterChosenModel: null }),
         };
+        if (!meta?.adoptOnly && value === currentCheckpoint) {
+          externalCapabilityPatch = withNewerChoices(externalCapabilityPatch, store, value);
+        }
         useChatRuntimeStore.setState(externalCapabilityPatch);
         return;
       }
@@ -4873,6 +4754,16 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
+      // From the click on, or a message sent during the reads below goes to the model selected before.
+      let endPick = () => {};
+      const downloadsFirst = wantsDownloadManagerStaging({ ...meta, id: value, isDownloaded: meta?.isDownloaded || isSameLoadedModel });
+      if (userPick && !downloadsFirst) {
+        void trackLocalPick(
+          { id: value, ggufVariant: meta?.ggufVariant },
+          () => new Promise((resolve) => (endPick = resolve)),
+          true,
+        );
+      }
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -4883,7 +4774,7 @@ export function ChatPage({
               () => rememberedConfigFor({ id: value, ggufVariant: meta?.ggufVariant }),
             );
       // Restore the chat's own effort where the load applies its fields: anything after can abort.
-      void (async () => {
+      return (async () => {
         let showImageCompatibilityWarning = false;
         if (view.mode === "single" && activeThreadId) {
           const thread = await getStoredChatThread(activeThreadId);
@@ -4942,11 +4833,12 @@ export function ChatPage({
         await stageOrLoad(selection);
       })().finally(() => {
         if (userPick) localPicksInFlightRef.current -= 1;
+        endPick();
       });
     },
     [
       activeThreadId,
-      externalProvidersForChat,
+      externalProviders,
       loadNpuModel,
       modelsFromStore,
       readModelLoadEpochs,
@@ -4989,6 +4881,8 @@ export function ChatPage({
           withoutNamedQuant(value, variant),
           variant,
         );
+      } else if (value) {
+        persistChatModelSelection.noteUnsent(store.activeThreadEpoch, value);
       }
       handleCheckpointChange(value, meta);
     },
@@ -5048,6 +4942,13 @@ export function ChatPage({
       activeModelIsDiffusion,
       handleCheckpointChange,
     ],
+  );
+  useEffect(
+    () =>
+      provideModelReload(() =>
+        handleReloadActiveModel(currentRuntimePerModelConfig({ includeMaxSeqLength: true })),
+      ),
+    [handleReloadActiveModel],
   );
   const handleLoadFailedModel = useCallback(
     (config: PerModelConfig, isDiffusion?: boolean) => {
@@ -5252,7 +5153,7 @@ export function ChatPage({
   const modelNamesVersion = useModelDisplayNamesVersion();
   const externalModels = useMemo<ExternalModelOption[]>(
     () =>
-      externalProvidersForChat
+      externalProviders
         .filter((provider) => !isDecisionConnection(provider))
         .sort(
           (a, b) =>
@@ -5288,7 +5189,7 @@ export function ChatPage({
           }),
         ),
     [
-      externalProvidersForChat,
+      externalProviders,
       lastOpenRouterChosenModel,
       claudeAgentNames,
       modelNamesVersion,
@@ -5296,15 +5197,13 @@ export function ChatPage({
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>
-      connectionsEnabled
-        ? externalProviders.map((provider) => ({
-            id: provider.id,
-            name: provider.name,
-            providerType: provider.providerType,
-            availableModels: provider.availableModels,
-          }))
-        : [],
-    [connectionsEnabled, externalProviders],
+      externalProviders.map((provider) => ({
+        id: provider.id,
+        name: provider.name,
+        providerType: provider.providerType,
+        availableModels: provider.availableModels,
+      })),
+    [externalProviders],
   );
 
   const localModelInventory = useDeviceInventorySources(["localModels"], {
@@ -5435,15 +5334,19 @@ export function ChatPage({
       if (openThreadId && persistChatModelSelection.isPending(openThreadId)) {
         return persistChatModelSelection.whenSettled(openThreadId);
       }
-      handleCheckpointChange(target.modelId, {
+      const wanted = () =>
+        stillWanted() &&
+        userPickCountRef.current === picks &&
+        (isExternalModelId(target.modelId) || localPicksInFlightRef.current === 0) &&
+        !(openThreadId && persistChatModelSelection.isPending(openThreadId));
+      const adopted = handleCheckpointChange(target.modelId, {
         ...chatModelSwitchMeta(target, loraModels),
         isDownloaded: true,
         adoptOnly: true,
-        stillWanted: () =>
-          stillWanted() &&
-          userPickCountRef.current === picks &&
-          localPicksInFlightRef.current === 0 &&
-          !(openThreadId && persistChatModelSelection.isPending(openThreadId)),
+        stillWanted: wanted,
+      });
+      void Promise.resolve(adopted).then(() => {
+        if (wanted()) leaveConnectedModelRef.current(target);
       });
       return null;
     },
@@ -5491,19 +5394,79 @@ export function ChatPage({
   useEffect(() => {
     restoreNewChatModelRef.current = restoreNewChatModel;
   }, [restoreNewChatModel]);
+  const loraInventorySettled = useChatRuntimeStore((state) => state.loraInventorySettled);
+  const onDeviceListed = localModelInventory.localModels.ready && loraInventorySettled;
+  const npuModels = useNpuCatalogStore((state) => state.models);
+  const [npuStatus] = useNpuStatus(false);
+  const onDeviceModelIds = useMemo(
+    () =>
+      new Set([
+        ...localModelInventory.localModels.rows.flatMap((row) => (row.partial ? [] : [row.id, row.path])),
+        ...lorasFromStore.map((lora) => lora.id),
+      ]),
+    [localModelInventory.localModels.rows, lorasFromStore],
+  );
+  const npuUnavailable =
+    npuStatus?.supported === false ||
+    (npuStatus?.ready === false && (npuStatus.state === "idle" || npuStatus.state === "failed"));
   useEffect(() => {
+    leaveConnectedModelRef.current = (own) => {
+      if (isExternalModelId(own.modelId)) return;
+      const store = useChatRuntimeStore.getState();
+      const { checkpoint } = store.params;
+      const loaded = chatModelLoadedTarget(own, store.loadedModels);
+      const npu = isNpuModelId(own.modelId);
+      const next = stepConnectedModelInLocalChat({
+        checkpoint,
+        left: leftConnectedModelRef.current,
+        onDevice:
+          loaded !== null ||
+          (npu
+            ? !npuUnavailable && npuModels?.some((model) => model.model_path === own.modelId && model.downloaded) === true
+            : chatModelSelectableId(own.modelId, onDeviceModelIds) !== null),
+        listed: npu ? npuUnavailable || npuModels !== null : onDeviceListed,
+      });
+      leftConnectedModelRef.current = next.left;
+      if (next.checkpoint === checkpoint) return;
+      if (next.checkpoint) {
+        handleCheckpointChange(next.checkpoint, { source: "external", adoptOnly: true });
+        return;
+      }
+      const { reasoningEnabled, toolsEnabled, codeToolsEnabled, webFetchToolsEnabled } = withChatOwnedSettings(store);
+      store.clearCheckpoint({ persist: false, preserveChatRuns: true });
+      useChatRuntimeStore.setState({ reasoningEnabled, toolsEnabled, codeToolsEnabled, webFetchToolsEnabled });
+      void refresh({
+        includeLoras: false,
+        preserveIdleUnloaded: true,
+        ...(loaded && { adopting: servedCheckpoint(store.loadedModels, loaded.modelId, loaded.ggufVariant) }),
+      });
+    };
+  }, [handleCheckpointChange, onDeviceListed, onDeviceModelIds, npuModels, npuUnavailable, refresh]);
+  useEffect(() => {
+    if (modelOperationInProgress) leftConnectedModelRef.current = "";
     if (!noticeOpenKey || modelOperationInProgress) return;
     let open = true;
-    void getStoredChatThread(noticeOpenKey)
-      .then((thread) => {
-        const picked = userPickCountRef.current !== picksAtOpenRef.current;
-        if (open && thread && !thread.modelId && !picked) restoreNewChatModelRef.current();
-      })
-      .catch(() => undefined);
+    const asOpened = () => open && userPickCountRef.current === picksAtOpenRef.current;
+    void (async () => {
+      await persistChatModelSelection.whenSettled(noticeOpenKey);
+      const { loadedModels } = useChatRuntimeStore.getState();
+      const [thread, answersElsewhere] = await Promise.all([
+        getStoredChatThread(noticeOpenKey),
+        onlyOwnModelsAnswer(noticeOpenKey, loadedModels).catch(() => false),
+      ]);
+      if (!thread || !asOpened()) return;
+      if (!thread.modelId) {
+        restoreNewChatModelRef.current();
+        return;
+      }
+      const own = resolveChatModelSwitchTarget({ modelId: thread.modelId, ggufVariant: thread.modelGgufVariant });
+      if (answersElsewhere || chatModelLoadedTarget(own, useChatRuntimeStore.getState().loadedModels)) return;
+      leaveConnectedModelRef.current(own);
+    })().catch(() => undefined);
     return () => {
       open = false;
     };
-  }, [noticeOpenKey, modelOperationInProgress]);
+  }, [noticeOpenKey, modelOperationInProgress, onDeviceListed, onDeviceModelIds, npuModels, npuUnavailable]);
 
   const inventoryRefreshStartedRef = useRef(false);
   const refreshDeferredModelInventories = useCallback(() => {
@@ -5980,9 +5943,9 @@ export function ChatPage({
           >
             <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
             {activityDocked ? (
-              <div className="absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
+              <div className="pointer-events-none absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
                 {showContextMeter ? (
-                  <div ref={setContextMeterHost} className="contents" />
+                  <div ref={setContextMeterHost} className="pointer-events-auto contents" />
                 ) : null}
               </div>
             ) : null}
@@ -6012,11 +5975,8 @@ export function ChatPage({
                   value={nativeModelDropState.status === "attach"}
                 >
                   <NativeAttachmentTargetContext.Provider
-                    value={baseAttachmentTargetKey}
+                    value={baseAttachmentTarget}
                   >
-                    <NativeAttachmentOwnerScopeContext.Provider
-                      value={baseAttachmentOwnerScope}
-                    >
                       {contextMeterHost && active && !baseBackgrounded && createPortal(
                         <LiveContextUsageBar
                           // Keyed like the adapter's run (resolvedThreadId || "__default").
@@ -6106,7 +6066,6 @@ export function ChatPage({
                           <SingleContent threadId={baseView.threadId} />
                         </>
                       )}
-                    </NativeAttachmentOwnerScopeContext.Provider>
                   </NativeAttachmentTargetContext.Provider>
                 </NativeAttachmentDragContext.Provider>
               </ChatRuntimeProvider>
@@ -6133,7 +6092,7 @@ export function ChatPage({
             cancelPaneModelLoad={cancelLoading}
           />
         ) : null}
-        <SideChatHost active={active} projectId={view.projectId} />
+        <SideChatHost active={active} projectId={view.projectId} onPickerOpen={refreshDeferredModelInventories} />
         </LibraryAttachmentTargetContext.Provider>
         {showBrowserOverlay && !(isMobile && hasConversationLayout) ? (
           <BrowserOverlay allowFullView={!projectOverview} />

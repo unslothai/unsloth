@@ -19,6 +19,10 @@ from core.inference.diffusion_prequant import (
     resolve_prequant_source,
 )
 
+with contextlib.suppress(ImportError):
+    # Its classes need the real torch, and a load under the stub imports it.
+    import core.inference.diffusion_adaln_precompute  # noqa: F401
+
 
 def _prequant_source(**overrides):
     return PrequantSource(
@@ -2525,7 +2529,13 @@ def _prefetch_backend(monkeypatch, *, cached, model_info):
     return backend, tokens
 
 
-_NVFP4_PREFETCH_KWARGS = {"transformer_quant": "nvfp4", "hf_token": "hf_user_token"}
+_NVFP4_PREFETCH_KWARGS = {
+    "transformer_quant": "nvfp4",
+    "hf_token": "hf_user_token",
+    "repo_id": "leejet/Z-Image-Turbo-GGUF",
+    "gguf_filename": "z_image_turbo-Q4_K.gguf",
+    "base_repo": "Tongyi-MAI/Z-Image-Turbo",
+}
 
 
 def test_an_unreachable_prequant_does_not_suppress_the_dense_shards(monkeypatch):
@@ -2837,6 +2847,22 @@ def test_load_survives_a_failed_top_up(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tq, "quantize_runtime_leftovers", boom)
     assert _load(monkeypatch, tmp_path, _qwen_int8_ckpt(), scheme = "int8") is not None
+
+
+def test_too_little_ram_for_the_top_up_ends_the_load_and_not_the_server(monkeypatch, tmp_path):
+    import core.inference.diffusion_transformer_quant as tq
+
+    def short(*a, **k):
+        raise MemoryError("it needs 16.8 GB of free system memory and 14.2 GB are free")
+
+    def boom(*a, **k):
+        raise AssertionError("made the 8-bit copies")
+
+    monkeypatch.setattr(tq, "modulation_stays_in_file", short)
+    monkeypatch.setattr(tq, "quantize_runtime_leftovers", boom)
+    assert _load(monkeypatch, tmp_path, _qwen_int8_ckpt(), scheme = "int8") is None
+    assert "14.2 GB are free" in pq.last_prequant_failure()
+    assert pq._LAST_FAILURE.host_memory is True
 
 
 def test_kill_switch_refuses_an_artifact_built_with_the_int8_text_stream(monkeypatch, tmp_path):

@@ -57,6 +57,7 @@ test("cancellation outranks the in-flight wording", () => {
 
 test("a denied call stays denied when restored without live status", () => {
   assert.equal(toolFallbackLabel({ type: "complete" }, "denied"), "Denied tool");
+  assert.equal(toolFallbackLabel({ type: "complete" }, "not_run"), "Skipped tool");
   assert.equal(toolFallbackLabel(undefined, "denied"), "Denied tool");
   assert.equal(toolFallbackLabel(undefined, "expired"), "Approval expired");
   assert.equal(toolFallbackLabel(undefined, "unattended"), "Skipped tool");

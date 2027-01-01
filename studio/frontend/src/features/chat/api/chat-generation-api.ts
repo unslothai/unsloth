@@ -53,6 +53,7 @@ export interface CreateChatGenerationRunInput {
   requestPayload: OpenAIChatCompletionsRequest;
   stopWhenUnattended?: boolean;
   assistantRoleplay?: CharacterReplyMeta;
+  assistantClaudeParent?: string;
 }
 
 export interface ChatGenerationEvent {
@@ -69,10 +70,13 @@ export interface ChatGenerationRunUpdate {
   source: "snapshot" | "event";
 }
 
-/** Tags a control frame for the chat loop, for a live stream and for a followed or resumed run alike; anything else comes back as the same object. */
+/** Tags control frames for the chat loop; other payloads come back as the same object. */
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
+  if ((payload as OpenAIChatChunk | null)?.token_limit === true) {
+    return { token_limit: true };
+  }
   if (payload !== null && typeof payload === "object" && "type" in payload) {
     const frameType = (payload as { type?: unknown }).type;
     if (frameType === "skill_load") {
@@ -130,11 +134,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  readonly unsupportedResearchSettings: boolean;
+  readonly unsupportedInput: boolean;
 
-  constructor(message: string, status: number, unsupportedResearchSettings = false) {
+  constructor(message: string, status: number, unsupportedInput = false) {
     super(message);
-    this.unsupportedResearchSettings = unsupportedResearchSettings;
+    this.unsupportedInput = unsupportedInput;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -150,15 +154,22 @@ export function isToolEnabledChatGenerationAdmissionError(
   );
 }
 
+/** Also the answer when a chat holds more tool arguments than the server can search. */
+export function isRequestNotStoredError(error: unknown): boolean {
+  return (
+    error instanceof ChatGenerationApiError &&
+    error.status === 400 &&
+    error.message === "Credentials cannot be persisted"
+  );
+}
+
 export function isLegacyFallbackChatGenerationAdmissionError(
   error: unknown,
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
-    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
-    (error instanceof ChatGenerationApiError &&
-      error.status === 400 &&
-      error.message === "Credentials cannot be persisted") ||
+    (error instanceof ChatGenerationApiError && error.unsupportedInput) ||
+    isRequestNotStoredError(error) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "This connection's chat runs use the legacy streaming path") ||
@@ -182,17 +193,20 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    // Only this 422 (an older schema rejecting researchSettings) falls back.
-    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
+    const issues = Array.isArray(body?.detail) ? body.detail : [];
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
       response.status === 422 &&
-        issue?.type === "extra_forbidden" &&
-        issue.loc?.length === 2 &&
-        issue.loc[0] === "body" &&
-        issue.loc[1] === "researchSettings",
+        issues.length > 0 &&
+        issues.every(
+          (issue: { type?: string; loc?: unknown[] } | null) =>
+            issue?.type === "extra_forbidden" &&
+            issue.loc?.length === 2 &&
+            issue.loc[0] === "body" &&
+            (issue.loc[1] === "researchSettings" || issue.loc[1] === "assistantClaudeParent"),
+        ),
     );
   }
   return body as T;
@@ -269,6 +283,49 @@ function pageIsHidden(): boolean {
   );
 }
 
+async function readChatGenerationSupport(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const query = new URLSearchParams({ threadId });
+  const response = await authFetch(
+    `/api/inference/chat-runs/active?${query.toString()}`,
+    { signal },
+    { retryNetworkErrors: isTauri },
+  );
+  if (response.status === 404 || response.status === 405) return false;
+  await json<{ runs: ChatGenerationRun[] }>(response);
+  return true;
+}
+
+const EARLY_ANSWER_TTL_MS = 5_000;
+
+export function askChatGenerationSupport(
+  threadId: string,
+): (signal: AbortSignal) => Promise<boolean> {
+  const early = new AbortController();
+  const asked = readChatGenerationSupport(threadId, early.signal).then(
+    (supported) => ({ supported, at: Date.now() }),
+    () => undefined,
+  );
+  return async (signal) => {
+    const stop = () => early.abort();
+    if (signal.aborted) stop();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      const answer = await asked;
+      // Stopped meanwhile: re-asking with the aborted signal throws, so no run starts.
+      return answer &&
+        !signal.aborted &&
+        Date.now() - answer.at < EARLY_ANSWER_TTL_MS
+        ? answer.supported
+        : await supportsChatGenerationRuns(threadId, signal);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  };
+}
+
 export async function supportsChatGenerationRuns(
   threadId: string,
   signal?: AbortSignal,
@@ -277,20 +334,12 @@ export async function supportsChatGenerationRuns(
     delay?: (failures: number) => number;
   } = {},
 ): Promise<boolean> {
-  const query = new URLSearchParams({ threadId });
   const isHidden = options.isHidden ?? pageIsHidden;
   let failures = 0;
   let visibleFailures = 0;
   while (true) {
     try {
-      const response = await authFetch(
-        `/api/inference/chat-runs/active?${query.toString()}`,
-        { signal },
-        { retryNetworkErrors: isTauri },
-      );
-      if (response.status === 404 || response.status === 405) return false;
-      await json<{ runs: ChatGenerationRun[] }>(response);
-      return true;
+      return await readChatGenerationSupport(threadId, signal);
     } catch (error) {
       if (signal?.aborted || isPermanent(error)) throw error;
       failures += 1;

@@ -18,6 +18,7 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
+import { useHfEndpoint } from "@/lib/hf-endpoint";
 import { FileAttachmentIcon, TextSelectionIcon, ViewIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useMemo, useState } from "react";
@@ -35,6 +36,7 @@ function DatasetSubsetConfiguration({
   enabled: boolean;
 }) {
   const hfToken = useHfTokenStore((state) => state.token);
+  useHfEndpoint(); // hfApiToken depends on it
   const online = useOnlineStatus();
   const settings = useTrainingConfigStore(
     useShallow((state) => ({

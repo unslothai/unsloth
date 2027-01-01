@@ -19,7 +19,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, FiniteFloat, ValidationError
+from pydantic import ConfigDict, FiniteFloat, ValidationError
 from starlette.requests import HTTPConnection
 from starlette.websockets import WebSocketDisconnect
 
@@ -33,6 +33,7 @@ from integrations.editor_preview.thread_scope import thread_scope
 from utils.client_ip import is_direct_local_request
 from utils.host_policy import remote_connector_active
 from utils.lan_access_settings import request_is_loopback
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 Editor = Literal["blender", "godot", "unity", "unreal", "roblox"]

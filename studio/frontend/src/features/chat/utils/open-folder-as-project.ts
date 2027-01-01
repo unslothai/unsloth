@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { pickNativeDocumentFolder } from "@/features/native-intents";
 import { toast } from "@/lib/toast";
 import { useSyncExternalStore } from "react";
-import { createChatProject } from "../hooks/use-chat-projects";
+import type { DesktopFolderPick } from "../hooks/use-desktop-folder-pick";
 import type { ProjectRecord } from "../types";
+import { projectForFolder } from "./project-for-folder";
 
 let opening = false;
 const openingListeners = new Set<() => void>();
@@ -25,18 +25,15 @@ export function useOpeningFolder(): boolean {
   );
 }
 
-export async function openFolderAsProject(): Promise<ProjectRecord | null> {
+export async function openFolderAsProject(
+  pickFolder: DesktopFolderPick,
+): Promise<ProjectRecord | null> {
   if (opening) return null;
   setOpening(true);
   try {
-    const selected = await pickNativeDocumentFolder();
+    const selected = await pickFolder();
     if (!selected) return null;
-    return await createChatProject(
-      selected.displayName,
-      selected.token,
-      undefined,
-      { reuseExisting: true },
-    );
+    return await projectForFolder(selected);
   } catch (error) {
     toast.error("Could not open folder", {
       description: error instanceof Error ? error.message : String(error),

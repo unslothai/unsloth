@@ -17,19 +17,20 @@ import { acquireDragOverlay, releaseDragOverlay } from "@/components/ui/panel-dr
 
 const DRAG_SLOP = 4
 const CLICK_COMPAT_WINDOW_MS = 300
+const DOUBLE_CLICK_MS = 250
 const RESIZE_STEP = 16
 
 type DragState = {
   startX: number
   startWidth: number
   moved: boolean
+  second: boolean
 }
 
 export type PanelResizeHandleProps = {
   edge: "left" | "right"
   open: boolean
   width: number
-  /** Uncapped preference. */
   stored: number
   min: number
   max: number
@@ -53,7 +54,7 @@ export type PanelResizeHandleProps = {
   dataSlot?: string
   className?: string
   rootVar?: string
-  /** Narrower cssVar target under PANEL_RESIZE_SCOPED_VARS_ENABLED; must hold every consumer. */
+  /** Scoped cssVar target (PANEL_RESIZE_SCOPED_VARS_ENABLED); must hold all consumers. */
   scopedTarget?: () => HTMLElement | null
   rootVarTargets?: () => HTMLElement[]
 }
@@ -109,6 +110,18 @@ export function PanelResizeHandle({
   React.useEffect(() => {
     scaleRef.current = scale
   }, [scale])
+
+  const toggleRef = React.useRef(onToggle)
+  React.useEffect(() => {
+    toggleRef.current = onToggle
+  }, [onToggle])
+  const clickRef = React.useRef(0)
+  const takeClick = React.useCallback(() => {
+    const waiting = clickRef.current !== 0
+    window.clearTimeout(clickRef.current)
+    clickRef.current = 0
+    return waiting
+  }, [])
 
   const rootTargetsRef = React.useRef<HTMLElement[]>([])
   const overlayHeldRef = React.useRef(false)
@@ -170,7 +183,7 @@ export function PanelResizeHandle({
         ? (rootVarTargets?.() ?? [])
         : [document.documentElement]
     const start = open ? width : measure()
-    dragRef.current = { startX: event.clientX, startWidth: start, moved: false }
+    dragRef.current = { startX: event.clientX, startWidth: start, moved: false, second: takeClick() }
     pendingRef.current = start
     rawRef.current = start
     targetRef.current?.setAttribute("data-resizing", "true")
@@ -207,13 +220,19 @@ export function PanelResizeHandle({
     endDrag()
 
     if (!drag.moved) {
-      onToggle()
+      if (drag.second) resetWidth()
+      else if (!open) onToggle()
+      else
+        clickRef.current = window.setTimeout(() => {
+          clickRef.current = 0
+          toggleRef.current()
+        }, DOUBLE_CLICK_MS)
       return
     }
     if (!open) return
     // An outward pull past the cap must not lower the stored preference.
     if (stored > max && rawRef.current >= max) return
-    // Commit the requested width, not the capped paint, so narrow windows keep the preference.
+    // Commit the requested, uncapped width so narrow windows keep the preference.
     setWidth(rawRef.current)
   }
 
@@ -243,6 +262,7 @@ export function PanelResizeHandle({
   }
 
   React.useEffect(() => endDrag, [endDrag])
+  React.useEffect(() => () => void takeClick(), [takeClick])
 
   const handle = (
     <button

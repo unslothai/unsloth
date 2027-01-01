@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { audioCppDisplayName, isAudioCppFolderId } from "../../audio/audio-cpp-catalog.ts";
+
 const SECONDS_PER_MINUTE = 60;
 const MINUTES_PER_HOUR = 60;
 const HOURS_PER_DAY = 24;
@@ -58,6 +60,7 @@ export function ownerOf(id: string): string {
 }
 
 export function repoOf(id: string): string {
+  if (isAudioCppFolderId(id)) return audioCppDisplayName(id);
   return id.includes("/") ? id.split("/").slice(1).join("/") : id;
 }
 

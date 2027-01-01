@@ -31,8 +31,10 @@ from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
+from . import media_load_ids
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fast_load import mapped_upload
+from .diffusion_load_stop import raise_if_load_stopped
 from .stop_pacing import image_stop_enabled, stop_before_calls
 
 logger = get_logger(__name__)
@@ -1505,23 +1507,27 @@ def install_h3_image_forward(transformer: Any) -> bool:
     return True
 
 
-def _close_diffusers_import_window() -> None:
+def _diffusers_import_window() -> Any:
     """The download plan and load preflight import this module before any load closes the window."""
     try:
         from utils.lean_media_imports import install_lean_media_imports
-        from utils.torch_warmup import close_dynamo_import_window
+        from utils.torch_warmup import diffusers_import_window
 
         install_lean_media_imports()
-        close_dynamo_import_window(logger)
+        return diffusers_import_window(logger)
     except Exception:  # noqa: BLE001 - ordering only; the import still runs
-        pass
+        return contextlib.nullcontext()
 
 
 def _scheduler_bases() -> tuple:
-    _close_diffusers_import_window()
     try:
-        from diffusers.configuration_utils import ConfigMixin, register_to_config
-        from diffusers.schedulers.scheduling_utils import SchedulerMixin
+        with _diffusers_import_window():
+            from diffusers.configuration_utils import ConfigMixin, register_to_config
+            from diffusers.schedulers.scheduling_utils import SchedulerMixin
+
+            # The pipeline's base too, or a load could import it between the two windows.
+            with contextlib.suppress(Exception):
+                from diffusers import DiffusionPipeline  # noqa: F401
         return SchedulerMixin, ConfigMixin, register_to_config
     except Exception:  # noqa: BLE001 - diffusers missing: distinct empty bases (object twice is a TypeError)
 
@@ -1828,7 +1834,8 @@ def resident_room_gb(device: Any) -> Optional[float]:
             free, total = mem_get_info(dev)
             cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
             reserve = max(STREAM_RESERVE_GB, STREAM_RESERVE_FRACTION * total / 1e9)
-            return max(0.0, (free + max(0, cached)) / 1e9 - reserve)
+            room = (free + max(0, cached)) / 1e9 - reserve - other_programs_gb(dev)
+            return max(0.0, room)
         if dev.type == "cpu":
             return _host_available_gb()
     except Exception:  # noqa: BLE001 - unpriced: the images render one after another
@@ -1880,6 +1887,12 @@ TE_VISION_GB = 1.2
 TE_MAPPED_HOST_GB = TE_TOP_GB
 
 
+class HostRamShort(RuntimeError):
+    def __init__(self, message: str, need_gb: float) -> None:
+        super().__init__(message)
+        self.need_gb = need_gb
+
+
 def plan_te_host_gb(plan: "H3ImagePlan") -> float:
     return TE_MAPPED_HOST_GB if plan.te_mapped else float(plan.te_gb)
 
@@ -1888,6 +1901,7 @@ def plan_te_host_gb(plan: "H3ImagePlan") -> float:
 LAYOUT_TODAY = "today"
 LAYOUT_PARKED = "parked"
 LAYOUT_PARKED_VAE = "parked+vae"
+LAYOUTS = (LAYOUT_TODAY, LAYOUT_PARKED, LAYOUT_PARKED_VAE)
 # Multiply-adds of one DiT block per token (attention + feed-forward).
 BLOCK_PARAMS = 385e6
 # Priced / measured block time at the int8 GEMM rate.
@@ -1995,7 +2009,17 @@ def _choose_layout(
     )
 
 
-def plan_placement(
+def plan_placement(*, others_gb: float = 0.0, **kwargs: Any) -> H3ImagePlan:
+    vram_gb = kwargs.get("vram_gb")
+    if others_gb > 0 and vram_gb is not None:
+        try:
+            return _plan_placement(**dict(kwargs, vram_gb = max(0.0, vram_gb - others_gb)))
+        except RuntimeError:
+            pass
+    return _plan_placement(**kwargs)
+
+
+def _plan_placement(
     *,
     vram_gb: Optional[float],
     host_gb: Optional[float],
@@ -2015,6 +2039,7 @@ def plan_placement(
     park: Optional[bool] = None,
     te_mapped: bool = False,
     te_card_gb: Optional[float] = None,
+    layout: Optional[str] = None,
 ) -> H3ImagePlan:
     """Pure planner: budgets in GB, None = unknown/CPU; ``inflight`` = streamed members on the device at once."""
     reasons = []
@@ -2117,7 +2142,27 @@ def plan_placement(
             (LAYOUT_PARKED, parked_spare, _kept(parked_spare), DIT_REFINER_GB, 0.0),
             (LAYOUT_PARKED_VAE, vae_spare, _kept(vae_spare), DIT_REFINER_GB + vae_gb, ungraphed),
         ]
-        candidates = [c + (_keep(c[0], c[2]),) for c in candidates]
+        candidates = [
+            c + (_keep(c[0], c[2]),) for c in candidates if layout is None or c[0] == layout
+        ]
+
+        def _on_host(layout: str, resident: int) -> float:
+            parked = 0.0 if layout == LAYOUT_TODAY else DIT_REFINER_GB
+            return (
+                block_gb * (num_blocks - resident)
+                + parked
+                + (vae_gb if layout == LAYOUT_PARKED_VAE else 0.0)
+            )
+
+        if host_gb is not None and park is None:
+            te_least = TE_MAPPED_HOST_GB if te_mapped else te_gb
+            on_card = [c for c in candidates if c[1] >= 0]
+            in_ram = [c for c in on_card if _on_host(c[0], c[2]) + te_least + 1.0 <= host_gb]
+            if in_ram and len(in_ram) < len(on_card):
+                reasons.append(
+                    f"only {' and '.join(c[0] for c in in_ram)} fits {host_gb:.1f} GB of RAM"
+                )
+                candidates = in_ram
         priced = None
         if h2d_gib_s and block_tops:
             priced = dict(
@@ -2163,15 +2208,10 @@ def plan_placement(
         )
         reasons.append(why)
     if host_gb is not None:
-        dit_host = {
-            PLACE_RESIDENT: 0.0,
-            PLACE_DIT_RESIDENT: 0.0,
-            PLACE_SEQUENTIAL: dit_gb + vae_gb,
-            PLACE_STREAM: block_gb * (num_blocks - int(plan.dit_resident_blocks or 0))
-            # the encoder's parked pieces are already in te_gb
-            + (DIT_REFINER_GB if plan.parked else 0.0)
-            + (vae_gb if plan.vae_parked else 0.0),
-        }[choice]
+        if choice == PLACE_STREAM:
+            dit_host = _on_host(plan.layout, int(plan.dit_resident_blocks or 0))
+        else:
+            dit_host = dit_gb + vae_gb if choice == PLACE_SEQUENTIAL else 0.0
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
         # A second card's encoder must load deferred: the eager path places it on this card.
@@ -2188,10 +2228,11 @@ def plan_placement(
                 if plan.te_mapped
                 else f"the {te_gb:.1f} GB text encoder while it loads"
             )
-            raise RuntimeError(
+            raise HostRamShort(
                 f"MiniMax-H3-Image needs about {peak:.1f} GB of free system memory on this GPU "
                 f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
-                f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
+                f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory.",
+                peak,
             )
         if plan.te_mapped and not beside:
             reasons.append(
@@ -2204,6 +2245,85 @@ def plan_placement(
             )
     plan.reasons = reasons
     return plan
+
+
+def ram_refusal(
+    target: Any,
+    *,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    local_encoder: bool = False,
+    reclaimable_host_mib: Optional[int] = None,
+) -> Optional[str]:
+    import torch
+
+    from .diffusion_memory import snapshot_device_memory
+    from .diffusion_small_host import host_ram_mib
+    from utils.host_memory import ram_for_a_load_mib
+
+    dev = torch.device(target.device)
+    if dev.type != "cuda":
+        return None
+    card = snapshot_device_memory(target)
+    total_mib, free_mib = host_ram_mib()
+    if reclaimable_host_mib is None:
+        room_mib = ram_for_a_load_mib(total_mib)
+    else:
+        room_mib = ram_for_a_load_mib(total_mib, (free_mib or 0) + reclaimable_host_mib)
+    if card.is_unified or not card.total_mib or not total_mib:
+        return None
+    vram = float(os.environ.get(VRAM_BUDGET_ENV) or card.total_mib * 2**20 / 1e9)
+    host = float(os.environ.get(HOST_BUDGET_ENV) or room_mib * 2**20 / 1e9)
+
+    def least_gb(dit: Optional[str], te: Optional[str]) -> Optional[float]:
+        """None when a layout fits, or when the card is what is too small."""
+        te_scheme = h3_image_te_scheme(te)
+        args = {
+            "vram_gb": vram,
+            "host_gb": host,
+            "dit_gb": dit_gb_for(planned_dit_scheme(dit, dev, te), adaln_table_enabled()),
+            "te_gb": te_gb_for(te_scheme),
+            "forced": (os.environ.get(PLACEMENT_ENV) or "").strip().lower() or None,
+            "inflight": stream_inflight(),
+            "park": park_setting(),
+            "te_mapped": te_mapped_for(te_scheme, supplied = False, local_encoder = local_encoder),
+        }
+        needs = []
+        for layout in LAYOUTS:
+            try:
+                plan_placement(**args, layout = layout)
+                return None
+            except HostRamShort as exc:
+                needs.append(exc.need_gb)
+            except RuntimeError:
+                continue
+        return min(needs, default = None)
+
+    need = least_gb(transformer_quant, text_encoder_quant)
+    if need is None:
+        return None
+    asked = [
+        label
+        for value, label in (
+            (transformer_quant, "Precision to Auto"),
+            (text_encoder_quant, "Text encoder precision to Default"),
+        )
+        if (value or "auto").strip().lower() != "auto"
+    ]
+    advice = (
+        f"Set {' and '.join(asked)}"
+        if asked and least_gb(None, None) is None
+        else "Choose the GGUF instead"
+    )
+    left = (
+        f", of which the system and other programs leave {room_mib / 1024:.1f} GB"
+        if need * 1e9 / 2**20 <= total_mib
+        else ""
+    )
+    return (
+        f"Not enough system RAM to load this model: MiniMax-H3-Image needs at least {need * 1e9 / 2**30:.1f} GB "
+        f"with this graphics card, and this computer has {total_mib / 1024:.1f} GB{left}. {advice}."
+    )
 
 
 def replan_for_encoder(
@@ -2401,6 +2521,9 @@ def _pinned_bytes(size: int) -> Any:
     return torch.empty(size, dtype = torch.uint8, pin_memory = True)
 
 
+_STAGED_UPLOAD_BYTES = 128 << 20
+
+
 class StagedUploads:
     def __init__(self, device: Any) -> None:
         self.device = device
@@ -2419,14 +2542,23 @@ class StagedUploads:
             or not host.is_contiguous()
         ):
             return None
+        locked = min(size, _STAGED_UPLOAD_BYTES)
         try:
-            if self._buffer is None or self._buffer.numel() < size:
+            if self._buffer is None or self._buffer.numel() < locked:
                 self._buffer = None
-                self._buffer = _pinned_bytes(size)
+                self._buffer = _pinned_bytes(locked)
         except RuntimeError as exc:
             logger.warning("diffusion.minimax_h3_image: encoder uploads stay direct: %s", exc)
             self.refused = True
             return None
+        if size > locked:
+            out = torch.empty(host.shape, dtype = host.dtype, device = self.device)
+            source, target = (t.view(-1).view(torch.uint8) for t in (host, out))
+            for start in range(0, size, locked):
+                part = self._buffer[: min(locked, size - start)]
+                part.copy_(source[start : start + part.numel()])
+                target[start : start + part.numel()].copy_(part)
+            return out
         staged = self._buffer[:size].view(host.dtype).view(host.shape)
         staged.copy_(host)
         # blocking: the next tensor reuses the buffer
@@ -2824,9 +2956,9 @@ def torch_no_grad(fn: Callable) -> Callable:
 
 
 def _pipeline_base() -> Any:
-    _close_diffusers_import_window()
     try:
-        from diffusers import DiffusionPipeline
+        with _diffusers_import_window():
+            from diffusers import DiffusionPipeline
     except (
         ImportError
     ):  # diffusers missing: the module still imports (planner, family tables); loading raises
@@ -3014,6 +3146,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         if not self.__dict__.pop("_unsloth_h3_keep_armed", 0):
             return False
         self.__dict__["_unsloth_h3_keep_off"] = True
+        media_load_ids.forget_key("diffusion")
         logger.warning(
             "diffusion.minimax_h3_image: a render that kept streamed DiT blocks through its denoise ran out of GPU "
             "memory: later renders stream them every step"
@@ -3119,6 +3252,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
         from . import diffusion_minimax_h3_image_cards as cards
 
         self._drop_text_encoder()
+        media_load_ids.forget_key("diffusion")
         keep = int(plan.te_resident_layers or 0) - cards.OOM_STEP_LAYERS
         if keep >= cards.MIN_CARD_LAYERS:
             plan.te_resident_layers = keep
@@ -3763,7 +3897,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                 if callback is not None:
                     callback(self, i, t, self._step_payload(job, callback_inputs))
         finally:
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             self._release_denoise_keep([job])
             self._leave("transformer")
         return self._render_finish(job, height, width, output_type)
@@ -4219,7 +4353,7 @@ class MiniMaxH3ImagePipeline(_pipeline_base()):
                     callback(self, i, t, self._step_payload(jobs[0], callback_inputs))
         finally:
             transformer.__dict__.pop(LOCKSTEP_GATE_ATTR, None)
-            transformer.__dict__.pop(h3_split.SPLIT_ATTR, None)
+            h3_split.disarm(transformer)
             if gate is not None:
                 gate.remove()
             self._release_denoise_keep(jobs)
@@ -4519,6 +4653,7 @@ class _ShardReader:
     def get(self, key: str) -> Any:
         from safetensors import safe_open
 
+        raise_if_load_stopped()
         path = self.map[key]
         handle = self._open.get(path)
         if handle is None:
@@ -4591,7 +4726,8 @@ def quantize_block_(block: Any, scheme: str, *, device: Any) -> int:
         if weight.dtype == torch.float32 != dtype:
             exact[name] = weight.data
             modules[name].weight = nn.Parameter(weight.to(dtype), requires_grad = False)
-    block.to(device)
+    with mapped_upload([block], device):
+        block.to(device)
     rotatable = []
     if scheme == "int8":
         from .diffusion_convrot import rotate_convrot_weight_, rotate_linears_
@@ -5043,7 +5179,8 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(VRAM_BUDGET_ENV):
         vram = float(os.environ[VRAM_BUDGET_ENV])
     elif dev.type == "cuda" and torch.cuda.is_available():
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+        free, _total = cuda_mem_get_info(dev)
         vram = free / 1e9
     host = None
     if os.environ.get(HOST_BUDGET_ENV):
@@ -5051,6 +5188,17 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     else:
         host = _host_available_gb()
     return vram, host
+
+
+def other_programs_gb(device: Any) -> float:
+    import torch
+
+    from .diffusion_memory import cuda_media_plan, other_programs_mib
+
+    dev = torch.device(device)
+    if dev.type != "cuda" or os.environ.get(VRAM_BUDGET_ENV) or cuda_media_plan():
+        return 0.0
+    return other_programs_mib(dev) * 2**20 / 1e9
 
 
 def explicit_scheme_refusal(
@@ -5170,7 +5318,8 @@ def _planning_budgets(
 
     vram, host = device_budgets(dev)
     if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-        vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+        from .diffusion_device import planned_mem_get_info
+        vram = planned_mem_get_info(torch.cuda.mem_get_info, dev)[1] / 1e9
     if host is not None and not os.environ.get(HOST_BUDGET_ENV):
         host += max(0.0, float(reclaimable_host_gb))
     return vram, host
@@ -5780,6 +5929,7 @@ def load_hosted_prequant_transformer(
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     except Exception as exc:  # noqa: BLE001 - a hosted artifact is an optimisation: quantize on the fly instead
+        raise_if_load_stopped()
         if _is_download_cancelled(exc, cancel_event):
             raise
         if isinstance(exc, HostMemoryLoadError):
@@ -5849,8 +5999,18 @@ def apply_checkpoint_inv_freq(model: Any, checkpoint: Any) -> str:
 
 
 _LORA_PREFIXES = ("transformer.", "base_model.model.", "diffusion_model.", "model.diffusion_model.")
-_LORA_A_SUFFIXES = (".lora_A.weight", ".lora_A.default.weight", ".lora_down.weight")
-_LORA_B_SUFFIXES = (".lora_B.weight", ".lora_B.default.weight", ".lora_up.weight")
+_LORA_A_SUFFIXES = (
+    ".lora_A.weight",
+    ".lora_A.default.weight",
+    ".lora_down.weight",
+    ".lora.down.weight",
+)
+_LORA_B_SUFFIXES = (
+    ".lora_B.weight",
+    ".lora_B.default.weight",
+    ".lora_up.weight",
+    ".lora.up.weight",
+)
 _LORA_SUFFIXES = _LORA_A_SUFFIXES + _LORA_B_SUFFIXES + (".alpha",)
 
 
@@ -5889,17 +6049,48 @@ def _lora_module(key: str) -> str:
     return next((name[: -len(s)] for s in _LORA_SUFFIXES if name.endswith(s)), name)
 
 
+def refuse_other_adapter_kinds(name: str, keys: Sequence[str]) -> None:
+    """Plain LoRA only: a DoRA would silently lose its magnitudes; LoKr/LoHa fail after the 66 GB DiT fetch."""
+    from .diffusion_lora import LoraSelectionError
+    for kind, marks in (
+        ("LoKr", (".lokr_",)),
+        ("LoHa", (".hada_",)),
+        ("DoRA", (".lora_magnitude_vector", ".dora_scale")),
+    ):
+        if any(mark in key for key in keys for mark in marks):
+            raise LoraSelectionError(
+                f"{name} is a {kind} file. Studio cannot apply {kind} to MiniMax-H3-Image. Pick a plain LoRA."
+            )
+
+
+def other_adapter_kind_refusal(
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str] = None,
+) -> Optional[str]:
+    from .diffusion_lora import LoraSelectionError, lora_file_keys, lora_sources
+    try:
+        for source in lora_sources(loras or (), family = family, hf_token = hf_token):
+            name = source[1] if isinstance(source, tuple) else str(source)
+            refuse_other_adapter_kinds(Path(name).name, lora_file_keys(source, hf_token))
+    except LoraSelectionError as exc:
+        return str(exc)
+    except Exception:  # noqa: BLE001 - offline, gated or missing: the load names it
+        return None
+    return None
+
+
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
+        refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
         for key, tensor in state.items():
@@ -6203,14 +6394,16 @@ def load_h3_image_transformer(
             del state, local
             if scheme in QUANT_SCHEMES:
                 stats["quantized_linears"] += quantize_block_(block, scheme, device = target)
-            block.to(park)
+            with mapped_upload([block], park):
+                block.to(park)
             check()
         if grid is not None:
             install_grid_time_embedding(model, grid)
         model.eval()
         model.requires_grad_(False)
         if keep_on_device:
-            model.to(target)
+            with mapped_upload([model], target):
+                model.to(target)
         else:
             for name, child in model.named_children():
                 if name != "transformer_blocks":
@@ -6253,6 +6446,7 @@ def load_h3_image_vae(root: Path, *, dtype: Any = None) -> Any:
     for path in files:
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
             for key in f.keys():
+                raise_if_load_stopped()
                 tensor = f.get_tensor(key)
                 pairs = (
                     convert_native_vae_tensor(key, tensor, heads, head_dim)
@@ -6909,8 +7103,12 @@ def demote_dit_blocks(
         getattr(plan, "te_card", None) is not None
         and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
     ):
-        # The encoder's host copies hold the RAM these blocks need; the next prompt reloads it.
-        pipe._drop_text_encoder()
+        # Only the host copies compete with the extra blocks on the first card.
+        fill = getattr(pipe, "_unsloth_h3_te_fill", None)
+        if fill is not None and fill.release_host_copies():
+            gc.collect()  # free group cycles before measuring room for the extra blocks
+        else:
+            pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )
@@ -7006,6 +7204,7 @@ def demote_dit_blocks(
         f"{why}: {before} -> {keep}/{len(blocks)} DiT blocks stay on the device"
     ]
     logger.info("diffusion.minimax_h3_image: %s", plan.reasons[-1])
+    media_load_ids.forget_key("diffusion")  # nothing moves the blocks back
     return True
 
 
@@ -7833,6 +8032,7 @@ def stage_minimax_h3_image_downloads(
     )
     plan_args = {
         "vram_gb": vram if dev.type == "cuda" else None,
+        "others_gb": other_programs_gb(dev),
         "host_gb": host,
         "dit_gb": dit_gb_for(scheme, table),
         "width": plan_width,
@@ -8194,6 +8394,7 @@ def load_minimax_h3_image_pipeline(
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)
     plan_args = {
         "vram_gb": vram if device.type == "cuda" else None,
+        "others_gb": other_programs_gb(device),
         "host_gb": host,
         "dit_gb": dit_gb_for(scheme, table),
         "width": plan_width,

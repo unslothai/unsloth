@@ -57,6 +57,8 @@ def test_hooks_install_on_trl_sources(which):
     found_trunc = found_npr = False
     for name in ("_generate", "_generate_and_score_completions"):
         body = _method(src, name)
+        if body is None and name == "_generate":
+            continue  # TRL before 0.24 does it all in the other one
         new = R.grpo_trainer_scalerl_hooks(name, body)
         ast.parse(textwrap.dedent(new))
         found_trunc |= "_unsloth_grpo_truncation_warn(self, mode)" in new
@@ -367,6 +369,14 @@ def test_truncation_warning_all_masked(monkeypatch, caplog):
         R._unsloth_grpo_truncation_warn(t, "train")
         assert "50% of completions hit max_completion_length" in caplog.text
         assert "set mask_truncated_completions = True" not in caplog.text
+        assert "max_time" not in caplog.text
+        caplog.clear()
+        t = _trunc_trainer(1.0, 0)
+        t.mask_truncated_completions = True
+        t.generation_config = types.SimpleNamespace(max_time = 5.0)
+        R._unsloth_grpo_truncation_warn(t, "train")
+        assert "or generation_kwargs['max_time'] = 5.0 at step 0" in caplog.text
+        assert "Raise max_completion_length or generation_kwargs['max_time'] or set" in caplog.text
         caplog.clear()
         R._unsloth_grpo_truncation_warn(_trunc_trainer(1.0), "train")
         assert "set mask_truncated_completions = True" in caplog.text

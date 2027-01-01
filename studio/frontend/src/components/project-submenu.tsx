@@ -69,7 +69,7 @@ export function useProjectSubmenu({
       <DropdownMenuSubContent
         sideOffset={0}
         alignOffset={-4}
-        className="unsloth-plus-menu sidebar-row-menu w-48"
+        className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu w-48"
       >
         <DropdownMenuItem onClick={() => setCreatingProject(true)}>
           <HugeiconsIcon icon={FolderAddIcon} strokeWidth={1.75} className="size-icon" />

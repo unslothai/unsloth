@@ -73,6 +73,7 @@ export type ShortcutId =
   | "forkChat"
   | "openCommandPalette"
   | "searchChats"
+  | "openAudioTools"
   | "renameChat"
   | "openKeyboardShortcuts";
 
@@ -86,7 +87,6 @@ export interface ShortcutDef {
   descriptionKey: TranslationKey;
   defaultBinding: string | null;
   defaultAlternateBinding?: string | null;
-  /** Off macOS a ⌃ default is unreachable. */
   nonMacDefaultBinding?: string | null;
   nonMacDefaultAlternateBinding?: string | null;
   allowBareKey?: boolean;
@@ -144,7 +144,7 @@ const WORKSPACE_DEFS: ShortcutDef[] = WORKSPACE_IDS.map((id, i) =>
 
 /** Order decides who owns a doubly claimed chord. */
 export const SHORTCUT_DEFS: ShortcutDef[] = [
-  // Browsers can't cancel ⌘N and ⇧⌘O already shipped, so ⌘N is the desktop alternate.
+  // ⌘N is the desktop alternate: browsers can't cancel it.
   def("newChat", "Mod+Shift+KeyO", { defaultAlternateBinding: "Mod+KeyN" }),
   def("newTemporaryChat", "Mod+Shift+KeyN"),
   def("archiveChat", "Mod+Alt+KeyE"),
@@ -156,7 +156,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     nonMacDefaultBinding: "Mod+Alt+KeyP",
   }),
   def("selectAllChats", "Mod+Alt+KeyS"),
-  // No default: the sidebar's listener clears on Escape; a bare Escape binding here declines a tool call.
+  // No default: a bare Escape here would decline tool calls.
   def("clearChatSelection", null),
   // No chord may delete chats, on purpose.
   def("deleteSelectedChats", null),
@@ -173,7 +173,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
 
   ...WORKSPACE_DEFS,
 
-  // Deliberately overrides browser find, which cannot reach unmounted messages.
+  // Overrides browser find, which misses unmounted messages.
   def("findInPage", "Mod+KeyF"),
   def("newBrowserTab", "Mod+Shift+KeyB"),
   def("reopenBrowserTab", "Mod+Shift+KeyT"),
@@ -228,6 +228,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("forkChat", null),
   def("openCommandPalette", "Mod+KeyP"),
   def("searchChats", "Mod+KeyK"),
+  def("openAudioTools", "Mod+Shift+KeyK"),
   def("renameChat", "Mod+Alt+KeyR"),
   def("openKeyboardShortcuts", "Mod+Slash"),
 ];
@@ -284,6 +285,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "toggleSidebar",
     "openCommandPalette",
     "searchChats",
+    "openAudioTools",
     "findInPage",
     "nextChat",
     "previousChat",
@@ -429,7 +431,6 @@ export function isBrowserUnreachableBinding(
     : value === "Mod+PageUp" || value === "Mod+PageDown";
 }
 
-/** Bare Enter/Space must not steal a focused control's activation. */
 const ACTIVATION_CODES = new Set(["Enter", "NumpadEnter", "Space"]);
 
 const ACTIVATABLE_TAGS = new Set(["BUTTON", "A", "SUMMARY", "SELECT", "OPTION"]);
@@ -472,7 +473,7 @@ export function isMacPlatform(): boolean {
   return macPlatform;
 }
 
-/** False while an IME composes (isComposing); keyCode 229 isn't checked, as idle macOS Pinyin sends it. */
+/** False while an IME composes; keyCode 229 isn't checked, as idle macOS Pinyin sends it. */
 export function isModEnter(
   event: {
     key: string;
@@ -577,7 +578,7 @@ export function bindingFromEvent(
   };
 }
 
-/** AltGr reports Ctrl+Alt; check AltGraph off macOS only, as Option reports it too. */
+/** AltGraph is checked off macOS only: Option reports it too. */
 function isAltGraphEvent(event: {
   getModifierState?: (key: string) => boolean;
 }): boolean {
@@ -615,7 +616,7 @@ function typedPunctuation(
   return typed === key || /^(Key|Digit)/.test(typed) ? "" : typed;
 }
 
-/** Prefer the typed Latin letter (Dvorak, #14035), except with macOS Option, which rewrites the key. */
+/** Prefer the typed Latin letter (Dvorak, #14035), not macOS Option's rewrite. */
 function eventCode(
   event: { code: string; key?: string; altKey: boolean },
   mac: boolean,
@@ -643,14 +644,14 @@ export function matchesBinding(
   },
   mac = isMacPlatform(),
 ): boolean {
-  // Typed punctuation matches too (Dvorak's / sits on [); it isn't recorded, as German types / with Shift.
+  // Typed punctuation matches too (Dvorak), but isn't recorded: German types / with Shift.
   if (
     eventCode(event, mac) !== binding.code &&
     typedPunctuation(event, mac) !== binding.code
   ) {
     return false;
   }
-  // Without this, a Ctrl chord stored on a Mac would fire on the bare key off macOS.
+  // Else a Ctrl chord stored on a Mac fires on the bare key off macOS.
   if (!mac && binding.ctrl) return false;
   if (!mac && binding.alt && isAltGraphEvent(event)) return false;
   const modHeld = mac ? event.metaKey : event.ctrlKey;

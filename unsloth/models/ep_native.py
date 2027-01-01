@@ -10,6 +10,7 @@ import functools
 import inspect
 import itertools
 import os
+import sys
 import threading
 import weakref
 
@@ -41,6 +42,7 @@ __all__ = [
     "ep_sync_expert_grads",
 ]
 
+_EP_WHOLE = "_unsloth_ep_all_experts"
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None
@@ -94,18 +96,26 @@ def ep_env_mesh():
             )
         if cuda:
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        from ..nccl_env import init_default_process_group, share_default_group_timeout
+
         if not dist.is_initialized():
-            from ..nccl_env import init_default_process_group
             init_default_process_group("nccl" if cuda else "gloo")
+        share_default_group_timeout()
         ep, world = ep_env_size(), dist.get_world_size()
-        tp = _env_size("UNSLOTH_TP_SIZE")
-        if world % (ep * tp):
+        tp, pp = _env_size("UNSLOTH_TP_SIZE"), _env_size("UNSLOTH_PP_SIZE")
+        if world % (ep * tp * pp):
             axes = f" x UNSLOTH_TP_SIZE={tp}" if tp > 1 else ""
+            axes += f" x UNSLOTH_PP_SIZE={pp}" if pp > 1 else ""
             raise ValueError(f"Unsloth: {_EP_ENV}={ep}{axes} must divide WORLD_SIZE = {world}.")
         # tp (innermost in parallel_env's root mesh): ep data parallel rows of tp ranks share the experts.
         ep *= tp
         device = "cuda" if cuda else "cpu"
-        if world == ep:
+        if pp > 1:
+            # pp is outermost, as in parallel_env's root mesh.
+            shape, names = (pp, world // (pp * ep), ep), ("ep_pp", "ep_rep", "ep")
+            mesh = init_device_mesh(device, shape, mesh_dim_names = names)
+            mesh = mesh["ep"] if shape[1] == 1 else mesh["ep_rep", "ep"]
+        elif world == ep:
             mesh = init_device_mesh(device, (ep,), mesh_dim_names = ("ep",))["ep"]
         else:
             mesh = init_device_mesh(device, (world // ep, ep), mesh_dim_names = ("ep_rep", "ep"))
@@ -158,10 +168,18 @@ def _tp_share(model):
     return mesh.get_group(), mesh.get_local_rank(), mesh.size()
 
 
+def _stage_group(model):
+    pp_native = sys.modules.get(f"{__package__}.pp_native")
+    stage = None if pp_native is None else pp_native.pipeline_stage_of(model)
+    if stage is None or stage.ddp_mesh is None:
+        return None
+    return stage.ddp_mesh.get_group()
+
+
 def ep_refuse_composition(model):
     """Refuse a pipeline stage, tensor parallel model or live vLLM engine before apply_expert_parallel changes anything."""
     levels = _levels(model)
-    if any(
+    if _stage_group(model) is None and any(
         m.__dict__.get("_unsloth_pp") is not None or m.__dict__.get("_unsloth_pp_stage")
         for m in levels
     ):
@@ -1068,6 +1086,9 @@ def _ep_experts_forward(shard, prior):
     tpn = _tpn()
 
     def forward(*args, **kwargs):
+        if shard.block.__dict__.get(_EP_WHOLE):
+            shard.calls += 1
+            return prior(*args, **kwargs)
         call = tpn._expert_call_args(args, kwargs)
         if call is None:
             raise RuntimeError(
@@ -1122,7 +1143,7 @@ def _sync_replica_adapters(model, rep_mesh):
             if not p.is_floating_point() or not (p.requires_grad or "lora_" in name):
                 continue
             work = p.data if p.data.is_contiguous() else p.data.contiguous()
-            dist.broadcast(work, src = src, group = group)
+            _tpn()._collective(work, group, lambda t: dist.broadcast(t, src = src, group = group))
             if work is not p.data:
                 p.data.copy_(work)
 
@@ -1290,7 +1311,12 @@ def _plan_difference(mine, other):
     return "unknown difference"
 
 
-def _ep_world_vote(already, error, plan):
+def _ep_world_vote(
+    already,
+    error,
+    plan,
+    group = None,
+):
     """Collective over the world: True if all ranks are already expert parallel, False to shard, else all raise."""
     import torch.distributed as dist
 
@@ -1300,9 +1326,9 @@ def _ep_world_vote(already, error, plan):
         mine = ("ep", None)
     else:
         mine = ("plan", plan)
-    votes = [None] * dist.get_world_size()
+    votes = [None] * dist.get_world_size(group)
     try:
-        dist.all_gather_object(votes, mine)
+        dist.all_gather_object(votes, mine, group = group)
     except Exception as exc:
         raise RuntimeError(
             f"Unsloth: apply_expert_parallel's expert plan vote did not complete on every rank ({type(exc).__name__}: "
@@ -1310,7 +1336,7 @@ def _ep_world_vote(already, error, plan):
             "run on every rank of the world, re-applying to an already expert parallel model included: a rank that "
             "skips the call, or raises before it, leaves its peers waiting here until the process group timeout."
         ) from exc
-    me = dist.get_rank()
+    me = dist.get_rank(group)
     if error is not None:
         raise error
     failed = next(((r, v[1]) for r, v in enumerate(votes) if v[0] == "error"), None)
@@ -1349,8 +1375,11 @@ def _apply_expert_parallel(model, mesh, preflight):
     tpn = _tpn()
     if mesh is None:
         mesh = tpn._world_mesh()
-    world = dist.get_world_size() if dist.is_initialized() else 1
+    stage = _stage_group(model) if dist.is_initialized() else None
+    world = dist.get_world_size(stage) if dist.is_initialized() else 1
     already = is_expert_parallel(model)
+    if stage is not None and not already and not tpn.moe_blocks_with_experts(model):
+        return model
     if already and world == 1:
         return model
     plan, error = None, None
@@ -1368,7 +1397,7 @@ def _apply_expert_parallel(model, mesh, preflight):
         except Exception as exc:
             error = exc
     # Vote before any module changes: a rank that differs would strand its peers or misroute tokens.
-    if world > 1 and _ep_world_vote(already, error, plan):
+    if world > 1 and _ep_world_vote(already, error, plan, stage):
         return model
     if error is not None:
         raise error
@@ -1417,7 +1446,8 @@ def _apply_expert_parallel(model, mesh, preflight):
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
-            p.register_hook(lambda g, scale = scale: g / scale)
+            # None: a compiled layer's forward did not use this weight.
+            p.register_hook(lambda g, scale = scale: None if g is None else g / scale)
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
@@ -1432,10 +1462,11 @@ def _apply_expert_parallel(model, mesh, preflight):
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
-        if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
-            _sync_generate(level)
-        _ep_save_entrypoints(level)
-        _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
+        if stage is None:
+            if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
+                _sync_generate(level)
+            _ep_save_entrypoints(level)
+            _ep_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
         # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
         modules = {id(m): n for n, m in level.named_modules()}
@@ -1629,7 +1660,11 @@ def _replicas(model):
 def _gpt_oss_block_forward(block):
     """Always router -> experts: zoo's 1-token eval decode reads the stacks, which hold only this rank's experts."""
 
+    whole = block.forward
+
     def forward(hidden_states):
+        if block.__dict__.get(_EP_WHOLE):
+            return whole(hidden_states)
         batch_size, sequence_length, hidden_dim = hidden_states.shape
         flat = hidden_states.reshape(-1, hidden_dim)
         router_out = block.router(flat)
@@ -1663,7 +1698,9 @@ def _guard_bypass(block, shard):
         module.__dict__["_unsloth_ep_calls"] = shard.calls
 
     def post(module, args, output):
-        if shard.calls == module.__dict__.get("_unsloth_ep_calls"):
+        if not module.__dict__.get(_EP_WHOLE) and shard.calls == module.__dict__.get(
+            "_unsloth_ep_calls"
+        ):
             raise RuntimeError(_bypass_message(module, shard))
 
     inner = block.forward
@@ -1684,18 +1721,19 @@ def _guard_bypass(block, shard):
 
 
 def _sync_generate(level):
-    """Every experts call is collective, so finished ranks must keep running forwards until all are done."""
+    """With split experts every experts call is collective: finished ranks keep running forwards until all are done."""
     prior = level.generate
 
     @functools.wraps(prior)
     def generate(*args, **kwargs):
-        kwargs.setdefault("synced_gpus", True)
-        return prior(*args, **kwargs)
+        from . import ep_rollout
+        return ep_rollout.generate(level, prior, args, kwargs)
 
     generate._unsloth_ep_generate = True
     level.generate = generate
 
 
+_EP_PRIOR = "_unsloth_ep_prior_methods"
 _SAVING = []  # inside an expert parallel save_pretrained: inner saves write what they are given
 
 
@@ -1714,7 +1752,8 @@ def _ep_save_entrypoints(level):
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
-            if kwargs.get("push_to_hub"):
+            push = kwargs.pop("push_to_hub", False)
+            if push and not _is_peft(level):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
             _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
@@ -1730,11 +1769,21 @@ def _ep_save_entrypoints(level):
                 finally:
                     _SAVING.pop()
 
-            return _tpn()._agree_write(write)
+            result = _tpn()._agree_write(write)
+            if push and dist.get_rank() == 0:
+                from ..save import say_lora_is_not_uploaded
+                say_lora_is_not_uploaded(kwargs.get("save_directory", args[0] if args else None))
+            return result
 
         save_pretrained._unsloth_ep_save = True
+        level.__dict__.setdefault(_EP_PRIOR, {})["save_pretrained"] = level.__dict__.get(
+            "save_pretrained"
+        )
         level.save_pretrained = save_pretrained
     if callable(getattr(level, "push_to_hub", None)):
+        level.__dict__.setdefault(_EP_PRIOR, {}).setdefault(
+            "push_to_hub", level.__dict__.get("push_to_hub")
+        )
 
         def push_to_hub(*args, **kwargs):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
@@ -1870,7 +1919,8 @@ def ep_sync_expert_grads(model):
     used = torch.tensor(
         [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
     )
-    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    collective = _tpn()._collective
+    collective(used, group, lambda t: dist.all_reduce(t, op = dist.ReduceOp.MAX, group = group))
     grads = []
     for p, u in zip(params, used.tolist()):
         if not u:
@@ -1881,10 +1931,10 @@ def ep_sync_expert_grads(model):
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
-                dist.all_reduce(tensors[0], group = group)
+                collective(tensors[0], group, lambda t: dist.all_reduce(t, group = group))
                 continue
             flat = _flatten_dense_tensors(tensors)
-            dist.all_reduce(flat, group = group)
+            collective(flat, group, lambda t: dist.all_reduce(t, group = group))
             _copy_reduced_bucket(tensors, flat)
             del flat
 
@@ -1945,6 +1995,7 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    local = _tpn()._on_wire(local, group)
     byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
     if byte_dtype is not None:
         local = local.view(torch.uint8)
@@ -1974,8 +2025,12 @@ def _gather_expert(
             return None
     if byte_dtype is not None:
         parts = [t.view(byte_dtype) for t in parts]
-    per_rank = E_pad // ep
-    pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+    return _join_shards(parts, getattr(p, _EP))
+
+
+def _join_shards(parts, layout):
+    dim, groups, per, E, E_pad, ep = layout
+    pieces = [t.unflatten(dim, (groups, E_pad // ep, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
     return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
 
@@ -1992,6 +2047,7 @@ def ep_full_adapter_state_dict(
     model,
     adapter = None,
     dst = None,
+    to_cpu = False,
 ):
     """Collective state dict with experts gathered; with an adapter the frozen base experts stay rank-local."""
     import torch.distributed as dist
@@ -2007,9 +2063,13 @@ def ep_full_adapter_state_dict(
         )  # another replica group: only FSDP2's gathers span it
         _tp_full_values(model, adapter, dst)
         return None
-    state = dict(model.state_dict()) if receives else None
-    shared = _fsdp2_full_values(model, adapter, dst)
-    shared.update(_tp_full_values(model, adapter, dst))
+    state = None
+    if receives:
+        from .compressed_tensors_int4 import adapter_state_dict
+        state = dict(adapter_state_dict(model) if adapter else model.state_dict())
+    shared = _fsdp2_full_values(model, adapter, dst, to_cpu)
+    shared.update(_tp_full_values(model, adapter, dst, to_cpu))
+    to_cpu = to_cpu or dst is not None
     if receives:
         state.update(shared)
         if adapter and tpn.is_tensor_parallel(model):
@@ -2026,11 +2086,11 @@ def ep_full_adapter_state_dict(
             continue
         full = _gather_expert(p, group, dst = dst)
         if receives:
-            state[n] = full if dst is None else full.cpu()
+            state[n] = full.cpu() if to_cpu else full
     if lists:
-        gathered = _lists().gather_list_state(model, group, dst = dst, adapter = adapter)
+        gathered = _lists().gather_list_state(model, group, dst = dst, adapter = adapter, to_cpu = to_cpu)
         if receives:
-            if dst is None:
+            if not to_cpu:
                 device = next(p.device for p in model.parameters())
                 gathered = {k: v.to(device) for k, v in gathered.items()}
             state.update(gathered)
@@ -2053,6 +2113,7 @@ def _fsdp2_full_values(
     model,
     adapter,
     dst = None,
+    to_cpu = False,
 ):
     import torch.distributed as dist
 
@@ -2074,6 +2135,8 @@ def _fsdp2_full_values(
             full = p.detach().full_tensor()
             if dst is not None:
                 full = full.cpu() if dist.get_rank() == dst else None
+            elif to_cpu:
+                full = full.cpu()
             gathered[id(p)] = full
         if gathered[id(p)] is not None:
             out[name] = gathered[id(p)]
@@ -2084,6 +2147,7 @@ def _tp_full_values(
     model,
     adapter,
     dst = None,
+    to_cpu = False,
 ):
     """Collective over each tp group."""
     import torch.distributed as dist
@@ -2101,14 +2165,16 @@ def _tp_full_values(
         if tpn._is_dtensor(p) and (p.requires_grad or include(name, p))
     ]
     layouts = tpn._param_layouts(model)
+    entries = [(p, p, layouts.get(id(p))) for _, p in wanted]
     with torch.no_grad():
-        fulls = tpn._full_many((p, p, layouts.get(id(p))) for _, p in wanted)
-        if dst is not None and dist.get_rank() != dst:
-            return {}
-        return {
-            name: full.detach() if dst is None else full.detach().cpu()
-            for (name, _), full in zip(wanted, fulls)
-        }
+        if dst is None and not to_cpu:
+            fulls = tpn._full_many(entries)
+        else:
+            keep = dst is None or dist.get_rank() == dst
+            fulls = tpn._full_to_cpu(entries, keep)
+            if not keep:
+                return {}
+        return {name: full.detach() for (name, _), full in zip(wanted, fulls)}
 
 
 def _held(p):
@@ -2134,6 +2200,8 @@ def ep_clip_grad_norm_(
         device = params[0].grad.device
     else:
         device = parameters[0].device if parameters else _group_device(group)
+    if device.type == "cpu":  # the first weight may be one the loader keeps in host RAM
+        device = _group_device(group)
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared, shards = [], {}
     for p in params:
@@ -2337,6 +2405,10 @@ class _EPMissingRankState(FileNotFoundError, EPLayoutChanged):
     pass
 
 
+class _EPOlderRun(EPLayoutChanged):
+    reason = None
+
+
 def _read_rank_state(model, directory):
     path = _rank_path(directory)
     if not os.path.exists(path):
@@ -2520,11 +2592,17 @@ def _load_rank_optimizer(
         optimizer.load_state_dict(_adapt_torchao_adam(inner, saved))
 
 
-def _refuse(what):
-    def refused(*args, **kwargs):
-        raise NotImplementedError(f"Unsloth: {what} is not supported under expert parallel.")
+def _export(level, what, prior):
+    @functools.wraps(prior)
+    def export(*args, **kwargs):
+        from .ep_export import ep_collective
 
-    return refused
+        save = sys.modules.get("unsloth.save")
+        in_place = save and save._is_in_place_merge(prior, args, kwargs)
+        return ep_collective(level, what, lambda: prior(*args, **kwargs), in_place)
+
+    export._unsloth_ep_export = True
+    return export
 
 
 _EP_EXPORTS = (
@@ -2536,14 +2614,11 @@ _EP_EXPORTS = (
 )
 
 
-def _ep_refuse_exports(level):
-    """Merged, GGUF and torchao exports read all weights, which no EP rank holds."""
+def _ep_exports(level):
     for attr in _EP_EXPORTS:
         prior = getattr(level, attr, None)
-        if callable(prior) and not getattr(prior, "_unsloth_ep_refused", False):
-            refused = _refuse(attr)
-            refused._unsloth_ep_refused = True
-            setattr(level, attr, refused)
+        if callable(prior) and not getattr(prior, "_unsloth_ep_export", False):
+            setattr(level, attr, _export(level, attr, prior))
 
 
 _MODEL_INIT_REFUSAL = (
@@ -2641,6 +2716,8 @@ def ep_trainer_setup(trainer):
         return False
     if _tpn().is_tensor_parallel(model):
         return False  # tp_native.tp_trainer_setup clips, saves and loads the experts too
+    if _stage_group(model) is not None:
+        return False
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _undo_reentrant_pin(trainer, model)
@@ -2729,7 +2806,11 @@ def ep_trainer_setup(trainer):
     # Rank state resumes on the same layout; on another, the 1-GPU adapter and optimizer.pt are resharded.
     from . import portable_resume
 
+    from ._reference_marker import mark_base_reference, refuse_other_reference
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
     def ep_save_optimizer_and_scheduler(output_dir):
+        mark_base_reference(trainer, output_dir)
         scheduler = getattr(trainer, "lr_scheduler", None) if trainer.args.should_save else None
         _save_rank_state(model, trainer.optimizer, output_dir, scheduler)
         if trainer.optimizer is None:
@@ -2749,6 +2830,11 @@ def ep_trainer_setup(trainer):
         try:
             payload = _read_rank_state(model, checkpoint)
             _check_rank_weights(model, checkpoint, payload)
+            reason = older_run_reason(model, checkpoint, _CKPT_DIR, payload["weights"])
+            if reason is not None:
+                error = _EPOlderRun(older_run_refusal(checkpoint, _CKPT_DIR, reason))
+                error.reason = reason
+                return None, error
             return payload, None
         except Exception as exc:
             # Voted on, never raised: raising here would leave the peers waiting in the vote.
@@ -2776,7 +2862,9 @@ def ep_trainer_setup(trainer):
                 error is None or isinstance(error, EPLayoutChanged)
             ) and portable_resume.portable_available(checkpoint, model):
                 _tpn()._print_rank0(
-                    f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
+                    older_run_line(checkpoint, _CKPT_DIR, error.reason)
+                    if isinstance(error, _EPOlderRun)
+                    else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU "
                     "adapter and optimizer state, resharded."
                 )
                 resume_mode[checkpoint] = "portable"
@@ -2800,14 +2888,17 @@ def ep_trainer_setup(trainer):
         return payload
 
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
+        refuse_other_reference(trainer, resume_from_checkpoint)
         if mode_of(resume_from_checkpoint) == "portable":
-            portable_resume.portable_load_weights(
-                model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
-            )
+            with portable_resume.rescored_reference(trainer):
+                portable_resume.portable_load_weights(
+                    model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
+                )
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
             staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
+            portable_resume.restore_reference_adapter(trainer, resume_from_checkpoint)
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # On the saved layout the rank state is authoritative: an older checkpoint's optimizer.pt is rank 0's only.
@@ -2833,6 +2924,7 @@ def ep_trainer_setup(trainer):
                     trainer.optimizer, _tpn()._resume_torch_load(path)
                 )
             )
+        portable_resume.load_entropy_control(trainer, checkpoint)
         return None
 
     if getattr(trainer.args, "load_best_model_at_end", False) and getattr(
@@ -2859,5 +2951,5 @@ def ep_trainer_setup(trainer):
     trainer._load_best_model = ep_load_best_model
     trainer._load_optimizer_and_scheduler = ep_load_optimizer_and_scheduler
     for level in _levels(model):
-        _ep_refuse_exports(level)
+        _ep_exports(level)
     return True

@@ -10,6 +10,7 @@
   const MAX_CLAMP_MS = 10.0;
   const CALIBRATION_TICKS = 60;
   const GAPS_CAP = 50000;
+  const PAINT_LIMIT_MS = 60000;
 
   const R = {
     frames: 0,
@@ -18,7 +19,7 @@
     lagTicks: 0,
     lagSumMs: 0,
     blockedMs: 0,
-    // Never reset: lets a settle watch read blocked time without draining the window reader.
+    // Never reset: a settle watch reads it without draining the window reader.
     blockedTotalMs: 0,
     clampMs: null,
     clampReason: "not calibrated",
@@ -191,6 +192,24 @@
     },
   };
 
+  // A browser that stops drawing would hold the run until its job is killed, without a word.
   window.__sbNextPaint = () =>
-    new Promise((resolve) => nativeRaf(() => nativeRaf(() => resolve(performance.now()))));
+    new Promise((resolve, reject) => {
+      const [asked, frames] = [performance.now(), R.frames];
+      const limit = setTimeout(() => {
+        const waited = Math.round((performance.now() - asked) / 1000);
+        reject(
+          new Error(
+            `the browser drew no frame for ${waited} s: visibility ${document.visibilityState}, ` +
+              `focus ${document.hasFocus()}, ${R.frames - frames} of the recorder's own frames`,
+          ),
+        );
+      }, PAINT_LIMIT_MS);
+      nativeRaf(() =>
+        nativeRaf(() => {
+          clearTimeout(limit);
+          resolve(performance.now());
+        }),
+      );
+    });
 })();

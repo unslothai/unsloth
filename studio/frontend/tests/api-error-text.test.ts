@@ -29,6 +29,7 @@ const dictation = loadWithStubs<
     import.meta.url,
   ),
   {
+    "@/config/env": {},
     "@/features/auth": { authFetch },
     "@/lib/format-fastapi-error": formatFastApiError,
     "@/features/hub/lib/hub-token-header": { hubTokenHeader: () => ({}) },

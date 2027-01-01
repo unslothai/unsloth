@@ -33,6 +33,7 @@ import type {
 import {
   DATASET_PAGE_SIZE,
   executionLabel,
+  isExecutionInProgress,
   normalizeDatasetRows,
   normalizeRunName,
   toErrorMessage,
@@ -56,6 +57,17 @@ import type {
   RecipePayload,
   RecipePayloadResult,
 } from "../utils/payload/types";
+
+/** The tracker may have moved the record on while a request was out. */
+function currentExecution(
+  execution: RecipeExecutionRecord,
+): RecipeExecutionRecord {
+  return (
+    useRecipeExecutionsStore
+      .getState()
+      .executions.find((entry) => entry.id === execution.id) ?? execution
+  );
+}
 
 const GGUF_MODEL_PATTERN = /gguf/i;
 
@@ -83,7 +95,7 @@ type LocalModelSelection = {
   aliases: string[];
   requestedContextLength?: number | null;
   isMlx?: boolean;
-  /** Requested budget: the effective one folds in LLAMA_ARG_THINK_BUDGET*, so comparing it would reload forever. */
+  /** Requested budget: the effective one includes LLAMA_ARG_THINK_BUDGET*; comparing it reloads forever. */
   reasoningBudget?: number;
   reasoningBudgetMessage?: string;
 };
@@ -233,7 +245,7 @@ function localSelectionMatchesActive(input: {
   );
 }
 
-/** One blob has three spellings and can carry two tags, so the server settles a mismatch. */
+/** A blob has three spellings, maybe two tags: the server settles mismatches. */
 async function localSelectionMatchesResident(input: {
   target: string;
   ggufVariant: string;
@@ -265,7 +277,7 @@ async function localSelectionMatchesResident(input: {
   }
 }
 
-/** llama.cpp echoes n_ctx while Auto and MLX does not, so only a pinning request counts. */
+/** Only MLX's context request counts: llama.cpp echoes n_ctx under Auto. */
 function contextIntent(
   value: number | null | undefined,
   isMlx: boolean | null | undefined,
@@ -403,7 +415,7 @@ async function loadLocalModelSelection(
 async function loadLocalModelForRecipe(
   selection: LocalModelSelection,
 ): Promise<string | null> {
-  // The load would replace the model that the running job generates with.
+  // The load would replace the running job's model.
   if (await isRecipeJobRunning().catch(() => false)) {
     return "Another recipe run is still in progress. Wait for it to finish or cancel it first.";
   }
@@ -693,7 +705,6 @@ export function useRecipeExecutions({
   );
   const payloadErrorMessage = payloadResult.errors[0] ?? "Invalid payload.";
 
-  // A run outlives the page it was started on; only the recipe on screen may be touched.
   const whenOpen = useCallback(
     (update: () => void): void => {
       if (useRecipeExecutionsStore.getState().recipeId === recipeId) {
@@ -728,7 +739,7 @@ export function useRecipeExecutions({
 
     resetForRecipe(recipeId);
 
-    // Seed previewRows from the loaded run.rows, since the rebuilt payload hardcodes 5.
+    // Seed previewRows from loaded run.rows: the rebuilt payload hardcodes 5.
     if (
       typeof initialRunRows === "number" &&
       Number.isFinite(initialRunRows) &&
@@ -1137,10 +1148,10 @@ export function useRecipeExecutions({
       }
       try {
         await cancelRecipeJob(execution.jobId);
-        upsertAndPersist({
-          ...execution,
-          status: "cancelling",
-        });
+        const current = currentExecution(execution);
+        if (isExecutionInProgress(current.status)) {
+          upsertAndPersist({ ...current, status: "cancelling" });
+        }
       } catch (error) {
         const message = toErrorMessage(error, "Could not cancel execution.");
         toastError("Cancel failed", message);
@@ -1174,7 +1185,7 @@ export function useRecipeExecutions({
             ? response.total
             : execution.datasetTotal;
         upsertAndPersist({
-          ...execution,
+          ...currentExecution(execution),
           dataset,
           datasetTotal: total,
           datasetPage: page,

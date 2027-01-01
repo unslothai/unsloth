@@ -252,8 +252,10 @@ def _launched(
     backend, gguf = _backend(tmp_path, vulkan = False, memory = memory)
     backend._architecture = architecture
     if gguf_template is not None:
-        backend._read_gguf_metadata = lambda _path: _embed_template(
-            backend, gguf_template, model_identifier
+        # A silent plan runs on a copy, which has the template already; this stub would write to the original.
+        backend._read_gguf_metadata = lambda _path: (
+            llama_cpp._AS_AUTO_PLAN.silent
+            or _embed_template(backend, gguf_template, model_identifier)
         )
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -283,6 +285,57 @@ def _embed_template(backend, template, model_identifier):
 
 def _argv_for(tmp_path, monkeypatch, **kwargs):
     return _launched(tmp_path, monkeypatch, **kwargs)[1]
+
+
+@pytest.mark.parametrize("source", ["env", "argv"])
+@pytest.mark.parametrize("override_m3", [True, False])
+def test_tool_healing_uses_the_launched_template(tmp_path, monkeypatch, source, override_m3):
+    path = tmp_path / "own.jinja"
+    m3, generic = "]<]minimax[>[", "<tool_call>"
+    path.write_text(m3 if override_m3 else generic, encoding = "utf-8")
+    if source == "env":
+        monkeypatch.setenv("LLAMA_ARG_CHAT_TEMPLATE_FILE", str(path))
+    backend, _ = _launched(
+        tmp_path,
+        monkeypatch,
+        os_label = "linux",
+        vendor = "cpu",
+        modern = True,
+        template = None,
+        architecture = "minimax-m3",
+        gguf_template = generic if override_m3 else m3,
+        extra_args = ["--chat-template-file", str(path)] if source == "argv" else None,
+    )
+    path.unlink()
+    assert (backend.passthrough_tool_format is not None) == override_m3
+
+
+@pytest.mark.parametrize(
+    "arch, model, enabled",
+    [
+        ("minimax-m3", "renamed.gguf", True),
+        ("minimax_m3", "custom", True),
+        (None, "unsloth/MiniMax-M3.1-Flash-GGUF", True),
+        (None, "MiniMax-M30", False),
+        (None, "MiniMax-M3/other.gguf", False),
+        ("qwen3", "MiniMax-M3", False),
+        ("minimax-m2", "MiniMax-M2", False),
+        ("minimax-m4", "MiniMax-M4", False),
+    ],
+)
+def test_only_m3_selects_the_native_healer(tmp_path, monkeypatch, arch, model, enabled):
+    backend, _ = _launched(
+        tmp_path,
+        monkeypatch,
+        os_label = "linux",
+        vendor = "cpu",
+        modern = True,
+        template = None,
+        gguf_template = "]<]minimax[>[",
+        architecture = arch,
+        model_identifier = model,
+    )
+    assert (backend.passthrough_tool_format is not None) == enabled
 
 
 @pytest.fixture(autouse = True)
@@ -544,50 +597,31 @@ class TestThePreserveThinkingLaunchDefault:
             model_identifier = "unsloth/gemma-4-E2B-it-GGUF",
         )
 
-    def test_a_template_that_always_thinks_is_launched_with_it_too(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "always, override, told",
+        [
+            (KEEPS_TEMPLATE, False, True),
+            # llama.cpp keeps them unless it is told not to, so a request without the field still has them.
+            (THINKING_TEMPLATE, False, None),
+            (DROPS_TEMPLATE, True, False),
+        ],
+    )
+    def test_what_a_template_that_always_thinks_is_launched_with(
+        self, tmp_path, monkeypatch, always, override, told
+    ):
+        always = "<think></think>" + always.replace("enable_thinking", "false")
         backend, cmd = _launched(
             tmp_path,
             monkeypatch,
             os_label = "linux",
             vendor = "nvidia",
             modern = True,
-            template = None,
-            gguf_template = "<think></think>" + KEEPS_TEMPLATE.replace("enable_thinking", "false"),
+            **({"template": always} if override else {"template": None, "gguf_template": always}),
         )
-        assert backend.reasoning_always_on and backend.preserve_thinking_default
-        assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {
-            "preserve_thinking": True
-        }
-        assert "--reasoning" not in cmd
-
-    def test_a_template_that_always_thinks_is_not_told_to_drop_thoughts(
-        self, tmp_path, monkeypatch
-    ):
-        """llama.cpp keeps them unless it is told not to, so a request without the field still has them."""
-        backend, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = None,
-            gguf_template = "<think></think>" + THINKING_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert backend.reasoning_always_on and not backend.preserve_thinking_default
-        assert _reasoning_slice(cmd) == []
-
-    def test_a_users_own_template_decides_for_a_model_that_always_thinks(
-        self, tmp_path, monkeypatch
-    ):
-        _, cmd = _launched(
-            tmp_path,
-            monkeypatch,
-            os_label = "linux",
-            vendor = "nvidia",
-            modern = True,
-            template = "<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"),
-        )
-        assert json.loads(_reasoning_slice(cmd)[1]) == {"preserve_thinking": False}
+        assert backend.reasoning_always_on and backend.preserve_thinking_default is bool(told)
+        sent = _reasoning_slice(cmd)
+        assert "--reasoning" not in cmd and bool(sent) is (told is not None)
+        assert not sent or json.loads(sent[1]) == {"preserve_thinking": told}
 
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)

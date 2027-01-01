@@ -44,6 +44,7 @@ class _Load:
         self.files: list[str] = []
         self.loaded = False
         self.speed_off = False
+        self.no_checks = False
 
 
 _lock = threading.Lock()
@@ -89,6 +90,26 @@ def speed_chosen(mode: Optional[str]) -> None:
     load = _mine.get()
     if load is not None:
         load.speed_off = str(mode or "").strip().lower() == "off"
+
+
+def needed_no_checks() -> None:
+    load = _mine.get()
+    if load is not None:
+        load.no_checks = True
+
+
+def last_needed_no_checks(account: Optional[str] = None) -> bool:
+    account = _account_here() if account is None else account
+    said = []
+    for kind in ("images", "video"):
+        try:
+            record = json.loads(_record_path(kind, account).read_text(encoding = "utf-8"))
+            said.append(record.get("no_checks") is True)
+        except FileNotFoundError:
+            continue
+        except Exception:  # noqa: BLE001
+            said.append(False)
+    return bool(said) and all(said)
 
 
 def last_speed_off(account: Optional[str] = None) -> bool:
@@ -151,7 +172,15 @@ def _save(load: _Load) -> None:
         handle, name = tempfile.mkstemp(dir = target.parent, suffix = ".tmp")
         try:
             with os.fdopen(handle, "w", encoding = "utf-8") as out:
-                json.dump({"format": _FORMAT, "files": rows, "speed_off": load.speed_off}, out)
+                json.dump(
+                    {
+                        "format": _FORMAT,
+                        "files": rows,
+                        "speed_off": load.speed_off,
+                        "no_checks": load.no_checks,
+                    },
+                    out,
+                )
             os.replace(name, target)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -159,6 +188,15 @@ def _save(load: _Load) -> None:
             raise
     except Exception:  # noqa: BLE001 - the next start reads nothing ahead
         pass
+
+
+def loaded_within(days: float) -> bool:
+    now = time.time()
+    with contextlib.suppress(OSError):
+        for record in _record_path("images", "").parent.glob("*.json"):
+            if now - record.stat().st_mtime <= days * 86400:
+                return True
+    return False
 
 
 def recorded_files(kind: str, account: Optional[str] = None) -> list[str]:
@@ -196,6 +234,21 @@ def _linux_mount(path: str) -> tuple[str, str]:
             if inside and len(mount) >= len(best):
                 best, source, kind = mount, parts[0], parts[2]
     return source, kind
+
+
+def on_network_drive(path: str) -> bool:
+    try:
+        if sys.platform == "darwin":
+            import psutil
+
+            mounts = [(m.mountpoint, m.fstype) for m in psutil.disk_partitions(all = True)]
+            inside = [m for m in mounts if path.startswith(m[0].rstrip("/") + "/")]
+            kind = max(inside, key = lambda m: len(m[0]))[1]
+            return kind in ("nfs", "smbfs", "afpfs", "webdav") or "fuse" in kind
+        kind = _linux_mount(path)[1]
+        return kind != "zfs" and (kind in _NETWORK_FILESYSTEMS or kind.startswith("fuse."))
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _linux_drive_is_fast(path: str) -> bool:
@@ -280,6 +333,9 @@ def _lowest_priority() -> None:
                 kernel.GetCurrentThread(), 0x10000
             )  # THREAD_MODE_BACKGROUND_BEGIN
             return
+        if sys.platform == "darwin":
+            os.setpriority(3, 0, 0x1000)  # PRIO_DARWIN_THREAD, PRIO_DARWIN_BG
+            return
         thread = threading.get_native_id()
         os.setpriority(os.PRIO_PROCESS, thread, 19)
         import platform
@@ -325,8 +381,8 @@ def _busy() -> str:
     return "training needs the PC" if _training_needs_the_pc() else ""
 
 
-def _open_shared(path: str) -> Any:
-    """On Windows the file can still be deleted while it is open (not replaced)."""
+def _open_shared(path: str, flush: bool = False) -> Any:
+    """On Windows the file can still be deleted while it is open (not replaced); a flush needs write access."""
     if sys.platform != "win32":
         return open(path, "rb", buffering = 0)
     import ctypes
@@ -344,8 +400,8 @@ def _open_shared(path: str) -> Any:
         wintypes.DWORD,
         wintypes.HANDLE,
     ]
-    # GENERIC_READ; share read, write and delete; OPEN_EXISTING
-    handle = create(path, 0x80000000, 7, None, 3, 0x80, None)
+    # GENERIC_READ (| GENERIC_WRITE); share read, write and delete; OPEN_EXISTING
+    handle = create(path, 0xC0000000 if flush else 0x80000000, 7, None, 3, 0x80, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
     return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb", buffering = 0)

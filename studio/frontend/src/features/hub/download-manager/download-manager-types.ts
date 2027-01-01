@@ -56,7 +56,7 @@ export interface DownloadRequest {
   skipXetNotice?: boolean;
   downloadDir?: string | null;
   updateCachePath?: string;
-  /** GGUF: standalone Engram table to fetch; null: the quant's own; undefined: unknown, adoption keeps the job's. */
+  /** GGUF Engram table to fetch; null: quant's own; undefined: unknown, adoption keeps job's. */
   engramPrecision?: string | null;
 }
 
@@ -169,7 +169,7 @@ export interface ProgressLike {
   progress: number;
   cache_path?: string | null;
   target_present?: boolean | null;
-  /** False: cache unscanned, contents unknown. */
+  /** False: cache unscanned. */
   cache_measured?: boolean;
 }
 

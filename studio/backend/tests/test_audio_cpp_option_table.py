@@ -174,7 +174,7 @@ def test_status_lists_each_workflow_where_it_differs(catalog_hub):
         primary = "speak" if "speak" in model.workflows else next(iter(model.workflows))
         assert fields["audio_options"] == [dict(o) for o in acm.workflow_options(model, primary)]
         by_workflow = fields["audio_options_by_workflow"] or {}
-        for workflow in model.workflows:
+        for workflow in fields["audio_workflows"]:
             listed = by_workflow.get(workflow, fields["audio_options"])
             assert listed == [dict(o) for o in acm.workflow_options(model, workflow)], (
                 model_id,
@@ -198,7 +198,7 @@ def _stale_magpie():
         "max": None,
         "values": None,
     }
-    own = tuple(o for o in served.spec_options if o["name"] != "voice_id")
+    own = tuple(o for o in served.spec_options if o["name"] != "voice")
     keys = (served.request_keys or frozenset()) - {"voice_id"} | {"speaker"}
     stale = replace(
         served, options = (speaker, *own), spec_options = (speaker, *own), request_keys = keys
@@ -218,7 +218,7 @@ def test_a_load_that_downloads_fills_the_served_files_options(catalog_hub, monke
     backend.load_model(SimpleNamespace(identifier = MAGPIE, audio_cpp = stale))
     filled = acm.filled_options(backend._model, "speak", {})
     if downloaded:
-        assert "voice_id" in filled and "speaker" not in filled
+        assert "speaker" not in filled
         assert filled == acm.filled_options(served, "speak", {})
     else:
         # Nothing was fetched, so files on disk are unchanged and the model is kept as given.
@@ -246,12 +246,10 @@ def test_each_cached_quantization_offers_its_own_files_options(catalog_hub):
     acm.forget()
     served = acm.resolve(MAGPIE, network = False)
     assert served.variant.key == "Q8_0"
-    filled = acm.filled_options(served, "speak", {})
-    assert "voice_id" in filled and "speaker" not in filled
-    assert "speaker" not in (served.request_keys or ())
+    assert "voice_id" in served.request_keys and "speaker" not in served.request_keys
     acm.forget()
     other = acm.resolve(MAGPIE, "orig", network = False)
-    assert "speaker" in acm.filled_options(other, "speak", {})
+    assert "speaker" in other.request_keys and "voice_id" not in other.request_keys
 
 
 ACE_STEP = f"{acm.AUDIO_CPP_REPO}/ACE-Step1.5-GGUF"

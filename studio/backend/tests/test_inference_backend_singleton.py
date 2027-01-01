@@ -101,7 +101,7 @@ def test_warm_path_does_not_take_the_lock(fresh_singleton, stub_orchestrator):
 
 
 def test_getter_constructs_under_a_module_level_lock():
-    """Static guard: single-threaded tests would pass if the lock were dropped."""
+    """Static guard: single-threaded tests pass without the lock."""
     tree = ast.parse(_ORCHESTRATOR_SRC.read_text(encoding = "utf-8"))
 
     assigns_lock = [

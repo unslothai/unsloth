@@ -105,9 +105,9 @@ def test_queued_jobs_run_in_order_after_a_reorder_and_a_cancel(gated):
     client, gates, order, _ = gated
     ids = {}
     for prompt in ("one", "two", "three", "four"):
-        response = client.post(
-            QUEUE, json = {"prompt": prompt, "seed": 5, "width": 512, "height": 768}
-        )
+        sent = {"prompt": "two. The marks are notes.", "saved_prompt": "two"}
+        sent = sent if prompt == "two" else {"prompt": prompt}
+        response = client.post(QUEUE, json = {**sent, "seed": 5, "width": 512, "height": 768})
         assert response.status_code == 200
         ids[prompt] = response.json()["id"]
     _wait(client, lambda jobs: _by_prompt(jobs)["one"]["status"] == "running")
@@ -159,6 +159,16 @@ def test_clear_drops_queued_jobs_but_not_the_running_one(gated):
     _gate(gates, "running").set()
     _wait(client, lambda jobs: jobs and jobs[0]["status"] == "done")
     assert order == ["running"]
+
+
+def test_the_queue_shows_the_users_words_not_a_tools_instruction(gated):
+    client, gates, order, _ = gated
+    client.post(QUEUE, json = {"prompt": "Replace the background", "saved_prompt": "Remove BG"})
+    jobs = _wait(client, lambda jobs: jobs[0]["status"] == "running")
+    assert jobs[0]["prompt"] == "Remove BG"
+    _gate(gates, "Replace the background").set()
+    _wait(client, lambda jobs: jobs[0]["status"] == "done")
+    assert order == ["Replace the background"]
 
 
 def test_a_model_swapped_in_after_queueing_fails_the_job(gated):
@@ -371,6 +381,35 @@ def test_another_quant_of_the_same_repo_fails_the_waiting_job(gated):
     jobs = _wait(client, lambda jobs: _by_prompt(jobs)["stale"]["status"] == "failed")
     assert "model changed" in _by_prompt(jobs)["stale"]["error"]
     assert order == ["blocker"]
+
+
+@pytest.mark.parametrize("at_queueing", [[], [{"id": "style", "weight": 1.0}]])
+def test_a_waiting_job_keeps_the_loras_of_the_load_it_was_queued_on(
+    gated, monkeypatch, at_queueing
+):
+    client, gates, order, backend = gated
+    real_status, real_generate = backend.status, backend.generate
+    specs, used = list(at_queueing), {}
+    backend.status = lambda: {**real_status(), "supports_lora": True, "load_lora_specs": specs}
+
+    def generate(
+        *,
+        prompt = None,
+        loras = None,
+        **kwargs,
+    ):
+        used[prompt] = [(str(i), float(w)) for i, w in loras or ()]
+        return real_generate(prompt = prompt, **kwargs)
+
+    monkeypatch.setattr(backend, "generate", generate)
+    client.post(QUEUE, json = {"prompt": "blocker"})
+    client.post(QUEUE, json = {"prompt": "waits"})
+    _wait(client, lambda jobs: _by_prompt(jobs)["blocker"]["status"] == "running")
+    specs[:] = [{"id": "style", "weight": 0.5}]
+    for prompt in ("blocker", "waits"):
+        _gate(gates, prompt).set()
+    _wait(client, lambda jobs: _by_prompt(jobs)["waits"]["status"] in ("done", "failed"))
+    assert used["waits"] == [(spec["id"], spec["weight"]) for spec in at_queueing]
 
 
 def test_a_multi_run_generate_holds_the_queue_across_a_long_gap(client, monkeypatch):
@@ -1012,3 +1051,92 @@ def test_a_job_that_no_worker_will_finish_does_not_hold_a_run(gated, monkeypatch
     queue._jobs.clear()
     sending.join(5)
     assert not stuck and two.replies == {"run": 200}
+
+
+def _names(backend, **model):
+    real = type(backend).status
+    named = {
+        "repo_id": "unsloth/Z-Image-Turbo-GGUF",
+        "gguf_filename": "z-image-turbo-Q4_K_S.gguf",
+        **model,
+    }
+    backend.status = lambda: {**real(backend), **named}
+
+
+def test_a_page_that_shows_another_model_gets_no_picture_of_it(gated):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    assert shown == "unsloth/Z-Image-Turbo-GGUF:z-image-turbo-Q4_K_S.gguf"
+    for prompt in ("direct", "queued", "after", "without"):
+        _gate(gates, prompt).set()
+    _names(backend, gguf_filename = "z-image-turbo-Q8_0.gguf")
+    ask = {"params": {"expect_model": shown}}
+    for path, prompt in ((GENERATE, "direct"), (QUEUE, "queued")):
+        refused = client.post(path, json = {"prompt": prompt}, **ask)
+        assert refused.status_code == 409 and "The image model changed" in refused.json()["detail"]
+    assert order == [] and _jobs(client) == []
+    # Without the parameter nothing changes, and the page may ask again once it shows the new model.
+    assert client.post(GENERATE, json = {"prompt": "without"}).status_code == 200
+    now = client.get("/api/inference/images/status").json()["model_ref"]
+    assert now != shown
+    _names(backend)
+    assert client.post(GENERATE, json = {"prompt": "after"}, **ask).status_code == 200
+    assert client.post(QUEUE, json = {"prompt": "queued"}, **ask).status_code == 200
+    _wait(client, lambda jobs: jobs and jobs[0]["status"] == "done")
+    assert order == ["without", "after", "queued"]
+
+
+def test_a_model_swapped_in_while_the_prompt_is_enhanced_is_refused(gated, monkeypatch):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    enhance = inference_routes._enhance_generate_prompts
+
+    async def swapped(*args, **kwargs):
+        _names(backend, repo_id = "unsloth/another-model")
+        return await enhance(*args, **kwargs)
+
+    seen = {}
+    monkeypatch.setattr(inference_routes, "_enhance_generate_prompts", swapped)
+
+    def generate(**kwargs):
+        seen.update(kwargs)
+        raise ValueError("seen")
+
+    monkeypatch.setattr(backend, "generate", generate)
+    client.post(GENERATE, json = {"prompt": "x"}, params = {"expect_model": shown})
+    # The engine compares this with what it holds under its own lock.
+    assert seen["expected_load"].repo_id == "unsloth/Z-Image-Turbo-GGUF"
+
+
+def test_every_cell_of_a_grid_is_held_to_the_model_that_was_checked(gated, monkeypatch):
+    client, gates, order, backend = gated
+    _names(backend)
+    shown = client.get("/api/inference/images/status").json()["model_ref"]
+    seen = []
+
+    def generate(**kwargs):
+        from core.inference.diffusion_families import _pinned_checkpoint
+        seen.append((kwargs["expected_load"].repo_id, _pinned_checkpoint.get()))
+        raise ValueError("seen")
+
+    monkeypatch.setattr(backend, "generate", generate)
+    run = inference_routes._generate_diffusion_image_run
+
+    async def swapped(*args, **kwargs):
+        _names(backend, repo_id = "unsloth/another-model")
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(inference_routes, "_generate_diffusion_image_run", swapped)
+    grid = {"x": {"field": "seed", "values": [1, 2]}}
+    client.post(GENERATE, json = {"prompt": "x", "xy": grid}, params = {"expect_model": shown})
+    assert seen == [("unsloth/Z-Image-Turbo-GGUF", ("z-image-turbo-Q4_K_S.gguf",))]
+
+
+def test_with_nothing_loaded_the_page_reads_that_and_not_a_changed_model(client, monkeypatch):
+    monkeypatch.setattr(inference_routes, "_image_queue", None)
+    assert client.get("/api/inference/images/status").json()["model_ref"] is None
+    for path in (GENERATE, QUEUE):
+        refused = client.post(path, json = {"prompt": "x"}, params = {"expect_model": "a:b"})
+        assert refused.status_code == 409 and "changed" not in refused.json()["detail"]

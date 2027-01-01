@@ -169,15 +169,28 @@ def test_many_menu_toggles_do_not_block_the_noscript_fallback(main_content):
 
 
 def test_unterminated_noscript_starts_stay_linear():
+    import gc
     import time
 
     label = "Menu " * 60
-    html = (
-        f'<button aria-expanded="false" aria-controls="n">{label}</button>' + "<noscript>x" * 8000
-    )
-    started = time.perf_counter()
-    html_to_markdown(html, main_content = True)
-    assert time.perf_counter() - started < 2
+    button = f'<button aria-expanded="false" aria-controls="n">{label}</button>'
+
+    def cost(starts):
+        best = float("inf")
+        for _ in range(3):
+            began = time.process_time()
+            html_to_markdown(button + "<noscript>x" * starts, main_content = True)
+            best = min(best, time.process_time() - began)
+        return best
+
+    collects = gc.isenabled()
+    gc.disable()
+    try:
+        # 8x starts cost 8x if linear, 64x if quadratic; 24 splits them.
+        assert cost(16000) < 24 * cost(2000)
+    finally:
+        if collects:
+            gc.enable()
 
 
 @pytest.mark.parametrize("main_content", [True, False])

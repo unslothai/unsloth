@@ -14,6 +14,34 @@
 @source "../node_modules/streamdown/dist/*.js";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant tool-rail {
+	@media not (pointer: coarse), (max-height: 30rem) {
+		@slot;
+	}
+}
+@custom-variant beside {
+	@container (width >= 44rem) {
+		@slot;
+	}
+	@media (max-height: 30rem) {
+		@container (36rem <= width < 44rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant under {
+	@media (min-height: 30.01rem) {
+		@container (width < 44rem) {
+			@slot;
+		}
+	}
+	@media (max-height: 30rem) {
+		@container (width < 36rem) {
+			@slot;
+		}
+	}
+}
+@custom-variant low (@media (max-height: 30rem));
 @custom-variant phone (&:is([data-mobile-shell] *));
 /* Disabled controls keep pointer events so clicks don't select text behind; hover skips them. */
 @custom-variant hover {
@@ -464,6 +492,9 @@
 :root:not([data-palette], .dark) .announcement-surface {
 	--composer-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.16);
 }
+.announcement-surface {
+	--font-heading: var(--custom-heading-font, "Hellix", "Space Grotesk Variable", var(--font-sans));
+}
 
 html.client-mac {
 	--font-sans-default: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Inter Variable", ui-sans-serif, sans-serif;
@@ -616,8 +647,9 @@ html.client-mac {
 }
 
 :root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette].dark
-	:is(.unsloth-composer-surface, .unsloth-files-panel) {
+	:is(.unsloth-composer-surface, .unsloth-files-panel, .toast-surface, :where([data-sonner-toast])) {
 	background-color: color-mix(in srgb, var(--card), var(--th-fg) 4%);
+	--normal-bg: color-mix(in srgb, var(--card), var(--th-fg) 4%);
 }
 
 :root:where([data-palette="blueberry"], [data-palette="butterfly-pea"], [data-palette="cherry"], [data-palette="cinnamon"], [data-palette="cotton-candy"], [data-palette="dragon-fruit"], [data-palette="earl-grey"], [data-palette="espresso"], [data-palette="honey"], [data-palette="licorice"], [data-palette="macaron"], [data-palette="matcha"], [data-palette="mint"], [data-palette="neon-cyberpunk"], [data-palette="oat-milk"], [data-palette="peach"], [data-palette="pina-paraiso"], [data-palette="plum"], [data-palette="tangerine"], [data-palette="taro"], [data-palette="wasabi"], [data-palette="yuzu"], [data-palette="trick-or-treat"], [data-palette="evergreen"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="frost-night"], [data-palette="fireside"])[data-palette]:not(.dark)
@@ -2389,6 +2421,22 @@ html[data-chat-font] .aui-root {
 			pointer-events: none;
 		}
 	}
+	/* The Library holds thousands of cards: inheriting the lock would restyle them all, so a cover blocks them. */
+	:where(.modal-lock-apart) {
+		pointer-events: auto;
+	}
+	.modal-lock-cover {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
+	}
+	[data-modal-lock-region] .modal-lock-cover,
+	.modal-lock-cover[data-modal-lock-region] {
+		pointer-events: auto;
+	}
 	/* Side pane sets pointer-events: auto, so this own-layer cover blocks wheel and touch under modals. */
 	[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,
 	[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after {
@@ -2492,8 +2540,6 @@ html[data-chat-font] .aui-root {
 	.group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
-	.group\/images-item:hover > .relative > .sidebar-nav-btn,
-	.group\/audio-item:hover > .relative > .sidebar-nav-btn,
 	.group\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn {
 		background-color: var(--nav-surface-hover) !important;
 		color: #000 !important;
@@ -2505,8 +2551,6 @@ html[data-chat-font] .aui-root {
 	.dark .group\/project-chat-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/projects-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
 	.dark .group\/recent-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn,
-	.dark .group\/images-item:hover > .relative > .sidebar-nav-btn,
-	.dark .group\/audio-item:hover > .relative > .sidebar-nav-btn,
 	.dark .group\/run-item:hover:not(:has(.sidebar-row-action:hover)) .sidebar-nav-btn {
 		color: #fff !important;
 	}
@@ -2568,10 +2612,7 @@ html[data-chat-font] .aui-root {
 	.sidebar-row-action-glyph > svg.size-3\.5 {
 		--glyph-icon: calc(var(--spacing) * 3.5);
 	}
-	.sidebar-row-action.is-disclosure-open {
-		@apply opacity-100 pointer-events-auto;
-	}
-	/* Drop the facing paddings; moving the pin would slide it under the later options button, which takes clicks. */
+	/* Pin and options glyph boxes meet at 27px; moving the pin would slide it under the later options button, which takes the clicks. */
 	.sidebar-row-action.is-unpin-action {
 		right: calc(1.6875rem * var(--ui-space-scale, 1));
 		padding-right: calc(0.125rem * var(--ui-space-scale, 1));
@@ -2784,7 +2825,8 @@ html[data-chat-font] .aui-root {
 		}
 	}
 
-	[data-tour="chat-settings"] {
+	[data-tour="chat-settings"],
+	.run-settings-neutral {
 		--slider-fill: var(--panel-slider-fg);
 	}
 
@@ -3445,7 +3487,7 @@ html[data-chat-font] .aui-root {
 		width: calc(100% + 0.375rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input:not(:placeholder-shown) {
+	:is(.unsloth-composer-input, .composer-text-fade):not(:placeholder-shown) {
 		mask-image:
 			linear-gradient(
 				to bottom,
@@ -3460,11 +3502,11 @@ html[data-chat-font] .aui-root {
 		mask-repeat: no-repeat;
 	}
 
-	.unsloth-composer-input[data-fade-top] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-top] {
 		--composer-fade-top: calc(1.5rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input[data-fade-bottom] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
@@ -4580,14 +4622,14 @@ html[data-chat-font] .aui-root {
 			transparent 80%
 		);
 		transform: translateX(-100%);
-		animation: generating-glint 3s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+		/* Sweep once so a long wait for the first token can go idle. */
+		animation: generating-glint 1.8s cubic-bezier(0.37, 0, 0.63, 1);
 	}
 
 	@keyframes generating-glint {
 		0% {
 			transform: translateX(-100%);
 		}
-		60%,
 		100% {
 			transform: translateX(100%);
 		}
@@ -4719,7 +4761,7 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="code-block-body"] {
 		padding-bottom: calc(0.75rem * var(--ui-space-scale, 1)) !important;
-		max-height: var(--unsloth-code-block-max-height, min(30rem, 55vh));
+		max-height: var(--unsloth-code-block-max-height, min(36rem, 64vh));
 		overflow-y: auto;
 		padding-left: var(--spacing) !important;
 		margin-inline-end: calc(-0.75rem * var(--ui-space-scale, 1));
@@ -4759,6 +4801,41 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-code-block-actions] {
 		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
+	}
+
+	/* Clip, not auto: a scroll container breaks the sticky bar. */
+	@media screen {
+		.aui-thread-root [data-streamdown="code-block"] {
+			overflow: clip;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"] {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+			z-index: 1;
+			flex-shrink: 0;
+			margin-inline: calc(-1rem * var(--ui-space-scale, 1));
+			padding-inline: calc(1rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"]::before {
+			content: "";
+			position: absolute;
+			inset: auto 0 100%;
+			height: calc(5rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] {
+			bottom: 0;
+			align-items: flex-start;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] > div {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+		}
 	}
 
 	/* The scrollbar overlaps the bottom padding, so a wide block is no taller. */
@@ -4828,6 +4905,11 @@ html[data-chat-font] .aui-root {
 
 	.aui-md-table:not(.aui-md-table-dialog) {
 		container-type: inline-size;
+	}
+
+	/* Size containers have no intrinsic width in a fit-content bubble. */
+	.aui-user-message-content .aui-md-table:not(.aui-md-table-dialog) {
+		container-type: normal;
 	}
 
 	.aui-md-table-scroll {
@@ -4970,6 +5052,16 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="mermaid-block"] button:not(.w-full) {
 		border-radius: 9999px;
+	}
+
+	/* Some WebKit versions give a width:auto SVG zero width in the fullscreen viewer. */
+	[data-streamdown="mermaid"] [role="img"] > svg[width="100%"] {
+		width: 100%;
+	}
+
+	/* A border moves the fullscreen diagram viewer's content below the desktop title bar, not its backdrop. */
+	body > [role="button"]:has(> [role="presentation"]) {
+		border-top: var(--studio-window-chrome-top, 0px) solid transparent;
 	}
 
 	.aui-md-table-actions > button:disabled {
@@ -5179,6 +5271,7 @@ html[data-chat-font] .aui-root {
 	padding: calc(16px * var(--ui-space-scale, 1)) calc(20px * var(--ui-space-scale, 1)) calc(18px * var(--ui-space-scale, 1)) !important;
 	align-items: start !important;
 	gap: calc(12px * var(--ui-space-scale, 1)) !important;
+	border-width: 0 !important;
 	box-shadow: var(--composer-shadow) !important;
 }
 
@@ -5293,13 +5386,53 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	flex: none;
 	margin-left: auto !important;
 }
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-cancel] {
+	border: 1px solid var(--border) !important;
+	background: transparent !important;
+	color: var(--foreground) !important;
+	font-weight: 500 !important;
+	padding: calc(3px * var(--ui-space-scale, 1)) calc(10px * var(--ui-space-scale, 1)) !important;
+}
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-cancel]:is(:hover, :focus-visible) {
+	border-color: color-mix(in srgb, var(--destructive) 45%, transparent) !important;
+	background: color-mix(in srgb, var(--destructive) 8%, transparent) !important;
+	color: var(--destructive) !important;
+}
+[data-sonner-toast][data-styled='true'].chat-model-load-toast [data-close-button][data-hide-label] {
+	top: 50% !important;
+	transform: translateY(-50%) !important;
+}
 
 [data-sonner-toast][data-styled='true'].chat-model-load-toast:has([role='progressbar']) {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
 }
 
-.dark [data-sonner-toast][data-styled='true'] {
-	background-color: var(--card) !important;
+/* Clamp only plain-text descriptions; others hold progress bars or a disclosure. */
+@media (max-width: 600px) {
+	[data-sonner-toast][data-styled='true'][data-type] {
+		height: auto !important;
+		padding-top: calc(10px * var(--ui-space-scale, 1)) !important;
+		padding-bottom: calc(12px * var(--ui-space-scale, 1)) !important;
+	}
+	[data-sonner-toast][data-type]:not([data-full-text='true']) [data-description]:not(:has(*)) {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
+		overflow: hidden;
+	}
+	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text='true']) [data-description]:not(:has(*)) {
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
+	[data-sonner-toast] {
+		margin-top: var(--toast-shift, 0);
+	}
+}
+
+/* :where() keeps this below the palettes' --normal-bg. */
+.dark :where([data-sonner-toast]) {
+	--normal-bg: var(--card);
 }
 
 [data-sonner-toast],
@@ -5513,6 +5646,26 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	background: oklch(0.67 0 0 / 0.5);
 }
 
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar {
+	width: 8px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-track {
+	margin-block: 12px;
+}
+[data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	border: 2px solid transparent;
+	background: rgb(99 99 99 / calc(0.3 * var(--contrast-wash-gain, 1))) padding-box;
+}
+.dark [data-slot="dropdown-menu-viewport"]::-webkit-scrollbar-thumb {
+	background: rgb(164 164 164 / calc(0.36 * var(--contrast-wash-gain, 1))) padding-box;
+}
+@supports selector(::-webkit-scrollbar) {
+	[data-slot="dropdown-menu-viewport"] {
+		scrollbar-width: auto;
+		scrollbar-color: auto;
+	}
+}
+
 /* Unlayered, so the global 8px rule cannot win. */
 .system-prompt-box {
 	scrollbar-width: thin;
@@ -5524,19 +5677,21 @@ html.force-reduced-motion .sidebar-section-drop-line {
 	margin-block: 10px;
 }
 
-/* Unlayered to beat the global scrollbar rule; each draws its own overlay thumb. */
+/* Unlayered to beat the global scrollbar rule. */
 .composer-model-list,
 .composer-run-settings,
 .composer-tab-strip,
 .chat-files-list,
-.workspace-picker-list {
+.workspace-picker-list,
+.edge-fade-scroll {
 	scrollbar-width: none;
 }
 .composer-model-list::-webkit-scrollbar,
 .composer-run-settings::-webkit-scrollbar,
 .composer-tab-strip::-webkit-scrollbar,
 .chat-files-list::-webkit-scrollbar,
-.workspace-picker-list::-webkit-scrollbar {
+.workspace-picker-list::-webkit-scrollbar,
+.edge-fade-scroll::-webkit-scrollbar {
 	display: none;
 }
 .composer-row-menu[data-slot] {
@@ -5940,11 +6095,77 @@ html.dark .translate-page .hub-tab-toggle-pill {
 }
 
 .media-lightbox-overlay {
-	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 7%) 64%, transparent);
+	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 8%) 88%, transparent);
+	backdrop-filter: blur(1.5px);
 }
 
 .dark .media-lightbox-overlay {
-	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 45%) 78%, transparent);
+	background: color-mix(in oklab, color-mix(in oklab, var(--background), black 50%) 85%, transparent);
+	backdrop-filter: none;
+}
+
+body[data-edit-bar-open] [data-overlay-rail] {
+	visibility: hidden;
+}
+
+/* The viewer's edit bar reaches the corner where these cards sit; they would cover Send and Stop. */
+body[data-edit-bar-open] [data-overlay-rail] {
+	visibility: hidden;
+}
+
+.transparency-checker {
+	background: repeating-conic-gradient(rgb(128 128 128 / 0.22) 0% 25%, transparent 0% 50%) 0 0 / 20px 20px var(--card);
+}
+
+.edge-fade-scroll {
+	--fade-before: 0px;
+	--fade-after: 0px;
+	--fade-to: bottom;
+	--fade-mask: linear-gradient(
+		to var(--fade-to),
+		transparent var(--fade-start, 0px),
+		rgb(0 0 0 / 0.06) calc(var(--fade-start, 0px) + var(--fade-before) * 0.15),
+		rgb(0 0 0 / 0.22) calc(var(--fade-start, 0px) + var(--fade-before) * 0.3),
+		rgb(0 0 0 / 0.5) calc(var(--fade-start, 0px) + var(--fade-before) * 0.5),
+		rgb(0 0 0 / 0.78) calc(var(--fade-start, 0px) + var(--fade-before) * 0.7),
+		rgb(0 0 0 / 0.94) calc(var(--fade-start, 0px) + var(--fade-before) * 0.85),
+		#000 calc(var(--fade-start, 0px) + var(--fade-before)),
+		#000 calc(100% - var(--fade-after)),
+		rgb(0 0 0 / 0.94) calc(100% - var(--fade-after) * 0.85),
+		rgb(0 0 0 / 0.78) calc(100% - var(--fade-after) * 0.7),
+		rgb(0 0 0 / 0.5) calc(100% - var(--fade-after) * 0.5),
+		rgb(0 0 0 / 0.22) calc(100% - var(--fade-after) * 0.3),
+		rgb(0 0 0 / 0.06) calc(100% - var(--fade-after) * 0.15),
+		transparent
+	);
+}
+
+/* An empty fade would still draw its first pixel transparent. */
+.edge-fade-scroll[data-faded] {
+	-webkit-mask-image: var(--fade-mask);
+	mask-image: var(--fade-mask);
+}
+
+.media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 7%);
+	background: linear-gradient(
+		to var(--rail-scrim-to, right),
+		var(--rail-scrim) 45%,
+		color-mix(in oklab, var(--rail-scrim) 85%, transparent) 58%,
+		color-mix(in oklab, var(--rail-scrim) 50%, transparent) 73%,
+		color-mix(in oklab, var(--rail-scrim) 15%, transparent) 88%,
+		transparent
+	);
+}
+
+.dark .media-rail-scrim {
+	--rail-scrim: color-mix(in oklab, var(--background), black 45%);
+}
+
+@media (max-width: 639px) {
+	.media-rail-scrim {
+		--rail-scrim-to: top;
+	}
 }
 
 .browser-video-band {
@@ -6294,6 +6515,12 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	background-clip: padding-box;
 }
 
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
+:root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
+	border: 1px solid transparent;
+	background-clip: padding-box;
+}
+
 /* !important beats the Windows rule that restores scrollbar-width on every element. */
 [data-settings-main-scroll] {
 	scrollbar-width: none !important;
@@ -6456,13 +6683,9 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	top: calc(11px * var(--ui-space-scale, 1)) !important;
 	transform: none !important;
 	border-radius: 9999px !important;
-	background: var(--popover) !important;
+	background: transparent !important;
 	color: var(--popover-foreground) !important;
 	border-color: transparent !important;
-}
-
-.dark [data-sonner-toast][data-styled="true"] [data-close-button] {
-	background: var(--card) !important;
 }
 
 [data-sonner-toast][data-styled="true"] [data-close-button] svg {
@@ -7609,7 +7832,7 @@ html:not([data-chat-welcome]) :is([data-wallpaper-workspace], [data-chat-content
 :root { --wallpaper-composer-drop: 0 2px 10px -2px rgb(0 0 0 / 0.18); }
 .dark { --wallpaper-composer-drop: 0 4px 18px -4px rgb(0 0 0 / 0.55); }
 html[data-glass] { --wallpaper-composer-drop: 0 0 #0000; }
-html[data-composer-outline="on"] :is(.unsloth-composer-surface, .wallpaper-preview-composer) {
+html[data-composer-outline="on"] :is(.unsloth-composer-surface, .wallpaper-preview-composer, .toast-surface, :where([data-sonner-toast])) {
   --composer-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) var(--composer-outline), transparent) !important;
 }
 html[data-composer-outline="on"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .unsloth-composer-surface,
@@ -7867,6 +8090,9 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+}
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block-header"] {
+  background: var(--glass-composer-fill);
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,
@@ -8629,6 +8855,9 @@ html[data-glass][data-glass-menus][data-glass-plain]:not(.dark) :is([data-slot$=
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .665), inset 0 -1px 0 color-mix(in srgb, var(--foreground) 8%, transparent), var(--glass-lift, 0 0 #0000) !important;
 }
 }
+html[data-flow-open] .toast-surface {
+  display: none;
+}
 /* !important because Sonner injects its base rules at runtime. */
 html[data-glass][data-glass-menus] :is([data-sonner-toast][data-styled="true"], .toast-surface, .glass-card) {
   --accent: var(--glass-hover);
@@ -8702,9 +8931,9 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* Spell classes out, not [class*=] ancestors (class-attribute-ancestors.test.ts). */
-html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
-html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
+/* A lit row shell and its button would stack two translucent pills. List ancestor classes in :is(), not [class*=] (class-attribute-ancestors.test.ts). */
+html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
+html[data-glass] :is(.hover\:bg-sidebar-accent, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;
 }
 
@@ -9045,6 +9274,13 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   mask-position: 0 0, right;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
+}
+/* Centres the turn rail in the part of the panel above the mask's fade. */
+.character-novel-dialogue .aui-turn-navigator-anchor {
+  top: calc(50% - (var(--thread-header-offset, 1rem) + var(--novel-dock)) / 2);
+}
+.character-novel-dialogue .aui-turn-navigator-gutter {
+  height: var(--novel-dock);
 }
 .character-novel-dialogue .thread-bottom-fade {
   display: none;
@@ -9982,3 +10218,13 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 @media (prefers-reduced-motion: reduce) {
 	:root [data-slot="sidebar-inner"]::before { animation: none; }
 }
+
+/* A late line moves the buttons; a click for Cancel must not land on Delete, even with reduced motion. */
+[data-slot="alert-dialog-content"] .late-line-shield::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+	animation: late-line-shield 0.6s forwards !important;
+}
+@keyframes late-line-shield { to { visibility: hidden; } }

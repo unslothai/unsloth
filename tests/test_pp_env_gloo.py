@@ -140,8 +140,11 @@ def _case_units(rank, world, tmp):
     layout(UNSLOTH_PP_SIZE = 2, WORLD_SIZE = 2)
     wrapped = tp_env.tensor_parallel_env_load(loader)
     out["refuse_vllm"] = _raised(lambda: wrapped("m", fast_inference = True))
-    out["refuse_full_ft"] = _raised(lambda: wrapped("m", False, full_finetuning = True))
+    layout(UNSLOTH_PP_SIZE = 2, UNSLOTH_FSDP2 = 1, WORLD_SIZE = 4)
+    sharded = tp_env.tensor_parallel_env_load(loader)
+    out["refuse_full_ft"] = _raised(lambda: sharded("m", False, full_finetuning = True))
     out["refused_before_load"] = calls == []
+    layout(UNSLOTH_PP_SIZE = 2, WORLD_SIZE = 2)
 
     import transformers
 
@@ -973,14 +976,8 @@ def test_pp_env_interleaved1f1b_with_ddp_replicas_matches_one_process():
 
 
 @pytest.fixture
-def checkout_unsloth():
-    """Restore sys.modules, or later tests lose their stub-loaded unsloth modules."""
-    saved = {n: m for n, m in sys.modules.items() if n == "unsloth" or n.startswith("unsloth.")}
+def checkout_unsloth(own_unsloth_import):
     _import_checkout_unsloth()
-    yield
-    for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
-        del sys.modules[name]
-    sys.modules.update(saved)
 
 
 def test_pp_default_schedule_plan(checkout_unsloth):

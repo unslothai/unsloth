@@ -74,7 +74,7 @@ def test_the_reported_launch_becomes_one_slot_with_no_unified_cache():
 
 
 def test_a_parallel_surviving_in_the_extras_tail_is_rewritten_too():
-    """llama.cpp is last-wins and extras are appended after Unsloth's flags."""
+    """llama.cpp is last-wins; extras follow Unsloth's flags."""
     cmd = ["llama-server", "--parallel", "4", "--kv-unified", "-np", "8"]
 
     out = LlamaCppBackend._with_single_sequence(cmd)
@@ -105,7 +105,7 @@ def test_every_alias_of_the_slot_count_is_rewritten():
 
 
 def test_a_valueless_slot_flag_does_not_swallow_the_next_flag():
-    """Eating the token after a valueless flag would delete --kv-unified."""
+    """Eating a valueless flag's next token would delete --kv-unified."""
     out = LlamaCppBackend._with_single_sequence(["llama-server", "--parallel", "--kv-unified"])
 
     assert out == ["llama-server", "--parallel", "1"]
@@ -123,7 +123,7 @@ def test_a_slot_count_is_added_when_the_command_carried_none():
 
 
 def test_the_inherited_environment_is_dropped_so_it_cannot_undo_the_retry():
-    """llama.cpp applies its environment before parsing argv."""
+    """llama.cpp applies env before argv parsing."""
     env = {"LLAMA_ARG_KV_UNIFIED": "1", "LLAMA_ARG_N_PARALLEL": "4", "PATH": "/usr/bin"}
 
     assert LlamaCppBackend._drop_env_single_sequence(env) is True
@@ -157,12 +157,18 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
-        if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
-            # The #23953 plan revert is not a --fit rung.
+        if others[0] in ("_grow_plain", "_grow_plain or _lend_now") and all(
+            t.startswith("not ") for t in others[1:]
+        ):
+            # The #23953 plan revert is not a --fit rung, also when it leaves some crashes out.
             plan_reverts.append(node.lineno)
             continue
-        if any("_FIT_REFUSED_LOAD_MARKER" in t for t in others):
-            # Runs only when llama.cpp said that it did not load the model for want of room (#26803).
+        if others == ["_inkling_8gb", "not label", "not _spawn_attempt"]:
+            # Hands the crash to the former launch, whose own rungs then judge it.
+            assert "raise _InklingMaskPlan(_crash)" in src
+            continue
+        if any(t.startswith("any(") and "_FIT_REFUSED_LOAD_MARKER" in t for t in others):
+            # Only when llama.cpp refused to load for want of room (#26803, #28200): it never says so here.
             own_refusal.append(node.lineno)
         elif "not _capability_crash" in terms:
             full.append(node.lineno)
@@ -172,7 +178,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
             ungated.append((node.lineno, terms))
     assert ungated == []
     assert len(plan_reverts) <= 1
-    assert len(own_refusal) <= 1
+    assert own_refusal
     assert len(narrow) == 1
     assert len(full) >= 4
 

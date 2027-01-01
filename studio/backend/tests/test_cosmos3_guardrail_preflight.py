@@ -152,7 +152,9 @@ def test_begin_load_refuses_before_the_worker_downloads(guardrail, monkeypatch):
 
     calls, state = guardrail
     state["raise"] = _http_error("GatedRepoError", 403)
-    fam = types.SimpleNamespace(name = "cosmos3-nano")
+    fam = types.SimpleNamespace(
+        name = "cosmos3-nano", pipeline_class = "Cosmos3OmniPipeline", modular_workflow = None
+    )
     monkeypatch.setattr(VideoBackend, "validate_load_request", lambda self, *a, **k: fam)
     started = []
     monkeypatch.setattr(VideoBackend, "_run_load", lambda self, **kwargs: started.append(kwargs))
@@ -186,6 +188,34 @@ def test_the_load_route_checks_before_evicting(guardrail):
     )
 
 
+@pytest.mark.parametrize("by_user, local, cache_only", [(1, 0, 0), (1, 1, 1), (0, 0, 1)])
+def test_a_video_load_from_the_cache_checks_from_the_cache(monkeypatch, by_user, local, cache_only):
+    import asyncio
+
+    from core.inference import diffusion_compat, video
+    from models.inference import VideoLoadRequest
+    from routes import video as video_routes
+
+    seen = []
+
+    def speech(_repo, _file, _token, allow_network):
+        seen.append(not allow_network)
+
+    def guardrail(_fam, _kind, _repo, _token, local_files_only):
+        seen.append(local_files_only)
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(diffusion_compat, "assert_pick_is_not_speech", speech)
+    monkeypatch.setattr(video, "refuse_without_guardrail_access", guardrail)
+    monkeypatch.setattr(video, "assert_video_precision_available", lambda *_a, **_k: None)
+    request = VideoLoadRequest(model_path = NANO, model_kind = "pipeline", local_files_only = bool(local))
+    with pytest.raises(Exception, match = "stop here"):
+        asyncio.run(
+            video_routes.load_video_model_gated(request, "user", user_initiated = bool(by_user))
+        )
+    assert seen == [bool(cache_only)] * 2
+
+
 def test_the_download_plan_route_checks_before_staging(guardrail):
     """The picker stages /video/download-plan before /video/load, so the plan route must refuse first."""
     import inspect
@@ -194,7 +224,7 @@ def test_the_download_plan_route_checks_before_staging(guardrail):
 
     source = inspect.getsource(video_routes.video_download_plan)
     check = source.index("refuse_without_guardrail_access,\n")
-    assert check < source.index("backend.download_plan")
+    assert check < source.index("_plan_video_files")
 
 
 def test_turned_on_the_checker_covers_edge_too(guardrail):

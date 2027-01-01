@@ -334,7 +334,7 @@ test("readiness status passes the queue's abort signal to authFetch", () => {
   );
   assert.match(
     hookSource,
-    /queue\.run\(silent, async \(attempt, signal\)[\s\S]*?fetchSttStatus\(undefined, targetModel, signal\)/,
+    /queue\.run\(silent, async \(attempt, signal\)[\s\S]*?fetchSttStatus\(\s*undefined,\s*targetModel,\s*signal,/,
   );
 });
 
@@ -479,7 +479,7 @@ test("picker launch snapshots before the native input opens", () => {
   );
 });
 
-test("Compare queue setup preserves an upload until a queued send is accepted", () => {
+test("Compare can run a list without consuming the draft or its attachments", () => {
   const advanceQueueStart = sharedComposerSource.indexOf(
     "function advanceQueue() {",
   );
@@ -487,10 +487,8 @@ test("Compare queue setup preserves an upload until a queued send is accepted", 
     advanceQueueStart,
     sharedComposerSource.indexOf("\n  }", advanceQueueStart) + 4,
   );
-  assert.match(
-    advanceQueue,
-    /setCurrentText\(next\);\s*setTimeout\(\(\) => \{ sendRef\.current\?\.\(\); \}, 100\);/,
-  );
+  assert.match(advanceQueue, /schedulePrompt\(nextIndex\);/);
+  assert.doesNotMatch(advanceQueue, /setCurrentText/);
   assert.doesNotMatch(advanceQueue, /audioUpload\.cancel\(\)/);
 
   assert.match(sharedComposerSource, /onRunList=\{runPromptList\}/);
@@ -503,25 +501,22 @@ test("Compare queue setup preserves an upload until a queued send is accepted", 
   const incompleteModelGuard = runList.indexOf(
     "if (hasCompareHandles && !isGeneralizedCompare)",
   );
-  const replace = runList.indexOf("setCurrentText(filtered[0])");
-  assert.ok(incompleteModelGuard >= 0 && incompleteModelGuard < replace);
+  const schedule = runList.indexOf("schedulePrompt(0)");
+  assert.ok(incompleteModelGuard >= 0 && incompleteModelGuard < schedule);
+  assert.doesNotMatch(runList, /setCurrentText|removeAttachmentBeforeList/);
   assert.doesNotMatch(runList, /audioUpload\.cancel\(\)/);
 });
 
 test("Compare cancels uploads only after a send reaches an accepted effect", () => {
-  const sendStart = sharedComposerSource.indexOf("async function send() {");
+  const sendStart = sharedComposerSource.indexOf("async function send(queuedPrompt");
   const send = sharedComposerSource.slice(
     sendStart,
     sharedComposerSource.indexOf("sendRef.current = send", sendStart),
   );
   const cancellations = [...send.matchAll(/audioUpload\.cancel\(\)/g)];
-  assert.equal(cancellations.length, 2);
-  for (const cancellation of cancellations) {
-    assert.match(
-      send.slice(cancellation.index, cancellation.index + 100),
-      /audioUpload\.cancel\(\);\s*clearSubmittedDraft\(\);/,
-    );
-  }
+  assert.equal(cancellations.length, 1);
+  assert.match(send, /if \(queued\) return;\s*audioUpload\.cancel\(\);/);
+  assert.equal([...send.matchAll(/clearSubmittedDraft\(\);/g)].length, 2);
   assert.doesNotMatch(
     send.slice(0, send.indexOf("if (isGeneralizedCompare)")),
     /audioUpload\.cancel\(\)/,
@@ -723,7 +718,7 @@ for (const [what, threadId, remoteId, dropped] of [
 test("the composer drops the held send of a new chat only, and Temporary chat does not stop a recording", () => {
   assert.match(threadSource, /onRecordingLost: draftEmpty \? cancelHeldSend : undefined,/);
   assert.match(threadSource, /const cancelHeldSend = useCallback\(\(\) => cancelQueuedSendRef\.current\?\.\(\), \[\]\);/);
-  assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: composerIdentity,/);
+  assert.match(threadSource, /useChatAudioUpload\(\{\s*owner: draftEmpty && !inSideChat \? `\$\{composerIdentity\}:\$\{draftEpoch\}` : composerIdentity,/);
   assert.match(
     threadSource,
     /useDraftReplaced\(\s*\{ thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty \},\s*cancelQueuedSend,/,

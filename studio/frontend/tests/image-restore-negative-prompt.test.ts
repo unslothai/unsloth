@@ -9,10 +9,17 @@ import { enhanceRestoreFor } from "../src/features/images/lib/prompt-enhance.ts"
 import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-options.ts";
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
 import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/lib/fast-cfg.ts";
+import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
+import { controlnetFromRecipe } from "../src/features/images/lib/controlnet-record.ts";
+import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
+import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import * as workflows from "../src/features/images/workflows.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { negativeFromRecord } from "../src/lib/negative-prompt-choice.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
-function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null) {
+function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
   const source = readSrc("features/images/images-page.tsx");
   const tree = ts.createSourceFile(
     "images-page.tsx",
@@ -42,9 +49,15 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
   const known: Record<string, unknown> = {
     useCallback: (fn: unknown) => fn,
     negativeCapable,
-    sizeLimits: { maxSide: 2048 },
+    negativeFromRecord,
+    hiresRecordUsedNegative: () => false,
+    sizeLimits: DEFAULT_SIZE_LIMITS,
     MIN_DIM: 256,
-    restorableSize: (width: number, height: number) => ({ width, height }),
+    recipeForm,
+    controlnetFromRecipe,
+    fullRecipeOf,
+    lorasFromRecipe,
+    sourceEpoch: { current: 0 },
     matchAspect: () => ({ key: "1:1", portrait: false }),
     restoreInputsNote: () => null,
     CONDITIONED_WORKFLOW_INPUTS: {},
@@ -59,6 +72,12 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     detailerNotApplied,
     fastCfgEndFromRecipe,
     fastCfgNotApplied,
+    externalModelId,
+    status: undefined,
+    recipeModelToReload,
+    restoredFrom: { current: null },
+    usedPrompts: (state.usedPrompts = { current: {} }),
+    offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
     isWorkflowEnabled,
@@ -97,7 +116,16 @@ test("restoring an image keeps its negative prompt while a model that ignores on
     height: 1024,
     workflow: "create",
   });
-  assert.equal(state.setNegativePrompt, "blurry, text");
+  assert.equal(state.setNegativeChoice, "blurry, text");
+});
+
+test("a guided picture without a recorded text restores an empty field, not the model's own text", () => {
+  const image = { prompt: "a lighthouse", steps: 30, seed: 7, width: 1024, height: 1024, workflow: "create" };
+  const { restore, state } = restoreSettingsWith(true);
+  restore({ ...image, guidance: 5 });
+  assert.equal(state.setNegativeChoice, "");
+  restore({ ...image, guidance: 1 });
+  assert.equal(state.setNegativeChoice, null);
 });
 
 test("restoring an enhanced FLUX.3 image sets the Enhance prompt toggle from its outcome", () => {
@@ -143,6 +171,7 @@ test("restoring an image-input recipe reopens its own tab and leaves the Create 
     restore({ prompt: "a fox", guidance: 5, steps: 20, seed: 7, width: 1024, height: 1024, workflow, strength: 0.4 });
     assert.equal(state.setWorkflow, tab, workflow);
     assert.deepEqual(state.setPromptFor, [tab, "a fox"], workflow);
+    assert.deepEqual(state.usedPrompts, { current: { [tab]: "a fox" } }, workflow);
   }
 });
 
@@ -153,8 +182,43 @@ test("restoring a recipe whose tab the loaded model lacks applies nothing and wa
   assert.match(String(lacking.state.toastWarning), /Inpaint, which the loaded model cannot run/);
   for (const key of ["setWorkflow", "setPromptFor", "setSeed", "setSteps", "toastSuccess"])
     assert.equal(key in lacking.state, false, key);
+  const onProvider = restoreSettingsWith(true, ["create", "edit"], "external::p1::gpt-image");
+  assert.equal(onProvider.restore(image), true);
+  assert.equal(onProvider.state.setExternalModelId, null);
   const capable = restoreSettingsWith(true, ["create", "inpaint"]);
   assert.equal(capable.restore(image), true);
   assert.equal(capable.state.setWorkflow, "inpaint");
   assert.ok(capable.state.toastSuccess);
+});
+
+test("restoring a Create picture leaves the pictures waiting on the other tools", () => {
+  const picture = { prompt: "a cat", guidance: 5, steps: 30, seed: 7, width: 1024, height: 1024 };
+  const create = restoreSettingsWith(true);
+  create.restore({ ...picture, workflow: "create", controlnet: "qwen-union:depth:0.4" });
+  assert.equal("handleInitChange" in create.state, false);
+  assert.equal("setReferenceImages" in create.state, false);
+  assert.equal("setLocalizedLayer" in create.state, false);
+  assert.equal(create.state.setDraftFirst, false);
+  assert.deepEqual(
+    [create.state.setControlnetId, create.state.setControlType, create.state.setControlStrength],
+    ["qwen-union", "depth", 0.4],
+  );
+
+  const edit = restoreSettingsWith(true);
+  edit.restore({ ...picture, workflow: "edit", reference_image_count: 1 });
+  assert.equal(edit.state.handleInitChange, null);
+  assert.deepEqual(edit.state.setReferenceImages, [""]);
+});
+
+test("a restored draft takes the full size back, a variation keeps the size it was made at", () => {
+  const draft = {
+    prompt: "a cat", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "create",
+    draft: { width: 1024, height: 1024, steps: 28 },
+  };
+  const restored = restoreSettingsWith(true);
+  restored.restore(draft);
+  assert.deepEqual([restored.state.setWidth, restored.state.setSteps, restored.state.setDraftFirst], [1024, 28, true]);
+  const varied = restoreSettingsWith(true);
+  varied.restore(draft, true, "vary");
+  assert.deepEqual([varied.state.setWidth, varied.state.setSteps, "setDraftFirst" in varied.state], [768, 14, false]);
 });

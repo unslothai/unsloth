@@ -117,6 +117,44 @@ def _qwen3_5_config(layers):
     )
 
 
+def _qwen3_5_moe_config(layers):
+    from transformers import Qwen3_5MoeConfig
+
+    config = _qwen3_5_config(layers).to_dict()
+    text = config["text_config"]
+    for part in (config, text, config["vision_config"]):
+        part.pop("model_type", None)
+    text.pop("intermediate_size")
+    text.update(num_experts = 4, num_experts_per_tok = 2, moe_intermediate_size = 32)
+    text.update(shared_expert_intermediate_size = 32, router_aux_loss_coef = 0.0)
+    config.pop("architectures", None)
+    return Qwen3_5MoeConfig(**config)
+
+
+def widen(config, hidden_size = 256):
+    """4-bit blocks hold 64 weights: with these widths every expert row, and every split of a Linear, is whole blocks."""
+    text = config.get_text_config()
+    times = hidden_size // text.hidden_size
+    for name in (
+        "hidden_size",
+        "intermediate_size",
+        "moe_intermediate_size",
+        "shared_expert_intermediate_size",
+        "num_attention_heads",
+        "num_key_value_heads",
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+    ):
+        value = getattr(text, name, None)
+        if isinstance(value, int) and value > 1:
+            setattr(text, name, value * times)
+    if getattr(text, "ple_embed_dim", None):
+        text.ple_embed_dim = text.hidden_size
+    if hasattr(config.vision_config, "out_hidden_size"):
+        config.vision_config.out_hidden_size = text.hidden_size
+    return config
+
+
 def _qwen4_config(layers, name):
     """An n-gram table layer first, then linear attention and one attention layer whose indexer budget is 8 tokens."""
     import transformers
@@ -275,6 +313,7 @@ def config_for(arch, layers = 4):
     return {
         "gemma3": _gemma3_config,
         "qwen3_5": _qwen3_5_config,
+        "qwen3_5_moe": _qwen3_5_moe_config,
         "gemma4_unified": _gemma4_unified_config,
         "muse_glimmer": _muse_glimmer_config,
         "qwen3_vl": _qwen3_vl_config,
@@ -288,11 +327,14 @@ def build(
     lora = True,
     target_modules = "all-linear",
     causal_lm = False,
+    wide = False,
 ):
     """Linear weights at std 1 / sqrt(fan in): at 0.02 Gemma 4's RMSNorms blow fp32 rounding up to O(1) grads."""
     from transformers import AutoModelForCausalLM, AutoModelForImageTextToText
 
     config = config_for(arch, layers)
+    if wide:
+        widen(config)
     if causal_lm:
         config = config.get_text_config()
     config._attn_implementation = "eager"

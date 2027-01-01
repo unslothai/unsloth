@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import math
 import os
+import sys
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from functools import wraps
+from typing import Any, Iterator, Optional, Sequence
 
 LOCALIZED_EDIT_MODES = ("annotate", "paint", "mask")
 
@@ -79,13 +83,20 @@ def check_output_size(fam: Any, width: int, height: int) -> None:
         )
 
 
-def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -> tuple[int, int]:
+def match_source_size(
+    fam: Any,
+    source_size: tuple[int, int],
+    resolution: int,
+    *,
+    own_edit_size: bool = True,
+) -> tuple[int, int]:
     """MiniMax-H3-Image uses the reference edit workflow's size, not the target area."""
     multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
     max_side = int(getattr(fam, "max_output_side", 2048) or 2048)
     max_pixels = int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048)
     sw, sh = source_size
-    if getattr(fam, "name", None) == "minimax-h3-image" and sw > 0 and sh > 0:
+    h3 = getattr(fam, "name", None) == "minimax-h3-image"
+    if own_edit_size and h3 and sw > 0 and sh > 0:
         from .diffusion_minimax_h3_image import reference_edit_size
 
         w, h = reference_edit_size(int(sw), int(sh))
@@ -111,6 +122,63 @@ def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -
     return w, h
 
 
+# About the pixels of the 1024x1024 square that a reference run without a size used to render.
+REFERENCE_OUTPUT_SIDE = 1024
+
+
+def reference_output_size(
+    fam: Any,
+    source_size: tuple[int, int],
+    device: Optional[str] = None,
+) -> tuple[int, int]:
+    """A reference run without a size: the photo's shape at about 1 MP, never the family's larger edit size."""
+    side = edit_start_side(getattr(fam, "name", None), device)
+    return match_source_size(fam, source_size, side, own_edit_size = False)
+
+
+def off_by_rounding(
+    source: tuple,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> bool:
+    """The size is the source's shape at some scale, off by the grid alone. Far from square, rounding also moves the
+    area, so the scale by area can be more than a step off."""
+    sw, sh = source
+    scale = math.sqrt(width * height / float(sw * sh))
+    if max(abs(sw * scale - width), abs(sh * scale - height)) <= multiple:
+        return True
+    half = multiple / 2
+    least = max((width - half) / sw, (height - half) / sh)
+    return least <= min((width + half) / sw, (height + half) / sh)
+
+
+def fitted_photo_size(
+    source: tuple[int, int],
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> tuple[int, int]:
+    """The output's size for a photo of its shape, else the photo's own shape at the output's area."""
+    sw, sh = source
+    if not off_by_rounding(source, width, height, multiple):
+        scale = math.sqrt(width * height / float(sw * sh))
+        w, h = (max(multiple, round(side * scale / multiple) * multiple) for side in (sw, sh))
+        return w, h
+    return int(width), int(height)
+
+
+def fit_photo_to_output(
+    image: Any,
+    width: int,
+    height: int,
+    multiple: int = 16,
+) -> Any:
+    from PIL import Image, ImageOps
+    size = fitted_photo_size(image.size, width, height, multiple)
+    return image if image.size == size else ImageOps.fit(image, size, Image.LANCZOS)
+
+
 def omitted_txt2img_size(family_name: Optional[str]) -> Optional[tuple[int, int]]:
     if family_name == "minimax-h3-image":
         from .diffusion_minimax_h3_image import H3_IMAGE_DEFAULT_SIZE
@@ -132,6 +200,19 @@ def cpu_start_size(family_name: Optional[str], device: Optional[str]) -> Optiona
     if (os.environ.get(CPU_START_SIZE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
     return {"width": _CPU_START_SIDE, "height": _CPU_START_SIDE}
+
+
+# Families whose 512 px edits were looked at and follow the instruction.
+_CPU_SMALL_EDIT_FAMILIES = frozenset({"flux.3-klein", "qwen-image-2.1"})
+
+
+def _small_edit_side(family_name: Optional[str], device: Optional[str]) -> Optional[int]:
+    small = cpu_start_size(family_name, device)
+    return small["width"] if small and family_name in _CPU_SMALL_EDIT_FAMILIES else None
+
+
+def edit_start_side(family_name: Optional[str], device: Optional[str]) -> int:
+    return _small_edit_side(family_name, device) or REFERENCE_OUTPUT_SIDE
 
 
 def default_txt2img_size(status: dict) -> Optional[tuple[int, int]]:
@@ -272,15 +353,94 @@ def decode_condition_images(
 EDIT_EXTRA_IMAGE_AREA = 1024 * 1024
 
 
+QWEN_EDIT_REFERENCE_MATCH_ENV = "UNSLOTH_DIFFUSION_QWEN_EDIT_REFERENCE_MATCH"
+_QWEN_EDIT_GRID = 32
+
+
+def qwen_edit_reads_at_output(fam: Any, source: Any, width: Any, height: Any) -> bool:
+    """Only for an output below 1 MP and a photo of its shape; larger outputs keep the pipeline's 1 MP."""
+    value = (os.environ.get(QWEN_EDIT_REFERENCE_MATCH_ENV) or "").strip().lower()
+    if value in ("0", "off", "false", "no") or not source or not width or not height:
+        return False
+    if getattr(fam, "pipeline_class", None) != "QwenImageEditPlusPipeline":
+        return False
+    size = (int(width), int(height))
+    if size[0] * size[1] >= 1024 * 1024:
+        return False
+    if fitted_photo_size(source, *size, _QWEN_EDIT_GRID) != size:
+        return False
+    # A default output can lie a little below 1 MP; the pipeline already reads the photo at that size.
+    return size != match_source_size(fam, source, 1024)
+
+
+def qwen_edit_photo(photo: Any, width: int, height: int) -> Any:
+    """A photo of exactly the output's shape is left to the pipeline: the text encoder keeps its detail."""
+    if photo.width * height == photo.height * width:
+        return photo
+    return fit_photo_to_output(photo, width, height, _QWEN_EDIT_GRID)
+
+
+_QWEN_EDIT_CALL = threading.local()
+_QWEN_EDIT_WRAP_LOCK = threading.Lock()
+
+
+def _wrap_calculate_dimensions(module: Any) -> None:
+    """Installed once and kept: removing it per call would let two overlapping edits undo each other's."""
+    with _QWEN_EDIT_WRAP_LOCK:
+        stock = module.calculate_dimensions
+        if getattr(stock, "_unsloth_photo_size", False):
+            return
+        areas = (module.CONDITION_IMAGE_SIZE, module.VAE_IMAGE_SIZE)
+
+        @wraps(stock)
+        def calculate_dimensions(target_area, ratio):
+            call = getattr(_QWEN_EDIT_CALL, "value", None)
+            if call is not None:
+                size, seen = call
+                seen.append((target_area, ratio))
+                # Upstream order: output, then text encoder and VAE per photo. Any other order stays stock.
+                if len(seen) == 3 and seen[0][0] != areas[0]:
+                    if seen[1:] == [(area, ratio) for area in areas]:
+                        return size
+            return stock(target_area, ratio)
+
+        calculate_dimensions._unsloth_photo_size = True
+        module.calculate_dimensions = calculate_dimensions
+
+
+@contextmanager
+def qwen_edit_first_photo_size(pipe: Any, size: Optional[tuple[int, int]]) -> Iterator[None]:
+    """QwenImageEditPlus reads every photo at 1 MP; at another output size the scene comes back zoomed."""
+    module = sys.modules.get(type(pipe).__module__)
+    names = ("calculate_dimensions", "CONDITION_IMAGE_SIZE", "VAE_IMAGE_SIZE")
+    if size is None or not all(hasattr(module, name) for name in names):
+        yield
+        return
+    _wrap_calculate_dimensions(module)
+    before = getattr(_QWEN_EDIT_CALL, "value", None)
+    _QWEN_EDIT_CALL.value = (size, [])
+    try:
+        yield
+    finally:
+        _QWEN_EDIT_CALL.value = before
+
+
 def edit_takes_extra_images(fam: Any) -> bool:
     return (
         bool(getattr(fam, "edit", False)) and int(getattr(fam, "max_condition_images", 4) or 4) > 1
     )
 
 
-def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, Any]:
+def conditioning_capabilities(
+    fam: Any,
+    workflows: Sequence[str],
+    device: Optional[str] = None,
+) -> dict[str, Any]:
     localized = bool(getattr(fam, "unified_edit", False)) and "edit" in workflows
-    unified = localized or (bool(getattr(fam, "reference_edit", False)) and "edit" in workflows)
+    unified = localized or (
+        bool(getattr(fam, "reference_edit", False) or getattr(fam, "edit_output_size", False))
+        and "edit" in workflows
+    )
     return {
         "max_condition_images": min(
             MAX_REQUEST_IMAGES, int(getattr(fam, "max_condition_images", 4) or 4)
@@ -290,8 +450,11 @@ def conditioning_capabilities(fam: Any, workflows: Sequence[str]) -> dict[str, A
         "max_output_side": int(getattr(fam, "max_output_side", 2048) or 2048),
         "max_output_pixels": int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048),
         "reference_resolutions": list(getattr(fam, "reference_resolutions", ()) or ()),
-        "edit_output_resolution": getattr(fam, "edit_output_resolution", None),
+        "edit_output_resolution": _small_edit_side(getattr(fam, "name", None), device)
+        or getattr(fam, "edit_output_resolution", None),
         "unified_edit": unified,
         "multi_image_edit": edit_takes_extra_images(fam) and "edit" in workflows,
         "localized_edit_modes": list(LOCALIZED_EDIT_MODES) if localized else [],
+        "restores_unchanged_areas": bool(getattr(fam, "restores_unchanged_areas", False))
+        and "edit" in workflows,
     }

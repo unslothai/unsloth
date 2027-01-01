@@ -77,7 +77,7 @@ def test_the_shell_guards():
         "if (event.source !== parent) return;",
         "event.source === page.contentWindow",
         'if (data && data.type === "unsloth:browser-command") page.contentWindow.postMessage(data, "*");',
-        "page.srcdoc = inject(data.html, base + script)",
+        "page.srcdoc = inject(blocking ? blocking.clean(data.html) : data.html, base + script)",
         'if (raw.startsWith("#"))',
         "navigator.userActivation?.isActive !== false",
         "if (title === lastTitle) return;",
@@ -139,7 +139,7 @@ def test_the_shell_counts_the_pages_requests_and_maps_srcdoc_paths():
     )
     for guard in (
         "return nativeFetch(input, init).finally(done);",
-        "/^(?:about:)?srcdoc(?=[?#]|$)/",
+        r"/^(?:about:(?:\/\/)?)?srcdoc(?=[?#]|$)/",
         "/^\\/?cdoc(?=[?#]|$)/",
         # Back to Next.js's first route would otherwise route to /cdoc and crash the page.
         "if (state?.__N && state.as === raw) state = { ...state, as: path };",

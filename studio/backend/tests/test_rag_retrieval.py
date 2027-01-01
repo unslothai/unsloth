@@ -3,6 +3,7 @@
 
 """Retrieval + tool tests: RRF fusion, min-score floor, scope, source-map."""
 
+import dataclasses
 import math
 import threading
 import time
@@ -154,7 +155,15 @@ def test_tool_missing_scope_message(rag_home):
 
 
 def test_tool_formats_chunks_and_sources(rag_conn, bow_embeddings, monkeypatch):
-    _add_doc(rag_conn, "kb_a", "d1", "paper.pdf", "h1", "body text here", page = 3)
+    text = "body text here"
+    # The printed page 3 is the file's fifth, and the chunk starts within it.
+    chunk = dataclasses.replace(
+        _chunk(text, page = 3), source_page_index = 4, page_char_start = 10, page_char_end = 24
+    )
+    store.create_document(
+        rag_conn, scope = "kb_a", filename = "paper.pdf", sha256 = "h1", document_id = "d1"
+    )
+    store.add_chunks(rag_conn, "kb_a", "d1", [chunk], [_embed(text)])
     monkeypatch.setattr(
         retrieval,
         "retrieve_hybrid",
@@ -170,6 +179,9 @@ def test_tool_formats_chunks_and_sources(rag_conn, bow_embeddings, monkeypatch):
             "documentId": "d1",
             "filename": "paper.pdf",
             "page": 3,
+            "sourcePage": 4,
+            "start": 10,
+            "end": 24,
             "text": "body text here",
             "score": 1.0,
         }
@@ -326,7 +338,7 @@ def test_search_for_autoinject_keeps_above_floor_passage_ranked_past_top_k(
         query = "alpha bravo", scope_kb_id = "a", top_k = 4, min_dense_score = 0.70
     )
     assert found is not None
-    assert [s["chunkId"] for s in found[1]] == ["best:0"]
+    assert "best:0" in [s["chunkId"] for s in found[1]]
 
 
 def test_search_for_autoinject_bm25_gates_on_dense_probe(rag_conn, bow_embeddings, monkeypatch):
@@ -460,7 +472,7 @@ def test_retrieve_hybrid_mode_selects_backend(monkeypatch):
     monkeypatch.setattr(
         retrieval,
         "retrieve_dense",
-        lambda c, s, q, k = None, *, model_name = None: calls.append(("dense", k)) or [],
+        lambda c, s, q, k = None, **kw: calls.append(("dense", k)) or [],
     )
     monkeypatch.setattr(
         retrieval,

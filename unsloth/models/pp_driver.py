@@ -16,6 +16,7 @@ import weakref
 import torch
 
 from . import _decode_graphs
+from ._block_compile import pipeline_schedule_step, pipeline_step_begins, stages_replay_pairs
 
 _DRIVER = "_unsloth_pp_driver"
 # Trainer attributes a step fills in and a later log() / step on another rank reads.
@@ -24,6 +25,7 @@ _MIRRORED = (
     "_stored_metrics",
     "_logs",
     "_textual_logs",
+    "stats",  # online DPO
     "_total_train_tokens",
     "_step",
     "_current_train_step_time",
@@ -33,6 +35,8 @@ _DECODER_ATTRS = (
     "_has_no_labels",
     "_unsloth_keep_padding_mask",
     "_unsloth_allow_packed_overlength",
+    "_unsloth_rows_rounded_to",
+    "_unsloth_generate_columns",
 )
 # Restate the document bounds that packed_seq_lengths already gives.
 _PACKED_AGAIN = (
@@ -383,6 +387,8 @@ class PipelineDriver:
         self.stage, self.trainer = stage, weakref.ref(trainer)
         self.model, self.ctx, self.parts = stage.model, stage.ctx, stage.parts
         self.is_driver = stage.is_last
+        self.replays = stages_replay_pairs(trainer)
+        self.own_rows = stage.ctx.stage_forward is not None
         self.active = False
         self.depth = 0
         self.numbers = itertools.count()
@@ -412,6 +418,7 @@ class PipelineDriver:
             "backwards": 0,
             "decode_steps": 0,
             "fast_decode_steps": 0,
+            "relayouts": 0,
         }
         stage.__dict__["_unsloth_driver_stats"] = self.stats
         # Every rank must create all groups, in one order.
@@ -424,9 +431,10 @@ class PipelineDriver:
             if dist.get_rank() in ranks:
                 self.control = group
         self.driver_rank = stage._global_ranks[-1]
-        # Tensor parallel peers each run a driver: a driver's world is the replicas with its own shard.
         self.tp_group = None if stage.tp_mesh is None else stage.tp_mesh.get_group()
         shard = 0 if self.tp_group is None else dist.get_rank(self.tp_group)
+        if stage.cp is not None:
+            shard = shard * stage.cp.size + stage.cp.mesh.get_local_rank()
         placed = [None] * dist.get_world_size()
         dist.all_gather_object(placed, (self.driver_rank, shard))
         for index in range(max(at for _, at in placed) + 1):
@@ -537,6 +545,7 @@ class PipelineDriver:
         """Call on every rank: the driver runs `call()`, the others serve its model calls; all return its result."""
         if self.active:
             return call()
+        self.records.clear()  # a step that failed leaves its own
         trainer = self.trainer()
         if not self.is_driver:
             return self._serve(trainer)
@@ -548,7 +557,14 @@ class PipelineDriver:
                 result = call()
         except BaseException as error:
             if self.broken is None:  # else no stage listens
-                self._tell({"op": "error", "error": f"{type(error).__name__}: {error}"[:2000]})
+                self._tell(
+                    {
+                        "op": "error",
+                        "error": f"{type(error).__name__}: {error}"[:2000],
+                        "training": self.model.training,
+                        "adapters": self._adapters(),
+                    }
+                )
             raise
         self.records.clear()
         if trainer.__dict__.get("_unsloth_pending_metrics"):
@@ -598,6 +614,7 @@ class PipelineDriver:
                 self._drop(message["drop"])
                 self._generation(message["on"], message["plan_len"])
             elif op == "error":
+                self._set_state(message)  # it may have failed in the reference pass
                 raise RuntimeError(
                     f"Unsloth: pipeline parallel: the trainer step failed on rank {self.driver_rank} (the last "
                     f"stage, which computes the loss): {message['error']}"
@@ -651,6 +668,8 @@ class PipelineDriver:
         cache = next((c for c in cache if c is not None), None)
         use_cache = bool(kwargs.pop("use_cache", False)) and not torch.is_grad_enabled()
         embeds = kwargs.pop("inputs_embeds", None)
+        if embeds is not None and not embeds.shape[-1]:
+            embeds = None  # from _run_segments
         ids = kwargs.get("input_ids")
         if self.ctx.ple is not None:
             # A wrapper looks up its rank's layers only: every stage does it for its own, from the token ids.
@@ -662,6 +681,13 @@ class PipelineDriver:
                 "Unsloth: pipeline parallel takes input_ids or inputs_embeds, not both."
             )
         kwargs["input_ids"] = ids
+        if self.own_rows:
+            running = cache is not None and bool(getattr(cache, "length", 0))
+            if not (use_cache and (running or self._own_cache_takes(kwargs))):
+                cache, use_cache = None, False
+                segmented = self._run_segments(kwargs, want_hidden)
+                if segmented is not None:
+                    return segmented
         self.stage._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         odd = sorted(k for k, v in kwargs.items() if not _plain(v))
         if odd:
@@ -683,6 +709,15 @@ class PipelineDriver:
             cache = None
         if use_cache and cache is None:
             cache = pipeline_cache(self, next(self.numbers))
+        # Context parallel: rollouts run whole on every peer, all other forwards on this rank's shard of the rows.
+        cp = self.stage.cp if cache is None and not use_cache else None
+        whole, shard = ids.shape[1], None
+        if cp is not None:
+            with self._real_world():
+                kwargs, shard = cp.shard_decoder_batch(
+                    {k: v for k, v in kwargs.items() if k not in _PACKED_AGAIN}
+                )
+            ids = kwargs["input_ids"]
         rows, seq = ids.shape
         if cache is not None and cache.length and seq == 1:
             done = self._decode(cache, kwargs)
@@ -695,7 +730,11 @@ class PipelineDriver:
         if cache is not None and cache.length:
             cuts = cache.cuts
         else:
-            cuts = plan_cuts(kwargs, rows, seq, parts)
+            # A packed row's documents do not end where its shards do: it runs as one micro-batch.
+            packed = shard is not None and shard["packed"] is not None
+            cuts = None if packed else plan_cuts(kwargs, rows, seq, parts)
+            if self.stage.shared_experts and not use_cache:
+                cuts = self._agree_on_cuts(cuts, kwargs, rows, seq)
             if cache is not None:
                 cache.cuts = cuts = cuts if cuts is None or cuts[0] == "rows" else None
         decoder = self.parts.decoder
@@ -712,9 +751,12 @@ class PipelineDriver:
             "training": self.model.training,
             "adapters": self._adapters(),
             "autocast": self._autocast(),
-            "attrs": {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
+            # Always sent: a scoring scope takes this flag back, and a serving stage would keep it.
+            "attrs": {"_unsloth_allow_packed_overlength": False}
+            | {k: getattr(decoder, k) for k in _DECODER_ATTRS if hasattr(decoder, k)},
             "cache": None if cache is None else (cache.number, cache.length),
             "routers": routers,
+            "shard": _to(shard, "cpu"),
         }
         self._tell(message)
         self._drop(message["drop"])
@@ -740,6 +782,17 @@ class PipelineDriver:
             torch.cat(list(found[i::width]), dim = dim if i == 0 else 0) if count > 1 else found[i]
             for i in range(width)
         ]
+        if shard is not None:
+            from ..context_parallel import gather_sequence
+
+            with self._real_world():
+                joined = [
+                    gather_sequence(t if i == 0 else t.reshape(rows, seq, -1), cp)
+                    for i, t in enumerate(joined)
+                ]
+            if joined[0].shape[1] != whole:
+                joined = [t[:, :whole].clone() for t in joined]
+            joined[1:] = [t.reshape(rows * whole, -1) for t in joined[1:]]
         return self._output(
             outputs[0],
             joined[0],
@@ -748,6 +801,56 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _own_cache_takes(self, kwargs):
+        """DeepSeek-V4.1's cache holds rows that end together (left padding only)."""
+        from .deepseek_v41.decode_cache import cache_enabled
+
+        mask = kwargs.get("attention_mask")
+        if self.model.training or not cache_enabled() or kwargs.get("position_ids") is not None:
+            return False
+        if mask is None:
+            return True
+        mask = mask.bool()
+        return mask.dim() == 2 and not bool((mask[:, 1:] < mask[:, :-1]).any() | ~mask[:, -1].all())
+
+    def _run_segments(self, kwargs, want_hidden):
+        """Moves packed and left-padded sequences to right-padded rows of their own; None when the rows are plain."""
+        import sys
+
+        decoder, ids = self.parts.decoder, kwargs["input_ids"]
+        module = sys.modules[type(decoder).__module__]
+        mask, positions = kwargs.get("attention_mask"), kwargs.get("position_ids")
+        segments = module.sequence_segments(positions, mask, *ids.shape)
+        if segments is None:
+            segments = decoder._rows_to_widen(mask, *ids.shape)
+        if segments is None:
+            kwargs.pop("position_ids", None)  # 0, 1, 2, ...
+            return None
+        rest = {
+            k: v
+            for k, v in kwargs.items()
+            if k not in ("input_ids", "attention_mask", "position_ids")
+        }
+        self.stats["relayouts"] += 1
+        # The first stage embeds: here only the rows' shape and device count.
+        shape = ids.new_empty((*ids.shape, 0), dtype = self.stage.activation_dtype)
+        out = decoder._forward_segments(segments, ids, shape, want_hidden, **rest)
+        if out.hidden_states is not None:
+            out["hidden_states"] = _LastHiddenState(out.hidden_states)
+        return out
+
+    def _agree_on_cuts(self, cuts, kwargs, rows, seq):
+        """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
+        dist = _dist()
+        while True:
+            count = 1 if cuts is None else len(cuts[1])
+            both = torch.tensor([count, -count], dtype = torch.int64, device = self.stage.device)
+            dist.all_reduce(both, op = dist.ReduceOp.MIN, group = self.drivers)
+            least, most = int(both[0]), -int(both[1])
+            if least == most:
+                return cuts
+            cuts = plan_cuts(kwargs, rows, seq, least)
 
     def _parts(self, tokens):
         """The best micro-batch count grows with the square root of the work in one layer."""
@@ -849,8 +952,14 @@ class PipelineDriver:
             for name, value in message["attrs"].items():
                 setattr(decoder, name, value)
         forward = self.decoder_forward if self.is_driver else decoder
+        shard, at = _to(message["shard"], device), 0
         record, sent, outputs, logits = [], [], [], []
+        # A block that runs again before its backward would overwrite what its graphs keep.
+        alone = cache is None and len(parts) == 1 and not (grad and self.records)
         with (
+            pipeline_schedule_step(self.stage, 1 if alone else 2, grad)
+            if self.replays
+            else contextlib.nullcontext(),
             torch.inference_mode(message["inference"]),
             torch.set_grad_enabled(grad),
             torch.autocast(kind, dtype = dtype, enabled = enabled),
@@ -867,9 +976,12 @@ class PipelineDriver:
                     received = self._receive(ids.shape[0], ids.shape[1], grad)
                 past = None if cache is None else self._past(cache, index, len(parts))
                 own = [] if message["routers"] else None
-                out = self.stage.module.decoder_forward(
-                    forward, decoder, received, part, message["embeds"], past, own
-                )
+                scope = (shard, at, part["input_ids"].shape[0])
+                at += scope[2]
+                with self._cp_scope(scope):
+                    out = self.stage.module.decoder_forward(
+                        forward, decoder, received, part, message["embeds"], past, own
+                    )
                 own = [] if own is None else self._own_routers(own)
                 if past is not None:
                     self.caches[cache[0]][index] = past.after(out, self.kv)
@@ -882,12 +994,20 @@ class PipelineDriver:
                     sent += self._send(out, self.next)
                     sent += self._send(own, self.driver_rank)
                 if grad:
-                    record.append((received, out, own))
+                    record.append((received, out, own, scope))
             for work, _ in sent:
                 work.wait()
         if grad:
             self.records[message["number"]] = record
         return outputs, logits
+
+    def _cp_scope(self, scope):
+        shard, start, rows = scope
+        return (
+            contextlib.nullcontext()
+            if shard is None
+            else self.stage.cp.stage_scope(shard, start, rows)
+        )
 
     def _own_routers(self, found):
         moe, stage = self.ctx.moe, self.stage
@@ -922,7 +1042,7 @@ class PipelineDriver:
         number, length = cache
         held = self.caches.setdefault(number, [None] * parts)
         if held[index] is None:
-            held[index] = _StagePast(self, length)
+            held[index] = (_OwnStagePast if self.own_rows else _StagePast)(self, length)
         return held[index]
 
     def _shapes(self, rows, seq, boundary):
@@ -982,7 +1102,7 @@ class PipelineDriver:
         sent = []
         with self._real_world(), torch.enable_grad():
             width = len(grads) // len(record) if self.is_driver else 0
-            for index, (received, outputs, routers) in enumerate(record):
+            for index, (received, outputs, routers, scope) in enumerate(record):
                 record[index] = None
                 if self.is_driver:
                     mine = grads[index * width : (index + 1) * width]
@@ -1004,7 +1124,8 @@ class PipelineDriver:
                 outputs = (*outputs, *routers) if self.is_driver else (*routers, *outputs)
                 pairs = [(o, g) for o, g in zip(outputs, into) if o.requires_grad and g is not None]
                 if pairs:
-                    torch.autograd.backward([o for o, _ in pairs], [g for _, g in pairs])
+                    with self._cp_scope(scope):
+                        torch.autograd.backward([o for o, _ in pairs], [g for _, g in pairs])
                 del pairs, outputs, routers, into
                 if received is not None:
                     back = [torch.zeros_like(x) if x.grad is None else x.grad for x in received]
@@ -1227,10 +1348,14 @@ class PipelineDriver:
 
     def generate(self, *args, **kwargs):
         from transformers import GenerationMixin
+        from ..utils.packing import allow_overlength
 
         inner, model = self.parts.inner, self.model
         fast = self.fast_decoder
         plan_len = self._graph_plan(args, kwargs) if fast else None
+        if self.stage.shared_experts:
+            # A replica that finished first keeps running: the other ranks of its stages need its passes.
+            kwargs["synced_gpus"] = True
         self._tell_generation(fast, plan_len)
         if self.tp_group is not None:
             from .tp_replica import sync_generation_rng
@@ -1247,6 +1372,7 @@ class PipelineDriver:
         kind, dtype = self.stage.device.type, self.stage.activation_dtype
         try:
             with (
+                allow_overlength(inner),
                 torch.no_grad(),
                 torch.autocast(
                     kind,
@@ -1332,6 +1458,30 @@ class _StagePast:
         )
 
 
+class _OwnStagePast:
+    """DeepSeek-V4.1 builds a cache of its own in the first forward; each stage's holds the stage's layers."""
+
+    def __init__(
+        self,
+        driver,
+        length = 0,
+    ):
+        self.decoder, self.value = driver.parts.decoder, None
+
+    def argument(self):
+        self.decoder.__dict__["_unsloth_stage_past"] = self
+        return self.value
+
+    def after(self, out, kv):
+        """The stages before the last leave the decoder's forward at their boundary: its closing steps run here."""
+        if not hasattr(out, "last_hidden_state"):
+            if self.value.prefilling:
+                self.value.prefilling = False
+            else:
+                self.value.end_step()
+        return self
+
+
 def _causal_forward(forward, driver):
     """Passes the cache separately to the pipelined decoder: Unsloth's own cached step runs the layers directly."""
     pipeline_cache = _pipeline_cache_class()
@@ -1390,6 +1540,8 @@ def _driver_training_step(
     from .pp_env import _note_trained
 
     settle(self, stage, inputs)
+    if driver.replays:
+        pipeline_step_begins(stage, self)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()
@@ -1410,6 +1562,37 @@ def _driver_prediction_step(self, model, inputs, prediction_loss_only, *args, **
     driver = stage.__dict__[_DRIVER]
     step = type(self).prediction_step
     return driver.run(lambda: step(self, model, inputs, prediction_loss_only, *args, **kwargs))
+
+
+def _share_rows(trainer, stage, driver):
+    from ..context_parallel import _broadcast_from_group_root, _check_cp_model
+
+    cp = stage.cp
+    _check_cp_model(stage.model, cp.size, cp.backend, allow_hybrids = False, stage = True)
+    unwrap = getattr(getattr(trainer, "accelerator", None), "unwrap_model", None)
+    for module in (trainer.model, unwrap(trainer.model) if unwrap else trainer.model):
+        module._unsloth_seq_packing_grad_ok = False
+        module._unsloth_seq_packing_nograd_ok = False
+        module._unsloth_prefix_grouper_nograd_disabled = True
+    if not driver.is_driver or not hasattr(trainer, "_generate"):
+        return
+
+    def shared(method):
+        def call(*args, **kwargs):
+            out = method(*args, **kwargs)
+            with driver._real_world():
+                synced = _broadcast_from_group_root(out, cp, stage.device)
+            # The trainer keeps the scored batch for its later iterations: they must read the shared one.
+            buffered = getattr(trainer, "_buffered_inputs", None)
+            for index, item in enumerate(buffered if isinstance(buffered, list) else ()):
+                if item is out:
+                    buffered[index] = synced
+            return synced
+
+        return call
+
+    for name in ("_generate", "_prepare_inputs"):
+        trainer.__dict__[name] = shared(getattr(trainer, name))
 
 
 def install(trainer, stage):
@@ -1437,6 +1620,8 @@ def install(trainer, stage):
         ("prediction_step", _driver_prediction_step),
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
+    if stage.cp is not None:
+        _share_rows(trainer, stage, driver)
     # Trainer code that runs the model outside a step, such as DPO's reference log-probabilities.
     for name in (
         "_precompute_ref_logps",

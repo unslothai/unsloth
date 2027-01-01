@@ -2,9 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { RecommendedSamplingKey } from "../presets/preset-policy";
-import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import type { InheritedParams, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
 import { useCreateImageStore } from "../stores/create-image-store.ts";
+import { THREAD_SCOPED_PARAM_KEYS } from "./thread-scoped-settings.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -68,9 +69,11 @@ export type QueuedChatRunSettings = Pick<
   (typeof QUEUED_SETTING_KEYS)[number]
 > & {
   params: ChatRuntimeState["params"];
-  // Sampling keys the chat itself held at queue time; the load's recommendation cannot replace them.
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
-  // The chat's own Thinking, for a speaker whose model has none of the chat model's limits.
+  // Not set by the chat itself when it was queued during a load.
+  inheritedParamKeys?: ("maxTokens" | (typeof THREAD_SCOPED_PARAM_KEYS)[number])[];
+  inheritedParams?: InheritedParams;
+  // The chat's Thinking, for speakers lacking the chat model's limits.
   chatThinking?: boolean;
   // A model pick made after this time outranks the turn's model.
   modelIntent?: number;
@@ -91,6 +94,7 @@ export function snapshotQueuedChatRunSettings(
   options?: {
     deferModelResolution?: boolean;
     chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+    chatOwned?: { params: Partial<ChatRuntimeState["params"]>; inheritedParams?: InheritedParams };
     chatThinking?: boolean;
     modelIntent?: number;
   },
@@ -112,6 +116,14 @@ export function snapshotQueuedChatRunSettings(
     snapshot.modelIntent = options.modelIntent;
   }
   if (options?.deferModelResolution) {
+    const { chatOwned, chatOwnedSamplingKeys = [] } = options;
+    if (chatOwned) {
+      snapshot.inheritedParams = chatOwned.inheritedParams;
+      snapshot.inheritedParamKeys = [
+        ...THREAD_SCOPED_PARAM_KEYS.filter((key) => chatOwned.params[key] === undefined),
+        ...(chatOwnedSamplingKeys.includes("maxTokens") ? [] : ["maxTokens" as const]),
+      ];
+    }
     snapshot.params.checkpoint = "";
     snapshot.activeGgufVariant = null;
   }

@@ -4,6 +4,7 @@
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -285,3 +286,190 @@ def test_every_n_layers_skips_count_as_kept(monkeypatch):
     assert [bc._gc_kind(l) for l in layers] == ["recompute", "kept", "recompute", "kept"]
     for _ in range(2):
         assert _step(layers, calls) == ["graphs", "plain", "graphs", "plain"]
+
+
+def _pass(layers, calls, length):
+    calls.clear()
+    h = torch.randn(2, length, 8, requires_grad = True)
+    for layer in layers:
+        h = layer(h)
+    h.sum().backward()
+    return set(calls)
+
+
+def _room(monkeypatch, tokens):
+    room, planner = [tokens], types.ModuleType("unsloth.models._utils")
+    planner.graph_pool_room = lambda layer: room[0]
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", planner)
+    return room
+
+
+@pytest.mark.parametrize("room", [None, float("inf")])
+def test_with_room_for_the_longest_batch_every_length_is_recorded_in_every_layer(monkeypatch, room):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    assert bc._CUDAGRAPH_STATE["auto"]["worth"] < 192
+    _room(monkeypatch, room)
+    for length in (96, 128, 16, 96):
+        _pass(layers, calls, length)
+        assert calls == ["graphs"] * len(layers)
+
+
+def test_kept_layers_planned_without_the_pool_get_it_freed_when_a_batch_does_not_fit(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    gib, plan = 1 << 30, bc._CUDAGRAPH_STATE["plan"]
+    plan["saved_per_token"] = gib / 32
+    plan["kept_layers"].update(layers)
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: growth < 2 * gib)
+    assert _pass(layers, calls, 48) == {"plain"} and bc._CUDAGRAPH_STATE["off"] == "memory"
+
+
+def test_a_kept_batch_whose_replay_saves_nothing_stays_out_of_the_pool(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    _room(monkeypatch, 1000)
+    state = bc._CUDAGRAPH_STATE
+    assert state["auto"]["worth"] == pytest.approx(1.5 * 32 * 3 / bc._auto_ratio(None))
+    assert _pass(layers, calls, 48) == {"graphs"}
+    shapes = set(state["shapes"])
+    assert _pass(layers, calls, 96) == {"plain"}
+    assert state["off"] is None and state["shapes"] == shapes
+    assert _pass(layers, calls, 16) == {"graphs"}
+    for layer in layers:
+        layer.__dict__.pop("_unsloth_skip_checkpoint")
+        layer.gradient_checkpointing = True
+    assert _pass(layers, calls, 96) == {"graphs"}
+
+
+def test_a_kept_batch_leaves_the_longest_one_its_memory(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    room = _room(monkeypatch, 40)
+    assert _pass(layers, calls, 16) == {"graphs"}
+    assert _pass(layers, calls, 24) == {"plain"} and bc._CUDAGRAPH_STATE["off"] is None
+    room[0] = 48
+    assert _pass(layers, calls, 24) == {"graphs"}
+
+
+def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch):
+    state = bc._CUDAGRAPH_STATE
+    assert not bc.drop_graphs_after_oom()
+    manager = types.SimpleNamespace(running_forwards_with_pending_backwards = True)
+    state["managers"][0] = manager
+    seen = []
+    monkeypatch.setattr(
+        bc,
+        "_release_graph_pool",
+        lambda: seen.append(manager.running_forwards_with_pending_backwards)
+        or state.__setitem__("release", "done"),
+    )
+    assert bc.drop_graphs_after_oom() and seen == [False] and state["off"] == "memory"
+    assert not bc.drop_graphs_after_oom()
+
+
+def test_idle_memory_leaves_out_the_pool(monkeypatch):
+    gib, state = 1 << 30, bc._CUDAGRAPH_STATE
+    state["managers"][0] = types.SimpleNamespace(cuda_graphs_thread_pool = (0, 7))
+    segments = [
+        dict(device = 0, segment_pool_id = (0, 7), total_size = 5 * gib),
+        dict(device = 0, segment_pool_id = (0, 0), total_size = 4 * gib),
+        dict(device = 1, segment_pool_id = (0, 7), total_size = gib),
+    ]
+    moved, reads = dict(allocated = 3 * gib, freed = 0), []
+    cuda = dict(
+        is_available = lambda: True,
+        current_device = lambda: 0,
+        memory_snapshot = lambda: reads.append(1) or segments,
+        memory_stats_as_nested_dict = lambda card: {
+            "segment": {"all": dict(allocated = 1, freed = 0)},  # expandable segments grow in place
+            "reserved_bytes": {"all": dict(moved)},
+        },
+        mem_get_info = lambda device = None: (gib, 12 * gib),
+        memory_reserved = lambda device = None: 9 * gib,
+        memory_allocated = lambda device = None: 7 * gib // 2,
+    )
+    for name, value in cuda.items():
+        monkeypatch.setattr(torch.cuda, name, value)
+    assert [bc.graph_pool_bytes(d) for d in (None, 0, torch.device("cuda", 1))] == [
+        5 * gib,
+        5 * gib,
+        gib,
+    ]
+    assert not bc._graph_memory_ok(torch.device("cuda", 0))
+    path = os.path.join(os.path.dirname(_DIR), "_graph_pool.py")
+    spec = importlib.util.spec_from_file_location("_graph_pool_alone", path)
+    pool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pool)
+
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    assert pool.idle_reserved_bytes(0, 9 * gib, 7 * gib // 2) == gib // 2
+    segments[0]["total_size"] = 0
+    assert bc.graph_pool_bytes(0) == 5 * gib
+    bc._GRAPH_COSTS["graphs"] += 1
+    assert bc.graph_pool_bytes(0) == 5 * gib and len(reads) == 1  # no memory came or went
+    bc._GRAPH_COSTS["graphs"] += 1
+    moved["freed"] += 5 * gib
+    assert bc.graph_pool_bytes(0) == 0 == bc.graph_driver_bytes(0) and len(reads) == 2
+    state["outside"] = {0: gib // 2, 1: gib // 2}
+    segments[0]["total_size"] = 5 * gib
+    moved["allocated"] += 5 * gib
+    bc._GRAPH_COSTS["graphs"] += 1
+    assert (bc.graph_pool_bytes(0), bc.graph_driver_bytes(0)) == (5 * gib, 3 * gib // 2)
+
+
+def test_a_batch_that_finds_no_room_in_the_pool_runs_plain_and_the_graphs_stay(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        layer.gradient_checkpointing = True
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    gib, state, plan = 1 << 30, bc._CUDAGRAPH_STATE, bc._CUDAGRAPH_STATE["plan"]
+    assert state["shapes"]
+    monkeypatch.setattr(bc, "_shape_cap", lambda shape: 9)
+    plan["saved_per_token"] = gib / 32
+    plan["kept_layers"].update(layers)
+    asked, free = [], [5 * gib]
+    monkeypatch.setattr(
+        bc,
+        "_graph_memory_ok",
+        lambda device, growth = 0: asked.append(growth) or growth < free[0],
+    )
+    monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: gib)
+    assert _pass(layers, calls, 32) == {"graphs"}
+    assert asked[1] == pytest.approx(1.25 * 2 * gib - gib, rel = 0.01)
+    for layer in layers:
+        _keep(layer)
+    room = _room(monkeypatch, 1000)
+    assert _pass(layers, calls, 48) == {"plain"} and state["off"] is None
+    seen = len(asked)
+    assert _pass(layers, calls, 48) == {"plain"} and len(asked) == seen
+    assert _pass(layers, calls, 16) == {"graphs"}
+    free[0] = 0
+    assert _pass(layers, calls, 56) == {"plain"} and state["off"] is None
+    assert _pass(layers, calls, 16) == {"graphs"}
+    room[0] = None
+    assert _pass(layers, calls, 60) == {"plain"} and state["off"] == "memory"
+
+
+def test_a_batch_no_longer_than_a_recorded_one_needs_no_room(monkeypatch):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    state = bc._CUDAGRAPH_STATE
+    assert state["kept_tokens"] == 32
+    assert bc.kept_layers_replay(32, 10) and not bc.kept_layers_replay(33, 10)

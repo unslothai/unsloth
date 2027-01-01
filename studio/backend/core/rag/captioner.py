@@ -10,6 +10,8 @@ import contextlib
 import logging
 from collections.abc import Callable
 
+from core.inference.usage_cap import LOCAL, ModelCall, refusal
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,15 @@ _IN_PROCESS = "in-process"
 
 
 def vision_endpoint() -> tuple[str, str] | None:
+    endpoint = _loaded_vision_model()
+    return None if endpoint is None or refusal(LOCAL) else endpoint
+
+
+def out_of_tokens() -> str | None:
+    return refusal(LOCAL) if _loaded_vision_model() is not None else None
+
+
+def _loaded_vision_model() -> tuple[str, str] | None:
     try:
         from routes.inference import _peek_inference_backend, get_llama_cpp_backend
 
@@ -132,6 +143,15 @@ def _direct_llama_slot():
         return contextlib.nullcontext()
 
 
+def hold_vision_model():
+    """Until closed, idle unload leaves the model alone: it cannot see calls that bypass the API."""
+    held = contextlib.ExitStack()
+    if _loaded_vision_model() is not None:
+        from core.inference.llama_keepwarm import background_model_use
+        held.enter_context(background_model_use())
+    return held
+
+
 def _vision_complete(
     base_url: str,
     model: str,
@@ -173,7 +193,15 @@ def _vision_complete(
         "chat_template_kwargs": _thinking_off_kwargs(),
     }
     try:
-        with _direct_llama_slot():
+        from core.inference.llama_cpp import with_current_reasoning_budget
+        from routes.inference import get_llama_cpp_backend
+
+        from storage.api_usage_db import note_app_usage
+
+        backend = get_llama_cpp_backend()
+        model_id = getattr(backend, "model_identifier", None) or model
+        payload = with_current_reasoning_budget(backend, payload)
+        with _direct_llama_slot(), ModelCall(LOCAL, payload) as metered:
             r = httpx.post(
                 f"{base_url}/v1/chat/completions",
                 json = payload,
@@ -182,8 +210,11 @@ def _vision_complete(
                 # trust_env=False: base_url is the loopback backend; skip any HTTP(S)_PROXY.
                 trust_env = False,
             )
+            metered.read_response(r)
             r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
+            data = r.json()
+            text = data["choices"][0]["message"]["content"]
+            note_app_usage("/v1/chat/completions", model_id, data.get("usage"))
         return text.strip() or None
     except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
         logger.debug("vision request failed", exc_info = True)

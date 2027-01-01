@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# Update Unsloth Studio in place, inside a running container, without pulling a
-# new image. Updates the Studio Python packages (the backend code and the
-# pre-built frontend, which ships inside the unsloth wheel) and restarts the
-# Studio service. The torch/CUDA stack is left untouched.
-#
-# llama.cpp goes to the newest release first (unsloth-llama-update --if-newer); if that
-# fails the previous build stays and the Studio update goes on.
+# Update Unsloth Studio inside a running container and restart it. The torch/CUDA stack stays.
+# llama.cpp goes to the newest release first; if that fails, the previous build stays.
 #
 #   docker exec <container> unsloth-studio-update              # latest PyPI release
 #   docker exec <container> unsloth-studio-update --ref main   # latest git main (builds its frontend)
@@ -14,25 +9,18 @@
 #   docker exec <container> unsloth-studio-update --no-llama   # leave llama.cpp as it is
 #   --zoo-ref <ref>      unsloth-zoo ref to pair with --ref (default: the same ref, else main)
 #   --packages "<specs>" what a release update installs (default: unsloth unsloth_zoo)
-#   --recover            only finish the restore a killed update left (the container
-#                        start runs this before Studio comes up), then exit
-#   UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT=<seconds>  how long to wait for /api/health after the
-#                        restart (default 180). The previous install is kept until Studio
-#                        answers; if it does not, or the restart fails, it goes back and the
-#                        helper exits 1. 0 skips the wait: the update is committed as soon as
-#                        the restart command succeeds, with no proof that it can serve.
+#   --recover            only finish the restore a killed update left (runs at container start)
+#   UNSLOTH_STUDIO_UPDATE_HEALTH_WAIT=<seconds>  wait for /api/health after the restart (default
+#                        180). Without an answer the previous install goes back and the helper
+#                        exits 1. 0 skips the wait: committed once the restart succeeds.
 #   UNSLOTH_NPM_REGISTRY=<url>  npm registry for the --ref frontend build, as in the installer
 #
-# One update at a time: a second invocation while one runs exits 1 without touching
-# anything.
+# A second update while one runs exits 1 without touching anything.
 #
-# Not `unsloth studio update`: that re-runs the full installer, which re-probes the
-# host GPU for torch wheels and in a CPU-only container downgrades torch to CPU/cu126.
+# Not `unsloth studio update`: in a CPU-only container that downgrades torch to CPU/cu126.
 #
-# Persistence: the updated packages live in the image's copy of Studio, so they
-# survive `docker restart` but not `docker rm`; pull a new image for a lasting update.
-# Studio's data (accounts, chats, models) is separate: keep it with
-# -v unsloth-studio:/opt/unsloth-studio, which never pins Studio's code.
+# The updated packages survive `docker restart` but not `docker rm`: pull a new image for a lasting
+# update. Keep Studio's data (accounts, chats, models) with -v unsloth-studio:/opt/unsloth-studio.
 set -euo pipefail
 
 STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
@@ -374,8 +362,11 @@ if [ -n "$REF" ]; then
     _zoo_ref="$ZOO_REF"
     if [ -z "$_zoo_ref" ]; then
         _ls_rc=0
+        # Exact names only: ls-remote matches by suffix, so "v1" also finds refs/heads/release/v1.
+        _ls_names=("refs/tags/$REF" "refs/heads/$REF")
+        case "$REF" in refs/*) _ls_names=("$REF") ;; esac
         git ls-remote --exit-code https://github.com/unslothai/unsloth-zoo.git \
-            "$REF" >/dev/null 2>&1 || _ls_rc=$?
+            "${_ls_names[@]}" >/dev/null 2>&1 || _ls_rc=$?
         if [ "$_ls_rc" = "0" ]; then
             _zoo_ref="$REF"
         elif [ "$_ls_rc" = "2" ]; then

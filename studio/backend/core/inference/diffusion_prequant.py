@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import functools
@@ -10,7 +11,7 @@ import re as _re
 import threading as _threading
 from dataclasses import dataclass
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked
@@ -150,7 +151,7 @@ def without_nvfp4_pickles(scheme: Any, names: Sequence[str]) -> list:
 
 
 def _tuple_safe_globals_supported() -> bool:
-    """Below torch 2.6, tuple pairs are accepted but then break every weights_only load."""
+    """Below torch 2.6, tuple pairs are accepted but break every weights_only load."""
     try:
         import torch
         parts = str(torch.__version__).split("+")[0].split(".")
@@ -160,7 +161,7 @@ def _tuple_safe_globals_supported() -> bool:
 
 
 def _register_prequant_safe_globals() -> bool:
-    """Never removed (overlapping loads would race a context-manager exit), so other weights_only loads see it too."""
+    """Safe globals are never removed (a context exit would race other loads), so all weights_only loads see them."""
     global _SAFE_GLOBALS_REGISTERED
 
     if _SAFE_GLOBALS_REGISTERED is not None:
@@ -244,7 +245,7 @@ def _native_convrot_readable(scheme: Optional[str], filename: Optional[str]) -> 
 def restricted_prequant_load_supported(
     scheme: Optional[str] = None, filename: Optional[str] = None
 ) -> bool:
-    """Per scheme (int8 constructors retire first); safetensors need no allowlist but need torchao or native reader."""
+    """Safetensors need no allowlist, but need torchao or the native ConvRot reader."""
     from .prequant_safetensors import is_safetensors_checkpoint, safetensors_scheme_supported
 
     if is_safetensors_checkpoint(filename):
@@ -387,7 +388,7 @@ _PREQUANT_TOGGLE_TOKENS = {"1", "true", "yes", "on", "0", "false", "no", "off"}
 
 
 def _allowed_prequant_roots() -> list:
-    """A bare on/off value is ignored: there is deliberately no allow-all mode."""
+    """A bare on/off value is ignored: deliberately no allow-all mode."""
     import os
 
     raw = (os.environ.get(ALLOW_LOCAL_PREQUANT_PATH_ENV) or "").strip()
@@ -426,7 +427,7 @@ def _local_prequant_path_allowed(path: str) -> bool:
 
 
 def local_prequant_path_ready(path: str) -> bool:
-    """Planning must not drop the dense weights for a file the load would refuse."""
+    """Planning must not drop dense weights for a file the load would refuse."""
     import os
 
     if not _local_prequant_path_allowed(path):
@@ -485,13 +486,12 @@ def _first_mirrored(repo_id: Optional[str], names: Sequence[str], readable: Any)
     return None
 
 
-# 1 downloads the safetensors file even when its pickle twin is cached.
+# 1 downloads the safetensors file even if its pickle twin is cached.
 PREFER_SAFETENSORS_ENV = "UNSLOTH_PREQUANT_PREFER_SAFETENSORS"
 
 _PICKLE_SUFFIXES = (".pt", ".pth")
 _logged_twin_choices: set = set()
 
-# Twin of a hosted artifact that both ComfyUI and Studio load.
 COMFY_PREQUANT_TAG = "-ComfyUI"
 COMFY_PREQUANT_SUFFIX = COMFY_PREQUANT_TAG + ".safetensors"
 COMFY_PREQUANT_ENV = "UNSLOTH_DIFFUSION_PREQUANT_COMFY"
@@ -650,7 +650,7 @@ def prefer_cached_pickle_twins(
     if not repo_id or len(out) < 2:
         return out
     try:
-        # Only roots the caller's download will reuse, else it re-fetches the pickle.
+        # Only roots the caller's download reuses, else it re-fetches the pickle.
         roots = tuple(roots) if roots is not None else _twin_cache_roots(cache_dir)
 
         def _cached(name: str) -> bool:
@@ -799,6 +799,18 @@ def with_declared_safetensors_twins(
 
 
 _LOCAL_FILES_ONLY = contextvars.ContextVar("unsloth_prequant_local_files_only", default = False)
+_DOWNLOAD_FOLLOWS = contextvars.ContextVar("unsloth_prequant_download_follows", default = False)
+
+
+@contextlib.contextmanager
+def download_follows() -> Iterator[None]:
+    token = _DOWNLOAD_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _DOWNLOAD_FOLLOWS.reset(token)
+
+
 _LOAD_HF_TOKEN: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_prequant_hf_token", default = None
 )
@@ -890,10 +902,11 @@ class PrequantSource:
     fallback_filenames: tuple[str, ...] = ()
     # Family-declared names are real; derived ones are guesses that may 404.
     declared_filenames: tuple[str, ...] = ()
+    local_file: Optional[str] = None
 
     @property
     def fallback_filename(self) -> Optional[str]:
-        """Kept because callers outside this module read it by name."""
+        """Other modules read it by name."""
         return self.fallback_filenames[0] if self.fallback_filenames else None
 
     @property
@@ -962,6 +975,19 @@ def resolve_prequant_source(
     """None means quantise dense."""
     if nvfp4_blocked(scheme):
         return None
+    from .diffusion_own_files import is_own_file
+
+    if is_own_file(path_override):
+        if path_override.scheme != scheme:
+            return None
+        name = path_override.hosted_name
+        return PrequantSource(
+            kind = "repo",
+            location = path_override.base,
+            filename = name,
+            declared_filenames = (name,),
+            local_file = path_override,
+        )
     override = (path_override or "").strip()
     if override:
         if nvfp4_pickle_name(scheme, override):
@@ -1001,7 +1027,7 @@ def resolve_prequant_source(
         else:
             declared = (preferred,) if preferred else ()
         if _is_nvfp4_scheme(scheme):
-            # Every hosted nvfp4 repo stores this exact name, so it is not a guess.
+            # Every hosted nvfp4 repo stores this exact name, so it is no guess.
             declared = tuple(without_nvfp4_pickles(scheme, declared)) or derived[:1]
         # The plain chain stays behind the rotated artifact for offline use and older caches.
         from .diffusion_transformer_quant import (
@@ -1055,14 +1081,14 @@ def resolve_prequant_source(
     return None
 
 
-# "0" makes an offline load without the hosted file quantise the dense shards.
+# "0" makes an offline load without the hosted file quantise dense shards.
 OFFLINE_LOCAL_BUILD_ENV = "UNSLOTH_DIFFUSION_PREQUANT_CACHE_OFFLINE"
 
 
 def _offline_local_build(
     fam: Any, scheme: str, base_repo: Optional[str], task: Optional[str], hosted: PrequantSource
 ) -> Optional[PrequantSource]:
-    """Offline, this machine's cached build avoids quantising dense shards when the hosted file is missing."""
+    """Offline, this machine's cached build avoids quantising dense shards if the hosted file is missing."""
     if (os.environ.get(OFFLINE_LOCAL_BUILD_ENV) or "").strip().lower() in (
         "0",
         "off",
@@ -1109,7 +1135,7 @@ def _is_variant_prequant_repo(fam: Any, repo_id: Optional[str]) -> bool:
 
 
 def hosted_convrot_filename(fam: Any, scheme: str, repo_id: str) -> Optional[str]:
-    """Ignores the ConvRot switch (loading callers must check it): cache cleanup needs files fetched before it was off."""
+    """Ignores the ConvRot switch (loading callers must check it): cleanup needs files fetched before it was off."""
     from .diffusion_transformer_quant import (
         convrot_prequant_filename,
         convrot_prequant_repo,
@@ -1267,7 +1293,8 @@ def _artifacts_declare_nvfp4(folder: str) -> bool:
     return False
 
 
-def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
+def declares_nvfp4_checkpoint(model_path: Optional[str], filename: Optional[str] = None) -> bool:
+    """Unsloth's own NVFP4 format only; another maker's NVFP4 file loads with the switch off."""
     import os
 
     raw = str(model_path or "").strip()
@@ -1275,6 +1302,8 @@ def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
         return False
     try:
         local = os.path.expanduser(raw)
+        if filename and os.path.isdir(local):
+            local = os.path.join(local, filename)
         if os.path.isfile(local):
             if not local.lower().endswith(_PREQUANT_PROBE_SUFFIXES):
                 return False
@@ -1292,11 +1321,14 @@ def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
             key = raw.strip("/").lower()
             if key in hosted_nvfp4_repo_ids():
                 return True
-            if any(_artifacts_declare_nvfp4(snap) for snap in _cached_snapshot_dirs(raw)):
+            if any(
+                declares_nvfp4_checkpoint(snap, filename) for snap in _cached_snapshot_dirs(raw)
+            ):
                 return True
     except Exception:  # noqa: BLE001 - a probe that fails is "not known to be NVFP4"
         pass
-    return raw.rstrip("/\\").lower().endswith("-nvfp4")
+    name = raw.rstrip("/\\").lower()
+    return name.startswith("unsloth/") and name.endswith("-nvfp4")
 
 
 # Legacy, read-only: matches only the torchao generation that wrote it.
@@ -1490,7 +1522,6 @@ def canonical_weight_digest(tensor: Any) -> Optional[str]:
     return digest.hexdigest()
 
 
-# md5 and the torch casts release the GIL, so threads help.
 FINGERPRINT_THREADS_ENV = "UNSLOTH_PREQUANT_FINGERPRINT_THREADS"
 _FINGERPRINT_THREADS_DEFAULT = 8
 
@@ -1929,8 +1960,13 @@ def hosted_prequant_refusal(
         if not names:
             return None
         local = cached_checkpoint_path(source, cache_dir = cache_dir, names = names)
-        # A scoped_local_files_only load is offline too: a cache miss must not become Hub requests.
-        offline = bool(local_files_only or _LOCAL_FILES_ONLY.get() or hub_offline())
+        # A scoped_local_files_only load is offline too: a cache miss must not query the Hub.
+        offline = bool(
+            local_files_only
+            or _LOCAL_FILES_ONLY.get()
+            or hub_offline()
+            or getattr(source, "local_file", None)
+        )
         if local is None and offline:
             return None
         request = (scheme, base or "", min_features, fast_accum, component or "")
@@ -1978,6 +2014,11 @@ def hosted_prequant_refusal(
                 header, exists = read_hub_checkpoint_header(
                     source.location, candidate, token = hf_token
                 )
+                if _DOWNLOAD_FOLLOWS.get() and exists is None:
+                    # Left unknown, the whole file is fetched first and refused after.
+                    header, exists = read_hub_checkpoint_header(
+                        source.location, candidate, token = hf_token, insist = True
+                    )
                 if exists is False:
                     continue
                 answered = exists is not None
@@ -2088,7 +2129,7 @@ def usable_prequant_source(
         if local_prequant_scheme(src.location) != scheme:
             return None
         if not _comfy_prequant_family(fam):
-            # Elsewhere than the image denoiser loader, a ComfyUI-format file would be refused at load.
+            # Outside the image denoiser loader, a ComfyUI-format file is refused at load.
             try:
                 from .diffusion_comfy_quant import scan_comfy_quant
 
@@ -2133,38 +2174,105 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
         from .diffusion_families import detect_family, family_prequant_repo
+        from .diffusion_rocm_hosted_int8 import list_native_read_scope
 
         fam = detect_family(repo_id)
-        if fam is None:
-            return False
         live = next((root for root in _twin_cache_roots(None) if root), None)
+        if fam is None:
+            from .video_denoiser_prequant import cached_denoisers_stand_in
+            return cached_denoisers_stand_in(repo_id, cache_dir = live)
         schemes = dict.fromkeys(
             [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
         )
         for scheme in schemes:
-            # Checked first: judging loadability imports torchao, which takes seconds.
+            # Checked first: judging loadability imports torchao, taking seconds.
             if not _hosted_repo_on_disk(
                 family_prequant_repo(fam, scheme, base_repo = repo_id), (live, None)
             ):
                 continue
-            src = usable_prequant_source(
-                fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
-            )
-            # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
-            if (
-                src is not None
-                and src.kind == "repo"
-                and cached_checkpoint_path(
-                    src, cache_dir = live, names = candidate_filenames_of(src), online = False
+            with list_native_read_scope(fam, scheme):
+                src = usable_prequant_source(
+                    fam, scheme, base_repo = repo_id, local_files_only = True, cache_dir = live
                 )
-            ):
-                return True
+                # A declared name passes usable_prequant_source uncached, so prove the file is on disk.
+                if (
+                    src is not None
+                    and src.kind == "repo"
+                    and cached_checkpoint_path(
+                        src, cache_dir = live, names = candidate_filenames_of(src), online = False
+                    )
+                ):
+                    return True
     except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
         return False
     finally:
         _LOCAL_FILES_ONLY.reset(local_only)
     return False
+
+
+def cached_hosted_files_are_the_model(repo_id: str, snapshot: Any) -> bool:
+    """Whether a load by this name finds every weight on disk: the denoiser in its FP8 / INT8 repo, the rest there or
+    in ``snapshot``."""
+    if not cached_prequant_stands_in(repo_id):
+        return False
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        return _other_weights_cached(repo_id, snapshot)
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+
+
+_DENOISER_COMPONENTS = ("transformer", "transformer_2", "unet")
+
+
+def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
+    import json
+    from pathlib import Path
+
+    from .diffusion_families import detect_family
+    from .diffusion_hidream import HIDREAM_LLAMA_REPO
+    from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
+    from .diffusion_te_prequant import (
+        _dense_component_cached,
+        _local_te_path,
+        hosted_text_encoder_cached,
+    )
+    from .media_locality import _component_present
+    from .video_families import detect_video_family
+
+    index = Path(snapshot) / "model_index.json"
+    if not index.is_file():
+        # Modular manifests name components in other repos: only the denoiser is judged.
+        return True
+    fam = detect_family(repo_id) or detect_video_family(repo_id)
+    for name, entry in json.loads(index.read_text(encoding = "utf-8-sig")).items():
+        if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
+            continue
+        if name in _DENOISER_COMPONENTS or not ("encoder" in name or "vae" in name):
+            continue
+        if _component_present(Path(snapshot) / name):
+            continue
+        if name == "vae":
+            source = hosted_vae_source(fam, repo_id) if hosted_vae_enabled() else None
+            if source is not None and _local_te_path(*source) is not None:
+                continue
+        elif hosted_text_encoder_cached(fam, repo_id, name):
+            continue
+        elif name == "text_encoder" and getattr(fam, "name", None) == "ltx-2.5":
+            from .video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
+            if _local_te_path(LTX25_TE_HOSTED_REPO, LTX25_TE_HOSTED_FILE) is not None:
+                continue
+        if name == "text_encoder_4":
+            # HiDream names it but takes it from the Llama repository.
+            if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):
+                return False
+            continue
+        if not _dense_component_cached(repo_id, name, twins = True):
+            return False
+    return True
 
 
 def cached_checkpoint_path(
@@ -2174,7 +2282,6 @@ def cached_checkpoint_path(
     names: Optional[Sequence[str]] = None,
     online: Optional[bool] = None,
 ) -> Optional[str]:
-    """Searches the live cache root, then huggingface_hub's own."""
     roots = (cache_dir, None) if cache_dir else (None,)
     wanted = set(names) if names is not None else None
 
@@ -2189,6 +2296,9 @@ def cached_checkpoint_path(
         for n in candidate_filenames_of(source)
         if (wanted is None or n in wanted) and _readable(n)
     ]
+    picked = getattr(source, "local_file", None)
+    if picked:
+        return picked if candidates and os.path.isfile(picked) else None
     location = getattr(source, "location", None)
     if getattr(source, "kind", None) == "repo":
         mirrored = _first_mirrored(location, candidates, _readable)
@@ -2372,18 +2482,19 @@ def load_prequantized_transformer(
             return None
 
         if source.kind == "repo":
-            refusal = hosted_prequant_refusal(
-                source,
-                scheme,
-                base = base,
-                min_features = min_features,
-                fast_accum = fast_accum,
-                component = component,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                logger = logger,
-            )
+            with download_follows():
+                refusal = hosted_prequant_refusal(
+                    source,
+                    scheme,
+                    base = base,
+                    min_features = min_features,
+                    fast_accum = fast_accum,
+                    component = component,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    logger = logger,
+                )
             if refusal is not None:
                 _LAST_FAILURE.text = _ABS_PATH.sub("", f"ValueError: {refusal}")[:300]
                 return None
@@ -2499,7 +2610,7 @@ def load_prequantized_transformer(
                 _prepare_outlier_buffers(transformer, state_dict)
                 transformer.load_state_dict(state_dict, strict = True, assign = True)
             if into is None and _has_meta_tensors(transformer):
-                # Non-persistent buffers stay on meta, so rebuild on CPU to give them real values.
+                # Non-persistent buffers stay on meta, so rebuild on CPU for real values.
                 transformer = transformer_cls.from_config(config)
                 # The rebuilt module needs prepare_model again or the state dict mismatches.
                 if prepare_model is not None:
@@ -2572,8 +2683,24 @@ def load_prequantized_transformer(
             apply_zero_row_guard,
             quantize_runtime_leftovers,
             quantize_streamed_weight_only,
+            modulation_stays_in_file,
+            MODULATION_IN_FILE_ATTR,
         )
 
+        in_file = False
+        try:
+            in_file = modulation_stays_in_file(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                metadata.get("exclude_name_tokens"),
+                min_features = int(metadata.get("min_features") or min_features or 512),
+                logger = logger,
+            )
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - uncounted: the load goes on as before
+            _warn(logger, f"{scheme}:RAM check", exc)
         # Must run before padding, which reparents Linears.
         try:
             quantize_runtime_leftovers(
@@ -2586,15 +2713,23 @@ def load_prequantized_transformer(
                 logger = logger,
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
+            raise_if_load_stopped()
             _warn(logger, f"{scheme}:runtime leftovers", exc)
-        quantize_streamed_weight_only(
-            transformer,
-            scheme,
-            metadata.get("family") or family,
-            min_features = int(metadata.get("min_features") or min_features or 512),
-            device = device,
-            logger = logger,
-        )
+        if in_file:
+            setattr(transformer, MODULATION_IN_FILE_ATTR, True)
+            if logger is not None:
+                logger.info(
+                    "diffusion.prequant: the modulation layers stay in the file, RAM is short"
+                )
+        else:
+            quantize_streamed_weight_only(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                min_features = int(metadata.get("min_features") or min_features or 512),
+                device = device,
+                logger = logger,
+            )
 
         apply_small_m_padding(transformer, scheme, metadata.get("family"), logger = logger)
         apply_zero_row_guard(transformer, scheme, metadata.get("family"), logger = logger)
@@ -2628,6 +2763,7 @@ def load_prequantized_transformer(
         # Partly assigned: falling back would mix two builds.
         raise
     except Exception as exc:  # noqa: BLE001 - fall back to the dense-quantise path
+        raise_if_load_stopped()
         if (cancel_event is not None and cancel_event.is_set()) or (
             isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
         ):
@@ -2731,8 +2867,6 @@ def _resolve_checkpoint_path(
 ) -> Optional[str]:
     """Same scheme filter as the plan, else a two-container repo fetches both; local-only must not fetch."""
     if source.kind == "path":
-        import os
-
         if nvfp4_pickle_name(scheme, source.location):
             raise ValueError(
                 NVFP4_SAFETENSORS_ONLY_MESSAGE.format(what = "the local pre-quant override")
@@ -2753,6 +2887,10 @@ def _resolve_checkpoint_path(
             names = readable or names
         if not names:
             return None
+        picked = getattr(source, "local_file", None)
+        if picked:
+            from .diffusion_own_files import own_file_on_disk
+            return own_file_on_disk(picked)
         # Mirror first for every name, else an earlier name's Hub copy is downloaded.
         mirrored = _first_mirrored(
             source.location, names, lambda n: restricted_prequant_load_supported(scheme, n)
@@ -3321,7 +3459,7 @@ def pin_prequantized_module(
 
 
 def tensor_payload_bytes(tensor: Any) -> int:
-    """torchao subclasses report their logical bf16 size, so sum the inner tensors."""
+    """torchao subclasses report their logical bf16 size, not the payload."""
     flatten = getattr(tensor, "__tensor_flatten__", None)
     if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
         try:
@@ -3361,7 +3499,7 @@ def _weights_pinnable(module: Any) -> bool:
 
 
 def _evict_rotation_hook(manager: Any, device: Any) -> Any:
-    """The manager only evicts inside another managed pre_forward, so this hook offloads rotating components itself."""
+    """The manager evicts only inside a managed pre_forward, so this hook offloads rotating components."""
     import torch
 
     execution = torch.device(device)
@@ -3421,7 +3559,7 @@ def stream_prequantized_module(
     label: str = "pre-quantized denoiser",
     defer_pin: bool = False,
 ) -> Optional[str]:
-    """Streams via group offload; raises on failure once unhooked, as a resident fallback would OOM each render."""
+    """Streams via group offload; once unhooked, failure raises: a resident fallback would OOM each render."""
     if not torchao_group_offload_supported():
         return None
     import inspect
@@ -3441,7 +3579,7 @@ def stream_prequantized_module(
     if not _unhook_from_manager(manager, module, logger = logger, what = "stream:hook"):
         return None
     try:
-        # assign=True leaves weights trainable, which breaks group offload on Int8Tensor.
+        # assign=True leaves weights trainable, breaking group offload on Int8Tensor.
         module.requires_grad_(False)
         install_group_offload_buffer_restore()
         install_group_offload_hooks_eager()
@@ -3528,7 +3666,7 @@ def _prepare_outlier_buffers(transformer: Any, state_dict: dict) -> int:
 
 
 def _load_into_dense(transformer: Any, state_dict: dict, prepare_model: Optional[Any]) -> None:
-    """ValueError leaves the module untouched; PrequantIntoError means it was partly assigned."""
+    """ValueError leaves the module untouched; PrequantIntoError leaves it partly assigned."""
     if prepare_model is not None:
         raise ValueError(
             "prepare_model reshapes a fresh skeleton; it cannot run on an existing transformer"

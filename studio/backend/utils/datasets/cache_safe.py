@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import logging
 import os
 
@@ -11,7 +12,7 @@ logger = logging.getLogger(__name__)
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
 # Bump when the same training data prepares into different rows: datasets does not hash imported helpers.
-PREPARATION_VERSION = 4
+PREPARATION_VERSION = 7
 
 
 def with_preparation_version(dataset):
@@ -87,6 +88,13 @@ def _load_dataset(*args, **kwargs):
     quiet_third_party_progress_bars()
 
     files = _local_json_files(args, kwargs)
+    tried = None
+    if files is not None:
+        from utils.datasets.json_rows import start_mixed
+        if start_mixed(files):
+            tried = _try_rebuild(files, kwargs)
+            if tried[0] is not None:
+                return tried[0]
     try:
         dataset = _load_with_cache_retries(load_dataset, args, kwargs)
     except Exception as error:
@@ -94,10 +102,17 @@ def _load_dataset(*args, **kwargs):
             raise
         from datasets.exceptions import DatasetGenerationError
 
-        if not isinstance(error, DatasetGenerationError):
+        if isinstance(error, DatasetGenerationError):
+            rebuilt, bad_line = tried or _try_rebuild(files, kwargs)
+        elif isinstance(error, ValueError):
+            # Newer datasets let the JSON parser's own error through.
+            rebuilt, bad_line = None, True
+        else:
             raise
-        rebuilt = _json_rows_rebuild(files, kwargs)
         if rebuilt is None:
+            from utils.datasets.json_rows import invalid_json_line
+            if bad_line and (line := invalid_json_line(files)):
+                raise DatasetGenerationError(line) from error
             raise
         logger.warning(
             "Rows of %s do not share one structure (%s); reloaded with a schema covering every row",
@@ -108,11 +123,14 @@ def _load_dataset(*args, **kwargs):
     features = getattr(dataset, "features", None)
     if files is None or features is None:
         return dataset
-    from utils.datasets.json_rows import has_timestamp
+    from utils.datasets.json_rows import file_text_beside_parts, has_timestamp, parses_text
 
-    if not has_timestamp(features.arrow_schema):
-        return dataset
-    return _json_rows_rebuild(files, kwargs) or dataset
+    # Newer datasets open text beside parts, but read answers like '{"a": 1}' or "null" as JSON.
+    if parses_text(features):
+        reread = not tried and file_text_beside_parts(files)
+    else:
+        reread = has_timestamp(features.arrow_schema)
+    return (_try_rebuild(files, kwargs)[0] if reread else None) or dataset
 
 
 def _local_json_files(args, kwargs):
@@ -129,6 +147,13 @@ def _local_json_files(args, kwargs):
     if not all(isinstance(path, (str, os.PathLike)) and os.path.isfile(path) for path in files):
         return None
     return files
+
+
+def _try_rebuild(files, kwargs):
+    try:
+        return _json_rows_rebuild(files, kwargs), False
+    except json.JSONDecodeError:
+        return None, True
 
 
 def _json_rows_rebuild(files, kwargs):

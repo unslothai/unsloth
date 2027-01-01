@@ -142,6 +142,7 @@ def install(
     }
     vae.__dict__[_ATTR] = state
     stock = _stock_tiled_decode(vae)
+    state["own"] = own = vae.__dict__.get("tiled_decode")
 
     @functools.wraps(stock)
     def tiled_decode(
@@ -155,6 +156,8 @@ def install(
             state["last"] = why
             state["plan"] = "one card"
             state["tiles"] = _tile_plan(self)
+            if own is not None:
+                return own(z, return_dict = return_dict)
             return stock(self, z, return_dict = return_dict)
         state["split"] += 1
         state["last"] = why
@@ -174,8 +177,11 @@ def install(
 
 def uninstall(pipe: Any) -> None:
     vae = getattr(pipe, "vae", None)
-    if vae is not None and vae.__dict__.pop(_ATTR, None) is not None:
+    state = vae.__dict__.pop(_ATTR, None) if vae is not None else None
+    if state is not None:
         vae.__dict__.pop("tiled_decode", None)
+        if state.get("own") is not None:
+            vae.tiled_decode = state["own"]
 
 
 def stats(pipe: Any) -> Optional[dict]:
@@ -236,7 +242,6 @@ def _without_hooks(vae: Any):
 
 
 def _partner_free_mib(torch: Any, partner: int) -> int:
-    """Counts the caching allocator's reusable blocks as free."""
     free, _total = torch.cuda.mem_get_info(partner)
     try:
         from .diffusion_memory import cuda_reusable_cache_bytes
@@ -475,10 +480,6 @@ CARD_LOST_NEEDLES = (
     "cudaerrorinvalidpc",
     "cudaerrorlaunchfailure",
     "hiperrorlaunchfailure",
-)
-CARD_LOST_DETAIL = (
-    "The graphics driver stopped Studio's work on the card, and the card stays unusable until Studio is started "
-    "again. Restart Studio, then try again."
 )
 
 

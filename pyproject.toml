@@ -95,6 +95,7 @@ studio = [
     "backend/assets/pdf/*",
     "backend/assets/tokenizers/cl100k_base.tiktoken.gz",
     "backend/assets/tokenizers/tiktoken.LICENSE",
+    "backend/assets/media-models.json",
     # Gate verdicts the auto ladder reads: if missing from the wheel, nvfp4 silently drops out.
     "backend/core/inference/nvfp4_gate_record.json",
     # ROCm GEMM tables: if missing from the wheel, gfx1151 silently falls back to the slower pick.
@@ -190,12 +191,11 @@ studio = [
     "gguf==0.19.0 ; python_version >= '3.10'",
     "gguf==0.18.0 ; python_version < '3.10'",
     "safetensors>=0.8.0 ; python_version >= '3.10'",
-    "av>=12.3.0",
+    "av>=12.3.0,!=19.2.0",
     # No win_arm64 wheel or sdist; RAG treats a missing sqlite_vec as unavailable.
     "sqlite-vec==0.1.9 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
-    # Mirrors studio.txt: pymupdf publishes a win_arm64 wheel only for 1.28.2.
-    "pymupdf==1.27.2.3 ; sys_platform != 'win32' or platform_machine != 'ARM64'",
-    "pymupdf==1.28.2 ; sys_platform == 'win32' and platform_machine == 'ARM64'",
+    # Mirrors studio.txt.
+    "pymupdf==1.28.2",
     "pymupdf4llm==0.3.4",
     "fonttools>=4.22",
     "python-docx==1.2.0",
@@ -213,13 +213,17 @@ torchao = ["torchao>=0.13.0"]
 triton = [
     # Floor stays 3.0.0: torch 2.6.0 pins triton==3.2.0.
     "triton>=3.0.0 ; ('linux' in sys_platform)",
+    # Triton 3.0 to 3.2 (torch 2.4 to 2.6) import setuptools without declaring it, and uv environments have none.
+    # On Python 3.12 and newer, torch asks for it itself. Keep <82: torch 2.11 and 2.12 want it, and uv would
+    # otherwise take the newest setuptools and an older torch.
+    "setuptools<82 ; ('linux' in sys_platform) and platform_machine == 'x86_64' and python_version < '3.12'",
     # triton-windows has win_arm64 wheels from 3.8.0.post28, so a floor works here, not a marker.
     "triton-windows ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
     "triton-windows>=3.8.0.post28 ; (sys_platform == 'win32') and platform_machine == 'ARM64'",
 ]
 
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.16",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -245,26 +249,26 @@ huggingfacenotorch = [
 audio-torch211 = [
     "torchcodec>=0.11.0,<0.12.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "soundfile>=0.12.1 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
-    "av>=12.3.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "av>=12.3.0,!=19.2.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
 ]
 audio-torch210 = [
     "torchcodec>=0.10.0,<0.11.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "soundfile>=0.12.1 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
-    "av>=12.3.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "av>=12.3.0,!=19.2.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
 ]
 audio-torch290 = [
     "torchcodec>=0.8.0,<0.10.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "soundfile>=0.12.1 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
-    "av>=12.3.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "av>=12.3.0,!=19.2.0 ; python_version >= '3.10' and python_version < '3.15' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
 ]
 audio-torch280 = [
     "torchcodec>=0.6.0,<0.8.0 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "soundfile>=0.12.1 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
-    "av>=12.3.0 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
+    "av>=12.3.0,!=19.2.0 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
 ]
 huggingface = [
     "unsloth[huggingfacenotorch]",
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.16",
     "torchvision",
     "unsloth[triton]",
 ]
@@ -295,7 +299,7 @@ studio-windows-limits = [
     "multidict<=7.3.0 ; sys_platform == 'win32'",
     "propcache<=0.5.4 ; sys_platform == 'win32'",
     "pywin32<=312 ; sys_platform == 'win32'",
-    "rpds-py<=2026.12.2 ; sys_platform == 'win32'",
+    "rpds-py<=2026.9.1 ; sys_platform == 'win32'",
     "watchfiles<=1.3.0 ; sys_platform == 'win32'",
     "websockets<=17.4 ; sys_platform == 'win32'",
     "yarl<=1.25.1 ; sys_platform == 'win32'",
@@ -305,8 +309,7 @@ studio-windows-limits = [
 #     pip install --index-url https://download.pytorch.org/whl/cu128 "unsloth[cu128-torch2100]"
 windows = [
     "unsloth[huggingface]",
-    # bitsandbytes ships a win_arm64 wheel from 0.50.0, so this row covers it.
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; (sys_platform == 'win32')",
+    # No bitsandbytes on Windows: Unsloth's own 4-bit and 8-bit kernels take its place (unsloth/bnb_shim).
     # No win_arm64 wheel or buildable sdist; torch SDPA is the fallback.
     "xformers>=0.0.22.post7 ; (sys_platform == 'win32') and platform_machine != 'ARM64'",
 ]
@@ -707,315 +710,315 @@ cu135onlytorch2160 = [
 ]
 cu118 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118only]",
 ]
 cu121 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121only]",
 ]
 cu118-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch211]",
 ]
 cu121-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch211]",
 ]
 cu118-torch212 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch212]",
 ]
 cu121-torch212 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch212]",
 ]
 cu118-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch220]",
 ]
 cu121-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch220]",
 ]
 cu118-torch230 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch230]",
 ]
 cu121-torch230 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch230]",
 ]
 cu118-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch240]",
 ]
 cu121-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch240]",
 ]
 cu124-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch240]",
 ]
 cu118-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch250]",
 ]
 cu121-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch250]",
 ]
 cu124-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch250]",
 ]
 cu118-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch251]",
 ]
 cu121-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch251]",
 ]
 cu124-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch251]",
 ]
 cu118-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch260]",
 ]
 cu124-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch260]",
 ]
 cu126-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch260]",
 ]
 cu118-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch270]",
 ]
 cu126-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch270]",
 ]
 cu128-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch270]",
 ]
 cu118-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch271]",
 ]
 cu126-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch271]",
 ]
 cu128-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch271]",
 ]
 cu118-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch280]",
 ]
 cu126-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch280]",
 ]
 cu128-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch280]",
 ]
 cu130-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch280]",
 ]
 cu126-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch290]",
 ]
 cu128-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch290]",
 ]
 cu130-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch290]",
 ]
 cu126-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch291]",
 ]
 cu128-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch291]",
 ]
 cu130-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch291]",
 ]
 cu126-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu128-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu130-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu126-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2110]",
 ]
 cu128-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch2110]",
 ]
 cu130-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2110]",
 ]
 cu126-torch2120 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2120]",
 ]
 cu130-torch2120 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2120]",
 ]
 cu126-torch2121 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2121]",
 ]
 cu130-torch2121 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2121]",
 ]
 cu126-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2130]",
 ]
 cu130-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2130]",
 ]
 cu126-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2140]",
 ]
 cu130-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2140]",
 ]
 cu126-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2141]",
 ]
 cu130-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2141]",
 ]
 cu132-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2130]",
 ]
 cu132-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2140]",
 ]
 cu132-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2141]",
 ]
 cu132-torch2150 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2150]",
 ]
 cu132-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2160]",
 ]
 cu134-torch2150 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu134onlytorch2150]",
 ]
 cu134-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu134onlytorch2160]",
 ]
 cu135-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu135onlytorch2160]",
 ]
 kaggle = [
@@ -1023,19 +1026,19 @@ kaggle = [
 ]
 kaggle-new = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
 ]
 conda = [
     "unsloth[huggingface]",
 ]
 colab-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch211]",
 ]
 colab-ampere-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch211]",
     "packaging",
     "ninja",
@@ -1043,19 +1046,19 @@ colab-ampere-torch211 = [
 ]
 colab-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch220]",
 ]
 colab-ampere-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch220]",
     "packaging",
     "ninja",
     "flash-attn>=2.6.3 ; ('linux' in sys_platform)",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.13",
+    "unsloth_zoo>=2026.12.16",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",
@@ -1066,7 +1069,7 @@ colab-new = [
     "numpy",
     "protobuf",
     "huggingface_hub>=0.34.0",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[triton]",
     "sentence-transformers",
 ]
@@ -1075,7 +1078,7 @@ colab-no-deps = [
     "trl>=0.18.2,!=0.19.0,<=1.20.0",
     "peft>=0.18.0",
     "xformers ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "protobuf",
 ]
 colab = [
@@ -1092,335 +1095,335 @@ colab-ampere = [
 ]
 cu118-ampere = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118only]",
     "unsloth[flashattention]",
 ]
 cu121-ampere = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121only]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch211]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch211 = [
     "unsloth[huggingface]",
-    "bitsandbytes==0.45.5",
+    "bitsandbytes==0.45.5 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch211]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch220]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch220 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch220]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch230 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch230]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch230 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch230]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch240]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch240]",
     "unsloth[flashattention]",
 ]
 cu124-ampere-torch240 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch240]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch250]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch250]",
     "unsloth[flashattention]",
 ]
 cu124-ampere-torch250 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch250]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch251]",
     "unsloth[flashattention]",
 ]
 cu121-ampere-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu121onlytorch251]",
     "unsloth[flashattention]",
 ]
 cu124-ampere-torch251 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch251]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch260]",
     "unsloth[flashattention]",
 ]
 cu124-ampere-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu124onlytorch260]",
     "unsloth[flashattention]",
 ]
 cu126-ampere-torch260 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch260]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch270]",
     "unsloth[flashattention]",
 ]
 cu126-ampere-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch270]",
     "unsloth[flashattention]",
 ]
 cu128-ampere-torch270 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch270]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch271]",
     "unsloth[flashattention]",
 ]
 cu126-ampere-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch271]",
     "unsloth[flashattention]",
 ]
 cu128-ampere-torch271 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch271]",
     "unsloth[flashattention]",
 ]
 cu118-ampere-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu118onlytorch280]",
     "unsloth[flashattention]",
 ]
 cu126-ampere-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch280]",
     "unsloth[flashattention]",
 ]
 cu128-ampere-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch280]",
     "unsloth[flashattention]",
 ]
 cu130-ampere-torch280 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch280]",
     "unsloth[flashattention]",
 ]
 cu126-ampere-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch290]",
 ]
 cu128-ampere-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch290]",
 ]
 cu130-ampere-torch290 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch290]",
 ]
 cu126-ampere-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch291]",
 ]
 cu128-ampere-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch291]",
 ]
 cu130-ampere-torch291 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch291]",
 ]
 cu126-ampere-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu128-ampere-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu130-ampere-torch2100 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2100]",
     "unsloth[audio-torch210]",
 ]
 cu126-ampere-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2110]",
 ]
 cu128-ampere-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu128onlytorch2110]",
 ]
 cu130-ampere-torch2110 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2110]",
 ]
 cu126-ampere-torch2120 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2120]",
 ]
 cu130-ampere-torch2120 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2120]",
 ]
 cu126-ampere-torch2121 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2121]",
 ]
 cu130-ampere-torch2121 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2121]",
 ]
 cu126-ampere-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2130]",
 ]
 cu130-ampere-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2130]",
 ]
 cu126-ampere-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2140]",
 ]
 cu130-ampere-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2140]",
 ]
 cu126-ampere-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu126onlytorch2141]",
 ]
 cu130-ampere-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu130onlytorch2141]",
 ]
 cu132-ampere-torch2130 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2130]",
 ]
 cu132-ampere-torch2140 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2140]",
 ]
 cu132-ampere-torch2141 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2141]",
 ]
 cu132-ampere-torch2150 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2150]",
 ]
 cu132-ampere-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu132onlytorch2160]",
 ]
 cu134-ampere-torch2150 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu134onlytorch2150]",
 ]
 cu134-ampere-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu134onlytorch2160]",
 ]
 cu135-ampere-torch2160 = [
     "unsloth[huggingface]",
-    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+    "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'",
     "unsloth[cu135onlytorch2160]",
 ]
 flashattentiontorch260abiFALSEcu12x = [
@@ -1789,7 +1792,6 @@ intel = [
 amd = [
     "unsloth[huggingfacenotorch]",
     "bitsandbytes>=0.50.2 ; ('linux' in sys_platform) and (platform_machine == 'AMD64' or platform_machine == 'x86_64' or platform_machine == 'aarch64')",
-    "bitsandbytes>=0.50.2 ; (sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
 ]
 rocm702-torch280 = [
     "unsloth[amd]",
@@ -1930,6 +1932,7 @@ pythonpath = ["."]
 markers = [
     "gpu: needs a real accelerator, and usually downloads a checkpoint to use it",
     "slow: minutes rather than seconds, and covered again more cheaply elsewhere",
+    "on_request: a slow run that CI leaves out although its own -m takes slow tests; -m 'slow or not slow' runs it",
     "reads_real_pip_config: opts out of the hermetic pip config stub, for the few tests that drive that read themselves",
     "native_mxc: needs native Windows, the pinned Microsoft WXC executable, and a working MXC ProcessContainer backend",
 ]

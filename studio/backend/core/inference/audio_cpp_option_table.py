@@ -488,7 +488,19 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
             ),
         ),
         # CosyVoice3 sizes both token limits from the text (20x and 2x) when they are unset.
-        "cosyvoice3": (OptionRule(defaults = {"max_tokens": None, "min_tokens": None}),),
+        "cosyvoice3": (
+            OptionRule(
+                defaults = {"max_tokens": None, "min_tokens": None},
+                hidden = {
+                    "convert": frozenset(
+                        {
+                            *("template_name", "text_chunk_size", "text_chunk_mode"),
+                            *("max_tokens", "min_tokens", "top_k"),
+                        }
+                    )
+                },
+            ),
+        ),
         # DotTTS-Edit: these only mean something on Edit, which claims them.
         "dots_tts": (
             OptionRule(
@@ -542,6 +554,27 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
         ),
         # Base ignores template_name; on Instruct every other template breaks a Clone.
         "fireredtts3": (OptionRule(hidden = {"*": frozenset({"template_name"})}),),
+        "ming3_tts": (
+            OptionRule(
+                hidden = {
+                    "*": frozenset(
+                        {
+                            "template_name",
+                            "instruction_schema",
+                            "speed",
+                            "pitch",
+                            "volume",
+                            "emotion",
+                            "dialect",
+                            "use_speaker_embedding",
+                            "zero_speaker_embedding",
+                            "stream_frames_per_event",
+                            "stream_chunk_policy",
+                        }
+                    )
+                },
+            ),
+        ),
         # Offered on Speak only, so there is no reference to trim.
         "dramabox": (OptionRule(hidden = {"*": frozenset({"reference_duration_sec"})}),),
         # no_ref follows the workflow: a Clone sends a reference. The runtime decides the None defaults.
@@ -799,6 +832,7 @@ OPTION_RULES: Mapping[str, tuple[OptionRule, ...]] = MappingProxyType(
                 },
             ),
         ),
+        "zonos3": (OptionRule(hidden = {"speak": frozenset({"speaker_mode"})}),),
         # ControlFoley: masking applies to a video clip, which the music form never sends.
         "controlfoley": (OptionRule(hidden = {"*": frozenset({"mask_away_clip"})}),),
     }

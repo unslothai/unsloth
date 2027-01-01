@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -337,3 +338,37 @@ def test_stop_loading_reaches_a_tag_the_load_renamed(store):
     assert inf._names_the_resident_model(ref, link)
     assert inf._names_the_loading_model(ref, link)
     assert not inf._names_the_resident_model(ref, str(store / "blobs" / "nothing.gguf"))
+
+
+def _rows_with_an_expired_index(store) -> list:
+    """The index knows llama3:latest; llama3:new was pulled after it was built."""
+    resolver._index()
+    timestamp, index = resolver._scan
+    resolver._scan = (timestamp - 60, index)
+    _retag(store, "new", "f" * 64)
+    rows = models_route.collect_local_models(
+        Path("models").resolve(), materialize_ollama_links = False
+    )
+    return sorted(rows, key = lambda row: row.model_id)
+
+
+def test_a_known_tag_is_listed_without_rebuilding_the_index(store, monkeypatch):
+    warmed = []
+    known, _new = _rows_with_an_expired_index(store)
+    monkeypatch.setattr(resolver, "_build_index", _refusing_to_scan)
+    monkeypatch.setattr(resolver, "warm_index_soon", lambda: warmed.append(True))
+    assert resolver.local_servable_model(known) and warmed
+
+
+def test_a_tag_pulled_after_the_index_was_built_is_listed_at_once(store):
+    _known, new = _rows_with_an_expired_index(store)
+    assert new.model_id == "ollama/llama3:new"
+    assert resolver.local_servable_model(new)
+
+
+def test_a_tag_that_moved_to_another_store_is_listed_at_once(store):
+    known, _new = _rows_with_an_expired_index(store)
+    name = known.model_id.lower()
+    index = resolver._scan[1]
+    index[name] = replace(index[name], load_path = f"{known.id}-old-store")
+    assert resolver.local_servable_model(known)

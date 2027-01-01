@@ -215,3 +215,38 @@ def test_cancel_interrupts_a_read_blocked_on_a_mid_stream_stall(monkeypatch):
         elapsed = time.monotonic() - started
 
     assert elapsed < 10, f"cancel took {elapsed:.1f}s; the blocked read was not interrupted"
+
+
+def test_cancel_before_headers_keeps_the_descriptor_until_the_reader_returns(monkeypatch):
+    cancel = threading.Event()
+    interrupted = threading.Event()
+    shutdown = LlamaCppBackend._shutdown_active_httpx_sockets
+    recv = socket.socket.recv
+    readers = []
+
+    def interrupt(client):
+        result = shutdown(client)
+        interrupted.set()
+        return result
+
+    def read(sock, *args):
+        if sock.getpeername() != server.getsockname():
+            return recv(sock, *args)
+        readers.append(sock)
+        cancel.set()
+        assert interrupted.wait(5)
+        assert (sock.fileno() == -1) == (sys.platform == "win32")
+        return recv(sock, *args)
+
+    with socket.create_server(("127.0.0.1", 0)) as server, httpx.Client(trust_env = False) as client:
+        monkeypatch.setattr(LlamaCppBackend, "_shutdown_active_httpx_sockets", interrupt)
+        monkeypatch.setattr(socket.socket, "recv", read)
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1/chat/completions"
+        started = time.monotonic()
+        with pytest.raises(_LlamaStreamCancelled):
+            with LlamaCppBackend._stream_with_retry(
+                client, url, {}, cancel, first_token_deadline = started + 10
+            ):
+                pytest.fail("no response headers were sent")
+        assert time.monotonic() - started < 5
+    assert len(readers) == 1 and readers[0].fileno() == -1

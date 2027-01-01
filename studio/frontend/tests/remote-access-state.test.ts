@@ -16,6 +16,7 @@ import {
   remoteAccessPollDelay,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
+  remoteAccessWaitMessage,
   remoteApiOrigin,
 } from "../src/features/settings/api/remote-access-state.ts";
 
@@ -26,16 +27,11 @@ function apiStatus(
 ): ApiRemoteAccessStatus {
   return {
     state: "off",
-    // biome-ignore lint/style/useNamingConvention: API schema
     auto_start: false,
-    // biome-ignore lint/style/useNamingConvention: API schema
     default_auto_start: false,
     available: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_stop: false,
-    // biome-ignore lint/style/useNamingConvention: API schema
     streaming_supported: true,
     ...over,
   };
@@ -47,29 +43,19 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       state: "online",
       url: TUNNEL,
       error: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       auto_start: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       default_auto_start: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       allow_tools: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       allow_mcp: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       tool_calls_paused: true,
       available: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       block_reason: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       password_pending: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       streaming_supported: true,
+      waiting_for_address: true,
     }),
   );
   assert.deepEqual(s, {
@@ -88,6 +74,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     blockReason: null,
     passwordPending: true,
     streamingSupported: true,
+    waitingForAddress: true,
   });
   for (const [k, v] of Object.entries(s)) {
     assert.notEqual(v, undefined, `${k} normalized to undefined`);
@@ -106,7 +93,6 @@ test("normalize defaults the optional fields an older backend may omit", () => {
 test("passwordPending is strict: only a real true counts", () => {
   for (const raw of [undefined, null, 0, "", "true", 1]) {
     const s = normalizeRemoteAccessStatus(
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiStatus({ password_pending: raw as never }),
     );
     assert.equal(
@@ -116,7 +102,6 @@ test("passwordPending is strict: only a real true counts", () => {
     );
   }
   assert.equal(
-    // biome-ignore lint/style/useNamingConvention: API schema
     normalizeRemoteAccessStatus(apiStatus({ password_pending: true }))
       .passwordPending,
     true,
@@ -173,21 +158,18 @@ test("auto-start is read-only with no status, or under Colab ownership", () => {
   assert.equal(remoteAccessAutoStartReadOnly(null), true);
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ managed_by: "colab" })),
     ),
     true,
   );
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ block_reason: "colab" })),
     ),
     true,
   );
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ managed_by: "launch" })),
     ),
     false,
@@ -275,16 +257,13 @@ test("an unknown or absent reason yields no message", () => {
 const TERMINAL_OFF = normalizeRemoteAccessStatus(
   apiStatus({
     state: "off",
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: false,
   }),
 );
 const DRAINING = normalizeRemoteAccessStatus(
   apiStatus({
     state: "stopping",
-    // biome-ignore lint/style/useNamingConvention: API schema
     managed_by: "settings",
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: false,
   }),
 );
@@ -300,11 +279,8 @@ test("a stop that left the connector running takes the card back over", () => {
     apiStatus({
       state: "online",
       url: TUNNEL,
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
     }),
   );
@@ -380,7 +356,6 @@ test("a failed launch tunnel offers Retry; a running one keeps a Stop only its o
     apiStatus({
       state: "error",
       error: "Cloudflare rate limited the request",
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "launch",
     }),
   );
@@ -390,11 +365,8 @@ test("a failed launch tunnel offers Retry; a running one keeps a Stop only its o
     const running = normalizeRemoteAccessStatus(
       apiStatus({
         state,
-        // biome-ignore lint/style/useNamingConvention: API schema
         managed_by: "launch",
-        // biome-ignore lint/style/useNamingConvention: API schema
         can_start: false,
-        // biome-ignore lint/style/useNamingConvention: API schema
         block_reason: "launch_managed",
       }),
     );
@@ -405,11 +377,8 @@ test("a failed launch tunnel offers Retry; a running one keeps a Stop only its o
     apiStatus({
       state: "error",
       error: "cloudflared could not be stopped",
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
     }),
   );
@@ -432,4 +401,18 @@ test("the permissions default to off when the server does not report them", () =
   assert.equal(s.allowTools, false);
   assert.equal(s.allowMcp, false);
   assert.equal(s.toolCallsPaused, false);
+});
+
+test("the wait for Cloudflare's address is explained only while it lasts", () => {
+  const status = (over: Partial<ApiRemoteAccessStatus>) =>
+    normalizeRemoteAccessStatus(apiStatus(over));
+  const waiting = status({ state: "starting", waiting_for_address: true });
+  assert.match(remoteAccessWaitMessage(waiting) ?? "", /Keep Unsloth open/);
+  assert.equal(remoteAccessAction(waiting), "stop");
+  assert.equal(remoteAccessWaitMessage(status({ state: "starting" })), null);
+  assert.equal(
+    remoteAccessWaitMessage(status({ state: "online", waiting_for_address: true })),
+    null,
+  );
+  assert.equal(remoteAccessWaitMessage(null), null);
 });

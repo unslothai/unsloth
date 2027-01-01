@@ -769,6 +769,9 @@ def test_apprun_keeps_a_live_policy_whose_mount_path_needed_encoding(tmp_path):
     assert live_policy.is_file(), "a running instance lost its font policy"
 
 
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root may write everywhere"
+)
 def test_apprun_falls_back_to_the_shipped_font_policy_when_it_cannot_write(tmp_path):
     appdir = _apprun_mount(tmp_path)
     apprun = appdir / "AppRun"
@@ -784,6 +787,75 @@ def test_apprun_falls_back_to_the_shipped_font_policy_when_it_cannot_write(tmp_p
         env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(unwritable / "state")},
     )
     assert f"FONTCONFIG_FILE={template}" in result.stdout.splitlines()
+
+
+def _gst_env(run):
+    return {key: value for key, value in run["env"].items() if key.startswith("GST_")}
+
+
+def _gst_mount(tmp_path, name, **kwargs):
+    appdir = _apprun_mount(tmp_path, name, hooked = True, **kwargs)
+    (appdir / "usr/lib/gstreamer-1.0").mkdir(parents = True)
+    core = appdir / "usr/lib/libgstreamer-1.0.so.0"
+    core.write_bytes(b"core")
+    os.utime(core, (1_700_000_000, 1_700_000_000))
+    return appdir
+
+
+def test_every_launch_names_the_media_plugins_the_same_way(tmp_path):
+    cache = tmp_path / "cache"
+    launches = [
+        _launch(_gst_mount(tmp_path, name), tmp_path, XDG_CACHE_HOME = str(cache))
+        for name in ("mount-1", "mount-2")
+    ]
+    first, second = map(_gst_env, launches)
+    for name in ("GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0", "GST_REGISTRY_1_0"):
+        assert first[name] == second[name], name
+    assert first["GST_PLUGIN_SYSTEM_PATH_1_0"] == "/proc/self/cwd/lib/gstreamer-1.0"
+    assert [run["cwd"] for run in launches] == [
+        str(tmp_path / name / "usr") for name in ("mount-1", "mount-2")
+    ]
+    registry = Path(first["GST_REGISTRY_1_0"])
+    assert registry.parent == cache / "unsloth-studio"
+    assert registry.parent.is_dir()
+
+
+def test_another_bundle_gets_another_media_plugin_list(tmp_path):
+    cache = tmp_path / "cache"
+    old = _gst_mount(tmp_path, "mount-old")
+    before = Path(_gst_env(_launch(old, tmp_path, XDG_CACHE_HOME = str(cache)))["GST_REGISTRY_1_0"])
+    before.write_bytes(b"list")
+    _launch(old, tmp_path, XDG_CACHE_HOME = str(cache))
+    assert before.read_bytes() == b"list"
+    other = cache / "unsloth-studio/other.txt"
+    other.write_text("kept", encoding = "utf-8")
+
+    (cache / "unsloth-studio/gstreamer-folder").mkdir()
+
+    new = _gst_mount(tmp_path, "mount-new")
+    os.utime(new / "usr/lib/libgstreamer-1.0.so.0", (1_800_000_000, 1_800_000_000))
+    after = Path(_gst_env(_launch(new, tmp_path, XDG_CACHE_HOME = str(cache)))["GST_REGISTRY_1_0"])
+    assert after != before
+    assert not before.exists(), "the old bundle's list was kept"
+    assert other.exists()
+
+
+def test_media_plugins_keep_their_mount_path_without_a_place_for_the_list(tmp_path):
+    appdir = _gst_mount(tmp_path, "mount-1")
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder", encoding = "utf-8")
+    env = _gst_env(_launch(appdir, tmp_path, XDG_CACHE_HOME = str(blocked)))
+    assert env["GST_PLUGIN_SYSTEM_PATH_1_0"] == f"{appdir}/usr/lib/gstreamer-1.0"
+    assert "GST_REGISTRY_1_0" not in env
+
+
+def test_host_mode_uses_the_hosts_own_media_plugin_list(tmp_path):
+    appdir = _gst_mount(tmp_path, "mount-1", host_copy = True)
+    cache = tmp_path / "cache"
+    inherited = {"GST_REGISTRY_1_0": str(cache / "unsloth-studio/gstreamer-1.bin")}
+    run = _launch(appdir, tmp_path, XDG_CACHE_HOME = str(cache), **inherited)
+    assert run["exe"] == "host"
+    assert _gst_env(run) == {}
 
 
 def test_complete_appimage_verifier_rejects_a_launcher_that_keeps_the_host_library_path(tmp_path):

@@ -3,7 +3,7 @@
 
 // JSX-free so the node test runner can load it.
 
-import type { AudioOptionSpec } from "../audio-options";
+import { type AudioOptionSpec, VOICE_OPTION_NAMES } from "../audio-options";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
 import { INDEX_TTS2_EMOTIONS, emotionVectorString } from "../clone-policy";
 import type { AudioSourceStatus } from "../hooks/audio-source-state";
@@ -36,7 +36,6 @@ export interface CloneDescriptionValue {
   instructions: string;
 }
 
-// Request field, not a spec option, so Advanced keeps every option.
 export const cloneDescriptionLogic: AudioToolPanelLogic<CloneDescriptionValue> =
   {
     id: "clone-description",
@@ -95,7 +94,7 @@ export function emotionSourceProblem(status: AudioSourceStatus): string | null {
 }
 
 export const EMOTION_AUDIO_MISSING =
-  "Add the clip whose emotion to copy, or switch Emotion to From text.";
+  "Add the recording whose mood to copy, or change Mood to In your words.";
 
 export const indexTts2EmotionLogic: AudioToolPanelLogic<EmotionValue> = {
   id: "index-emotion",
@@ -184,7 +183,7 @@ export interface CosyVoiceModeValue {
 }
 
 export const COSYVOICE_INSTRUCTION_MISSING =
-  "Write the instruction for Instruct, or pick another mode.";
+  "Say how it should be said, or pick another way for it to speak.";
 
 export const cosyVoiceModeLogic: AudioToolPanelLogic<CosyVoiceModeValue> = {
   id: "cosyvoice-mode",
@@ -262,13 +261,11 @@ export interface SpeakVoiceValue {
 }
 
 export const SAVED_VOICE_MISSING =
-  "Pick a saved voice, or switch Voice to Built-in.";
+  "Pick a voice first.";
 export const SAVED_VOICE_DELETED =
-  "That saved voice was deleted. Pick another one, or switch Voice to Built-in.";
+  "That voice was deleted. Pick another one.";
 export const SAVED_VOICE_NO_TRANSCRIPT =
-  "This voice has no transcript, and this model needs one. Add it on Clone, or pick another voice.";
-
-const VOICE_OPTION_NAMES = ["voice", "voice_id", "speaker"] as const;
+  "This model needs the words of this voice's recording. Add them under Voices.";
 
 /** A model that cannot clone always uses its built-in voice. */
 export const usesSavedVoice = (value: SpeakVoiceValue, ctx?: AudioModelContext) =>
@@ -286,7 +283,6 @@ export function voiceOptionName(
   );
 }
 
-/** Older stored values take the voice chosen in Advanced. */
 export function speakVoiceStored(
   stored: unknown,
   optionValues: Readonly<Record<string, unknown>>,
@@ -336,16 +332,6 @@ export const speakVoiceLogic: AudioToolPanelLogic<SpeakVoiceValue> = {
   },
 };
 
-export const vibeVoiceDialogueLogic: AudioToolPanelLogic<null> = {
-  id: "vibevoice-dialogue",
-  families: ["vibevoice"],
-  workflows: ["speak"],
-  title: "Dialogue",
-  claims: [],
-  initial: () => null,
-  toRequest: () => ({}),
-};
-
 // From audio.cpp model_specs/supertonic.json; others fail its tokenizer.
 export const SUPERTONIC_LANGUAGES: readonly string[] = (
   "en ko ja ar bg cs da de el es et fi fr hi hr hu id it lt lv nl pl pt ro ru " +
@@ -365,12 +351,3 @@ export const supertonicLanguageLogic: AudioToolPanelLogic<string> = {
       ? { language: value }
       : {},
 };
-
-export const CLONE_PANEL_LOGIC = [
-  cloneDescriptionLogic,
-  qwen3TimbreLogic,
-  indexTts2EmotionLogic,
-  chatterboxExpressivenessLogic,
-  cosyVoiceModeLogic,
-  f5SpeedDialectLogic,
-] as const;

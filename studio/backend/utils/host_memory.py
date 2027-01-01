@@ -364,6 +364,11 @@ def system_available_mib() -> Optional[int]:
     return _meminfo_mib("MemAvailable")
 
 
+def free_mib() -> Optional[int]:
+    """Linux: RAM that nothing uses, cached files left out."""
+    return _meminfo_mib("MemFree")
+
+
 def system_total_mib() -> Optional[int]:
     """NOT cgroup-capped."""
     try:
@@ -392,6 +397,15 @@ def credited_cgroup_headroom_mib() -> Optional[int]:
 
 def host_ram_capacity_mib() -> Optional[int]:
     return usable_mib(system_total_mib(), cgroup_limit_mib())
+
+
+SYSTEM_RAM_MIB = 3 * 1024
+
+
+def ram_for_a_load_mib(total_mib: Optional[int], free_mib: Optional[int] = None) -> Optional[int]:
+    if total_mib is None:
+        return None
+    return min(int(total_mib), max(int(total_mib) - SYSTEM_RAM_MIB, int(free_mib or 0)))
 
 
 def windows_commit_mib() -> Optional[tuple[int, int]]:

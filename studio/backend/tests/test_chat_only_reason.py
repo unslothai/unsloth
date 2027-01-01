@@ -209,7 +209,7 @@ def test_a_no_torch_mac_the_mlx_wheels_skip_gets_no_full_install_offer(
     message = hw.export_capability()["export_unsupported_message"]
     if blocker is None:
         assert hint is None
-        assert "--no-torch" in message
+        assert "needs PyTorch, which this install does not have" in message
     else:
         assert hint == f"Training on this Mac needs MLX, which requires {blocker}."
         assert message == f"Export on this Mac needs MLX, which requires {blocker}."

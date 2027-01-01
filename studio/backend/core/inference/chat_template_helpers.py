@@ -18,6 +18,8 @@ import weakref
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 
+from core.inference.context_window import LoopNotice
+
 logger = logging.getLogger(__name__)
 
 _UNPARSED = object()
@@ -48,6 +50,7 @@ _ATEM_END_OF_TURN = "<|eot|>"
 _ATEM_BLOCK_ENDS = (_ATEM_CLOSE, _ATEM_END_OF_TURN)
 _ATEM_BLOCK_END_MAX_LEN = max(len(marker) for marker in _ATEM_BLOCK_ENDS)
 _ATEM_GENERATED_THOUGHT_OPENER = f"to={_ATEM_REASONING_RECIPIENT}<|message|>"
+_ATEM_GENERATED_REPLY_OPENER = f"to={_ATEM_REPLY_RECIPIENT}<|message|>"
 _ATEM_TEMPLATE_OPENER = "<|start|>assistant " + _ATEM_GENERATED_THOUGHT_OPENER
 NATIVE_THOUGHT_PAIRS = (
     (_GEMMA_THOUGHT_OPEN, _GEMMA_THOUGHT_CLOSE),
@@ -1015,7 +1018,7 @@ def neutralize_control_markup_in_messages(
             merged = {**msg, **updates}
             for key in dropped_keys:
                 merged.pop(key, None)
-            out.append(merged)
+            out.append(LoopNotice(merged) if isinstance(msg, LoopNotice) else merged)
             changed = True
         else:
             out.append(msg)
@@ -1913,6 +1916,26 @@ def replays_reasoning_content(
     return markers == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END)
 
 
+def calls_are_plain_json(
+    model_info: dict,
+    tools,
+    mapped = None,
+) -> bool:
+    from core.inference.template_capabilities import calls_in_plain_json, template_supports_tools
+
+    info = model_info.get("chat_template_info") or {}
+    # "template" is the model's own one; a reason means the user's was not installed.
+    own = model_info.get("chat_template_override_requested") or ""
+    if model_info.get("chat_template_override_reason") or not own.strip():
+        own = None
+    used = mapped or own or info.get("mapped_template") or info.get("template")
+    for template in (used, model_info.get("native_chat_template")):
+        for body in _selected_template_strings_from_value(template, tools):
+            if template_supports_tools(body):
+                return calls_in_plain_json(body)
+    return False
+
+
 @dataclass(frozen = True)
 class ChatTemplateRenderResult:
     prompt: str
@@ -2271,7 +2294,10 @@ class RecipientChannelNormalizer:
         self,
         reasoning_recipient: str = "self",
         reply_recipient: str = "user",
+        *,
+        guided: bool = False,
     ):
+        self._guided = guided
         self._reasoning_recipient = reasoning_recipient
         self._reply_recipient = reply_recipient
         self._buffer = ""
@@ -2381,6 +2407,7 @@ class RecipientChannelNormalizer:
                 output.append(self._buffer[: match.start()])
                 self._buffer = self._buffer[match.end() :]
                 self._in_reply = True
+                self._passthrough = self._guided
             else:
                 output.append(self._buffer[: match.start()])
                 self._tool_header = self._buffer[match.start() : match.end()]
@@ -2443,9 +2470,10 @@ def make_reasoning_normalizer(
     *,
     in_reasoning: bool = False,
     continued: bool = False,
+    guided: bool = False,
 ):
     if markers and markers[0] == _ATEM_REASONING_RECIPIENT:
-        return RecipientChannelNormalizer(*markers)
+        return RecipientChannelNormalizer(*markers, guided = guided)
     if tuple(markers) == (_INKLING_THOUGHT_OPEN, _INKLING_MESSAGE_END):
         return InklingMessageNormalizer(*markers, in_reasoning = in_reasoning, continued = continued)
     return ReasoningChannelNormalizer(*markers, in_reasoning = in_reasoning)
@@ -2476,6 +2504,7 @@ def normalize_reasoning_snapshots(
     continued: bool = False,
     ended = None,
     prefix: str = "",
+    guided: bool = False,
 ):
     markers = markers or detect_reasoning_channel_markers(tokenizer, tools = tools)
     if markers is None:
@@ -2486,6 +2515,7 @@ def normalize_reasoning_snapshots(
         markers,
         in_reasoning = prompt_opens_reasoning_channel(prompt, markers, continued),
         continued = continued,
+        guided = guided,
     )
     raw_output = ""
     normalized_output = ""
@@ -3249,19 +3279,30 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
-def joined_to_partial(stream, messages: list, continue_final_message: bool):
+def partial_joiner(messages: list, continue_final_message: bool):
     partial = trailing_assistant_text(messages) if continue_final_message else None
     # An indent not a multiple of four may be cut inside: the reply's space completes it.
     if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        return None
+
+    def join(item):
+        row = isinstance(item, tuple)
+        text = item[1] if row else item
+        if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+            item = (item[0], text[1:]) if row else text[1:]
+        return item
+
+    return join
+
+
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    join = partial_joiner(messages, continue_final_message)
+    if join is None:
         yield from stream
         return
     with contextlib.closing(stream):
         for item in stream:
-            row = isinstance(item, tuple)
-            text = item[1] if row else item
-            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
-                item = (item[0], text[1:]) if row else text[1:]
-            yield item
+            yield join(item)
 
 
 def strip_open_reasoning_prefill(prefix: str) -> str:

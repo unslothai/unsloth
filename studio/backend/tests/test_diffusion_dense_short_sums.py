@@ -222,17 +222,24 @@ def test_joined_qkv_and_its_parts_share_one_scaled_weight(card):
     joined = _fuse_linears(parts)
     assert _share_storage(joined, parts)
     attn.__dict__[_QKV_ATTR] = (joined, *parts)
+    # with AMX the stock product of a wider layer rounds differently, so its bits are its own
+    want_joined = joined(x)
     before = [bits(p.weight.data) for p in parts]
     assert engage(root) == (8, 8)
     assert all(ds.is_short_sum_linear(m) for m in (joined, *parts))
     assert parts[1].weight.data_ptr() == joined.weight.data_ptr() + K * K * 2
+    served = [
+        ds.unpacked(ds._as_fp16(m.weight.data), m._unsloth_short_sums_scale)
+        for m in (joined, *parts)
+    ]
+    assert torch.equal(served[0], torch.cat(served[1:]))
     for got, single, stock in zip(joined(x).chunk(3, dim = -1), (p(x) for p in parts), want):
-        assert torch.equal(got, single)
-        assert ((got - stock).float().norm() / stock.float().norm()) < 0.01
+        for out in (got, single):
+            assert ((out - stock).float().norm() / stock.float().norm()) < 0.01
     assert torch.equal(bits(parts[1]._unsloth_short_sums_group.exact(parts[1])), before[1])
     parts[1].to("cpu")
     assert all(torch.equal(bits(p.weight.data), b) for p, b in zip(parts, before))
-    assert torch.equal(joined(x), torch.cat(want, -1)) and not ds._flipped(joined)
+    assert torch.equal(joined(x), want_joined) and not ds._flipped(joined)
 
 
 def test_the_parts_come_back_after_their_joined_layer_is_gone(card):
@@ -398,6 +405,30 @@ def test_a_lora_added_later_gets_stock_layers(card):
     base = model.blocks[0].up.get_base_layer()
     assert type(base) is nn.Linear and torch.equal(bits(base.weight.data), before["blocks.0.up"])
     assert ds.arm(pipe_of(root), None) == 0
+
+
+def test_a_lora_gives_the_weights_back_and_without_it_they_are_served_again(card):
+    from core.inference import diffusion as dmod
+    from core.inference import diffusion_lora_uncompiled as uncompiled
+
+    root = spread(net())
+    before = weights(root)
+    pipe = pipe_of(root)
+    engage(root)
+    served = converted(root)
+    assert served and not same(weights(root), before)
+    state = types.SimpleNamespace(
+        pipe = pipe,
+        family = None,
+        transformer_cache = None,
+        speed_optims = ("compiled", "tf32", ds.SPEED_OPTIM),
+    )
+    uncompiled.pause(state, dmod.logger)
+    assert converted(root) == [] and same(weights(root), before)
+    assert state.speed_optims == ("tf32",)
+    assert uncompiled.resume(state, None, dmod.logger)["short_sums"] is True
+    assert converted(root) == served and ds.SPEED_OPTIM not in state.speed_optims
+    assert ds.flip(pipe) > 0
 
 
 def test_compiled_blocks_keep_the_product_as_one_call(card, monkeypatch):
@@ -593,6 +624,17 @@ def test_a_slow_card_ends_the_watch_and_the_next_load_starts_none(idle):
     idle.thread.join(10)
     assert idle.steps == ["check"] and same(weights(idle.root), before)
     assert idle.start() is None
+
+
+def test_a_model_without_a_served_denoiser_never_waits_for_the_card_check(idle):
+    class SDXL:
+        unet = idle.root
+
+    idle.pipe, idle.made = SDXL(), 1
+    thread = idle.start()
+    if thread is not None:
+        thread.join(10)
+    assert idle.steps == [] and thread is None
 
 
 def test_a_second_load_of_the_same_files_starts_from_the_exact_weights(card):

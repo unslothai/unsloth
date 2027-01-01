@@ -6,6 +6,7 @@ use super::version::{
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -1061,17 +1062,14 @@ static LAUNCH_CLI_PROBE: std::sync::Mutex<Option<PendingLaunchCliProbe>> =
 
 const LAUNCH_CLI_PROBE_MAX_AGE: Duration = Duration::from_secs(30);
 
-pub(crate) fn start_launch_cli_probe() {
+pub(crate) fn start_launch_cli_probe(start_backend: impl Future<Output = ()> + Send + 'static) {
     let pending = begin_launch_cli_probe();
     let spawned = std::thread::Builder::new()
         .name("launch-cli-probe".to_string())
         .spawn(move || {
             let probe = crate::process::find_unsloth_binary()
                 .filter(|_| crate::process::managed_cli_context_error().is_none())
-                .map(|bin| {
-                    let miss = capability_cache_miss(&bin);
-                    spawn_launch_cli_probe(bin, miss)
-                });
+                .map(|bin| spawn_launch_cli_probe(bin, start_backend));
             let _ = pending.send(probe);
         });
     if let Err(error) = spawned {
@@ -1087,21 +1085,26 @@ pub(super) fn begin_launch_cli_probe() -> tokio::sync::oneshot::Sender<Option<La
     sender
 }
 
-/// The fingerprint to ask capabilities against, when the cache has no answer for it.
-fn capability_cache_miss(bin: &Path) -> Option<ManagedBinFingerprint> {
-    managed_bin_fingerprint(bin).filter(|fingerprint| read_cached_capability(fingerprint).is_none())
-}
-
 fn spawn_launch_cli_probe(
     bin: PathBuf,
-    capability_miss: Option<ManagedBinFingerprint>,
+    start_backend: impl Future<Output = ()> + Send + 'static,
 ) -> LaunchCliProbe {
     let probe_bin = bin.clone();
-    let Some(fingerprint) = capability_miss else {
+    let Some(fingerprint) = managed_bin_fingerprint(&bin) else {
         let handle =
             tauri::async_runtime::spawn(async move { run_cli_probe(&probe_bin, &["-h"]).await });
         return launch_cli_probe_task(bin, handle);
     };
+    if read_cached_capability(&fingerprint).is_some() {
+        let handle = tauri::async_runtime::spawn(async move {
+            let help = run_cli_probe(&probe_bin, &["-h"]).await?;
+            if help && managed_bin_fingerprint(&probe_bin).as_ref() == Some(&fingerprint) {
+                start_backend.await;
+            }
+            Ok(help)
+        });
+        return launch_cli_probe_task(bin, handle);
+    }
     // One task, as in the preflight's own miss, so the two spawns take the launch guard in turn.
     let (sender, answer) = tokio::sync::oneshot::channel();
     let handle = tauri::async_runtime::spawn(async move {
@@ -1133,15 +1136,16 @@ pub(super) fn launch_cli_probe_task(
 }
 
 #[cfg(test)]
-pub(super) fn install_launch_cli_probe(bin: PathBuf) {
-    let _ = begin_launch_cli_probe().send(Some(spawn_launch_cli_probe(bin, None)));
+pub(super) fn install_launch_cli_probe(
+    bin: PathBuf,
+    start_backend: impl Future<Output = ()> + Send + 'static,
+) {
+    let _ = begin_launch_cli_probe().send(Some(spawn_launch_cli_probe(bin, start_backend)));
 }
 
-/// What `start_launch_cli_probe` hands over for `bin`, including its cache-miss decision.
 #[cfg(test)]
 pub(super) fn install_launch_cli_probe_like_setup(bin: PathBuf) {
-    let miss = capability_cache_miss(&bin);
-    let _ = begin_launch_cli_probe().send(Some(spawn_launch_cli_probe(bin, miss)));
+    install_launch_cli_probe(bin, async {});
 }
 
 #[cfg(test)]

@@ -406,6 +406,38 @@ def test_completion_drops_without_a_template_keep_the_template_advice():
     assert "context length" not in str(exc.value)
 
 
+def test_an_automatic_int8_base_does_not_take_the_weights_away(monkeypatch, tmp_path):
+    from unsloth.kernels import fp8_lora, int8_lora
+    from unsloth.models import float8_training as f8t
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    parked = []
+
+    def park(base, offload = None):
+        base.weight = torch.nn.Parameter(base.weight.to("meta"), requires_grad = False)
+        base.__dict__["_unsloth_fp8_lora"] = types.SimpleNamespace(offloaded = True)
+        parked.append(base)
+        return base.__dict__["_unsloth_fp8_lora"]
+
+    monkeypatch.setattr(int8_lora, "attach_int8_lora_base", park)
+    monkeypatch.setattr(int8_lora, "eligible_base", lambda base: None)
+    monkeypatch.setattr(int8_lora, "MIN_HIDDEN", 0)
+    monkeypatch.setattr(fp8_lora, "offload_supported", lambda **kwargs: True)
+    base = _base()
+    base._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    base._unsloth_int8_lora_auto = True
+
+    def for_training(use_gradient_checkpointing = True):
+        f8t.enable_fp8_lora(base, allow_cpu = True)
+        return base.train()
+
+    base.for_training = for_training
+    events, _, _ = _run(monkeypatch, MEMBERS, base = base)
+    assert not parked
+    for member in MEMBERS:
+        assert _final(events, member["run_id"])[0]
+
+
 @pytest.mark.parametrize(
     "limit, kept",
     [
@@ -678,11 +710,12 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
         )
         mine = _member_events(events, "job_b")
         losses = [e["loss"] for e in mine if e["type"] == "progress"]
+        assert losses.pop(0) is None  # before the first step; pytest 9.2 compares no None
         runs.append(
             (losses, load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")))
         )
     (loss_1, adapter_1), (loss_2, adapter_2) = runs
-    assert len(loss_1) == EXPECTED_STEPS["job_b"] + 1
+    assert len(loss_1) == EXPECTED_STEPS["job_b"]
     assert loss_2 == pytest.approx(loss_1, rel = 1e-5)
     assert adapter_1.keys() == adapter_2.keys()
     for key in adapter_1:
@@ -1054,12 +1087,21 @@ def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     calls = _count_hidden_losses(monkeypatch)
+    base = _base()
+    forward = base.forward
+
+    def ignores_the_flag(*args, **kwargs):  # Unsloth's own Llama forward of older versions reads it
+        with monkeypatch.context() as m:
+            m.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
+            return forward(*args, **kwargs)
+
+    base.forward = ignores_the_flag
     seen = []
     real = mlt._hidden_state_head
     monkeypatch.setattr(
         mlt, "_hidden_state_head", lambda model: seen.append(real(model)) or seen[-1]
     )
-    events, _, _ = _run(monkeypatch, MEMBERS[:1])
+    events, _, _ = _run(monkeypatch, MEMBERS[:1], base = base)
     assert seen and seen[0] is not None and calls == []
     losses = _final(events, "job_a")[0]
     assert len(losses) == EXPECTED_STEPS["job_a"] and all(math.isfinite(x) for x in losses)
@@ -1131,11 +1173,12 @@ def test_a_vision_models_processor_tokenizes_text_as_the_single_job_does(
         mine = _member_events(events, m["run_id"])
         assert mine[-1]["type"] == "complete", mine[-1]
         assert os.path.exists(os.path.join(mine[-1]["output_dir"], "preprocessor_config.json"))
-        losses = [e["loss"] for e in mine if e["type"] == "progress"]
-        assert losses == pytest.approx(
-            [e["loss"] for e in _member_events(plain, m["run_id"]) if e["type"] == "progress"],
-            rel = 1e-5,
+        losses, alone = (
+            [e["loss"] for e in _member_events(run, m["run_id"]) if e["type"] == "progress"]
+            for run in (events, plain)
         )
+        assert losses[0] is None and alone[0] is None  # before the first step
+        assert losses[1:] == pytest.approx(alone[1:], rel = 1e-5)
 
 
 def test_pack_rows_packs_as_the_single_job_does():

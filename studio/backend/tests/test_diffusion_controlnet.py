@@ -392,9 +392,7 @@ def test_controlnet_streams_beside_a_calibrated_resident_tier(
     monkeypatch.setitem(sys.modules, "diffusers", _fake_diffusers())
     _allow_cn_security(monkeypatch)
     calls = []
-    monkeypatch.setattr(
-        d, "_offload_controlnet_module", lambda m, device, logger: calls.append(m) or True
-    )
+    monkeypatch.setattr(d, "_offload_controlnet_module", lambda m, *_a: calls.append(m) or True)
     b = d.DiffusionBackend()
     st = _state()
     st.offload_policy = policy
@@ -414,7 +412,7 @@ def test_a_calibrated_tier_refuses_a_controlnet_it_cannot_stream(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "diffusers", _fake_diffusers())
     _allow_cn_security(monkeypatch)
-    monkeypatch.setattr(d, "_offload_controlnet_module", lambda m, device, logger: False)
+    monkeypatch.setattr(d, "_offload_controlnet_module", lambda m, *_a: False)
     b = d.DiffusionBackend()
     st = _state()
     st.offload_policy = "none"
@@ -548,12 +546,11 @@ def _cn_backend(
     snapshot = lambda *a, **k: dm.DeviceMemory("cuda", "cuda", "discrete_vram", card["free"], 24576)  # noqa: E731
     monkeypatch.setattr(d, "snapshot_device_memory", snapshot)
     monkeypatch.setattr(d, "reclaimable_snapshot_device_memory", snapshot)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PIN_CREDIT_MAPPED", "0")
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram_mib)
     monkeypatch.setattr(dm, "estimate_image_runtime_mib", lambda **k: needed_mib)
     streamed = []
-    monkeypatch.setattr(
-        d, "_offload_controlnet_module", lambda m, device, logger: streamed.append(m) or True
-    )
+    monkeypatch.setattr(d, "_offload_controlnet_module", lambda m, *_a: streamed.append(m) or True)
     b = d.DiffusionBackend()
     st = _state()
     st.offload_policy, st.calibrated_placement, st.variant_hint = "none", False, "flux.1"

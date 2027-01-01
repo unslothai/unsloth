@@ -58,7 +58,7 @@ unsloth_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }}
 {{ end }}{{ if .Prompt }}>>> User: {{ .Prompt }}
-{{ end }}>>> Assistant: {{ .Response }}{__EOS_TOKEN__}
+{{ end }}>>> Assistant:{{ if .Response }} {{ end }}{{ .Response }}{__EOS_TOKEN__}
 """
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
@@ -310,7 +310,7 @@ Always prioritize using tools to provide the most accurate and helpful response.
 # https://ollama.com/library/mixtral:latest/blobs/53d74de0d84c
 mixtral_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST] {{ .Response }}"""
+TEMPLATE """[INST] {{ if .System }}{{ .System }} {{ end }}{{ .Prompt }} [/INST]{{ if .Response }} {{ end }}{{ .Response }}"""
 PARAMETER stop "[INST]"
 PARAMETER stop "[/INST]"
 '''
@@ -354,7 +354,7 @@ TEMPLATE """
 {{- else }}[INST] {{ if .System }}{{ .System }}
 
 {{ end }}{{ .Prompt }} [/INST]
-{{- end }} {{ .Response }}
+{{- end }}{{ if .Response }} {{ end }}{{ .Response }}
 {{- if .Response }}</s>
 {{- end }}"""
 PARAMETER stop "[INST]"
@@ -533,7 +533,7 @@ OLLAMA_TEMPLATES["llama"] = llama_ollama
 # https://ollama.com/library/vicuna
 vicuna_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT: {{ .Response }} {__EOS_TOKEN__}"""
+TEMPLATE """{{ if .System }}{{ .System }} {{ end }}{{ if .Prompt }}USER: {{ .Prompt }} {{ end }}ASSISTANT:{{ if .Response }} {{ end }}{{ .Response }} {__EOS_TOKEN__}"""
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
 PARAMETER min_p 0.1
@@ -546,7 +546,7 @@ vicuna_old_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}{{ .System }}
 {{ end }}{{ if .Prompt }}### Human: {{ .Prompt }}
-{{ end }}### Assistant: {{ .Response }}{__EOS_TOKEN__}
+{{ end }}### Assistant:{{ if .Response }} {{ end }}{{ .Response }}{__EOS_TOKEN__}
 """
 PARAMETER stop "{__EOS_TOKEN__}"
 PARAMETER temperature 1.5
@@ -1124,20 +1124,28 @@ OLLAMA_TEMPLATES["phi-4-mini-reasoning"] = phi_4_mini_reasoning_ollama
 
 
 # https://ollama.com/library/gemma3/blobs/e0a42594d802
-gemma3_ollama = '''
+# https://ollama.com/library/gemma3n/blobs/e0a42594d802
+gemma3n_ollama = '''
 FROM {__FILE_LOCATION__}
-TEMPLATE """{{- range $i, $_ := .Messages }}
+TEMPLATE """{{- $systemPromptAdded := false }}
+{{- range $i, $_ := .Messages }}
 {{- $last := eq (len (slice $.Messages $i)) 1 }}
-{{- if or (eq .Role "user") (eq .Role "system") }}<start_of_turn>user
-{{ .Content }}<end_of_turn>
-{{ if $last }}<start_of_turn>model
+{{- if eq .Role "user" }}<start_of_turn>user
+{{- if (and (not $systemPromptAdded) $.System) }}
+{{- $systemPromptAdded = true }}
+{{ $.System }}
 {{ end }}
-{{- else if eq .Role "assistant" }}<start_of_turn>model
+{{ .Content }}<end_of_turn>
+{{ else if eq .Role "assistant" }}<start_of_turn>model
 {{ .Content }}{{ if not $last }}<end_of_turn>
 {{ end }}
 {{- end }}
+{{- if and (ne .Role "assistant") $last }}<start_of_turn>model
+{{ end }}
 {{- end }}"""
-PARAMETER stop "<end_of_turn>"
+'''
+
+gemma3_ollama = gemma3n_ollama + '''PARAMETER stop "<end_of_turn>"
 PARAMETER stop "<eos>"
 PARAMETER temperature 1.0
 PARAMETER min_p 0.0
@@ -1241,22 +1249,6 @@ qwen3_template_eos_token = "<|im_end|>"
 OLLAMA_TEMPLATES["qwen-3"] = qwen3_ollama
 OLLAMA_TEMPLATES["qwen3"] = qwen3_ollama
 
-
-# https://ollama.com/library/gemma3n/blobs/e0a42594d802
-gemma3n_ollama = '''
-FROM {__FILE_LOCATION__}
-TEMPLATE """{{- range $i, $_ := .Messages }}
-{{- $last := eq (len (slice $.Messages $i)) 1 }}
-{{- if or (eq .Role "user") (eq .Role "system") }}<start_of_turn>user
-{{ .Content }}<end_of_turn>
-{{ if $last }}<start_of_turn>model
-{{ end }}
-{{- else if eq .Role "assistant" }}<start_of_turn>model
-{{ .Content }}{{ if not $last }}<end_of_turn>
-{{ end }}
-{{- end }}
-{{- end }}"""
-'''
 
 OLLAMA_TEMPLATES["gemma-3n"] = gemma3n_ollama
 OLLAMA_TEMPLATES["gemma3n"] = gemma3n_ollama
@@ -1556,7 +1548,7 @@ starling_ollama = '''
 FROM {__FILE_LOCATION__}
 TEMPLATE """{{ if .System }}GPT4 Correct System: {{ .System }}<|end_of_turn|>
 {{ end }}{{ if .Prompt }}GPT4 Correct User: {{ .Prompt }}<|end_of_turn|>
-{{ end }}GPT4 Correct Assistant: {{ .Response }}<|end_of_turn|>"""
+{{ end }}GPT4 Correct Assistant:{{ if .Response }} {{ end }}{{ .Response }}<|end_of_turn|>"""
 PARAMETER stop "<|end_of_turn|>"
 PARAMETER stop "GPT4 Correct User:"
 PARAMETER stop "GPT4 Correct Assistant:"

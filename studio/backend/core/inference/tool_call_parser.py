@@ -150,7 +150,6 @@ INTENT_SIGNAL = re.compile(
     r"\b(i['\u2019](ll|m going to|m gonna)|i am (going to|gonna)|i will|i shall)\b"
     r"(?!\s+(?:not|never)\b)(?!\s+" + _HELP_OFFER + r")"
     r"|"
-    # "let me know" hands control back rather than announcing an action.
     r"\b(?:let me|allow me)\b(?!\s+(?:not|never|know)\b)"
     r"(?!\s+" + _SIGN_OFF + r")(?!\s+to\s+" + _HELP_OFFER + r")"
     r"|"
@@ -301,11 +300,16 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     return True
 
 
-# Their results tell the user nothing, so a reply written before them can stand as the answer.
+# Their results tell the user nothing, so a reply before them can stand as the answer.
 _RECORD_ONLY_TOOLS = frozenset({"edit_file", "update_memory", "update_todos", "create_skill"})
 _NARRATION = re.compile(
     r"(?i)(?:^|[.!?\n])\s*(?:now\s+)?[a-z]+ing\b(?:[^.!?\n]|[.!?](?=\w))*[.!?…]*\Z|(?:[:…]|\.\.\.)\Z"
 )
+
+
+def reads_as_answer(text: str) -> bool:
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
 
 
 def answered_before_tools(conversation, reply: str | None = None) -> bool:
@@ -326,8 +330,7 @@ def answered_before_tools(conversation, reply: str | None = None) -> bool:
     text = message.get("content") if reply is None else reply
     if not isinstance(text, str):
         return False
-    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
-    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
+    return reads_as_answer(text)
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
@@ -356,13 +359,17 @@ def is_reprompt_restatement(text: str, previous: str) -> bool:
     return bool(a) and a == b
 
 
+_ACT_OPENS = (
+    "You have access to enabled tools. If a tool is needed to satisfy "
+    "the user's request or complete the action you described, call "
+)
+_ACT_CLOSES = (
+    " now. If no tool is needed, provide the final answer and follow the user's requested format."
+)
+
+
 def reprompt_to_act_message(tool_hint: str) -> str:
-    return (
-        "You have access to enabled tools. If a tool is needed to satisfy "
-        "the user's request or complete the action you described, call "
-        f"{tool_hint} now. If no tool is needed, provide the final answer "
-        "and follow the user's requested format."
-    )
+    return f"{_ACT_OPENS}{tool_hint}{_ACT_CLOSES}"
 
 
 # Only the tail is carried: replaying the whole thought reproduces the same ending.
@@ -415,11 +422,49 @@ def reasoning_cap_spent_message(max_tokens: Optional[int] = None) -> str:
     )
 
 
+def no_answer_message(*, limit_reached: bool, stopped: bool) -> str:
+    """The last answer was another tool call; stopped: the loop ended the tool use itself."""
+    if limit_reached:
+        return (
+            "The model asked for another tool after its tools ran out, so it gave no answer. "
+            "It had reached Max Tool Calls Per Message: ask again, or raise that limit."
+        )
+    if stopped:
+        return (
+            "The model asked for another tool after Unsloth had ended its tool use, so it gave no "
+            "answer. Its last calls failed, were declined or brought nothing new. "
+            "Ask again, or say what it should do differently."
+        )
+    return (
+        "The model asked for another tool when it could call no more, so it gave no answer. "
+        "Ask again."
+    )
+
+
 def continue_after_length_message() -> str:
     return (
         "The previous turn reached the context limit during reasoning. Continue the user's "
         "task from the progress above. Check existing results before repeating any work."
     )
+
+
+_NOTICE = re.compile(
+    rf"(?:\A|\n\n)(?:{re.escape(_ACT_OPENS)}(?:an available tool|\S+(?:(?: or|,) \S+)*){re.escape(_ACT_CLOSES)}"
+    rf"|{re.escape(BUDGET_EXHAUSTED_NUDGE)}|{re.escape(continue_after_length_message())})\s*\Z"
+    r"|\A\d+ more tool call\(s\) in this batch were not executed because [^\n]* you did not receive\.\Z",
+)
+
+
+_NOTICE_ENDS = (
+    _ACT_CLOSES,
+    BUDGET_EXHAUSTED_NUDGE,
+    continue_after_length_message(),
+    " you did not receive.",
+)
+
+
+def without_loop_notice(text: str) -> str:
+    return _NOTICE.sub("", text) if text.rstrip().endswith(_NOTICE_ENDS) else text
 
 
 _TC_JSON_START_RE = re.compile(r"<tool_call>\s*\{")
@@ -653,7 +698,7 @@ def blocked_markerless_prefix_end(text: str, start: int, enabled_tool_names) -> 
 # The equal-length mask keeps offsets exact; the private-use char is valid in JSON.
 _BLOCKED_BODY_MASK = ""
 _BLOCKED_BODY_MASK_RUN_RE = re.compile("+")
-# The aliases ``_parse_bare_json_call`` accepts for the argument object.
+# Argument-object aliases ``_parse_bare_json_call`` accepts.
 _BARE_JSON_ARGS_KEYS = ("arguments", "parameters", "args")
 
 
@@ -1516,7 +1561,6 @@ _GEMMA_BARE_SENTINEL = "call"
 _SENTINEL_MAX_LEN = max(len(sentinel) for sentinel in _STRIP_SENTINELS)
 _EXTENSION_SAMPLE = 64
 
-# Literals that can change the strip of an open ``<tool_call>`` body.
 _OPEN_CALL_OPENER = "<tool_call>"
 _OPEN_CALL_TRIGGERS = (
     "<tool_call",
@@ -2148,7 +2192,6 @@ class StreamingMarkupStripper:
 
         while True:
             if self._first < 0:
-                # Overlap the last scan point so a sentinel split across appends is caught.
                 resume = self._scanned_upto - _SENTINEL_MAX_LEN + 1
                 found = _first_sentinel(
                     text,
@@ -2194,7 +2237,7 @@ class StreamingMarkupStripper:
 
     def _unchanged(self, text: str) -> str:
         self._note(text)
-        # With nothing removed, return the passed string and keep no reference, or the caller cannot grow it in place.
+        # With nothing removed, return the passed string, keeping no reference so the caller can grow it in place.
         return text if self._floor_identity else self._floor_out + text[self._floor :]
 
 
@@ -2810,7 +2853,6 @@ def _parse_tool_call_json(
     return out
 
 
-# Identical to the healer's copy; imported so the two cannot drift.
 _trim_param_value = _tool_healing._trim_param_value
 _strip_param_close = _tool_healing._strip_param_close
 _PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
@@ -3526,6 +3568,8 @@ def _gemma_body_brace_end(text: str, brace_pos: int) -> int | None:
 
 
 _BARE_JSON_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
+# Behind another object: one inside the arguments of a call is none.
+_BARE_JSON_CALL_BEGINS_RE = re.compile(r'(?:\A|\})[\s;]*(\{)\s*"(?:name|function)"\s*:\s*"([^"]+)"')
 
 
 _STREAM_JSON_ARRAY = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_ARRAY", "1").strip() != "0"
@@ -3659,7 +3703,6 @@ def strip_leading_bare_json_call(
         sep = remainder[: len(remainder) - len(probe)] if kept else ""
         if not (probe.startswith("{") and ('"name"' in probe or '"function"' in probe)):
             return _out(sep + probe)
-        # Top-level name only: a nested ``"name"`` is data.
         name = _top_level_bare_json_name(probe)
         blocked = _markerless_blocked_execution(name, enabled_tool_names)
         if not blocked and not _markerless_promotable(name, enabled_tool_names):
@@ -3684,6 +3727,45 @@ def strip_leading_bare_json_call(
         remainder = probe[end + 1 :]
 
 
+def bare_calls_alone(text: str, enabled_tool_names: Optional[set]) -> Optional[list[str]]:
+    """The calls of a text that is only bare-JSON calls, also those that never run from one, without the one the end cuts.
+    None for any other text."""
+
+    def _offered(name: Optional[str]) -> bool:
+        return _markerless_blocked_execution(name, enabled_tool_names) or _markerless_promotable(
+            name, enabled_tool_names
+        )
+
+    def _call_begins(probe: str) -> bool:
+        return probe.startswith("{") and _offered(_top_level_bare_json_name(probe))
+
+    rest, calls = strip_llama3_leading_sentinels(text.lstrip()), []
+    if not enabled_tool_names or not _call_begins(rest):
+        return None
+    while _call_begins(rest) and (end := _balanced_brace_end(rest, 0)) is not None:
+        calls.append(rest[: end + 1])
+        rest = rest[end + 1 :].lstrip(" \t\n\r;")
+    if rest and not _call_begins(rest):
+        # Only an object that is cut ahead of its name may still be a call.
+        if not rest.startswith("{") or _top_level_bare_json_name(rest):
+            return None
+        if _balanced_brace_end(rest, 0) is not None:
+            return None
+    if any(
+        '"parameters"' not in call and '"arguments"' not in call or '"properties"' in call
+        for call in calls
+    ):
+        # No arguments, or the schema of the tool.
+        return None
+    # A call that is spelled too badly to end hides the ones behind it.
+    begins = [
+        call.start(1)
+        for call in _BARE_JSON_CALL_BEGINS_RE.finditer(rest)
+        if _offered(call.group(2))
+    ]
+    return calls + [rest[at:end].rstrip(" \t\n\r;") for at, end in zip(begins, begins[1:])]
+
+
 def _bare_json_call_shaped(obj) -> bool:
     """Must match the shape gate in _parse_llama3_bare_json."""
     if not isinstance(obj, dict):
@@ -3702,6 +3784,55 @@ def _bare_json_call_shaped(obj) -> bool:
         except (json.JSONDecodeError, ValueError):
             return False
     return False
+
+
+def _once(pairs: list) -> dict:
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a key stands twice")
+    return dict(pairs)
+
+
+def plain_json_calls(
+    text: str,
+    *,
+    id_offset: int = 0,
+    enabled_tool_names: Optional[set] = None,
+) -> list[dict]:
+    """Only for a model whose own call has this form, and only if the reply is nothing else."""
+    from core.inference.quoted_calls import QUOTABLE_TOOLS
+
+    rest, calls = strip_llama3_leading_sentinels(text).strip(" \t\n\r;"), []
+    while rest:
+        end = _balanced_brace_end(rest, 0)
+        if end is None:
+            return []
+        try:
+            call = json.loads(rest[: end + 1], object_pairs_hook = _once)
+        except (ValueError, RecursionError):
+            return []
+        kind = call.pop("type", "function")
+        name = call.pop("name" if "name" in call else "function", None)
+        arguments = call.pop("parameters" if "parameters" in call else "arguments", None)
+        if (
+            call
+            or kind != "function"
+            or not (isinstance(name, str) and isinstance(arguments, dict))
+            or name not in (enabled_tool_names or ())
+        ):
+            return []
+        # A copy is asked about only for these; the other tools that need a marker keep needing it.
+        asks = name in QUOTABLE_TOOLS or name.startswith(_tool_healing._MCP_TOOL_PREFIX)
+        if not asks and not _markerless_promotable(name, enabled_tool_names):
+            return []
+        calls.append(
+            {
+                "id": f"call_{id_offset + len(calls)}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+        )
+        rest = rest[end + 1 :].lstrip(" \t\n\r;")
+    return calls
 
 
 def blocked_bare_json_chain_may_continue(text: str, enabled_tool_names: Optional[set]) -> bool:

@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { listProviderModelCapabilities } from "./api/providers-api";
-import { customSendsEffort } from "./custom-reasoning";
 import { parseExternalModelId, type ExternalProviderConfig } from "./external-providers";
 import {
   providerLiveCatalogKey,
@@ -16,7 +15,6 @@ const RETRY_MS = 5_000;
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 
-/** They report only what is loaded there. */
 const PARTIAL = new Set(["llama_cpp", "vllm", "unsloth_studio"]);
 
 export function reportsServedControls(provider: ExternalProviderConfig): boolean {
@@ -24,13 +22,13 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
     PARTIAL.has(provider.providerType) ||
     (provider.providerType === "custom" &&
       provider.apiType !== "responses" &&
-      customSendsEffort(provider.reasoningConfig))
+      provider.reasoningConfig?.enabled === true)
   );
 }
 
 const openQuestions = new Map<string, ReturnType<typeof listProviderModelCapabilities>>();
 
-/** vLLM and remote Unsloth can be slow and hold a browser connection, so share one request per saved state. */
+/** vLLM/remote Unsloth can be slow: share one request per saved state. */
 function askServer(provider: ExternalProviderConfig) {
   const ask = () =>
     listProviderModelCapabilities({
@@ -56,7 +54,6 @@ export async function refreshServedModelCatalog(
     const catalogKey = providerLiveCatalogKey(provider.providerType, provider);
     setProviderModelCatalog(catalogKey, models, Date.now(), partial);
   } catch {
-    // Offline: keep the last controls.
   }
 }
 
@@ -66,8 +63,8 @@ export function ensureServedModelControls(
 ): void {
   const selection = parseExternalModelId(checkpoint);
   if (!selection) return;
-  const { providers, connectionsEnabled } = useExternalProvidersStore.getState();
-  const provider = connectionsEnabled && providers.find((p) => p.id === selection.providerId);
+  const { providers } = useExternalProvidersStore.getState();
+  const provider = providers.find((p) => p.id === selection.providerId);
   if (!provider || !reportsServedControls(provider)) return;
   const answered =
     provider.providerType === "custom"

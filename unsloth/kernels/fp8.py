@@ -10,12 +10,13 @@ import triton
 import triton.language as tl
 from torch.nn import functional as F
 import math
-from typing import List
+from typing import List, Optional
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
 from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 from unsloth_zoo.log import logger
 from unsloth_zoo.temporary_patches.common import torch_compile
 
@@ -533,6 +534,7 @@ def _w8a8_block_fp8_matmul(
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
+    ONTO = None,  # a tensor laid out as C, added before the one rounding
 ):
     pid = tl.program_id(axis = 0)
     num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
@@ -571,21 +573,23 @@ def _w8a8_block_fp8_matmul(
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
+    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    if LONG_INDEXING:
+        offs_cm = offs_cm.to(tl.int64)
+        offs_cn = offs_cn.to(tl.int64)
+    offs_c = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+    if ONTO is not None:
+        accumulator += tl.load(ONTO + offs_c, mask = c_mask, other = 0.0).to(tl.float32)
+
     if C.dtype.element_ty == tl.bfloat16:
         c = accumulator.to(tl.bfloat16)
     elif C.dtype.element_ty == tl.float16:
         c = accumulator.to(tl.float16)
     else:
         c = accumulator.to(tl.float32)
-
-    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    if LONG_INDEXING:
-        offs_cm = offs_cm.to(tl.int64)
-        offs_cn = offs_cn.to(tl.int64)
-    c_ptrs = C + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
-    tl.store(c_ptrs, c, mask = c_mask)
+    tl.store(C + offs_c, c, mask = c_mask)
 
 
 try:
@@ -622,6 +626,7 @@ def _w8a8_block_fp8_matmul_tma(
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     NUM_STAGES: tl.constexpr,  # pipeline stages
     OUT_DTYPE: tl.constexpr,  # output dtype
+    onto_desc = None,  # as c_desc: added before the one rounding
 ):
     # _w8a8_block_fp8_matmul with A, B and C moved by TMA descriptors (out-of-range rows and K tail
     # are zero filled on load, clipped on store) and a pipelined K loop; same per-tile math and order,
@@ -647,6 +652,8 @@ def _w8a8_block_fp8_matmul_tma(
         a_s = tl.load(As_ptrs + k * stride_As_k)
         b_s = tl.load(Bs_ptrs + k * stride_Bs_k)
         accumulator += tl.dot(a, b.T) * a_s[:, None] * b_s
+    if onto_desc is not None:
+        accumulator += onto_desc.load([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N]).to(tl.float32)
     c_desc.store([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N], accumulator.to(OUT_DTYPE))
 
 
@@ -658,7 +665,7 @@ def _fp8_tma_gemm_arch_at(index):
 
 
 def _fp8_tma_tile(device):
-    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 has."""
+    """(rows per tile, pipeline stages). (128, 4) needs 128 KB of shared memory, more than sm_120 / sm_121 have."""
     return (64, 3) if _fp8_fixed_tile_ok(device) else (128, 4)
 
 
@@ -730,11 +737,29 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
     return desc
 
 
-def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
+def _launch_fp8_tma_gemm(
+    A,
+    B,
+    C,
+    As,
+    Bs,
+    M,
+    N,
+    K,
+    block_n,
+    block_k,
+    onto = None,
+):
     BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
     c_desc = _fp8_tma_descriptor(C, M, N, (BLOCK_SIZE_M, block_n))
+    # Only passed when set: without it the kernel stays the one it was.
+    extra = (
+        {}
+        if onto is None
+        else {"onto_desc": _fp8_tma_descriptor(onto, M, N, (BLOCK_SIZE_M, block_n))}
+    )
     grid = (triton.cdiv(M, BLOCK_SIZE_M) * triton.cdiv(N, block_n),)
     _w8a8_block_fp8_matmul_tma[grid](
         a_desc,
@@ -757,12 +782,13 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
         OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
         num_warps = 8,
         enable_fp_fusion = True,
+        **extra,
     )
 
 
 def _fp8_gemm_must_raise(error):
     return (
-        isinstance(error, torch.cuda.OutOfMemoryError)
+        is_out_of_memory(error)
         or type(error).__module__.startswith(("torch._dynamo", "torch._inductor"))
         or torch.compiler.is_compiling()
     )
@@ -921,7 +947,7 @@ def _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype):
     return out.reshape(A.shape[:-1] + (N,))
 
 
-# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120, which times 48 tiles per weight shape and row bucket.
+# UNSLOTH_FP8_TORCHAO_GEMM=1 keeps torchao's block GEMM on sm_120 / sm_121, which times 48 tiles per weight shape and row bucket.
 _FP8_TORCHAO_GEMM = os.environ.get("UNSLOTH_FP8_TORCHAO_GEMM", "0").strip().lower() in (
     "1",
     "true",
@@ -935,7 +961,7 @@ def _fp8_fixed_tile_at(index):
     return (
         not _FP8_TORCHAO_GEMM
         and not _is_rocm_torch(torch)
-        and tuple(torch.cuda.get_device_capability(index)) == (12, 0)
+        and tuple(torch.cuda.get_device_capability(index)) in ((12, 0), (12, 1))
     )
 
 
@@ -947,9 +973,13 @@ def _fp8_fixed_tile_ok(device):
     )
 
 
+def _fp8_stages_that_fit(stages, tile_m, tile_n, block_k):
+    # sm_120 / sm_121 refuse a launch over 99 KB of shared memory; only blocks of 256 and up get there.
+    return max(2, min(stages, 1 + 96 * 1024 // ((tile_m + tile_n) * block_k)))
+
+
 def _fp8_block_tile(device, M, N, K, block_n, block_k):
-    """(rows per tile, columns per tile, launch options) of the pointer kernel. A tile may hold several scale blocks
-    along N or a part of one, never several along K."""
+    """(tile rows, tile columns, launch options); a tile may span or split scale blocks on N, never span them on K"""
     tile_m = 128 if M >= 128 else max(triton.next_power_of_2(M), 16)
     if not _fp8_fixed_tile_ok(device):
         # The default 4 warps starve 128x128 tiles; smaller decode tiles gain nothing from 8.
@@ -959,18 +989,20 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
         tile_n = 64 if block_k >= 128 else 128
         if tile_n % block_n and block_n % tile_n:
             tile_n = block_n
-        return 64, tile_n, {"num_warps": 8, "num_stages": 3}
+        stages = _fp8_stages_that_fit(3, 64, tile_n, block_k)
+        return 64, tile_n, {"num_warps": 8, "num_stages": stages}
     if block_k == 32:
         # Up to 16 rows are bound by weight reads: narrow tiles give more programs, so more reads at once.
         return tile_m, 16 if tile_m == 16 else 64, {"num_warps": 4, "num_stages": 3}
     # A short prompt or one decoded token: as few columns per tile as give every SM work.
     tile_n, _, warps, stages = _small_m_config(M, N, 0, device)
+    stages = _fp8_stages_that_fit(stages, tile_m, tile_n, block_k)
     return tile_m, tile_n, {"num_warps": warps, "num_stages": stages}
 
 
 @_opaque_under_compile(
     "fp8_block_matmul_triton",
-    lambda A, B, As, Bs, block_size, output_dtype = torch.float32: A.new_empty(
+    lambda A, B, As, Bs, block_size, output_dtype = torch.float32, onto = None: A.new_empty(
         A.shape[:-1] + (B.shape[0],), dtype = output_dtype
     ),
 )
@@ -981,10 +1013,16 @@ def w8a8_block_fp8_matmul_triton(
     Bs: torch.Tensor,
     block_size: List[int],
     output_dtype: torch.dtype = torch.float32,
+    onto: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
-    if C is not None:
-        return C
+    """A @ B.t(); with `onto` (the shape and dtype of the output) onto + A @ B.t(), rounded once."""
+    if onto is None:
+        C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+        if C is not None:
+            return C
+    else:
+        assert onto.shape == A.shape[:-1] + (B.shape[0],) and onto.dtype == output_dtype
+        assert onto.is_contiguous()
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -1015,7 +1053,7 @@ def w8a8_block_fp8_matmul_triton(
     with _fp8_triton_device_context(A):
         if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
-                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
+                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k, onto)
                 return C
             except Exception as error:
                 if _fp8_gemm_must_raise(error):
@@ -1047,6 +1085,7 @@ def w8a8_block_fp8_matmul_triton(
             BLOCK_SIZE_K = BLOCK_SIZE_K,
             GROUP_SIZE_M = 8,
             LONG_INDEXING = LONG_INDEXING,
+            ONTO = onto,
             enable_fp_fusion = True,
             **launch_options,
         )
@@ -1221,7 +1260,7 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
 
 @_opaque_under_compile(
     "fp8_block_matmul_torchao",
-    lambda A, B, As, Bs, block_size, output_dtype = torch.bfloat16: A.new_empty(
+    lambda A, B, As, Bs, block_size, output_dtype = torch.bfloat16, onto = None: A.new_empty(
         A.shape[:-1] + (B.shape[0],), dtype = output_dtype
     ),
 )
@@ -1232,7 +1271,12 @@ def torchao_block_matmul(
     weight_scale: torch.Tensor,
     block_size: List[int],
     output_dtype: torch.dtype = torch.bfloat16,
+    onto: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
+    if onto is not None:
+        return w8a8_block_fp8_matmul_triton(
+            act_q, weight_q, act_scale, weight_scale, block_size, output_dtype, onto
+        )
     # torchao indexes in int32, writes bf16 only, uses block_size[1] along N and takes log2(M), so M > 0.
     out = _fp8_cublas_blockwise_matmul(
         act_q, weight_q, act_scale, weight_scale, block_size, output_dtype
@@ -2128,7 +2172,10 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         weight,
         weight_scale,
         block_size = None,
+        delta = None,
     ):
+        """With `delta` (rows x out_features, contiguous): delta + X @ weight.t(), rounded once; X has two dimensions."""
+        ctx.adds = delta is not None
         m, n = weight.shape
 
         if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
@@ -2180,10 +2227,12 @@ class FP8BlockQuantLinear(torch.autograd.Function):
             ctx.weight = weight
             ctx.weight_scale = original_weight_scale
             ctx.block_size = block_size
+            if delta is not None:
+                return torch.addmm(delta, X, W_deq.T)
             output = torch_matmul(X, W_deq.T)
             return output if output.dtype == X.dtype else output.to(X.dtype)
 
-        if can_use_fp8_block_small_m(X, weight, weight_scale, block_size):
+        if delta is None and can_use_fp8_block_small_m(X, weight, weight_scale, block_size):
             output = fp8_block_small_m_linear(X, weight, weight_scale)
         else:
             qinput, scale = act_quant(X, block_size[1])
@@ -2194,6 +2243,7 @@ class FP8BlockQuantLinear(torch.autograd.Function):
                 weight_scale,
                 block_size,
                 output_dtype = X.dtype,
+                **({} if delta is None else {"onto": delta}),
             )
         ctx.weight = weight
         ctx.weight_scale = original_weight_scale
@@ -2208,7 +2258,8 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         )
         grad_X = torch_matmul(grad_output, W_deq)
         del W_deq
-        return (grad_X,) + (None,) * (len(ctx.needs_input_grad) - 1)
+        rest = (None,) * (len(ctx.needs_input_grad) - 1)
+        return (grad_X, *rest[:-1], grad_output) if ctx.adds else (grad_X, *rest)
 
 
 # Not torch.compiled: after a second weight shape, dynamic shapes recompile the Triton kernel far slower.
@@ -2258,20 +2309,13 @@ def _clear_failed_probe(device):
         pass
 
 
-def _probe_out_of_memory(error):
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-        error
-    ).lower()
-
-
 def _rowwise_gemm_works(gemm, device):
     # Out of memory says nothing about the kernel: return None, which callers must not cache.
     try:
         x = torch.ones(128, 128, dtype = torch.float8_e4m3fn, device = device)
         return bool((gemm(x) == 128).all())
     except Exception as error:
-        if _probe_out_of_memory(error):
+        if is_out_of_memory(error):
             return None
         _clear_failed_probe(device)
         return False
@@ -2506,7 +2550,14 @@ def _fp8_unit_scale_epilogue(
     return out
 
 
-def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
+def _fp8_unit_scale_mm(
+    x_quantized,
+    weight,
+    x_scale,
+    weight_scale,
+    out_dtype,
+    use_fast_accum = True,
+):
     """Rowwise FP8 GEMM on the tensorwise torch._scaled_mm: unit scales, then the row and column scales in float32."""
     one = _fp8_unit_scale(x_quantized.device)
     acc = torch._scaled_mm(
@@ -2515,7 +2566,7 @@ def _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, out_dtype):
         scale_a = one,
         scale_b = one,
         out_dtype = torch.float32,
-        use_fast_accum = True,
+        use_fast_accum = use_fast_accum,
     )
     acc = acc[0] if isinstance(acc, tuple) else acc
     return _fp8_unit_scale_epilogue(acc, x_scale, weight_scale, out_dtype)
@@ -2749,6 +2800,8 @@ def _fp8_act_quant_per_row_kernel(
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
     RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
+    LIKE_TORCHAO: tl.constexpr = False,  # scale rounded to the dtype of x, then IEEE division
+    smallest = 0.0,
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
@@ -2774,16 +2827,25 @@ def _fp8_act_quant_per_row_kernel(
         row_max = tl.minimum(
             row_max, tl.load(ub_ptr).to(tl.float32), propagate_nan = tl.PropagateNan.ALL
         )
-    scale = tl.maximum(row_max / 448.0, 1.0 / (448.0 * 512.0), propagate_nan = tl.PropagateNan.ALL)
+    if LIKE_TORCHAO:
+        row_max = tl.maximum(row_max, smallest, propagate_nan = tl.PropagateNan.ALL)
+        # On a card torch divides by a constant as a multiply with its reciprocal.
+        scale = (row_max * (1.0 / 448.0)).to(x_ptr.dtype.element_ty).to(tl.float32)
+    else:
+        scale = tl.maximum(
+            row_max / 448.0, 1.0 / (448.0 * 512.0), propagate_nan = tl.PropagateNan.ALL
+        )
     if ONE_BLOCK:
-        y = tl.maximum(x / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
+        y = tl.math.div_rn(x, scale[:, None]) if LIKE_TORCHAO else x / scale[:, None]
+        y = tl.maximum(y, -448.0, propagate_nan = tl.PropagateNan.ALL)
         y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
         tl.store(y_row + offs, _to_e4m3_paired(y, RN_CAST), mask = offs < K)
     else:
         for k in range(0, K, BLOCK_K):
             mask = k + offs < K
             xk = tl.load(x_row + k + offs, mask = mask, other = 0.0).to(tl.float32)
-            y = tl.maximum(xk / scale[:, None], -448.0, propagate_nan = tl.PropagateNan.ALL)
+            y = tl.math.div_rn(xk, scale[:, None]) if LIKE_TORCHAO else xk / scale[:, None]
+            y = tl.maximum(y, -448.0, propagate_nan = tl.PropagateNan.ALL)
             y = tl.minimum(y, 448.0, propagate_nan = tl.PropagateNan.ALL)
             tl.store(y_row + k + offs, _to_e4m3_paired(y, RN_CAST), mask = mask)
     tl.store(s_ptr + row + tl.arange(0, 1), scale)
@@ -2799,7 +2861,12 @@ def _fp8_rowwise_dequant_kernel(w_ptr, s_ptr, y_ptr, numel, K, BLOCK: tl.constex
     tl.store(y_ptr + offs, (w * s).to(y_ptr.dtype.element_ty), mask = mask)
 
 
-def _fp8_rowwise_direct_route(X, weight, weight_scale):
+def _fp8_rowwise_direct_route(
+    X,
+    weight,
+    weight_scale,
+    max_rows = _FP8_ROWWISE_DIRECT_MAX_ROWS,
+):
     """The compiled branch an eager call would take, when the direct path reproduces it; else None."""
     if torch.is_grad_enabled() and (
         X.requires_grad or weight.requires_grad or weight_scale.requires_grad
@@ -2822,7 +2889,7 @@ def _fp8_rowwise_direct_route(X, weight, weight_scale):
         or X.shape[-1] != K
         or N <= 1
         or X.numel() == 0
-        or X.numel() > _FP8_ROWWISE_DIRECT_MAX_ROWS * K
+        or (max_rows is not None and X.numel() > max_rows * K)
         or weight_scale.dtype not in (torch.float32, torch.bfloat16, torch.float16)
     ):
         return None
@@ -2860,7 +2927,14 @@ def _fp8_rowwise_direct_route(X, weight, weight_scale):
     return "dequant"
 
 
-def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
+def _fp8_rowwise_direct(
+    X,
+    weight,
+    weight_scale,
+    bias,
+    route,
+    torchao = None,
+):
     K = X.shape[-1]
     output_shape = (*X.shape[:-1], -1)
     if route in ("scaled_mm", "tensorwise"):
@@ -2884,12 +2958,18 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 BLOCK_K = block_k,
                 ONE_BLOCK = block_k >= K,
                 RN_CAST = _fp8_rowwise_rn_cast(X.device),
+                LIKE_TORCHAO = torchao is not None,
+                smallest = 0.0 if torchao is None else torchao[1],
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
+        fast = torchao is None or torchao[0]
         if route == "tensorwise":
-            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype)
+            output = _fp8_unit_scale_mm(x_quantized, weight, x_scale, weight_scale, X.dtype, fast)
         else:
+            inside = None
+            if torchao is not None and bias is not None and bias.dtype == X.dtype == torch.bfloat16:
+                inside, bias = bias, None
             output = torch._scaled_mm(
                 x_quantized,
                 weight.t(),
@@ -2897,9 +2977,9 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
                 scale_b = (
                     weight_scale if weight_scale.dtype == torch.float32 else weight_scale.float()
                 ).view(1, -1),
-                bias = _scaled_mm_fp16_bias(X, weight),
+                bias = _scaled_mm_fp16_bias(X, weight) if inside is None else inside,
                 out_dtype = _scaled_mm_out_dtype(X.dtype),
-                use_fast_accum = True,
+                use_fast_accum = fast,
             )
     else:
         W_deq = torch.empty(weight.shape, device = weight.device, dtype = X.dtype)
@@ -2922,6 +3002,47 @@ def _fp8_rowwise_direct(X, weight, weight_scale, bias, route):
     if output.dtype != X.dtype:
         output = output.to(X.dtype)
     return output.reshape(output_shape) if route != "dequant" else output
+
+
+@functools.lru_cache(maxsize = None)
+def _in_dtype(value, dtype):
+    return torch.tensor(value, dtype = dtype).item()
+
+
+# Timed on RTX 40 / L4 and RTX 50 only; H100, B200 and AMD keep torchao's launches.
+_FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
+
+
+@functools.lru_cache(maxsize = None)
+def _fp8_eager_rows_timed(device):
+    if device.type != "cuda" or _is_rocm_torch(torch):  # gfx1200 is (12, 0) as well
+        return False
+    return tuple(torch.cuda.get_device_capability(device)) in _FP8_EAGER_ROWS_TIMED_ON
+
+
+def fp8_rowwise_eager_linear(
+    X,
+    weight,
+    weight_scale,
+    bias = None,
+    use_fast_accum = False,
+    smallest = None,
+):
+    if torch.compiler.is_compiling() or not _fp8_eager_rows_timed(X.device):
+        return None
+    if _fp8_rowwise_direct_route(X, weight, weight_scale, max_rows = None) is None:
+        return None
+    # Never "dequant": a 16-bit copy of the weight would cost memory on every short call.
+    route = _fp8_rowwise_backend(X.device)
+    if (
+        route not in ("scaled_mm", "tensorwise")
+        or weight.shape[0] % 16
+        or weight.shape[1] % 16
+        or (route == "scaled_mm" and not _scaled_mm_dtype_supported(X))
+    ):
+        return None
+    settings = (bool(use_fast_accum), _in_dtype(smallest or 0.0, X.dtype))
+    return _fp8_rowwise_direct(X, weight, weight_scale, bias, route, settings)
 
 
 def fbgemm_fp8_linear(
@@ -3049,7 +3170,7 @@ def test_has_fbgemm(device = None):
         with torch.cuda.device(device):
             xq = torch.ones(M, K, dtype = torch.float8_e4m3fn, device = device)
             block_scale = torch.ones(M // 128, K // 128, dtype = torch.float32, device = device)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return None
     except Exception:
         return False
@@ -3063,7 +3184,7 @@ def test_has_fbgemm(device = None):
             assert torch.unique(out).item() == 128
         has_fbgemm = True
         del out
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         has_fbgemm = None
     except Exception as e:
         error_str = str(e).lower()
@@ -3134,7 +3255,7 @@ def fbgemm_block_fp8_available():
         # The guard covers suppress_cuda_printf's synchronize too, else it syncs (and opens) the current card.
         with torch.cuda.device(device), suppress_cuda_printf():
             has_fbgemm = test_has_fbgemm(device)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         has_fbgemm = None
     except Exception:
         has_fbgemm = False
@@ -3173,7 +3294,7 @@ def resolve_fp8_block_quant_linear():
         fp8_fbgemm_block_linear if has_fbgemm else fp8_torch_block_quant_forward
     )
     if FP8Linear is not None and getattr(FP8Linear.forward, "_unsloth_fp8_unresolved", False):
-        FP8Linear.forward = module_forward_patch(
+        FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
             fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
         )
     return fp8_block_quant_linear
@@ -3229,6 +3350,88 @@ def fp8_linear(
     else:
         out = fbgemm_fp8_linear(X, weight, weight_scale, bias)
     return out
+
+
+def _fp8_row_add_kernel_ok(X, weight):
+    N, K = weight.shape
+    if not X.is_cuda or N % 16 or K % 16 or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn):
+        return False
+    backend = _fp8_rowwise_backend(X.device)
+    if backend == "dequant" or X.shape[0] <= _fp8_dequant_max_rows(X.device, N * K):
+        return False
+    return backend != "tensorwise" or _fp8_tensorwise_wins(X.shape[0], N * K)
+
+
+# RTX 5060 Ti, 1 to 8192 rows: one fused sum is never slower than two at or above these sizes.
+_FP8_ADD_MIN_WIDTH = 2048
+_FP8_ADD_MIN_WORK = 8_000_000_000
+
+
+def _fp8_add_pays(X, N, K):
+    if K < _FP8_ADD_MIN_WIDTH:
+        return False
+    if not torch.compiler.is_compiling():
+        return X.shape[0] * N * K >= _FP8_ADD_MIN_WORK
+    return not X.is_cuda or X.shape[0] > _fp8_dequant_max_rows(X.device, N * K)
+
+
+def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
+    """Sums in float32, rounds once: fp8_linear's rounded base drops any LoRA under half a step."""
+    traced = torch.compiler.is_compiling()
+    if traced:
+        delta = torch.matmul(XA, Bt)
+    else:
+        delta = XA.new_empty((XA.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = s, beta = 0)
+        if X.shape[0] == 0:
+            return delta
+    return fp8_linear_onto(delta, X, weight, weight_scale, s if traced else 1)
+
+
+def fp8_linear_onto(
+    delta,
+    X,
+    weight,
+    weight_scale,
+    s = 1,
+    product = torch.float32,
+):
+    """s * delta + X @ W.t() with per-row scales; a bf16 `product` keeps small deltas, added after its rounding."""
+    traced = torch.compiler.is_compiling()
+    if not weight.is_contiguous():
+        weight, weight_scale = weight.contiguous(), weight_scale.contiguous()
+    if not _fp8_row_add_kernel_ok(X, weight):
+        W = weight_dequant(weight, weight_scale, X.dtype).t()
+        out = torch.addmm(delta, X, W, beta = s)
+        return out if out.dtype == X.dtype else out.to(X.dtype)
+    one = _fp8_unit_scale(X.device)
+    scale = weight_scale.float().view(1, -1)
+    if not traced:
+        from . import fp8_lora
+
+        if product == torch.float32:
+            return fp8_lora.fp8_lora_accum(X, weight, scale, delta, one, False, False)
+        codes, x_scale = fp8_lora.quantize_rowwise(X, torch.float8_e4m3fn)
+        base = torch._scaled_mm(
+            codes,
+            weight.t(),
+            scale_a = one,
+            scale_b = one,
+            out_dtype = product,
+            use_fast_accum = True,
+        )
+        return fp8_lora._fp8_accum_epilogue(base, x_scale, scale, delta)
+    # As plain operations: Inductor fuses the scales, the LoRA and the rounding into one kernel.
+    codes, x_scale = _quantize_fp8_per_row(X)
+    base = torch._scaled_mm(
+        codes,
+        weight.t(),
+        scale_a = one,
+        scale_b = one,
+        out_dtype = product,
+        use_fast_accum = True,
+    )
+    # Not delta's dtype: the traced matmul follows an autocast.
+    return (base * x_scale * scale + delta.float() * s).to(X.dtype)
 
 
 _FP8_WEIGHT_DTYPES = tuple(
@@ -3291,8 +3494,53 @@ def module_forward_patch(
 
 if FbgemmFp8Linear is not None:
     FbgemmFp8Linear.forward = module_forward_patch(fbgemm_fp8_linear, "weight_scale")
+
+
+_FP8_BLOCK_ADD_MIN_ROWS = 768
+
+
+def _fp8_block_lora_add(self, x):
+    """Returns add(delta) = delta + this layer's output without bias, rounded once; None: the base output comes first."""
+    weight, scale = self.weight, self.weight_scale_inv
+    if (
+        # Replaced on the class after the load: it must run. PEFT's LoRA forward sees one set on the layer.
+        type(self).forward is not type(self)._unsloth_own_forward
+        or weight.dtype is not torch.float8_e4m3fn
+        or weight.requires_grad
+        or weight.device != x.device
+        or x.dtype is not torch.bfloat16
+        or x.dim() != 2
+        or _is_per_row_scale(weight, scale)
+        # Layers that became narrow after __init__.
+        or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
+        # RTX 5060 Ti: 1 x 512 took 1% longer without compile. No guard on the rows in compiled layers.
+        or (not torch.compiler.is_compiling() and x.shape[0] < _FP8_BLOCK_ADD_MIN_ROWS)
+        # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.
+        or (x.is_cuda and not _is_rocm_torch(torch) and _fp8_cublas_blockwise_device(x) is not None)
+    ):
+        return None
+    block_size = getattr(self, "block_size", None)
+    block_size = None if block_size is None else list(block_size)
+    return lambda delta: FP8BlockQuantLinear.apply(x, weight, scale, block_size, delta)
+
+
+def _narrow_layers_skip_lora_add(init):
+    """RTX 5060 Ti: Qwen3-0.6B took 1% more time per step with the add, layers of 2048 inputs and wider none."""
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        # Decided once: asking costs time in every step. A width of 0 (models taken from vLLM) is filled in later.
+        if 0 < self.in_features < _FP8_ADD_MIN_WIDTH:
+            self._unsloth_lora_add = None
+
+    return __init__
+
+
 if FP8Linear is not None:
-    FP8Linear.forward = module_forward_patch(
+    FP8Linear._unsloth_lora_add = _fp8_block_lora_add
+    FP8Linear.__init__ = _narrow_layers_skip_lora_add(FP8Linear.__init__)
+    FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
         fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
     )
     if fp8_block_quant_linear is _fp8_block_quant_linear_unresolved:
@@ -3395,17 +3643,6 @@ if FP8GroupedLinear is not None:
             return True
         return _fp8_hub_offline()
 
-    _FP8_OOM_ERRORS = tuple(
-        {
-            t
-            for t in (
-                getattr(torch, "OutOfMemoryError", None),
-                getattr(torch.cuda, "OutOfMemoryError", None),
-            )
-            if isinstance(t, type)
-        }
-    )
-
     def _fp8_grouped_eval_kernel_ok():
         try:
             loader = _fp8_grouped_eval_kernel_loader()
@@ -3416,7 +3653,7 @@ if FP8GroupedLinear is not None:
             if not is_kernels_available():
                 return False
             return bool(loader())
-        except _FP8_OOM_ERRORS:
+        except out_of_memory_errors():
             # The dequant path materialises the whole grouped weight, so do not trade an OOM for a bigger one.
             raise
         except Exception as e:

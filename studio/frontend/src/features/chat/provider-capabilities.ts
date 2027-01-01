@@ -20,11 +20,13 @@ import {
 
 import { customSendsEffort, normalizeCustomReasoningConfig } from "./custom-reasoning";
 import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
+import { thinkingLevelsOf } from "./thinking-levels";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
 export interface ProviderCapabilities {
   temperature: boolean;
+  maxTemperature?: number;
   topP: boolean;
   topK: boolean;
   minP: boolean;
@@ -108,7 +110,6 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, a saved "off" is ignored. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }
@@ -120,6 +121,19 @@ export function researchReasoningRequested(
     state.reasoningAlwaysOn ||
     hasNoOffSwitch(state) ||
     (state.reasoningEnabled && state.reasoningEffort !== "none")
+  );
+}
+
+export function thinkingIsOff(state: RuntimeReasoningFields): boolean {
+  if (!state.supportsReasoning || state.reasoningAlwaysOn) return false;
+  if (state.supportsReasoningOff && !state.reasoningEnabled) return true;
+  return (
+    state.reasoningStyle === "reasoning_effort" &&
+    clampReasoningEffortToLevels(
+      state.reasoningEffort,
+      state.reasoningEffortLevels,
+      state.reasoningEffortDefault,
+    ) === "none"
   );
 }
 
@@ -634,7 +648,10 @@ export function providerHostsCodeExecution(
   );
 }
 
+// https://developers.openai.com/api/docs/guides/tools-image-generation/
 const OPENAI_IMAGE_GENERATION_MODEL_PREFIXES = [
+  "chat-latest",
+  "gpt-6",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",
@@ -742,6 +759,15 @@ const ALL_SUPPORTED: ProviderCapabilities = {
   presencePenalty: true,
 };
 
+// Keep saved presets unchanged when switching between providers.
+export function limitSamplingTemperature(
+  value: number,
+  capabilities?: ProviderCapabilities | null,
+): number {
+  const max = capabilities?.maxTemperature;
+  return max == null ? value : Math.min(value, max);
+}
+
 const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
   github_copilot: {
     temperature: false, topP: false, topK: false, minP: false,
@@ -780,6 +806,11 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
     repetitionPenalty: false,
     presencePenalty: false,
   },
+  // Mirror the sampling restrictions in backend/core/inference/providers.py.
+  azure: { ...OPENAI_COMPAT_BASE, temperature: false, topP: false, presencePenalty: false },
+  nvidia: { ...OPENAI_COMPAT_BASE, maxTemperature: 1, presencePenalty: false },
+  xai: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
+  perplexity: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
   mistral: OPENAI_COMPAT_BASE,
   gemini: {
     temperature: true,
@@ -1408,14 +1439,19 @@ export function getExternalReasoningCapabilities(
       return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
     }
     const listed = resolveModelCatalogEntry("custom", modelId, options);
-    if (listed) {
-      const caps = projectCatalogEntry(listed, CATALOG_REASONING_WIRE.custom);
+    const own = config.effort_levels;
+    const ownLevels = own && thinkingLevelsOf(Object.keys(own));
+    if (listed && (listed.reasoning || !own)) {
+      // A listed default of "none" is dropped: it would turn thinking off when a saved level is removed.
+      const defaultEffort = listed.defaultEffort === "none" ? null : listed.defaultEffort;
+      const entry = ownLevels ? { ...listed, efforts: ownLevels, defaultEffort } : listed;
+      const caps = projectCatalogEntry(entry, CATALOG_REASONING_WIRE.custom);
       return { ...caps, fallbackEffort: caps.defaultEffort };
     }
     return withReasoningEffortStyle({
       supportsReasoning: true,
       supportsReasoningOff: true,
-      reasoningEffortLevels: ["none", "low", "medium", "high"],
+      reasoningEffortLevels: ["none", ...(ownLevels ?? (["low", "medium", "high"] as const))],
     });
   }
   const catalogModel = modelId?.trim() ?? "";
@@ -1600,7 +1636,17 @@ export function providerModelReplaysReasoning(
 
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
+  modelId?: string | null,
+  connection?: ExternalReasoningResolveOptions | null,
 ): boolean {
+  if (providerType === "custom") {
+    return (
+      connection?.apiType !== "responses" &&
+      normalizeCustomReasoningConfig(connection?.reasoningConfig)?.enabled === true &&
+      resolveModelCatalogEntry("custom", modelId, connection ?? undefined)
+        ?.supportsPreserveThinking === true
+    );
+  }
   return (
     providerType === "llama_cpp" ||
     providerType === "vllm" ||

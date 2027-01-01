@@ -3,12 +3,13 @@
 
 import asyncio
 import os
+import socket
 import subprocess
 import sys
 import textwrap
 import webbrowser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -34,13 +35,19 @@ sock = socket.socket()
 sock.bind(("127.0.0.1", 0))
 sock.listen()
 base = f"http://127.0.0.1:{sock.getsockname()[1]}"
-mcp = FastMCP(
-    "signin",
-    auth=InMemoryOAuthProvider(
-        base_url=base,
-        client_registration_options=ClientRegistrationOptions(enabled=True),
-    ),
+auth = InMemoryOAuthProvider(
+    base_url=base,
+    client_registration_options=ClientRegistrationOptions(enabled=True),
 )
+mcp = FastMCP("signin", auth=auth)
+
+
+@mcp.custom_route("/revoke", methods=["POST"])
+async def revoke(request):
+    from starlette.responses import Response
+    auth.access_tokens.clear()
+    auth.refresh_tokens.clear()
+    return Response(status_code=204)
 
 
 @mcp.tool
@@ -133,6 +140,79 @@ def test_test_connection_finishes_with_a_pasted_sign_in(oauth_server):
 
     assert answer.ok and answer.tool_count == 1
     assert asyncio.run(routes_mcp.list_pending_oauth_signins()) == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_reauthorization_reuses_the_registered_callback(oauth_server, monkeypatch, host):
+    async def run():
+        opened = asyncio.Queue()
+        monkeypatch.setattr(webbrowser, "open", opened.put_nowait)
+
+        async def connect():
+            return await mcp_client.list_tools_async(
+                oauth_server, use_oauth = True, oauth_callback_host = host, timeout = 30
+            )
+
+        async with httpx.AsyncClient() as browser:
+
+            async def sign_in():
+                task = asyncio.create_task(connect())
+                url = await asyncio.wait_for(opened.get(), 20)
+                params = parse_qs(urlsplit(url).query)
+                redirect = params["redirect_uri"][0]
+                await _callback_listening(redirect)
+                (await browser.get(url, follow_redirects = True)).raise_for_status()
+                assert await task
+                return params["client_id"][0], redirect
+
+            revoke = oauth_server.removesuffix("/mcp") + "/revoke"
+            client, callback = await sign_in()
+            assert await connect() and opened.empty()
+            (await browser.post(revoke)).raise_for_status()
+            assert await sign_in() == (client, callback)
+
+            (await browser.post(revoke)).raise_for_status()
+            with socket.create_server((host, urlsplit(callback).port)):
+                new_client, new_callback = await sign_in()
+            assert new_client != client
+            assert new_callback != callback
+
+    asyncio.run(run())
+
+
+def test_concurrent_signins_do_not_claim_the_same_callback(oauth_server, monkeypatch):
+    from fastmcp.client.auth import OAuth
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def before_listener(auth):
+            if auth is first:
+                started.set()
+                await release.wait()
+            return auth.redirect_port
+
+        monkeypatch.setattr(OAuth, "_perform_authorization", before_listener)
+        with socket.create_server(("127.0.0.1", 0)) as sock:
+            port = sock.getsockname()[1]
+            first, second = (mcp_client._oauth(oauth_server) for _ in range(2))
+        await first.token_storage_adapter.set_client_info(
+            OAuthClientInformationFull(
+                client_id = "client", redirect_uris = [f"http://127.0.0.1:{port}/callback"]
+            )
+        )
+        await first._initialize()
+        await second._initialize()
+        task = asyncio.create_task(first._perform_authorization())
+        await asyncio.wait_for(started.wait(), 5)
+        other = await second._perform_authorization()
+        release.set()
+        assert await task == port
+        assert other != port
+
+    asyncio.run(run())
 
 
 def test_only_the_sign_in_callback_is_accepted(oauth_server):

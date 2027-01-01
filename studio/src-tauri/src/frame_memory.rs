@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+//! GTK allocates a new buffer per frame; glibc reuses freed blocks only under 32 MiB, so bigger ones page-fault (#28484).
+
+use gtk::prelude::*;
+use log::info;
+use std::cell::Cell;
+use std::os::raw::c_int;
+use std::rc::Rc;
+
+const GLIBC_REUSES: usize = 32 << 20;
+const LARGEST_FRAME: usize = 256 << 20;
+
+fn mmap_threshold(width: i32, height: i32, scale: i32) -> Option<c_int> {
+    let pixels = |points: i32| usize::try_from(points.checked_mul(scale)?).ok();
+    let frame = pixels(width)?
+        .checked_mul(pixels(height)?)?
+        .checked_mul(4)?;
+    if frame + 4096 <= GLIBC_REUSES || frame > LARGEST_FRAME {
+        return None;
+    }
+    c_int::try_from(frame + (1 << 20)).ok()
+}
+
+/// Sets malloc limits for this process only: an env var would also reach the backend.
+pub fn reuse_frames(window: &gtk::ApplicationWindow) {
+    let raised = Rc::new(Cell::new(0));
+    let check = move |window: &gtk::ApplicationWindow| {
+        let (size, scale) = (window.allocation(), window.scale_factor());
+        let Some(threshold) = mmap_threshold(size.width(), size.height(), scale) else {
+            return;
+        };
+        if threshold <= raised.get() {
+            return;
+        }
+        raised.set(threshold);
+        let set = unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, threshold) == 1
+                && libc::mallopt(libc::M_TRIM_THRESHOLD, threshold * 2) == 1
+        };
+        info!(
+            "Large frames: {}x{} at scale {scale}, memory reused up to {} MiB: {set}",
+            size.width(),
+            size.height(),
+            threshold >> 20
+        );
+    };
+    check(window);
+    let on_scale = check.clone();
+    window.connect_size_allocate(move |window, _| check(window));
+    window.connect_scale_factor_notify(on_scale);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_glibc_reuses_by_itself_change_nothing() {
+        for (width, height, scale) in [
+            (3840, 2160, 1),
+            (1920, 1080, 2),
+            (760, 560, 1),
+            (1, 1, 1),
+            (0, 0, 1),
+        ] {
+            assert_eq!(
+                mmap_threshold(width, height, scale),
+                None,
+                "{width}x{height} at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn larger_frames_fit_below_the_threshold() {
+        for (width, height, scale) in [
+            (2560, 1440, 2),
+            (3072, 1728, 2),
+            (5120, 2880, 1),
+            (5120, 2880, 2),
+        ] {
+            let threshold = mmap_threshold(width, height, scale).expect("a frame above 32 MiB");
+            let frame = width * scale * height * scale * 4;
+            assert!(threshold > frame + 4096, "{threshold} for {frame}");
+            assert!(threshold.checked_mul(2).is_some());
+        }
+        assert!(mmap_threshold(4096, 2048, 1).is_some());
+    }
+
+    #[test]
+    fn impossible_sizes_change_nothing() {
+        for (width, height, scale) in [
+            (-1, 1080, 1),
+            (16_384, 16_384, 2),
+            (i32::MAX, i32::MAX, i32::MAX),
+        ] {
+            assert_eq!(mmap_threshold(width, height, scale), None);
+        }
+    }
+
+    #[test]
+    fn a_freed_frame_is_reused_after_raising_the_limits() {
+        let faults = || {
+            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut usage) };
+            usage.ru_minflt
+        };
+        let frame = 2560 * 2 * 1440 * 2 * 4;
+        let draw = || std::hint::black_box(vec![1u8; frame]);
+        let threshold = mmap_threshold(2560, 1440, 2).unwrap();
+        if unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, threshold) } != 1 {
+            return;
+        }
+        unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, threshold * 2) };
+        // Thread arenas cannot hold a frame, so malloc falls back to the main arena.
+        draw();
+        draw();
+        let before = faults();
+        for _ in 0..10 {
+            draw();
+        }
+        let per_frame = (faults() - before) / 10;
+        assert!(per_frame < 1000, "{per_frame} page faults per frame");
+    }
+}

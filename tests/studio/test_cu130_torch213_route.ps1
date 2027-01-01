@@ -24,7 +24,7 @@ function Get-FunctionAsts([string]$Path, [string[]]$Names) {
 foreach ($text in (Get-FunctionAsts $installPath @(
         "ConvertTo-TorchNumericRelease", "Test-TorchReleaseInWindow",
         "Get-PreviousTorchPin", "Get-TorchIndexLeafName", "Test-Cu130Torch213Platform",
-        "Resolve-Cu130TorchRoute", "Get-UpgradeKeptTorchPin", "Test-RequiresDistAdmitsTorch",
+        "Resolve-Cu130TorchRoute", "Get-UpgradeKeptTorchPin", "Get-TorchRequirementHere", "Test-RequiresDistAdmitsTorch",
         "Test-PypiUnslothAdmitsTorch", "Get-TorchVersionFromDisk", "Test-UvEnvFlag",
         "Get-NewerTorchIndexUrl", "Get-NewerCudaIndexSpecs"))) {
     Invoke-Expression $text
@@ -38,7 +38,6 @@ foreach ($n in @("Cu130NewInstallTorchSpec", "Cu130NewInstallVisionSpec", "Cu130
     Set-Variable -Scope Script -Name $n -Value $m.Groups[1].Value
 }
 
-# Stubs. Functions shadow cmdlets, so Invoke-RestMethod here never reaches the network.
 $script:HostArch = "x86_64"
 $script:VenvAnswer = "3.13 win-amd64"
 $script:VenvOk = $true
@@ -46,15 +45,20 @@ $script:Mirror = $false
 $script:RequiresDist = @("torch<2.15.0,>=2.4.0", "torchvision; extra == 'colab'", "numpy")
 $script:FetchFails = $false
 $script:Fetches = 0
-function substep { param($Message, $Color) }
+function substep { param($Message, $Color) $script:Said += @($Message) }
 function Get-HostMachineArch { return $script:HostArch }
 function Invoke-BoundedPythonProbe { param($PythonExe, $Code, $TimeoutSec)
     return [pscustomobject]@{ Ok = $script:VenvOk; Output = "noise from sitecustomize`n$($script:VenvAnswer)`n"; Error = "" } }
 function Test-MirrorConfigured { param($Tool) return $script:Mirror }
-function Invoke-RestMethod { param($Uri, [switch]$UseBasicParsing, $TimeoutSec, $ErrorAction)
+function Get-UnslothReleaseJson { param($Url)
     $script:Fetches++
-    $script:LastUri = $Uri
+    $script:LastUri = $Url
+    $script:Asked += @($Url)
     if ($script:FetchFails) { throw "network down" }
+    if ($Url -like "$cernet/*") {
+        if ($null -eq $script:MirrorDist) { throw "the mirror has no such file" }
+        return [pscustomobject]@{ info = [pscustomobject]@{ requires_dist = $script:MirrorDist } }
+    }
     return [pscustomobject]@{ info = [pscustomobject]@{ requires_dist = $script:RequiresDist } } }
 
 $failures = 0
@@ -62,7 +66,9 @@ function Check($name, $cond) {
     if ($cond) { Write-Host "  PASS  $name" }
     else { Write-Host "  FAIL  $name" -ForegroundColor Red; $script:failures++ }
 }
+$cernet = "https://tuna.mirrors.cernet.edu.cn/pypi/web"
 function Reset-Stubs {
+    $script:Said = @(); $script:Asked = @(); $script:MirrorDist = $null; $script:UvIndexByUser = $null
     $script:HostArch = "x86_64"; $script:VenvAnswer = "3.13 win-amd64"; $script:VenvOk = $true
     $script:Mirror = $false; $script:FetchFails = $false; $script:Fetches = 0
     $script:RequiresDist = @("torch<2.15.0,>=2.4.0", "torchvision; extra == 'colab'", "numpy")
@@ -71,7 +77,7 @@ function Reset-Stubs {
 $cu130 = "https://download.pytorch.org/whl/cu130"
 $default = "torch>=2.4,<2.12.0"
 $saved = @{}
-foreach ($n in @("UNSLOTH_TORCH_UPGRADE", "UV_OFFLINE", "UV_EXCLUDE_NEWER", "UV_EXCLUDE_NEWER_PACKAGE", "UNSLOTH_PYPI_JSON_URL")) {
+foreach ($n in @("UNSLOTH_TORCH_UPGRADE", "UV_OFFLINE", "UV_EXCLUDE_NEWER", "UV_EXCLUDE_NEWER_PACKAGE", "UNSLOTH_PYPI_JSON_URL", "UV_DEFAULT_INDEX")) {
     $saved[$n] = [Environment]::GetEnvironmentVariable($n)
     [Environment]::SetEnvironmentVariable($n, $null)
 }
@@ -123,6 +129,51 @@ try {
     Reset-Stubs; $script:Mirror = $true
     Check "a configured uv index says no without fetching" ((-not (Test-PypiUnslothAdmitsTorch -Want "2.13.0")) -and $script:Fetches -eq 0)
 
+    Write-Host "=== a mirror the installer picked ==="
+    $pypi = "https://pypi.org/pypi/unsloth/json"
+    $env:UV_DEFAULT_INDEX = "$cernet/simple"
+    foreach ($t in @(
+        @{ n = "the mirror's answer decides alone"; mirror = @("torch<2.15.0,>=2.4.0"); ok = $true; asked = @("$cernet/json/unsloth") }
+        @{ n = "the mirror's no is final too"; mirror = @("torch<2.13.0,>=2.4.0"); ok = $false; asked = @("$cernet/json/unsloth") }
+        @{ n = "PyPI answers when the mirror cannot"; mirror = $null; ok = $true; asked = @("$cernet/json/unsloth", $pypi) }
+        @{ n = "an old copy without torch is no answer"; mirror = @("numpy"); ok = $true; asked = @("$cernet/json/unsloth", $pypi) }
+    )) {
+        Reset-Stubs; $script:Mirror = $true; $script:UvIndexByUser = $false; $script:MirrorDist = $t.mirror
+        Check $t.n (((Test-PypiUnslothAdmitsTorch -Want "2.14.0") -eq $t.ok) -and ($script:Asked -join ' ') -eq ($t.asked -join ' '))
+    }
+    Reset-Stubs; $script:UvIndexByUser = $true; $script:Mirror = $true
+    Check "the same mirror set by the user still says no without fetching" ((-not (Test-PypiUnslothAdmitsTorch -Want "2.14.0")) -and $script:Fetches -eq 0)
+    Reset-Stubs; $script:Mirror = $true; $script:UvIndexByUser = $false; $env:UNSLOTH_PYPI_JSON_URL = "https://mirror.example/json"; $script:FetchFails = $true
+    Check "UNSLOTH_PYPI_JSON_URL is asked alone" ((-not (Test-PypiUnslothAdmitsTorch -Want "2.14.0")) -and ($script:Asked -join ' ') -eq "https://mirror.example/json")
+    Remove-Item Env:UNSLOTH_PYPI_JSON_URL, Env:UV_DEFAULT_INDEX
+
+    Write-Host "=== an asked-for upgrade says why it does not happen ==="
+    $env:UNSLOTH_TORCH_UPGRADE = "1"
+    foreach ($t in @(
+        @{ why = "offline mode is on (UV_OFFLINE)"; set = { $env:UV_OFFLINE = "1" } }
+        @{ why = "an upload cutoff is set (UV_EXCLUDE_NEWER)"; set = { $env:UV_EXCLUDE_NEWER = "2026-01-01" } }
+        @{ why = "uv is set to use your own package index"; set = { $script:Mirror = $true } }
+        @{ why = "PyPI did not answer"; set = { $script:FetchFails = $true } }
+        @{ why = "neither the PyPI mirror nor PyPI answered"; set = { $script:FetchFails = $true; $script:UvIndexByUser = $false; $env:UV_DEFAULT_INDEX = "$cernet/simple" } }
+        @{ why = "the newest Unsloth release does not allow it yet"; set = { $script:RequiresDist = @("torch<2.13.0,>=2.4.0") } }
+    )) {
+        Reset-Stubs; $script:PrevTorchVer = "2.11.0+cu130"; . $t.set
+        $r = Resolve-Cu130TorchRoute -IndexUrl $cu130 -PythonExe "py" -DefaultSpec $default -ExistingInstall $true
+        Check "says: $($t.why)" ((-not $r.NewInstall) -and ($script:Said -join '|') -eq "[WARN] not upgrading PyTorch to 2.14: $($t.why)")
+        Remove-Item Env:UV_OFFLINE, Env:UV_EXCLUDE_NEWER, Env:UV_DEFAULT_INDEX -ErrorAction SilentlyContinue
+    }
+    Reset-Stubs; $script:PrevTorchVer = "2.14.1+cu130"; $script:FetchFails = $true
+    [void](Resolve-Cu130TorchRoute -IndexUrl $cu130 -PythonExe "py" -DefaultSpec $default -ExistingInstall $true)
+    Check "a home already on 2.14 is told nothing" ($script:Said.Count -eq 0)
+    Reset-Stubs; $script:PrevTorchVer = "2.11.0+cu130"
+    [void](Resolve-Cu130TorchRoute -IndexUrl $cu130 -PythonExe "py" -DefaultSpec $default -ExistingInstall $true)
+    Check "an open route says nothing" ($script:Said.Count -eq 0)
+    Remove-Item Env:UNSLOTH_TORCH_UPGRADE
+    Reset-Stubs; $script:FetchFails = $true
+    [void](Resolve-Cu130TorchRoute -IndexUrl $cu130 -PythonExe "py" -DefaultSpec $default -ExistingInstall $false)
+    Check "an install nobody asked to upgrade says nothing" ($script:Said.Count -eq 0)
+    $script:PrevTorchVer = $null
+
     Write-Host "=== Requires-Dist parsing ==="
     $rd = @(
         @{ r = @("torch<2.15.0,>=2.4.0"); ok = $true; n = "range admitting 2.13" }
@@ -134,6 +185,10 @@ try {
         @{ r = @("torch==2.13.0"); ok = $true; n = "exact 2.13.0" }
         @{ r = @("torch<2.15", "torch<2.14; extra == 'x'"); ok = $true; n = "extras are ignored" }
         @{ r = @("torch<2.15", "torch>=2.4"); ok = $false; n = "two unconditional specs" }
+        @{ r = @('torch<2.17.0,>=2.4.0; sys_platform != "win32" or platform_machine == "ARM64"', 'torch<2.15.0,>=2.4.0; sys_platform == "win32" and platform_machine != "ARM64"'); ok = $true; n = "one range per platform, as in 2026.12.17" }
+        @{ r = @('torch<2.17.0; sys_platform != "win32"', 'torch<2.13.0; sys_platform == "win32"'); ok = $false; n = "the Windows range decides" }
+        @{ r = @('torch<2.17.0; sys_platform == "linux"'); ok = $false; n = "no range for Windows" }
+        @{ r = @('torch<2.15; python_version >= "3.9"'); ok = $true; n = "an unknown marker term counts" }
         @{ r = @("torch"); ok = $false; n = "bare torch" }
         @{ r = @("torch~=2.13"); ok = $false; n = "unparsed operator" }
         @{ r = @(); ok = $false; n = "no torch requirement" }

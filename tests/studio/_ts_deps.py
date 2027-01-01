@@ -338,7 +338,10 @@ class _Module:
             end = _statement_end(self.blanked, start)
         else:
             equals = _assignment(self.blanked, start)
-            if equals == -1 or not _SAFE_INIT_RE.match(self.text[equals + 1 :].lstrip()):
+            unset = equals == -1 and kind in {"let", "var"}
+            if not unset and (
+                equals == -1 or not _SAFE_INIT_RE.match(self.text[equals + 1 :].lstrip())
+            ):
                 return None
             end = _statement_end(self.blanked, start)
         if end == -1:

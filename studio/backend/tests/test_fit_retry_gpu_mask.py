@@ -304,6 +304,8 @@ def one_card(monkeypatch):
         planned.append(ask(self, *args, **kwargs))
         return planned[-1]
 
+    # Records the searches of one plan.
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", "0")
     monkeypatch.setattr(LlamaCppBackend, "_one_card_for_whole_model", record)
     monkeypatch.setattr(
         LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda _b = None: {"cuda"})
@@ -359,3 +361,20 @@ def test_a_cancel_between_the_passes_stops_the_load(monkeypatch, tmp_path, one_c
     backend, launches, error = _load(monkeypatch, tmp_path, returncodes = [None])
     assert one_card == [0] and error is None
     assert not launches and not backend._healthy
+
+
+@pytest.mark.parametrize("step", ["_gguf_read_bytes", "_sysmem_fallback_risk"])
+def test_a_crash_after_a_failed_gpu_selection_is_reported_as_itself(monkeypatch, tmp_path, step):
+    """The crash handling reads values the planner sets, so a planner throw must leave each one set."""
+    failed = []
+
+    def boom(*_args, **_kwargs):
+        if not failed:
+            failed.append(step)
+            raise RuntimeError("injected")
+        return 1024 if step == "_gguf_read_bytes" else False
+
+    monkeypatch.setattr(LlamaCppBackend, step, boom)
+    _backend, launches, error = _load(monkeypatch, tmp_path, returncodes = [1])
+    assert failed and launches
+    assert error is not None and not isinstance(error, NameError), repr(error)

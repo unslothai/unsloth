@@ -12,7 +12,7 @@ registerBundlerResolver();
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { useSelectionQuotes } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
 const { useBrowserStore } = await import("../src/features/browser/store.ts");
-const { askInSideChat, sendToMainChat, setMainChat, takeSideChatQuotes } = await import("../src/features/chat/side-chat-return.ts");
+const { askInSideChat, followMainThread, sendToMainChat, setMainChat, takeSideChatQuotes, threadOfChat } = await import("../src/features/chat/side-chat-return.ts");
 
 test("context is the main chat's text, newest first within its budget, starting on a user turn", () => {
   const all = ["question 1", "answer 1", "question 2", "answer 2"].map((text, index) => ({ role: index % 2 ? "assistant" : "user", content: text.padEnd(300, ".") }));
@@ -32,7 +32,7 @@ test("a long message is shortened, and keeps the question before it", () => {
   }
 });
 
-const { tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
+const { sentTokens, tokensAtMost, withLongerFiles } = await import("../src/features/chat/lib/side-chat.ts");
 
 test("only a file that was cut gets longer, nothing else changes, and the room is never exceeded", () => {
   let seed = 1;
@@ -89,6 +89,8 @@ test("tables, sequences and codes never cost over half more than the room they a
     ["ຜູ້ເຊົ່າຈ່າຍຄ່າເຊົ່າ ", 53],
     ["🏠💶📅✅🔑🧾 ", 22],
     ["user_k3v9qz7tm2xw,ok\n", 15],
+    ["⣿⡇⢸⣀⠤⠒\n", 19],
+    ["▂▅▃▇▁▆▄▂▅▁\n", 20],
   ];
   for (const [text, tokens] of counted) assert.ok(tokensAtMost(text.repeat(50)) * 1.5 >= tokens * 50, text);
   assert.ok(tokensAtMost("The tenant pays a late fee of 47 euros. ".repeat(50)) < 12 * 50 * 1.5);
@@ -299,4 +301,70 @@ test("a quote asked in a side chat goes to the tab it opens, not to a copy of on
   const opened = browser().activeTabId as string;
   assert.ok(opened !== copy && opened !== original);
   assert.deepEqual([takeSideChatQuotes(copy), takeSideChatQuotes(opened), takeSideChatQuotes(opened)], [[], ["third"], []]);
+});
+
+test("the chat beside a side chat is known by the id its files are stored under", () => {
+  const known = () => ["single:new", "single:nonce", "single:saved", "single:other"].map((chat) => threadOfChat(chat));
+  followMainThread("single:new", "item-1", null);
+  assert.deepEqual(known(), [null, "nonce", "saved", "other"]);
+  followMainThread("single:new", "item-1", "first");
+  assert.deepEqual(known(), ["first", "nonce", "saved", "other"]);
+  followMainThread("single:nonce", "item-1", "first");
+  followMainThread("single:nonce", "item-2", null);
+  followMainThread("single:nonce", "item-2", "second");
+  followMainThread("single:other", "item-2", "second");
+  assert.deepEqual(known(), ["first", "second", "saved", "other"]);
+  followMainThread("single:other", "other", "other");
+  assert.deepEqual(known(), ["first", "second", "saved", "other"]);
+  followMainThread("single:saved", "item-3", null);
+  followMainThread("single:saved", "item-3", "saved");
+  followMainThread("single:new", "item-4", null);
+  assert.deepEqual(known(), [null, "second", "saved", "other"]);
+});
+
+test("longer results use only the room left by retained turns and pictures", () => {
+  const output = "1, 23, 45, 67, 89\n".repeat(220);
+  const second = output.replaceAll("89", "98");
+  const [tool, other] = [output, second].map((text) => ({ type: "tool-call", toolName: "python", result: { text } }));
+  const messages = [
+    say("user", "Check my figures", { attachments: [{ name: "chart.jpg", content: [{ type: "image", image: "data:image/jpeg;base64,A" }] }] }),
+    { role: "assistant", content: [tool, other, { type: "text", text: "Amounts in euros." }] },
+    say("user", "And last year?"),
+  ];
+  const usual = sideChatHistory(messages);
+  const cost = (history: typeof usual) => sentTokens(sideChatTurns(history, true));
+  for (const limit of [0, cost(usual)]) assert.deepEqual(withLongerFiles(usual, messages, limit, true), usual);
+  const room = cost(usual) + 1500;
+  const more = withLongerFiles(usual, messages, room, true);
+  assert.ok(cost(more) > cost(usual) && cost(more) <= room);
+  assert.deepEqual(more[0], usual[0]);
+  assert.deepEqual(more[2], usual[2]);
+  assert.ok(more[1].content.endsWith("Amounts in euros."));
+  assert.equal(more[1].content.split("\n[…]\n").length, 3);
+  const { content } = withLongerFiles(usual, messages, 32000, true)[1];
+  assert.ok(content.includes(output.trim()) && content.indexOf(second.trim()) > content.indexOf(output.trim()));
+});
+
+test("many long results add no more than the history may hold, and a cut stays put as the room shrinks a little", () => {
+  const result = (text: string) => say("assistant", "", { content: [{ type: "tool-call", toolName: "python", result: { text } }] });
+  const rows = (count: number) => Array.from({ length: count }, (_, i) => `| ${i} | flat ${i} | ${i * 7} |\n`).join("");
+  const size = (history: ReturnType<typeof sideChatHistory>) => history.reduce((sum, { content }) => sum + content.length, 0);
+  const many = Array.from({ length: 25 }, () => [say("user", "And now?"), result(rows(900))]).flat();
+  const usual = sideChatHistory(many);
+  const grown = size(withLongerFiles(usual, many, 1e6)) - size(usual);
+  assert.ok(grown > 20_000 && grown <= 48_000, String(grown));
+  const one = [say("user", "And now?"), result(rows(900))];
+  const cuts = Array.from({ length: 20 }, (_, i) => withLongerFiles(sideChatHistory(one), one, 9_000 - i * 150)[1].content);
+  assert.ok(cuts[0].length > 7_000 && cuts[0].includes("[…]"));
+  assert.ok(new Set(cuts).size <= 3, String(new Set(cuts).size));
+});
+
+test("a turn that was cut as a whole gets no longer results", () => {
+  const long = { type: "tool-call", toolName: "python", result: { text: "1, 23, 45\n".repeat(900) } };
+  for (const before of [[], [say("user", "word ".repeat(4_600)), say("assistant", "word ".repeat(4_600))]]) {
+    const turn = say("assistant", "", { content: [long, { type: "text", text: "word ".repeat(before.length ? 300 : 5_000) }] });
+    const messages = [say("user", "Check"), turn, ...before];
+    const usual = sideChatHistory(messages);
+    assert.deepEqual(withLongerFiles(usual, messages, 1e6), usual);
+  }
 });

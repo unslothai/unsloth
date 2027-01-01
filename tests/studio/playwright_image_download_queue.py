@@ -21,6 +21,7 @@ from playwright_image_model_footprint import (
     _api_payload,
     _json,
     klein_row,
+    set_when_picked,
 )
 from playwright_image_download_cancel_retry import _open_quant
 
@@ -29,7 +30,7 @@ HOLD_FIRST_PLAN = os.environ.get("PW_HOLD_FIRST_PLAN", "0") == "1"
 RESOLVE_FIRST = os.environ.get("PW_RESOLVE_FIRST", "0") == "1"
 DIFFERENT_QUANT = os.environ.get("PW_DIFFERENT_QUANT", "0") == "1"
 SECOND_FILENAME = FILENAME.replace("Q4_K_M", "Q8_0")
-# The Z-Image-Turbo BF16 row resolves to the unsloth mirror (model-catalog.check.ts).
+# The Z-Image-Turbo row resolves to the unsloth mirror (model-catalog.check.ts).
 SECOND = REPO_ID if LOAD_SECOND else "unsloth/Z-Image-Turbo"
 COMPANION = "black-forest-labs/FLUX.2-klein-4B"
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_image_download_queue"))
@@ -42,6 +43,15 @@ def main() -> None:
     held_plans = []
     held_listings = []
     hold_plans = HOLD_FIRST_PLAN
+
+    def plan_repos(repo):
+        return [REPO_ID, COMPANION] if repo == REPO_ID else [repo]
+
+    def started_as(*plans):
+        """One plan after the other; the files of one plan are requested together, in any order."""
+        starts = iter(state["starts"])
+        groups = [sorted(next(starts, "") for _ in repos) for repos in plans]
+        return groups == [sorted(repos) for repos in plans] and next(starts, None) is None
 
     def plan(repo, filename = None):
         entries = [
@@ -172,10 +182,7 @@ def main() -> None:
             assert predicate(), state
 
         page.goto(BASE_URL + "/images", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "Advanced", exact = True).click()
-        page.get_by_role("combobox", name = "On model selection").click()
-        page.get_by_role("option", name = "Download only", exact = True).click()
-        page.get_by_role("button", name = "Advanced", exact = True).click()
+        set_when_picked(page, "Only download it")
         if RESOLVE_FIRST:
             page.evaluate(
                 """url => {
@@ -196,10 +203,7 @@ def main() -> None:
         hold_plans = False
         plan_count = len(state["plans"])
         if LOAD_SECOND:
-            page.get_by_role("button", name = "Advanced", exact = True).click()
-            page.get_by_role("combobox", name = "On model selection").click()
-            page.get_by_role("option", name = "Download and load", exact = True).click()
-            page.get_by_role("button", name = "Advanced", exact = True).click()
+            set_when_picked(page, "Load it")
             if DIFFERENT_QUANT:
                 trigger = page.locator(".unsloth-model-selector-trigger:visible")
                 trigger.scroll_into_view_if_needed()
@@ -215,20 +219,30 @@ def main() -> None:
             trigger = page.locator(".unsloth-model-selector-trigger:visible")
             trigger.scroll_into_view_if_needed()
             trigger.click()
-            page.locator(".unsloth-model-selector-menu [data-model-picker-option]").filter(
-                has_text = "Z-Image-Turbo"
-            ).filter(has_text = "BF16").first.click()
+            page.locator(
+                f'.unsloth-model-selector-menu [data-download-row="{SECOND}"] [data-model-picker-option]'
+            ).first.click()
         wait_for(lambda: len(state["plans"]) > plan_count and SECOND in state["plans"])
         if LOAD_SECOND:
             # A load pick with companions asks first (#23554); Download only was its own consent.
             dialog = page.get_by_role("dialog")
             expect(dialog).to_contain_text("Download model files?")
-            expect(dialog).to_contain_text("Decoder & configuration")
+            # The window lists builds, not files (#28553): the size must hold the 1 KB GGUF and the 2 KB decoder.
+            picked = dialog.get_by_role("radio", checked = True)
+            expect(picked).to_have_accessible_name(
+                re.compile(rf"GGUF \({'Q8_0' if DIFFERENT_QUANT else 'Q4_K_M'}\).*\b4 KB\b")
+            )
+            expect(dialog.get_by_role("button", name = re.compile(r"^Download"))).to_have_text(
+                "Download 4 KB"
+            )
             assert not state["calls"], state
             dialog.get_by_role("button", name = re.compile(r"^Download")).click()
             expect(dialog).to_have_count(0)
+        first = SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID
+        first_plan = plan_repos(first)
+        wait_for(lambda: len(state["starts"]) >= len(first_plan))
         page.wait_for_timeout(300)
-        assert state["starts"] == [SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID], state
+        assert started_as(first_plan), state
         for route, result in held_listings:
             _json(route, result)
         held_listings.clear()
@@ -237,20 +251,18 @@ def main() -> None:
         held_plans.clear()
         page.wait_for_timeout(300)
         state["release"] = True
-        expected = [REPO_ID, COMPANION] if LOAD_SECOND else [REPO_ID, COMPANION, SECOND]
-        if (HOLD_FIRST_PLAN or RESOLVE_FIRST) and not LOAD_SECOND:
-            expected = [SECOND, REPO_ID, COMPANION]
+        plans = [plan_repos(REPO_ID), plan_repos(SECOND)]
+        if HOLD_FIRST_PLAN or RESOLVE_FIRST:
+            plans.reverse()
         try:
             wait_for(
-                lambda: len(state["starts"]) >= len(expected)
+                lambda: len(state["starts"]) >= sum(map(len, plans))
                 and all(j["state"] == "complete" for j in state["jobs"].values())
             )
             if LOAD_SECOND:
                 wait_for(lambda: len(state["calls"]) > 0)
-                assert state["starts"] == expected * 2, state
                 assert all(job["state"] == "complete" for job in state["jobs"].values()), state
-            else:
-                assert state["starts"] == expected, state
+            assert started_as(*plans), state
             expected_calls = ["/api/inference/images/load"] if LOAD_SECOND else []
             assert state["calls"] == expected_calls, state
             if DIFFERENT_QUANT:

@@ -58,6 +58,14 @@ def _assert_stock() -> None:
         assert f3.apply_rotary_emb is _STOCK["f3_rope"]
 
 
+def _undo_reference_patch() -> None:
+    """A FLUX.3 load in another test file of this process leaves its joint block forward on the class."""
+    from core.inference import diffusion_cond_blocks as cb
+    if f3 is not None and f3.Flux3SingleTransformerBlock in cb._PATCHED_SINGLE:
+        cls = f3.Flux3SingleTransformerBlock
+        cls.forward = cb._PATCHED_SINGLE.pop(cls)
+
+
 def _view(t, size, stride):
     return torch.as_strided(t, size, stride, t.storage_offset())
 
@@ -114,6 +122,7 @@ def _clean(monkeypatch):
     monkeypatch.delenv(G.MPS_GLUE_Q21_ENV, raising = False)
     monkeypatch.delenv(G.MPS_GLUE_FLUX3_ENV, raising = False)
     G.uninstall()
+    _undo_reference_patch()
     G.reset_stats()
     saved_lib, saved_failed = list(G._LIB), list(G._FAILED)
     G._PARAMS.clear()

@@ -209,6 +209,73 @@ def test_group_offload_keeps_the_connectors_resident_when_host_ram_is_short(monk
     assert pipe.connectors.moved_to
 
 
+@pytest.mark.parametrize("budget", [9, 1 << 20])
+def test_a_plan_that_needs_their_room_streams_the_connectors_with_any_ram(monkeypatch, budget):
+    calls, _ = _stub_group(monkeypatch, budget)
+    pipe = _pipe()
+    assert dm._apply_group_offload(pipe, "cuda", None, stream_companions_unpinned = True)
+    pinned = budget > 9
+    assert _hooks(calls)[id(pipe.connectors)] == ("leaf_level", not pinned, pinned)
+    assert pipe.connectors.moved_to == []
+
+    from core.inference.video import _video_offload_vram_floor_mib
+
+    plan = _plan("group")
+    plan.estimates = {dm.STREAM_COMPANIONS_UNPINNED_KEY: 1}
+    assert _video_offload_vram_floor_mib(pipe, plan) == 3 + 4
+    assert _video_offload_vram_floor_mib(pipe, plan, phase = "decode") == 3
+
+
+def test_connectors_that_cannot_be_pinned_after_all_stream_unpinned(monkeypatch):
+    calls, _ = _stub_group(monkeypatch, 1 << 20)
+    pipe = _pipe()
+    real = dm._apply_group_offloading_packed
+
+    def packed(apply, module, kwargs, logger):
+        if module is pipe.connectors:
+            raise RuntimeError("refused")
+        return real(apply, module, kwargs, logger)
+
+    monkeypatch.setattr(dm, "_apply_group_offloading_packed", packed)
+    monkeypatch.setattr(dm, "_remove_group_offload_hooks", lambda module: None)
+    assert dm._apply_group_offload(pipe, "cuda", None, stream_companions_unpinned = True)
+    assert _hooks(calls)[id(pipe.connectors)] == ("leaf_level", True, False)
+    assert pipe.connectors.moved_to == []
+
+
+@pytest.mark.parametrize("oom_first", [False, True])
+def test_the_plan_hands_the_flag_to_the_placement(monkeypatch, oom_first):
+    given = []
+
+    def apply(pipe, device, logger, **kwargs):
+        given.append(kwargs)
+        if oom_first and len(given) == 1:
+            dm._set_group_offload_failure(pipe, torch.cuda.OutOfMemoryError("CUDA out of memory"))
+            return False
+        return True
+
+    monkeypatch.setattr(dm, "_apply_group_offload", apply)
+    monkeypatch.setattr(dm, "_rocm_setup_oom_host_refusal", lambda *a: None)
+    # The real one needs diffusers, which the backend tests in CI do not have.
+    returned = []
+    monkeypatch.setattr(
+        dm, "_return_module_tensors", lambda module, device: returned.append(module)
+    )
+    pipe = _pipe()
+    plan = dm.plan_diffusion_memory(
+        target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
+        device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 7488, 8188),
+        model_dense_mib = 32000,
+        runtime_headroom_mib = 4096,
+        requested_mode = "low_vram",
+    )
+    plan.estimates[dm.STREAM_COMPANIONS_UNPINNED_KEY] = 1
+    dm.apply_memory_plan(pipe, plan, device = "cuda")
+    assert len(given) == 1 + oom_first
+    assert returned == [pipe.transformer] * oom_first
+    assert all(k["stream_companions_unpinned"] for k in given)
+
+
 def test_group_offload_defers_the_connector_pin_with_the_background_pins(monkeypatch):
     calls, deferred = _stub_group(monkeypatch, 1 << 20, defer = True)
     pipe = _pipe()

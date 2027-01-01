@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Skip the autograd graph of frozen bottom layers under gradient checkpointing."""
+"""Skip the autograd graph of frozen bottom layers."""
 
 import os
 import weakref
@@ -84,10 +84,7 @@ def _plan(model, stacks, heads):
         upper = {id(p) for layer in stack[k:] for p in layer.parameters() if p.requires_grad}
         if not trainable.issubset(upper | heads):
             return None
-        # Only checkpointing makes the frozen layers replay; a layer kept out of it is fine.
-        if not stack[k].training or not any(
-            getattr(layer, "gradient_checkpointing", False) for layer in stack
-        ):
+        if not stack[k].training:
             return None
         if any(getattr(layer, "_compiled_call_impl", None) is not None for layer in stack[:k]):
             return None  # hooks would sit inside a compiled call
@@ -120,6 +117,12 @@ def _input_leaves(args, kwargs):
     return tree_leaves((args, kwargs))
 
 
+def _several_ranks():
+    """Ranks may swap different layers and so choose different cuts, while a replay can hold collectives."""
+    dist = torch.distributed
+    return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+
+
 def _leaf(hidden):
     """Not a leaf, so inter-layer code may write in place (Qwen3-VL DeepStack); x - zero is exact."""
     hidden = hidden.detach()
@@ -128,6 +131,21 @@ def _leaf(hidden):
         return hidden.sub_(zero)
     except RuntimeError:
         return hidden.clone().sub_(zero)
+
+
+def _checkpointed(stack):
+    return any(getattr(layer, "gradient_checkpointing", False) for layer in stack)
+
+
+def _embedding_anchor_dropper(stack):
+    def drop_embedding_anchor(module, args, output):
+        # Read again: a later pre-hook (kept layers resized per batch) can turn checkpointing back on.
+        if _checkpointed(stack):
+            return None
+        if isinstance(output, torch.Tensor) and output.is_leaf and output.requires_grad:
+            return output.detach()
+
+    return drop_embedding_anchor
 
 
 def install_frozen_prefix_skip(model):
@@ -168,22 +186,22 @@ def install_frozen_prefix_skip(model):
         if torch.compiler.is_compiling():
             return None  # inside the caller's torch.compile: hook registration cannot be traced
         _restore()
-        if (
-            state["disabled"]
-            or not _enabled()
-            or not module.training
-            or not torch.is_grad_enabled()
-        ):
+        if not torch.is_grad_enabled():
+            return None  # builds no graph: keep the cut of one still waiting for its backward (DPO reference)
+        outer = model_ref()
+        swapper = getattr(outer, "_unsloth_block_swap", None)
+        # Block swap ends its step at the lowest layer of the backward, so it must know the cut.
+        end_backward_at = getattr(swapper, "end_backward_at", None)
+        if end_backward_at is not None:
+            end_backward_at(0)
+        if state["disabled"] or not _enabled() or not module.training:
             return None
         if any(
             isinstance(x, torch.Tensor) and x.requires_grad for x in _input_leaves(args, kwargs)
         ):
             return None
-        outer = model_ref()
-        if outer is None:
+        if outer is None or (swapper is not None and (end_backward_at is None or _several_ranks())):
             return None
-        if getattr(outer, "_unsloth_block_swap", None) is not None:
-            return None  # block swap streams the frozen blocks around their checkpoint replay
         if state["stacks"] is None:
             state["stacks"] = _decoder_stacks(outer)
             state["heads"] = _head_parameters(outer)
@@ -191,6 +209,41 @@ def install_frozen_prefix_skip(model):
         if plan is None:
             return None
         stack, k = plan
+        checkpointed = _checkpointed(stack)
+        if swapper is not None and (
+            not checkpointed
+            or getattr(stack, "_unsloth_block_swap", None) is not swapper
+            or not end_backward_at(k)
+        ):
+            return None
+        if not checkpointed:
+            # The input-grad hook stays for a later checkpointed step; layer k needs no input gradient here.
+            if (
+                getattr(outer, "_unsloth_gradient_checkpointing", None) is not False
+                or len(state["stacks"]) != 1
+            ):
+                return None
+            try:
+                embedding = outer.get_input_embeddings()
+            except (AttributeError, NotImplementedError):
+                return None
+            if type(embedding) is not nn.Embedding or embedding.weight.requires_grad:
+                return None
+            if (
+                embedding._backward_hooks
+                or embedding._backward_pre_hooks
+                or not embedding._forward_hooks
+                or any(
+                    getattr(hook, "__name__", None)
+                    not in ("make_inputs_require_grads", "make_inputs_require_grad")
+                    for hook in embedding._forward_hooks.values()
+                )
+            ):
+                return None
+            handle = embedding.register_forward_hook(_embedding_anchor_dropper(stack))
+            state["active"] = {"flags": [], "handles": [handle], "k": k}
+            state["ran"] = False
+            return None
         flags, handles = [], []
         for layer in stack[:k]:
             # A kept layer reads False: save the underlying flag so restoring does not disable checkpointing.

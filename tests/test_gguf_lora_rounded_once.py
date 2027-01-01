@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import contextlib
+import types
 
 import numpy as np
 import pytest
@@ -118,11 +119,44 @@ def test_a_small_lora_keeps_its_effect(name):
 
 
 @pytest.mark.parametrize("name", list(BASES))
-def test_peft_order_drops_most_of_it(name):
+def test_peft_order_drops_most_of_it(name, monkeypatch):
+    # Base first, then the LoRA: what PEFT does, and what GRPO with vLLM asks for.
+    monkeypatch.setattr("unsloth.kernels.utils.LORA_FUSED_PASSES", False)
     model, layer = _lora(BASES[name](), enable = False)
     x, dy = _data()
     for share in _shares(layer, model, x, dy):
         assert share < 0.3
+
+
+@pytest.mark.parametrize("name", list(BASES))
+def test_peft_forward_keeps_a_small_lora_in_the_output(name):
+    model, layer = _lora(BASES[name](), enable = False)
+    assert 0.9 < _shares(layer, model, *_data())[0] < 1.1
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0  # not the fused operator: PEFT's own forward
+
+
+@pytest.mark.parametrize("reordered", [False, True])
+@pytest.mark.parametrize("name", list(BASES))
+@torch.no_grad()
+def test_peft_eval_and_prefill_keep_the_training_rounding(name, reordered):
+    base = BASES[name]()
+    if reordered:
+        order = torch.randperm(K, generator = torch.Generator().manual_seed(2))
+        base = gp.UnslothGGUFLinear.from_packed(
+            base.weight_packed,
+            base.ggml_type,
+            K,
+            N,
+            input_permutation = order,
+            compute_dtype = torch.bfloat16,
+        )
+    model, _ = _lora(base, enable = False)
+    for rows in (2, 4, 8, 16, 300):
+        x, _ = _data(rows)
+        with torch.autocast("cpu", dtype = torch.bfloat16):
+            expected = model.train()(x)
+            actual = model.eval()(x)
+        assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("name", list(BASES))
@@ -249,3 +283,56 @@ def test_a_layer_the_active_adapter_does_not_target_runs_its_base(monkeypatch):
     first = model.base_model.model[0]
     with torch.autocast("cpu", dtype = torch.bfloat16):
         assert torch.equal(first(x), first.base_layer(x))
+
+
+@pytest.mark.parametrize("name", list(BASES))
+@torch.no_grad()
+def test_one_token_steps_of_generate_keep_a_small_lora(name):
+    from unsloth.kernels import gguf_generic_decode as gd
+
+    model, layer = _lora(BASES[name](), enable = False)
+    model.eval()
+    a, b = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    x = _data(2048)[0].transpose(0, 1)
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        y = gd._lora_first(layer.base_layer, x, a, b, layer.scaling["default"])
+        y0 = gd._lora_first(layer.base_layer, x, a, torch.zeros_like(b), layer.scaling["default"])
+    assert y.shape == (2048, 1, N)
+    exact = (x.float() @ a.bfloat16().float().t()) @ b.bfloat16().float().t()
+    assert 0.9 < _share(y.float() - y0.float(), exact) < 1.1
+
+
+@pytest.mark.parametrize("mode", ["auto", "1"])
+def test_offloaded_layers_share_the_graphs_of_those_on_the_card(monkeypatch, mode):
+    if not FL.TRACE_LORA_FUNCTIONS:
+        pytest.skip("LoRA functions are traced from torch 2.11 on")
+    monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", mode)
+    layers = torch.nn.ModuleList(
+        [torch.nn.ModuleDict({"proj": _gguf("Q4_K", seed)}) for seed in range(3)]
+    )
+    model = peft.get_peft_model(
+        torch.nn.ModuleDict({"layers": layers}), peft.LoraConfig(r = 8, target_modules = ["proj"])
+    ).train()
+    layers.__dict__["_unsloth_block_swap"] = types.SimpleNamespace(indices = [1])
+    projs = [layer["proj"] for layer in layers]
+    on_card = {id(proj.base_layer) for proj in (projs[0], projs[2])}
+    gp.mark_gguf_fused_lora(model)
+    assert gp._marked_gguf_bases(model) == on_card
+    if mode == "1":
+        assert "_unsloth_fused_lora_forward" not in projs[1].base_layer.__dict__
+        return
+    torch._dynamo.reset()
+    counter = torch._dynamo.testing.CompileCounterWithBackend("aot_eager")
+    compiled = torch.compile(lambda proj, x: proj(x), backend = counter)
+    x, dy = _data(64)
+    for proj in projs:
+        for got, want in zip(_run(lambda x: compiled(proj, x), x, dy), _run(proj, x, dy)):
+            assert torch.equal(got, want)
+    assert counter.frame_count == 1
+    layers.__dict__["_unsloth_block_swap"].indices = [0, 2]
+    gp.mark_gguf_fused_lora(model)
+    assert gp._marked_gguf_bases(model) == {id(projs[1].base_layer)}
+    for proj in projs:
+        _run(lambda x: compiled(proj, x), x, dy)
+    assert counter.frame_count == 1
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0

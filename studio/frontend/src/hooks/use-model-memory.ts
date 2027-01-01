@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Deep paths: the @/features/chat barrel imports this file back; the cycle blanks dev pages.
+// Deep paths: the chat barrel imports this, a cycle that blanks dev pages.
 import { estimateKvCache } from "@/features/chat/api/chat-api";
+import { plannedGpuMemoryMode } from "@/features/chat/lib/gpu-placement";
 import {
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "@/features/chat/stores/chat-runtime-keys";
 import {
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
@@ -133,10 +132,9 @@ function subscribeToConfigChanges(onChange: () => void): () => void {
   };
 }
 
-/** A function: an import cycle can leave these consts in TDZ. */
+/** Function: import cycles can leave these consts in TDZ. */
 const watchedStorageKeys = () => [
   PER_MODEL_CONFIG_STORAGE_KEY,
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 ];
 
@@ -147,13 +145,13 @@ const readZeroEpoch = () => 0;
 let configEpoch = 0;
 let lastConfigSignature = "";
 let lastPrefSignature = "";
-// The store ticks per streamed token, so only re-serialise configs after a write.
+// Store ticks per streamed token: serialise configs only after writes.
 let configsDirty = true;
 
 function readConfigEpoch(): number {
   const pin = useChatRuntimeStore.getState();
   const pinSignature = `${(pin.selectedGpuIds ?? []).join(",")} ${pin.selectedGpuIndexKind ?? ""} ${pin.speculativeType ?? ""}`;
-  const prefSignature = `${readPersistedGpuMemoryMode()} ${readPersistedSpeculativeType()} ${pinSignature}`;
+  const prefSignature = `${readPersistedSpeculativeType()} ${pinSignature}`;
   if (prefSignature !== lastPrefSignature) {
     lastPrefSignature = prefSignature;
     configEpoch += 1;
@@ -184,11 +182,12 @@ function pinnedContext(config: PerModelConfig | undefined): number | undefined {
 }
 
 function budgetIsMeaningful(config: PerModelConfig | undefined): boolean {
-  const mode = config?.gpuMemoryMode ?? readPersistedGpuMemoryMode();
-  if (mode === "manual") return false;
   const sessionPin = useChatRuntimeStore.getState().selectedGpuIds;
   if (sessionPin != null && sessionPin.length > 0) return false;
   if (!config) return true;
+  if (config.gpuMemoryMode && plannedGpuMemoryMode(config.gpuMemoryMode, -1) === "manual") {
+    return false;
+  }
   if (extraArgsOwnPlacement(config.llamaExtraArgs)) return false;
   if (extraArgsShapeKvCache(config.llamaExtraArgs)) return false;
   if (extraArgsAddResidentFiles(config.llamaExtraArgs)) return false;
@@ -337,7 +336,7 @@ export function useModelMemory(
         if (alive && s) setBudgetFraction(s.fraction);
       })
       .catch(() => {
-        // Falls back to the headroom ratio the fit badge already uses.
+        // Fallback: fit badge's headroom ratio.
       });
     return () => {
       alive = false;
@@ -367,7 +366,7 @@ export function useModelMemory(
   return useMemo(() => {
     if (!plan?.trustBudget) return computeModelMemory({});
     const estimate = entry?.key === plan.cacheKey ? entry.estimate : undefined;
-    // An unpriced drafter can be the largest allocation, so draw nothing.
+    // Unpriced drafters may be the largest allocation.
     if (estimate?.specUnpriced) return computeModelMemory({});
     if (estimate?.inheritedDevicePin) return computeModelMemory({});
     const weights = memoryBarWeightsBytes(estimate, source);
@@ -384,7 +383,7 @@ export function useModelMemory(
       gpuTotalBytes: estimate?.gpuTotalBytes,
       gpuFloorBytes: estimate?.gpuFloorBytes,
       nCtx: estimate?.nCtx,
-      // Dedicated VRAM only: the combined total adds the iGPU's free-RAM allowance, and mixed hosts reach here.
+      // Dedicated VRAM only: combined total adds the iGPU's free-RAM allowance.
       gpuGb: budgetGb,
       budgetFraction,
       contextIsAutoFitted:

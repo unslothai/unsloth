@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -313,3 +314,93 @@ def test_retiring_disarms_the_mtp_crash_watchdog(harness):
     backend._retire_device_lost_server(first)
 
     assert stop.is_set() and first.poll() is not None
+
+
+COMPUTE_ERROR_BODY = json.dumps(
+    {"error": {"code": 500, "message": "Compute error.", "type": "server_error"}}
+)
+_LOST_LINE = "0.00.791.375 E ggml_vulkan: device lost on AMD Radeon(TM) 8060S Graphics"
+_WARMUP_LINE = "0.00.080.957 I cmn  common_init_: warming up the model with an empty run"
+_HEALTHY_WITHOUT_GPU = """
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+server = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(server.server_address[1], flush = True)
+sys.stdin.readline()
+for line in sys.argv[1:]:
+    print(line, flush = True)
+server.serve_forever()
+"""
+
+
+@pytest.fixture
+def start_child():
+    children = []
+
+    def start(*lines):
+        child = subprocess.Popen(
+            [sys.executable, "-c", _HEALTHY_WITHOUT_GPU, *lines],
+            stdin = subprocess.PIPE,
+            stdout = subprocess.PIPE,
+            text = True,
+        )
+        children.append(child)
+        backend = LlamaCppBackend()
+        backend._port = int(child.stdout.readline())
+        backend._process = child
+        backend._stdout_lines = []
+        backend._stdout_thread = threading.Thread(target = backend._drain_stdout, daemon = True)
+        backend._stdout_thread.start()
+        child.stdin.write("go\n")
+        child.stdin.flush()
+        deadline = time.monotonic() + 10
+        while len(backend._stdout_lines) < len(lines) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return backend, child
+
+    yield start
+    for child in children:
+        child.kill()
+        child.wait()
+
+
+def test_a_start_that_lost_the_gpu_ends_as_a_crash(start_child):
+    backend, child = start_child(
+        _WARMUP_LINE, _LOST_LINE, "0.01.096.074 I srv  server_run_i: model loaded"
+    )
+
+    assert backend._wait_for_health(timeout = 20) is False
+    assert backend._is_signal_crash(child.poll())
+    assert backend._stdout_lines == [_WARMUP_LINE, _LOST_LINE]
+    assert not backend._server_socket_is_open()
+    message = backend._classify_llama_start_failure(
+        backend._start_failure_output(), None, None, child.poll()
+    )
+    assert message.startswith("The graphics driver reset the GPU")
+
+
+def test_a_quoted_loss_does_not_stop_a_healthy_start(start_child):
+    backend, child = start_child(f"0.00.1.1 E srv: got {_LOST_LINE}", _LOST_LINE[15:])
+
+    assert backend._wait_for_health(timeout = 20) is True
+    assert child.poll() is None
+
+
+def test_compute_error_after_a_logged_loss_restarts_and_retries(harness):
+    backend, first, loads, broken_hits, healthy_hits = harness(COMPUTE_ERROR_BODY)
+    backend._device_lost_process = first
+
+    assert "Recovered." in _text(_chat(backend))
+    assert len(loads) == 1 and first.poll() is not None
+    assert len(broken_hits) == 1 and len(healthy_hits) == 1
+
+
+def test_compute_error_without_a_loss_does_not_restart(harness):
+    backend, first, loads, _broken_hits, _healthy_hits = harness(COMPUTE_ERROR_BODY)
+
+    with pytest.raises(RuntimeError, match = "Compute error"):
+        _chat(backend)
+    assert loads == [] and first.poll() is None

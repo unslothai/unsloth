@@ -60,6 +60,19 @@ export function closestDurationIndex(
   return bestIndex;
 }
 
+/** A page nobody touched stores its own empty values: those must not outrank the model loaded by the next visit. */
+export function storedByUntouchedPage<Params extends object>(
+  stored: { activePreset: string; currentParams: Params },
+  empty: Params,
+): boolean {
+  return (
+    stored.activePreset === DEFAULT_PRESET_NAME &&
+    (Object.keys(empty) as Array<keyof Params>).every(
+      (key) => (stored.currentParams[key] ?? null) === (empty[key] ?? null),
+    )
+  );
+}
+
 /** Stored recipes block only initial seeding. */
 export function shouldApplyModelDefaults(
   alreadySeeded: boolean,
@@ -67,6 +80,10 @@ export function shouldApplyModelDefaults(
   supersededByUser = false,
 ): boolean {
   return !supersededByUser && (alreadySeeded || !storedRecipe);
+}
+
+export function reloadedValue<Value>(current: Value, formerDefault: Value, nextDefault: Value): Value {
+  return current === formerDefault ? nextDefault : current;
 }
 
 /** Without restore, a Default-only store is a fresh page. */
@@ -79,4 +96,17 @@ export function hydratedParams<Params>(
     return currentParams;
   }
   return active.name === DEFAULT_PRESET_NAME ? null : active.params;
+}
+
+/** Skips an unchanged recipe, so an untouched window closing cannot undo another window's later save. */
+export async function storeChangedRecipe(
+  stored: { current: string | null },
+  recipe: object,
+  send: () => Promise<{ saved: boolean } | void>,
+): Promise<void> {
+  const key = configKey(recipe);
+  if (stored.current === key) return;
+  // An answer that got lost may still have been stored.
+  stored.current = null;
+  if ((await send())?.saved) stored.current = key;
 }

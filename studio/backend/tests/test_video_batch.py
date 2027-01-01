@@ -216,13 +216,15 @@ def _frames(saved, video_id):
     return np.asarray(saved[video_id][0])
 
 
-def _frames_are_exact_here() -> bool:
-    """arm64 torch rounds float32 GEMMs by batch size, so final frames may differ in last bits; x86 matches."""
-    import platform
-    return platform.machine().lower() in ("x86_64", "amd64")
+def _assert_same_clip(saved, video_id, solo_id):
+    """CPU matmuls round by batch size, so an 8-bit value may land one level off; other noise moves over 20%."""
+    import numpy as np
+
+    off = np.abs(_frames(saved, video_id).astype(int) - _frames(saved, solo_id).astype(int))
+    assert off.max() <= 1 and (off > 0).mean() < 0.01, (video_id, off.max(), (off > 0).mean())
 
 
-def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, saved):
+def test_each_batched_clip_matches_its_solo_render(monkeypatch, saved):
     import torch
 
     backend = _backend(monkeypatch)
@@ -278,9 +280,8 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
             batch_prompts[row : row + 1], solo_prompts
         ), f"{solo}: prompt embedding differs"
     assert (_frames(saved, "solo-cat") != _frames(saved, "solo-dog")).any()
-    if _frames_are_exact_here():
-        assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-        assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert rows_seen and set(rows_seen) == {2}
     assert decodes == [1, 1]
     assert saved["b-dog"][1]["prompt"] == "a dog in the snow"
@@ -288,6 +289,25 @@ def test_each_batched_clip_is_byte_identical_to_its_solo_render(monkeypatch, sav
     assert backend.generate_outcome("b-dog", video_module.current_account_id())["phase"] == (
         "completed"
     )
+
+
+def test_every_clip_of_a_batch_gets_the_models_negative_prompt_or_its_own(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    default = backend._state.family.default_negative_prompt
+    assert default
+    backend.begin_generate(
+        prompt = "a cat", seed = 1, video_id = "lead", batch_open = True, negative_prompt = "", **_SHAPE
+    )
+    backend.begin_generate(prompt = "a dog", seed = 2, video_id = "blank", join = True, **_SHAPE)
+    backend.begin_generate(
+        prompt = "a fox", seed = 3, video_id = "own", join = True, negative_prompt = "rain", **_SHAPE
+    )
+    assert backend.seal_batch() == 3
+    _wait_idle(backend)
+    recorded = {name: saved[name][1]["negative_prompt"] for name in ("lead", "blank", "own")}
+    assert recorded == {"lead": "", "blank": default, "own": "rain"}
+    _solo(backend, "a dog", 2, "solo", negative_prompt = default)
+    _assert_same_clip(saved, "blank", "solo")
 
 
 @pytest.mark.parametrize("target_row", [0, 1, 2])
@@ -334,8 +354,8 @@ def test_two_experts_switch_together_and_each_clip_matches_its_solo_render(monke
     assert experts.index("transformer_2") > experts.index("transformer")
     assert experts[experts.index("transformer_2") :].count("transformer") == 0
     assert {rows for _, rows in seen} == {2}
-    assert (_frames(saved, "b-a") == _frames(saved, "solo-a")).all()
-    assert (_frames(saved, "b-b") == _frames(saved, "solo-b")).all()
+    _assert_same_clip(saved, "b-a", "solo-a")
+    _assert_same_clip(saved, "b-b", "solo-b")
 
 
 def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, saved):
@@ -356,7 +376,7 @@ def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, sav
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", None, "b-dog")])
     assert calls[0] == ["a cat", "a dog"] and calls[1:] == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
     # Unseeded: the rerun replays the seed drawn for the batch, and the recipe returns it.
     assert set(saved) == {"solo-cat", "solo-dog", "b-cat", "b-dog"}
     assert isinstance(saved["b-dog"][1]["seed"], int)
@@ -367,8 +387,6 @@ def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch,
     from core.inference import video_stream_residency
 
     backend = _backend(monkeypatch)
-    _solo(backend, "a cat", 1, "solo-cat")
-    _solo(backend, "a dog", 2, "solo-dog")
     monkeypatch.setattr(video_stream_residency, "may_stream_after_oom", lambda pipe: True)
     streamed: list = []
     monkeypatch.setattr(
@@ -379,22 +397,33 @@ def test_an_oom_retry_after_streaming_redraws_every_clips_own_noise(monkeypatch,
     pipe_cls = type(backend._state.pipe)
     real_call = pipe_cls.__call__
     calls: list = []
+    first_latents: list = []
+
+    def _record(module, args, kwargs):
+        if len(first_latents) < len(calls):
+            first_latents.append(kwargs.get("hidden_states", args[0] if args else None).clone())
+
+    backend._state.pipe.transformer.register_forward_pre_hook(_record, with_kwargs = True)
 
     def _call(self, *args, **kwargs):
-        calls.append(kwargs.get("prompt"))
         generator = kwargs.get("generator")
-        if len(calls) == 1 and isinstance(generator, list):
+        if isinstance(generator, list) and not streamed:
             # The failed attempt consumed noise from every row's generator before running out of memory.
             for row_generator in generator:
                 torch.randn(64, generator = row_generator)
             raise RuntimeError("CUDA out of memory. Tried to allocate 9.00 GiB")
+        calls.append(kwargs.get("prompt"))
         return real_call(self, *args, **kwargs)
 
     monkeypatch.setattr(pipe_cls, "__call__", _call)
+    _solo(backend, "a cat", 1, "solo-cat")
+    _solo(backend, "a dog", 2, "solo-dog")
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    assert calls == [["a cat", "a dog"], ["a cat", "a dog"]] and streamed == [1]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    assert calls == ["a cat", "a dog", ["a cat", "a dog"]] and streamed == [1]
+    # The noise is exact on every CPU.
+    assert torch.equal(first_latents[2], torch.cat(first_latents[:2]))
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
     assert saved["b-dog"][1]["seed"] == 2
 
 
@@ -581,8 +610,8 @@ def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
     assert calls == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
 
 
 def _hold_steps(monkeypatch, backend):
@@ -805,6 +834,7 @@ class _TwoCardCalls:
             card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
             self.count[card] += 1
             if self.count[card] == 1:
+                self.together.wait()  # each card is past its stop check
                 if card == where:
                     then()
                 self.together.wait()
@@ -1861,3 +1891,63 @@ def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
         go_on.set()
         torn_down.set()
         gc.enable()
+
+
+def _too_large_beside_a_chat(backend, monkeypatch, unload):
+    """The transformer runs out of memory until ``unload`` took the chat model away."""
+    from core.inference import gpu_residency
+
+    chat = {"loaded": True}
+
+    def forward(*_a, **_k):
+        if chat["loaded"]:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    def make_room(owner, stop):
+        assert owner == "video"
+        chat["loaded"] = False
+        return unload(stop)
+
+    backend._state.pipe.transformer.register_forward_pre_hook(forward)
+    monkeypatch.setattr(gpu_residency, "unload_chat_for_media", make_room)
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+def test_a_clip_alone_starts_again_once_the_chat_model_made_room(monkeypatch, saved, batch_open):
+    backend = _backend(monkeypatch)
+    _solo(backend, "a red fox", 11, "plain")
+    asked = []
+    _too_large_beside_a_chat(backend, monkeypatch, lambda _stop: asked.append(1) or True)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "again")])
+    else:
+        _solo(backend, "a red fox", 11, "again")
+    assert asked == [1]
+    assert set(saved) == {"plain", "again"}
+    _assert_same_clip(saved, "again", "plain")
+    assert backend._active_generate_cancel is None
+
+
+@pytest.mark.parametrize("batch_open", [True, False])
+@pytest.mark.parametrize("unloaded", [True, False])
+def test_a_stop_while_the_chat_model_makes_room_ends_the_clip(
+    monkeypatch, saved, batch_open, unloaded
+):
+    backend = _backend(monkeypatch)
+    heard = []
+
+    def stop_now(stop):
+        account = video_module.current_account_id()
+        heard.append(backend.cancel_generate(expected_video_id = "stopped", expected_account = account))
+        assert stop.is_set()
+        return unloaded
+
+    _too_large_beside_a_chat(backend, monkeypatch, stop_now)
+    if batch_open:
+        _batch(backend, [("a red fox", 11, "stopped")])
+    else:
+        _solo(backend, "a red fox", 11, "stopped")
+    assert heard == [True]
+    assert saved == {}
+    assert backend._gen["error"] == VIDEO_CANCELLED_MSG
+    assert backend._active_generate_cancel is None

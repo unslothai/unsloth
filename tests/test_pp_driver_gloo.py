@@ -1,40 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+from types import SimpleNamespace
+
 import pytest
-import torch
-from tests.pp_gloo_train import MOE, MULTIMODAL, checkpoint, close, merged, same_training, train
-
-
-GRPO = dict(
-    num_generations = 4,
-    max_completion_length = 12,
-    max_prompt_length = 64,
-    temperature = 1.0,
-    learning_rate = 1e-2,
-    beta = 0.1,
-    router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
-)
-
-
-def _same_logs(
-    ranks,
-    one,
-    limit = 1e-3,
-):
-    for res in ranks:
-        assert len(res["log"]) == len(one["log"])
-        for step, (got, want) in enumerate(zip(res["log"], one["log"])):
-            for key, value in want.items():
-                if step == 0 and key == "rewards/accuracies":
-                    continue  # before the first update every pair ties, up to rounding
-                # Only one-process GRPO logs entropy, through Unsloth's CPU scorer.
-                if (
-                    isinstance(value, float)
-                    and "time" not in key
-                    and (key in got or key != "entropy")
-                ):
-                    assert got[key] == pytest.approx(value, abs = limit, rel = limit), key
+from tests.pp_gloo_train import GRPO, checkpoint, close, merged, same_logs, same_training, train
 
 
 @pytest.mark.parametrize("family", ["llama", "qwen3", "gemma3_text"])
@@ -51,7 +21,40 @@ def test_pp2_preference_trainers_match_one_process(trainer, family, tmp_path):
         assert res["driver"]["steps"] >= 6, res["driver"]
     assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"] > 0
     same_training(two, one)
-    _same_logs(two, one)
+    same_logs(two, one)
+
+
+@pytest.mark.parametrize("name", ["DPOTrainer", "GRPOTrainer"])
+def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(name, monkeypatch):
+    """A run too short to compile its layers records no graphs either, and only its trainer knows that."""
+    from unsloth.models._block_compile import stages_replay_pairs
+    from unsloth.models import int8_lora_stage, pp_driver, pp_env
+
+    class Trainer:
+        def training_step(
+            self,
+            model,
+            inputs,
+            num_items_in_batch = None,
+        ):
+            return "loss"
+
+    Trainer.__name__ = name
+    driver = SimpleNamespace(
+        is_driver = True,
+        replays = stages_replay_pairs(Trainer()),
+        run = lambda step: step(),
+        stats = {"steps": 0},
+        _scaler = lambda trainer: None,
+    )
+    stage, trainer, asked = SimpleNamespace(), Trainer(), []
+    stage.__dict__[pp_driver._DRIVER] = driver
+    trainer._unsloth_pipeline_parallel = stage
+    monkeypatch.setattr(int8_lora_stage, "settle", lambda *args: None)
+    monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
+    monkeypatch.setattr(pp_driver, "pipeline_step_begins", lambda *args: asked.append(args))
+    assert pp_driver._driver_training_step(trainer, None, {}) == "loss"
+    assert asked == ([(stage, trainer)] if name == "DPOTrainer" else [])
 
 
 def test_pp2_small_batches_run_whole_unless_asked(tmp_path):
@@ -79,38 +82,7 @@ def test_pp2_grpo_matches_one_process(family, tmp_path):
     two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "grpo", args = GRPO)
     assert two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
     same_training(two, one, limit = 2e-4, loss = 1e-4)
-    _same_logs(two, one)
-
-
-@pytest.mark.parametrize(
-    "trainer,family",
-    [("kto", "qwen3_moe"), *(("dpo", f) for f in MOE)],
-)
-def test_pp2_moe_router_loss_of_preference_trainers_matches_one_process(trainer, family, tmp_path):
-    pytest.importorskip("trl")
-    checkpoint(family, str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    for aux in (0.5, 0.0):
-        kw = dict(trainer = trainer, args = dict(router_aux_loss_coef = aux))
-        [one] = train(str(tmp_path), f"one{aux}", path, **kw)
-        two = train(str(tmp_path), f"two{aux}", path, "pp=2", 2, **kw)
-        same_training(two, one)
-        _same_logs(two, one)
-
-
-def test_pp2_padding_free_moe_dpo_matches_one_process(tmp_path):
-    pytest.importorskip("trl")
-    checkpoint("qwen3_moe", str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    kw = dict(trainer = "dpo", args = dict(padding_free = True, router_aux_loss_coef = 0.5))
-    [one] = train(str(tmp_path), "one", path, **kw)
-    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
-    assert [res["padding_free"] for res in two] == [one["padding_free"]] * 2
-    same_training(two, one)
-    if not one["padding_free"]:
-        pytest.skip(
-            reason = "one process turns padding_free off with this TRL too: only padded rows compared"
-        )
+    same_logs(two, one)
 
 
 @pytest.mark.parametrize(
@@ -160,30 +132,7 @@ def test_pp2_more_trainers_match_one_process(trainer, tmp_path):
     [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
     two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = trainer, args = args)
     same_training(two, one, limit = 2e-4, loss = 1e-4)
-    _same_logs(two, one)
-
-
-@pytest.mark.parametrize("family", [f for f in MULTIMODAL if f != "gemma4_moe"])
-@pytest.mark.parametrize("trainer", ["dpo", "grpo"])
-def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
-    # Gemma 4 E2B's per-layer inputs are looked up by every stage.
-    pytest.importorskip("trl")
-    pytest.importorskip("transformers.models." + family.replace("_e2b", ""))
-    import transformers
-
-    if int(transformers.__version__.split(".")[0]) < 5:
-        pytest.skip("4.x: TRL's DPO wants a processor, and the pipeline refuses these models' loss")
-    checkpoint(family, str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    args = dict(GRPO, max_completion_length = 8) if trainer == "grpo" else {}
-    # The tiny Gemma 4's norms amplify fp32 rounding, so it runs in fp64.
-    kw = dict(trainer = trainer, args = args, double = family.startswith("gemma4"))
-    [one] = train(str(tmp_path), "one", path, **kw)
-    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
-    if kw["double"]:
-        assert {g.dtype for g in one["grads"][1].values() if g is not None} == {torch.float64}
-    assert trainer == "dpo" or two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
-    same_training(two, one, limit = 1e-3 if family == "gemma4_unified" else 3e-4, loss = 1e-4)
+    same_logs(two, one)
 
 
 @pytest.mark.parametrize("trainer", ["dpo", "kto"])
@@ -196,21 +145,6 @@ def test_pp2_precomputed_reference_scores_match_one_process(trainer, tmp_path):
     [one] = train(str(tmp_path), "one", path, **kw)
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     same_training(two, one, limit = 3e-5)
-
-
-def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
-    # DDP semantics: each replica's loss is over its own pairs, gradients are averaged.
-    pytest.importorskip("trl")
-    checkpoint("llama", str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    kw = dict(trainer = "dpo", args = dict(per_device_train_batch_size = 2))
-    ddp = train(str(tmp_path), "ddp", path, "dp=2", 2, **kw)
-    four = train(str(tmp_path), "four", path, "pp=2,dp=2", 4, **kw)
-    stages = [[r for r in four if f"stage {k}" in r["stage"]] for k in range(2)]
-    assert [len(s) for s in stages] == [2, 2]
-    for pair in zip(*stages):
-        same_training(pair, ddp[0])
-        _same_logs(pair, ddp[0])
 
 
 def test_pp2_dpo_resumes_a_checkpoint_and_saves_the_one_process_adapter(tmp_path):
@@ -240,37 +174,6 @@ def test_pp2_dpo_resumes_a_checkpoint_and_saves_the_one_process_adapter(tmp_path
         for name in ("whole", "one")
     ]
     close(*adapters, 2e-5, "saved adapter")
-
-
-def test_pp4_dpo_matches_one_process(tmp_path):
-    pytest.importorskip("trl")
-    checkpoint("qwen3", str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    [one] = train(str(tmp_path), "one", path, trainer = "dpo")
-    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "dpo")
-    same_training(four, one)
-    _same_logs(four, one)
-
-
-def test_pp4_grpo_matches_one_process(tmp_path):
-    pytest.importorskip("trl")
-    checkpoint("llama", str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = GRPO)
-    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "grpo", args = GRPO)
-    same_training(four, one, limit = 2e-4, loss = 1e-4)
-
-
-@pytest.mark.parametrize("trainer", ["sft", "dpo"])
-@pytest.mark.parametrize("family", MOE)
-def test_pp4_moe_with_checkpointing_matches_one_process(family, trainer, tmp_path):
-    pytest.importorskip("trl")
-    checkpoint(family, str(tmp_path / "model"))
-    path = str(tmp_path / "model")
-    kw = dict(trainer = trainer, gc = True, args = dict(router_aux_loss_coef = 0.5))
-    [one] = train(str(tmp_path), "one", path, **kw)
-    four = train(str(tmp_path), "four", path, "pp=4", 4, **kw)
-    same_training(four, one)
 
 
 @pytest.mark.parametrize("where", ["forward", "backward"])

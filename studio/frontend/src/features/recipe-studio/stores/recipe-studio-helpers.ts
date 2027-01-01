@@ -12,9 +12,9 @@ export {
   syncEdgesForConfigPatch,
   syncSubcategoryConfigsForCategoryUpdate,
 } from "./helpers/edge-sync";
+export { applyBlockNames, type NameEdit } from "./helpers/block-names";
 export {
   applyRemovalToConfig,
   applyRemovalToConfigs,
   applyRenameToConfig,
-  applyRenameToConfigs,
 } from "./helpers/reference-sync";

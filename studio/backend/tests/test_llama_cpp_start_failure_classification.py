@@ -61,7 +61,7 @@ class TestDiffusionArchitectures:
     def test_an_image_arch_this_host_cannot_build_promises_no_page(self, monkeypatch):
         import core.inference.diffusion_engine_router as router
 
-        monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind: False)
+        monkeypatch.setattr(router, "family_buildable_here", lambda fam, *, model_kind, **_: False)
         out = "error loading model: unknown model architecture: 'qwen_image21'"
         msg = _classify(out, "/models/qwen-image-2.1-Q4_K_M.gguf", "unsloth/Qwen-Image-2.1-GGUF")
         assert "qwen_image21" in msg
@@ -1639,6 +1639,10 @@ class TestTheRedactionHolesCodexFound:
     def test_a_widened_name_does_not_redact_ordinary_output(self, line):
         assert "***" not in LlamaCppBackend._scrub_secret_values(line, ())
 
+    def test_a_url_password_holding_an_at_sign_is_replaced_whole(self):
+        cleaned = LlamaCppBackend._scrub_secret_values("get http://dan:pa@ss99word@gpu.local/v1")
+        assert cleaned == "get http://***@gpu.local/v1"
+
     @pytest.mark.parametrize(
         "order", [("abcdefgh", "abcdefgh VERYSECRET"), ("abcdefgh VERYSECRET", "abcdefgh")]
     )
@@ -2156,6 +2160,7 @@ class TestWindowsVirtualMemory:
         "llama_model_load: error loading model: unable to allocate CUDA0 buffer\n"
         "llama_model_load_from_file_impl: failed to load model"
     )
+    _GPU_NO_SIZE = "ggml_vulkan: vkAllocateMemory failed: VK_ERROR_OUT_OF_DEVICE_MEMORY"
     _HOST = (
         "ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 32839303168\n"
         "llama_model_load: error loading model: unable to allocate CUDA_Host buffer"
@@ -2179,8 +2184,11 @@ class TestWindowsVirtualMemory:
         output,
         rc = 1,
         low = None,
+        note = "",
     ):
-        msg = _classify(output, "C:/m/model.gguf", "local/m", rc, commit_low_mib = low)
+        msg = _classify(
+            output, "C:/m/model.gguf", "local/m", rc, commit_low_mib = low, commit_note = note
+        )
         assert not output or output.splitlines()[-1] in msg
         return msg.split("\n\n")[0]
 
@@ -2202,11 +2210,47 @@ class TestWindowsVirtualMemory:
     )
     def test_a_load_out_of_commit_names_the_page_file(self, output, rc, low):
         summary = self.summary(output, rc, low)
-        assert summary.startswith("Windows ran out of virtual memory while loading the model.")
-        assert "page file to automatic or make it larger" in summary
+        assert summary.startswith(
+            "Windows ran out of virtual memory (RAM plus page file) while loading the model."
+        )
+        assert "page file to automatic or make it" in summary
         assert "close other programs, or choose a smaller model" in summary
         assert "GGUF" not in summary
-        assert len(summary) < 260
+        assert len(summary) < 285
+
+    @pytest.mark.parametrize(
+        ("output", "low", "size"),
+        [
+            (_GPU, 16, "make it at least 20 GB larger"),
+            (_GPU, 9_000, "make it at least 11 GB larger"),
+            (_GPU, None, None),
+            (_BAD_ALLOC, 16, "make it larger"),
+        ],
+    )
+    def test_the_advice_names_what_was_missing(self, output, low, size):
+        summary = self.summary(output, 1 if low is not None else 0xC0000017, low)
+        assert (size or "make it larger") in summary
+
+    @pytest.mark.parametrize(
+        ("output", "rc", "low"),
+        [
+            (_GPU, 1, 16),
+            (_GPU, 1, None),
+            (_GPU_NO_SIZE, 1, 9_000),
+            (_HOST, 1, 16),
+            (_PAGING, 1, 60_000),
+        ],
+    )
+    def test_a_load_planned_over_the_commit_names_the_whole_shortfall(self, output, rc, low):
+        note = "This load needs about 9.5 GB more than Windows had left. A context of 8,192 tokens would fit."
+        summary = self.summary(output, rc, low, note)
+        assert summary == (
+            f"Windows ran out of virtual memory (RAM plus page file) while loading the model. {note}"
+        )
+
+    def test_a_full_card_is_not_blamed_on_the_commit(self):
+        note = "This load needs about 9.5 GB more than Windows had left."
+        assert self.summary(self._GPU, 1, 25_000, note).startswith("Couldn't allocate memory.")
 
     @pytest.mark.parametrize("low", [None, 25_000])
     def test_a_full_card_with_free_commit_keeps_its_message(self, low):

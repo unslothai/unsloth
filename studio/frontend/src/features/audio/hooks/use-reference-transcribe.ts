@@ -5,9 +5,10 @@ import { sttEngineFor } from "@/features/chat/adapters/studio-model-dictation-ad
 import { useVoiceSettingsStore, withSttVariant } from "@/features/settings";
 import { sttContextBody } from "@/features/settings/stores/stt-context";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { transcribeAudioInput } from "../api";
+import { type AudioTranscriptionPurpose, transcribeAudioInput } from "../api";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
-import { sttEngineForRepoId, sttSidecarKeyFor } from "../catalog";
+import { sttSidecarKeyFor } from "../catalog";
+import { sttEngineOf } from "./use-audio-catalog";
 
 export function useReferenceTranscribe({
   sttRepo,
@@ -16,8 +17,8 @@ export function useReferenceTranscribe({
 }: {
   sttRepo: string | null;
   onText: (text: string, reference: AudioSourceSelection) => void;
-  /** "convert" transcribes up to Convert's cap, not the 30 s clone one. */
-  purpose?: "reference" | "convert";
+  /** Convert has a longer cap. Edit releases the transcriber it starts. */
+  purpose?: AudioTranscriptionPurpose;
 }) {
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,7 +37,7 @@ export function useReferenceTranscribe({
       try {
         const voice = useVoiceSettingsStore.getState();
         const model = sttRepo ? sttSidecarKeyFor(sttRepo) : voice.sttModel;
-        const engine = sttRepo ? sttEngineForRepoId(sttRepo) : sttEngineFor(model);
+        const engine = sttRepo ? sttEngineOf(sttRepo) : sttEngineFor(model);
         const result = await transcribeAudioInput(
           sourceRefOf(reference),
           {

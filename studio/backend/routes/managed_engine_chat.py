@@ -15,9 +15,9 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from core.inference.engine_transport import engine_messages, engine_request_timeout
+from core.inference import usage_cap
+from core.inference.engine_transport import engine_client, engine_messages
 from core.inference.engine_specs import is_managed_engine
-from core.inference.inference_gate import gated_async_client
 from core.inference.managed_engine import (
     chat_template_kwargs_for_probe,
     fold_reasoning_into_answer,
@@ -78,10 +78,14 @@ class ManagedToolTransport:
     def stream(self, *, messages, tools, tool_choice, cancel_event):
         return with_studio_timings(
             self._stream(
-                messages = messages, tools = tools, tool_choice = tool_choice, cancel_event = cancel_event
+                messages = messages,
+                tools = tools,
+                tool_choice = tool_choice,
+                cancel_event = cancel_event,
             )
         )
 
+    @usage_cap.meters_chat_lines(usage_cap.LOCAL)
     async def _stream(self, *, messages, tools, tool_choice, cancel_event):
         from routes import inference as api
 
@@ -468,7 +472,7 @@ async def managed_tool_chat(
     tracker.__enter__()
 
     async def events():
-        client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+        client = engine_client()
         watcher = asyncio.create_task(
             api._await_cancel_or_disconnect_then_close_client(
                 cancel_event = cancel, request = request, client = client
@@ -543,11 +547,14 @@ async def managed_tool_chat(
                 if continuing:
                     engine.continue_final_message(request_body)
                 thought_closers = transport.thought_closers(request_body, continuing)
-                response = await client.post(
-                    engine.base_url + "/v1/chat/completions",
-                    headers = engine.headers,
-                    json = request_body,
-                )
+                async with usage_cap.ModelCall(usage_cap.LOCAL, request_body) as metered:
+                    response = metered.read_response(
+                        await client.post(
+                            engine.base_url + "/v1/chat/completions",
+                            headers = engine.headers,
+                            json = request_body,
+                        )
+                    )
                 if response.status_code != 200:
                     raise api._openai_passthrough_error(response.status_code, response.text)
                 data = response.json()
@@ -678,11 +685,7 @@ async def managed_tool_chat(
                 async for line in stream:
                     yield line + "\n\n"
             except HTTPException as exc:
-                yield api._openai_stream_error_sse(
-                    exc.detail
-                    if isinstance(exc.detail, dict)
-                    else {"error": {"message": str(exc.detail)}}
-                )
+                yield api._openai_stream_error_sse(api._openai_http_error_chunk(exc))
             except Exception:
                 yield api._openai_stream_error_sse(
                     {"error": {"message": "Engine tool request failed."}}
@@ -764,11 +767,14 @@ async def managed_engine_completions(request, current_subject, backend, body):
         prompt = api._flatten_monitor_prompt(body.get("prompt", "")),
         context_length = engine.context,
         subject = current_subject,
+        server_model = api._monitor_serving_model(),
     )
+    if not stream:
+        api.api_monitor.expect_terminal_usage(monitor_id)
     cancel = threading.Event()
     tracker = api._TrackedCancel(cancel, model = public, kind = "completions")
     tracker.__enter__()
-    client = gated_async_client(trust_env = False, timeout = engine_request_timeout())
+    client = engine_client()
     watcher = asyncio.create_task(
         api._await_cancel_or_disconnect_then_close_client(
             cancel_event = cancel, request = request, client = client
@@ -785,15 +791,20 @@ async def managed_engine_completions(request, current_subject, backend, body):
 
     url = engine.base_url + "/v1/completions"
     try:
-        if stream:
-            response = await client.send(
-                client.build_request("POST", url, headers = engine.headers, json = upstream),
-                stream = True,
-            )
-            if response.status_code != 200:
-                await response.aread()
-        else:
-            response = await client.post(url, headers = engine.headers, json = upstream)
+        async with usage_cap.ModelCall(usage_cap.LOCAL, upstream) as metered:
+            if stream:
+                response = metered.follow(
+                    await client.send(
+                        client.build_request("POST", url, headers = engine.headers, json = upstream),
+                        stream = True,
+                    )
+                )
+                if response.status_code != 200:
+                    await response.aread()
+            else:
+                response = metered.read_response(
+                    await client.post(url, headers = engine.headers, json = upstream)
+                )
     except asyncio.CancelledError:
         cancel.set()
         await close()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import os
 import re
 import threading
@@ -16,6 +17,8 @@ from typing import Any, Callable, Optional
 
 from .diffusion_fp8_dequant import dequant_rows, fused_dequant_enabled
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
+from .diffusion_slow_half import half_is_slow
 
 NATIVE_INT8 = "int8"
 NATIVE_FP8 = "fp8"
@@ -33,15 +36,43 @@ _INT8PACK_PROBE_ROWS = 1024
 _INT8PACK_PROBED: dict = {}
 # torch._int_mm needs M > 16 and K, N multiples of 8.
 _INT_MM_MIN_ROWS = 17
+_TOKEN_HALVES = threading.local()
+
+
+@contextlib.contextmanager
+def token_halves():
+    previous = getattr(_TOKEN_HALVES, "on", False)
+    _TOKEN_HALVES.on = True
+    try:
+        yield
+    finally:
+        _TOKEN_HALVES.on = previous
+
+
+def short_token_half(x: Any) -> int:
+    """Tokens to pad a half run too short for the int8 GEMM but not its whole run; unpadded, the picture changes."""
+    if (
+        not _thread_compiling()  # first: a graph guarded on the flag would be compiled again after a split
+        and getattr(_TOKEN_HALVES, "on", False)
+        and x.dim() == 3
+        and x.shape[0] == 1
+        and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
+    ):
+        return int(x.shape[1])
+    return 0
+
+
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
+# (card, in, out) whose int8 product cuBLAS refused. A GTX 1660 Ti needs rows and out in multiples of 32, a T4 only
+# where in or out is no multiple of 16.
+_INT_MM_IN_32S: set = set()
 # Rotated fp16 + int8 codes: 3 bytes per input feature per row.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
 _CUT16_ROW_BYTES_PER_IN = 3
 # ``0`` keeps the eager CUDA W8A8 kernels.
 NATIVE_INT8_FUSED_ENV = "UNSLOTH_NATIVE_INT8_FUSED"
-# ``0`` joins the eager W8A8 row chunks with torch.cat.
 NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 # The quantise path writes e4m3fn; e5m2 comes only from a checkpoint.
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
@@ -53,6 +84,9 @@ NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 NATIVE_QUANT_KEEP_ENV = "UNSLOTH_NATIVE_QUANT_KEEP_ON_CARD"
 _KEEP_BUILT: contextvars.ContextVar = contextvars.ContextVar(
     "native_quant_keep_built", default = False
+)
+_DROP_READ_PAGES: contextvars.ContextVar = contextvars.ContextVar(
+    "native_quant_drop_read_pages", default = False
 )
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
@@ -175,7 +209,7 @@ def probe_mps_int8pack(
     device: Any = "mps",
     logger: Any = None,
 ) -> bool:
-    """Time Metal kernel vs dense GEMM on the largest eligible layer; the verdict covers all eligible layers."""
+    """Times Metal kernel vs dense GEMM on the largest eligible layer; the verdict covers all eligible ones."""
     import torch
 
     if mps_int8pack_disabled() or mps_int8pack_forced():
@@ -285,7 +319,7 @@ def int8_out_buffer_disabled() -> bool:
 def _rows_into_output(
     parts: Any, compute: Callable[..., Any], rows: int, cols: int, like: Any, chunk_temp_bytes: int
 ) -> Any:
-    """Chunks fill one output (same bits as torch.cat); torch.cat if a chunk's temporaries outweigh the output."""
+    """Fills one output; uses torch.cat if a chunk's temporaries outweigh the output."""
     import torch
 
     parts = iter(parts)
@@ -308,6 +342,57 @@ def _rows_into_output(
     return out
 
 
+def product_refused(exc: BaseException) -> bool:
+    return "CUBLAS_STATUS_NOT_SUPPORTED" in str(exc)
+
+
+def _missing_rows(rows: int) -> int:
+    return -rows % 32
+
+
+def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
+    """Runs in parts of 32-multiple rows, the last zero-padded; None if refused at any size."""
+
+    @functools.wraps(forward)
+    def run(self: Any, x: Any) -> Any:
+        if _thread_compiling() or x.numel() < _INT_MM_MIN_ROWS * self.in_features:
+            return forward(self, x)
+        key = (x.device, self.in_features, self.out_features)
+        if key not in _INT_MM_IN_32S:
+            try:
+                return forward(self, x)
+            except RuntimeError as exc:
+                if not product_refused(exc):
+                    raise
+            _INT_MM_IN_32S.add(key)
+        if self.out_features % 32:
+            return None
+        import torch
+
+        x2 = x.reshape(-1, self.in_features)
+        step = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
+        step = max(32, step // 32 * 32)
+        out = None
+        for start in range(0, x2.shape[0], step):
+            part = x2[start : start + step]
+            rows = part.shape[0]
+            if _missing_rows(rows):
+                part = torch.nn.functional.pad(part, (0, 0, 0, _missing_rows(rows)))
+            got = forward(self, part)
+            if got is None:
+                return None
+            if rows == x2.shape[0]:
+                out = got[:rows]
+                break
+            if out is None:
+                out = got.new_empty((x2.shape[0], self.out_features))
+            out[start : start + rows] = got[:rows]
+            del got, part  # freed before the next part allocates
+        return out.reshape(*x.shape[:-1], self.out_features)
+
+    return run
+
+
 def int8_fused_disabled() -> bool:
     import os
     return os.environ.get(NATIVE_INT8_FUSED_ENV, "").strip().lower() in ("0", "false", "no", "off")
@@ -324,6 +409,8 @@ def _w8a8_codes(x2: Any, rot_h: Any) -> tuple:
 
     if rot_h is not None:
         g = rot_h.shape[0]
+        if x2.dtype == torch.float16 and half_is_slow(x2.device):
+            x2 = x2.float()
         x2 = (x2.reshape(x2.shape[0], -1, g) @ rot_h.to(x2.dtype)).reshape(x2.shape)
     x_scale = torch.linalg.vector_norm(
         x2, ord = float("inf"), dim = 1, keepdim = True, dtype = torch.float32
@@ -451,7 +538,6 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
         _FUSED_STATE["failed"] = "no inductor runtime"
         log.info("diffusion.native_quant: int8 W8A8 linear stays eager (no inductor runtime)")
         return None
-    # A CPU input has no arch to judge.
     if is_rocm_torch(torch) and (device is None or key.type == "cuda"):
         refusal = _rocm_fused_w8a8_refusal(torch, key.index if key.type == "cuda" else None)
         if refusal is not None:
@@ -470,7 +556,6 @@ def _fused_w8a8(device: Any = None) -> Optional[Callable[..., Any]]:
     # Older dynamo guards on len(_FUSED_STATE), so every key must exist before first trace.
     _FUSED_STATE.setdefault("calls", 0)
     fn = torch.compile(_w8a8_rows, dynamic = True, fullgraph = True)
-    # One graph serves every slice offset and chunk height.
     _FUSED_STATE["into"] = torch.compile(_w8a8_rows_into, dynamic = True, fullgraph = True)
     _FUSED_STATE["codes"] = torch.compile(_w8a8_codes, dynamic = True, fullgraph = True)
     from .diffusion_int8_cutlass import native_mm  # noqa: PLC0415
@@ -562,7 +647,6 @@ def fused_w8a8_serves(module: Any) -> bool:
                 device = getattr(getattr(m, "weight_q", None), "device", None)
                 cards.add(_device_key(device if getattr(device, "type", None) == "cuda" else None))
         failed = _FUSED_STATE.get("devices", {})
-        # A card whose compiled linear failed runs eager kernels.
         return any(failed.get(card) is None for card in cards)
     except Exception:  # noqa: BLE001 - unknown keeps the caller's default
         return False
@@ -608,7 +692,6 @@ def _cpu_widen_scratch(numel: int) -> Any:
 
 @lru_cache(maxsize = 1)
 def native_linear_class():
-    """Defined on first use so this module imports torch-free."""
     import torch
     from torch import nn
     from torch.nn import functional as F
@@ -724,11 +807,10 @@ def native_linear_class():
             self._int8pack_scales: dict = {}
             # Probed per card here, in eager, before any trace.
             self._rdna = False
-            # ROCm, shape the kernels take: ``_rdna_on`` then follows the operand's card, not the build card.
+            # ROCm, shape the kernels take: ``_rdna_on`` follows the operand's card, not the build card.
             self._rdna_rocm = False
             if self.act_int8:
                 shape_ok = rdna.shape_supported(self.in_features, self.out_features, self.rot_group)
-                # Probe the card the weight is on, not whichever card is current.
                 src = getattr(linear, "weight", None)
                 weight_device = (
                     src.device if isinstance(src, torch.Tensor) and src.is_cuda else None
@@ -799,6 +881,8 @@ def native_linear_class():
             g = self.rot_group
             # Leading dims, not -1: a zero-row input has no inferable -1 on older torch.
             grouped = x.reshape(*x.shape[:-1], self.in_features // g, g)
+            if x.dtype == torch.float16 and half_is_slow(x.device):
+                return (grouped.float() @ self.rot_h.float()).reshape(x.shape).to(x.dtype)
             return (grouped @ self.rot_h.to(x.dtype)).reshape(x.shape)
 
         def dequantized_weight(self, dtype: Any) -> Any:
@@ -1001,6 +1085,7 @@ def native_linear_class():
                 x.numel() // max(1, self.in_features)
             )
 
+        @rows_of_32_where_refused
         def _forward_int_mm(self, x: Any) -> Any:
             x2 = x.reshape(-1, self.in_features)
             rows = x2.shape[0]
@@ -1125,8 +1210,8 @@ def native_linear_class():
                 o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
             return out
 
+        @rows_of_32_where_refused
         def _forward_fused(self, x: Any) -> Any:
-            """None = use eager kernels (also during CUDA graph capture)."""
             in_f = self.in_features
             rows = x.numel() // max(1, in_f)
             if not self._int_mm_ok(rows) or (
@@ -1184,13 +1269,14 @@ def native_linear_class():
             except torch.cuda.OutOfMemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a compile failure falls back to the eager kernels
+                if product_refused(exc):
+                    raise
                 _fused_w8a8_failed(exc, x.device)
                 return None
             _FUSED_STATE["calls"] = _FUSED_STATE.get("calls", 0) + 1
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _int8pack_scale(self, dtype: Any, device: Any) -> Any:
-            """Per-row scale in ``dtype`` if that cast is exact, else None."""
             key = (dtype, str(device))
             # Keyed on storage and version so load_state_dict / copy_ is never served stale.
             stamp = (self.weight_scale.data_ptr(), self.weight_scale._version)
@@ -1235,7 +1321,6 @@ def native_linear_class():
             )
 
         def _forward_int8pack(self, x: Any) -> Any:
-            """None = take the dequantise path."""
             scale = self._int8pack_scale(x.dtype, x.device)
             if scale is None:
                 return None
@@ -1247,7 +1332,13 @@ def native_linear_class():
                 out = out + self.bias.to(out.dtype)
             return out.reshape(*x.shape[:-1], self.out_features)
 
+        def _short_half(self, x: Any) -> int:
+            return short_token_half(x) if self.act_int8 else 0
+
         def forward(self, x: Any) -> Any:
+            short = self._short_half(x)
+            if short:
+                return self.forward(F.pad(x, (0, 0, 0, short)))[:, :short]
             if (
                 self.act_int8
                 and self.bias is None
@@ -1278,7 +1369,9 @@ def native_linear_class():
                 and x.is_cuda
                 and self._int_mm_ok(x.numel() // max(1, self.in_features))
             ):
-                return self._forward_int_mm(x)
+                out = self._forward_int_mm(x)
+                if out is not None:
+                    return out
             return F.linear(x, self._forward_weight(x), self.bias)
 
         def extra_repr(self) -> str:
@@ -1329,15 +1422,22 @@ def apply_native_weight_quant(
 
     device = _HOST_QUANT_DEVICE.get()
     mover = _HostLinearMover(device) if device is not None else None
-    for at, name in enumerate(names):
-        parent_name, _, leaf = name.rpartition(".")
-        parent = transformer.get_submodule(parent_name) if parent_name else transformer
-        linear = getattr(parent, leaf)
+    if mover is not None and _DROP_READ_PAGES.get():
+        mover.drop_read_pages(transformer, names)
+    try:
+        for at, name in enumerate(names):
+            raise_if_load_stopped()
+            parent_name, _, leaf = name.rpartition(".")
+            parent = transformer.get_submodule(parent_name) if parent_name else transformer
+            linear = getattr(parent, leaf)
+            if mover is not None:
+                mover.read_ahead(transformer, names, at)
+            setattr(
+                parent, leaf, mover.build(linear, build) if mover is not None else build(linear)
+            )
+    finally:
         if mover is not None:
-            mover.read_ahead(transformer, names, at)
-        setattr(parent, leaf, mover.build(linear, build) if mover is not None else build(linear))
-    if mover is not None:
-        mover.close(logger)
+            mover.close(logger)
     if logger is not None:
         logger.info(
             "diffusion.transformer_quant: %s %s (torchao-free) on %d linears",
@@ -1367,6 +1467,15 @@ def quantise_host_linears_on(device: Any):
         yield
     finally:
         _HOST_QUANT_DEVICE.reset(token)
+
+
+@contextlib.contextmanager
+def drop_dense_file_pages(wanted: bool):
+    token = _DROP_READ_PAGES.set(bool(wanted))
+    try:
+        yield
+    finally:
+        _DROP_READ_PAGES.reset(token)
 
 
 @contextlib.contextmanager
@@ -1405,6 +1514,20 @@ class _HostLinearMover:
         self.keep = _keeps_built_layers(self.device)
         self._ahead: dict = {}
         self._ahead_to = 0
+        self._dropper: Any = None
+
+    def drop_read_pages(self, transformer: Any, names: list) -> None:
+        """Dense-file pages left in RAM after the read make Linux swap out the new int8 weights."""
+        try:
+            from .diffusion_memory import _pin_budget_mib
+            from .diffusion_offload_prefetch import pin_drop_pages_wanted, source_page_dropper
+
+            weights = (getattr(transformer.get_submodule(n), "weight", None) for n in names)
+            need = sum(w.numel() * w.element_size() for w in weights if w is not None)
+            if pin_drop_pages_wanted(need, _pin_budget_mib()):
+                self._dropper = source_page_dropper()
+        except Exception:  # noqa: BLE001
+            self._dropper = None
 
     def read_ahead(self, transformer: Any, names: list, at: int) -> None:
         if not self.keep or self.failed is not None or at < self._ahead_to:
@@ -1523,11 +1646,16 @@ class _HostLinearMover:
                 linear.weight = weight
         self.layers += 1
         self.up_bytes += weight.numel() * weight.element_size()
+        if self._dropper is not None:
+            self._dropper([weight])
         return built
 
     def close(self, logger: Any = None) -> None:
         self._pinned.clear()
         self._ahead.clear()
+        dropped = self._dropper.advised if self._dropper is not None else 0
+        if self._dropper is not None:
+            self._dropper.close()
         shared = self._sources.views if self._sources else 0
         shared_bytes = self._sources.bytes if self._sources else 0
         if self._sources:
@@ -1535,7 +1663,7 @@ class _HostLinearMover:
         if logger is None or not (self.layers or self.failed):
             return
         logger.info(
-            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s%s",
+            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s%s%s",
             self.layers,
             self.device,
             self.up_bytes / 1e9,
@@ -1544,6 +1672,7 @@ class _HostLinearMover:
             f"; {shared} uploads ({shared_bytes / 1e9:.1f} GB) read a shared read-only mapping of the checkpoint"
             if shared
             else "",
+            f"; {dropped / 1e9:.1f} GB of the read file left the RAM" if dropped else "",
             f"; the rest on the host ({self.failed})" if self.failed else "",
         )
 

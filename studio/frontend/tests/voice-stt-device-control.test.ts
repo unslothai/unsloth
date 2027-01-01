@@ -21,7 +21,7 @@ test("changing the dictation device releases only this tab's model", () => {
 });
 
 test("switching device never kills a transcription being decoded", () => {
-  // The default drains 30s, then releases, discarding the recording.
+  // The default drains 30s, then releases, dropping the recording.
   assert.match(voiceTab, /wait: false/);
   assert.match(adapter, /if \(options\?\.wait === false\) params\.set\("wait", "false"\)/);
 });
@@ -61,4 +61,23 @@ test("Load into is synced to the server for cold API STT loads", () => {
     /if \(state\.saved\) \{\s*adopt\([\s\S]*?else if \(local !== "auto"\) \{\s*syncSttDevicePreference\(local[,)]/,
   );
   assert.match(root, /<SttDeviceSyncMount \/>/);
+});
+
+test("the GPU can be chosen by hand, and Auto says when the chat model keeps it", () => {
+  assert.match(voiceTab, /<SelectItem value="gpu" data-testid="stt-device-gpu">/);
+  assert.match(voiceTab, /setSttYieldedGpu\(engineStatus\.yielded_gpu === true\)/);
+  assert.match(
+    voiceTab,
+    /sttYieldedGpu && sttPhase === "ready"\s*\? `\$\{t\("settings\.voice\.dictation\.sttDeviceBesideChat"\)\}\$\{\s*SLOW_ON_CPU\.test\(sttModel\)/,
+  );
+  const slow = new RegExp(voiceTab.match(/SLOW_ON_CPU = \/(.+)\/i;/)![1], "i");
+  for (const id of ["large-v3-turbo", "large-v3", "openai/whisper-medium", "unslothai/whisper-large-v3-GGUF"]) {
+    assert.ok(slow.test(id), id);
+  }
+  for (const id of ["small", "tiny", "openai/whisper-small", "audio-cpp/audio.cpp-gguf/Parakeet-TDT-0.6B-v3-GGUF", "qwen3-asr-0.6b"]) {
+    assert.ok(!slow.test(id), id);
+  }
+  // A choice saved on the server must not fall back to Auto here.
+  assert.match(voiceStore, /value === "cpu" \|\| value === "gpu" \? value : DEFAULT_STT_DEVICE/);
+  assert.match(sttDeviceApi, /adopt\(state\.device\)/);
 });

@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import sys
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -895,14 +898,13 @@ def test_the_layout_reader_totals_every_tensor_from_a_real_gguf(tmp_path):
     assert layout.other_resident_bytes == 4 * (16 + 1024)
 
 
-@pytest.mark.parametrize("endianess", ["LITTLE", "BIG"])
-def test_reading_the_layout_does_not_walk_the_vocabulary(tmp_path, monkeypatch, endianess):
+def test_reading_the_layout_steps_over_the_vocabulary_without_numpy(tmp_path):
     import numpy as np
-    from gguf import GGUFEndian, GGUFReader, GGUFWriter
+    from gguf import GGUFWriter
 
     vocab = 50_000
     path = tmp_path / "vocab.gguf"
-    writer = GGUFWriter(str(path), "nemotron_h", endianess = GGUFEndian[endianess])
+    writer = GGUFWriter(str(path), "nemotron_h")
     writer.add_block_count(3)
     writer.add_head_count(8)
     writer.add_key_length(128)
@@ -919,21 +921,20 @@ def test_reading_the_layout_does_not_walk_the_vocabulary(tmp_path, monkeypatch, 
     writer.write_tensors_to_file()
     writer.close()
 
-    reads = 0
-    real_get = GGUFReader._get
-
-    def counting_get(self, *args, **kwargs):
-        nonlocal reads
-        reads += 1
-        return real_get(self, *args, **kwargs)
-
-    monkeypatch.setattr(GGUFReader, "_get", counting_get)
     layout = layout_from_gguf(str(path))
     assert layout.complete
     assert layout.token_embd_bytes == 4 * 1024
     assert layout.n_attention_layers == 2
     assert layout.kv_bytes_per_token_f16 == (4 + 2) * (128 + 128) * 2
-    assert reads < 1000
+
+    code = (
+        "import sys; from core.inference.offload_layout import layout_from_gguf; "
+        "assert layout_from_gguf(sys.argv[1]).complete and 'numpy' not in sys.modules"
+    )
+    backend = Path(__file__).resolve().parents[1]
+    subprocess.run([sys.executable, "-c", code, str(path)], cwd = backend, check = True)
+    path.write_bytes(path.read_bytes()[:-64])
+    assert not layout_from_gguf(str(path)).complete
 
 
 def test_token_embd_norm_is_not_an_input_embedding():

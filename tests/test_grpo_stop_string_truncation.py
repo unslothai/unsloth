@@ -204,3 +204,23 @@ def test_rloo_matches_grpo_truncation(name):
         False,
         True,
     ]
+
+
+@pytest.mark.parametrize("module", ["grpo_trainer", "rloo_trainer"])
+@pytest.mark.parametrize("name", NAMES)
+def test_time_limit_truncates_short_native_completions(name, module):
+    trainer = _trainer(128)
+    trainer.generation_config = types.SimpleNamespace(max_time = 5.0, stop_strings = None)
+    rows = [[5] * 6, [5, EOS], [5, PAD], [5] * 128]
+    assert _is_truncated(name, rows, trainer, module = module) == [True, False, False, True]
+    # Stop ids given in generation_kwargs end an answer normally.
+    for stops in ([EOS, 5], 5):
+        trainer.generation_config.eos_token_id = stops
+        assert _is_truncated(name, [[9] * 6, [9, 5]], trainer, module = module) == [True, False]
+    trainer.generation_config.eos_token_id = EOS
+    # A time budget alone cannot disambiguate successful stop strings or a custom generator.
+    trainer.generation_config.stop_strings = ["END"]
+    assert _is_truncated(name, rows, trainer, module = module) == [False, False, False, True]
+    trainer.generation_config.stop_strings = None
+    trainer.rollout_func = lambda *a: None
+    assert _is_truncated(name, rows, trainer, module = module) == [False, False, False, True]

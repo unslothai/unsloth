@@ -182,7 +182,7 @@ def test_matches_installed_trl():
         if "unsloth" in sys.modules:
             compiled = [c for c in getattr(trl, name).__mro__ if c.__name__ == f"_Unsloth{name}"]
             assert compiled, name
-            # The loaded code, not its source: another process may have written the generated file again since.
+            # Check loaded code: another process may have rewritten the generated file.
             code = dis.get_instructions(compiled[0].__init__)
             loads = [i.argval for i in code if i.opname == "LOAD_GLOBAL"]
             assert ("list", "tuple") in zip(loads, loads[1:]), name
@@ -190,3 +190,15 @@ def test_matches_installed_trl():
         pytest.skip(
             reason = f"trl {trl.__version__} predates the 1.10 train_dataset type check, nothing to widen"
         )
+
+
+def test_collator_columns_follow_transformed_rows():
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict({"messages": [["question", "answer"]]})
+    encoded = rows.with_transform(lambda batch: {"input_ids": [[1, 2]], "labels": [[-100, 2]]})
+    assert column_names(encoded) == ["input_ids", "labels"]
+    assert column_names(rows) == ["messages"]
+
+    labelled = datasets.Dataset.from_dict({"input_ids": [[1, 2]], "labels": [[-100, 2]]})
+    labelled.set_transform(lambda batch: {"input_ids": batch["input_ids"]})
+    assert column_names(labelled) == ["input_ids"]

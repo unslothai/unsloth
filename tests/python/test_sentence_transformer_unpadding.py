@@ -232,6 +232,21 @@ def test_non_mean_pooling_is_not_installed(tmp_path, kernel, pooling):
     assert model[0].auto_model.config._attn_implementation == "sdpa"
 
 
+@pytest.mark.parametrize(
+    "backend, dropout, unpads",
+    [("xformers", 0.1, False), ("xformers", 0.0, True), ("flash_varlen", 0.1, True)],
+)
+def test_xformers_never_draws_the_attention_dropout(
+    tmp_path, monkeypatch, backend, dropout, unpads
+):
+    from unsloth.models import _sentence_transformer_unpadding as unpadding
+
+    monkeypatch.setattr(unpadding, "_unpadding_backend", lambda: backend)
+    model = _build("bert", tmp_path)
+    model[0].auto_model.config.attention_probs_dropout_prob = dropout
+    assert unpadding.enable_sentence_transformer_unpadding(model) is unpads
+
+
 def test_disable_restores_stock_forwards(tiny, kernel):
     from unsloth.models._sentence_transformer_unpadding import (
         disable_sentence_transformer_unpadding,

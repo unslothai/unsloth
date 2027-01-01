@@ -27,6 +27,7 @@ if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
 from auth.authentication import allow_ambient_hf_token, get_current_subject
+from auth.policy import refuse_unless_permitted, require_permission
 from hub.services.models import account_access
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from hub.utils.host_paths import restore_inventory_handles
@@ -125,7 +126,11 @@ def _authorized_adapter_base(checkpoint_path: str) -> Optional[str]:
     return base or None
 
 
-@router.post("/load-checkpoint", response_model = ExportOperationResponse)
+@router.post(
+    "/load-checkpoint",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def load_checkpoint(
     request: LoadCheckpointRequest,
     current_subject: str = Depends(get_current_subject),
@@ -434,12 +439,14 @@ async def get_decision_export_info(
     except Exception as e:
         logger.warning(f"Could not inspect {checkpoint_path} for decision export: {e}")
         decision = None
+    from core.export.embedding import embedding_export_limits
     from utils.models.diffusion_lm import diffusion_lm_export_limits
 
     diffusion_lm = (
         None
         if decision is not None
-        else await asyncio.to_thread(
+        else await asyncio.to_thread(embedding_export_limits, checkpoint_path)
+        or await asyncio.to_thread(
             diffusion_lm_export_limits,
             checkpoint_path,
             hf_token_arg(None, allow_ambient_token = allow_ambient),
@@ -484,7 +491,7 @@ async def get_moe_info(
     else:
         await _require_model_access_or_caller_token(model, token)
     probe_token = token or hf_token_arg(None, allow_ambient_token = allow_ambient)
-    # The export loader follows adapter_config.json even beside a config.json.
+    # The export loader follows adapter_config.json despite config.json.
     try:
         hub_adapter = not local and await asyncio.to_thread(
             hub_file_exists, model, "adapter_config.json", probe_token
@@ -534,7 +541,11 @@ async def get_moe_info(
     return MoeInfoResponse(model = restore_inventory_handles(model), **(info or {}))
 
 
-@router.post("/export/merged", response_model = ExportOperationResponse)
+@router.post(
+    "/export/merged",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_merged_model(
     request: ExportMergedModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -565,7 +576,7 @@ async def export_merged_model(
                 )
             qat_distill = qat_run[1]
             if qat_distill is not None:
-                # 0 must be sent as False; Core reads a numeric 0 as a QAD config.
+                # Send 0 as False; Core reads numeric 0 as a QAD config.
                 qat_distill = float(qat_distill) if qat_distill else False
             qat_kwargs = {"qat_scheme": qat_run[0], "qat_distill": qat_distill}
             expected_checkpoint = checkpoint
@@ -623,7 +634,11 @@ async def probe_llm_compressor_export(current_subject: str = Depends(get_current
     )
 
 
-@router.post("/export/base", response_model = ExportOperationResponse)
+@router.post(
+    "/export/base",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_base_model(
     request: ExportBaseModelRequest,
     current_subject: str = Depends(get_current_subject),
@@ -681,7 +696,11 @@ async def export_base_model(
         )
 
 
-@router.post("/export/gguf", response_model = ExportOperationResponse)
+@router.post(
+    "/export/gguf",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_gguf(
     request: ExportGGUFRequest,
     current_subject: str = Depends(get_current_subject),
@@ -751,7 +770,11 @@ async def export_gguf(
         )
 
 
-@router.post("/convert/q4nx", response_model = ExportOperationResponse)
+@router.post(
+    "/convert/q4nx",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def convert_q4nx(
     request: ConvertQ4NXRequest,
     current_subject: str = Depends(get_current_subject),
@@ -820,7 +843,11 @@ async def convert_q4nx(
     )
 
 
-@router.post("/export/diffusion-lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/diffusion-lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_diffusion_lora(
     request: ExportDiffusionLoRARequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -864,7 +891,11 @@ async def export_diffusion_lora(
     )
 
 
-@router.post("/export/lora", response_model = ExportOperationResponse)
+@router.post(
+    "/export/lora",
+    response_model = ExportOperationResponse,
+    dependencies = [Depends(require_permission("export"))],
+)
 async def export_lora_adapter(
     request: ExportLoRAAdapterRequest,
     current_subject: str = Depends(get_current_subject),
@@ -941,7 +972,7 @@ async def _drive_export_run(
     if request.lora is not None:
         exports.append((export_lora_adapter, request.lora))
     if any(body.compressed_method == QAT_EXPORT_METHOD for body in request.merged):
-        # Re-applying QAT rounds the 16-bit base in place, so QAT exports run last.
+        # Re-applying QAT rounds the 16-bit base in place: run QAT exports last.
         order = sorted(
             range(len(exports)),
             key = lambda i: getattr(exports[i][1], "compressed_method", None) == QAT_EXPORT_METHOD,
@@ -956,6 +987,7 @@ async def _drive_export_run(
     run = failure = None
     async with _export_run_lock:
         try:
+            await asyncio.to_thread(refuse_unless_permitted, "export")
             run = await asyncio.to_thread(backend.start_run, request.op_id, len(exports), summary)
             await load_checkpoint(load, subject, allow_ambient)
             run["phase"] = "exporting"
@@ -991,7 +1023,9 @@ async def _drive_export_run(
     return run, failure
 
 
-@router.post("/run", response_model = ExportRunStatus)
+@router.post(
+    "/run", response_model = ExportRunStatus, dependencies = [Depends(require_permission("export"))]
+)
 async def run_export(
     request: ExportRunRequest,
     current_subject: str = Depends(get_current_subject),
@@ -1015,7 +1049,6 @@ async def run_export(
     return run
 
 
-# Same SSE shape as routes/training.py.
 def _format_sse(
     data: str,
     event: str,

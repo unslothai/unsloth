@@ -69,7 +69,7 @@ class DistContext:
     def batch_slice(self, batch_size: int) -> slice:
         return slice(self.rank * batch_size, (self.rank + 1) * batch_size)
 
-    # Rank 0 releases a stage once its cache or base is ready; other ranks wait before using it.
+    # Rank 0 releases a stage once its cache or base is ready; other ranks wait.
     def release(self, stage: str) -> None:
         if self.is_main and self.store is not None:
             self.store.set(f"{_GATE_PREFIX}{stage}", "1")
@@ -452,6 +452,9 @@ def worker_main() -> None:
             time.sleep(2)
 
     threading.Thread(target = _parent_watch, name = "diffusion-ddp-parent", daemon = True).start()
+    from utils.security.postscript import install as pictures_without_ghostscript
+
+    pictures_without_ghostscript()
     try:
         from utils.native_tls import activate_native_tls
         activate_native_tls()
@@ -471,12 +474,16 @@ def worker_main() -> None:
     _CURRENT = DistContext(rank, world, store)
     from core.training.diffusion_dit_trainer import run_dit_lora_training
     from core.training.diffusion_train_common import _config_from_dict
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
+    from core._gtx10_attention import attend_in_float32_on_gtx10
     from core._triton_guard import ensure_triton_builds
 
     ensure_triton_builds()
+    attend_in_float32_on_gtx10()
     cfg = _config_from_dict(json.loads(payload))
     code = 0
     try:

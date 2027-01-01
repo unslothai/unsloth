@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from .diffusion_load_stop import raise_if_load_stopped
 
 FP16_CARD_HOSTED_INT8_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8"
 FP16_CARD_HOSTED_INT8_FLUX2_KLEIN_ENV = "UNSLOTH_FP16_CARD_HOSTED_INT8_FLUX2_KLEIN"
@@ -165,6 +167,7 @@ def fp16_card_hosted_int8_transformer(
             )
         return module
     except Exception as exc:  # noqa: BLE001 - a hosted problem keeps the at-load build
+        raise_if_load_stopped()
         from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
@@ -220,15 +223,26 @@ def _dense_dit_fits_host(
     return fits, f"dense float16 DiT ~{dense} MiB ({source}), {available} MiB available host RAM"
 
 
-def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
+def hosted_auto_host_ram_shortfall(fam: Any, *, whole_pc: bool = False) -> Optional[str]:
     try:
         name = getattr(fam, "name", None)
         peak = FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB.get(name)
         if name not in FP16_CARD_HOSTED_INT8_AUTO_FAMILIES or peak is None:
             return None
-        from .diffusion_small_host import host_ram_mib, host_reserve_mib
+        from .diffusion_memory import _host_ram_capacity_mib
+        from .diffusion_small_host import (
+            _capped,
+            _host_ram_limit_mib,
+            host_ram_mib,
+            host_reserve_mib,
+        )
+        from utils.host_memory import ram_for_a_load_mib
 
-        total, available = host_ram_mib()
+        if whole_pc:
+            total = _capped(_host_ram_capacity_mib(), _host_ram_limit_mib())
+            available = ram_for_a_load_mib(total)
+        else:
+            total, available = host_ram_mib()
         if available is None:
             return "host RAM unreadable"
         need = int(peak) + host_reserve_mib(total)
@@ -242,6 +256,19 @@ def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
         return "host RAM unreadable"
 
 
+def hosted_auto_ram_refusal(fam: Any) -> str:
+    from .diffusion_small_host import host_ram_mib, host_reserve_mib
+
+    total, available = host_ram_mib()
+    peak = FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB.get(getattr(fam, "name", None), 0)
+    need = (int(peak) + host_reserve_mib(total)) / 1024
+    free = "an unknown amount" if available is None else f"{available / 1024:.1f} GiB"
+    return (
+        f"The free RAM went down since this model was downloaded: its INT8 file needs about {need:.1f} GiB of free "
+        f"RAM to load, and {free} is available. Close other applications and load it again."
+    )
+
+
 def small_host_hosted_int8_reason(
     fam: Any,
     target: Any,
@@ -250,6 +277,8 @@ def small_host_hosted_int8_reason(
     cache_dir: Optional[str] = None,
     require_cached: bool = False,
     has_lora: bool = False,
+    dense_on_disk: Optional[Callable[[], bool]] = None,
+    whole_pc: bool = False,
 ) -> Optional[str]:
     try:
         if fam is None or has_lora or not _official_hub_base(fam, base):
@@ -264,12 +293,14 @@ def small_host_hosted_int8_reason(
         if scheme != TQ_INT8 or fp16_card_hosted_int8_reason(fam, scheme, target) is None:
             return None
         measured = name in FP16_CARD_HOSTED_INT8_AUTO_FAMILIES
-        if measured and hosted_auto_host_ram_shortfall(fam) is not None:
+        if measured and hosted_auto_host_ram_shortfall(fam, whole_pc = whole_pc) is not None:
             return None
         if not measured:
             fits, why = _dense_dit_fits_host(fam, base, cache_dir)
             if fits is not False:
-                return None
+                if not require_cached or dense_on_disk is None or dense_on_disk():
+                    return None
+                why = f"{why}, but only the hosted file is on disk"
         if (
             require_cached
             and fp16_card_hosted_int8_cached(fam, scheme, target, base = base, cache_dir = cache_dir)

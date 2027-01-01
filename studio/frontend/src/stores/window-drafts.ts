@@ -39,7 +39,8 @@ export function useWindowDraft<T extends object>(key: string): T | null {
 
 const OVER = Symbol("over");
 const BY = Symbol("by");
-type Kept<T> = Partial<T> & { [OVER]?: Partial<T>; [BY]?: T };
+type Over<T> = Partial<Record<keyof T, unknown>>;
+type Kept<T> = Partial<T> & { [OVER]?: Over<T>; [BY]?: T };
 
 const isGroup = (value: unknown): value is object =>
   value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
@@ -53,7 +54,7 @@ const changedIn = <V>(saved: V, value: V): V =>
 const onto = <V>(saved: V, change: V): V =>
   isGroup(saved) && isGroup(change) ? { ...saved, ...change } : change;
 
-function stillOver<T extends object>(kept: Kept<T> | null, over: Partial<T>): Kept<T> {
+function stillOver<T extends object>(kept: Kept<T> | null, over: Over<T>): Kept<T> {
   const changes = { ...kept } as Kept<T>;
   for (const name of Object.keys(changes) as (keyof T)[]) {
     if (!isGroup(over[name]) && !same(kept?.[OVER]?.[name], over[name])) delete changes[name];
@@ -67,7 +68,8 @@ export function useWindowForm<T extends object>(
   saved: () => T,
   // Only these groups keep per-setting changes.
   loose: readonly (keyof T)[] = [],
-  current?: () => Partial<T>,
+  current?: () => Over<T>,
+  baseline: "first-edit" | "last-edit" = "first-edit",
 ) {
   const open = () => ({
     key,
@@ -87,9 +89,8 @@ export function useWindowForm<T extends object>(
     const changes = { ...(draft && draft[BY] !== form.saved ? form.changes : draft) } as Kept<T>;
     const now = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
     const value = typeof next === "function" ? (next as (now: T[K]) => T[K])(now) : next;
-    // Live values may change after opening.
-    if (!(name in changes)) {
-      changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Partial<T>;
+    if (baseline === "last-edit" || !(name in changes)) {
+      changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Over<T>;
     }
     if (same(value, form.saved[name])) delete changes[name];
     else changes[name] = loose.includes(name) ? changedIn(form.saved[name], value) : value;
@@ -98,15 +99,29 @@ export function useWindowForm<T extends object>(
     setForm({ ...form, changes });
   }
 
-  const values: T = { ...form.saved };
-  for (const name of Object.keys(form.changes) as (keyof T)[]) {
-    values[name] = onto(form.saved[name], (form.changes as Partial<T>)[name] as T[keyof T]);
+  function getValues(): T {
+    const changes = baseline === "last-edit" && current && Object.keys(form.changes).length
+      ? stillOver(form.changes, current())
+      : form.changes;
+    const values = { ...form.saved };
+    for (const name of Object.keys(changes) as (keyof T)[]) {
+      values[name] = onto(form.saved[name], (changes as Partial<T>)[name] as T[keyof T]);
+    }
+    return values;
   }
+  const values = getValues();
   return {
     field: <K extends keyof T>(name: K) =>
       [values[name], (next: SetStateAction<T[K]>) => set(name, next)] as const,
+    values,
+    getValues,
     forget: () => {
       if (key !== null) setWindowDraft(key, null);
+    },
+    clear: () => {
+      if (key === null) return;
+      setWindowDraft(key, null);
+      setForm({ ...form, changes: {} });
     },
   };
 }

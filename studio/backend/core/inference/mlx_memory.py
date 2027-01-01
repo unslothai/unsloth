@@ -1024,13 +1024,18 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
     """Returns (weight bytes, cache plan, capture bytes per prompt token)."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter, probe_drafter
 
-    path, builtin = drafter
+    path, builtin, *fast_verify = drafter
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
+    # The stand-in is unquantized: a drafter copying part of the head reads its format from here.
+    target._config = config
+    decision = {"fast_verify": fast_verify[0]} if fast_verify else {}
     # The fused Qwen4 runtime evaluates eagerly and would materialize the random target weights.
     with weightless_forward():
-        built = (native_mtp_drafter if builtin else companion_drafter)(path, target, lazy = True)
+        built = (native_mtp_drafter if builtin else companion_drafter)(
+            path, target, lazy = True, **decision
+        )
         if built is None:
             raise ValueError("no MTP splitter knows this checkpoint")
         near, far = [_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE]
@@ -1805,7 +1810,7 @@ def mlx_memory_breakdown(
     drafter: Optional[tuple] = None,
     offload: Optional[tuple] = None,
 ) -> Optional[MlxMemoryBreakdown]:
-    """None when unsizable; vision overrides the config's route, drafter is (path, builtin)."""
+    """None when unsizable; vision overrides the config's route, drafter is (path, builtin[, fast verify])."""
     sizing = _size_load(model_dir, kv_bits, prefill_chunk, load_in_4bit, vision, drafter, offload)
     return None if sizing is None else _priced_at(sizing, n_ctx)
 

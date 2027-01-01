@@ -16,7 +16,11 @@ hf-xet>=1.5.2,<2.0; python_version >= "3.10" and (platform_machine == "x86_64" o
 datasets==4.3.0
 # pyarrow has never published a win_arm64 wheel (apache/arrow#48539). The floor below is the
 # floor of the wheels install.ps1 stages, not of anything upstream ships.
-pyarrow==23.0.1; sys_platform != "win32" or platform_machine != "ARM64"
+# 26.0.1 has the fixed Brotli decoder. Where it cannot go, utils/security/parquet_brotli.py refuses Brotli Parquet:
+# Python 3.10 has no wheel of it, and Smart App Control can refuse PyArrow 25 to 27.
+pyarrow==26.0.1; sys_platform != "win32" and python_version >= "3.11"
+pyarrow==23.0.1; sys_platform != "win32" and python_version < "3.11"
+pyarrow==23.0.1; sys_platform == "win32" and platform_machine != "ARM64"
 pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # data-designer-engine's cap: Data Recipes is added to a running Studio, which must not lose the fsspec it has loaded.
@@ -59,7 +63,7 @@ pandas>=3.0,<4; sys_platform == "win32" and platform_machine == "ARM64" and pyth
 av<16; sys_platform != "win32" or platform_machine != "ARM64"
 # The opposite case: av publishes win_arm64 wheels from 17.0.0 only (cp311-abi3,
 # plus a cp314t; there is no 3.13t wheel on any release).
-av>=17.0.0; sys_platform == "win32" and platform_machine == "ARM64"
+av>=17.0.0,!=19.2.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # cryptography 49.0.0 dropped the macosx_10_9_universal2 wheel for arm64-only, so
 # x86_64 macOS has no wheel and builds the sdist, needing Rust plus a working
@@ -77,6 +81,8 @@ caio<1; python_version >= "3.11" and (sys_platform == "win32" or (sys_platform =
 # These are the versions a strict Windows 11 accepted (x64 and ARM64). Ask a new version there before raising a row;
 # raise them with every release, since fixed versions get no security updates by themselves.
 aiohttp==3.14.5; sys_platform == "win32" and python_version >= "3.12"
+# Not 18.1.0, 19.0.0 or 19.0.1, which Windows accepts too: withdrawn, a crafted audio file corrupts their memory.
+av==19.1.0; sys_platform == "win32" and platform_machine == "ARM64" and python_version >= "3.12"
 backports-zstd==1.9.0; sys_platform == "win32" and python_version >= "3.12" and python_version < "3.14"
 brotli==1.2.1; sys_platform == "win32" and python_version >= "3.12"
 cffi==2.1.1; sys_platform == "win32" and python_version >= "3.12"
@@ -104,7 +110,7 @@ pywin32==312; sys_platform == "win32" and python_version >= "3.12"
 # and not after `uv cache clean` (tests/studio/install/test_smart_app_control_pins.py). The same for pydantic in studio.txt.
 pyyaml>=6.0.3,<=6.0.5; sys_platform == "win32" and python_version >= "3.12"
 regex==2026.12.23; sys_platform == "win32" and python_version >= "3.12"
-rpds-py==2026.12.2; sys_platform == "win32" and python_version >= "3.12"
+rpds-py==2026.9.1; sys_platform == "win32" and python_version >= "3.12"
 safetensors==0.8.0; sys_platform == "win32" and python_version >= "3.12"
 sentencepiece==0.2.3; sys_platform == "win32" and python_version >= "3.12"
 watchfiles==1.3.0; sys_platform == "win32" and python_version >= "3.12"

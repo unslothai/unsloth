@@ -48,7 +48,7 @@ export function createConversationMarkdownBuilder<
     const normalizedMessages: ConversationMarkdownMessage[] = messages.map(
       (message) => ({
         role: String(message.role ?? ""),
-        // Strip renderer tokens here, not in the exporter, so the copy chord strips them too.
+        // Strip here so the copy chord strips renderer tokens too.
         content: stripSearchImageTokens(renderMessage(message)),
       }),
     );
@@ -87,7 +87,7 @@ export function conversationExportBasename(
     | undefined,
   date: Date,
 ): string {
-  // Not split("/"): a Windows local path would put the whole path in the name.
+  // split("/") would keep a whole Windows path.
   const model = filenamePart(conversationModelLabel(thread?.modelId));
   const title = filenamePart(thread?.title ?? "");
   const name = [model, title].filter(Boolean).join(" - ") || "conversation";
