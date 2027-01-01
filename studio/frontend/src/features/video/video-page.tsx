@@ -206,13 +206,11 @@ import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
-import {
-  readLastPrompt,
-  saveLastPrompt,
-} from "@/lib/last-prompt";
+import { readLastPrompt } from "@/lib/last-prompt";
 
 import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
 import { useOfferedPrecision } from "@/hooks/use-offered-precision";
@@ -4537,7 +4535,6 @@ function VideoGenerator({
       setGuidance(defaultGuidance);
       toast.info(fixedNote, { id: "video-fixed-recipe" });
     }
-    saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
@@ -5177,6 +5174,7 @@ function VideoGenerator({
     prompt,
     setPrompt,
   });
+  useKeptPrompts("", useMemo(() => ({ video: prompt }), [prompt]), ideas.writing);
   const describe = (picture: string) => void ideas.write({ picture });
   const describeTarget: DropTarget = { id: "describe", label: "Write its prompt", icon: ScanImageIcon };
   const dropTargets: DropTarget[] = supportsReferences
