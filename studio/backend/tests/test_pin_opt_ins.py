@@ -222,7 +222,7 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
-    "GGML_VK_FA_DIRECT_512",  # Gemma 4 E2B and E4B, Windows
+    "GGML_VK_FA_DIRECT_512",
     *("GGML_VK_MOE_SUM",) * 2,
     # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
     "GGML_HIP_FA_128_BANDED",
@@ -3446,16 +3446,15 @@ def test_vk_gemma4_prompts_with_the_windows_driver(tmp_path, monkeypatch, x86):
     ):
         assert _run(binary, WHOLE, **{**gemma, **change}) == ([], {}), change
     for size, want in ((2560, on), (3840, ([], {})), (2816, ([], {})), (5376, ([], {}))):
-        width["gemma4.embedding_length"] = size  # E4B, 12B, 26B, 31B
+        width["gemma4.embedding_length"] = size
         assert _run(binary, WHOLE, **gemma) == want, size
     width["gemma4.embedding_length"] = 1536
     assert _run(binary, ["-ngl", "0"], **gemma) == ([], {})
-    for value in ("0", "1", "2"):  # the user's own value stays
+    for value in ("0", "1", "2"):
         assert _run(binary, WHOLE, env = {VK_FA512: value}, **gemma) == ([], {VK_FA512: value})
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_VK_FA_DIRECT_512", "0")
         assert _run(binary, WHOLE, **gemma) == ([], {})
-    # b13729-mix-8561dd4 reads the variable but does not know the value 2.
     for i, names in enumerate(((VK_FA512,), ("GGML_VK_SITU",))):
         (tmp_path / f"old{i}").mkdir()
         old = _build(tmp_path / f"old{i}", {"ggml-vulkan.dll": names})
