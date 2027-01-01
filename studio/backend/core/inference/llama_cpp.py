@@ -202,6 +202,7 @@ from core.inference.llama_server_args import (
     _flag_name,
     _last_flag_value,
     _tensor_parallel_matches_loaded,
+    CTX_CHECKPOINTS_FOR_EDITS,
     CTX_CHECKPOINTS_MIN_USEFUL,
     LLAMA_CTX_CHECKPOINTS_DEFAULT,
     apply_load_mode_policy,
@@ -14480,6 +14481,20 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
+# Where RAM allows, the prompt cache makes room for the saved states that an edit of the last message needs: at most this
+# share of the RAM, and the prompt cache keeps half of its size and at least this much.
+_STATES_FOR_EDITS_ENV = "UNSLOTH_STATES_FOR_EDITS"
+_STATES_FOR_EDITS_RAM_SHARE = 1 / 8
+_STATES_FOR_EDITS_MIN_CACHE_MIB = 1024
+# Where the GPU works in the computer's own RAM, Windows charges each saved state of a chat to the same commit as the
+# model. Auto saves fewer of them, so that Windows can still give this much to all programs.
+_SHARED_MEMORY_STATES_ENV = "UNSLOTH_SHARED_MEMORY_STATES"
+# What llama-server took beside the planned buffers on an RTX Spark: at most 3,557 MiB with Qwen4, 1,791 with NemoChonk.
+_SHARED_MEMORY_SERVER_MIB = 3584
+_NEMOCHONK_SHARED_MEMORY_SERVER_MIB = 2304
+_SHARED_MEMORY_COMMIT_KEEP_MIB = 4160
+# With fewer states an edit of the last message reads more of the chat again than with llama-server's 32.
+_SHARED_MEMORY_STATES_MIN = 15
 # Per model. Up to this size the reserves of the plan hold the scores on a Mac: measured on an M5 Max up to 524,288 tokens.
 _METAL_SCORES_IN_RESERVE_BYTES = 1024**3
 
@@ -18390,11 +18405,13 @@ _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
 # Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
 _QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
-# 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
+# 32 GB PCs: grown in small steps so the expert cache stays. An RTX 3060 with 10,300 MiB free kept 544 MiB.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
-_QWEN4_LEAN_RAM_MIN_FREE_MIB = 11520
+_QWEN4_LEAN_RAM_MIN_FREE_MIB = 10241  # the prompt switches need more than 10 GiB
+# WSL2 was not measured below this. A context set by hand also keeps the launch it had there.
+_QWEN4_LEAN_RAM_OLD_FREE_MIB = 11520
 _QWEN4_LEND_STEPS = (131072, 98304, 65536)
 _QWEN4_LEND_STEP_MAX_CARD_MIB = 11 * 1024 + 512  # 12 GB cards have no run
 _QWEN4_LEND_STEP_MIN_FREE_MIB = 8 * 1024
@@ -18486,6 +18503,7 @@ def _qwen4_long_context(
     lib_dir: Optional[Path] = None,
     host_peak_bytes: Optional[int] = None,
     windows_mapped: bool = False,
+    typed_ctx: int = 0,
 ) -> Optional[tuple[int, int]]:
     """Returns (context, cells the KV cache starts with), or None to launch the argv as it is."""
     card = _qwen4_lend_card(total_mib)
@@ -18515,7 +18533,12 @@ def _qwen4_long_context(
         if (
             now == _KV_RESIDENT_MIN_CTX
             and (available_mib or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
-            and (free_mib or 0) >= _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            and (free_mib or 0)
+            >= (
+                _QWEN4_LEAN_RAM_OLD_FREE_MIB
+                if _is_wsl() or typed_ctx not in (0, _QWEN4_LEAN_RAM_CTX)
+                else _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            )
             and _qwen4_lean_ram_launch(cmd, env, lib_dir)
         ):
             return _QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START
@@ -24103,6 +24126,9 @@ _QWEN4_STEP_RTX50_KERNELS = (
 )
 _QWEN4_PROJECTIONS_CTX = 300_000
 _QWEN4_STEP_RTX50_FREE_MIB = _WHOLE_ON_32GB_FREE_MIB
+# RTX A6000, 2027-01-01: writing 1.07x, same words. The A40 has the same chip, not timed.
+_QWEN4_STEP_48GB_KERNELS = ("GGML_CUDA_HC_STEP_FUSE", *_QWEN4_STEP_RTX50_KERNELS)
+_QWEN4_STEP_48GB_FREE_MIB = (44 * 1024, 48 * 1024)
 _QWEN4_WIN_F16_KERNELS_FREE_MIB = (28 * 1024, 33 * 1024)
 
 
@@ -24123,6 +24149,22 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
         and _qwen4_step_kernels(cmd, env)
     )
+
+
+def _qwen4_step_kernels_whole_48gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with UD-Q4_K_XL under Linux only.
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        sys.platform == "linux"
+        and model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _qwen4_step_kernels_whole(cmd, env)
+    )
+
+
+_QWEN4_STEP_WHOLE_CARDS = (
+    (120, _QWEN4_STEP_RTX50_FREE_MIB, _QWEN4_STEP_RTX50_KERNELS, _qwen4_step_kernels_whole),
+    (86, _QWEN4_STEP_48GB_FREE_MIB, _QWEN4_STEP_48GB_KERNELS, _qwen4_step_kernels_whole_48gb),
+)
 
 
 def _qwen4_rows_ahead_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -26640,30 +26682,26 @@ _PIN_OPT_INS = (
                     globs,
                     requires,
                     when,
-                    frozenset({120}),
-                    _QWEN4_STEP_RTX50_FREE_MIB,
+                    frozenset({sm}),
+                    free,
                 )
+                for sm, free, kernels, whole in _QWEN4_STEP_WHOLE_CARDS
                 for name, globs, requires, when in (
                     *(
-                        (
-                            n,
-                            _GGML_CUDA_LIB_GLOBS,
-                            (),
-                            _qwen4_block_selection(n, _qwen4_step_kernels_whole),
-                        )
-                        for n in _QWEN4_STEP_RTX50_KERNELS
+                        (n, _GGML_CUDA_LIB_GLOBS, (), _qwen4_block_selection(n, whole))
+                        for n in kernels
                     ),
                     (
                         _RS_PENDING_FIRST_ENV,
                         _LLAMA_LIB_GLOBS,
                         (),
-                        _qwen4_state_copies_joined(_qwen4_step_kernels_whole),
+                        _qwen4_state_copies_joined(whole),
                     ),
                     (
                         _CUDA_GET_ROWS_JOIN_ENV,
                         _GGML_CUDA_LIB_GLOBS,
                         (_RS_PENDING_FIRST_ENV,),
-                        _qwen4_state_copies_joined(_qwen4_step_kernels_whole),
+                        _qwen4_state_copies_joined(whole),
                     ),
                 )
             ),
@@ -41623,6 +41661,22 @@ class LlamaCppBackend:
             rest = min(rest, sum(max(0, int(row[1])) for row in load.get("gpus") or ()) * 1024**2)
         return (host + rest) // 1024**2
 
+    def _states_past_commit_bytes(self, load: Mapping[str, Any], states_bytes: int) -> int:
+        """Bytes of the chats' saved states that Windows could not give beside this load on a GPU that uses the RAM."""
+        # Without what the page file could still grow by: that comes late, and not at all on a full drive.
+        room = _windows_host_commit_headroom_mib()
+        if room is None:
+            return 0
+        room -= self._other_sized_cache_mib()
+        need = self._igpu_load_commit_mib({**load, "soft_overhead": 0}, use_fit = False)
+        beside = (
+            _NEMOCHONK_SHARED_MEMORY_SERVER_MIB
+            if self._architecture in _NEMOCHONK_ARCHS
+            else _SHARED_MEMORY_SERVER_MIB
+        )
+        over = need + beside + _SHARED_MEMORY_COMMIT_KEEP_MIB - room
+        return min(states_bytes, max(0, over) * 1024**2)
+
     def _saved_chats_in_commit_mib(
         self, load: Mapping[str, Any], room_mib: int, planned_mib: Optional[int], use_fit: bool
     ) -> Optional[int]:
@@ -42980,14 +43034,18 @@ class LlamaCppBackend:
 
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
+    _cache_ram_before_states: tuple[str, str] = ("", "")
 
     def _retry_dropped_cache_ram_flags(self) -> list[str]:
         """Cache flags a retry drops with the fit's proof: only a raise above the default; lowered or "auto" stays."""
         flags = list(self._sized_cache_ram_flags or ())
         if not flags:
             return []
+        # A cache that paid for saved states is judged by its size before that.
+        now, before = self._cache_ram_before_states
+        size = before if flags[-1] == now else flags[-1]
         try:
-            raised = int(str(flags[-1]).strip()) > _LLAMA_CACHE_RAM_DEFAULT_MIB
+            raised = int(str(size).strip()) > _LLAMA_CACHE_RAM_DEFAULT_MIB
         except (TypeError, ValueError):
             raised = False
         return flags if raised else []
@@ -53762,6 +53820,53 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _cache_gives_states(
+        self,
+        cmd: list[str],
+        *,
+        n_parallel: int,
+        checkpoint_mib: float,
+        checkpoint_flags: Sequence[str],
+        beside_default_cache: bool,
+    ) -> Optional[int]:
+        """Raises the saved states of each chat to what an edit of the last message needs; the prompt cache gives the RAM.
+        Edits cmd in place; returns the new count or None. checkpoint_mib: one state of one chat."""
+        needed = CTX_CHECKPOINTS_FOR_EDITS
+        kept = int(checkpoint_flags[1]) if len(checkpoint_flags) == 2 else 0
+        if (
+            not 0 < kept < needed
+            or checkpoint_mib <= 0
+            or _moe_switch(_STATES_FOR_EDITS_ENV) == "off"
+        ):
+            return None
+        need = math.ceil((needed - kept) * checkpoint_mib * max(1, n_parallel))
+        if need > (self._host_memory_capacity_mib() or 0) * _STATES_FOR_EDITS_RAM_SHARE:
+            return None
+        sized = list(self._sized_cache_ram_flags or ())
+        at = None
+        if len(sized) == 2 and sized[1].isdigit() and sized[0] in cmd:
+            at = len(cmd) - cmd[::-1].index(sized[0])
+            cache_mib = int(sized[1])
+            if cache_mib - need < max(_STATES_FOR_EDITS_MIN_CACHE_MIB, cache_mib // 2):
+                return None
+        # Another size in cmd is one that Studio chose for want of RAM.
+        elif sized or not beside_default_cache or _extra_args_set_any_flag(cmd, _CACHE_RAM_FLAGS):
+            return None
+        cmd[len(cmd) - cmd[::-1].index(checkpoint_flags[0])] = str(needed)
+        if at is not None:
+            cmd[at] = str(cache_mib - need)
+            self._sized_cache_ram_flags = [sized[0], cmd[at]]
+            self._cache_ram_before_states = (cmd[at], sized[1])
+        logger.info(
+            "Saved states: %d -> %d per chat, so that an edit of the last message does not read the whole chat "
+            "again; the prompt cache gives the %d MiB (%s=0 skips it).",
+            kept,
+            needed,
+            need,
+            _STATES_FOR_EDITS_ENV,
+        )
+        return needed
+
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
         free = getattr(self, "_detected_gpu_free_mib", None)
         others = getattr(self, "_amd_others_ctx_mib", 0)
@@ -53997,10 +54102,9 @@ class LlamaCppBackend:
             getattr(self, "_n_layers", None)
             and self._partially_offloads_layers(cmd, _env, fit_implies_partial = False)
         ):
-            whole = {*_QWEN4_STEP_RTX50_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
-            rows = tuple(
-                r for r in rows if r.env not in whole or r.free_mib != _QWEN4_STEP_RTX50_FREE_MIB
-            )
+            whole = {*_QWEN4_STEP_48GB_KERNELS, _RS_PENDING_FIRST_ENV, _CUDA_GET_ROWS_JOIN_ENV}
+            cards = (_QWEN4_STEP_RTX50_FREE_MIB, _QWEN4_STEP_48GB_FREE_MIB)
+            rows = tuple(r for r in rows if r.env not in whole or r.free_mib not in cards)
         free = self._card_class_free_mib() or (0,)
         if _is_wsl() and free[0] <= _FREE_MIB_16_DESKTOP[0]:
             rows = tuple(r for r in rows if r.free_mib != _FREE_MIB_16_DESKTOP_RTX40)
@@ -56381,6 +56485,8 @@ class LlamaCppBackend:
                         total_host_bytes = ((self._host_memory_capacity_mib() or 0) * 1024 * 1024)
                         or None,
                     )
+
+                _shared_memory_states: Optional[int] = None
 
                 def _auto_ckpt_count() -> bool:
                     return (
@@ -67700,6 +67806,35 @@ class LlamaCppBackend:
                                 _ckpt_host_bytes -= _ckpt_freed
                                 _fit_load_mode_kwargs["host_only_bytes"] -= _ckpt_freed
                                 _private_host_bytes -= _ckpt_freed
+                    elif (
+                        _ckpt_host_bytes > 0
+                        and _effective_ctx_checkpoints > _SHARED_MEMORY_STATES_MIN
+                        and _auto_ckpt_count()
+                        and gpu_memory_mode != "manual"
+                        and not use_fit
+                        and _moe_switch(_SHARED_MEMORY_STATES_ENV) != "off"
+                    ):
+                        _ckpt_ids = set(_planned_card_ids())
+                        if _ckpt_ids and _ckpt_ids <= _unified_margin_ids:
+                            _ckpt_over = self._states_past_commit_bytes(
+                                _fit_load_mode_kwargs, _ckpt_host_bytes
+                            )
+                            if _ckpt_over > 0:
+                                # Only the number of states changes: load mode, prompt cache and the rest stay planned for all of them.
+                                _shared_memory_states = max(
+                                    _SHARED_MEMORY_STATES_MIN,
+                                    _effective_ctx_checkpoints
+                                    - math.ceil(
+                                        _ckpt_over * _effective_ctx_checkpoints / _ckpt_host_bytes
+                                    ),
+                                )
+                                logger.info(
+                                    "Auto: %d -> %d saved states per chat, so that Windows keeps memory "
+                                    "for other programs (%s=0 skips it).",
+                                    _effective_ctx_checkpoints,
+                                    _shared_memory_states,
+                                    _SHARED_MEMORY_STATES_ENV,
+                                )
                     if _managed_lazy_flags is None:
                         _lazy_prompt_cache = _prompt_cache_host_bytes(
                             cache_ram,
@@ -71750,6 +71885,10 @@ class LlamaCppBackend:
                         )
                     if cap is not None and _hybrid_keep_checkpoints is not None:
                         cap = min(cap, _hybrid_keep_checkpoints)
+                    if _shared_memory_states is not None:
+                        cap = min(
+                            _shared_memory_states if cap is None else cap, _shared_memory_states
+                        )
                     return cap
 
                 _auto_ctx_checkpoints = _decide_auto_ctx_checkpoints()
@@ -72943,6 +73082,13 @@ class LlamaCppBackend:
                         lib_dir = _llama_lib_dir(binary),
                         host_peak_bytes = self._host_peak_estimate_bytes,
                         windows_mapped = _within_commit,
+                        # Auto's plan, made to compare it with the user's own, starts from that value here.
+                        typed_ctx = _int_or_zero(
+                            _last_flag_value(
+                                intent.extra_args or (), frozenset({"-c", "--ctx-size"})
+                            )
+                        )
+                        or int(intent.n_ctx or 0),
                     )
                     _long_ctx = _plan_long_ctx(cmd)
                     # An empty card raises to 2048, but the longer context is measured at 1536 only.
@@ -74153,6 +74299,34 @@ class LlamaCppBackend:
                     for _note in _drive_notes:
                         logger.warning(_note)
                         self._last_load_warning = f"{self._last_load_warning or ''} {_note}".strip()
+
+                if (
+                    _HYBRID_KEEP_ENV not in env
+                    and sys.platform != "darwin"
+                    and self._detected_gpu_count
+                    and not _cpu_ram_only
+                    and not _cache_ram_named
+                    and intent.cache_ram is None
+                    and not _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
+                    and bool(server_caps.get("supports_cache_ram"))
+                    and intent.ctx_checkpoints is None
+                    and parse_ctx_checkpoints_override(intent.extra_args) is None
+                    and _env_ctx_checkpoints_override(env) is None
+                ):
+                    _states_kept = self._cache_gives_states(
+                        cmd,
+                        n_parallel = _extra_args_n_parallel(cmd, env) or n_parallel,
+                        checkpoint_mib = self._ctx_checkpoint_bytes(
+                            cache_type_kv, swa_full = swa_full, flash_attn = planned_flash_attn
+                        )
+                        / 1024**2,
+                        checkpoint_flags = _auto_ckpt_emitted,
+                        # llama-server's own prompt cache gives way when RAM runs short.
+                        beside_default_cache = not _shared_gpu_ids,
+                    )
+                    if _states_kept is not None:
+                        _auto_ctx_checkpoints = _states_kept
+                        _auto_ckpt_emitted = [_auto_ckpt_emitted[0], str(_states_kept)]
 
                 if is_vulkan_backend and _vulkan_qsa_view_off(
                     cmd,

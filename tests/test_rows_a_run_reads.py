@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -13,6 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def test_sft_trainer_prepares_the_rows_it_reads():
+    mac = sys.platform == "darwin" and platform.machine() == "arm64"
+    if mac and importlib.util.find_spec("mlx") is not None:
+        pytest.skip(reason = "Unsloth trains with MLX here, not with the SFTTrainer of this test")
     for name in ("torch", "torchvision", "trl", "unsloth_zoo"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
