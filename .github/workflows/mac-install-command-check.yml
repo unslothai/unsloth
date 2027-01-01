@@ -3,9 +3,6 @@
 
 name: Mac install command check
 
-# Would macOS stop the pasted install command as malware (#18699)? The lists it asks change every day without any
-# change of ours, so this runs daily and with each desktop release. It installs what is public, so it blocks nothing.
-
 on:
   workflow_call:
   workflow_dispatch:
@@ -18,7 +15,7 @@ on:
       - '.github/scripts/check_mac_command_lines.py'
       - '.github/scripts/mac_address_lookup.m'
 
-# Called from the release, `github.workflow` is the release: its own group, so that neither cancels the other.
+# Called from the release, `github.workflow` is the release's name, so key by run id instead.
 concurrency:
   group: mac-install-command-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

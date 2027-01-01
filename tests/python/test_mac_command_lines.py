@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""macOS stopped the pasted install because `transformers==5.13.1` reads like a listed address (#18699)."""
-
 import json
 import sys
 from pathlib import Path
@@ -45,7 +43,6 @@ def test_addresses_and_versions_are_found_wherever_they_stand():
         "http://2.13.0.0/",
     ]
     assert list(mac.addresses("torch-5.13.1-cp313.whl --pin=5.13.1")) == ["http://5.13.0.1/"] * 2
-    # Five numbers, a word with digits and a path are no address.
     assert list(mac.addresses("1.2.3.4.5 b13729-mix /opt/python3.13/bin/python")) == []
 
 

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Reads addresses from stdin and prints what the Safe Browsing service of this Mac says about each: the service
-// XProtect asks. There is no public API for it. clang -fobjc-arc -framework Foundation mac_address_lookup.m
+// Prints what the Safe Browsing service XProtect asks says about each stdin address. There is no public API for it.
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
