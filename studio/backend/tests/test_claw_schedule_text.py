@@ -163,3 +163,26 @@ def test_cron_runs_on_the_clock_and_an_interval_from_when_it_was_made(text, zone
         runs.append(next_run_ms(schedule, zone, runs[-1], anchor_ms = runs[0]))
     local = [datetime.fromtimestamp(run / 1000, tz = ZoneInfo(zone)) for run in runs]
     assert [f"{at:%H:%M}" for at in local] == clocks
+
+
+@pytest.mark.parametrize(
+    "now, text, at",
+    [
+        ("2026-11-01T00:55-04:00", "in 30m", "2026-11-01T01:25"),
+        ("2026-11-01T00:55-04:00", "in 70m", None),
+        ("2026-11-01T01:50-04:00", "in 30m", None),
+        ("2026-11-01T01:50-04:00", "in 80m", "2026-11-01T02:10"),
+        ("2027-03-14T01:50-05:00", "in 30m", "2027-03-14T03:20"),
+    ],
+)
+def test_a_delay_ends_when_it_says_around_a_clock_change(now, text, at):
+    zone = "America/New_York"
+    if at is None:
+        with pytest.raises(ScheduleTextError, match = "comes twice"):
+            parse_schedule_text(text, zone, ms(now))
+        return
+    schedule = parse_schedule_text(text, zone, ms(now))
+    minutes = int(text[3:-1])
+    assert (
+        schedule["at"] == at and next_run_ms(schedule, zone, ms(now)) == ms(now) + minutes * 60_000
+    )

@@ -362,6 +362,12 @@ def parse_schedule_text(
         )
         if target.second or target.microsecond:
             target = target.replace(second = 0, microsecond = 0) + timedelta(minutes = 1)
+        clock = target.strftime("%H:%M")
+        if _local_ms(zone, target.date(), clock) != int(target.timestamp() * 1000):
+            raise ScheduleTextError(
+                f"{clock} comes twice on {target.date().isoformat()}, when the clocks go back, and a job "
+                "runs the first time. Give a time of day outside that hour"
+            )
         return {"kind": "once", "at": target.strftime("%Y-%m-%dT%H:%M")}
 
     if s in ("hourly", "every hour", "each hour"):
