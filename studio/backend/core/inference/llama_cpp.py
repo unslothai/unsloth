@@ -19496,6 +19496,8 @@ class _PromptFreeFloor(NamedTuple):
     # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
     max_chats: int = 0
+    # 3% of the card, beside 512: what Studio plans and the row may raise
+    planned_fit_targets: tuple = ()
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19505,7 +19507,7 @@ _HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 def _fit_target_in_row(target: Optional[str], row: _PromptFreeFloor) -> bool:
     # 992 and 1120: what a ROCm launch that lends K/V has already.
     lends = ("992", "1120") if row.hip_archs else ()
-    return target in ("512", str(row.fit_target), *lends)
+    return target in ("512", str(row.fit_target), *row.planned_fit_targets, *lends)
 
 
 def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
@@ -19626,7 +19628,7 @@ def _prompt_free_floor_launch(
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != (str(ubatch) if ubatch else None)
             or _effective_main_cache_types(cmd, env) != (kv, kv)
             or drafts != ({spec} if spec else set())
-            or _LM_GROW_FLOOR_ENV in env
+            or env.get(_LM_GROW_FLOOR_ENV) not in (None, dict(row.sets).get(_LM_GROW_FLOOR_ENV))
         ):
             return False
     if row.hip_archs and row.launch is None and str(env.get("LLAMA_KV_LEND") or "0") != "0":
@@ -22044,6 +22046,9 @@ _QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
     hip_archs = frozenset({"gfx1200"}),
 )
 
+_FLASHNEXT_24GB_QUANT = "qwen3.8-flash-next-ud-iq1_s"
+# A card that also shows the desktop has about 22,000 MiB.
+_FLASHNEXT_24GB_FREE_MIB = (21 * 1024 + 256, _KV_LEND_FREE_MIB_24[1])
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -22210,6 +22215,29 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    # Long prompts left 159 MiB free. RTX 4090, 149,824 tokens filled: 289 MiB, prompts 1.11x to 1.16x (2026-12-31).
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _FLASHNEXT_24GB_QUANT,
+            _FLASHNEXT_24GB_FREE_MIB,
+            288,
+            224,
+            launch = ((96 * 1024, 160 * 1024), 2048, kv, "draft-mtp"),
+            pinned = True,
+            beside = "LLAMA_MOE_PROMPT_CHAIN",
+            cuda_sms = frozenset({89}),
+            fit_target = 832,
+            planned_fit_targets = ("736", "737"),
+            sets = (
+                (_LM_GROW_FLOOR_ENV, "304"),
+                (_LM_LEND_RETRY_ENV, "1"),
+                ("LLAMA_MOE_PROMPT_CHAIN", "1"),
+                ("LLAMA_MOE_EXPERTS_AT", "1"),
+            ),
+        )
+        for kv in ("f16", "q8_0")
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),

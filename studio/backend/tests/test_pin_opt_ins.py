@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 47,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 49,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -6580,6 +6580,83 @@ def _room_16(
     env = _run(binary, args, env = dict(PARTIAL), **card)[1]
     out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", free) or args
     return env.get(POOL), env.get(GRAPHS), out[out.index("--fit-target") + 1]
+
+
+FLASHNEXT = "/m/Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf"
+FLASHNEXT_LIBS = {
+    **GRAPH_LIBS,
+    "libllama.so.1.1.1": (POOL, "LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+}
+FLASHNEXT_24 = {
+    POOL: "288",
+    GRAPHS: "224",
+    "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "304",
+    "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY": "1",
+    "LLAMA_MOE_PROMPT_CHAIN": "1",
+    "LLAMA_MOE_EXPERTS_AT": "1",
+}
+
+
+def _flashnext_24(
+    tmp_path,
+    monkeypatch,
+    free = 24131,
+    ctx = "152832",
+    target = "736",
+    more = (*Q8, *MTP, *LOCKED),
+    model = FLASHNEXT,
+    sm = 89,
+    env = None,
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, FLASHNEXT_LIBS)
+    launch = ["-c", ctx, "--ubatch-size", "2048", "--fit", "on", "--fit-target", target]
+    args = ["-m", model, *launch, *CACHE, *more]
+    env = _run(
+        binary, args, arch = "qwen4exp", gpu_free_mib = (free,), cuda_sm = sm, env = dict(env or {})
+    )[1]
+    out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", (free,)) or args
+    return env, out[out.index("--fit-target") + 1]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {},
+        {"target": "737"},
+        {"free": 23736, "ctx": "128512", "more": (*MTP, *LOCKED)},
+        {"free": 22000, "ctx": "108544", "more": (*MTP, *LOCKED)},
+    ],
+)
+def test_flashnext_keeps_room_for_long_prompts_on_24_gb(tmp_path, linux, monkeypatch, case):
+    assert _flashnext_24(tmp_path, monkeypatch, **case) == (FLASHNEXT_24, "832")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"sm": 86},
+        {"sm": 120},
+        {"free": 21500},
+        {"free": 32000},
+        {"target": "1024"},
+        {"ctx": "32768"},
+        {"more": (*Q8, *LOCKED)},
+        {"more": (*Q8, *MTP)},
+        {"model": FLASHNEXT.replace("IQ1_S", "Q4_K_XL")},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "128"}},
+        {"env": {"LLAMA_MOE_PROMPT_CHAIN": "0"}},
+    ],
+)
+def test_other_flashnext_launches_on_24_gb_stay(tmp_path, linux, monkeypatch, case):
+    env, target = _flashnext_24(tmp_path, monkeypatch, **case)
+    assert env == case.get("env", {}) and target == case.get("target", "736")
+
+
+@pytest.mark.parametrize("switch", ["UNSLOTH_MOE_PROMPT_FREE_FLOOR", "UNSLOTH_MOE_PROMPT_CHAIN"])
+def test_the_room_of_flashnext_on_24_gb_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
+    monkeypatch.setenv(switch, "off")
+    assert _flashnext_24(tmp_path, monkeypatch) == ({}, "736")
 
 
 Q5 = [x.replace("q8_0", "q5_1") for x in Q8]
