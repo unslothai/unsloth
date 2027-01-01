@@ -7642,6 +7642,16 @@ class _ProjectorInRamPlan(Exception):
             and not self._less_prompt_cache(cache_mib)
         )
 
+    def _full_kv_and_longer(self, plan: _one_card.Plan, ubatch: int, cache_mib: int) -> bool:
+        """16-bit instead of 8-bit K/V took most of the room, and the context still grew."""
+        return (
+            plan.full_kv > self.today.full_kv
+            and plan.drafter
+            and self.today.ctx < plan.ctx * _MMPROJ_KEEPS_LONG_CTX_SHARE
+            and ubatch == self.ubatch
+            and not self._less_prompt_cache(cache_mib)
+        )
+
     def settle(
         self,
         plan: _one_card.Plan,
@@ -7650,6 +7660,7 @@ class _ProjectorInRamPlan(Exception):
         cache_mib: int = 0,
         *,
         recover_drafter: bool = False,
+        full_kv_counts: bool = False,
         alike: tuple = (),
     ) -> None:
         if not self.on:
@@ -7683,6 +7694,7 @@ class _ProjectorInRamPlan(Exception):
                         )
                     )
                 )
+                or (full_kv_counts and self._full_kv_and_longer(plan, ubatch, cache_mib))
             )
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
@@ -58534,7 +58546,8 @@ class LlamaCppBackend:
                 _mmproj_pinned_bytes = 0
                 # Read after planning, which may fail before it sets them.
                 _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = _visit_room = False
-                _recover_drafter = _ngram_before_mtp = False
+                _recover_drafter = _ngram_before_mtp = _ngram_mtp_card = False
+                _takes_drafter_again = False
                 # Auto's trial plans without a drafter named by hand, but its launch stays as it was.
                 _autos_drafter = (
                     _canonicalize_spec_mode(intent.speculative_type) or "auto"
@@ -60243,22 +60256,38 @@ class LlamaCppBackend:
                             )
                         _chain_gate["phase"] = "off"
 
-                    # Timed on an RTX 5080 (Linux): the drafter alone copies text at a quarter of today's speed.
-                    _ngram_before_mtp = bool(
-                        _projector_plan is not None
-                        and _projector_plan.on
-                        and not _projector_plan.today.drafter
-                        and _spec_canon_requested == "auto"
+                    # Timed on an RTX 5080 and RTX 3090 (Linux): the drafter alone copies text at a quarter of the speed of n-gram drafts.
+                    _ngram_mtp_card = bool(
+                        _spec_canon_requested == "auto"
                         and self._architecture in _GEMMA4_ARCHS
                         and self.n_moe_layers > 0
                         and sys.platform == "linux"
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and len(gpus) == 1
-                        and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
-                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and self._single_cuda_gpu_sm(gpus[0][0]) in (86, 89, 120)
+                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
                         and (self.probe_server_capabilities(binary) or {}).get("supports_ngram_mod")
                     )
+                    _may_take_drafter = bool(
+                        _ngram_mtp_card
+                        and _projector_plan is not None
+                        and _projector_plan.on
+                        and not _projector_plan.today.drafter
+                    )
+                    _ngram_before_mtp = (
+                        _may_take_drafter
+                        and (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and self._single_cuda_gpu_sm(gpus[0][0]) != 86
+                    )
+                    _takes_drafter_again = (
+                        _may_take_drafter
+                        and not _ngram_before_mtp
+                        and _autos_launch
+                        # --swa-full or the like: one chat with the drafter would be too short.
+                        and _projector_plan.today.ctx >= _FAST_MTP_MIN_CTX
+                    )
+                    _ngram_before_mtp = _ngram_before_mtp or _takes_drafter_again
 
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices; read at call time.
@@ -72357,16 +72386,26 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             _cache_mib,
                             recover_drafter = _recover_drafter,
+                            # Timed on the same cards; Windows and WSL2 may move video memory into RAM unseen.
+                            full_kv_counts = _ngram_mtp_card and _autos_launch,
                             alike = _long_ctx_alike,
                         )
-                        if _projector_plan.on and not _projector_plan.by_older_rule:
+                        if _projector_plan.on and (
+                            _takes_drafter_again or not _projector_plan.by_older_rule
+                        ):
                             self._mmproj_in_ram_plain_plan = _projector_plan.launch
                     elif (
                         _mm_may_go_to_ram
                         and _this_plan.gpu_projector
                         and not use_fit
                         and gpu_memory_mode != "manual"
-                        and (_projector_costs_chats or _long_ctx_gives_way or _projector_costs_ctx)
+                        and (
+                            _projector_costs_chats
+                            or _long_ctx_gives_way
+                            # Just below the room for one chat with the drafter.
+                            or (_ngram_mtp_card and _autos_launch and _spec_dropped_no_vram)
+                            or _projector_costs_ctx
+                        )
                         and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
                         >= 2 * _HOST_RAM_HEADROOM_MIB
                         and self._pictures_read_on_gpu_from_ram(
