@@ -56,6 +56,8 @@ function sourceSound(path: string): Promise<string> {
   return file.url;
 }
 
+export const beforeId = (id: string) => `before:${id}`;
+
 export function useBefore(
   item: LibraryItem,
   items: readonly LibraryItem[],
@@ -78,7 +80,7 @@ export function useBefore(
   const sound = from ? own : file;
   const track = useMemo<Track>(
     () => ({
-      id: `before:${item.id}`,
+      id: beforeId(item.id),
       name: "Before",
       url: from
         ? libraryTrack(from).url

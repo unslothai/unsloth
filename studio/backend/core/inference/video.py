@@ -1324,6 +1324,11 @@ def _lora_task(
     return _h3_single_file_task(fam, kind, gguf_filename, h3_task) or "fl2va"
 
 
+def _lora_ltx_size(fam: Any, asked: dict) -> Optional[str]:
+    names = (asked.get(key) for key in ("repo_id", "gguf_filename", "display_repo_id"))
+    return video_lora.ltx_size(fam, *names)
+
+
 def _modelopt_planned_gb(
     scan: Any,
     fam: Any,
@@ -11182,7 +11187,11 @@ class VideoBackend:
                 )
                 if not local_files_only:
                     video_lora.refuse_unusable_loras(
-                        fam, kwargs.get("loras"), kwargs.get("hf_token"), lora_task
+                        fam,
+                        kwargs.get("loras"),
+                        kwargs.get("hf_token"),
+                        lora_task,
+                        _lora_ltx_size(fam, kwargs),
                     )
                 kwargs["transformer_quant"] = video_lora.dense_transformer_quant(
                     fam, kwargs.get("transformer_quant"), kwargs.get("loras")
@@ -14362,7 +14371,13 @@ class VideoBackend:
             if lora_refusal:
                 raise ValueError(lora_refusal)
             lora_task = _lora_task(fam, kind, gguf_filename, h3_task)
-            headers = video_lora.refuse_unusable_loras(fam, loras, hf_token, lora_task)
+            headers = video_lora.refuse_unusable_loras(
+                fam,
+                loras,
+                hf_token,
+                lora_task,
+                video_lora.ltx_size(fam, repo_id, gguf_filename, display_repo_id),
+            )
             transformer_quant = video_lora.dense_transformer_quant(fam, transformer_quant, loras)
             asked_quant = transformer_quant
             lora_unread: list = []
@@ -15992,6 +16007,7 @@ class VideoBackend:
                 local_files_only = local_files_only,
                 expert_pair = bool(getattr(fam, "is_moe", False)),
                 task = _lora_task(fam, kind, gguf_filename, h3_task),
+                ltx = video_lora.ltx_size(fam, repo_id, gguf_filename, display_repo_id),
             )
             transformer_quant = video_lora.side_branch_transformer_quant(
                 fam, transformer_quant, baked_loras
@@ -19347,9 +19363,10 @@ class VideoBackend:
         specs = video_lora.active_specs(loras)
         local, hf_token = bool(asked.get("local_files_only")), asked.get("hf_token")
         task = _lora_task(fam, "pipeline", None, state.h3_task)
+        ltx = _lora_ltx_size(fam, asked)
         try:
             if not local:
-                video_lora.refuse_unusable_loras(fam, loras, hf_token, task)
+                video_lora.refuse_unusable_loras(fam, loras, hf_token, task, ltx)
             baked = video_lora.resolve(
                 specs,
                 family = state.family.name,
@@ -19357,6 +19374,7 @@ class VideoBackend:
                 cancel_event = cancel_event,
                 local_files_only = local,
                 task = task,
+                ltx = ltx,
             )
             held = getattr(state.pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR)[1]
             # A LoRA on the modulation runs on the 16-bit denoiser, every other one on the hosted INT8 one.

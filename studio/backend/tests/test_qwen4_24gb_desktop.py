@@ -107,7 +107,9 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
 )
 def test_other_launches_do_not_move(plans, cell):
     env = _env(plans[cell])
-    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
+    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM"))
+    # Windows with an RTX 40 card has its own prompt switches.
+    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (cell == "win")
 
 
 def test_a_context_of_65536_gets_the_reserve_too(plans):
