@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A new LoRA saved over an older one must not be loaded with the older one's base, lookup tables or MTP head."""
-
 from __future__ import annotations
 
 import json
@@ -41,7 +39,6 @@ def _lora(*names, model = None):
 
 
 def _old(folder):
-    """What a LoRA trained in FP8 on a GGUF with lookup tables and an MTP head leaves, and the user's own files."""
     folder = Path(folder)
     _lora().save_pretrained(folder)
     names = (*side.SIDE_FILES, "notes.txt", "tokenizer.json")
@@ -98,7 +95,6 @@ def test_a_rank_that_writes_nothing_removes_nothing(tmp_path):
 
 
 def test_a_slower_rank_keeps_the_head_rank_0_just_wrote(tmp_path, monkeypatch):
-    """A plain torchrun script saves on every rank, and only rank 0 writes the head."""
     import torch.distributed as dist
 
     texts = _old(tmp_path)
@@ -123,7 +119,6 @@ def test_only_the_folders_of_the_saved_adapters_are_cleaned(tmp_path):
 
 @pytest.mark.parametrize("how", ["from_pretrained", "subfolder", "resume"])
 def test_a_lora_saved_back_where_it_was_loaded_keeps_its_files(tmp_path, how):
-    """This process may not know them: the CPU route loads no MTP head, and PEFT alone reads none of them."""
     from peft import PeftModel
 
     frozen_table_provenance.install()
@@ -142,7 +137,6 @@ def test_a_lora_saved_back_where_it_was_loaded_keeps_its_files(tmp_path, how):
         assert _texts(folder, texts) == texts
     model.save_pretrained(tmp_path / "other")
     assert _texts(tmp_path / "other") == {}
-    # Another LoRA's record there since then is not this one's.
     (folder / "unsloth_gguf.json").write_text("another LoRA's")
     model.save_pretrained(folder)
     assert sorted(_texts(folder)) == sorted(set(side.SIDE_FILES) - {"unsloth_gguf.json"})

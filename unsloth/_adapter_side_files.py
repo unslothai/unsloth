@@ -10,7 +10,6 @@ import os
 __all__ = ["MTP_HEAD_FILES", "SIDE_FILES", "install"]
 
 MTP_HEAD_FILES = ("mtp_head.safetensors", "mtp_head.json")
-# What loading a LoRA also reads: its base's precision and revision, GGUF, lookup tables and trained MTP head.
 SIDE_FILES = (
     "unsloth_base_precision.json",
     "unsloth_gguf.json",
@@ -41,7 +40,6 @@ def _is_rank_0():
 
 
 def loaded_from(model, folder, name):
-    """The adapter was loaded with this file, which is unchanged since: saving it back must not drop the file."""
     path = os.path.join(os.path.realpath(folder), name)
     version = vars(model).get(_LOADED, {}).get(path)
     return version is not None and version == _version(path)
