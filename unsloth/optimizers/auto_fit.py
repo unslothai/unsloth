@@ -532,8 +532,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
                 return
             if _in_backward_pass():
                 if opt._skipped and module is opt._root() and torch.is_grad_enabled():
-                    # The backward repeats whole model calls with gradients (GradCache, a checkpoint around the
-                    # model): the calls without gradients were uses.
+                    # Backward repeats model calls with gradients (GradCache, checkpointing): no-grad calls were uses.
                     for key, n in opt._skipped.items():
                         opt._calls[key] = opt._calls.get(key, 0) + n
                     opt._skipped = {}
@@ -570,7 +569,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
 
         walk(model, ())
         # GRPO answers and scores without gradients inside the training step: not a second use of the weights.
-        # Asked once per model call, since reentrant checkpointing also runs its blocks without gradients.
+        # Grad mode is read at the root only: reentrant checkpointing runs its blocks without gradients.
         self._root, self._no_grad = weakref.ref(model), False
         self._handles.append(model.register_forward_hook(leave, always_call = True))
         self._owners = {k: (tuple(v), tuple(within[k])) for k, v in owners.items()}

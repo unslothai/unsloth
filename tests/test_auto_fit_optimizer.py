@@ -1181,7 +1181,6 @@ class _Trial(torch.nn.Module):
 @pytest.mark.parametrize("before", ["a forward", "generate", "a stopped forward"])
 @pytest.mark.parametrize("checkpointing", [False, True])
 def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
-    """GRPO answers and scores inside the training step: every gradient is still freed inside backward."""
     model = _tiny_model().float().train()
     if checkpointing:
         model.gradient_checkpointing_enable({"use_reentrant": True})
@@ -1209,7 +1208,6 @@ def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
 
 @pytest.mark.parametrize("how", ["grad cache", "checkpoint around the model"])
 def test_model_calls_repeated_inside_backward_are_uses(af, how):
-    """Their first pass has no gradients, but backward repeats it with gradients, once per call."""
     from torch.utils.checkpoint import checkpoint
 
     batches = [torch.randint(3, 96, (2, 12)) for _ in range(2)]
