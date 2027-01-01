@@ -78,7 +78,7 @@ test("a run whose answer was lost never takes another run's result", async (t) =
     run_token,
     last_op_status,
   });
-  const outcome = async (...statuses: object[]) => {
+  const fullOutcome = async (...statuses: object[]) => {
     let sent: { run_token?: string } = {};
     const store = await setup({
       isRecoverableTransportError: () => true,
@@ -97,7 +97,10 @@ test("a run whose answer was lost never takes another run's result", async (t) =
     await run;
     assert.equal(sent.run_token, "ours");
     const { phase, error } = store.getState();
-    return error ? error.split(/[.] | before/)[0] : phase;
+    return error ?? phase;
+  };
+  const outcome = async (...statuses: object[]) => {
+    return (await fullOutcome(...statuses)).split(/[.] /)[0];
   };
   const LOST = "Lost track of this run";
   assert.equal(await outcome(active("ours"), ended("ours", "success")), "success");
@@ -110,6 +113,8 @@ test("a run whose answer was lost never takes another run's result", async (t) =
   assert.equal(await outcome(active(null)), LOST);
   // Never reached the server: the last run's result isn't this one's.
   assert.equal(await outcome(ended("theirs", "success")), "The benchmark request failed");
+  // A successor may already have replaced our terminal status before the first poll.
+  assert.match(await fullOutcome(active("theirs"), ended("theirs", "success")), /history/);
 });
 
 test("Stop isn't offered for another account's run, and comes back when one isn't granted", async () => {
@@ -203,3 +208,83 @@ for (const ownsRun of [true, false]) {
       assert.equal(store.getState().cancelRequested, true);
     });
 }
+
+for (const seenEnd of [true, false]) {
+  test(`Stop is available on a new observed eval (terminal poll=${seenEnd})`, async () => {
+    const store = await setup({
+      cancelBenchmark: async () => ({ success: true, details: { cancelled: true } }),
+    });
+    const { applyBackendStatus, requestCancel } = store.getState();
+    const first = { is_benchmark_active: true, can_cancel: true, run_token: "first" };
+    applyBackendStatus(first);
+    await requestCancel();
+    applyBackendStatus(first);
+    assert.equal(store.getState().cancelRequested, true);
+    if (seenEnd) {
+      applyBackendStatus({ ...first, is_benchmark_active: false, last_op_status: "cancelled" });
+      assert.equal(store.getState().phase, "canceled");
+    }
+    applyBackendStatus({ ...first, run_token: "next" });
+    assert.equal(store.getState().isRunning, true);
+    assert.equal(store.getState().canCancel, true);
+    assert.equal(store.getState().cancelRequested, false);
+  });
+}
+
+test("only the initiating tab has the run's checkpoint for the card", { timeout: 5000 }, async () => {
+  let finish!: (response: object) => void;
+  const store = await setup({
+    runBenchmark: () => new Promise((resolve) => { finish = resolve; }),
+  });
+  const run = store.getState().run("A:Q4");
+  await until(() => store.getState().isRunning);
+  assert.equal(store.getState().model, "A:Q4");
+  assert.equal(store.getState().task, "mmlu");
+  finish({ success: true });
+  await run;
+  store.getState().applyBackendStatus({ is_benchmark_active: true, run_token: "another" });
+  assert.equal(store.getState().model, null);
+  assert.equal(store.getState().task, null);
+});
+
+test("a late active poll cannot resurrect a run after a newer terminal poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const store = await setup({});
+  const active = { is_benchmark_active: true, run_token: "observed" };
+  store.getState().applyBackendStatus(active);
+  let release!: () => void;
+  let calls = 0;
+  let close!: () => void;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: new EventTarget(), configurable: true });
+  t.after(() => {
+    close?.();
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const { useBenchmarkRuntimeLifecycle } = loadWithStubs<
+    typeof import("../src/features/benchmark/hooks/use-benchmark-runtime-lifecycle.ts")
+  >(new URL("../src/features/benchmark/hooks/use-benchmark-runtime-lifecycle.ts", import.meta.url), {
+    react: { useEffect: (effect: () => () => void) => { close = effect(); } },
+    "@/features/auth": { AUTH_SESSION_ENDING_EVENT: "end" },
+    "@/features/benchmarks/lib/benchmark-account": { benchmarkAccountActive: () => true },
+    "@/lib/toast": {},
+    "../stores/benchmark-runtime-store": { useBenchmarkRuntimeStore: store },
+    "../api/benchmark-api": {
+      streamBenchmarkLogs: () => new Promise(() => {}),
+      getBenchmarkStatus: async () => {
+        if (++calls === 2) return { ...active, is_benchmark_active: false, last_op_status: "success" };
+        await new Promise<void>((done) => { release = done; });
+        return active;
+      },
+    },
+  });
+  useBenchmarkRuntimeLifecycle();
+  t.mock.timers.tick(5000);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.getState().phase, "success");
+  release();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(store.getState().phase, "success");
+  assert.equal(store.getState().isRunning, false);
+});

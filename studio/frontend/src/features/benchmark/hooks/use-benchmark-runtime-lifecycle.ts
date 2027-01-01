@@ -94,14 +94,21 @@ export function useBenchmarkRuntimeLifecycle(): void {
       }
     };
 
+    let issued = 0;
+    let applied = 0;
     const pollStatus = async () => {
       if (!benchmarkAccountActive()) {
         if (isPanelActive()) store.getState().reset();
         return;
       }
       try {
+        const poll = ++issued;
+        const { runId, ownsRun } = store.getState();
         const status = await getBenchmarkStatus();
         if (disposed || !benchmarkAccountActive()) return;
+        const current = store.getState();
+        if (poll < applied || current.runId !== runId || (ownsRun && !current.ownsRun)) return;
+        applied = poll;
         store.getState().applyBackendStatus(status);
         if (isPanelActive()) {
           void ensureStream();

@@ -81,7 +81,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
       .then((cfg) => {
         if (!cancelled) {
           setTaskConfig(cfg);
-          setNumFewshot(seedFewshot(cfg.num_fewshot));
+          setNumFewshot((value) => value ?? seedFewshot(cfg.num_fewshot));
         }
       })
       .catch(() => {
@@ -99,6 +99,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
   const resetBenchmarkRun = useBenchmarkRuntimeStore((s) => s.reset);
   const isRunning = useBenchmarkRuntimeStore((s) => s.isRunning);
   const runTask = useBenchmarkRuntimeStore((s) => s.task);
+  const runModel = useBenchmarkRuntimeStore((s) => s.model);
   const panelActive = useBenchmarkRuntimeStore(isBenchmarkPanelActive);
 
   useEffect(() => {
@@ -203,7 +204,7 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
     <div className="@container/bench">
       <div className={BENCH_GRID}>
         {isRunning ? (
-          <EvalRunningPanel task={runTask} model={evals.selectedModel}>
+          <EvalRunningPanel task={runTask} model={runModel}>
             {panelOpen && (
               <>
                 {fewshotSupported && (

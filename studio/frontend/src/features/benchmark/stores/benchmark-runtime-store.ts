@@ -74,7 +74,7 @@ async function recoverViaStatus(
       throw new Error(
         started || st.is_benchmark_active
           ? "Lost track of this run. If it finished, its score is in the history."
-          : "The benchmark request failed before the server started the operation.",
+          : "The benchmark request failed. Check the history to see whether this run finished.",
       );
     }
   }
@@ -93,8 +93,9 @@ interface BenchmarkRuntimeState {
   phase: BenchmarkPhase;
   isRunning: boolean;
   ownsRun: boolean;
-  /** Task of the run this tab started; null for a run it only attached to. */
+  /** The initiating tab knows the task and checkpoint. An observer has neither. */
   task: string | null;
+  model: string | null;
   logLines: BenchmarkLogEntry[];
   lastSeq: number | null;
   connected: boolean;
@@ -110,6 +111,7 @@ interface BenchmarkRuntimeState {
   hasHydrated: boolean;
   backendActive: boolean;
   runId: number;
+  observedRunToken: string | null;
   /** Bumped when runs are deleted, so lists of them refetch. */
   runsVersion: number;
 }
@@ -137,6 +139,7 @@ const initialState: BenchmarkRuntimeState = {
   isRunning: false,
   ownsRun: false,
   task: null,
+  model: null,
   logLines: [],
   lastSeq: null,
   connected: false,
@@ -152,6 +155,7 @@ const initialState: BenchmarkRuntimeState = {
   hasHydrated: false,
   backendActive: false,
   runId: 0,
+  observedRunToken: null,
   runsVersion: 0,
 };
 
@@ -171,12 +175,23 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
         backendActive: status.is_benchmark_active,
         canCancel: state.ownsRun || status.can_cancel !== false,
       };
-      if (status.is_benchmark_active && !state.isRunning && !state.ownsRun) {
+      // A second run can start between polls, before we see the first one end.
+      const token = status.run_token ?? null;
+      if (
+        status.is_benchmark_active &&
+        !state.ownsRun &&
+        (!state.isRunning || token !== state.observedRunToken)
+      ) {
         return {
           ...base,
           isRunning: true,
           phase: "running" as const,
-          startedAt: state.startedAt ?? Date.now(),
+          runId: state.runId + 1,
+          observedRunToken: token,
+          cancelRequested: false,
+          task: null,
+          model: null,
+          startedAt: Date.now(),
         };
       }
       if (!status.is_benchmark_active && state.isRunning && !state.ownsRun) {
@@ -253,9 +268,11 @@ export const useBenchmarkRuntimeStore = create<BenchmarkRuntimeStore>()((set, ge
 
     set({
       runId,
+      observedRunToken: null,
       isRunning: true,
       ownsRun: true,
       task: task ?? "mmlu",
+      model: checkpointPath,
       phase: "starting",
       stage: null,
       progressPercent: 0,
