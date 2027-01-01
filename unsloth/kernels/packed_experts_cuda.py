@@ -667,15 +667,19 @@ _SLOWER_LONG = {
     (120, 2): (1, 60),
     (120, 13): (1, MAX_ROWS),
 }
+# The same on cards of more than WIDE_PROCESSORS, which read these one code at a time.
+_SLOWER_LONG_BY_CODE = {(89, 22): (1, 12), (89, 29): (1, 60)}
 
 
-def _pays(rows, K, experts, kind, capability):
+def _pays(rows, K, experts, kind, capability, index):
     """Whether it was faster than the kernels before it, also with 60% of the rows on a tenth of the experts: those
     read long rows of plain 4, 5 and 8-bit blocks at the speed of the memory, and an expert once for all of its rows."""
     if 2 * rows > 3 * experts:
         return False
     if K > 2816:
-        first, last = _SLOWER_LONG.get((capability, kind), (0, 0))
+        long = capability, kind
+        by_code = long in _SLOWER_LONG_BY_CODE and C.processors(index) > WIDE_PROCESSORS
+        first, last = (_SLOWER_LONG_BY_CODE if by_code else _SLOWER_LONG).get(long, (0, 0))
         if first <= rows <= last:
             return False
     if kind == 8:
@@ -706,7 +710,11 @@ def takes(x, kind, shape):
         and kind in TYPES
         and 0 < x.shape[0] <= MAX_ROWS
         and n <= 1024
-        and (_ENV == "all" or capability in E._CARDS and _pays(x.shape[0], K, n, kind, capability))
+        and (
+            _ENV == "all"
+            or capability in E._CARDS
+            and _pays(x.shape[0], K, n, kind, capability, x.device.index)
+        )
         and K % 64 == 0
         and x.dtype in (torch.bfloat16, torch.float16)
         and x.data_ptr() & 15 == 0
