@@ -15,6 +15,7 @@ _spec = importlib.util.spec_from_file_location("_lsa_test_only", _LSA_PATH)
 _lsa = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_lsa)
 is_managed_flag = _lsa.is_managed_flag
+iter_flag_values = _lsa.iter_flag_values
 parse_cache_override = _lsa.parse_cache_override
 parse_cache_override_per_axis = _lsa.parse_cache_override_per_axis
 parse_ctx_override = _lsa.parse_ctx_override
@@ -316,6 +317,14 @@ def test_is_managed_flag_false_for_pass_through():
     assert is_managed_flag("--threads") is False
     assert is_managed_flag("--mlock") is False
     assert is_managed_flag("--no-mmap") is False
+
+
+def test_iter_flag_values_reads_attached_np_value():
+    # _flag_name peels -np8 to -np, so the value is the suffix, not the next token.
+    assert list(iter_flag_values(["-np8", "--threads", "4"], {"-np"})) == [("-np", "8")]
+    assert list(iter_flag_values(["-np-1"], {"-np"})) == [("-np", "-1")]
+    assert list(iter_flag_values(["-np", "8"], {"-np"})) == [("-np", "8")]
+    assert list(iter_flag_values(["--parallel=8"], {"--parallel"})) == [("--parallel", "8")]
 
 
 def test_strip_shadowing_flags_drops_context_when_requested():
