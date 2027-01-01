@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The real GRPOTrainer on picture prompts: what our users' rewards and TRL's own ones get to read."""
-
 import functools
 import json
 import sys
@@ -31,9 +29,6 @@ def add(a: int, b: int) -> int:
     Args:
         a: The first integer.
         b: The second integer.
-
-    Returns:
-        The sum a + b.
     """
     return a + b
 
@@ -49,15 +44,11 @@ class Calculator:
         Args:
             a: The first integer.
             b: The second integer.
-
-        Returns:
-            The sum a + b.
         """
         return a + b
 
 
 def _sequence_bias(tokenizer, turns):
-    """Makes the tiny model write each answer after its prefix."""
     bias = []
     for prefix, answer in turns:
         prefix = tokenizer.encode(prefix, add_special_tokens = False)
