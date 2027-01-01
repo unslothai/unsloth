@@ -198,6 +198,8 @@ def test_restarts_after_a_crash_are_planned_as_before(tmp_path):
         "chats": (ink, a6000, 27300),
         "bits": (ink, a6000, 26400),
         "gemma": (gemma, rtx5080, 15600),
+        # Auto's own micro-batch, typed: compared with Auto's launch, whose settings never crashed.
+        "typed": (ink, {**a6000, "extra_args": ["-ub", "512"]}, 27300),
     }
     ids = {n: f"cuda-linux|{cell}|r64|{n}" for n, (cell, _, _) in cards.items()}
     release = {"LAUNCH_PLAN_RELEASE": "1"}
@@ -242,14 +244,14 @@ def test_the_cap_of_a_restart(look_back, cap, cancelled):
         load_cancel_event = None,
     ):
         loads.append((self._gpu_oom_headroom_mib(intent), self._gpu_oom_recovery))
-        assert self._plans_without_draft_gain(intent)
+        assert self._draft_gain_off
         if len(loads) == 1:
             if cancelled:
                 self._cancel_event.set()
             raise look_back
         return True
 
-    assert lc._cap_restart_at_former_ctx(load)(b, object()) is not cancelled
+    assert lc._plan_restart_as_before(load)(b, object()) is not cancelled
     assert loads == [(0.0, None), (1024.0, ("key", {}, 1024.0))][: 1 if cancelled else 2]
     assert b._gpu_oom_crashed_ctx == cap and b._gpu_oom_strikes == ("key", 1)
-    assert not b._plans_former_launch
+    assert not b._plans_former_launch and not b._draft_gain_off

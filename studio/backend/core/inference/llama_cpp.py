@@ -6851,8 +6851,9 @@ class _FormerLaunch(Exception):
         self.ctx = ctx
 
 
-def _cap_restart_at_former_ctx(load: Callable):
-    """After a crash the context is capped at the launch before: a longer one costs the restart chats or 16-bit K/V."""
+def _plan_restart_as_before(load: Callable):
+    """After a crash for lack of graphics memory every plan keeps the larger drafter reserve, and the context is capped at
+    the launch before: with a longer cap the restart would give up chats or 16-bit K/V for context."""
 
     @functools.wraps(load)
     def wrapped(
@@ -6861,32 +6862,43 @@ def _cap_restart_at_former_ctx(load: Callable):
         load_cancel_event: Optional[threading.Event] = None,
     ):
         with self._serial_load_lock:
-            if self._gpu_oom_headroom_mib(intent) and getattr(self, "_gpu_oom_crashed_gain", False):
-                names = ("_gpu_oom_strikes", "_gpu_oom_device_margins", "_gpu_oom_recovery")
-                crash = {name: getattr(self, name, None) for name in names}
-                ctx = 0
-                for name in names:
-                    setattr(self, name, None)
-                self._plans_former_launch = True
-                try:
-                    load(self, intent, load_cancel_event = load_cancel_event)
-                except _FormerLaunch as former:
-                    ctx = former.ctx
-                except Exception as exc:  # noqa: BLE001 -- the restart itself reports what is wrong
-                    logger.debug("The launch before the crash could not be planned: %s", exc)
-                finally:
-                    self._plans_former_launch = False
-                    for name, value in crash.items():
-                        setattr(self, name, value)
-                if self._cancel_event.is_set() or (
-                    load_cancel_event is not None and load_cancel_event.is_set()
-                ):
-                    logger.info("Load cancelled while Studio planned the restart")
-                    return False
-                if ctx > 0:
-                    self._gpu_oom_crashed_ctx = min(self._gpu_oom_crashed_ctx or ctx, ctx)
-                self._gpu_oom_crashed_gain = False
-            return load(self, intent, load_cancel_event = load_cancel_event)
+            # Set here once: a plan inside may compare this intent with Auto's, which has no crash on record.
+            self._draft_gain_off = bool(self._gpu_oom_headroom_mib(intent))
+            try:
+                if self._draft_gain_off and getattr(self, "_gpu_oom_crashed_gain", False):
+                    names = ("_gpu_oom_strikes", "_gpu_oom_device_margins", "_gpu_oom_recovery")
+                    crash = {name: getattr(self, name, None) for name in names}
+                    ctx = 0
+                    for name in names:
+                        setattr(self, name, None)
+                    self._plans_former_launch = True
+                    # Planned as the first start, which also compares typed values with Auto's.
+                    _AUTO_RECOVERY_LOAD.active, recovers = (
+                        False,
+                        getattr(_AUTO_RECOVERY_LOAD, "active", False),
+                    )
+                    try:
+                        load(self, intent, load_cancel_event = load_cancel_event)
+                    except _FormerLaunch as former:
+                        ctx = former.ctx
+                    except Exception as exc:  # noqa: BLE001 -- the restart itself reports what is wrong
+                        logger.debug("The launch before the crash could not be planned: %s", exc)
+                    finally:
+                        _AUTO_RECOVERY_LOAD.active = recovers
+                        self._plans_former_launch = False
+                        for name, value in crash.items():
+                            setattr(self, name, value)
+                    if self._cancel_event.is_set() or (
+                        load_cancel_event is not None and load_cancel_event.is_set()
+                    ):
+                        logger.info("Load cancelled while Studio planned the restart")
+                        return False
+                    if ctx > 0:
+                        self._gpu_oom_crashed_ctx = min(self._gpu_oom_crashed_ctx or ctx, ctx)
+                    self._gpu_oom_crashed_gain = False
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                self._draft_gain_off = False
 
     return wrapped
 
@@ -8282,6 +8294,8 @@ def _trial_backend(backend):
     # The load holds this lock around its own plan.
     twin._lock = threading.Lock()
     twin._kill_process = lambda **_kwargs: None
+    # A trial reports its plan itself.
+    twin._plans_former_launch = False
     # The user's own plan has already waited for the last server's memory.
     twin._last_kill_monotonic = twin._any_server_stopped = 0.0
     twin._llama_log_fh = twin._llama_log_path = None
@@ -54557,7 +54571,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
-    @_cap_restart_at_former_ctx
+    @_plan_restart_as_before
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
     @_plan_again_without_metal_context
@@ -58103,7 +58117,7 @@ class LlamaCppBackend:
                             _draft_graph_gate["on"]
                             and not explicit_ctx
                             # A card that just ran out of memory is no proof for a smaller reserve.
-                            and not self._plans_without_draft_gain(intent)
+                            and not getattr(self, "_draft_gain_off", False)
                             and _one_card_plan is None
                             and _x86_64_linux()
                             and not _is_wsl()
@@ -66363,7 +66377,7 @@ class LlamaCppBackend:
                         _gemma_shared_res_ub is not None
                         and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
                         and self._architecture == "gemma4"
-                        and not self._plans_without_draft_gain(intent)
+                        and not getattr(self, "_draft_gain_off", False)
                         and self._n_layers == 30
                         and self._n_experts == 128
                         and len(gpus) == 1
@@ -83661,11 +83675,6 @@ class LlamaCppBackend:
         if prior is None or intent is None or prior[0] != self._metal_oom_key(intent):
             return 0.0
         return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB
-
-    def _plans_without_draft_gain(self, intent) -> bool:
-        return bool(
-            getattr(self, "_plans_former_launch", False) or self._gpu_oom_headroom_mib(intent)
-        )
 
     def _gpu_oom_ctx_cap(self, intent) -> Optional[int]:
         prior = getattr(self, "_gpu_oom_strikes", None)
