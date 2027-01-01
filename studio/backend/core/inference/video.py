@@ -45,6 +45,7 @@ import threading
 import weakref
 from utils.account_context import account_thread, current_account, current_account_id, run_as
 from utils.code_integrity import refused_library_message
+from utils.paths.relocations import save_failure
 import time
 import types
 from dataclasses import dataclass, field
@@ -1283,6 +1284,11 @@ def _defaults_from_lora(fam: Any, pipe: Any) -> bool:
     if fam.name == "minimax-h3":
         return _h3_turbo_recipe(fam, pipe) is not None
     return video_lora.recommended_params(pipe) is not None
+
+
+def _native_fixed_sigmas(state: Any, dmd_timesteps: Optional[tuple[int, ...]]) -> bool:
+    """The native engine draws FastWan at its trained noise levels and ignores a shift."""
+    return dmd_timesteps is not None and isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime)
 
 
 def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
@@ -3803,7 +3809,7 @@ def _ensure_mp4_encoder_available() -> None:
             or "Video generation needs the 'av' package (PyAV) to encode MP4s, and this install "
             "is missing it. Update Unsloth to restore it (in the desktop app: Settings, Check for "
             "updates; from a terminal: unsloth studio update). On a plain pip install: "
-            "pip install av"
+            'pip install "av!=19.2.0"'
         ) from exc
 
 
@@ -21284,6 +21290,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         video_id: Optional[str] = None,
@@ -21578,6 +21585,7 @@ class VideoBackend:
                 guidance = guidance,
                 guidance_2 = guidance_2,
                 seed = seed,
+                sampler = sampler,
                 _resolved_inputs = resolved_inputs,
                 cancel_event = run_cancel,
                 live_preview = live_preview,
@@ -21753,6 +21761,7 @@ class VideoBackend:
                     "flow_shift": result.get("flow_shift"),
                     "applied_flow_shift": result.get("applied_flow_shift"),
                     "audio_flow_shift": result.get("audio_flow_shift"),
+                    "sampler": result.get("sampler"),
                     "model": result["repo_id"],
                     # Engaged values, so recipes keep the precision after unload.
                     "model_kind": result.get("model_kind"),
@@ -21773,11 +21782,12 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record_outcome("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record_outcome(said)
             self._finish_generate_job(
                 job_token = job_token,
                 cancel_event = cancel_event,
-                error = "Failed to save the generated video.",
+                error = said,
             )
             return
         _record_outcome()
@@ -21957,9 +21967,10 @@ class VideoBackend:
             )
         except Exception as exc:  # noqa: BLE001 -- disk failure must reach the poller
             logger.error("video.persist_failed: %s", exc)
-            _record("Failed to save the generated video.")
+            said = save_failure("video", "videos", exc)
+            _record(said)
             with self._lock:
-                self._settle_rider_locked(rider, error = "Failed to save the generated video.")
+                self._settle_rider_locked(rider, error = said)
             return
         _record()
         with self._lock:
@@ -22470,6 +22481,7 @@ class VideoBackend:
         reference_image_size: Optional[str] = None,
         flow_shift: Optional[float] = None,
         audio_flow_shift: Optional[float] = None,
+        sampler: Optional[str] = None,
         continuation_video: Optional[str] = None,
         continuation_keep: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
@@ -22659,8 +22671,9 @@ class VideoBackend:
                         first_frame = first_pil,
                         last_frame = last_pil,
                         conditioning = conditioning,
-                        flow_shift = shift,
+                        flow_shift = None if _native_fixed_sigmas(state, dmd_ts) else shift,
                         dmd_timesteps = dmd_ts,
+                        sampler = sampler,
                         live_preview = live_preview,
                         cancel = cancel,
                     )
@@ -25505,6 +25518,7 @@ class VideoBackend:
         from .video_dmd import state_dmd_timesteps
 
         default_steps, default_guidance = _generation_defaults(state)
+        dmd_ts = state_dmd_timesteps(state)
         card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
         next_load_target = precision_target(state.device, state.dtype, card)
         return {
@@ -25612,7 +25626,7 @@ class VideoBackend:
                 "steps": default_steps,
                 "guidance": default_guidance,
                 "negative_prompt": _default_negative_prompt(state),
-                "fixed_recipe": state_dmd_timesteps(state) is not None,
+                "fixed_recipe": dmd_ts is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
@@ -25622,7 +25636,9 @@ class VideoBackend:
                 "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
                 or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
-                "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
+                "flow_shift": None
+                if _native_fixed_sigmas(state, dmd_ts)
+                else _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
                 and _h3_shift_check_engine(state) != "sd_cpp",
