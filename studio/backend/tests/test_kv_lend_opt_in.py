@@ -530,6 +530,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -540,6 +541,11 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
     ]
+    flashnext = rows.pop(10)
+    assert flashnext.when is lc._flashnext_24gb_lends and flashnext.cuda_sms == {89}
+    assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
+    assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
+    assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     nemochonk_16gb = rows.pop()
     assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
     assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
@@ -569,7 +575,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
     assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
-    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "40960"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
     assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {

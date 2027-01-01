@@ -141,14 +141,12 @@ def test_mac_engine_widens_its_window_per_prompt(monkeypatch):
     assert seen == [608, 512, 608, 992, 512]
 
 
-def test_backend_encodes_the_end_of_a_long_prompt(tmp_path):
+def _save_tiny_z_image(tmp_path):
     torch = pytest.importorskip("torch")
     diffusers = pytest.importorskip("diffusers")
     if torch.cuda.is_available() or torch.backends.mps.is_available():
         pytest.skip(reason = "the tiny pipeline compares token ids on the CPU path only")
     from transformers import Qwen3Config, Qwen3Model
-
-    from core.inference.diffusion import DiffusionBackend
 
     with torch.random.fork_rng(devices = []), torch.no_grad():
         torch.manual_seed(42)
@@ -192,6 +190,13 @@ def test_backend_encodes_the_end_of_a_long_prompt(tmp_path):
             diffusers.FlowMatchEulerDiscreteScheduler(), vae, encoder, _tokenizer(), transformer
         ).save_pretrained(root)
 
+    return root
+
+
+def test_backend_encodes_the_end_of_a_long_prompt(tmp_path):
+    from core.inference.diffusion import DiffusionBackend
+
+    root = _save_tiny_z_image(tmp_path)
     backend = DiffusionBackend()
     backend.load_pipeline(repo_id = str(root), family_override = "z-image", local_files_only = True)
     seen = []

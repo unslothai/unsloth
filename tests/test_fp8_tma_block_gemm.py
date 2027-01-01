@@ -85,9 +85,13 @@ def test_kill_switch_and_small_m_use_the_pointer_kernel(monkeypatch):
 
 @pytest.mark.parametrize("capability", [(7, 5), (8, 0), (8, 9), (9, 0)])
 def test_other_archs_never_route_to_tma(capability, monkeypatch):
-    fp8_mod._fp8_tma_gemm_arch_at.cache_clear()
+    # Both keep the answer of the card that runs the tests.
+    cached = (fp8_mod._fp8_tma_gemm_arch_at, fp8_mod._fp8_fixed_tile_at)
+    for function in cached:
+        function.cache_clear()
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
     try:
         assert fp8_mod._fp8_tma_gemm_arch_at(0) is False
     finally:
-        fp8_mod._fp8_tma_gemm_arch_at.cache_clear()
+        for function in cached:
+            function.cache_clear()

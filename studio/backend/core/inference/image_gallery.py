@@ -337,6 +337,11 @@ def image_path(image_id: str) -> Optional[Path]:
     return path if path.is_file() else None
 
 
+def png_b64(image: Any, meta: dict[str, Any]) -> str:
+    """The bytes that save() writes, for an answer that needs no gallery."""
+    return base64.b64encode(_png_bytes(image, _recipe(meta))).decode("ascii")
+
+
 def image_b64(image_id: str) -> Optional[str]:
     path = image_path(image_id)
     if path is None:
