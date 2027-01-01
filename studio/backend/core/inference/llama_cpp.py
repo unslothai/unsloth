@@ -19885,6 +19885,9 @@ class _PromptFreeFloor(NamedTuple):
     # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
     max_chats: int = 0
+    # 3% of the card, beside 512: what Studio plans and the row may raise
+    planned_fit_targets: tuple = ()
+    no_wsl: bool = False
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19894,7 +19897,7 @@ _HIP_FREE_WAIT_ENV = "GGML_HIP_FREE_WAIT_MS"
 def _fit_target_in_row(target: Optional[str], row: _PromptFreeFloor) -> bool:
     # 992 and 1120: what a ROCm launch that lends K/V has already.
     lends = ("992", "1120") if row.hip_archs else ()
-    return target in ("512", str(row.fit_target), *lends)
+    return target in ("512", str(row.fit_target), *row.planned_fit_targets, *lends)
 
 
 def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
@@ -19975,6 +19978,8 @@ def _prompt_free_floor_launch(
         return False
     if row.linux_only and not _x86_64_linux():
         return False
+    if row.no_wsl and _is_wsl():
+        return False
     if row.pinned and not _argv_loads_pinned(cmd, env):
         return False
     if row.mapped_cache_reserve_mib and (
@@ -19988,6 +19993,8 @@ def _prompt_free_floor_launch(
         env.get(row.beside, "1") != "1"
         or _moe_switch(f"UNSLOTH_{row.beside.split('_', 1)[1]}") == "off"
     ):
+        return False
+    if "LLAMA_MOE_EXPERTS_AT" in dict(row.sets) and _moe_switch("UNSLOTH_MOE_EXPERTS_AT") == "off":
         return False
     if row.switch and _moe_switch(row.switch) == "off":
         return False
@@ -20015,7 +20022,7 @@ def _prompt_free_floor_launch(
             or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != (str(ubatch) if ubatch else None)
             or _effective_main_cache_types(cmd, env) != (kv, kv)
             or drafts != ({spec} if spec else set())
-            or _LM_GROW_FLOOR_ENV in env
+            or env.get(_LM_GROW_FLOOR_ENV) not in (None, dict(row.sets).get(_LM_GROW_FLOOR_ENV))
         ):
             return False
     if row.hip_archs and row.launch is None and str(env.get("LLAMA_KV_LEND") or "0") != "0":
@@ -22528,6 +22535,9 @@ _QWEN4_Q4_K_M_RADEON_FLOOR = _PromptFreeFloor(
     hip_archs = frozenset({"gfx1200"}),
 )
 
+_FLASHNEXT_24GB_QUANT = "qwen3.8-flash-next-ud-iq1_s"
+# A card that also shows the desktop has about 22,000 MiB.
+_FLASHNEXT_24GB_FREE_MIB = (21 * 1024 + 256, _KV_LEND_FREE_MIB_24[1])
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).
 _PROMPT_FREE_FLOORS = (
     _PromptFreeFloor(
@@ -22694,6 +22704,32 @@ _PROMPT_FREE_FLOORS = (
         beside = "LLAMA_MOE_PROMPT_CHAIN",
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
+    ),
+    # Long prompts left 157 MiB free. RTX 4090, 149,742 tokens filled (2026-12-31): 289 MiB and prompts 1.12x to 1.16x;
+    # with _FLASHNEXT_24GB_LEND_SETS and _FLASHNEXT_24GB_ONE_PASS_SETS 263 MiB, prompts 1.2x to 1.6x, writing 1.04x to 1.12x.
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            _FLASHNEXT_24GB_QUANT,
+            _FLASHNEXT_24GB_FREE_MIB,
+            288,
+            224,
+            launch = ((96 * 1024, 160 * 1024), 2048, kv, "draft-mtp"),
+            pinned = True,
+            beside = "LLAMA_MOE_PROMPT_CHAIN",
+            cuda_sms = frozenset({89}),
+            fit_target = 864,
+            planned_fit_targets = ("736", "737"),
+            # Windows programs share the card there: not measured.
+            no_wsl = True,
+            sets = (
+                (_LM_GROW_FLOOR_ENV, "304"),
+                (_LM_LEND_RETRY_ENV, "1"),
+                ("LLAMA_MOE_PROMPT_CHAIN", "1"),
+                ("LLAMA_MOE_EXPERTS_AT", "1"),
+            ),
+        )
+        for kv in ("f16", "q8_0")
     ),
     # 256 was 6% slower on 24 GB with a 2nd user.
     _PromptFreeFloor(_QWEN4_ARCHS, "", _KV_LEND_FREE_MIB_16, 192, linux_only = False),
@@ -22985,6 +23021,59 @@ _QWEN4_SPILL_PIN = _PinOptIn(
     table_in_ram = True,
     measured_card_only = True,
 )
+
+
+_KV_LEND_CELLS_FLASHNEXT = 20480
+_FLASHNEXT_24GB_LEND_SETS = (
+    *_KV_LEND_KEEP_SETS,
+    ("LLAMA_KV_LEND_REPLY_ROOM", "1024"),
+)
+# Experts outside the cache upload once per 16384 tokens, not 4096.
+_FLASHNEXT_24GB_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    (_LM_BATCH_ENV, "16384"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "576"),
+    ("LLAMA_MTP_HROWS_LEND", "1"),
+)
+
+
+def _flashnext_24gb_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A launch that got the room of its row in _PROMPT_FREE_FLOORS."""
+    return any(
+        row.name == _FLASHNEXT_24GB_QUANT
+        and env.get(_LM_POOL_ENV) == str(row.floor_mib)
+        and all(env.get(name) == value for name, value in row.sets)
+        and _prompt_free_floor_launch(cmd, env, row = row)
+        for row in _PROMPT_FREE_FLOORS
+    )
+
+
+def _flashnext_24gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _flashnext_24gb_room(cmd, env)
+        and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
+        and not any(
+            name in env
+            for name, _ in _FLASHNEXT_24GB_LEND_SETS
+            if name != _SHARE_COMPUTE_BUFFERS_ENV
+        )
+    )
+
+
+def _flashnext_24gb_one_pass(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _flashnext_24gb_room(cmd, env)
+        and _lends_kv(env)
+        and env.get(_KV_LEND_KEEP_ENV) == "2"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(
+            name in env
+            for name in ("LLAMA_ARG_BATCH", *(name for name, _ in _FLASHNEXT_24GB_ONE_PASS_SETS))
+        )
+    )
 
 
 def _prompt_free_floor_argv(
@@ -24032,6 +24121,38 @@ _PIN_OPT_INS = (
             (_KV_LEND_FREE_MIB_16, _qwen4_16gb_can_lend_fast),
             (_FREE_MIB_16_HELD, _qwen4_16gb_can_lend_fast_f16),
         )
+    ),
+    # Timed on an RTX 4090 behind PCIe 4 x16.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _flashnext_24gb_lends,
+        value = str(_KV_LEND_CELLS_FLASHNEXT),
+        free_mib = _FLASHNEXT_24GB_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _FLASHNEXT_24GB_LEND_SETS,
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X16_GBPS,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+        ),
+    ),
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _flashnext_24gb_one_pass,
+        value = "6144",
+        free_mib = _FLASHNEXT_24GB_FREE_MIB,
+        sets = _FLASHNEXT_24GB_ONE_PASS_SETS,
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X16_GBPS,
+        markers = (_PROMPT_LEND_REPAIRED_MARKER, b"LLAMA_MTP_HROWS_LEND"),
     ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
