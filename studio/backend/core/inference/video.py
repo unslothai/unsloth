@@ -2049,6 +2049,7 @@ def _h3_settle_host_plan(
         h3_host_capacity_bytes,
         h3_host_total_bytes,
         h3_settle_small_plan,
+        h3_released_host_ram_gb,
         h3_small_plan_wanted,
     )
 
@@ -2058,7 +2059,15 @@ def _h3_settle_host_plan(
             return
         capacity_gb = h3_host_capacity_bytes() / 1e9
         released_gb = _h3_default_clip_release_gb(fam, denoiser, target.device, te_scheme, pipe)
-        if h3_small_plan_wanted(capacity_gb, released_gb, adapter_bytes / 1e9):
+        adapter_gb = adapter_bytes / 1e9
+        small = h3_small_plan_wanted(capacity_gb, released_gb, adapter_gb)
+        if small is None:
+            # This load goes on all the same, and its clips need less than it did.
+            clip_gb = h3_released_host_ram_gb(
+                released_gb, 0.0, adapter_gb = adapter_gb, budgeted_pins = True, small = True
+            )
+            small = capacity_gb + 0.5 >= clip_gb
+        if small:
             h3_settle_small_plan(True)
             logger.info(
                 "video.h3_host_plan: %.1f of %.1f GB of RAM is free, so this load follows the plan of a PC with 32 GB",
@@ -17424,7 +17433,9 @@ class VideoBackend:
                 from .video_ltx25_lowram import gguf_dit_dtype
 
                 refuse_cast_without_ram(
-                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                    checkpoint_path,
+                    gguf_dit_dtype(kind, dtype, lowram_target is not None),
+                    partner_path,
                 )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype

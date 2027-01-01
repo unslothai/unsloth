@@ -94,10 +94,14 @@ class StagingSlots:
                 if slot is None:  # nothing can be locked here
                     card[at:].copy_(host[at:])
                     break
-                slot[: part.numel()].copy_(part)
-                card[at : at + part.numel()].copy_(slot[: part.numel()], non_blocking = True)
-                event = torch.cuda.Event()
-                event.record(stream)
+                try:
+                    slot[: part.numel()].copy_(part)
+                    card[at : at + part.numel()].copy_(slot[: part.numel()], non_blocking = True)
+                    event = torch.cuda.Event()
+                    event.record(stream)
+                except BaseException:
+                    self.count -= 1  # let it go: a copy may still read it
+                    raise
                 self._busy.append((slot, event))
         return out
 

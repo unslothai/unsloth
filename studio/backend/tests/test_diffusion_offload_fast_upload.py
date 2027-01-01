@@ -183,6 +183,43 @@ def test_a_lora_change_keeps_the_pinned_copies(fake_pin, change, part, re_enable
     assert {buf.data_ptr() for buf, _entries in state["pin_layout"]} <= set(chunks)
 
 
+def test_a_lora_added_during_a_background_pin_keeps_the_pinned_copies(fake_pin, monkeypatch):
+    """Else the whole model lies in RAM twice: its page-locked copy and the one it brings back from the card."""
+    import threading
+
+    pipe = _pipe("cpu", "transformer")
+    pipe.enable_model_cpu_offload()
+    dm.keep_cpu_weights_on_offload(pipe)
+    module = pipe.transformer
+    state = module.__dict__[dm._KEEP_ATTR]
+    weights = {id(p) for p in module.parameters()}
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1 << 20)
+    reads, go_on, asked = threading.Event(), threading.Event(), []
+
+    def stops(self):  # asked before the module, then before each of its chunks
+        asked.append(1)
+        if len(asked) == 2:
+            reads.set()
+            assert go_on.wait(20)
+        return False
+
+    monkeypatch.setattr(dm._ModulePinner, "__call__", stops)
+    pinner = dm._ModulePinner([module], 0)
+    pinner.start()
+    assert reads.wait(20)
+    for i in range(N_LAYERS):
+        module[i] = _Adapted(module[i])
+    threading.Timer(0.3, go_on.set).start()
+    pipe.enable_model_cpu_offload()
+    assert pinner.join(20) and pinner.pinned
+    module._hf_hook.pre_forward(module, torch.zeros(1, 16))
+    named = {n: p for n, p in module.named_parameters() if "lora" not in n}
+    assert {id(p) for p in named.values()} == weights
+    assert all(state["host"][n].data_ptr() == p.data_ptr() for n, p in named.items())
+    entries = {name for _buf, es in state.get("pin_layout", ()) for name, *_rest in es}
+    assert set(named) <= entries
+
+
 @pytest.mark.parametrize("replaced", ["parameter", "data", "under the old name"])
 def test_a_replaced_weight_never_gets_the_old_copy(fake_pin, replaced):
     pipe = _pipe("cpu", "transformer")

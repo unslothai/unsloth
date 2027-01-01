@@ -1124,6 +1124,10 @@ def _wrap_cpu_offload_hook(
     buffer_version = state.setdefault("buffer_version", {})
 
     def _capture(mod: Any) -> None:
+        ref = state.get("pinner")
+        pinner = ref() if ref is not None else None
+        if pinner is not None:
+            pinner.wait(mod)  # it stores its copies under the names from before the LoRA
         _follow_renamed_weights(mod, state)  # diffusers adds a LoRA between two enables
         host.clear()
         owner.clear()
