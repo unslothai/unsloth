@@ -87,6 +87,12 @@ def _load_dataset(*args, **kwargs):
     quiet_third_party_progress_bars()
 
     files = _local_json_files(args, kwargs)
+    if files is not None:
+        from utils.datasets.json_rows import start_mixed
+        if start_mixed(files):
+            rebuilt = _json_rows_rebuild(files, kwargs)
+            if rebuilt is not None:
+                return rebuilt
     try:
         dataset = _load_with_cache_retries(load_dataset, args, kwargs)
     except Exception as error:
@@ -98,6 +104,9 @@ def _load_dataset(*args, **kwargs):
             raise
         rebuilt = _json_rows_rebuild(files, kwargs)
         if rebuilt is None:
+            from utils.datasets.json_rows import invalid_json_line
+            if line := invalid_json_line(files):
+                raise DatasetGenerationError(line) from error
             raise
         logger.warning(
             "Rows of %s do not share one structure (%s); reloaded with a schema covering every row",
@@ -108,8 +117,13 @@ def _load_dataset(*args, **kwargs):
     features = getattr(dataset, "features", None)
     if files is None or features is None:
         return dataset
-    from utils.datasets.json_rows import has_timestamp
+    from utils.datasets.json_rows import file_text_beside_parts, has_timestamp, parses_text
 
+    # Newer datasets versions open text beside parts, but read the answer '{"a": 1}' or "null" as JSON.
+    if parses_text(features):
+        return (
+            _json_rows_rebuild(files, kwargs) if file_text_beside_parts(files) else None
+        ) or dataset
     if not has_timestamp(features.arrow_schema):
         return dataset
     return _json_rows_rebuild(files, kwargs) or dataset

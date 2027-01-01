@@ -6,11 +6,15 @@
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 
 _CHUNK_ROWS = 10_000
 _CHUNK_BYTES = 16 << 20
+_PEEK_BYTES = 256 << 10
+_PLACES_KEY = b"text_as_parts"
+_TURN_TEXT_KEYS = ("content", "value")
 
 
 def _row_chunks(path, size = _CHUNK_ROWS):
@@ -38,7 +42,105 @@ def _row_chunks(path, size = _CHUNK_ROWS):
             yield rows
 
 
-def json_rows_features(files):
+def _turns(row, column):
+    chat = row.get(column)
+    return [turn for turn in chat if isinstance(turn, dict)] if isinstance(chat, list) else []
+
+
+def turn_texts(row):
+    for column in row:
+        for turn in _turns(row, column):
+            yield from (turn[key] for key in _TURN_TEXT_KEYS if isinstance(turn.get(key), str))
+
+
+def text_beside_parts(chunks):
+    """(column, key) of chats whose turns hold text in one place and a list of parts in another."""
+    kinds = {}
+    for rows in chunks:
+        for row in rows:
+            for column in row if isinstance(row, dict) else ():
+                for turn in _turns(row, column):
+                    for key in _TURN_TEXT_KEYS:
+                        value = turn.get(key)
+                        if isinstance(value, str):
+                            kinds.setdefault((column, key), set()).add(str)
+                        elif isinstance(value, list):
+                            kinds.setdefault((column, key), set()).add(list)
+                            if len({type(part) for part in value} & {str, dict}) == 2:
+                                kinds[column, key].add(str)
+    return tuple(sorted(place for place, kind in kinds.items() if len(kind) == 2))
+
+
+def file_text_beside_parts(files):
+    try:
+        return text_beside_parts(rows for path in files for rows in _row_chunks(path))
+    except (OSError, ValueError):
+        return ()
+
+
+def parses_text(features):
+    """A chat column with the datasets Json type, which decodes every string it holds."""
+    if isinstance(features, dict):
+        return any(map(parses_text, features.values()))
+    inner = features if isinstance(features, list) else [getattr(features, "feature", None)]
+    return type(features).__name__ == "Json" or any(
+        parses_text(feature) for feature in inner if feature is not None
+    )
+
+
+def start_mixed(files):
+    """Cheap look at the first lines: such files fail in Arrow, after which pandas reads all of them."""
+    heads = []
+    try:
+        for path in files:
+            rows, left = [], _PEEK_BYTES
+            with open(path, encoding = "utf-8-sig") as file:
+                if file.read(1) != "{":
+                    return False
+                file.seek(0)
+                while left > 0 and (line := file.readline()):
+                    left -= len(line)
+                    if line.strip():
+                        rows.append(json.loads(line))
+            heads.append(rows)
+    except (OSError, ValueError):
+        return False
+    return bool(text_beside_parts(heads))
+
+
+def text_as_parts(rows, places):
+    """Arrow has one type per column: where chats mix both, text becomes the one text part it stands for."""
+
+    def part(value):
+        return {"type": "text", "text": value} if isinstance(value, str) else value
+
+    for row in rows if places else ():
+        for column, key in places:
+            for turn in _turns(row, column):
+                value = turn.get(key)
+                if isinstance(value, str):
+                    turn[key] = [part(value)]
+                elif isinstance(value, list):
+                    turn[key] = [part(item) for item in value]
+    return rows
+
+
+def write_text_as_parts(path):
+    """Rewrites a file whose chats mix text and parts, for readers that turn such columns into JSON text."""
+    places = file_text_beside_parts([path])
+    if not places:
+        return
+    rows = [row for rows in _row_chunks(path) for row in text_as_parts(rows, places)]
+    with open(path, encoding = "utf-8-sig") as file:
+        array = file.read(1 << 16).lstrip()[:1] == "["
+    with open(path, "w", encoding = "utf-8") as file:
+        if array:
+            json.dump(rows, file)
+        else:
+            file.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+def json_rows_features(files, places = ()):
     """One schema fitting every row (missing keys become nulls), or None."""
     import pyarrow as pa
     from datasets import Features
@@ -49,6 +151,7 @@ def json_rows_features(files):
             for rows in _row_chunks(path):
                 if not all(isinstance(row, dict) for row in rows):
                     return None
+                text_as_parts(rows, places)
                 # pa.array merges the keys of every object, at any depth.
                 chunk = pa.Table.from_struct_array(pa.array(rows)).schema
                 schema = (
@@ -59,6 +162,32 @@ def json_rows_features(files):
     except (OSError, ValueError, TypeError, OverflowError, pa.ArrowException):
         return None
     return None if schema is None else Features.from_arrow_schema(schema)
+
+
+def invalid_json_line(files):
+    """Names the first line that is not JSON; datasets only says that it could not generate the dataset."""
+    for path in files:
+        number = 0
+        try:
+            with open(path, encoding = "utf-8-sig") as file:
+                if str(path).lower().endswith(".json"):
+                    try:
+                        json.load(file)
+                        continue
+                    except json.JSONDecodeError as error:
+                        # "Extra data": the first line parsed, so these are JSON Lines.
+                        if error.msg != "Extra data":
+                            raise
+                    file.seek(0)
+                for number, line in enumerate(file, 1):
+                    if line.strip():
+                        json.loads(line)
+        except json.JSONDecodeError as error:
+            name = re.sub(r"^[0-9a-f]{32}_", "", os.path.basename(path))
+            return f"Invalid JSON at {name}:{number or error.lineno}: {error.msg}"
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def has_timestamp(data_type):
@@ -103,6 +232,20 @@ def _rows(files):
             yield from rows
 
 
+def _rows_as_parts(files, places):
+    for path, *_ in files:
+        for rows in _row_chunks(path):
+            yield from text_as_parts(rows, places)
+
+
+def _features_and_places(files):
+    features = json_rows_features(files)
+    if features is not None:
+        return features, ()
+    places = file_text_beside_parts(files)
+    return (json_rows_features(files, places) if places else None), places
+
+
 def _file_states(files):
     stats = [os.stat(path) for path in files]
     return [
@@ -112,7 +255,7 @@ def _file_states(files):
 
 
 def _saved_features(files, cache_dir):
-    """json_rows_features, saved beside the prepared rows: it parses every row."""
+    """_features_and_places, saved beside the prepared rows: it parses every row."""
     import datasets
     import pyarrow as pa
     from datasets import Features
@@ -122,7 +265,7 @@ def _saved_features(files, cache_dir):
     try:
         states = _file_states(files)
     except OSError:
-        return json_rows_features(files)
+        return _features_and_places(files)
     key = repr((states, PREPARATION_VERSION, pa.__version__, datasets.__version__))
     name = f"schema-{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}"
     folder = os.path.join(cache_dir or datasets.config.HF_DATASETS_CACHE, "generator")
@@ -131,23 +274,30 @@ def _saved_features(files, cache_dir):
     def read(data):
         if hashlib.sha256(data[32:]).digest() != data[:32]:
             raise ValueError("damaged schema file")
-        return Features.from_arrow_schema(pa.ipc.read_schema(pa.py_buffer(data[32:])))
+        schema = pa.ipc.read_schema(pa.py_buffer(data[32:]))
+        places = json.loads((schema.metadata or {}).get(_PLACES_KEY, b"[]"))
+        return Features.from_arrow_schema(schema), tuple(map(tuple, places))
 
     try:
         with open(path, "rb") as file:
             return read(file.read())
     except (OSError, ValueError, TypeError, KeyError, pa.ArrowException):
         pass
-    features = json_rows_features(files)
+    features, places = _features_and_places(files)
     # A write within the clock's resolution of our first look would leave the same times.
     settled = all(started - max(state[2:4]) > 2_000_000_000 for state in states)
     if features is None or not settled or _file_states(files) != states:
-        return features
+        return features, places
     part = f"{path}.{uuid.uuid4().hex}"
     try:
-        schema = features.arrow_schema.serialize().to_pybytes()
+        schema = features.arrow_schema
+        if places:
+            schema = schema.with_metadata(
+                {**(schema.metadata or {}), _PLACES_KEY: json.dumps(places)}
+            )
+        schema = schema.serialize().to_pybytes()
         data = hashlib.sha256(schema).digest() + schema
-        if repr(read(data)) == repr(features):
+        if repr(read(data)) == repr((features, places)):
             os.makedirs(folder, exist_ok = True)
             with open(part, "wb") as file:
                 file.write(data)
@@ -158,14 +308,14 @@ def _saved_features(files, cache_dir):
             os.unlink(part)
         except OSError:
             pass
-    return features
+    return features, places
 
 
 def json_rows_dataset(files, cache_dir = None):
     from datasets import Dataset
     from utils.datasets.cache_safe import PREPARATION_VERSION
 
-    features = _saved_features(files, cache_dir)
+    features, places = _saved_features(files, cache_dir)
     if features is None:
         return None
     # These key the cache, so an edited file or a raised version is reread.
@@ -174,10 +324,10 @@ def json_rows_dataset(files, cache_dir = None):
         for path in files
     ]
     return Dataset.from_generator(
-        _rows,
+        _rows_as_parts if places else _rows,
         features = features,
         cache_dir = cache_dir,
-        gen_kwargs = {"files": stats},
+        gen_kwargs = {"files": stats, **({"places": places} if places else {})},
         # A large writer batch of long-context rows holds too much RAM.
         writer_batch_size = 100,
     )
@@ -186,10 +336,10 @@ def json_rows_dataset(files, cache_dir = None):
 def json_rows_in_memory(files):
     from datasets import Dataset, concatenate_datasets
 
-    features = json_rows_features(files)
+    features, places = _features_and_places(files)
     if features is None:
         return None
-    chunks = (rows for path in files for rows in _row_chunks(path))
+    chunks = (text_as_parts(rows, places) for path in files for rows in _row_chunks(path))
     return concatenate_datasets(
         [
             Dataset.from_dict(

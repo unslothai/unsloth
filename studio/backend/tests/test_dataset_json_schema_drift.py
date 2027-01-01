@@ -232,3 +232,126 @@ def test_dates_in_rows_that_drift_load_as_written(tmp_path):
 
     assert dataset["when"][0] == "1945-05-08"
     assert dataset[40]["messages"][1]["weight"] == 0
+
+
+_ANSWERS = ["1", "null", "true", '{"a": 1}', "[1, 2]", "1945-05-08", "plain", ""]
+_CALL = {"id": "c", "type": "function", "function": {"name": "add", "arguments": '{"a": 1}'}}
+
+
+def _part(text):
+    return [{"type": "text", "text": text}]
+
+
+def _mixed_chat(
+    index,
+    parts = True,
+    call = False,
+):
+    """The usual OpenAI layout: text for system and assistant, a list of parts for the user."""
+    answer = _ANSWERS[index % len(_ANSWERS)]
+    messages = [
+        {"role": "system", "content": "be brief"},
+        {"role": "user", "content": _part(f"question {index}") if parts else f"question {index}"},
+        {"role": "assistant", "content": answer},
+    ]
+    if call:
+        messages.insert(2, {"role": "assistant", "content": None, "tool_calls": [_CALL]})
+    return {"messages": messages}
+
+
+def _as_parts(
+    rows,
+    column = "messages",
+    key = "content",
+):
+    return [
+        [_part(t[key]) if isinstance(t[key], str) else t[key] for t in row[column]] for row in rows
+    ]
+
+
+@pytest.mark.parametrize("kind", ["first_row", "later_row", "tool_calls", "array", "second_file"])
+def test_chats_that_mix_text_and_parts_load_as_parts(tmp_path, kind):
+    rows = [
+        _mixed_chat(i, parts = kind != "later_row" or i >= 3000, call = kind == "tool_calls")
+        for i in range(3200 if kind == "later_row" else 24)
+    ]
+    if kind == "second_file":
+        plain = [_mixed_chat(i, parts = False) for i in range(8)]
+        files = [
+            _write_jsonl(tmp_path / "a.jsonl", plain),
+            _write_jsonl(tmp_path / "b.jsonl", rows),
+        ]
+        rows = plain + rows
+    elif kind == "array":
+        files = str(tmp_path / "chat.json")
+        Path(files).write_text(json.dumps(rows, indent = 1), encoding = "utf-8")
+    else:
+        files = _write_jsonl(tmp_path / "chat.jsonl", rows)
+
+    dataset = _load(files, tmp_path)
+
+    assert [[t["content"] for t in row["messages"]] for row in dataset] == _as_parts(rows)
+    if kind == "tool_calls":
+        assert dataset[0]["messages"][2]["tool_calls"] == [_CALL]
+    assert _load(files, tmp_path)._fingerprint == dataset._fingerprint
+
+
+def test_only_the_mixed_column_changes(tmp_path):
+    rows = [
+        {
+            "prompt": _mixed_chat(i)["messages"][:2],
+            "chosen": [{"role": "assistant", "content": "1"}],
+            "turns": [{"from": "human", "value": "a"}, {"from": "gpt", "value": _part("b")}],
+            "note": "content",
+        }
+        for i in range(4)
+    ]
+    dataset = _load(_write_jsonl(tmp_path / "pairs.jsonl", rows), tmp_path)
+
+    assert [[t["content"] for t in row["prompt"]] for row in dataset] == _as_parts(rows, "prompt")
+    assert [[t["value"] for t in r["turns"]] for r in dataset] == _as_parts(rows, "turns", "value")
+    assert dataset["chosen"][0] == rows[0]["chosen"]
+    assert dataset["note"][0] == "content"
+
+
+@pytest.mark.parametrize("content", [str, _part], ids = ["text", "parts"])
+def test_chats_of_one_kind_keep_their_route(tmp_path, monkeypatch, content):
+    import utils.datasets.cache_safe as cache_safe
+
+    monkeypatch.setattr(
+        cache_safe, "_json_rows_rebuild", lambda files, kwargs: pytest.fail("rebuilt")
+    )
+    rows = [{"messages": [{"role": "user", "content": content(f"q{i}")}]} for i in range(4)]
+
+    assert _load(_write_jsonl(tmp_path / "chat.jsonl", rows), tmp_path).to_list() == rows
+
+
+def test_mixed_chats_load_without_a_writable_cache(tmp_path):
+    from utils.datasets.json_rows import json_rows_dataset, json_rows_in_memory
+
+    path = _write_jsonl(tmp_path / "chat.jsonl", [_mixed_chat(i) for i in range(9)])
+
+    saved = json_rows_dataset([path], cache_dir = str(tmp_path / "cache"))
+    assert json_rows_in_memory([path]).to_list() == saved.to_list()
+
+
+def test_text_beside_lists_that_are_no_chat_text_is_not_touched(tmp_path):
+    from utils.datasets.json_rows import file_text_beside_parts
+    rows = [_chat(0, tool_calls = "none"), _chat(1, tool_calls = [_CALL])]
+
+    assert not file_text_beside_parts([_write_jsonl(tmp_path / "calls.jsonl", rows)])
+
+
+@pytest.mark.parametrize("row", [_chat(1), _mixed_chat(1)], ids = ["text", "mixed"])
+@pytest.mark.parametrize("array", [False, True], ids = ["lines", "array"])
+def test_invalid_json_names_its_line(tmp_path, row, array):
+    bad = '{"messages": [{"role": "user" "content": "x"}]}'
+    lines = [json.dumps(row), json.dumps(row), bad]
+    path = tmp_path / ("0" * 32 + "_chat" + (".json" if array else ".jsonl"))
+    path.write_text("[" + ",\n".join(lines) + "]" if array else "\n".join(lines), encoding = "utf-8")
+
+    with pytest.raises(Exception) as caught:
+        _load(str(path), tmp_path)
+    if "generating the dataset" in str(caught.value) or "Invalid JSON" in str(caught.value):
+        name = "chat.json" if array else "chat.jsonl"
+        assert str(caught.value) == f"Invalid JSON at {name}:3: Expecting ',' delimiter"
