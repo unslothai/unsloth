@@ -142,3 +142,29 @@ def test_file_with_only_empty_records_raises(tmp_path):
     loader = _load_raw_text().RawTextDataLoader(WordTokenizer(), chunk_size = 5, stride = 1)
     with pytest.raises(ValueError, match = "empty"):
         loader.load_from_file(str(path))
+
+
+@pytest.mark.parametrize("suffix", [".json", ".jsonl", ".csv"])
+def test_blank_fields_fall_through_without_trimming_text(tmp_path, suffix):
+    path = tmp_path / f"corpus{suffix}"
+    if suffix == ".csv":
+        data = 'text,content,body\n \t,\u00a0,"  first\n"\n  second ,ignored\n \n'
+    else:
+        records = [
+            {"text": " \t", "content": "\u00a0", "message": None, "body": "  first\n"},
+            {"text": "  second ", "content": "ignored"},
+            {"text": " "},
+        ]
+        data = json.dumps(records) if suffix == ".json" else "\n".join(map(json.dumps, records))
+    path.write_text(data, encoding = "utf-8")
+    loader = _load_raw_text().RawTextDataLoader(WordTokenizer(), return_tokenized = False)
+    assert loader.load_from_file(str(path))["text"] == ["  first\n" + EOS, "  second " + EOS]
+
+
+def test_join_records_preserves_first_blank_when_no_text_is_available(tmp_path):
+    path = tmp_path / "corpus.csv"
+    path.write_text("text,content\nstart,\n \t,  \nend,\n", encoding = "utf-8")
+    loader = _load_raw_text().RawTextDataLoader(
+        WordTokenizer(), return_tokenized = False, join_records = True
+    )
+    assert loader.load_from_file(str(path))["text"] == ["start\n\n \t\n\nend" + EOS]
