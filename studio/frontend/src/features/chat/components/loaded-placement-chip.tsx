@@ -45,8 +45,7 @@ import {
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 
-/** Where the loaded GGUF's weights landed, for as long as it stays loaded (#24609). The load toast says it once;
- *  this keeps "N of M layers on the GPU" and the VRAM / RAM / mmap split one hover away, and a tap opens the same details with a copy action. */
+/** Where the loaded GGUF's weights landed, for as long as it stays loaded (#24609). */
 export function LoadedPlacementChip() {
   const t = useT();
   const placement = useChatRuntimeStore((s) => s.loadedPlacement);
@@ -77,13 +76,11 @@ export function LoadedPlacementChip() {
       // A recovering slot can briefly have no buffers.
       if (selectionRecovering(status, served, variant)) return null;
       const next = placementForSelection(status, served, variant);
-      // The inventory also reports other slots. Only a targeted request can
-      // treat a missing match as evidence that this selection is gone.
+      // The inventory reports other slots too: only a targeted read can say this selection is gone.
       if (shared && (!next || (variant && !status.gguf_variant))) return null;
       if (!samePlacement(next, placement)) {
         useChatRuntimeStore.setState({ loadedPlacement: next });
       }
-      // Reconcile the picker through the normal sequenced sync only on a lost slot.
       if (!status.active_model) {
         void syncInferenceStatusToStore({
           includeLoras: false,
@@ -107,7 +104,7 @@ export function LoadedPlacementChip() {
       const status = await getInferenceStatus(request.signal, pinnedCheckpoint(served, variant));
       return request.signal.aborted ? null : applyStatus(status, false);
     } catch {
-      // Keep the last display on transient failures, but never copy unverified placement.
+      // Keep the last display, but never copy unverified placement.
       return null;
     } finally {
       window.clearTimeout(timeout);
@@ -123,8 +120,7 @@ export function LoadedPlacementChip() {
     (gpu.available || appleSilicon);
   useEffect(() => {
     if (!visible) return;
-    // A visible inventory already reads status every five seconds. Only fall
-    // back to a targeted read after ten seconds without this slot's placement.
+    // A visible inventory reads status every 5s: read here only after 10s without this slot.
     lastRead.current = performance.now();
     let timer: number;
     const schedule = () => {
@@ -150,7 +146,7 @@ export function LoadedPlacementChip() {
   }, [visible, refresh, applyStatus]);
 
   if (!visible) return null;
-  // Ids mean nothing where GPUs cannot be pinned, so read those loads as unpinned.
+  // Ids mean nothing where GPUs cannot be pinned.
   const indexKind = cachedPinnableGpuIndexKind(diffusion) ?? null;
   const poolOf = (p: LoadedPlacement) =>
     placementPool({

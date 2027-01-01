@@ -430,9 +430,7 @@ function toGpuDevices(
     }));
 }
 
-/** The devices llama.cpp runs on, for reading where a resident GGUF sits, never for a pick: rows are not pinnable.
- *  `inference_gpu` is its own inventory on a cross-vendor host (ROCm torch, CUDA llama.cpp), where `gpu` lists only
- *  torch's devices; elsewhere it mirrors `gpu`, which also answers for a backend that sends no `inference_gpu`. */
+/** The devices llama.cpp runs on, where a loaded GGUF can sit. `gpu` lists torch's, which differ on a cross-vendor host. */
 export function toInferenceGpuDevices(
   data: SystemInfoResponse | null,
 ): SystemGpuDevice[] {
@@ -583,7 +581,6 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
   return useSystemDevices(forDiffusion ? "diffusion" : "gguf");
 }
 
-/** `toInferenceGpuDevices` kept current: where a loaded GGUF can sit, not what a picker offers. */
 export function useInferenceGpuDevices(): SystemGpuDevice[] {
   return useSystemDevices("inference");
 }

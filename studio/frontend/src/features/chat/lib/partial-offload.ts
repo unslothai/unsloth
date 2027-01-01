@@ -304,18 +304,16 @@ export function describePlacement(
 }
 
 export interface PlacementChip {
-  /** "GPU layers/total", or null when the log gave no layer count. */
+  /** "GPU layers/total"; null without a layer count. */
   label: string | null;
-  /** "warn" when the load toast warned: layers (not only MoE experts) on the CPU that nobody asked for, a failed GPU
-   *  backend, or a CPU fallback. */
+  /** "warn" when the load toast warned. */
   tone: "neutral" | "warn";
   layers: string | null;
   memory: string | null;
-  /** One line for the clipboard: the layer sentence and the weight figures. */
+  /** One line for the clipboard. */
   summary: string;
 }
 
-/** The composer's lasting account of the load (#24609): the toast says it once, this stays while the model does. */
 export function placementChip(
   p: LoadedPlacement,
   t: Translate,
@@ -327,7 +325,7 @@ export function placementChip(
   let label: string | null = null;
   let tone: PlacementChip["tone"] = "neutral";
   if (offloaded !== null && total !== null && total > 0) {
-    // Same reading as describeLayers: a failed GPU backend still logs N/N with only host buffers.
+    // A failed GPU backend still logs N/N, with only host buffers.
     const noGpuBuffers = p.gpuWeightsMib === 0 && (p.hostWeightsMib ?? 0) > 0;
     const onGpu = noGpuBuffers ? 0 : Math.min(offloaded, total);
     label = `${onGpu}/${total}`;
@@ -342,8 +340,7 @@ export function placementChip(
   };
 }
 
-/** The placement snapshot outlives the weights when idle unload frees them (the status sync keeps the pick and
- *  the snapshot then), so the chip shows only while the server still lists the selected model as loaded. */
+/** Idle unload keeps the placement snapshot, so ask whether the server still lists the model. */
 export function placementResident(
   loaded: readonly { id: string; quant?: string | null; checkpoint?: string }[],
   checkpoint: string,
@@ -356,9 +353,7 @@ export function placementResident(
   );
 }
 
-/** One figure only when every GPU holding the model shares host memory: a ROCm APU beside a discrete card makes
- *  the host "unified" for fit verdicts, but a load on the discrete card has VRAM and RAM apart. Unknown residency
- *  (no device list, or a pinned id this list lacks) keeps the figures apart. */
+/** One pool only when every GPU holding the model shares host memory; unknown GPUs keep VRAM and RAM apart. */
 export function placementPool({
   appleSilicon,
   devices,
@@ -379,7 +374,7 @@ export function placementPool({
   return resident.every(sharesHostMemory) ? "shared" : null;
 }
 
-/** The server is bringing the selected model back, so its empty slot is not an unload. Another model's load is. */
+/** The selected model is coming back, so its empty slot is not an unload. */
 export function selectionRecovering(
   status: { active_model: string | null; loading?: readonly string[] | null },
   checkpoint: string,
