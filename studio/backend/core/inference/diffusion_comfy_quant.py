@@ -1555,12 +1555,18 @@ def load_comfy_quant_transformer(
 
     # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed.
     packed = bool(fp8_storage) and key_map is None and packed_block_enabled()
-    if keep_key is None:
-        state = load_file(str(path))
-    else:
-        from safetensors import safe_open
+    from .damaged_files import has_end_bytes
 
-        with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    if keep_key is None and not has_end_bytes(str(path)):
+        state = load_file(str(path))
+    elif keep_key is None:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(str(path)) as handle:
+            state = {k: handle.get_tensor(k) for k in handle.keys()}
+    else:
+        from .prequant_safetensors import open_tensors
+
+        with open_tensors(str(path)) as handle:
             state = {k: handle.get_tensor(k) for k in handle.keys() if keep_key(k)}
         stray = [n for n in scan.layers if n + ".weight" not in state]
         if stray:

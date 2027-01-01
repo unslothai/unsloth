@@ -243,8 +243,8 @@ def read_checkpoint_header(checkpoint_path: Path | str) -> dict[str, tuple[int, 
         for tensor in GGUFReader(path).tensors:
             names_shapes[str(tensor.name)] = tuple(int(x) for x in tensor.shape)
     else:
-        from safetensors import safe_open
-        with safe_open(path, framework = "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(path) as handle:
             for name in handle.keys():
                 names_shapes[name] = tuple(handle.get_slice(name).get_shape())
     return names_shapes
@@ -365,8 +365,8 @@ def _checkpoint_group(key: str) -> tuple[str, str]:
 def _load_checkpoint_without_dit(checkpoint_path: Path | str) -> Optional[dict[str, Any]]:
     if not str(checkpoint_path).lower().endswith(".safetensors"):
         return None
-    from safetensors import safe_open
-    with safe_open(str(checkpoint_path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(checkpoint_path)) as handle:
         return {
             key: handle.get_tensor(key)
             for key in handle.keys()

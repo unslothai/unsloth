@@ -16,6 +16,9 @@ _MAX_FILES_CHECKED = 256
 _SUFFIXES = (".safetensors", ".sft", ".gguf")
 _AGAIN = "Download or copy the file again, then load it."
 
+# Some uploads carry a short mark after the last tensor. More than this is a file put together wrongly.
+MAX_END_BYTES = 4096
+
 _CACHE: dict[tuple, Optional[str]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
@@ -105,6 +108,12 @@ def _damage(path: str, size: int) -> Optional[str]:
         have, want = _size(size), _size(needed)
         parts = f"only {have} of {want} are here" if have != want else "its end is missing"
         return f"'{name}' is not complete: {parts}. {_AGAIN}"
+    if 0 < size - needed <= MAX_END_BYTES and not gguf:
+        return (
+            f"'{name}' has {size - needed} extra bytes at its end, and the reader for this kind of file refuses "
+            "them. They are usually part of the published file, so a new download does not help: pick another "
+            "upload of this model."
+        )
     if size > needed and not gguf:
         return f"'{name}' is damaged: it is longer than its list of contents says. {_AGAIN}"
     return None
@@ -131,6 +140,29 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
         if len(_CACHE) >= _CACHE_MAX:
             _CACHE.clear()
         _CACHE[key] = reason
+    return reason
+
+
+def has_end_bytes(path: str) -> bool:
+    """A whole .safetensors file with a few bytes after its last tensor; ``open_tensors`` reads it."""
+    if not str(path).lower().endswith((".safetensors", ".sft")):
+        return False
+    try:
+        return 0 < os.path.getsize(path) - _safetensors_bytes(str(path)) <= MAX_END_BYTES
+    except (OSError, ValueError, MemoryError):
+        return False
+
+
+def damaged_denoiser_reason(path: Optional[str]) -> Optional[str]:
+    """``damaged_file_reason``, without the end bytes of a quantized file: Studio's own loader reads those."""
+    reason = damaged_file_reason(path)
+    if reason and has_end_bytes(str(path)):
+        from .diffusion_comfy_quant import scan_comfy_quant
+        try:
+            if scan_comfy_quant(str(path)) is not None:
+                return None
+        except (OSError, ValueError):
+            pass
     return reason
 
 

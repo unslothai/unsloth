@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import types
 from typing import Any, Iterable, Optional
 
 SAFETENSORS_SUFFIX = ".safetensors"
@@ -417,7 +418,7 @@ _ST_DTYPES = {
 _MAX_HEADER_BYTES = 100_000_000
 
 
-def _mapped_tensors(path: str) -> tuple:
+def _mapped_tensors(path: str, *, end_bytes: int = 0) -> tuple:
     import struct
 
     import torch
@@ -458,7 +459,7 @@ def _mapped_tensors(path: str) -> tuple:
         if start != cursor:
             raise ValueError(f"{path}: tensor {name!r} overlaps another or leaves a gap")
         cursor = end
-    if cursor != size - base:
+    if not 0 <= size - base - cursor <= end_bytes:
         raise ValueError(f"{path}: the data section does not match its header")
     storage = (
         torch.UntypedStorage.from_file(path, shared = False, nbytes = size) if size > base else None
@@ -475,6 +476,43 @@ def _mapped_tensors(path: str) -> tuple:
             raw = torch.empty(0, dtype = torch.uint8).set_(storage, offset, (end - start,))
             tensors[name] = raw.clone().view(dtype).reshape(shape)
     return dict(metadata), tensors
+
+
+class _MappedFile:
+    """The part of ``safe_open`` the loaders use, over ``_mapped_tensors``."""
+
+    def __init__(self, path: str, end_bytes: int) -> None:
+        self._metadata, self._tensors = _mapped_tensors(path, end_bytes = end_bytes)
+
+    def __enter__(self) -> "_MappedFile":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self._tensors = {}
+
+    def keys(self) -> list:
+        return list(self._tensors)
+
+    def metadata(self) -> dict:
+        return self._metadata
+
+    def get_tensor(self, name: str) -> Any:
+        return self._tensors[name]
+
+    def get_slice(self, name: str) -> Any:
+        shape = list(self._tensors[name].shape)
+        return types.SimpleNamespace(get_shape = lambda: shape)
+
+
+def open_tensors(path: str) -> Any:
+    """``safe_open`` on the CPU, also for a file with a few bytes after its last tensor, which that refuses."""
+    from .damaged_files import MAX_END_BYTES, has_end_bytes
+
+    if has_end_bytes(path):
+        return _MappedFile(path, MAX_END_BYTES)
+    from safetensors import safe_open
+
+    return safe_open(path, framework = "pt", device = "cpu")
 
 
 def load_prequant_safetensors(
