@@ -12265,6 +12265,13 @@ def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> 
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, _env_name_mark(name))
 
 
+def keep_cublas_pool_small(env: MutableMapping[str, str], lib_dir: Path) -> None:
+    """From 13.2 on, cuBLAS takes 56 MiB of the card for a pool per handle. A llama.cpp that hands each one its own
+    workspace never uses that pool."""
+    if _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], "cublasSetWorkspace_v2"):
+        env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":16:8")
+
+
 # nvcc stamps every fatbin it builds with this line.
 _CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
 
@@ -45744,6 +45751,7 @@ class LlamaCppBackend:
                 )
                 if _native_ld:
                     env["LD_LIBRARY_PATH"] = _native_ld
+            keep_cublas_pool_small(env, Path(binary_dir))
 
         return env
 
