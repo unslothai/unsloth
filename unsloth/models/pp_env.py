@@ -1203,6 +1203,10 @@ def _batch(stage, inputs):
         for k in ("attention_mask", "position_ids", "packed_seq_lengths")
         if inputs.get(k) is not None
     }
+    positions = extra.get("position_ids")
+    if torch.is_tensor(positions) and positions.dim() == 2 and len(positions) == 1 < len(input_ids):
+        # One row of positions for the whole batch: every row has these documents.
+        extra["position_ids"] = positions.expand(len(input_ids), -1)
     mask, count = (inputs.get(k) for k in _ROUTER_KEYS)
     if mask is None and count is not None:
         mask = (torch.arange(input_ids.shape[1]) < int(count))[None]

@@ -2712,8 +2712,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 i: CARD_SPEEDS[n] for i, n in enumerate((_r1[0][3], _h2[0])) if n in CARD_SPEEDS
             }
             os.environ["CUDA_VISIBLE_DEVICES"] = ""
-            B._active_gpu_visibility_mask = staticmethod(lambda: None)
-            B._visible_devices_mask = staticmethod(lambda *_: None)
+            # A profile with its own mask keeps Studio's readers: a mask they cannot read hides every card.
+            if "CUDA_VISIBLE_DEVICES" not in PROFILES[cell["profile"]].get("env", {}):
+                B._active_gpu_visibility_mask = staticmethod(lambda: None)
+                B._visible_devices_mask = staticmethod(lambda *_: None)
     else:
         NV._query_cuda_device_info = lambda *x, **k: []
         NV.get_cuda_free_mib = lambda *x, **k: []

@@ -135,7 +135,10 @@ def test_edit_only_and_reference_families_keep_their_contracts():
         "black-forest-labs/flux-3-image-klein-base",
     ):
         flux3 = detect_family(repo)
-        assert _family_workflows(flux3) == ["txt2img", "reference", "edit"]
+        workflows = _family_workflows(flux3)
+        assert workflows[:3] == ["txt2img", "reference", "edit"]
+        # The same pipeline also redraws a picture.
+        assert set(workflows[3:]) == {"img2img", "inpaint", "outpaint", "upscale"}
         c = cond.conditioning_capabilities(flux3, _family_workflows(flux3))
         assert c["unified_edit"] is True and c["localized_edit_modes"] == []
         assert c["multi_image_edit"] is False and c["max_condition_images"] == 10
