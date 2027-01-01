@@ -2,12 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 
 import { hubRepoIsGguf } from "../src/features/hub/lib/model-identifiers.ts";
-import { saysPyTorchIsMissing } from "../src/lib/full-install-prompt.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const planRefusals = await import("../src/lib/plan-refusal.ts");
+const { LoadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 
 test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => {
   const bnb = {
@@ -28,14 +32,6 @@ test("the memory line for chat models stays off picture, video and speech models
     /vramInfo=\{runsOnMediaRuntime \|\| cpuRunsHere \? null : vramInfo\}/,
   );
 });
-
-class LoadRequestError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
 
 type Hook = { request: (fallback: () => void) => Promise<void>; hostNote: string | null; plan: unknown };
 
@@ -66,8 +62,7 @@ async function askFor(reason: string | Error, answer?: object, filename?: string
       },
       "@/features/audio/api": {},
       "@/lib/diffusion-route-pick": { diffusionFileKind: () => undefined },
-      "@/lib/full-install-prompt": { saysPyTorchIsMissing },
-      "@/lib/multi-model-refusal": { LoadRequestError },
+      "@/lib/plan-refusal": planRefusals,
       "@/lib/toast": { toast: { error: (text: string) => toasts.push(text) } },
       "../stores/inventory-events": { useInventoryVersion: () => 0 },
       "../stores/hf-token-store": { useHfTokenStore: () => null },
@@ -143,9 +138,9 @@ test("a refusal that can pass, or that only the install causes, is not blamed on
 
 test("a refusal sent as an HTTP 409 has the same title, and other HTTP errors stay failed checks", async () => {
   const reason = "FP8 needs a graphics card that this PC does not have.";
-  const refused = await askFor(new LoadRequestError(reason, 409));
+  const refused = await askFor(new LoadRequestError(reason, 409, {}));
   assert.deepEqual([refused.whole, refused.toasts], [0, ["This model cannot run on this PC"]]);
-  const failed = await askFor(new LoadRequestError("Bad gateway", 502));
+  const failed = await askFor(new LoadRequestError("Bad gateway", 502, {}));
   assert.deepEqual([failed.whole, failed.toasts], [0, ["Could not check required files"]]);
 });
 
