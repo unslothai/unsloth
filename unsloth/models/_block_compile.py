@@ -4229,6 +4229,13 @@ def _pipeline_local_reason(layers, device):
     return _auto_platform_reason()
 
 
+def pipeline_pass_trains(stage, trains):
+    """The last stage announces each pass over the stages: False for one without a backward, like DPO's reference."""
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    if session is not None:
+        session["reads"] = not trains
+
+
 def _pipeline_low_memory(device):
     """The first step runs unpadded and shows its peak: a stage near its limit then refuses for all (_auto_decide's rule)."""
     try:
@@ -4596,8 +4603,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if session and session.get("reads"):
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # The reference pass launches less: only what trains decides. SFT's checkpointed layers run without gradients too.
+        # Checkpointed layers are not timed with pairs yet: then no padding for graphs either.
+        if auto["first"]() is layer:
+            _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":

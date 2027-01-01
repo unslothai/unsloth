@@ -67,10 +67,18 @@ def _scenario(
     # A pass that only reads launches less than one that trains.
     bc._auto_time = lambda call, device: (
         call(),
-        host if torch.is_grad_enabled() or checkpointed else gpu / 2,
+        gpu / 2 if reads[0] else host,
         gpu,
     )
-    step = [0]
+    step, reads = [0], [False]
+    schedule = bc.__dict__.setdefault("_schedule_step", bc.pipeline_schedule_step)
+
+    def schedule_step(stage, micro_batches):  # as the last stage announces its passes
+        reads[0] = not torch.is_grad_enabled()
+        bc.pipeline_pass_trains(stage, not reads[0])
+        return schedule(stage, micro_batches)
+
+    bc.pipeline_schedule_step = schedule_step
     torch.cuda.mem_get_info = lambda device = None: (free(step[0]) * 2**30, 80 * 2**30)
 
     def local_reason(layers, device):
@@ -170,6 +178,11 @@ def _worker(rank, port, out):
     res["near_limit"] = _scenario(bc, "near_limit", free = lambda i: 1 if rank and i else 40)
     res["window"] = _scenario(bc, "window", window = 16)
     res["evaluation"] = _scenario(bc, "evaluation", steps = 14, evaluate_after = (0, 3, 8))
+    bc._sft_rows, bc._pair_rows = lambda: False, lambda: True
+    res["pairs_checkpointed"] = _scenario(
+        bc, "pairs_checkpointed", host = 2.2e-3, reference = True, checkpointed = True
+    )
+    bc._sft_rows, bc._pair_rows = lambda: True, lambda: False
     # One stage gives its graphs up late: the other one goes on padding with it until both have voted.
     room, recheck = bc._graph_memory_ok, bc._AUTO_DDP_RECHECK
     bc._AUTO_DDP_RECHECK = 4
@@ -234,6 +247,13 @@ def test_layers_that_reentrant_checkpointing_runs_without_gradients_still_decide
     for res in ranks:
         assert res["sft_checkpointed"]["phase"] == "on", res["sft_checkpointed"]
         assert res["sft_checkpointed"]["steps"][-1] == ["graphs"], res["sft_checkpointed"]
+
+
+def test_checkpointed_pairs_are_not_padded_for_graphs_that_never_come(ranks):
+    for res in ranks:
+        pairs = res["pairs_checkpointed"]
+        assert pairs["phase"] == "off" and "checkpointed" in pairs["why"], pairs
+        assert pairs["rows"] == [100, 112] + [100] * 10, pairs
 
 
 def _trainer(name):
