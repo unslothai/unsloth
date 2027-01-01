@@ -1342,6 +1342,21 @@ def _planned_beside_graphs(
     return model, planner, graphs
 
 
+def test_a_longest_batch_that_never_fits_leaves_the_pool_to_the_ones_that_come(monkeypatch):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 12)
+    assert planner.pool_room() > 0
+    planner.sizing["target"] = (1, 4096)  # max_seq_length of a vision notebook whose rows are short
+    gib = 1 << 30
+    assert planner._terms(1, 4096)[0] > planner.sizing["usable"]
+    assert planner.pool_room() == 0
+    planner.backward_seen = True
+    model(torch.zeros(1, 16))
+    assert planner.longest_seen == (1, 16)
+    assert planner.pool_room() == float("inf")
+    graphs.driver[0] = 11 * gib
+    assert planner.pool_room() < 16
+
+
 def test_graphs_of_an_earlier_run_are_taken_off_the_plan_once(monkeypatch):
     planner = _planned_beside_graphs(monkeypatch, 14)[1]
     alone, beside = planner.count_for(1, 16), planner._count_beside(1, 16, 5 << 30)

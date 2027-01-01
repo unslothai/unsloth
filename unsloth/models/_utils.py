@@ -14584,7 +14584,7 @@ class _AutoCheckpointSkip:
         self.trainer = None
         self.oom_seen = False
         self.recompute_next = False
-        self.given_shape = self.plan_shape = None
+        self.given_shape = self.plan_shape = self.longest_seen = None
         self.whole = 1
         self.measured_cells = {}  # batch x tokens of each layer's measured call
         self.layer_rows = 1
@@ -16069,10 +16069,15 @@ class _AutoCheckpointSkip:
         s = self.sizing
         if s is None or not self.held[-1]:
             return None
-        left = s["usable"] - self._terms(*s["target"])[0] - s["optimizer"] - s["margin"]
-        left -= self._graph_bytes()[1]
+        spare = s["usable"] - s["optimizer"] - s["margin"] - self._graph_bytes()[1]
+        longest = s["target"]
+        left = spare - self._terms(*longest)[0]
+        if left <= 0 and self.longest_seen is not None:
+            # No batch of max_seq_length fits, whatever the pool holds: the longest one so far counts.
+            longest = self.longest_seen
+            left = spare - self._terms(*longest)[0]
         need = self.POOL_SHARE * self.held[-1]
-        if need * self._scale(*s["target"]) <= left:
+        if need * self._scale(*longest) <= left:
             return math.inf
         return max(0.0, left) / need * s["rows"] * s["batch"]
 
@@ -16185,6 +16190,8 @@ class _AutoCheckpointSkip:
         self.forwards += 1
         self._fit_to_peak()
         shape = self._input_shape(args, kwargs)
+        if shape is not None:
+            self.longest_seen = max(self.longest_seen or (0, 0), tuple(shape[:2]), key = math.prod)
         count = self.planned if shape is None else self.count_for(shape[0], shape[1])
         self.last_forward = (
             (self.sizing["target"] if shape is None else (shape[0], shape[1])),
