@@ -308,6 +308,11 @@ def test_strata_launches_with_the_draft_layer_and_parallel_requests_picked(
         )
         assert argv[: len(default)] == default
         assert argv[len(default) :] == ["--mtp", mtp, "--parallel", str(parallel)]
+    # DFlash2 is named by --drafting, and Strata's own MTP flags do not ride along.
+    assert _strata_argv(tmp_path, monkeypatch, system, {"mtp": "dflash2"})[len(default) :] == [
+        "--drafting",
+        "dflash2",
+    ]
 
 
 def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatch):

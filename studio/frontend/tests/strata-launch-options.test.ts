@@ -43,6 +43,10 @@ test("Strata keeps its draft layer and parallel picks, other engines drop them",
     normalizePerModelConfig({ engine: "strata", engineMtp: "sometimes" as never }).engineMtp,
     "auto",
   );
+  assert.equal(
+    normalizePerModelConfig({ engine: "strata", engineMtp: "dflash2" as const }).engineMtp,
+    "dflash2",
+  );
 });
 
 test("a Strata load sends the picks and every other engine sends the defaults", () => {

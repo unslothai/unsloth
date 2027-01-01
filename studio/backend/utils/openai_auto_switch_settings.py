@@ -389,7 +389,7 @@ def normalize_model_override(
         and 0.05 <= utilization <= 0.99
     ):
         entry["engine_gpu_memory_utilization"] = round(float(utilization), 3)
-    if payload.get("engine_mtp") in ("on", "off"):
+    if payload.get("engine_mtp") in ("on", "dflash2", "off"):
         entry["engine_mtp"] = payload["engine_mtp"]
     parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
     if parallel is not None:
