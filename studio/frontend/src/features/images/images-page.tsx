@@ -6784,8 +6784,10 @@ export function ImagesPage({
       if (h !== height) setHeight(h);
     }
 
-    const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
-    if (!submitted && runs !== count) setCount(runs);
+    const formRuns = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
+    if (!submitted && formRuns !== count) setCount(formRuns);
+    // Vary repeats the image's own recipe once, whatever the form asks for.
+    const runs = vary ? 1 : formRuns;
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
