@@ -2031,6 +2031,40 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_32gb(tmp_path, monkey
     assert run() == (False, False)
 
 
+@pytest.mark.parametrize(
+    "total, planned, kept",
+    [
+        (32607, 978, 1170),
+        (32760, 982, 1170),
+        (32760, 2006, 2194),
+        (34000, 1020, None),
+        (40536, 1024, None),
+    ],
+)
+def test_nemochonk_lends_only_with_the_reserve_of_a_32gb_card(
+    tmp_path, linux, monkeypatch, total, planned, kept
+):
+    head, floor = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", lc._LM_GROW_FLOOR_ENV
+    reads = (LEND, floor, head, "LLAMA_MTP_DRAFT_HEAD_EXTRA", *KEPT_LOGS)
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture = "nemochonk"
+    b._detected_gpu_free_mib, b._detected_gpu_total_mib = (27088,), (total,)
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._single_cuda_gpu_sm = lambda gpu: 120
+    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    cmd = [_build(tmp_path, {"libllama.so.1.1.1": reads})]
+    cmd += ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    cmd += ["--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP, *CACHE]
+    cmd += ["--parallel", "2", "-c", "487424", "--fit", "on", "--fit-target", str(planned)]
+    cmd += ["--ubatch-size", "2048", "--spec-draft-n-ubatch", "256"]
+    base = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"}
+    env = b._pin_opt_in_spawn_env(cmd, base, (0,), user_args = ()) or base
+    argv = b._cache_fit_target_spawn_argv(cmd, env, (0,), ())
+    assert argv[argv.index("--fit-target") + 1] == str(kept or planned)
+    assert (LEND in env, env.get(floor)) == ((True, "304") if kept else (False, None))
+    assert (head in env) == (kept == 1170)
+
+
 def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, monkeypatch):
     lend, floor = "LLAMA_MOE_PROMPT_LEND", "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"
     markers = ("LLAMA_KV_LEND", "KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")

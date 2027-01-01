@@ -210,6 +210,12 @@ def test_nemochonk_on_32gb_keeps_more_free(monkeypatch):
         kept = [*_cmd(kept, spec = mtp), *more]
         assert raised([*_cmd(planned, spec = mtp), *more]) == kept
         assert raised(kept) is None
+    for total in (30720, 32510, 32760, 33792):
+        for more_mib in (0, 1024, 2048):
+            planned = [*_cmd(str(int(total * 0.03) + more_mib), spec = mtp), *more]
+            kept = [*_cmd(str(1170 + more_mib), spec = mtp), *more]
+            assert raised(planned, total = (total,)) == kept
+            assert raised(kept, total = (total,)) is None
     assert raised(cmd, arch = "qwen4exp") is None
     assert raised(cmd, total = (24110,)) is None
     assert raised(cmd, total = (32110, 32110)) is None

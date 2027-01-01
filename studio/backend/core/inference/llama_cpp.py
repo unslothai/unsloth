@@ -19609,7 +19609,11 @@ def _nemochonk_card12_fit_target_argv(
 # the grow floor 328. llama.cpp counts the drafter's 728 MiB compute buffer as shared with the model's, but beside the
 # expert cache it allocates both.
 _NEMOCHONK_CARD32_FIT_TARGET_MIB = 1170
-_NEMOCHONK_CARD32_PLANNED_MIB = 978
+_NEMOCHONK_CARD32_LEAST_PLANNED_MIB = 900  # planned: 3% of the card, 921 to 1013 MiB
+
+
+def _one_32gb_card(total_mib: Optional[Sequence[int]]) -> bool:
+    return len(total_mib or ()) == 1 and 30 * 1024 <= total_mib[0] <= 33 * 1024
 
 
 def _nemochonk_card32_fit_target_argv(
@@ -19624,14 +19628,13 @@ def _nemochonk_card32_fit_target_argv(
     except ValueError:
         return None
     want = _NEMOCHONK_CARD32_FIT_TARGET_MIB
-    crashes, rest = divmod(have - _NEMOCHONK_CARD32_PLANNED_MIB, int(_GPU_OOM_HEADROOM_STEP_MIB))
-    if crashes > 0 and not rest:  # a start that ran out of memory plans with 1024 more each time
-        want += have - _NEMOCHONK_CARD32_PLANNED_MIB
+    step = int(_GPU_OOM_HEADROOM_STEP_MIB)
+    if have % step >= _NEMOCHONK_CARD32_LEAST_PLANNED_MIB:
+        want += have // step * step  # a start that ran out of memory plans with 1024 more each time
     if (
         arch not in _NEMOCHONK_ARCHS
         or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
-        or len(total_mib or ()) != 1
-        or not 30 * 1024 <= total_mib[0] <= 33 * 1024
+        or not _one_32gb_card(total_mib)
         or not 0 < have < want
         or not (env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "1" or _nemochonk_lends_32gb(cmd, env))
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
@@ -53357,6 +53360,10 @@ class LlamaCppBackend:
                 _nemochonk_lends_32gb,
                 _nemochonk_draft_head_32gb,
             )
+            rows = tuple(r for r in rows if r.when not in lent)
+        if not _one_32gb_card(getattr(self, "_detected_gpu_total_mib", None)):
+            # Larger cards with as much free memory do not get the reserve that lending was timed with.
+            lent = (_nemochonk_lends_32gb, _nemochonk_draft_head_32gb)
             rows = tuple(r for r in rows if r.when not in lent)
         if (
             rows is _PIN_OPT_INS
