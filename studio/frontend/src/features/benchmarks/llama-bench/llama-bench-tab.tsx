@@ -31,7 +31,6 @@ import {
   type ReactElement,
   useEffect,
   useMemo,
-  useState,
 } from "react";
 import { BarChart } from "../components/bar-chart";
 import {
@@ -290,7 +289,7 @@ function LlamaBenchSetup({
 function LlamaBenchRunning(): ReactElement {
   const job = useLlamaBenchStore((s) => s.job);
   const cancel = useLlamaBenchStore((s) => s.cancel);
-  const [stopping, setStopping] = useState(false);
+  const stopping = useLlamaBenchStore((s) => s.stoppingId === s.job?.id);
   // The last run's job is still there until this one's first status lands.
   const running = job?.status === "running" ? job : null;
   // Finished but still running: the server is loading chat's model back.
@@ -319,7 +318,6 @@ function LlamaBenchRunning(): ReactElement {
       onStop={
         running && !restoring
           ? () => {
-              setStopping(true);
               void cancel(running.id);
             }
           : undefined

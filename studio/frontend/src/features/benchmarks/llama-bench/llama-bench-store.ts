@@ -35,6 +35,7 @@ interface LlamaBenchState {
   /** The server's current or last run. */
   job: LlamaBenchJob | null;
   starting: boolean;
+  stoppingId: string | null;
   error: string | null;
   /** The last finished run whose outcome this browser has shown, so each is reported once. */
   reportedId: string | null;
@@ -63,6 +64,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       restores: true,
       job: null,
       starting: false,
+      stoppingId: null,
       error: null,
       reportedId: null,
       runs: [],
@@ -78,6 +80,9 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           loaded: status.model,
           restores: status.restores,
           job,
+          ...(job?.status === "running" && job.id !== get().job?.id
+            ? { error: null }
+            : {}),
         });
         // Also a run that ended while this page was closed.
         if (!job || job.status === "running" || job.id === get().reportedId)
@@ -111,7 +116,22 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         }
       },
       cancel: async (id) => {
-        await cancelLlamaBench(id).catch(() => undefined);
+        const { job, stoppingId } = get();
+        if (!benchmarkAccountActive() || job?.id !== id || job.status !== "running" || stoppingId === id)
+          return;
+        // Keep Stop disabled for this job until the server confirms it ended.
+        set({ stoppingId: id, error: null });
+        try {
+          await cancelLlamaBench(id);
+        } catch (err) {
+          const current = get().job;
+          if (!benchmarkAccountActive() || current?.id !== id || current.status !== "running")
+            return;
+          set({
+            stoppingId: null,
+            error: `Could not stop llama-bench. ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
       },
       show: (id) => set({ shownId: id }),
       remove: async (id) => {

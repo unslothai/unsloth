@@ -223,3 +223,48 @@ test("llama-bench scopes storage, dispatch and retries to the original account",
   state.setConfig({ repetitions: 8 });
   assert.equal(open().state.config.repetitions, 3);
 });
+
+for (const failure of ["HTTP", "transport"]) {
+  test(`a failed ${failure} stop can be retried once on the same running job`, async () => {
+    const modules = new URL("../src/features/benchmarks/llama-bench/", import.meta.url);
+    const stops: string[] = [];
+    const policy = {
+      benchmarkAccountActive: () => true,
+      benchmarkFetch: async (url: string, init: RequestInit) => {
+        if (url.endsWith("/status")) return Response.json({ job: RUNNING });
+        assert.equal(init.method, "DELETE");
+        stops.push(url);
+        if (stops.length === 1) {
+          if (failure === "transport") throw new TypeError("offline");
+          return Response.json({ detail: "temporarily unavailable" }, { status: 503 });
+        }
+        return Response.json({ job: RUNNING });
+      },
+    };
+    const api = loadWithStubs(new URL("llama-bench-api.ts", modules), {
+      "../lib/benchmark-account": policy,
+    });
+    const { useLlamaBenchStore: store } = loadWithStubs<typeof import("../src/features/benchmarks/llama-bench/llama-bench-store.ts")>(
+      new URL("llama-bench-store.ts", modules),
+      {
+        zustand: { create },
+        "zustand/middleware": { persist: (init: unknown) => init, createJSONStorage: () => undefined },
+        "../lib/benchmark-account": policy,
+        "./llama-bench-api": api,
+      },
+    );
+    const { refresh, cancel } = store.getState();
+    await refresh();
+    await Promise.all([cancel(RUNNING.id), cancel(RUNNING.id)]);
+    assert.equal(stops.length, 1);
+    await refresh();
+    assert.match(store.getState().error ?? "", failure === "HTTP" ? /temporarily unavailable/ : /offline/);
+    assert.equal(store.getState().stoppingId, null);
+    await cancel(RUNNING.id);
+    await refresh();
+    await cancel(RUNNING.id);
+    assert.equal(store.getState().error, null);
+    assert.equal(store.getState().stoppingId, RUNNING.id);
+    assert.deepEqual(stops, Array(2).fill("/api/benchmarks/llama-bench/run?expected_id=" + RUNNING.id));
+  });
+}

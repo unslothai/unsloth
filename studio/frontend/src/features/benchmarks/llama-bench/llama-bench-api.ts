@@ -122,9 +122,10 @@ export async function startLlamaBench(
 }
 
 export async function cancelLlamaBench(id: string): Promise<void> {
-  await benchmarkFetch(`${BASE}/run?expected_id=${encodeURIComponent(id)}`, {
+  const res = await benchmarkFetch(`${BASE}/run?expected_id=${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+  if (!res.ok) await parse(res, "Stopping llama-bench");
 }
 
 export async function listLlamaBenchRuns(
