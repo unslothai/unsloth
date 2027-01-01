@@ -1493,7 +1493,7 @@ _DECODER_CONFIG = "vae/config.json"
 
 
 def _decoder_config_first(snapshot_download, files: list[str]):
-    """Studio builds the decoder's GPU kernels beside the download once this file is here; it comes near the end."""
+    """Fetch the decoder config first so Studio can build its GPU kernels during the download."""
     if _DECODER_CONFIG not in files:
         return snapshot_download
 
@@ -1507,13 +1507,13 @@ def _decoder_config_first(snapshot_download, files: list[str]):
                     revision = kwargs["revision"],
                     token = kwargs.get("token"),
                 )
-            except Exception:  # noqa: BLE001 - the whole download fetches it again and reports
+            except Exception:  # noqa: BLE001 - the download fetches it again and reports
                 pass
 
         early = threading.Thread(target = fetch, name = "decoder-config-first", daemon = True)
         early.start()
         path = snapshot_download(**kwargs)
-        early.join(5)  # a stopped or failed download does not wait for it
+        early.join(5)
         return path
 
     return transfer

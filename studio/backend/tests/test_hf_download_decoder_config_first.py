@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A picture model's decoder config arrives with the first files, so the decoder's kernels build beside the rest."""
-
 import json
 import os
 import subprocess
@@ -28,8 +26,6 @@ def _model(config = True):
 
 
 class _InOrder(dict):
-    """The server counts each file it sends here: keep the order too."""
-
     def __init__(self):
         super().__init__()
         self.order = []
