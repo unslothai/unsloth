@@ -201,7 +201,10 @@ def _install_lightweight_backend_stubs(monkeypatch):
         utils_model_config,
     )
     utils_checkpoints = types.ModuleType("utils.models.checkpoints")
-    utils_checkpoints.TRAINING_PRECISION_KEYS = ()
+    utils_checkpoints.TRAINING_PRECISION_KEYS = (
+        "unsloth_training_method",
+        "unsloth_load_in_4bit",
+    )
     utils_checkpoints.with_run_precision = lambda _folder, config: config
     monkeypatch.setitem(sys.modules, "utils.models.checkpoints", utils_checkpoints)
 
