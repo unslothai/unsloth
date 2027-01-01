@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""How a torchao export loads its 16-bit copy: the class of a text model, and one place for all layers without a card."""
-
 from types import SimpleNamespace
 
 import pytest
