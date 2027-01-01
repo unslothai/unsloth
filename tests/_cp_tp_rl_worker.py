@@ -155,6 +155,10 @@ if config_aux is not None:
     model.config.router_aux_loss_coef = model.router_aux_loss_coef = config_aux
 if vlm:
     assert type(model).__name__.endswith("ForConditionalGeneration"), type(model)
+if full:
+    for name, p in model.named_parameters():
+        if any(part in name for part in ("vision", "visual", "audio")):
+            p.requires_grad_(False)
 if not full:
     targets = "q_proj k_proj v_proj o_proj gate_proj up_proj down_proj".split()
     if arch == "Phi3":
