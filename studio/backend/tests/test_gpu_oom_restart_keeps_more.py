@@ -319,3 +319,21 @@ def test_a_whole_model_moves_to_ram_instead_of_starting_as_it_crashed(tmp_path):
     # The context gives way before the chats: the restart that crashed the same way again had three.
     row = next(row for cell, (row, *_rest) in rows.items() if cell.endswith("|19700"))
     assert [H.flag(argv, "--parallel") for argv, _env in row["restarts"]] == ["3", "2"]
+
+
+def test_the_projector_goes_to_ram_before_layers_of_a_dense_model(tmp_path):
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
+    profiles = {"20050": {**card, "free_mib": 20_050, "gpu_oom_restarts": 2}}
+    cell = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|20050"
+    (rows,) = H.plan_variants(
+        tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    row = rows[cell][0]
+    assert row["error"] is None
+    (crashed, _), (again, _) = row["restarts"]
+    # The same chats with 8 bits crashed with the projector on the card.
+    assert "--no-mmproj-offload" not in crashed
+    assert "--no-mmproj-offload" in again
+    assert (H.flag(again, "-ngl"), H.flag(again, "--fit")) == ("-1", "off")
+    assert int(H.flag(again, "-c")) > 100_000
+    assert H.flag(again, "--cache-type-k") is None

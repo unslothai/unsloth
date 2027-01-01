@@ -58675,9 +58675,9 @@ class LlamaCppBackend:
                             return 0
                         return found
 
-                    _mm_budgeted_gpus = [
-                        (_idx, _free) for _idx, _free in gpus if total_by_idx.get(_idx, 0) > 0
-                    ]
+                    _mm_budgeted_gpus = _less_oom_reserve(
+                        [(_idx, _free) for _idx, _free in gpus if total_by_idx.get(_idx, 0) > 0]
+                    )
                     _discrete_vram = bool(_mm_budgeted_gpus)
                     if (
                         effective_is_vision
