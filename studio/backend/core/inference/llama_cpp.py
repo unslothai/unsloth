@@ -61346,6 +61346,7 @@ class LlamaCppBackend:
                             and _apple_wired
                             and _auto_ckpt_count()
                             and cache_ram is None
+                            and not _extra_args_set_any_flag(extra_args, _CACHE_RAM_FLAGS)
                             and server_caps.get("supports_cache_ram")
                             and server_caps.get("supports_fit_target")
                             and not _flat_mtp_reserve

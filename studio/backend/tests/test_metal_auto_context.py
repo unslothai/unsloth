@@ -234,6 +234,7 @@ def _launch_beside_little_memory(
     pressure = 1,
     launches = None,
     starts = None,
+    extra_args = None,
 ):
     from utils.hardware import hardware
 
@@ -275,6 +276,7 @@ def _launch_beside_little_memory(
         weights_bytes = 11312 << 20,
         kv_per_token = 1024,
         launches = launches,
+        extra_args = extra_args,
     )
 
 
@@ -286,6 +288,18 @@ def test_real_launch_respects_typed_context(tmp_path, monkeypatch, typed, enable
     monkeypatch.setattr(L, "_METAL_CONTEXT", enabled)
     launch = _launch_beside_little_memory(tmp_path, monkeypatch, typed)
     assert guard._ctx_values(launch["cmd"])[-1] == str(expected)
+
+
+@pytest.mark.parametrize(
+    "typed, longer",
+    [(["--metrics"], True), (["--cache-ram", "8192"], False), (["--cache-ram=8192"], False)],
+)
+def test_a_typed_size_for_saved_chats_keeps_todays_plan(tmp_path, monkeypatch, typed, longer):
+    plan = L._MetalContext(8192, 1, False, 2, 256)
+    monkeypatch.setattr(L, "_metal_short_context", lambda *a, **k: plan)
+    cmd = _launch_beside_little_memory(tmp_path, monkeypatch, 0, extra_args = typed)["cmd"]
+    size = L._last_flag_value(cmd, L._CACHE_RAM_FLAGS)
+    assert (guard._ctx_values(cmd)[-1], size) == (("8192", "256") if longer else ("2048", "8192"))
 
 
 @pytest.mark.parametrize("pressure", [1, 4])
