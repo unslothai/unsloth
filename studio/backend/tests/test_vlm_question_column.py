@@ -7,7 +7,11 @@ from PIL import Image
 
 from hub.utils.dataset_format import check_dataset_format
 from utils.datasets import format_and_template_dataset, llm_assist
-from utils.datasets.format_detection import detect_video_structure, detect_vlm_dataset_structure
+from utils.datasets.format_detection import (
+    detect_custom_format_heuristic,
+    detect_video_structure,
+    detect_vlm_dataset_structure,
+)
 
 HELPER_SENTENCE = "Solve the math problem shown in the image."
 GENERIC_SENTENCE = "Describe this image in detail."
@@ -230,6 +234,10 @@ def test_the_answer_of_a_question_is_trained_not_the_longer_caption(question, an
         {"question": _QUESTIONS, "label": [0, 1]},
         {"question": _QUESTIONS, "wrong_answer": ["1", "8"]},
         {"question": _QUESTIONS, "num_answers": [1, 8]},
+        {"prompt": _QUESTIONS, "output": ["out/1.png", "out/2.png"]},
+        {"question": _QUESTIONS, "choices": [["red", "blue"]] * 2, "answer": [1, 0]},
+        {"question": _QUESTIONS, "choices": [["red", "blue"]] * 2, "answer": ["B", "A"]},
+        {"question": _QUESTIONS, "option_a": ["x"] * 2, "option_b": ["y"] * 2, "answer": ["B"] * 2},
     ],
 )
 def test_a_caption_stays_the_target_without_a_question_and_its_answer(rows):
@@ -267,6 +275,7 @@ def test_two_long_texts_have_one_winner():
         ({"query": "How many?", "label": "8", "caption": "Two dogs run."}, "label"),
         ({"question": "How many?", "caption": "Two dogs run."}, "caption"),
         ({"response": "8", "caption": "Two dogs run."}, "caption"),
+        ({"prompt": "Make it run.", "output": "out.mp4", "caption": "Two dogs run."}, "caption"),
         # A video conversion writes a list as it is, so it is no answer.
         ({"question": "How many?", "answers": ["8"], "caption": "Two dogs run."}, "caption"),
     ],
@@ -279,12 +288,29 @@ def test_a_video_question_is_trained_on_its_answer(row, target):
     )
 
 
-def test_a_csv_answer_of_digits_is_trained(tmp_path):
+@pytest.mark.parametrize("media", ["https://example.com/a.png", "clip.mp4"])
+@pytest.mark.parametrize(
+    "column, cell, target", [("answer", "8", "answer"), ("label", "1", "caption")]
+)
+def test_a_csv_number_is_an_answer_but_a_class_in_label(tmp_path, media, column, cell, target):
     from hub.services.datasets.local import _load_local_preview_slice
 
     path = tmp_path / "vqa.csv"
-    path.write_text(
-        "image,question,answer,caption\nhttps://example.com/a.png,How many?,8,Two dogs\n"
-    )
+    path.write_text(f"media,question,{column},caption\n{media},How many?,{cell},Two dogs\n")
     preview, _ = _load_local_preview_slice(dataset_path = path, train_split = "train", preview_size = 10)
-    assert detect_vlm_dataset_structure(preview)["text_column"] == "answer"
+    assert detect_vlm_dataset_structure(preview)["text_column"] == target
+
+
+def test_an_option_shown_in_the_question_is_an_answer():
+    shown = [f"{question} A. red B. blue" for question in _QUESTIONS]
+    for question, answer in ((shown, ["B", "A"]), (_QUESTIONS, ["blue", "red"])):
+        rows = {"question": question, "choices": [["red", "blue"]] * 2, "answer": answer}
+        found = detect_vlm_dataset_structure(_pictures({**rows, "caption": _CAPTIONS}))
+        assert found["text_column"] == "answer"
+
+
+def test_a_class_answer_does_not_replace_its_explanation():
+    rows = {"question": _QUESTIONS, "answer": [0, 1], "explanation": _CAPTIONS}
+    names = ClassLabel(names = ["no", "yes"])
+    mapping = detect_custom_format_heuristic(Dataset.from_dict(rows).cast_column("answer", names))
+    assert mapping == {"question": "user", "explanation": "assistant"}

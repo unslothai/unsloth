@@ -104,6 +104,20 @@ _ASSISTANT_LEFTOVER_CASES = [
         {"problem": _MID, "solution": _LONG, "answer": "8"},
         {"problem": "user", "solution": "assistant"},
     ),
+    *(
+        (
+            {"question": _MID, column: cell, "explanation": _LONG},
+            {"question": "user", "explanation": "assistant"},
+        )
+        for column, cell in [
+            ("answer_idx", 3),
+            ("answer_type", "multiple"),
+            ("has_answer", True),
+            ("response_time", 1.5),
+            ("output_tokens", 120),
+            ("answers", []),
+        ]
+    ),
     (
         # Without its options the letter says nothing.
         {"question": _MID, "option_a": "x", "option_b": "y", "answer": "B", "explanation": _LONG},
