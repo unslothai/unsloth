@@ -6567,7 +6567,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_cache_of_its_side,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_cache_of_its_side(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -28850,6 +28856,7 @@ async def _generate_tts_wav(
         from core.inference.chat_template_helpers import tts_voice_options
 
         _apply_builtin_voice(payload, voice, tts_voice_options(audio_type))
+        base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         gen = lambda: llama_backend.generate_audio_response(
             text = text,
             audio_type = llama_backend._audio_type,
@@ -28867,6 +28874,7 @@ async def _generate_tts_wav(
             cancel_event = _audio_cancel,
             stats_holder = stats_holder,
             audio_options = payload.audio_options,
+            **base_fields,
         )
     else:
         backend = await asyncio.to_thread(get_inference_backend)
@@ -40414,6 +40422,7 @@ async def produce_openai_chat_completions(
     normalized_stop = _normalize_stop_sequences(payload.stop)
 
     if using_gguf:
+        gguf_base_fields = _gguf_base_model_fields(payload.use_adapter, llama_backend)
         if "audio" in (payload.modalities or ()):
             raise HTTPException(status_code = 400, detail = "The loaded model cannot answer in speech.")
         # Never expose the absolute .gguf path.
@@ -41679,6 +41688,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **gguf_base_fields,
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -42656,6 +42666,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **gguf_base_fields,
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -48220,6 +48231,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         from routes.managed_engine_chat import managed_engine_completions
         return await managed_engine_completions(request, current_subject, engine_backend, body)
     _raise_ignored_completions_params(body)
+    body.update(_gguf_base_model_fields(body.get("use_adapter"), llama_backend))
 
     # No claim here: middleware claims on 2xx, and llama-server may still reject a valid body.
 
@@ -58172,6 +58184,14 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(use_adapter, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    try:
+        return base_model_fields(llama_backend, use_adapter)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from exc
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -58234,6 +58254,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    body.update(_gguf_base_model_fields(getattr(payload, "use_adapter", None), llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True
