@@ -7517,12 +7517,19 @@ class _SmallMmprojPlan(Exception):
         on: bool = True,
         in_ram: bool = False,
         cache_mib: int = 0,
+        gain: bool = False,
     ):
         super().__init__(today)
         self.today = today
         self.on = on
         self.in_ram = in_ram
         self.cache_mib = cache_mib
+        self.gain = gain
+
+    @property
+    def holds_gain(self) -> bool:
+        """The longer context of the measured drafter reserve must not be why 16-bit K/V is given up, so it comes after."""
+        return self.on and self.today.full_kv and not (self.in_ram or self.gain)
 
     @property
     def keeps_full_kv(self) -> bool:
@@ -7546,6 +7553,7 @@ class _SmallMmprojPlan(Exception):
         plan: _one_card.Plan,
         chat_tokens: Optional[int],
         cache_mib: int = 0,
+        gain_held: bool = False,
     ) -> None:
         # Settings the first look knows nothing of change the context too, so the finished plans are compared.
         if self.on and not (
@@ -7560,6 +7568,8 @@ class _SmallMmprojPlan(Exception):
             )
         ):
             raise _SmallMmprojPlan(self.today, on = False)
+        if gain_held:
+            raise _SmallMmprojPlan(self.today, cache_mib = self.cache_mib, gain = True)
 
 
 _SMALL_MMPROJ_PLAN = threading.local()
@@ -58077,7 +58087,7 @@ class LlamaCppBackend:
                 _gemma_resident_draft_ub = None
                 _gemma_ctx_before = 0
                 _gemma26_16gb_shared = False
-                _draft_graph_gate = {"on": False, "spare": 0}
+                _draft_graph_gate = {"on": False, "spare": 0, "held": False}
                 _gemma_mtp_dropped_for_cache = False
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
@@ -59691,7 +59701,7 @@ class LlamaCppBackend:
 
                     _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
                     # Off while Auto decides the drafter, its slots, the projector and the n-gram chain.
-                    _draft_graph_gate = {"on": False, "spare": 0}
+                    _draft_graph_gate = {"on": False, "spare": 0, "held": False}
 
                     def _draft_graph_measured_here(weights: int) -> bool:
                         low, high = _DRAFT_GRAPH_FREE_MIB
@@ -59715,8 +59725,12 @@ class LlamaCppBackend:
                             (self._architecture, backend), (0, 0, ())
                         )
                         if backend == "rocm":
-                            return self._radeon_cards_are([card], chips)
-                        return self._single_cuda_gpu_sm(card) in chips
+                            measured = self._radeon_cards_are([card], chips)
+                        else:
+                            measured = self._single_cuda_gpu_sm(card) in chips
+                        if measured and _small_mmproj_plan is not None:
+                            _draft_graph_gate["held"] = _small_mmproj_plan.holds_gain
+                        return measured and not _draft_graph_gate["held"]
 
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
@@ -72009,7 +72023,12 @@ class LlamaCppBackend:
                     ):
                         raise _WholeCardPlan(_this_plan)
                     if _small_mmproj_plan is not None:
-                        _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens, _cache_mib)
+                        _small_mmproj_plan.settle(
+                            _this_plan,
+                            intent.open_chat_tokens,
+                            _cache_mib,
+                            gain_held = _draft_graph_gate["held"],
+                        )
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(
                             _this_plan,
