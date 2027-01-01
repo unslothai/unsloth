@@ -8,6 +8,7 @@ from core.inference import llama_cpp as lc
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _launch_plan_harness as H  # noqa: E402
+from _sparse_file import extend_sparse  # noqa: E402
 
 MIB = 1024 * 1024
 FLAT = lc.LlamaCppBackend._MTP_DRAFT_COMPUTE_BYTES
@@ -151,3 +152,33 @@ def test_the_freed_memory_never_costs_context(tmp_path):
         assert ctx == before if name == "typed" else ctx > before, name
     typed = [[Path(x).name for x in rows[ids["typed"]][2]] for rows in (new, old)]
     assert typed[0] == typed[1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_gets_a_longer_context_on_the_measured_cards_only(tmp_path):
+    H.materialize(str(tmp_path / "models"))
+    # The headers of UD-Q4_K_XL with the size of UD-IQ2_XXS.
+    first = next((tmp_path / "models").rglob("NemoChonk*-00001-of-00002.gguf"))
+    second = first.with_name(first.name.replace("00001-of", "00002-of"))
+    with open(first, "r+b") as f:
+        extend_sparse(f, 25_520 * MIB - second.stat().st_size)
+    nemo = "{}-linux|nemochonk_95b_a7b_q4kxl|v32|g5|r64|{}"
+    cards = {
+        "rtx5090": ("cuda", {"total_mib": 32607, "free_mib": 32000}),
+        "rtx5090_q8": ("cuda", {"total_mib": 32607, "free_mib": 32000, "kv": "q8_0"}),
+        "r9700": ("rocm", {"rocm_torch": "gfx1201", "total_mib": 32624, "free_mib": 32400}),
+        "w6800": ("rocm", {"rocm_torch": "gfx1030", "total_mib": 32752, "free_mib": 32400}),
+    }
+    ids = {n: nemo.format(backend, n) for n, (backend, _) in cards.items()}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
+        profiles = {n: {"width": 16, **p} for n, (_, p) in cards.items()},
+    )
+    for name, cid in ids.items():
+        after, before = new[cid][0]["argv"], old[cid][0]["argv"]
+        ctx, ctx_before = (int(H.flag(a, "-c")) for a in (after, before))
+        assert ctx == ctx_before if name == "w6800" else ctx > 1.05 * ctx_before, name
+        for same in ("-np", "--spec-type", "--mmproj", "--fit"):
+            assert H.flag(after, same) == H.flag(before, same), (name, same)
