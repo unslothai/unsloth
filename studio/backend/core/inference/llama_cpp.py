@@ -8358,6 +8358,9 @@ def launch_set_by_hand(
         or (_canonicalize_spec_mode(intent.speculative_type) or "auto") != "auto"
         or any(value is not None and value != own.get(name) for name, value in settings.items())
         or args_set_a_launch(intent.extra_args)
+        # Settings of Studio, for every model.
+        or any(_model_memory_settings_or_none() or ())
+        or _active_vram_fraction() != _CTX_FIT_VRAM_FRACTION
         or any(_plans_a_launch(name) for name in env if name not in beside)
     )
 
@@ -8366,6 +8369,7 @@ def launch_set_by_hand(
 def _plans_a_launch(variable: str) -> bool:
     return variable not in _VARIABLES_BESIDE_A_PLAN and (
         variable.startswith(("LLAMA_", "GGML_", "UNSLOTH_MOE_", "UNSLOTH_KV_"))
+        or variable == "UNSLOTH_CPU_THREADS"
         or any(variable == row.switch for row in _PIN_OPT_INS)
     )
 

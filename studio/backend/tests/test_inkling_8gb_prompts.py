@@ -76,6 +76,8 @@ SAME = {
     "set_mmap": ("cuda-linux|" + Q3, _card(load_mode = "mmap")),
     "set_mlock": ("cuda-linux|" + Q3, _rtx3070(load_mode = "mlock")),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
+    "set_no_ram_reserve": ("cuda-linux|" + Q3, _card(no_ram_reserve = True)),
+    "set_keep_resident": ("cuda-linux|" + Q3, _card(keep_resident = True)),
     "set_cache_ram": ("cuda-linux|" + Q3, _card(cache_ram = 4096)),
     **{
         f"set_drafter_{spec}": ("cuda-linux|" + Q3, _card(spec = spec))
@@ -120,6 +122,8 @@ SAME = {
             ("LLAMA_ARG_CTX_CHECKPOINTS", "8"),
             ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "300"),
             ("GGML_CUDA_GRAPH_RESERVE_MIB", "512"),
+            ("UNSLOTH_CPU_THREADS", "4"),
+            ("UNSLOTH_VRAM_FRACTION", "0.94"),
         )
     },
 }
