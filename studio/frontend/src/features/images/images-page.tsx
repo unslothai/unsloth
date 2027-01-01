@@ -2935,22 +2935,25 @@ export function ImagesPage({
   const bakedLorasOnLoad = useRef(false);
   useEffect(() => {
     setLoraCatalogFamily(undefined);
-    if (!loraCapable) {
-      // Keep the selection: it may have just been restored.
-      setAvailableLoras([]);
-      return;
-    }
     const fam = status?.family ?? null;
     const prev = prevLoraFamilyRef.current;
     const held = heldLoraRecipe.current;
-    heldLoraRecipe.current = null;
-    if (prev != null && prev !== fam) {
-      setLoras([]);
-      if (held) {
-        setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
-        setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
-      }
+    const otherFamily = prev != null && prev !== fam;
+    const useModelRecipe = () => {
+      heldLoraRecipe.current = null;
+      if (!otherFamily || !held) return;
+      setSteps((cur) => (cur === held.preset.steps ? held.model.steps : cur));
+      setGuidance((cur) => (cur === held.preset.guidance ? held.model.guidance : cur));
+    };
+    if (!loraCapable) {
+      // Keep the selection: it may have just been restored.
+      setAvailableLoras([]);
+      // The old LoRA's few steps do not fit a model that takes no LoRA.
+      if (fam != null && otherFamily) useModelRecipe();
+      return;
     }
+    useModelRecipe();
+    if (otherFamily) setLoras([]);
     prevLoraFamilyRef.current = fam;
     const deploy = pendingDeploy.current;
     if (deploy) {

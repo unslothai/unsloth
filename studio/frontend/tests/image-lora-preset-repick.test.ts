@@ -58,3 +58,14 @@ test("applyImageModelDefaults applies the LoRA-aware recipe, and a family change
   assert.match(body, /revert\.appliedSteps = applied\.steps;/);
   assert.match(page, /setSteps\(\(cur\) => \(cur === held\.preset\.steps \? held\.model\.steps : cur\)\);/);
 });
+
+test("a model that takes no LoRA gets its own recipe back, not the steps of the LoRA chosen before", async () => {
+  const page = await readSrcAsync("features/images/images-page.tsx");
+  const start = page.indexOf("const prevLoraFamilyRef = useRef");
+  const body = page.slice(start, page.indexOf("prevLoraFamilyRef.current = fam;", start));
+  const incapable = body.slice(body.indexOf("if (!loraCapable) {"));
+  assert.match(
+    incapable.slice(0, incapable.indexOf("return;")),
+    /if \(fam != null && otherFamily\) useModelRecipe\(\);/,
+  );
+});
