@@ -1150,6 +1150,13 @@ export const de = {
       "Ein anderes Unsloth-Modell, zum Beispiel das Sprachmodell für die Spracheingabe, nutzt den Speicher der Grafikkarte. Entlade es oder lasse es auf der CPU laufen und lade danach das Chat-Modell neu.",
     reloadDescription:
       "Der Speicher der Grafikkarte ist wieder frei, aber ein Teil des Modells liegt noch im Arbeitsspeicher. Lade das Modell neu, um wieder die volle Geschwindigkeit zu bekommen.",
+    pictureTitle: "Bilder sind gerade langsam",
+    pictureDescription:
+      "Ein anderes Programm nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Schließe es, dann geht das nächste Bild wieder schnell.",
+    pictureOwnDescription:
+      "Ein anderes Unsloth-Modell nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Entlade es, dann geht das nächste Bild wieder schnell.",
+    pictureNoRoomDescription:
+      "Der Teil dieses Modells, der Bilder liest, passt neben dem Modell nicht auf die Grafikkarte: Es fehlen {mib} MiB. Stattdessen liest der Prozessor die Bilder.",
   },
   // The chat header's "…" menu.
   chatMenu: {
