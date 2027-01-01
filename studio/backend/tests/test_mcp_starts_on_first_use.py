@@ -239,3 +239,24 @@ def test_compact_mcp_notes_do_not_discard_complete_notes_to_make_an_excerpt(monk
     ]
 
     assert tools.mcp_server_notes(specs, compact = True).splitlines()[1:] == [prefix + text]
+
+
+def _notes(monkeypatch, texts):
+    monkeypatch.setattr(tools, "current_account_id", lambda: "a")
+    monkeypatch.setattr(
+        tools, "_MCP_SERVER_NOTES", {("a", name): (name, text) for name, text in texts.items()}
+    )
+    specs = [{"function": {"name": f"mcp__{name}__read"}} for name in texts]
+    return tools.mcp_server_notes(specs, compact = True).splitlines()[1:]
+
+
+def test_every_oversized_mcp_note_gets_a_share_of_the_budget(monkeypatch):
+    notes = _notes(monkeypatch, {"one": "x" * 1300, "two": "y" * 2000, "three": "z" * 1201})
+    assert [note.split(":")[0] for note in notes] == ["- one", "- two", "- three"]
+    assert all(note.endswith(" [cut]") and len(note) >= 390 for note in notes)
+    assert sum(map(len, notes)) <= tools.COMPACT_MCP_NOTES_CHARS
+
+
+def test_mcp_notes_skip_an_excerpt_too_short_to_help(monkeypatch):
+    fits = "a" * (tools.COMPACT_MCP_NOTES_CHARS - 50)
+    assert _notes(monkeypatch, {"long": "x" * 1300, "fits": fits}) == [f"- fits: {fits}"]

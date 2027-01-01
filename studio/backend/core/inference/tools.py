@@ -16548,6 +16548,9 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
 
 MAX_MCP_NOTES_CHARS = 6000
 COMPACT_MCP_NOTES_CHARS = 1200
+# A shorter piece of a note tells the model nothing.
+MIN_MCP_NOTE_EXCERPT_CHARS = 80
+_CUT_MARK = " [cut]"
 
 
 _MCP_SERVER_NOTES: dict[tuple, tuple[str, str]] = {}
@@ -16583,13 +16586,11 @@ def mcp_server_notes(tools, *, compact: bool = False) -> str:
             room -= len(note)
         else:
             oversized.append((prefix, text))
-    # Keep the complete notes that fit, then use leftover room for one marked excerpt.
-    marker = " [cut]"
-    for prefix, text in oversized:
-        limit = room - len(prefix) - len(marker)
-        if limit > 0:
-            notes.append(prefix + text[:limit].rstrip() + marker)
-            break
+    for left, (prefix, text) in zip(range(len(oversized), 0, -1), oversized):
+        limit = room // left - len(prefix) - len(_CUT_MARK)
+        if limit >= MIN_MCP_NOTE_EXCERPT_CHARS:
+            notes.append(prefix + text[:limit].rstrip() + _CUT_MARK)
+            room -= len(notes[-1])
     if not notes:
         return ""
     return (
