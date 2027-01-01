@@ -197,6 +197,7 @@ def saving(monkeypatch, tmp_path):
         is_lora_server = lambda save_method: save_method == "lora_server",
         lora_relative_to_original_base = lambda model: contextlib.nullcontext(),
         _unmerge_flags_on_error = lambda streamed: contextlib.nullcontext(),
+        _replaces_the_other_layout = lambda folder, variant = None: contextlib.nullcontext(),
         _zoo_merges_a_subfolder = lambda resolver: contextlib.nullcontext(),
         nullcontext = contextlib.nullcontext,
         ExitStack = contextlib.ExitStack,

@@ -48,6 +48,7 @@ import tempfile
 import gc
 import time
 import contextvars
+import errno
 import copy
 import functools
 from transformers.models.llama.modeling_llama import logger
@@ -2628,7 +2629,7 @@ def unsloth_save_model(
                 repo_id = new_save_directory,
                 repo_type = "model",
                 commit_message = "(Trained with Unsloth)",
-                ignore_patterns = "*.md",
+                ignore_patterns = ["*.md", f"{_WEIGHTS_BEFORE}/*"],
             )
         else:
             with _internal_mtp_save():
@@ -6806,7 +6807,12 @@ def unsloth_save_pretrained_gguf(
                         if quantized_format is not None or bnb_weights or torchao_weights
                         else nullcontext()
                     )
-                    with _internal_mtp_save(), _gguf_dense_load_saveable(self), _dense:
+                    with (
+                        _internal_mtp_save(),
+                        _gguf_dense_load_saveable(self),
+                        _dense,
+                        _replaces_the_other_layout(save_directory),
+                    ):
                         self.save_pretrained(save_directory, state_dict = state_dict)
                     _stitch_mtp_head(self, save_directory)
                     if tokenizer is not None:
@@ -10061,6 +10067,64 @@ def _restamp_index_total_size(save_directory, variant = None):
             f.write(json.dumps(index, indent = 2, sort_keys = True) + "\n")
 
 
+_WEIGHTS_BEFORE = "weights_before_this_save"
+
+
+@contextmanager
+def _replaces_the_other_layout(save_directory, variant = None):
+    """Moves aside old files a loader would read before this save's; never deletes them, they can be the user's."""
+    directory, infix = os.fspath(save_directory), f".{variant}" if variant else ""
+    safe = (f"model{infix}.safetensors", f"model.safetensors.index{infix}.json")
+    pickled = (f"pytorch_model{infix}.bin", f"pytorch_model.bin.index{infix}.json")
+    shard = re.compile(rf"model{re.escape(infix)}-\d{{5}}-of-\d{{5}}\.safetensors")
+
+    def stamps():
+        found = {}
+        for name in os.listdir(directory) if os.path.isdir(directory) else ():
+            if name not in safe + pickled and not shard.fullmatch(name):
+                continue
+            try:
+                stat = os.stat(os.path.join(directory, name))
+            except OSError:
+                continue
+            found[name] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        return found
+
+    before = stamps()
+    yield
+    after = stamps()
+    new = {name for name in after if after[name] != before.get(name)}
+    written = new.intersection(safe + pickled)
+    if len(written) != 1:
+        return
+    if written.issubset(safe):
+        others = [name for name in safe if name in after.keys() - new]
+    else:  # some readers take every safetensors file of a folder
+        others = sorted(after.keys() - new)
+    if not others:
+        return
+    target = os.path.join(directory, _WEIGHTS_BEFORE)
+    for name in others:
+        try:
+            os.makedirs(target, exist_ok = True)
+            try:
+                os.replace(os.path.join(directory, name), os.path.join(target, name))
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                shutil.move(os.path.join(directory, name), os.path.join(target, name))
+        except OSError as error:
+            logger.warning(
+                f"Unsloth: {os.path.join(directory, name)} from before this save could not be moved ({error}). Delete "
+                "it, or Transformers may load it instead of this save."
+            )
+            return
+    print(
+        f"Unsloth: {directory} held {', '.join(others)} from before this save, which a loader could take instead of it. "
+        f"Moved to {target}, which can be deleted."
+    )
+
+
 @contextmanager
 def _unmerge_flags_on_error(streamed):
     try:
@@ -10398,7 +10462,10 @@ def unsloth_generic_save(
 
         print(f"Unsloth: Saving full fine-tuned model to '{save_directory}' ...")
         with _internal_mtp_save(), _gguf_dense_load_saveable(model), _dense:
-            with _cast_shards if _cast_shards is not None else nullcontext():
+            with (
+                _cast_shards if _cast_shards is not None else nullcontext(),
+                _replaces_the_other_layout(save_directory, variant),
+            ):
                 model.save_pretrained(save_directory, **_save_kwargs)
             if _cast_shards is not None and not _cast_shards.engaged:
                 # This transformers wrote through another function, uncast: write it again eagerly.
@@ -10412,7 +10479,8 @@ def unsloth_generic_save(
                     _save_kwargs["state_dict"] = _cast_state_dict_16bit(
                         model, _uncast_state_dict, _target_dtype
                     )
-                model.save_pretrained(save_directory, **_save_kwargs)
+                with _replaces_the_other_layout(save_directory, variant):
+                    model.save_pretrained(save_directory, **_save_kwargs)
             elif _cast_shards is not None:
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None
@@ -11328,7 +11396,8 @@ def _unsloth_save_torchao_with_attached_config(
         if push_to_hub:
             _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
-            model.save_pretrained(save_directory, safe_serialization = safe_serialization)
+            with _replaces_the_other_layout(save_directory):
+                model.save_pretrained(save_directory, safe_serialization = safe_serialization)
             tokenizer.save_pretrained(save_directory)
 
 
@@ -11582,11 +11651,32 @@ def _reload_classes(model, tokenizer, auto_model, auto_processor):
     import transformers
 
     name = _classifier_auto_class(model)
-    if name is None:
+    config, causal = type(getattr(model, "config", None)), transformers.AutoModelForCausalLM
+    if name is not None:
+        auto_model = getattr(transformers, name)
+    # A model only the text class knows although its config has a vision part, as DeepSeek-V4.1's.
+    elif (
+        auto_model is not causal
+        and config not in getattr(auto_model, "_model_mapping", (config,))
+        and config in causal._model_mapping
+    ):
+        auto_model = causal
+    else:
         return auto_model, auto_processor
     if not isinstance(tokenizer, ProcessorMixin):
         auto_processor = transformers.AutoTokenizer
-    return getattr(transformers, name), auto_processor
+    return auto_model, auto_processor
+
+
+def _torchao_reload_device_map():
+    """Without a card, "auto" reads as offloading, so Transformers moves each layer to a card to quantize it."""
+    # torch.accelerator last: in torch 2.6 asking it starts CUDA.
+    backends = (
+        torch.cuda,
+        torch.backends.mps,
+        *(getattr(torch, x, None) for x in ("xpu", "accelerator")),
+    )
+    return "auto" if any(x is not None and x.is_available() for x in backends) else "cpu"
 
 
 def _torchao_reload_config(model, quant_type):
@@ -11705,7 +11795,7 @@ def _unsloth_save_torchao_with_given_config(
             with sync_load_when_quantizing(quantization_config, None):
                 quantized_model = auto_model.from_pretrained(
                     staging,
-                    device_map = "auto",
+                    device_map = _torchao_reload_device_map(),
                     quantization_config = quantization_config,
                     **kwargs,
                 )
@@ -11721,9 +11811,10 @@ def _unsloth_save_torchao_with_given_config(
                     quantized_model, tokenizer, torchao_save_directory, token, private
                 )
             else:
-                quantized_model.save_pretrained(
-                    torchao_save_directory, safe_serialization = safe_serialization
-                )
+                with _replaces_the_other_layout(torchao_save_directory):
+                    quantized_model.save_pretrained(
+                        torchao_save_directory, safe_serialization = safe_serialization
+                    )
                 tokenizer.save_pretrained(torchao_save_directory, token = token)
 
         finally:
@@ -12595,14 +12686,13 @@ def _unsloth_save_torchao(
         model_restore = _offload_model_for_quantize_subprocess(model)
         _collect_garbage(after = clean_gpu_cache)
 
-        # device_map="auto" falls back to CPU, so this needs no GPU.
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
         _reload_qconfig = _torchao_reload_config(model, quant_type)
         with sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
-                device_map = "auto",
+                device_map = _torchao_reload_device_map(),
                 quantization_config = _reload_qconfig,
                 trust_remote_code = model_trust,
                 **dtype_kw,
@@ -12626,7 +12716,8 @@ def _unsloth_save_torchao(
                 )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
-        quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
+        with _replaces_the_other_layout(out_dir):
+            quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)
         staged_tokenizer.save_pretrained(out_dir)
         if tokenizer is not None:
             _restore_source_tokenizer_class(

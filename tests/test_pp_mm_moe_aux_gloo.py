@@ -435,4 +435,7 @@ def test_registry_rows_follow_this_file():
                 ):
                     changed = dataclasses.replace(query, **extra)
                     assert caps.cell_status(changed)[0] == "supported", extra
-                assert caps.cell_status(dataclasses.replace(query, mode = "full"))[0] != "supported"
+                full = dataclasses.replace(query, mode = "full")
+                ran = family in caps._CP_MOE_FAMILIES
+                assert (caps.cell_status(full)[0] == "supported") == ran, family
+                assert caps.cell_status(dataclasses.replace(full, pp = 4))[0] != "supported", family
