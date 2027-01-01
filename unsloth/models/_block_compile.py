@@ -5257,6 +5257,11 @@ def _enters_cuda_stream(layer):
     return False
 
 
+def _fetches_weights_inside(layer):
+    """compressed-tensors fetches weights outside the card inside each module, which breaks the graph."""
+    return any(hasattr(module._parameters, "onload_device") for module in layer.modules())
+
+
 def _enabled():
     return os.environ.get("UNSLOTH_BLOCK_COMPILE", "1") != "0" and os.environ.get(
         "UNSLOTH_COMPILE_DISABLE", "0"
@@ -9309,6 +9314,10 @@ def patch_block_compile(model):
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
+            continue
+        if _fetches_weights_inside(layer):
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "compressed-tensors layer outside the card")
             continue
         compiled_layers.append(layer)
     classes = []
