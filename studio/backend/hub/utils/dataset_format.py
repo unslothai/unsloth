@@ -105,6 +105,7 @@ def check_dataset_format(
             "detected_text_column": vlm_structure.get("text_column"),
             "is_image": multimodal_info["is_image"],
             "multimodal_columns": multimodal_info.get("multimodal_columns"),
+            "chat_column": vlm_structure.get("messages_column"),
             "warning": warning,
             **audio_fields,
         }

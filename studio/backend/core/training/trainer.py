@@ -4335,9 +4335,10 @@ class UnslothTrainer:
             if not (self.is_vlm or self.is_audio_vlm or raw_text_mode) and getattr(
                 self, "_reads_media", False
             ):
-                from utils.datasets.chat_media import left_out_media
-                if problem := left_out_media(dataset):
-                    raise ValueError(problem)
+                from utils.datasets.chat_media import refuse_left_out_media
+                dataset = refuse_left_out_media(dataset)
+                if eval_dataset is not None:
+                    eval_dataset = refuse_left_out_media(eval_dataset, "evaluation dataset")
 
             if grpo is not None:
                 return self._prepare_grpo_dataset(
@@ -4451,11 +4452,9 @@ class UnslothTrainer:
             detected = dataset_info.get("detected_format", "unknown")
             final_ds = dataset_info.get("dataset")
             final_n = len(final_ds) if hasattr(final_ds, "__len__") else "?"
-            self._update_progress(
-                status_message = f"Dataset ready ({final_n:,} samples, {detected} format)"
-                if isinstance(final_n, int)
-                else f"Dataset ready ({final_n} samples, {detected} format)"
-            )
+            count = f"{final_n:,}" if isinstance(final_n, int) else final_n
+            named = "" if "_" in detected else f", {detected} format"  # no internal names
+            self._update_progress(status_message = f"Dataset ready ({count} samples{named})")
             logger.info(f"Dataset formatted successfully ({final_n} samples, {detected})\n")
 
             if has_separate_eval_source and eval_dataset is not None:

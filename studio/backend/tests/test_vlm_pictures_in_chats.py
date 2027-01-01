@@ -6,6 +6,7 @@
 import base64
 import io
 import json
+import os
 
 import pytest
 from datasets import Dataset, load_dataset
@@ -15,6 +16,7 @@ from hub.schemas.datasets import CheckFormatRequest
 from hub.services.datasets import formatting, row_counts
 from hub.services.datasets.local import DATASET_UPLOAD_DIR
 from hub.utils.dataset_format import check_dataset_format
+from utils.datasets import chat_media
 from utils.datasets.chat_media import left_out_media
 from utils.datasets.dataset_utils import format_and_template_dataset
 
@@ -80,6 +82,7 @@ def test_pictures_in_the_turns_train_as_pictures(kind):
 
     check = check_dataset_format(rows, is_vlm = True)
     assert check["is_image"] and not check["requires_manual_mapping"] and not check["warning"]
+    assert check["chat_column"] == "messages"
 
     info = _format(rows)
     assert info["success"], info["errors"]
@@ -235,3 +238,119 @@ def test_rows_are_counted_as_before(tmp_path):
             with open(path, "rb") as file:
                 expected = sum(1 for line in file if line.strip())
             assert row_counts._count_jsonl_lines(path) == expected
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        lambda p: {"type": "image", "path": p},
+        lambda p: {"type": "input_image", "input_image": p},
+        lambda p: {"type": "image", "image": {"source": p}},
+        lambda p: {"type": "image_url", "image_url": {"data": {"path": p}}},
+        lambda p: {"type": "image_url", "image_url": {"url": "file://" + p}},
+    ],
+)
+def test_an_account_cannot_reach_the_file_of_another_in_a_late_row(tmp_path, monkeypatch, part):
+    from auth import policy
+    from utils.account_context import AccountContext, run_as
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    secret = tmp_path / "owner-private" / "scan.png"
+    secret.parent.mkdir()
+    secret.write_bytes(_png(9))
+    rows = [_row(i, PARTS["image"](i)) for i in range(40)] + [_row(40, part(str(secret)))]
+    info = run_as(AccountContext("a" * 32, "alice"), _format, rows)
+    assert not info["success"] and "not readable by this account" in info["errors"][0]
+    assert _format(rows)["success"]
+
+
+@pytest.mark.parametrize("managed", [False, True])
+def test_the_collator_gets_the_opt_in_for_private_links_only_without_accounts(monkeypatch, managed):
+    from auth import policy
+    from utils.datasets import remote_images
+
+    monkeypatch.setenv(remote_images.ALLOW_PRIVATE_ENV, "1")
+    monkeypatch.setattr(policy, "installation_has_managed_accounts", lambda: managed)
+    remote_images.drop_refused_opt_in()
+    assert (remote_images.ALLOW_PRIVATE_ENV in os.environ) is not managed
+
+
+def test_picked_rows_are_listed_once():
+    rows = Dataset.from_list(
+        [_row(i, None if i % 2 else PARTS["image_url"](1)) for i in range(200)]
+    )
+    rows = rows.select([*range(199, 0, -2)])
+    reads, indices = [], rows._indices
+
+    class Indices:
+        def column(self, index):
+            reads.append(index)
+            return indices.column(index)
+
+    rows._indices = Indices()
+    assert chat_media.first_media_row(rows) is None
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("window", [7, 64, 1000])
+def test_a_picture_is_found_at_any_place_of_a_file(tmp_path, monkeypatch, window):
+    monkeypatch.setattr(chat_media, "_WINDOW", window)
+    real = chat_media._type_in_window
+    sizes = []
+
+    def small_first(path, start, end):
+        sizes.append(end - start)
+        return real(path, start, end)
+
+    monkeypatch.setattr(chat_media, "_type_in_window", small_first)
+    path = tmp_path / "rows.jsonl"
+    part = {"type": "image", "image": "a.png"}
+    lines = [json.dumps(_row(i)) for i in range(6700)]
+    lines.insert(6650, json.dumps({"n": 1, **_row(0, {"type": "image"})}))  # no picture of its own
+    lines.append(json.dumps({"n": 2, **_row(1, part)}))
+    path.write_text("\n".join(lines))
+    assert path.stat().st_size > 1 << 20
+    assert chat_media.first_media_line(path)["n"] == 2
+    assert max(sizes[1:]) <= max(window, 1 << 20)
+    path.write_text("\n".join(lines[:6650]))
+    assert chat_media.first_media_line(path) is None
+
+
+def test_a_line_that_is_too_long_to_parse_is_left_to_the_run(tmp_path, monkeypatch):
+    path = tmp_path / "rows.json"
+    path.write_text(json.dumps([_row(i, PARTS["image"](i)) for i in range(50)]))
+    assert chat_media.first_media_line(path)
+    monkeypatch.setattr(chat_media, "ARRAY_MAX_BYTES", 2000)
+    assert chat_media.first_media_line(path) is None
+
+
+def test_pictures_only_in_the_evaluation_rows_stop_a_text_run():
+    from core.training.trainer import UnslothTrainer
+
+    trainer = UnslothTrainer.__new__(UnslothTrainer)
+    trainer.__init__()
+    trainer._reads_media = True
+    train = _upload("guard_train.jsonl", [_row(i) for i in range(3)])
+    evaluation = _upload("guard_eval.jsonl", [_row(i, PARTS["image_url"](i)) for i in range(3)])
+    try:
+        trainer.load_and_format_dataset(
+            None,
+            format_type = "auto",
+            local_datasets = [str(train)],
+            local_eval_datasets = [str(evaluation)],
+            eval_steps = 1,
+        )
+    finally:
+        train.unlink()
+        evaluation.unlink()
+    assert "Row 1 of the evaluation dataset holds a picture" in trainer.training_progress.error
+
+
+def test_a_streamed_text_run_stops_at_a_picture():
+    rows = [_row(i, PARTS["image_url"](i) if i == 30 else None) for i in range(40)]
+    plain = Dataset.from_list(rows[:30])
+    checked = chat_media.refuse_left_out_media(plain.to_iterable_dataset())
+    assert list(checked) == list(plain) and checked.features == plain.features
+    with pytest.raises(ValueError, match = "would never see it"):
+        list(chat_media.refuse_left_out_media(Dataset.from_list(rows).to_iterable_dataset()))

@@ -857,6 +857,7 @@ def _media_row_of(path: Path) -> Optional[dict]:
 
 def _start_media_search(dataset_name: str):
     """Chats can start with text only: looks for pictures and sounds past the preview while it is read."""
+    from utils.datasets.chat_media import SCAN_MAX_BYTES
     from utils.paths import dataset_files_in_dir
 
     if not _is_local_dataset_ref(dataset_name):
@@ -864,7 +865,12 @@ def _start_media_search(dataset_name: str):
     try:
         # Here, not in the thread: the path depends on the account of the request.
         path = resolve_dataset_path(dataset_name)
-        files = dataset_files_in_dir(path) if path.is_dir() else [path]
+        files, left = [], SCAN_MAX_BYTES
+        for file in dataset_files_in_dir(path) if path.is_dir() else [path]:
+            if left <= 0:
+                break
+            files.append(file)
+            left -= file.stat().st_size
     except (OSError, ValueError):
         return None
     return _media_rows_pool.submit(lambda: next(filter(None, map(_media_row_of, files)), None))

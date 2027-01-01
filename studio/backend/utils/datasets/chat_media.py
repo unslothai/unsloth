@@ -19,9 +19,13 @@ _VALUE_KEYS = ("bytes", "base64", "data", "path", "url", "source", "array")
 # A JSON string cannot hold an unescaped quote, so chats about these words do not match.
 _TYPE_IN_JSON = r'"type"\s*:\s*"(' + "|".join(_KINDS) + ')"'
 SCAN_MAX_BYTES = 256 * 1024 * 1024
+# A longer line or array is not parsed: parsing holds the GIL and every picture at once.
 ARRAY_MAX_BYTES = 32 * 1024 * 1024
 # Parts without a picture of their own match too; a file full of them is not read to its end.
 _MAX_TRIES = 200
+_WINDOW = 4 << 20
+# Longer than any match of _TYPE_IN_JSON without unusual spacing.
+_OVERLAP = 64
 
 
 def part_media(part):
@@ -100,112 +104,166 @@ def _part_types(chats):
     return chats if pa.types.is_string(chats.type) or pa.types.is_large_string(chats.type) else None
 
 
-def first_media_row(dataset):
-    """(index, row) of the first row with a picture, sound or video in its chat. Reads only the part types."""
+def _may_hold_media(chats):
+    """Whether a part of these chats names a picture, sound or video. None: their turns hold no parts."""
     import pyarrow.compute as pc
 
+    types = _part_types(chats)
+    if types is None:
+        return None
+    return bool(
+        pc.any(pc.match_substring_regex(types, f"^({'|'.join(_KINDS)})$|{_TYPE_IN_JSON}")).as_py()
+    )
+
+
+def _names_media(batch) -> bool:
+    import pyarrow as pa
+    return any(map(_may_hold_media, pa.Table.from_batches([batch]).columns))
+
+
+def _chat_columns(schema) -> list:
+    return [f.name for f in schema if str(f.type).startswith(("list<", "large_list<"))]
+
+
+def first_media_row(dataset):
+    """(index, row) of the first row with a picture, sound or video in its chat. Reads only the part types."""
     table = getattr(getattr(dataset, "data", None), "table", None)
     if table is None:
         return None
     from datasets import Dataset
 
     picked, dataset = dataset._indices, Dataset(dataset.data, info = dataset.info)
-    names = [
-        name
-        for name in table.column_names
-        if str(table.schema.field(name).type).startswith(("list<", "large_list<"))
-    ]
-    size, tries = 1000, 0
-    for start in range(0, len(table), size) if names else ():
-        part = table.slice(start, size)
+    picked = picked and set(picked.column(0).to_pylist())
+    names, tries = _chat_columns(table.schema), 0
+    for start in range(0, len(table), 1000) if names else ():
+        part = table.slice(start, 1000)
         for name in list(names):
-            types = _part_types(part.column(name))
-            if types is None:
+            found = _may_hold_media(part.column(name))
+            if found is None:
                 names.remove(name)
+            if not found:
                 continue
-            pattern = f"^({'|'.join(_KINDS)})$|{_TYPE_IN_JSON}"
-            if not pc.any(pc.match_substring_regex(types, pattern)).as_py():
-                continue
-            chats = dataset.select_columns([name])[start : start + size][name]
-            for index, chat in enumerate(chats, start):
-                if chat_media(chat) and (picked is None or index in picked.column(0).to_pylist()):
-                    return index, dataset[index]
+            chats = dataset.select_columns([name])
+            for at in range(
+                start, start + len(part), 16
+            ):  # few rows at once: they bring their pictures
+                if not _may_hold_media(table.slice(at, 16).column(name)):
+                    continue
+                for index, chat in enumerate(chats[at : at + 16][name], at):
+                    if (picked is None or index in picked) and chat_media(chat):
+                        return index, dataset[index]
             tries += 1
             if tries >= _MAX_TRIES:
                 return None
     return None
 
 
-def left_out_media(dataset) -> str | None:
+def _left_out(kind, where, seen) -> str:
+    what = {"image": "a picture", "audio": "audio", "video": "a video"}[kind]
+    if kind == "audio":
+        how = "Put the clips into a column of their own, named audio, and their text into a column named text."
+    else:
+        first = "" if seen else "Put such a row first in the dataset. "
+        how = (
+            f"{first}Select the dataset again on the Train page and start a new run: a run that started as "
+            "text cannot go on with pictures. An API request sets is_dataset_image to true."
+        )
+    return (
+        f"{where} holds {what} inside its chat, but this run is set up for text only, "
+        f"so the model would never see it. {how}"
+    )
+
+
+def left_out_media(dataset, name = "dataset") -> str | None:
     """Why a model that reads pictures or sounds must not train on these rows as text."""
     found = first_media_row(dataset)
     if found is None:
         return None
     index, row = found
-    kind = next(kind for kind, _ in row_media(row))
-    what = {"image": "a picture", "audio": "audio", "video": "a video"}[kind]
-    how = (
-        "Put the clips into a column of their own, named audio, and their text into a column named text."
-        if kind == "audio"
-        else "Put such a row first in the dataset and select the dataset again, so that Studio sees it. "
-        "An API request sets is_dataset_image to true."
-    )
-    return (
-        f"Row {index + 1} of the dataset holds {what} inside its chat, but this run is set up for text only, "
-        f"so the model would never see it. {how}"
-    )
+    # The format check reads the first 10 rows of every source.
+    return _left_out(row_media(row)[0][0], f"Row {index + 1} of the {name}", index < 10)
 
 
-def _find_type(data: bytes, start: int) -> int:
-    """Offset of the next media part, or -1. Arrow searches without the GIL, so a request can go on beside it."""
+def refuse_left_out_media(dataset, name = "dataset"):
+    """The same rows; a stream is checked as it is read."""
+    from .iterable import is_streaming_dataset
+
+    if not is_streaming_dataset(dataset):
+        if problem := left_out_media(dataset, name):
+            raise ValueError(problem)
+        return dataset
+
+    def check(row):
+        if found := row_media(row):
+            raise ValueError(_left_out(found[0][0], f"A row of the {name}", False))
+        return True
+
+    return dataset.filter(check)
+
+
+def _type_in_window(path, start: int, end: int) -> int:
+    """Offset of the first media part that begins in [start, end), or -1. Arrow searches without the GIL."""
     import struct
 
     import pyarrow as pa
     import pyarrow.compute as pc
 
-    offsets = pa.py_buffer(struct.pack("=qq", start, len(data)))
+    with open(path, "rb") as file:
+        file.seek(start)
+        data = file.read(end - start + _OVERLAP)
+    offsets = pa.py_buffer(struct.pack("=qq", 0, len(data)))
     text = pa.Array.from_buffers(pa.large_binary(), 1, [None, offsets, pa.py_buffer(data)])
     found = pc.find_substring_regex(text, _TYPE_IN_JSON)[0].as_py()
     return found if found < 0 else start + found
 
 
-def _blocks(file, size = 1 << 20):
-    """Whole lines; a JSON array on one line comes as one block."""
-    rest, left = b"", SCAN_MAX_BYTES
-    while left > 0 and (block := file.read(size)):
-        left -= len(block)
-        end = block.rfind(b"\n") + 1
-        if end:
-            yield rest + block[:end]
-            rest = block[end:]
-        else:
-            rest += block
-    if rest:
-        yield rest
+def _next_type(path, start: int, end: int, pool) -> int:
+    first = min(start + (1 << 20), end)
+    found = _type_in_window(path, start, first) if start < end else -1
+    while found < 0 and first < end:
+        starts = range(first, min(first + 4 * _WINDOW, end), _WINDOW)
+        windows = pool.map(lambda at: _type_in_window(path, at, min(at + _WINDOW, end)), starts)
+        found = next((at for at in windows if at >= 0), -1)
+        first = starts[-1] + _WINDOW
+    return found
+
+
+def _line_at(file, at: int):
+    """(line, its end) around an offset; the line is None if it is longer than ARRAY_MAX_BYTES."""
+    start, before = at, b""
+    while start > 0 and b"\n" not in before and at - start <= ARRAY_MAX_BYTES:
+        step = min(start, 1 << 16)
+        start -= step
+        file.seek(start)
+        before = file.read(step)
+    start += before.rfind(b"\n") + 1
+    file.seek(start)
+    line = file.readline(ARRAY_MAX_BYTES + 1)
+    return (None if len(line) > ARRAY_MAX_BYTES else line), start + len(line)
 
 
 def first_media_line(path):
     """The first row of a JSON or JSON Lines file with a picture, sound or video in its chat."""
     import json
+    import os
+    from concurrent.futures import ThreadPoolExecutor
 
-    tries = 0
-    with open(path, "rb") as file:
-        for data in _blocks(file):
-            at = _find_type(data, 0)
-            while at >= 0 and tries < _MAX_TRIES:
-                tries += 1
-                start, end = data.rfind(b"\n", 0, at) + 1, data.find(b"\n", at)
-                end = end if end >= 0 else len(data)
-                try:
-                    rows = json.loads(data[start:end])
-                except ValueError:
-                    return _first_media_in_array(path)
-                for row in rows if isinstance(rows, list) else [rows]:
-                    if isinstance(row, dict) and row_media(row):
-                        return row
-                at = _find_type(data, end)
-            if tries >= _MAX_TRIES:
-                break
+    at, size = 0, min(os.path.getsize(path), SCAN_MAX_BYTES)
+    with open(path, "rb") as file, ThreadPoolExecutor(4) as pool:
+        for _ in range(_MAX_TRIES):
+            at = _next_type(path, at, size, pool)
+            if at < 0:
+                return None
+            line, at = _line_at(file, at)
+            if line is None:
+                return None
+            try:
+                rows = json.loads(line)
+            except ValueError:
+                return _first_media_in_array(path)
+            for row in rows if isinstance(rows, list) else [rows]:
+                if isinstance(row, dict) and row_media(row):
+                    return row
     return None
 
 
@@ -226,20 +284,31 @@ def _first_media_in_array(path):
 
 def first_media_row_of_parquet(path):
     """Like first_media_row; reads only the chat columns, and only if their turns can hold media."""
-    import pyarrow as pa
     import pyarrow.parquet as pq
-    from datasets import Dataset
 
     with open(path, "rb") as handle:
-        file = pq.ParquetFile(handle)
+        # A buffer: without one, each column of a row group is read whole, with every picture in it.
+        file = pq.ParquetFile(handle, buffer_size = 1 << 20)
+        types = {field.name: str(field.type) for field in file.schema_arrow}
         names = [
-            field.name
-            for field in file.schema_arrow
-            if str(field.type).startswith(("list<", "large_list<"))
-            and any(f"{key}: " in str(field.type) for key in _KINDS)
+            name
+            for name in _chat_columns(file.schema_arrow)
+            if any(f"{key}: " in types[name] for key in (*_KINDS, *_VALUE_KEYS))
         ]
-        for batch in file.iter_batches(1000, columns = names) if names else ():
-            found = first_media_row(Dataset(pa.Table.from_batches([batch])))
-            if found:
-                return found[1]
+        columns = [file.schema.column(i).path for i in range(len(file.schema))]
+        leaves = [c for c in columns if c.endswith(".type") and c.split(".")[0] in names]
+        tries, left = 0, SCAN_MAX_BYTES
+        for group in range(file.num_row_groups) if leaves else ():
+            kinds = file.iter_batches(4096, row_groups = [group], columns = leaves)
+            if not any(_names_media(batch) for batch in kinds):
+                continue
+            for batch in file.iter_batches(16, row_groups = [group], columns = names):
+                left -= batch.nbytes
+                if _names_media(batch):
+                    tries += 1
+                    for row in batch.to_pylist():
+                        if row_media(row):
+                            return row
+                if left <= 0 or tries >= _MAX_TRIES:
+                    return None
     return None

@@ -11,7 +11,7 @@ from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
-from .chat_media import pictures_as_image_parts
+from .chat_media import part_media, pictures_as_image_parts
 from .iterable import is_streaming_dataset
 from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
@@ -1586,6 +1586,9 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                 for part in content if isinstance(content, list) else []:
                     if not isinstance(part, dict):
                         continue
+                    found = part_media(part)
+                    if found and found[0] == "image":  # what pictures_as_image_parts hands on
+                        values.append(("image", found[1]))
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"
                     )
