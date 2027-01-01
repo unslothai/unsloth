@@ -182,7 +182,6 @@ def _mask(
 
 
 def _chat_prompts(dataset) -> list:
-    """Per row (prompt, tools, template options) when training reads the prompt/completion pair, else None."""
     from utils.datasets.format_detection import without_columns_read_before_text
 
     dataset = without_columns_read_before_text(dataset, True)
@@ -192,7 +191,6 @@ def _chat_prompts(dataset) -> list:
 
 
 def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_tokens) -> list:
-    """An answer inside the prompt is history: the trainer learns the completion only."""
     from unsloth_zoo.dataset_utils import _prompt_completion_boundary
 
     prompt, tools, options = chat
@@ -209,7 +207,6 @@ def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_
 
 
 def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None, list]:
-    """(texts, final format, dataset template, _chat_prompts())"""
     from datasets import Dataset
     from utils.datasets import format_and_template_dataset
     from utils.datasets.raw_text import prepare_raw_text_dataset

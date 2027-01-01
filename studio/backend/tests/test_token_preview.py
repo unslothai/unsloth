@@ -751,9 +751,8 @@ def test_answers_inside_the_prompt_are_shown_as_the_run_trains_them(
     assert trained(pair) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
     with_tools = {**pair, "tools": [{"name": "x"}]}
     assert trained(with_tools) == ("Rome. Paris. Madrid." if everything else "Paris. Madrid.")
-    # Cut before the completion: nothing is left to train.
     assert trained(pair, max_seq_length = 5) == ("Rome." if everything else "")
-    # Plain text columns are trained from their joined text, so every answer in it counts.
+    # Plain text trains from its joined text, so every answer in it counts.
     assert trained(plain) == "Rome. Paris."
 
 
