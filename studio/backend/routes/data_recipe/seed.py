@@ -1636,7 +1636,7 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
     if ext in (".json", ".jsonl") and b'"type"' in file_bytes:
         from utils.datasets.json_rows import write_text_as_parts
 
-        # DuckDB reads a column of text and lists as JSON text, so a recipe would put quotes around each text.
+        # DuckDB reads a column of text and lists as JSON text, which would quote each text.
         write_text_as_parts(stored_path)
 
     if seed_source_type == "unstructured":

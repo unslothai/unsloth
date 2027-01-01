@@ -55,7 +55,6 @@ def turn_texts(row):
 
 
 def text_beside_parts(chunks):
-    """(column, key) of chats whose turns hold text in one place and a list of parts in another."""
     kinds = {}
     for rows in chunks:
         for row in rows:
@@ -76,7 +75,6 @@ def text_beside_parts(chunks):
 
 
 def file_text_beside_parts(files, strict = False):
-    """strict: a line that is not JSON raises."""
     try:
         return text_beside_parts(rows for path in files for rows in _row_chunks(path))
     except (OSError, ValueError) as error:
@@ -86,7 +84,6 @@ def file_text_beside_parts(files, strict = False):
 
 
 def parses_text(features):
-    """A turn text with the datasets Json type reads the text "1" as a number; whole turns as Json do not."""
     for column in features.values():
         turn = column[0] if isinstance(column, list) else getattr(column, "feature", None)
         if isinstance(turn, dict) and any(
@@ -97,7 +94,6 @@ def parses_text(features):
 
 
 def start_mixed(files):
-    """Cheap look at the first lines: such files fail in Arrow, after which pandas reads all of them."""
     heads = []
     try:
         for path in files:
@@ -115,7 +111,7 @@ def start_mixed(files):
 
 
 def text_as_parts(rows, places):
-    """Arrow has one type per column: where chats mix both, text becomes the one text part it stands for."""
+    """Arrow has one type per column, so where chats mix text and parts, each text becomes a text part."""
 
     def part(value):
         return {"type": "text", "text": value} if isinstance(value, str) else value
@@ -132,7 +128,6 @@ def text_as_parts(rows, places):
 
 
 def write_text_as_parts(path):
-    """Rewrites a file whose chats mix text and parts, for readers that turn such columns into JSON text."""
     places = file_text_beside_parts([path])
     if not places:
         return
@@ -153,7 +148,6 @@ def write_text_as_parts(path):
 
 
 def json_rows_features(files, places = ()):
-    """One schema fitting every row (missing keys become nulls), or None. Raises at a line that is not JSON."""
     import pyarrow as pa
     from datasets import Features
 
@@ -179,7 +173,6 @@ def json_rows_features(files, places = ()):
 
 
 def invalid_json_line(files):
-    """Names the first line that is not JSON; datasets only says that it could not generate the dataset."""
     for path in files:
         number = 0
         try:
@@ -269,7 +262,6 @@ def _file_states(files):
 
 
 def _saved_features(files, cache_dir):
-    """_features_and_places, saved beside the prepared rows: it parses every row."""
     import datasets
     import pyarrow as pa
     from datasets import Features

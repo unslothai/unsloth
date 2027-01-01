@@ -121,7 +121,7 @@ def _load_dataset(*args, **kwargs):
         return dataset
     from utils.datasets.json_rows import file_text_beside_parts, has_timestamp, parses_text
 
-    # Newer datasets versions open text beside parts, but read the answer '{"a": 1}' or "null" as JSON.
+    # Newer datasets open text beside parts, but read answers like '{"a": 1}' or "null" as JSON.
     if parses_text(features):
         reread = not tried and file_text_beside_parts(files)
     else:
@@ -146,7 +146,6 @@ def _local_json_files(args, kwargs):
 
 
 def _try_rebuild(files, kwargs):
-    """The dataset or None, and whether a line is not JSON."""
     try:
         return _json_rows_rebuild(files, kwargs), False
     except json.JSONDecodeError:

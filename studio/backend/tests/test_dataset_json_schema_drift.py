@@ -247,7 +247,6 @@ def _mixed_chat(
     parts = True,
     call = False,
 ):
-    """The usual OpenAI layout: text for system and assistant, a list of parts for the user."""
     answer = _ANSWERS[index % len(_ANSWERS)]
     messages = [
         {"role": "system", "content": "be brief"},

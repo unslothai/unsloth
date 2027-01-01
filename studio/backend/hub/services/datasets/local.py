@@ -297,7 +297,6 @@ def _jsonl_rows_dataset(
 
 
 def _holds_json_text(rows, path: Path) -> bool:
-    """Newer datasets versions stream text beside parts as JSON text."""
     from utils.datasets.json_rows import head_rows, turn_texts
 
     texts = [text for row in rows for text in turn_texts(row)]
@@ -367,8 +366,6 @@ def _stream_file_preview_slice(
         preview = _text_as_parts_preview(path, preview_size)
         if preview is None:
             from utils.datasets.json_rows import invalid_json_line
-
-            # Text beside parts is no fault of the file any more: name the line that is one.
             if "changed from" in str(error) and (line := invalid_json_line([path])):
                 raise ValueError(line) from error
             raise
