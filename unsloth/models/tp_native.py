@@ -2099,6 +2099,10 @@ def _frozen_local(t):
     return t._local_tensor if _is_dtensor(t) else t
 
 
+def _version_of(t):
+    return None if t.is_inference() else t._version
+
+
 def _head_rows(
     base,
     name,
@@ -2110,8 +2114,13 @@ def _head_rows(
     if rows is None:
         return t
     held = base.__dict__.setdefault("_unsloth_tp_head_cache", {}).get(name)
-    if held is not None and held[0].data_ptr() == t.data_ptr() and held[0].device == t.device:
-        return held[1]
+    if (
+        held is not None
+        and held[0].data_ptr() == t.data_ptr()
+        and held[0].device == t.device
+        and held[1] == _version_of(t)
+    ):
+        return held[2]
     if block > 1:
         rows = (
             tuple(r // block for r in rows)
@@ -2119,7 +2128,8 @@ def _head_rows(
             else rows.view(-1, block)[:, 0] // block
         )
     mine = _kv_rows(t, rows)
-    base.__dict__["_unsloth_tp_head_cache"][name] = (t, mine)
+    # Not `t` itself: offload_layers points its `.data` at another buffer.
+    base.__dict__["_unsloth_tp_head_cache"][name] = (t.detach(), _version_of(t), mine)
     return mine
 
 
