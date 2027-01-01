@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { generateGate } from "../src/features/images/lib/generate-gate.ts";
-import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, missingToolNotice, offeredWorkflows } from "../src/features/images/workflows.ts";
+import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, blockedToolHint, missingToolNotice, offeredWorkflows } from "../src/features/images/workflows.ts";
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -27,6 +27,8 @@ test("a tool the model lacks holds Generate and Queue and says why, but not whil
   assert.equal(toolProblem, "Upscale needs another model");
   assert.equal(missingToolNotice("upscale", ["create"], true), "Upscale needs another engine: Advanced, Engine");
   assert.equal(missingToolNotice("create", ["create"], true), null);
+  assert.match(blockedToolHint("inpaint", ["inpaint"]), /another engine/);
+  assert.match(blockedToolHint("edit", ["inpaint"]), /another model/);
   const gate = (busy: string | null) =>
     generateGate({
       busy,

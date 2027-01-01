@@ -267,6 +267,7 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   PICTURE_TOOLS,
   offeredWorkflows,
+  blockedToolHint,
   missingToolNotice,
   toolForModel,
   toolForPicture,
@@ -2382,6 +2383,10 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const otherEngineTools = useMemo(
+    () => workflowTabsFor((!external && status?.workflows_on_other_engine) || []),
+    [external, status?.workflows_on_other_engine],
+  );
   const { showPrecisionOf, precisionFor, residentPrecision, reseedPrecision, restoredModel } = useRestoredPrecision(
     { transformerQuant, textEncoderQuant },
     (choice) => {
@@ -4891,7 +4896,7 @@ export function ImagesPage({
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
       if (tool && !isWorkflowEnabled(tool, supported)) {
-        toast.info("The loaded model cannot do this. Pick another model.");
+        toast.info(blockedToolHint(tool, otherEngineTools));
         return false;
       }
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
@@ -4935,7 +4940,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
+    [supported, otherEngineTools, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -7217,7 +7222,7 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const toolOnOtherEngine = runsHere && workflowTabsFor(status?.workflows_on_other_engine ?? []).includes(workflow);
+  const toolOnOtherEngine = otherEngineTools.includes(workflow);
   const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
   const solveToolProblem = () => {
     if (!toolOnOtherEngine) return setSelectorOpen(true);
@@ -7947,7 +7952,7 @@ export function ImagesPage({
     label,
     icon,
     hint,
-    blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
+    blocked: isWorkflowEnabled(id, supported) ? undefined : blockedToolHint(id, otherEngineTools),
   })),
   ];
   const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);

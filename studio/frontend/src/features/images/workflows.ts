@@ -116,6 +116,12 @@ export function toolForModel(
   return tool ?? (workflow === "create" || autoPicked ? offered[0] : undefined);
 }
 
+export function blockedToolHint(workflow: WorkflowId, onOtherEngine: readonly WorkflowId[]): string {
+  return onOtherEngine.includes(workflow)
+    ? "The loaded model needs another engine for this: Advanced, Engine."
+    : "The loaded model cannot do this. Pick another model.";
+}
+
 export function missingToolNotice(
   workflow: WorkflowId,
   offered: readonly WorkflowId[] | null,
