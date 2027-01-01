@@ -436,11 +436,12 @@ interface StoryDesk {
   skipped: readonly string[];
   added: readonly string[];
   voices: Record<string, string>;
+  episode: { id: string; swaps: Record<string, string> } | null;
 }
 const ENOUGH = 20_000;
 
 export const useStoryDesk = create<StoryDesk>()(
-  persist((): StoryDesk => ({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} }), {
+  persist((): StoryDesk => ({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {}, episode: null }), {
     name: "unsloth_audio_story_desk",
     version: 1,
     storage: createJSONStorage(() => guardedLocalStorage),
@@ -463,7 +464,7 @@ function phrasesOf(text: string): Set<string> {
   return new Set(words.map((_, i) => words.slice(i, i + 3).join(" ")));
 }
 
-export function sameStory(before: string, now: string): boolean {
+function sameStory(before: string, now: string): boolean {
   const most = Math.min(before.length, now.length);
   let same = 0;
   while (same < most && before[same] === now[same]) same += 1;
@@ -481,8 +482,13 @@ export function deskFor(text: string) {
   else {
     if (get().job?.text === before) set({ desk: useStoryDesk.getState() });
     const here = new Set(text.split("\n").map((line) => line.split(/[:：]/, 1)[0].trim().toLowerCase()));
-    useStoryDesk.setState({ text, choices: {}, skipped: [], voices: {}, added: added.filter((name) => here.has(name.toLowerCase())) });
+    useStoryDesk.setState({ text, choices: {}, skipped: [], voices: {}, episode: null, added: added.filter((name) => here.has(name.toLowerCase())) });
   }
+}
+
+export function openEpisode(text: string, id: string | null) {
+  deskFor(text);
+  useStoryDesk.setState({ episode: id === null ? null : { id, swaps: {} } });
 }
 
 export function backToStory(): string | null {

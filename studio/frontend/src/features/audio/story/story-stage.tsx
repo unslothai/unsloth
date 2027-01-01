@@ -16,7 +16,7 @@ import { type Track, toggleTrack, usePlayback } from "@/features/library/audio-p
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { type AudioGalleryClip, type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
+import { type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
 import { useClip } from "../components/with-clip";
 import { formatSeconds } from "../components/waveform-peaks";
 import { clipTitle } from "../records/record-name";
@@ -51,7 +51,6 @@ import {
   keepVoices,
   onStoryMade,
   readTheStory,
-  sameStory,
   startOver,
   stopTheStory,
   timeLeft,
@@ -64,6 +63,7 @@ import { NARRATOR, type Story, type StoryCharacter, changePodcastSpeaker, readSt
 import { OWN_VOICE, castVoices, recordedVoices } from "./story-voices";
 import { suggestSaying, wordSense } from "./story-words";
 import { AddButton } from "../simple/row-buttons";
+import { useAudioClips } from "../simple/source-context";
 import { BARE } from "../simple/tool-boxes";
 import "../simple/simple.css";
 import "./story.css";
@@ -171,8 +171,6 @@ function firstLines(story: Story): Map<string, string> {
 }
 
 export function StoryStage({
-  episode,
-  keptSwaps,
   host,
   way,
   text,
@@ -181,8 +179,6 @@ export function StoryStage({
   onClose,
   onMade,
 }: {
-  episode?: AudioGalleryClip | null;
-  keptSwaps?: { current: Record<string, string> | null };
   host: StoryHost;
   way: StoryWay;
   text: string;
@@ -196,13 +192,9 @@ export function StoryStage({
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
   const preferences = useStoryDesk((state) => state.picks);
-  const [swaps, setSwaps] = useState<Record<string, string> | null>(
-    episode ? (keptSwaps ? keptSwaps.current : {}) : null,
-  );
-  useEffect(() => {
-    if (episode && keptSwaps) keptSwaps.current = swaps;
-  }, [episode, keptSwaps, swaps]);
-  const clip = useClip(episode && swaps ? `audio:${episode.id}` : null, episode ? [episode] : []);
+  const episode = useStoryDesk((state) => state.episode);
+  const swaps = episode?.swaps ?? null;
+  const clip = useClip(episode && `audio:${episode.id}`, useAudioClips());
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);
   const kept = useStoryDesk((state) => state.voices);
@@ -282,9 +274,6 @@ export function StoryStage({
     }
     return { ...initial, ...swaps };
   }, [revising, preferences, everyone, recorded, swaps]);
-  useEffect(() => {
-    if (episode && swaps && (!text.trim() || !sameStory(episode.prompt, text))) setSwaps(null);
-  }, [episode, swaps, text]);
   const cast = useMemo(
     () => castVoices(everyone, saved, host.ready, picks, language, kept),
     [everyone, saved, host.ready, picks, language, kept],
@@ -332,10 +321,11 @@ export function StoryStage({
   const recording = useRef<HTMLInputElement>(null);
   const adding = useRef<StoryCharacter | null>(null);
   const wants = cast.sharing[0] ?? story.cast.find(({ id }) => id !== NARRATOR) ?? null;
-  const pick = (one: StoryCharacter, id: string) => {
-    setSwaps((had) => had && { ...had, [one.id]: id });
-    useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: id } }));
-  };
+  const pick = (one: StoryCharacter, id: string) =>
+    useStoryDesk.setState(({ picks: had, episode }) => ({
+      picks: { ...had, [one.id]: id },
+      episode: episode && revising ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
+    }));
   const addVoice = async (file: File | undefined) => {
     const one = adding.current;
     if (!file) return;
@@ -356,7 +346,6 @@ export function StoryStage({
     );
   const change = (next: string, name: string, desk: ReturnType<typeof useStoryDesk.getState>, note?: string) => {
     const before = text;
-    setSwaps(null);
     onText(next);
     setEditing(false);
     setWord(null);
@@ -367,7 +356,6 @@ export function StoryStage({
         action: {
           label: "Undo",
           onClick: () => {
-            setSwaps(swaps);
             deskFor(before);
             useStoryDesk.setState({ ...desk, text: before });
             onText(before);

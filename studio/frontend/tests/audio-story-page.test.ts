@@ -37,6 +37,7 @@ const make = (init: (set: any, get: any) => any) => {
 };
 
 let detail: object | null = null;
+let clips: object[] = [];
 const uploaded = { id: "local", name: "Local voice", tags: [] };
 let saved: (typeof uploaded)[] = [];
 let requests: { options: { voice?: string }; text: string }[] = [];
@@ -110,6 +111,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
       new URL("../src/features/audio/components/with-clip.tsx", import.meta.url),
       { react, "../api": { getAudioClip: async () => detail } },
     ),
+    "../simple/source-context": { useAudioClips: () => clips },
     "../components/waveform-peaks": { formatSeconds: String },
     "../records/record-name": { clipTitle: (text: string) => text.split("\n")[0] },
     "../records/sound-tools-api": { readPronunciations: async () => [] },
@@ -158,8 +160,12 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
-async function page(text: string, episode?: object, clones = false, keptSwaps?: object) {
+async function page(text: string, episode?: { id: string } & Record<string, unknown>, clones = false) {
   readStories = [];
+  if (episode) {
+    clips = [episode];
+    run.openEpisode(text, episode.id);
+  }
   Object.assign(globalThis, {
     document: { activeElement: null },
     ResizeObserver: class {
@@ -172,8 +178,6 @@ async function page(text: string, episode?: object, clones = false, keptSwaps?: 
   const view = open(StoryStage, () => ({
     host: { model: "kokoro", voiceOption: "voice", clones, ready, busy: false, onGetVoices: () => undefined, picker: null, getting: null, get: "" },
     way: "podcast",
-    episode,
-    keptSwaps,
     text: shown.text,
     onText: (next: string) => {
       shown.text = next;
@@ -265,6 +269,7 @@ beforeEach(() => {
   run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
   requests = [];
   detail = null;
+  clips = [];
   saved = [];
   failing = () => null;
   toasts = [];
@@ -556,12 +561,11 @@ test("editing a podcast uses its voices until swapped, without replacing the nex
 test("a voice swapped in a saved podcast stays after a look at another page", async () => {
   const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
   const episode = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines } };
-  const swaps = { current: {} };
-  const { view } = await page(SHOW, episode, false, swaps);
+  const { view } = await page(SHOW, episode);
   view.find("CastMember")[0].props.onPick(ready[2]);
   await view.settle();
   view.close();
-  const back = await page(SHOW, episode, false, swaps);
+  const back = await page(SHOW);
   assert.deepEqual(back.voices(), { "Host 1": "Adam", "Host 2": "Heart" });
 });
 

@@ -204,7 +204,7 @@ import { useExampleElsewhere } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { StoryStage, type StoryWay } from "./story/story-stage";
 import { useStoryNews } from "./story/story-news";
-import { storyModelIs } from "./story/story-run";
+import { openEpisode, storyModelIs } from "./story/story-run";
 import { storyWayFor } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
 import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
@@ -445,9 +445,6 @@ export function AudioPage({
   const sttFetchStopped = useRef(() => {});
   const voicesOpen = useVoicesPage(({ open }) => open);
   const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
-  const [episode, setEpisode] = useState<AudioGalleryClip | null>(null);
-  const episodeSwaps = useRef<Record<string, string> | null>({});
-  if (episode && storyOpen !== (episode.role === "talk" ? "podcast" : "story")) setEpisode(null);
   const storyReturnRef = useRef<SimpleTool | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
@@ -1065,10 +1062,7 @@ export function AudioPage({
       replaceText({
         before,
         text,
-        put: (words) => {
-          setEpisode(null);
-          setPrompt(words, "speak");
-        },
+        put: (words) => setPrompt(words, "speak"),
       }),
     [setPrompt],
   );
@@ -1158,8 +1152,7 @@ export function AudioPage({
         return focusText("speak");
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? "")) {
-        episodeSwaps.current = {};
-        setEpisode(clip.role === "long" ? null : clip);
+        openEpisode(clip.prompt, clip.role === "long" ? null : clip.id);
         setStoryOpen(clip.role === "talk" ? "podcast" : "story");
       } else {
         if (target === "speak") setRemaking(clip);
@@ -3263,9 +3256,6 @@ export function AudioPage({
   );
   const story = (
     <StoryStage
-      key={episode?.id}
-      episode={episode}
-      keptSwaps={episodeSwaps}
       host={{
         ...storyHost,
         picker: modelSelector,
