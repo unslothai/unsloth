@@ -335,7 +335,7 @@ def _free_bytes(index):
 def _idle_reserved(index, reserved, allocated):
     try:
         from .._graph_pool import idle_reserved_bytes
-    except ImportError:  # this file loaded on its own
+    except ImportError:
         return max(reserved - allocated, 0)
     return idle_reserved_bytes(index, reserved, allocated)
 

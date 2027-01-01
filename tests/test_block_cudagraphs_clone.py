@@ -969,9 +969,7 @@ def test_a_pooled_output_lets_go_of_its_recompute():
     class Region(torch.autograd.Function):
         @staticmethod
         def forward(ctx, x):
-            ctx.kept = [
-                x
-            ]  # as compiled regions keep what needs no version check: a backward does not free it
+            ctx.kept = [x]  # not save_for_backward: the backward would free it
             return POOL
 
         @staticmethod

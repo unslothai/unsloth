@@ -2318,7 +2318,7 @@ def _clone_outputs(out):
 
 
 def _drop_pool_grad_fns(out):
-    """A replay returns the same tensors for good, so a grad_fn left on them would pin that recompute's inputs."""
+    """Replays return the same tensors for good: a leftover grad_fn would pin that recompute's inputs."""
     import torch.utils._pytree as pytree
     for x in pytree.tree_leaves(out):
         if torch.is_tensor(x) and x.grad_fn is not None and not x._is_view():
@@ -2915,7 +2915,6 @@ def _decoded_expert_bytes(layer):
     return total
 
 
-# A longer row fills the GPU better, so its time grows a little slower than its tokens.
 _WORTH_MARGIN = 1.5
 
 
@@ -2972,7 +2971,7 @@ def kept_layers_replay(tokens, room = None):
         return False
     if room is None or room == math.inf:
         return True
-    # The pool never shrinks: a batch no longer than one recorded with all layers kept takes nothing more.
+    # the pool never shrinks: batches up to the longest recorded kept one need no room
     return tokens <= min(state["auto"].get("worth", math.inf), max(room, state["kept_tokens"]))
 
 
@@ -2995,7 +2994,6 @@ def _kept_batch_stays_plain(layer, hidden_states):
 
 
 def drop_graphs_after_oom():
-    """Outside the handler of the error: no backward of the aborted step comes, so nothing may hold the pool."""
     state = _CUDAGRAPH_STATE
     state["kept"].clear()
     for manager in state["managers"].values():

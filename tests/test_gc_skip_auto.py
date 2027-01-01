@@ -1219,7 +1219,6 @@ def _graphs(
 
 @pytest.mark.parametrize("where", ["forward", "backward"])
 def test_oom_gives_back_kept_layers_once_and_then_the_graph_pool(monkeypatch, where):
-    """The pool stays allocated between steps: without this a run that recomputes everything still failed."""
     ns, found = _load()
     pool = 5 << 30
     graphs = _graphs(monkeypatch, pool)
@@ -1277,7 +1276,6 @@ def test_oom_gives_the_graph_pool_back_whatever_the_plan_and_the_held_gradients(
     graphs.drop_graphs_after_oom = drop
     if held:
         model(input_ids = ids, labels = ids).loss.backward()
-        # Known since an earlier failure: a failed backward can only be undone for gradients set aside.
         trainer.__dict__[ns["_OOM_SEEN"]] = True
     loss = step(ids)
     assert given == [trainer.steps - 1] == [2 if plan == "kept" else 1]
@@ -1292,7 +1290,7 @@ def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkey
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
     model = _FakeModel([gib // 2] * 8, memory, trainable = True)
-    model.max_seq_length = 32  # the pool cannot hold a batch this long
+    model.max_seq_length = 32
     ns["skip_checkpointing"](model, "auto")
     planner = model._unsloth_auto_skip
     hidden = torch.zeros(1, 16, 4)

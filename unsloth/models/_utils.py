@@ -14540,7 +14540,7 @@ class _AutoCheckpointSkip:
     _warned_no_cuda = False
     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
     OWNERS = None
-    POOL_SHARE = 1.25  # recorded batches of other lengths leave gaps in the pool
+    POOL_SHARE = 1.25
 
     def __init__(
         self,
@@ -15228,7 +15228,6 @@ class _AutoCheckpointSkip:
             self.pp_rows = in_flight * batch
             self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
-            # count_for takes the graphs off again, also those an earlier run left.
             usable += sum(self._graph_bytes())
             self.sizing = dict(
                 usable = usable,
@@ -15458,7 +15457,6 @@ class _AutoCheckpointSkip:
             planner.forwards_seen = planner.forwards
             planner.sizing["stepped"] = True
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
-            # Not what the driver holds for this process's own graphs.
             grown = _foreign_cuda_bytes(device) - planner._graph_bytes()[1] - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
                 # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
@@ -15645,7 +15643,6 @@ class _AutoCheckpointSkip:
         return _grad_marks(params)
 
     def step_aborted(self):
-        """The next forward is the same step again, and the peak of the failed one says nothing."""
         self.backward_seen, self.cut_short = True, False
         self.peak_seen = self._reserved_peak(getattr(self, "device", None))
 
@@ -16067,7 +16064,6 @@ class _AutoCheckpointSkip:
         return pool + driver
 
     def pool_room(self):
-        """Tokens whose activations fit beside a step of the longest batch that recomputes every layer; inf: all."""
         s = self.sizing
         if s is None or not self.held[-1]:
             return None
@@ -16293,7 +16289,6 @@ def _give_back_after_oom(trainer, planner, marks):
 
 
 def _graphs_stay(planner):
-    """Recomputing costs time for one long batch, a run without CUDA graphs for every batch: they go the second time."""
     import sys
 
     if planner is not None and planner.can_give_back:
@@ -16336,7 +16331,7 @@ _OOM_SEEN = "_unsloth_ran_out_of_memory"
 def _set_grads_aside(trainer, marks):
     if marks == {} or _step_runs_once(trainer):
         return None
-    # After one full card another failure may come in the backward, where only gradients set aside can be undone.
+    # After one full card, a backward failure can only be undone for gradients set aside.
     again = _OOM_SEEN in trainer.__dict__ and _holds_graph_pool()
     if not again and not _gguf_int8_can_leave(trainer):
         return None

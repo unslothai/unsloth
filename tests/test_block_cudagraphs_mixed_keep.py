@@ -319,7 +319,6 @@ def test_with_room_for_the_longest_batch_every_length_is_recorded_in_every_layer
 
 
 def test_kept_layers_planned_without_the_pool_get_it_freed_when_a_batch_does_not_fit(monkeypatch):
-    """DDP or a fixed number of kept layers: run beside the pool, the batch would run out of memory."""
     layers, calls = _harness(monkeypatch)
     for layer in layers:
         _keep(layer)
@@ -410,7 +409,7 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
     assert idle_reserved_bytes(0, 9 * gib, 7 * gib // 2) == gib // 2
     segments[0]["total_size"] = 0
-    assert bc.graph_pool_bytes(0) == 5 * gib  # read again only after another recording
+    assert bc.graph_pool_bytes(0) == 5 * gib
     bc._GRAPH_COSTS["graphs"] += 1
     assert bc.graph_pool_bytes(0) == 0 == bc.graph_driver_bytes(0)
     state["outside"] = {0: gib // 2, 1: gib // 2}
@@ -420,7 +419,6 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
 
 
 def test_a_batch_that_finds_no_room_in_the_pool_runs_plain_and_the_graphs_stay(monkeypatch):
-    """One long row turned all graphs off, although a recomputed one needs a single layer's activations."""
     layers, calls = _harness(monkeypatch)
     for layer in layers:
         layer.gradient_checkpointing = True
