@@ -17623,6 +17623,7 @@ class VideoBackend:
                         torch_dtype = dtype,
                         hf_token = hf_token,
                         local_files_only = local_files_only,
+                        comfy_scan = comfy_scan,
                     )
                 else:
                     with _read_ahead(pipe_kwargs):

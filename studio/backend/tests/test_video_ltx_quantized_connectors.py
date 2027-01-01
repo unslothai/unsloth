@@ -16,6 +16,7 @@ import core.inference.video as vid  # noqa: E402
 from core.inference import video_ltx2, video_ltx25  # noqa: E402
 
 from . import test_video_batch_ltx25 as tiny  # noqa: E402
+from .test_video_backend import _FakeTransformer, fake_runtime  # noqa: E402, F401
 from .test_video_batch_ltx25 import saved  # noqa: E402, F401
 from .test_video_comfy_quant import _conf, _cos, _int8, _save  # noqa: E402
 
@@ -273,3 +274,41 @@ def test_the_ltx25_single_file_parts_take_quantized_connectors(published, monkey
     state = built.value.args[0]
     assert sorted(state) == sorted(plain)
     assert all(torch.allclose(state[k], plain[k].float(), atol = 1e-6) for k in plain)
+
+
+@pytest.fixture(params = [True, False])
+def ltx25_file(request, tmp_path):
+    weight = torch.randn(64, 32)
+    tensors = {DIT + "proj_out.bias": torch.zeros(4), CONNECTOR + ".weight": weight}
+    if request.param:
+        tensors.update(_quantized(CONNECTOR, weight, "int8_tensorwise"))
+    _save(tmp_path / "ltx-2.5-22b-distilled.safetensors", tensors)
+    return tmp_path, [[CONNECTOR] if request.param else None]
+
+
+# ltx25_file comes first: fake_runtime replaces torch.
+def test_a_load_on_a_single_file_base_hands_the_quantized_layers_on(
+    ltx25_file,
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+):
+    folder, want = ltx25_file
+    handed = []
+
+    def assemble(transformer, path, **kwargs):
+        scan = kwargs.get("comfy_scan")
+        handed.append(scan and list(scan.layers))
+        raise RuntimeError("assembled")
+
+    monkeypatch.setattr(video_ltx25, "assemble_ltx25_single_file_pipeline", assemble)
+    for loader in ("load_ltx25_transformer", "load_ltx25_comfy_transformer"):
+        monkeypatch.setattr(video_ltx25, loader, lambda *a, **k: _FakeTransformer())
+    with pytest.raises(RuntimeError, match = "assembled"):
+        vid.VideoBackend().load_pipeline(
+            str(folder),
+            gguf_filename = "ltx-2.5-22b-distilled.safetensors",
+            model_kind = "single_file",
+            base_repo = "Lightricks/LTX-2.5",
+            family_override = "ltx-2.5",
+        )
+    assert handed == want
