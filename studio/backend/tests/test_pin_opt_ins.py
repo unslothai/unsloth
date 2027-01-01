@@ -6695,7 +6695,10 @@ def test_flashnext_on_24_gb_stays_under_wsl(tmp_path, linux, monkeypatch):
     assert not {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} & set(env)
 
 
-@pytest.mark.parametrize("switch", ["UNSLOTH_MOE_PROMPT_FREE_FLOOR", "UNSLOTH_MOE_PROMPT_CHAIN"])
+@pytest.mark.parametrize(
+    "switch",
+    ["UNSLOTH_MOE_PROMPT_FREE_FLOOR", "UNSLOTH_MOE_PROMPT_CHAIN", "UNSLOTH_MOE_EXPERTS_AT"],
+)
 def test_the_room_of_flashnext_on_24_gb_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
     monkeypatch.setenv(switch, "off")
     assert _flashnext_24(tmp_path, monkeypatch) == ({}, "736")

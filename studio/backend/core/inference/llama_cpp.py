@@ -19605,6 +19605,8 @@ def _prompt_free_floor_launch(
         or _moe_switch(f"UNSLOTH_{row.beside.split('_', 1)[1]}") == "off"
     ):
         return False
+    if "LLAMA_MOE_EXPERTS_AT" in dict(row.sets) and _moe_switch("UNSLOTH_MOE_EXPERTS_AT") == "off":
+        return False
     if row.switch and _moe_switch(row.switch) == "off":
         return False
     if not _model_in_row(_last_flag_value(cmd, frozenset({"-m", "--model"})), row):
