@@ -111,6 +111,18 @@ def test_a_whole_model_after_a_launch_with_a_fit_target(free, target, more, pass
     assert _keeps_more(backend, _fixed(65536, *more)) is passes
 
 
+@pytest.mark.parametrize("free, passes", [(20_000, True), (10_239, False), (10_240, True)])
+def test_a_small_model_on_a_large_card_starts_again_as_it_was(free, passes):
+    # 4,096 MiB of weights and 2,048 of K/V cache: with 4,096 left, other programs had filled the card.
+    backend = _crashed(_fixed(65536))
+    backend._gpu_oom_plan_free_mib = free
+    backend._get_gguf_size_bytes = lambda _path: 4096 * 1024**2
+    assert _keeps_more(backend, _fixed(65536)) is passes
+    # A plan after it is not let off: it has to keep more.
+    backend._gpu_oom_try = llama_cpp._OomTry(slots = 1)
+    assert not _keeps_more(backend, _fixed(65536))
+
+
 def test_the_drafter_is_sized_by_its_own_micro_batch(tmp_path):
     head = tmp_path / "draft.gguf"
     head.write_bytes(b"0" * 1024**2)
@@ -257,7 +269,7 @@ def test_what_the_restart_gives_up_in_turn(today, moe, auto_slots, tries):
 
 def test_the_picture_encoder_goes_to_ram_before_8_bit_kv_and_before_a_chat():
     today = _plan(100_000, 2)
-    today.mmproj_on_gpu = True
+    today.mmproj = True
     found = [
         (t.slots, t.full_kv, t.mmproj_in_ram)
         for t in llama_cpp._oom_tries(today, False, True, False)
@@ -269,6 +281,9 @@ def test_the_picture_encoder_goes_to_ram_before_8_bit_kv_and_before_a_chat():
         (2, False, True),
         (1, True, False),
     ]
+    # Once in RAM it stays there.
+    today.mmproj_in_ram = True
+    assert all(t.mmproj_in_ram for t in [*llama_cpp._oom_tries(today, False, False, False)])
 
 
 @pytest.mark.parametrize(

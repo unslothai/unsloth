@@ -3558,6 +3558,8 @@ _GPU_OOM_HEADROOM_MAX_STRIKES = 3
 # A restart that keeps less than this more free than the launch that crashed is planned again with more reserve.
 _GPU_OOM_KEEPS_MORE_MIB = 256
 _GPU_OOM_REPLAN_STEP_MIB = 512.0
+# A launch that leaves this much was not too large itself: other programs took the card.
+_GPU_OOM_LEFT_ENOUGH_MIB = 4096
 _GPU_OOM_REPLANS = 3
 _GPU_OOM_DEVICE_MARGIN_CAP_MIB = 16384.0
 _GPU_OOM_MAX_RESPAWNS_DEFAULT = 3
@@ -6854,7 +6856,8 @@ class _OomReservePlan(Exception):
         self.drafter = any(t.startswith("draft-") for t in _accumulated_spec_types(argv, env))
         self.on_card = _fit_is_off(argv, env)
         self.full_kv = _full_kv(argv, env)
-        self.mmproj_on_gpu = "--mmproj" in argv and "--no-mmproj-offload" not in argv
+        self.mmproj = "--mmproj" in argv
+        self.mmproj_in_ram = "--no-mmproj-offload" in argv
 
     def passes(self, wanted: _OomTry) -> bool:
         return (
@@ -6877,11 +6880,12 @@ def _oom_tries(
     places = [True] * today.on_card + [False] * (moe or not today.on_card)
     # 8 bits are less exact: only after a launch that had them, and where 16 leave too little context.
     kv_types = [True] * (today.full_kv or crashed_full_kv) + [False] * (not crashed_full_kv)
+    mmproj_in_ram = (True,) if today.mmproj_in_ram else (False, True)[: 1 + today.mmproj]
     for drafter in (True, False)[not today.drafter :]:
         for slots in range(today.slots, 0, -1) if auto_slots else (0,):
             for on_card in places:
                 for full_kv in kv_types:
-                    for in_ram in (False, True)[: 1 + today.mmproj_on_gpu]:
+                    for in_ram in mmproj_in_ram:
                         yield _OomTry(0, None, slots, on_card, drafter, full_kv, in_ram, least)
     if auto_slots:
         yield _OomTry(full_kv = kv_types[0], least_ctx = least)
@@ -6927,8 +6931,8 @@ def _plan_again_after_gpu_oom(load: Callable):
                 return done
             for more in (_GPU_OOM_HEADROOM_STEP_MIB, _GPU_OOM_KEEPS_MORE_MIB):
                 # A plan can have room left, which a larger reserve only uses up.
-                added = more - best.more_mib + 16
-                for _ in range(6):
+                added, unchanged = more - best.more_mib + 16, 0
+                for _ in range(8):
                     asked = max(0.0, reserve + added)
                     if asked >= too_much:
                         asked = (reserve + too_much) / 2
@@ -6942,7 +6946,11 @@ def _plan_again_after_gpu_oom(load: Callable):
                         continue
                     same = done.more_mib == best.more_mib
                     reserve, best = asked, done
-                    added = added * 2 if same else more - done.more_mib + 16
+                    unchanged = unchanged + 1 if same else 0
+                    if unchanged == 5:
+                        return done
+                    if not same:
+                        added = more - done.more_mib + 16
             return done
 
         def more_reserve(wanted: _OomTry):
@@ -83578,6 +83586,10 @@ class LlamaCppBackend:
         """MiB that ``launch`` leaves free beyond ``crashed``; None if only a comparison of the arguments can tell."""
         fixed = [_fit_is_off(argv, env) for argv, env in (crashed, launch)]
         if all(fixed):
+            left = None if self._gpu_oom_plans_again() else self._whole_model_left_mib(launch)
+            if (left or 0) >= _GPU_OOM_LEFT_ENOUGH_MIB:
+                # A shorter context would not help.
+                return math.inf
             if _weights_placement(*crashed) != _weights_placement(*launch):
                 return None
             used = [self._fixed_launch_mib(argv, env) for argv, env in (crashed, launch)]
@@ -83606,17 +83618,19 @@ class LlamaCppBackend:
 
     def _whole_model_mib_kept_more(self, crashed_argv, launch) -> Optional[float]:
         """The same for a whole model on one card after a launch that kept its ``--fit-target``."""
+        left = self._whole_model_left_mib(launch)
+        target = _fit_target_entries(_last_flag_value(crashed_argv, _FIT_TARGET_FLAGS) or "", 1)
+        return left and left - (target or [_LLAMA_FIT_TARGET_DEFAULT_MIB])[0]
+
+    def _whole_model_left_mib(self, launch) -> Optional[float]:
+        """Estimated MiB that a whole model leaves free on its one card."""
         free = getattr(self, "_gpu_oom_plan_free_mib", None)
         ngl, *parts, cpu_moe, _cards = _weights_placement(*launch)
         model = _last_flag_value(launch[0], frozenset({"-m", "--model"}))
         if free is None or ngl != "-1" or any(parts) or cpu_moe or not model:
             return None
         used = self._fixed_launch_mib(*launch)
-        target = _fit_target_entries(_last_flag_value(crashed_argv, _FIT_TARGET_FLAGS) or "", 1)
-        if used is None:
-            return None
-        weights = self._get_gguf_size_bytes(model) / 1024**2
-        return free - weights - used - (target or [_LLAMA_FIT_TARGET_DEFAULT_MIB])[0]
+        return None if used is None else free - self._get_gguf_size_bytes(model) / 1024**2 - used
 
     def _fixed_launch_mib(self, argv, env) -> Optional[float]:
         """Estimated GPU MiB beside the model's own weights; None if the K/V cache cannot be sized."""
