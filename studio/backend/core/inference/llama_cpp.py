@@ -7192,6 +7192,7 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+# The projector may take RAM from the saved chats, but not below this.
 _PROJECTOR_KEEPS_PROMPT_CACHE_MIB = 1024
 
 
