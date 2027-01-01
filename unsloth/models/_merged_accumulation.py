@@ -915,13 +915,16 @@ def _checkpoint_buffers_again():
     checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
         return
+    if not _a_graph_needs_the_buffers(checkpoints):
+        checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+
+
+def _a_graph_needs_the_buffers(checkpoints):
+    """The inputs of a graph that is still alive, such as an outer training's, must stay: a reset gives it wrong gradients."""
     gc.collect()
-    # The inputs of a graph that is still alive, such as an outer training's, must stay.
-    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+    return checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
         checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
-    ):
-        return
-    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+    )
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):

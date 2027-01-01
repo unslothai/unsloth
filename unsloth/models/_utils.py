@@ -808,7 +808,9 @@ def _clean_up_after_a_stop(error):
                 from .loader_utils import _release_traceback_locals
                 _release_traceback_locals(error)
             if zoo_gc is not None:
-                zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+                from ._merged_accumulation import _a_graph_needs_the_buffers
+                if not _a_graph_needs_the_buffers(zoo_gc):
+                    zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
             return
         except KeyboardInterrupt:
             pass
@@ -838,7 +840,9 @@ def _restart_unfinished_checkpoint_count():
     if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
         return
     try:
-        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+        from ._merged_accumulation import _a_graph_needs_the_buffers
+        if not _a_graph_needs_the_buffers(zoo_gc):
+            zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
 
