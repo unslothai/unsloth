@@ -136,6 +136,8 @@ _TRACKED_PATHS = {
     "/api/inference/video/load": VIDEO,
     "/api/inference/images/generations": DIFFUSION,
     "/v1/images/generations": DIFFUSION,
+    "/api/inference/images/edits": DIFFUSION,
+    "/v1/images/edits": DIFFUSION,
     "/api/inference/videos": VIDEO,
     "/v1/videos": VIDEO,
 }

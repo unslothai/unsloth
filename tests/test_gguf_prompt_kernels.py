@@ -15,6 +15,7 @@ K, N = 64, 32
 def ops(request, monkeypatch):
     monkeypatch.setattr(gp, "_ON_ROCM", True)
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
+    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: True)
     calls = []
 
     def make(name):
@@ -44,6 +45,13 @@ def ops(request, monkeypatch):
     assert calls == ["kernels" if request.param else "reference"]
 
 
+def _with_triton(monkeypatch, triton):
+    kernels = pytest.importorskip("unsloth_zoo.gguf_kernels")
+    monkeypatch.setattr(kernels.ops, "_HAS_TRITON", triton)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.delenv("UNSLOTH_GGUF_TRITON", raising = False)
+
+
 @pytest.mark.parametrize(
     "arch, rocm, timed",
     [
@@ -61,6 +69,100 @@ def test_which_cards_were_timed(arch, rocm, timed, monkeypatch):
     )
     assert gp._timed_radeon.__wrapped__(torch.device("cuda", 0)) is timed
     assert gp._timed_radeon.__wrapped__(torch.device("cpu")) is False
+
+
+@pytest.mark.parametrize("triton,switch", [(True, None), (True, "0"), (False, None)])
+def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
+    reference, eager = types.SimpleNamespace(name = "reference"), object()
+    _with_triton(monkeypatch, triton)
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_GGUF_TRITON", switch)
+    monkeypatch.setattr(gp, "_ON_ROCM", True)
+    monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
+    monkeypatch.setattr(gp, "gguf_eager_ops", lambda: eager)
+    monkeypatch.setattr(gp, "_timed_radeon", lambda device: True)
+    gp._zoo_unpacks_with_triton.cache_clear()
+    try:
+        want = eager if triton and switch is None else reference
+        assert gp._inference_ops(torch.device("cuda", 0)) is want
+    finally:
+        gp._zoo_unpacks_with_triton.cache_clear()
+
+
+class _OnCard(torch.Tensor):
+    is_cuda = property(lambda self: True)
+    device = property(lambda self: torch.device("cuda", 0))
+    __torch_function__ = torch._C._disabled_torch_function_impl
+
+
+@pytest.mark.parametrize(
+    "rocm,triton", [(True, True), (True, False), (False, True), (False, False)]
+)
+def test_evaluation_and_training_unpack_with_the_same_choice_in_every_layer(
+    monkeypatch, rocm, triton
+):
+    zoo = pytest.importorskip("unsloth_zoo.gguf_kernels")
+    _with_triton(monkeypatch, triton)
+    decode, calls = gp._ref.dequantize_gguf, []
+
+    def unpack(name):
+        def dequantize(
+            packed,
+            ggml_type,
+            shape,
+            dtype = torch.float32,
+            **_,
+        ):
+            calls.append(name)
+            return decode(packed.as_subclass(torch.Tensor), ggml_type, shape, dtype)
+
+        return dequantize
+
+    kernels = unpack("zoo")
+    monkeypatch.setattr(gp._ref, "dequantize_gguf", unpack("reference"))
+    monkeypatch.setattr(zoo, "dequantize_gguf", kernels)
+    monkeypatch.setattr(
+        zoo,
+        "gguf_linear",
+        lambda x, p, t, s, b: torch.nn.functional.linear(x, kernels(p, t, s, x.dtype), b),
+    )
+    monkeypatch.setattr(
+        zoo, "gguf_linear_backward_input", lambda g, p, t, s: g @ kernels(p, t, s, g.dtype)
+    )
+    monkeypatch.setattr(zoo, "COMPILE_TRACED_DEQUANTIZE", False)
+    monkeypatch.setattr(gp, "_ON_ROCM", rocm)
+    monkeypatch.setattr(gp, "_OPS", [])
+    monkeypatch.setattr(gp, "_EAGER_OPS", [])
+    monkeypatch.setattr(gp, "_gguf_route", lambda packed: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(
+        gp, "_resident_packed", lambda layer: layer.weight_packed.as_subclass(_OnCard)
+    )
+    gp._zoo_unpacks_with_triton.cache_clear()
+    layers = []
+    for _ in range(5):
+        blocks = torch.zeros(K, K // 32 * 34, dtype = torch.uint8)
+        layer = gp.UnslothGGUFLinear.from_packed(blocks, 8, K, K, compute_dtype = torch.float32)
+        layer.__dict__["_unsloth_gguf_packed_home"] = (
+            None  # so that the layer reads _resident_packed
+        )
+        layers.append(layer)
+    want = "reference" if rocm and not triton else "zoo"
+    try:
+        x = torch.randn(1, 7, K)
+        with torch.no_grad():
+            for layer in layers:
+                x = layer.eval()(x)
+        assert calls == [want] * 5
+        calls.clear()
+        x = y = torch.randn(1, 7, K, requires_grad = True)
+        for layer in layers:
+            y = layer.train()(y)
+        assert calls == [want] * 5
+        y.sum().backward()
+        assert calls == [want] * 10 and x.grad is not None
+    finally:
+        gp._zoo_unpacks_with_triton.cache_clear()
 
 
 @pytest.mark.parametrize("order", [None, torch.arange(K - 1, -1, -1)], ids = ["as is", "permuted"])
@@ -94,9 +196,8 @@ def test_nvidia_takes_the_eager_kernels_where_they_cannot_be_traced(monkeypatch,
 
 @pytest.mark.parametrize("triton", [True, False])
 def test_nvidia_without_triton_keeps_the_torch_decode(monkeypatch, triton):
-    kernels = pytest.importorskip("unsloth_zoo.gguf_kernels")
-    monkeypatch.setattr(kernels.ops, "_HAS_TRITON", triton)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    _with_triton(monkeypatch, triton)
+    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", gp._zoo_unpacks_with_triton.__wrapped__)
     launch = gp._nvidia_kernels_launch.__wrapped__
     monkeypatch.setattr(gp, "_ON_ROCM", False)
     assert launch(torch.device("cuda", 0)) is triton

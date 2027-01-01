@@ -53,7 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
-from utils.hf_cache_settings import carry_media_hub_cache
+from utils.hf_cache_settings import carry_media_hub_cache, media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -483,6 +483,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_dense_short_sums as dense_short_sums
@@ -1925,6 +1926,12 @@ def refuse_oversized_image(w: int, h: int, max_side: int, max_pixels: Optional[i
         raise ValueError(f"Image is too large ({w}x{h}); maximum is {max_pixels:,} source pixels.")
 
 
+def refuse_postscript(image: Any) -> None:
+    if image.format == "EPS":
+        # Pillow would run the program inside it through Ghostscript.
+        raise ValueError("EPS pictures are not supported. Send a PNG, JPEG or WebP.")
+
+
 def decode_b64_image_sized(
     data: str,
     *,
@@ -1950,6 +1957,7 @@ def decode_b64_image_sized(
         # Reject from the header before img.load() so a huge-dimension file cannot spike memory
         w, h = img.size
         refuse_oversized_image(w, h, max_side, max_pixels)
+        refuse_postscript(img)
         img.load()
         # Must stay below the size guard: the transpose reads the pixels.
         img = exif_upright(img)
@@ -2662,17 +2670,13 @@ def _te_quant_for_supplied_encoders(requested: Optional[str]) -> Optional[str]:
 
 
 def _hub_file_size(repo_id: str, filename: str, hf_token: Optional[str]) -> int:
-    # get_paths_info takes no timeout.
-    if hub_reachability.hub_unreachable():
-        return 0
+    # Not get_paths_info: it takes no timeout.
     try:
         from huggingface_hub import HfApi
-        for info in HfApi().get_paths_info(repo_id, [filename], token = hf_token):
-            hub_reachability.note_hub_success()
-            return int(getattr(info, "size", 0) or 0)
-        hub_reachability.note_hub_success()
-    except Exception as exc:  # noqa: BLE001 - a size is a progress-bar hint, never a refusal
-        hub_reachability.note_hub_failure(exc)
+        info = hub_reachability.model_info(HfApi(), repo_id, files_metadata = True, token = hf_token)
+        return next((int(s.size or 0) for s in info.siblings if s.rfilename == filename), 0)
+    except Exception as exc:  # noqa: BLE001 - a size is a hint, never a refusal
+        logger.debug("diffusion: no size for %s/%s (%s)", repo_id, filename, exc)
     return 0
 
 
@@ -6524,6 +6528,17 @@ def _after_load_mode(
     return "compile" if early else None
 
 
+def _picture_downloads(repos: Any) -> bool:
+    from hub.utils import download_registry
+
+    wanted = {str(repo).lower() for repo in repos}
+    for ref in download_registry.get_models_registry().active_job_refs():
+        repo = getattr(ref.metadata, "repo_id", None) or ref.key.partition("::")[0]
+        if str(repo).lower() in wanted:
+            return True
+    return False
+
+
 DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
 
 
@@ -6553,8 +6568,16 @@ def _first_decode_builds(state: Any) -> bool:
 
 def _first_picture_size(state: Any) -> int:
     """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
-    name = str(getattr(getattr(state, "family", None), "name", "") or "")
-    small = name.startswith("qwen-image-2.1") and getattr(state, "transformer_quant", None)
+    repo = getattr(state, "base_repo", None)
+    repo = getattr(state, "repo_id", None) if repo is None else repo
+    scheme = (_reported_transformer_quant(state) or "").lower().replace("-", "_")
+    picked = (getattr(state, "resolved", None) or {}).get("transformer_quant") or {}
+    small = (
+        "qwen-image-2.1" in model_identity(repo).lower()
+        and scheme in ("fp8", "fp8_dynamic", "int8", "nvfp4")
+        and (getattr(state, "picked_kind", None) or getattr(state, "kind", None)) != "gguf"
+        and picked.get("source") != "auto"
+    )
     return 512 if small else 1024
 
 
@@ -7505,6 +7528,8 @@ class DiffusionBackend:
         int8: bool,
         speed_mode: Optional[str] = None,
         gpu_ordinal: Optional[int] = None,
+        repos: tuple = (),
+        download_dir: Optional[str] = None,
     ) -> None:
         _engage_imports(speed_mode)
         try:
@@ -7534,8 +7559,73 @@ class DiffusionBackend:
                     and not self._unload_waiters
                 ):
                     _kick_early_probe_prewarm(fam, target)
+
+            def downloading() -> Optional[bool]:
+                if (
+                    self._state is not None
+                    or self._loading is not None
+                    or self._active_generate_cancel is not None
+                    or page_read_ahead._busy()
+                ):
+                    return False
+                seen.append(_picture_downloads(repos))
+                return True if seen[-1] else False if any(seen) else None
+
+            seen: list = []
+            with media_hub_cache(Path(download_dir) / "hub" if download_dir else None):
+                self._kernels_beside_download(fam, target, downloading, repos, speed_mode)
         except Exception as exc:  # noqa: BLE001 - an early start only
             logger.debug("kernels beside the download skipped: %r", exc)
+
+    def _kernels_beside_download(
+        self,
+        fam: Any,
+        target: Any,
+        downloading: Callable[[], Optional[bool]],
+        repos: tuple,
+        speed_mode: Optional[str] = None,
+        int8: bool = True,
+    ) -> None:
+        import torch
+
+        from . import diffusion_vae_prebuild, gpu_arbiter
+        from .diffusion_int8_attention import prebuild_beside_download, prebuild_running
+        from .diffusion_int8_attention_dispatch import enabled
+        from .diffusion_int8_gemm import early_builds_running
+        from .diffusion_speed import COMPILE_VAE_ENV, _VAE_TRUE_TOKENS
+        from utils.torch_warmup import _early_media_imports_fit
+
+        if getattr(target, "device", None) != "cuda" or not _early_media_imports_fit():
+            return
+        if speed_mode is not None and normalize_speed_mode(speed_mode) == SPEED_OFF:
+            return
+
+        def alone() -> Optional[bool]:
+            if set(gpu_arbiter.residents()) - {gpu_arbiter.DIFFUSION}:
+                return False
+            return downloading()
+
+        ordinal = getattr(target, "ordinal", None)
+        index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
+
+        def after_the_tests() -> Optional[bool]:
+            now = alone()
+            return None if now and early_builds_running(index) else now
+
+        if int8 and enabled():
+            prebuild_beside_download(
+                index, getattr(fam, "transformer_class", None), after_the_tests
+            )
+        if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
+            return
+        diffusion_vae_prebuild.build_beside_download(
+            tuple(dict.fromkeys(repo for repo in repos if repo)),
+            getattr(target, "dtype", None),
+            index,
+            alone,
+            lambda: prebuild_running(index) or early_builds_running(index),
+            logger,
+        )
 
     def _stop_load_prefetch(self, join_probes: bool = True) -> None:
         """Kernel timing must run alone; join_probes=False only where a new prefetch starts and no timing follows."""
@@ -10739,6 +10829,8 @@ class DiffusionBackend:
 
             from utils.torch_warmup import import_beside_download, wait_for_media_imports
 
+            from .diffusion_vae_prebuild import end_beside_download as end_decoder_build
+
             def _prefetch_and_load(offline: bool) -> None:
                 kwargs["local_files_only"] = offline
                 if not offline and fetch_te_files:
@@ -10759,6 +10851,34 @@ class DiffusionBackend:
                         lambda: _engage_imports(kwargs.get("speed_mode")),
                         cancel_event = cancel_event,
                     )
+                fetching = [not offline]
+                if fetching[0]:
+
+                    def downloading() -> Optional[bool]:
+                        if (
+                            not fetching[0]
+                            or self._state is not None
+                            or self._load_token != token
+                            or (cancel_event is not None and cancel_event.is_set())
+                            or page_read_ahead._busy()
+                        ):
+                            return False
+                        seen = self.load_progress()
+                        left = (seen.get("bytes_total") or 0) - (seen.get("bytes_downloaded") or 0)
+                        return True if left >= 256 << 20 else None
+
+                    try:
+                        self._kernels_beside_download(
+                            fam,
+                            self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")),
+                            downloading,
+                            (kwargs["repo_id"], fetch_base, base),
+                            kwargs.get("speed_mode"),
+                            int8 = kind == "pipeline"
+                            and kwargs.get("_pipeline_prequant_planned") == "int8",
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug("kernels beside the download skipped: %r", exc)
                 try:
                     staged = self._prefetch_files(
                         kwargs["repo_id"],
@@ -10771,6 +10891,8 @@ class DiffusionBackend:
                         local_files_only = offline,
                     )
                 finally:
+                    fetching[0] = False
+                    end_decoder_build()
                     if hosted_token is not None:
                         _HOSTED_PREFETCH_FILES.reset(hosted_token)
                 wait_for_media_imports("image load", logger)
@@ -22858,6 +22980,7 @@ class DiffusionBackend:
             logger = logger,
         )
 
+    @chat_makes_room("diffusion")
     @_card_replica_dispatch
     @_release_render_on_unload
     @keeps_system_awake
@@ -25968,7 +26091,7 @@ class DiffusionBackend:
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
-        side = _first_picture_size(state) if decodes else 1024
+        side = _first_picture_size(state)
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
@@ -26164,6 +26287,20 @@ class DiffusionBackend:
             "preview": gen.preview,
             "preview_seq": gen.preview_seq,
         }
+
+    def hear_stop_between_tries(self, stop: threading.Event) -> Callable[[], None]:
+        with self._generation_cancel_lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+                self._active_generate_account = current_account_id()
+
+        def release() -> None:
+            with self._generation_cancel_lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+                    self._active_generate_account = None
+
+        return release
 
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Stop at the next step callback, or after a running VAE encode or decode; False when nothing runs."""
