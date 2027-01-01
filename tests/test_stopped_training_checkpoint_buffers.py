@@ -20,7 +20,10 @@ from torch.utils.checkpoint import checkpoint
 import unsloth  # noqa: F401
 from unsloth.models import _utils, rl
 from unsloth.models.loader_utils import _release_traceback_locals
+from unsloth.out_of_memory import is_out_of_memory
 from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+from tests._card_errors import driver_error
 
 
 def _wrapped(run, reset):
@@ -31,6 +34,7 @@ def _wrapped(run, reset):
     scope["reset_unsloth_gradient_checkpointing_buffers"] = reset
     scope["_inside_training_step"] = _utils._inside_training_step
     scope.update(torch = torch, _unsloth_release_traceback_locals = _release_traceback_locals)
+    scope["_unsloth_is_out_of_memory"] = is_out_of_memory
     exec(body, scope)
     return scope["prepare_for_training_mode"](run)
 
@@ -167,6 +171,7 @@ def _depth(error):
     [
         (KeyboardInterrupt(), "1", True),
         (torch.OutOfMemoryError("CUDA out of memory"), "1", True),
+        (driver_error("out of memory"), "1", True),
         (ValueError("a mistake in a callback"), "1", False),
         (torch.OutOfMemoryError("CUDA out of memory"), "2", False),
     ],
@@ -613,6 +618,7 @@ def plain(monkeypatch, tmp_path):
 _STOPS = [
     (KeyboardInterrupt(), False),
     (torch.OutOfMemoryError("CUDA out of memory"), False),
+    (driver_error("out of memory"), False),
     (ValueError("a mistake in compute_loss"), True),
 ]
 

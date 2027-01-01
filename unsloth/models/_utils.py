@@ -805,7 +805,7 @@ def _clean_up_after_a_stop(error):
     for _ in range(3):  # a second Ctrl-C starts it again
         try:
             # Other errors keep their variables for a debugger until the next train().
-            if isinstance(error, (KeyboardInterrupt, torch.OutOfMemoryError)):
+            if isinstance(error, KeyboardInterrupt) or is_out_of_memory(error):
                 from .loader_utils import _release_traceback_locals
                 _release_traceback_locals(error)
             if zoo_gc is not None:
