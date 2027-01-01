@@ -61,6 +61,10 @@ export function temporaryQueryDraft(draftKey: string): string {
   return temporaryQueries.get(draftKey) ?? "";
 }
 
+export function keepTemporaryDraft(draftKey: string, text: string): void {
+  temporaryQueries.set(draftKey, text);
+}
+
 export function clearTemporaryQueryDraft(draftKey: string | null): void {
   if (draftKey) temporaryQueries.delete(draftKey);
 }
