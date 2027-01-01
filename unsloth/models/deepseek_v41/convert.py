@@ -79,7 +79,7 @@ def _dequant_fp8(weight, scale):
 
 
 def _export_scale(scale):
-    if scale.dtype == torch.uint8:
+    if scale.dtype == torch.uint8:  # MXFP8: the exponent of a power of two
         scale = (scale.float() - 127).exp2()
     return scale if scale.dim() == 2 else scale.reshape(-1, 1)
 
