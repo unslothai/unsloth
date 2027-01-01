@@ -14,7 +14,7 @@ import unsloth  # noqa: F401,E402
 from transformers import BertConfig, BertModel, Qwen3Config, Qwen3ForCausalLM  # noqa: E402
 from unsloth.models import _decision_fast  # noqa: E402
 from unsloth.optimizers.auto_fit import InBackwardOptimizer  # noqa: E402
-from unsloth.utils.packing import packed_texts_stay_apart  # noqa: E402
+from unsloth.utils.packing import hooks_that_step_wait, packed_texts_stay_apart  # noqa: E402
 
 SIZES = dict(
     vocab_size = 200,
@@ -121,3 +121,44 @@ def test_a_check_keeps_no_gradients_of_a_layerwise_optimizer():
     check()
     # A hook that only looks still runs; the check starts behind the embedding.
     assert len(live) == len(list(model.parameters())) - 1 and max(live) <= 1
+
+
+@pytest.mark.parametrize("reentrant", [None, True, False])
+def test_accumulated_gradients_and_hooks_come_back(reentrant):
+    model, check, loss = _packing_check()
+    if reentrant is not None:
+        model.gradient_checkpointing_enable({"use_reentrant": reentrant})
+    ran = []
+    weight = model.model.layers[0].self_attn.q_proj.weight
+    weight.register_hook(lambda grad: ran.append("tensor") or grad * 2)
+    weight.register_post_accumulate_grad_hook(lambda p: ran.append("post"))
+    loss().backward()
+    grads = {n: (p.grad, p.grad.clone()) for n, p in model.named_parameters()}
+    check()
+    assert ran == ["tensor", "post"]
+    for n, p in model.named_parameters():
+        assert p.grad is grads[n][0] and torch.equal(p.grad, grads[n][1]), n
+    loss().backward()
+    assert ran == ["tensor", "post"] * 2
+    for n, p in model.named_parameters():
+        torch.testing.assert_close(p.grad, 2 * grads[n][1])
+
+
+def test_hooks_keep_their_order_when_the_check_raises_and_hooks_change():
+    weight, ran = torch.nn.Parameter(torch.ones(3)), []
+    tensor = [lambda grad, i = i: ran.append(i) for i in range(4)]
+    post = [lambda p, i = i: ran.append(-i) for i in range(1, 4)]
+    handles = [weight.register_hook(hook) for hook in tensor[:3]]
+    post_handles = [weight.register_post_accumulate_grad_hook(hook) for hook in post]
+    with pytest.raises(RuntimeError, match = "check failed"):
+        with hooks_that_step_wait([weight]):
+            weight.sum().backward()
+            assert ran == [] and weight.grad is None
+            handles[1].remove()
+            post_handles[0].remove()
+            weight.register_hook(tensor[3])
+            raise RuntimeError("check failed")
+    assert list(weight._backward_hooks.values()) == [tensor[0], tensor[2], tensor[3]]
+    assert list(weight._post_accumulate_grad_hooks.values()) == post[1:]
+    weight.sum().backward()
+    assert ran == [0, 2, 3, -2, -3]
