@@ -228,7 +228,8 @@ def repaired_model_template(
 def repair_mlx_tokenizer(model, tokenizer, loaded):
     """For Macs: tokenizer_utils needs TRL and PEFT. There the tokenizer of a LoRA has the name of its base."""
     modules = getattr(model, "named_modules", dict)()
-    lora = any("lora" in type(module).__name__.lower() for _, module in modules)
+    names = [type(module).__name__.lower() for _, module in modules]
+    lora = any("lora" in name or "dora" in name for name in names)
     # A text load returns only the tokenizer, but saves write the processor.
     for owner in (tokenizer, getattr(model, "_processor", None)):
         # mlx-lm's wrapper or a processor, and the tokenizer inside.
