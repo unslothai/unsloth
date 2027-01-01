@@ -49335,17 +49335,19 @@ class LlamaCppBackend:
                 self._health_wait_cancelled = True
                 return False
             self._note_restart_guard()
-            _spawned = subprocess.Popen(
-                cmd,
-                stdout = subprocess.PIPE,
-                stderr = subprocess.STDOUT,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                env = utf8_child_env(env),
-                # No start_new_session: the desktop signals our process group, and a separate session would keep the GPU held.
-                **_windows_hidden_subprocess_kwargs(),
-                **_child_popen_kwargs(),
+            _spawned = _spawn_on_lifetime_thread(
+                lambda: subprocess.Popen(
+                    cmd,
+                    stdout = subprocess.PIPE,
+                    stderr = subprocess.STDOUT,
+                    text = True,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    env = utf8_child_env(env),
+                    # No start_new_session: the desktop signals our process group, and a separate session would keep the GPU held.
+                    **_windows_hidden_subprocess_kwargs(),
+                    **_child_popen_kwargs(),
+                )
             )
             self._process = _spawned
             _invalidate_gpu_memory("llama-server spawned")
