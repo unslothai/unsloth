@@ -54,15 +54,31 @@ def test_the_last_save_is_the_one_that_loads(tmp_path, monkeypatch, first, secon
     assert all((parameter == 0.5).all() for parameter in loaded.parameters())
 
 
-def test_a_file_of_the_user_is_moved_and_not_deleted(tmp_path, capsys):
-    for run in ("weights_before_this_save", "weights_before_this_save_2"):
-        (tmp_path / "model.safetensors").write_bytes(b"the user's")
+def test_a_file_in_the_way_is_moved_and_not_deleted(tmp_path, capsys):
+    (tmp_path / "model.safetensors").write_bytes(b"the user's")
+    save.unsloth_generic_save(
+        _model(0.5), None, str(tmp_path), save_method = "merged_16bit", **SEVERAL
+    )
+    assert not (tmp_path / "model.safetensors").exists()
+    moved = tmp_path / "weights_before_this_save"
+    assert (moved / "model.safetensors").read_bytes() == b"the user's"
+    assert f"{moved}, which can be deleted" in capsys.readouterr().out
+
+
+def test_many_saves_leave_one_old_copy(tmp_path):
+    from safetensors.torch import load_file
+
+    for value, options in ((1.0, ONE), (2.0, SEVERAL), (3.0, ONE), (4.0, SEVERAL)):
         save.unsloth_generic_save(
-            _model(0.5), None, str(tmp_path), save_method = "merged_16bit", **SEVERAL
+            _model(value), None, str(tmp_path), save_method = "merged_16bit", **options
         )
-        assert not (tmp_path / "model.safetensors").exists()
-        assert (tmp_path / run / "model.safetensors").read_bytes() == b"the user's"
-        assert str(tmp_path / run) in capsys.readouterr().out
+        loaded = type(_model(0)).from_pretrained(tmp_path, dtype = torch.float32)
+        assert all((parameter == value).all() for parameter in loaded.parameters())
+    folders = [path for path in tmp_path.iterdir() if path.is_dir()]
+    assert [path.name for path in folders] == ["weights_before_this_save"]
+    assert len(list(folders[0].glob("*.safetensors"))) == 1
+    kept = load_file(folders[0] / "model.safetensors")
+    assert all((tensor == 3.0).all() for tensor in kept.values())
 
 
 def test_a_file_that_cannot_be_moved_is_named(tmp_path, monkeypatch, caplog):

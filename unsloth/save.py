@@ -2596,7 +2596,7 @@ def unsloth_save_model(
                 repo_id = new_save_directory,
                 repo_type = "model",
                 commit_message = "(Trained with Unsloth)",
-                ignore_patterns = "*.md",
+                ignore_patterns = ["*.md", f"{_WEIGHTS_BEFORE}/*"],
             )
         else:
             with _internal_mtp_save():
@@ -10018,6 +10018,10 @@ def _restamp_index_total_size(save_directory, variant = None):
             f.write(json.dumps(index, indent = 2, sort_keys = True) + "\n")
 
 
+# Holds what a save moved aside. Uploads leave it out, here and in Studio.
+_WEIGHTS_BEFORE = "weights_before_this_save"
+
+
 @contextmanager
 def _replaces_the_other_layout(save_directory, variant = None):
     """One file and several files are read through different names, and a loader takes the single file first. What lies
@@ -10042,12 +10046,10 @@ def _replaces_the_other_layout(save_directory, variant = None):
     if len(written) != 1 or len(after) != 2:
         return
     other = index if written[0] == single else single
-    target, suffix = os.path.join(directory, "weights_before_this_save"), 1
-    while os.path.lexists(target):
-        suffix += 1
-        target = os.path.join(directory, f"weights_before_this_save_{suffix}")
+    target = os.path.join(directory, _WEIGHTS_BEFORE)
     try:
-        os.makedirs(target)
+        os.makedirs(target, exist_ok = True)
+        # One copy at most: a save in the old layout would have overwritten the file of this name as well.
         os.replace(os.path.join(directory, other), os.path.join(target, other))
     except OSError as error:
         logger.warning(
@@ -10057,7 +10059,7 @@ def _replaces_the_other_layout(save_directory, variant = None):
         return
     print(
         f"Unsloth: {directory} held {other} from before this save, which a loader could take instead of it. Moved it "
-        f"to {target}. Delete that folder if you do not need it."
+        f"to {target}, which can be deleted."
     )
 
 
