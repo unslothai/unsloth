@@ -74197,7 +74197,10 @@ class LlamaCppBackend:
                                 _spawn_argv,
                                 _attempt_env,
                                 getattr(self, "_architecture", None),
-                                None if is_vulkan_backend else _windows_fit_probe,
+                                # A typed --fit-target keeps its launch, also where Auto's is tried in its place.
+                                None
+                                if is_vulkan_backend or self._as_auto_fit_target is not None
+                                else _windows_fit_probe,
                                 extra_args,
                             )
                             if _prompt_floor:
