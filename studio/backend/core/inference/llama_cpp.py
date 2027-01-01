@@ -63040,6 +63040,9 @@ class LlamaCppBackend:
                                     if _user_named_batch
                                     or _moe_switch(_MOE_SPILL_UBATCH_ENV) == "off"
                                     or (os.environ.get("LLAMA_ARG_SPEC_TYPE") or "").strip()
+                                    # Auto's launch is tried in place of a typed --spec-type: keep its drafter file.
+                                    or _as_auto_trial
+                                    and _extra_args_set_spec_type(_as_auto_try.extra_args)
                                     else gguf_size,
                                     avail_mib = self._available_system_memory_mib(),
                                 )
