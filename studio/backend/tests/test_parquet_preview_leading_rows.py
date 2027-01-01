@@ -336,3 +336,19 @@ def test_remembered_parquet_files_stay_bounded(tmp_path, monkeypatch, decoded):
     assert len(local._decoded_parquet) == 2
     assert _decoded_rows(decoded, paths[0], monkeypatch)[0] == 30
     assert _decoded_rows(decoded, paths[2], monkeypatch)[0] == 10
+
+
+def test_a_large_parquet_folder_is_decoded_only_as_far_as_shown(tmp_path, monkeypatch, decoded):
+    """A dataset on this computer has no size limit, so its first preview cannot read all of it."""
+    monkeypatch.setattr(local, "_PARQUET_DECODE_MAX_BYTES", 0)
+    for index in range(2):
+        # pandas writes the row range into each file's metadata, so the files never match exactly.
+        table = pa.table({"text": [f"{index}-{i}" for i in range(50_000)]})
+        table = table.replace_schema_metadata({"pandas": str(index)})
+        pq.write_table(table, tmp_path / f"{index}.parquet", row_group_size = 10_000)
+
+    preview, total = local._load_local_preview_slice(
+        dataset_path = tmp_path, train_split = "train", preview_size = 10
+    )
+    assert preview["text"][:2] == ["0-0", "0-1"] and total == 100_000
+    assert sum(decoded) <= 10_000

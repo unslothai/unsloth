@@ -437,6 +437,8 @@ def _stream_file_preview_slice(
 
 # Digest of the file versions -> rows; written only after every page of them decoded in this process.
 _DECODED_PARQUET_MAX = 256
+# Larger files are not decoded as a whole before their first rows are shown.
+_PARQUET_DECODE_MAX_BYTES = 1 << 30
 _decoded_parquet: "OrderedDict[bytes, int]" = OrderedDict()
 _decoded_parquet_lock = threading.Lock()
 
@@ -457,6 +459,8 @@ def _parquet_files_key(files: list[Path]) -> bytes | None:
 
 def _parquet_preview_slice(files: list[Path], preview_size: int):
     """``_read_parquet_preview``, which decodes files already found sound only as far as the preview rows."""
+    if sum(path.stat().st_size for path in files) > _PARQUET_DECODE_MAX_BYTES:
+        return _large_parquet_preview(files, preview_size)
     key = _parquet_files_key(files)
     decoded_total = None
     if key is not None:
@@ -478,6 +482,18 @@ def _parquet_preview_slice(files: list[Path], preview_size: int):
             while len(_decoded_parquet) > _DECODED_PARQUET_MAX:
                 _decoded_parquet.popitem(last = False)
     return preview
+
+
+def _large_parquet_preview(files: list[Path], preview_size: int):
+    import pyarrow.parquet as pq
+
+    total = sum(pq.read_metadata(path).num_rows for path in files)
+    for path in files:
+        # Only the first file with rows is shown: later ones may carry other metadata, as pandas writes it.
+        if rows := pq.read_metadata(path).num_rows:
+            preview = _read_parquet_preview([path], preview_size, rows)
+            return None if preview is None else (preview[0], total)
+    return None
 
 
 def _read_parquet_preview(
