@@ -9623,6 +9623,7 @@ _METAL_CONTEXT_SPLIT = os.environ.get("UNSLOTH_METAL_CONTEXT_SPLIT") == "1"
 # Only starts under this many tokens are planned again. 32768 would also cover those from 8,192 up, which can
 # lose their drafter or chats for it: that trade is not timed on a Mac yet.
 _METAL_CONTEXT_EDGE = 8192
+_METAL_SAVED_CHATS_MIB = 640
 
 
 def _metal_q8_shape(key: Optional[int], value: Optional[int]) -> bool:
@@ -9690,7 +9691,10 @@ def _metal_short_context(
         if left < _CACHE_RAM_MIN_USEFUL_MIB:
             return None
         if per > 0:
-            copies = min(copies, int((left - _CACHE_RAM_MIN_USEFUL_MIB) // per))
+            # Saved chats before rewind points, but one of these per chat.
+            room = left >= _METAL_SAVED_CHATS_MIB + min(copies, 1) * per
+            keep = _METAL_SAVED_CHATS_MIB if room else _CACHE_RAM_MIN_USEFUL_MIB
+            copies = min(copies, int((left - keep) // per))
         cache = min(_LLAMA_CACHE_RAM_DEFAULT_MIB, left - math.ceil(copies * per))
         return _MetalContext(ctx, n, quant, copies, cache, spilling)
 

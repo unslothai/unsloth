@@ -202,6 +202,10 @@ def test_selection_order_and_reserves():
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
     assert plan.cache >= 256 and plan.checkpoints < 2
     assert 11424 + plan.cache + plan.checkpoints * 400 <= 12000
+    # 640 MiB for saved chats come before a second rewind point; one for each of the four chats takes 400 MiB.
+    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
+        plan = choose(host = host)
+        assert (plan.cache, plan.checkpoints) == (cache, copies), host
     assert choose(q8 = False, fewer = False).slots == 4
     assert choose(ceiling = 4096).ctx == 4096
     assert choose(current = 65536) is None
