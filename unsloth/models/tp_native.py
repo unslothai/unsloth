@@ -2725,6 +2725,7 @@ def _all_reduce(tensor, group):
 
 
 def _sum_over_tp(group):
+    # None: a compiled layer whose forward did not use this weight.
     return lambda g: None if g is None else _all_reduce(g, group)
 
 
