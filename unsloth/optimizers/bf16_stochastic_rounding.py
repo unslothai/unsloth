@@ -2167,6 +2167,10 @@ def _unsloth_model(model):
         seen.add(id(model))
         if getattr(model, "_unsloth_full_finetuning", None) is not None:
             return True
+        first = model[0] if isinstance(model, torch.nn.Sequential) and len(model) else None
+        if hasattr(first, "auto_model"):
+            # SentenceTransformer: full finetuning only, its LoRA runs are not rounded.
+            return bool(getattr(first.auto_model, "_unsloth_full_finetuning", False))
         model = getattr(model, "module", None)
     return False
 
