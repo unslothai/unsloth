@@ -557,6 +557,67 @@ def test_launches_beside_the_compiler_do_not_turn_graphs_on(
     assert bc._CUDAGRAPH_STATE["auto"]["phase"] == verdict
 
 
+def _timed_run(
+    monkeypatch,
+    times,
+    steps,
+    compiles = lambda step: False,
+    watch = 12,
+    blocks = 36,
+    ga = 4,
+):
+    """First step whose layers replay graphs (None: none of `watch`); times: (launch, GPU) ms of each timed call."""
+    layers, calls = _blocks(monkeypatch, n = blocks)
+    trainer, times = _Trainer(steps), iter(times)
+    trainer.args.gradient_accumulation_steps = ga
+    bc.install_bucket_collator(trainer)
+
+    def timed(call, device):
+        host, gpu = next(times)
+        return call(), host / 1e3, gpu / 1e3
+
+    monkeypatch.setattr(bc, "_auto_time", timed)
+    for step in range(watch):
+        for _ in range(ga):
+            if compiles(step):
+                bc._GRAPH_COSTS["compile"] += 1e-3
+            if "graphs" in _step(layers, calls):
+                return step
+        trainer.state.global_step += 1
+    return None
+
+
+@pytest.mark.parametrize("until, on", [(6, 6), (99, None)])
+def test_no_pass_that_compiles_is_timed(monkeypatch, until, on):
+    timed = []
+
+    def times():
+        while True:
+            timed.append(1)
+            yield 11.45, 2.53
+
+    # Every step has another row length, and the layers compile for it.
+    at = _timed_run(monkeypatch, times(), 400, compiles = lambda step: step < until)
+    assert at == on and len(timed) == (4 if on else 0)
+    if on is None:
+        auto = bc._CUDAGRAPH_STATE["auto"]
+        assert auto["phase"] == "off" and "compiled" in auto["why"]
+
+
+@pytest.mark.parametrize("slow", range(4))
+def test_one_slow_sample_on_a_busy_host_does_not_decide(monkeypatch, slow):
+    times = [(40.0 if i == slow else 2.43, 2.53) for i in range(4)]
+    assert _timed_run(monkeypatch, times, 400) is None
+    assert bc._CUDAGRAPH_STATE["auto"]["why"].startswith("GPU-bound")
+
+
+@pytest.mark.parametrize("ga, steps, latest", [(4, 400, 1), (1, 400, 4), (64, 400, 0)])
+def test_graphs_that_pay_come_a_few_steps_in(monkeypatch, ga, steps, latest):
+    times = [(4.11, 1.26)] * 4  # Llama 3.2 3B on an RTX 3080 Ti
+    at = _timed_run(monkeypatch, times, steps, blocks = 28, ga = ga)
+    assert at is not None and at <= latest
+
+
 def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
     layers, calls = _blocks(monkeypatch)
     _run(layers, calls, [128] * 8)

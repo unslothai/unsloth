@@ -3380,9 +3380,7 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    learned = (
-        "detail saving launch careful shapes note pending late collated wary tokens worth step"
-    )
+    learned = "detail saving launch careful shapes note pending late collated wary tokens worth step quiet compiled"
     for key in learned.split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
@@ -4169,14 +4167,26 @@ def _auto_block_device(hidden_states):
     return hidden_states.device
 
 
-def _still_compiling(auto):
-    """In the first step: launches beside the compiler look up to 5 times slower, as if graphs paid."""
-    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
-    step = getattr(getattr(trainer, "state", None), "global_step", None)
-    first = auto.setdefault("step", step)
-    if step is None or auto["ddp"]:  # several ranks time the same pass
+def _times_this_pass(auto):
+    """Launches beside the compiler look up to 5 times slower, as if graphs paid: none in the first step is timed, nor
+    in a pass that compiles or follows one that did."""
+    if auto["passes"] <= _AUTO_WARMUP_PASSES:
         return False
-    return step == first and auto["passes"] <= _AUTO_COMPILE_PASSES
+    step = _step_now()
+    if step is None or auto["ddp"]:  # several ranks time the same pass
+        return True
+    if step == auto["step"] and auto["passes"] <= _AUTO_COMPILE_PASSES:
+        return False
+    if auto["quiet"] and _GRAPH_COSTS["compile"] == auto["compiled"]:
+        return True
+    if auto["passes"] > _SHORT_RUN_PASSES:
+        _auto_off(auto, "every pass so far compiled something, so the layers could not be timed")
+    return False
+
+
+def _step_now():
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return getattr(getattr(trainer, "state", None), "global_step", None)
 
 
 def _auto_observe(layer, hidden_states, args, kwargs):
@@ -4267,14 +4277,13 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             auto["first"] = None
             return "graphs"
         auto["passes"] += 1
+        auto.setdefault("step", _step_now())
+        compiled = _GRAPH_COSTS["compile"]
+        auto["quiet"], auto["compiled"] = auto.get("compiled") == compiled, compiled
         auto["packed_recompute"] = _packed_kwargs(kwargs) and _in_nonreentrant_checkpoint()
         if auto.get("detail") and auto["decision"] is None:
             _auto_settle(auto)
-    if (
-        not _still_compiling(auto)
-        and auto["passes"] > _AUTO_WARMUP_PASSES
-        and len(auto["host"]) < _AUTO_MEASURE_CALLS
-    ):
+    if len(auto["host"]) < _AUTO_MEASURE_CALLS and _times_this_pass(auto):
         if auto["moe"] and not _moe_layer(layer):
             return "plain"
         return "measure"
@@ -4282,7 +4291,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
 
 
 def _auto_decide(auto, device):
-    host, gpu = sum(auto["host"]), sum(auto["gpu"])
+    # Medians: one slow sample on a busy host must not decide.
+    host, gpu = (len(auto[k]) * statistics.median(auto[k]) for k in ("host", "gpu"))
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
     auto["ratio"] = ratio
@@ -4391,6 +4401,8 @@ def _auto_measure(call, hidden_states):
     if host is None or gpu is None:
         _auto_off(auto, "timing unavailable")
         return out
+    if not auto["ddp"] and _GRAPH_COSTS["compile"] != auto.get("compiled", _GRAPH_COSTS["compile"]):
+        return out  # this call compiled
     auto["host"].append(host)
     auto["gpu"].append(gpu)
     auto.setdefault("tokens", []).append(max(1, math.prod(hidden_states.shape[:-1])))
