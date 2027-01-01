@@ -372,8 +372,9 @@ export async function fetchLibraryBlob(
   item: LibraryItem,
   type: string,
   maxBytes = Infinity,
+  signal?: AbortSignal,
 ): Promise<Blob> {
-  const response = await ensureOk(await authFetch(item.fileUrl));
+  const response = await ensureOk(await authFetch(item.fileUrl, { signal }));
   const blob = await readLimitedBlob(response, maxBytes);
   if (!blob) {
     throw new LibraryFileTooLarge(item.name);

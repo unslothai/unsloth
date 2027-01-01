@@ -6,6 +6,7 @@ import { after, before, test } from "node:test";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
 import type { ViteDevServer } from "vite";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import type { ParsedConversation } from "../src/features/chat/types.ts";
 import {
   COMBINED_CSV_HEADER,
@@ -156,6 +157,8 @@ function exportMerged(
     readAhead: () => async () => undefined,
     loadConversationMessages: async (id: string) =>
       chats[id].messages.map(([role, content]) => ({ role, content })),
+    numberedSourceMarks,
+    withoutSourceMarks,
     messageToText: (message: { content: string }) => message.content,
     csvEscape,
     csvDocument,

@@ -347,7 +347,10 @@ def loose_diffusion_checkpoints(
 
 def is_unsupported_checkpoint(path: Path) -> bool:
     from core.inference import diffusion_content
+
     info = diffusion_content.inspect_checkpoint(str(path))
+    if diffusion_content.is_unnamed_online_only(str(path), info):
+        return not _offer_loose_checkpoint(path)
     return info.role == diffusion_content.ROLE_DIT and not info.family
 
 

@@ -7,6 +7,7 @@ import {
   LR_DEFAULT_FULL,
   LR_DEFAULT_LORA,
 } from "@/config/training";
+import { usePlatformStore } from "@/config/env";
 import { getHfToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -53,7 +54,8 @@ import {
   resolveTrainingModelType,
 } from "../lib/model-type-capabilities";
 import { runConfigDraftSelections } from "../lib/run-config-draft";
-import { isRawTextDatasetFormat } from "../lib/training-methods";
+import { TRAINING_METHOD_META } from "../lib/training-method-meta";
+import { isGrpoSupported, isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   DatasetCacheReferenceOptions,
   TrainingConfigState,
@@ -85,6 +87,7 @@ import { selectTrainingMethodForHardware } from "./training-method-hardware-poli
 import {
   buildTrainingMethodPatch,
   getCptModelDefaultsPatch,
+  objectiveLearningRate,
 } from "./training-method-transition";
 
 export { hasSeparateStreamingEvalSplit } from "./training-config-policy";
@@ -169,6 +172,32 @@ function canReapplyModelDefaults(modelName: string): boolean {
   return (
     _modelDefaultsEditBaseline?.modelName === modelName &&
     _modelDefaultsEditBaseline.editGeneration === _modelDefaultsEditGeneration
+  );
+}
+
+// A rate the page set by itself is not an edit that the next model replaces.
+function noteAutomaticLearningRate(learningRate: number | undefined): void {
+  if (_lastAppliedModelDefaults && learningRate !== undefined) {
+    _lastAppliedModelDefaults = { ..._lastAppliedModelDefaults, learningRate };
+  }
+}
+
+function notifyMethodMoved(
+  from: TrainingMethod,
+  to: TrainingMethod,
+  explainModels = true,
+): void {
+  toast.info(
+    `${translate(TRAINING_METHOD_META[from].labelKey)} → ${translate(TRAINING_METHOD_META[to].labelKey)}`,
+    explainModels
+      ? {
+          description: translate(
+            from === "grpo"
+              ? "studio.training.validation.grpoTextOnly"
+              : "studio.training.validation.preferenceTextOnly",
+          ),
+        }
+      : undefined,
   );
 }
 
@@ -366,6 +395,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               : settingsBeforeDecision !== null;
             const shouldApplyTrainingDefaults =
               recipeChanged || canApplyTrainingDefaults();
+            let movedFrom: TrainingMethod | null = null;
             if (isDecision) {
               const method = get().trainingMethod;
               const methodWasEdited =
@@ -378,6 +408,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 method === "lora" ||
                 (takesQlora && method === "qlora") ||
                 (method === "full" && (!recipeChanged || methodWasEdited));
+              if (objectiveLearningRate(method) !== undefined) {
+                movedFrom = method;
+              }
               set({
                 ...(keepMethod
                   ? {}
@@ -409,6 +442,58 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 settingsBeforeDecision: null,
               });
             }
+
+            const isAudio = !!modelDetails.is_audio;
+            const isEmbedding = !!modelDetails.is_embedding;
+            const inferredModelType = resolveTrainingModelType({
+              modelType: modelDetails.model_type,
+              isEmbedding,
+              isDecision,
+              isVision: modelDetails.is_vision,
+              isAudio: modelDetails.is_audio,
+            });
+            const modelDefaultsPatch = mapBackendModelConfigToTrainingPatch(
+              modelDetails.config,
+            );
+            const modelAdapterLearningRate =
+              modelDefaultsPatch.learningRate ?? null;
+            // Until the server answers, this holds the browser's own platform.
+            const platform = usePlatformStore.getState();
+            const platformKnown = !platform.capabilitiesUnknown();
+            const chosenMethod = get().trainingMethod;
+            if (
+              objectiveLearningRate(chosenMethod) !== undefined &&
+              ((platformKnown && platform.isCpuTrainingHost()) ||
+                !isGrpoSupported(
+                  inferredModelType,
+                  platformKnown ? platform.deviceType : undefined,
+                  {
+                    isVisionModel: modelDetails.is_vision,
+                    isAudioModel: isAudio,
+                    isEmbeddingModel: isEmbedding,
+                  },
+                ))
+            ) {
+              movedFrom = chosenMethod;
+              const move = buildTrainingMethodPatch(
+                {
+                  ...get(),
+                  trainingMethodProvenance: {
+                    ...get().trainingMethodProvenance,
+                    modelAdapterLearningRate,
+                  },
+                },
+                "lora",
+              );
+              noteAutomaticLearningRate(move.learningRate);
+              set(move);
+            }
+            const announceMove = () => {
+              const method = get().trainingMethod;
+              if (movedFrom && objectiveLearningRate(method) === undefined) {
+                notifyMethodMoved(movedFrom, method);
+              }
+            };
 
             const shouldApplyCptTargetDefaults =
               applyTrainingDefaults &&
@@ -457,6 +542,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 maxPositionEmbeddings:
                   modelDetails.max_position_embeddings ?? null,
               });
+              announceMove();
               if (!canContinue) {
                 toast.error(translate("studio.modelPicker.cantUseModel"), {
                   description: translate("studio.modelPicker.reasonAdapter"),
@@ -465,15 +551,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               return;
             }
 
-            const modelDefaultsPatch = mapBackendModelConfigToTrainingPatch(
-              modelDetails.config,
-            );
-
             // A model-config LR is authoritative so async auto-select won't overwrite it.
             const modelConfigHasLR =
               modelDefaultsPatch.learningRate !== undefined;
-            const modelAdapterLearningRate =
-              modelDefaultsPatch.learningRate ?? null;
 
             // YAML LRs are tuned for adapters; full fine-tune uses its own default.
             if (modelConfigHasLR && !isAdapterMethod(get().trainingMethod)) {
@@ -481,16 +561,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 ? LR_DEFAULT_DECISION_FULL
                 : LR_DEFAULT_FULL;
             }
+            const objectiveRate = objectiveLearningRate(get().trainingMethod);
+            if (objectiveRate !== undefined) {
+              modelDefaultsPatch.learningRate = objectiveRate;
+            }
+            // That rate is the same for every model, so a new one is no reason to drop a typed rate.
+            const keepsTypedRate =
+              objectiveRate !== undefined &&
+              !recipeChanged &&
+              get().trainingMethodProvenance.learningRateManuallySet;
 
-            const isAudio = !!modelDetails.is_audio;
-            const isEmbedding = !!modelDetails.is_embedding;
-            const inferredModelType = resolveTrainingModelType({
-              modelType: modelDetails.model_type,
-              isEmbedding,
-              isDecision,
-              isVision: modelDetails.is_vision,
-              isAudio: modelDetails.is_audio,
-            });
             const toggleState = {
               ...get(),
               isVisionModel: modelDetails.is_vision,
@@ -504,6 +584,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }));
             const patch: ModelDefaultsPatch = shouldApplyTrainingDefaults ? {
               ...modelDefaultsPatch,
+              ...(keepsTypedRate ? { learningRate: get().learningRate } : {}),
               ...resolveTrainingToggleDefaults(toggleState),
             } : {};
             const decisionCheckpoints = isDecision
@@ -515,9 +596,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               !recipeChanged || options?.keepModelSubfolder === true,
             );
 
+            // The hardware check picks LoRA or QLoRA, which would drop a chosen GRPO or Preference run.
             const modelSizeBytes = modelDetails.model_size_bytes;
             const autoSelectionPromise =
               !isDecision &&
+              objectiveRate === undefined &&
               shouldApplyTrainingDefaults &&
               typeof modelSizeBytes === "number" &&
               modelSizeBytes > 0 &&
@@ -629,27 +712,27 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // A switch from Full/CPT to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
+            // A switch to LoRA/QLoRA while this request was pending used the last model's rate or the generic one.
             const { trainingMethodProvenance: liveProvenance } = get();
-            const lateAdapterLearningRate =
-              options?.fillMethodProvenance &&
+            const lateAdapterLearningRate: { learningRate?: number } =
+              !shouldApplyTrainingDefaults &&
               modelAdapterLearningRate !== null &&
-              liveProvenance.modelAdapterLearningRate === null &&
               !liveProvenance.learningRateManuallySet &&
-              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              _trainingMethodEditGeneration !== trainingMethodEditGeneration &&
               (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
-              get().learningRate === LR_DEFAULT_LORA
+              get().learningRate ===
+                (liveProvenance.modelAdapterLearningRate ?? LR_DEFAULT_LORA)
                 ? { learningRate: modelAdapterLearningRate }
                 : {};
-            const fallbackProvenanceRefresh = options?.fillMethodProvenance
-              ? {
-                  modelAdapterLearningRate,
-                  ...(requestState.trainingMethod === "cpt" &&
-                  _trainingMethodEditGeneration === trainingMethodEditGeneration
-                    ? cptProvenanceRefresh
-                    : {}),
-                }
-              : cptFallbackProvenanceRefresh;
+            const fallbackProvenanceRefresh = {
+              modelAdapterLearningRate,
+              ...(!options?.fillMethodProvenance
+                ? cptFallbackProvenanceRefresh
+                : requestState.trainingMethod === "cpt" &&
+                    _trainingMethodEditGeneration === trainingMethodEditGeneration
+                  ? cptProvenanceRefresh
+                  : {}),
+            };
 
             const nextStreamingState = {
               ...get(),
@@ -674,6 +757,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               : [];
             if (shouldApplyTrainingDefaults) {
               _lastAppliedModelDefaults = appliedDefaults;
+              noteAutomaticLearningRate(objectiveRate);
+            } else {
+              noteAutomaticLearningRate(lateAdapterLearningRate.learningRate);
             }
             if (replacedEdits.length > 0) {
               toast.info(
@@ -711,23 +797,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     datasetCheckFailed: false,
                   }
                 : {}),
-              ...(shouldApplyTrainingDefaults
-                ? {
-                    trainingMethodProvenance: {
-                      ...get().trainingMethodProvenance,
-                      learningRateManuallySet: false,
+              trainingMethodProvenance: {
+                ...get().trainingMethodProvenance,
+                ...(shouldApplyTrainingDefaults
+                  ? {
+                      learningRateManuallySet: keepsTypedRate,
                       modelAdapterLearningRate,
                       ...cptProvenanceRefresh,
-                    },
-                  }
-                : Object.keys(fallbackProvenanceRefresh).length > 0
-                  ? {
-                      trainingMethodProvenance: {
-                        ...get().trainingMethodProvenance,
-                        ...fallbackProvenanceRefresh,
-                      },
                     }
-                  : {}),
+                  : fallbackProvenanceRefresh),
+              },
               advancedSettingsBaseline: shouldApplyTrainingDefaults
                 ? modelDefaultsBaseline
                 : shouldApplyCptTargetDefaults
@@ -778,7 +857,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               recheckSelectedDatasetForStreamingMode(true);
             }
 
-            if (autoSelectionPromise) {
+            if (!autoSelectionPromise) {
+              announceMove();
+            } else {
               void autoSelectionPromise.then((method) => {
                 if (controller.signal.aborted || !requestMatchesSelection()) {
                   return;
@@ -813,7 +894,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   ...lrPatch,
                   isLoadingModelDefaults: false,
                 });
-              });
+              }).then(announceMove);
             }
           })
           .catch((error) => {
@@ -1255,7 +1336,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           patch.modelFormat === "gguf" &&
           get().trainingMethod !== "lora"
         ) {
+          const method = get().trainingMethod;
           get().setTrainingMethod("lora");
+          if (objectiveLearningRate(method) !== undefined) {
+            notifyMethodMoved(method, "lora", false);
+          }
         }
 
         if (!selectedModel) {
@@ -1433,6 +1518,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             patch.trainingMethodProvenance.trainOnCompletionsBeforeCpt =
               state.trainOnCompletions;
           }
+          noteAutomaticLearningRate(patch.learningRate);
           setUserEdit({
             ...patch,
             ...(patch.trainOnCompletions !== undefined
@@ -1937,6 +2023,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
             earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
             evalSteps,
+            trainingMethodProvenance: {
+              ...state.trainingMethodProvenance,
+              learningRateManuallySet: false,
+            },
             ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
