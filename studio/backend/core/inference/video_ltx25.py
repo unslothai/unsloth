@@ -718,8 +718,8 @@ def _read_tensors(path: str, keep: Callable[[str], bool]) -> dict[str, Any]:
         install_exact_dequant()
         install_gguf_mmap()
         return {k: v for k, v in load_single_file_checkpoint(str(path)).items() if keep(k)}
-    from safetensors import safe_open
-    with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    from .prequant_safetensors import open_tensors
+    with open_tensors(str(path)) as handle:
         return {key: handle.get_tensor(key) for key in handle.keys() if keep(key)}
 
 
