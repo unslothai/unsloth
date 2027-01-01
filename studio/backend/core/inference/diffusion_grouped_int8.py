@@ -368,9 +368,7 @@ _ROTQ: dict = {}
 _FUSED: dict = {}
 # A route the race adds on top of the incumbent (int8 / dense) wins only by more than this fraction.
 _RACE_MARGIN = 0.02
-# NVIDIA (major, minor) where the tuned int8 GEMM was faster than the dense one at every published layer size, with
-# the card idle and busy. The race times an idle card, where a launch takes as long as a small layer: it picked dense
-# for some small layers, on an RTX 5090 at some starts only, and the two do not give the same picture.
+# Cards where tuned int8 beat dense at every measured size, busy and idle; an idle-card race picks dense wrongly there.
 _INT8_ALWAYS = frozenset({(8, 6), (12, 0)})
 _NO_DENSE: dict = {}
 
@@ -503,7 +501,7 @@ def _no_dense_on(index: Any) -> bool:
 
             capability = tuple(torch.cuda.get_device_capability(index))
             hit = not is_rocm_torch(torch) and capability in _INT8_ALWAYS
-        except Exception:  # noqa: BLE001 -- an unknown card races
+        except Exception:  # noqa: BLE001
             hit = False
         _NO_DENSE[index] = hit
     if not hit:
@@ -819,7 +817,6 @@ def grouped_linear_class():
         def _routes(self, x: Any) -> tuple:
             bf16 = x.dtype == torch.bfloat16
             routes = [("int8", self._int8)]
-            # the tuned GEMM takes output widths in 16s; others run torch._int_mm
             tuned = bf16 and self._tuned and self.out_features % 16 == 0
             if not (tuned and _no_dense_on(x.device.index)):
                 routes.append(("dense", self._dense))

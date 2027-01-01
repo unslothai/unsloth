@@ -703,10 +703,10 @@ def test_dense_is_not_raced_where_int8_was_faster_at_every_size(monkeypatch):
     for card in ((8, 6), (12, 0)):
         assert _race_on(monkeypatch, layer, x, card) == ("int8", {"int8"})
     both = {"int8", "dense"}
-    assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)  # not measured: still raced
+    assert _race_on(monkeypatch, layer, x, (8, 9)) == ("dense", both)
     assert _race_on(monkeypatch, layer, x, (12, 0), rocm = True) == ("dense", both)
     assert _race_on(monkeypatch, layer, x.half(), (12, 0)) == ("dense", both)
-    layer._tuned = False  # no tuned GEMM: the plain int8 maths may be the slower one
+    layer._tuned = False
     assert _race_on(monkeypatch, layer, x, (12, 0))[0] == "dense"
     layer._tuned, layer._fused_ok = True, True
     assert _race_on(monkeypatch, layer, x, (12, 0)) == ("int8", {"int8", "fused"})
@@ -721,7 +721,6 @@ def test_dense_is_raced_again_when_the_tuned_gemm_does_not_run(monkeypatch):
     both = ("dense", {"int8", "dense"})
     for card in ((8, 6), (12, 0)):
         assert _race_on(monkeypatch, layer, x, card, gemm = None) == both
-        # the launch fails inside the op, which then runs torch._int_mm
         failed = lambda: g._DEVICE_CFG.update({x.device.index: None})  # noqa: E731
         assert _race_on(monkeypatch, layer, x, card, int8 = failed) == both
 
