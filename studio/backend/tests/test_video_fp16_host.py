@@ -127,6 +127,14 @@ def test_packed_files_other_repositories_and_16_bit_models_are_not_refused(
     assert plan(family, repo, 31, filename) is None
 
 
+def test_a_file_without_a_known_size_counts_as_16_bit_only_in_a_released_repository(
+    plan, monkeypatch
+):
+    monkeypatch.setattr(diffusion, "_hub_file_size", lambda *a: 0)
+    assert plan("ltx-2", "someone/private-ltx-2.3", 31, "mine.safetensors") is None
+    assert plan("ltx-2", "Lightricks/LTX-2.3", 31, "ltx-2.3-22b-distilled.safetensors")
+
+
 def test_a_card_with_bf16_and_the_switch_refuse_nothing(plan, monkeypatch):
     bf16 = DIT + "bf16.safetensors"
     assert plan("ltx-2.5", SPLIT, 31, bf16, (8, 6)) is None

@@ -19,6 +19,7 @@ _PACKED_SHARE = 0.8
 
 def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> float:
     from .diffusion_comfy_quant import _read_header
+    from .video import _is_trusted_video_repo
     from .video_cpu_host import _checkpoint_size
 
     if _PACKED_NAME.search(Path(str(filename or "")).name):
@@ -38,7 +39,8 @@ def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> fl
         return total / 1e9
     denoiser = float(fam.bf16_components_gb[0])
     if not size:
-        return denoiser * 2.0
+        # A private or unreachable file may be packed; the released repositories name theirs.
+        return denoiser * 2.0 if not repo or _is_trusted_video_repo(repo) else 0.0
     sixteen_bit = denoiser * _PACKED_SHARE <= size / 1e9 < denoiser * 2.0 * _PACKED_SHARE
     return size * 2.0 / 1e9 if sixteen_bit else 0.0
 
