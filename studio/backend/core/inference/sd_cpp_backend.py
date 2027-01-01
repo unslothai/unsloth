@@ -4799,7 +4799,13 @@ def _offload_vae_flags(
             limit = _offload_card_limit_mib(
                 klass, description, ordinal, _radeon_of_several_mib(row)
             )
-            if limit is not None and klass == "cuda" and _ram_of_a_shared_card_mib()[0] is not None:
+            if (
+                limit is not None
+                and klass == "cuda"
+                # A size from nvidia-smi is memory of the card's own, also on an RTX Spark.
+                and _nvidia_smi_card_mib(ordinal)[0] is None
+                and _ram_of_a_shared_card_mib()[0] is not None
+            ):
                 # The weights wait in the same memory.
                 spare = _offload_host_spare_mib(files)
                 limit = limit if spare is None else min(limit, spare)

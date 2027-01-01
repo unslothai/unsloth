@@ -103,6 +103,14 @@ def test_another_card_without_a_reading_stays_as_it_was(place):
     assert place(64, 60, {}, integrated = False) == (ON_THE_PROCESSOR, None)
 
 
+def test_a_shared_card_that_nvidia_smi_gives_a_size_is_judged_by_it(place):
+    # RTX Spark in WSL2: 64,000 MiB of its own beside 31 GB of RAM.
+    smi = {"name": "NVIDIA RTX Spark N1X", "memory.total": "64000", "memory.used": "1126"}
+    flags, kept = place(31, 18, smi)
+    assert "--vae-on-cpu" not in flags and "--clip-on-cpu" not in flags
+    assert (flags, kept) == place(31, 18, smi, integrated = False)
+
+
 def test_a_card_with_its_own_memory_is_judged_by_that(place):
     smi = {"name": "NVIDIA GeForce RTX 3060", "memory.total": "12288", "memory.used": "500"}
     flags, kept = place(64, 60, smi, integrated = False)
