@@ -1019,6 +1019,14 @@ def test_audio_cpp_verbose_json_needs_no_language_when_the_model_reports_one(
         assert resp.json()["language"] == "English"
 
 
+def test_audio_cpp_verbose_json_of_a_silent_recording_is_an_answer(monkeypatch, tmp_path):
+    silent = {"text": "", "language": None, "duration": 5.0}
+    cli, _calls, _path = _audio_cpp(monkeypatch, tmp_path, result = silent)
+    resp = _post(cli, data = {"response_format": "verbose_json"})
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"task": "transcribe", "language": "", "duration": 5.0, "text": ""}
+
+
 def test_audio_cpp_options_return_words_and_speaker_turns(monkeypatch, tmp_path):
     turns = [{"start": 0.0, "end": 1.0, "speaker": "speaker_0"}]
     words = [{"start": 0.0, "end": 0.4, "word": "Hi", "speaker": "speaker_0"}]

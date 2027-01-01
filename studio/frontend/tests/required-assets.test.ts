@@ -155,3 +155,12 @@ test("reopening an SDXL card follows its queued or adopted checkpoint through co
   assert.equal(select(undefined, standard.filename, [opt.filename]).selected, opt);
   assert.equal(select(undefined, undefined, ["tokenizer/config.json"]).active, undefined);
 });
+
+test("the first checkpoint offered is not an experimental 1-step file", () => {
+  const files = ["1step_x0", "2step", "4step", "8step"].map((steps) => ({ filename: `sdxl_lightning_${steps}.safetensors`, bytes: 1 }));
+  const select = (some: typeof files, picked?: string) =>
+    imageCheckpointSelection("ByteDance/SDXL-Lightning", some, picked, undefined, undefined).selected;
+  assert.equal(select(files), files[1]);
+  assert.equal(select(files, files[0].filename), files[0]);
+  assert.equal(select(files.slice(0, 1)), files[0]);
+});

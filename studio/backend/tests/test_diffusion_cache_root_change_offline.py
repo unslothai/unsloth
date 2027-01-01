@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -450,6 +451,55 @@ def test_qwen21_hosted_decoder_loads_offline_after_a_cache_change(
     assert loaded and all(torch.equal(v, state[k]) for k, v in loaded.items())
 
 
+@pytest.mark.parametrize("base_in", ["the folder", "the Models folder"])
+def test_qwen21_hosted_decoder_loads_from_the_folder_of_the_request(
+    two_roots, monkeypatch, tmp_path, base_in
+):
+    from core.inference import diffusion_hosted_vae as hv
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_MIRROR_ENV
+
+    monkeypatch.delenv(hv.HOSTED_VAE_ENV, raising = False)
+    monkeypatch.delenv(TE_PREQUANT_MIRROR_ENV, raising = False)
+    original, _active = two_roots
+    folder = tmp_path / "usb" / "hub"
+    state = _qwen21_cache(folder if base_in == "the folder" else original, folder)
+    settings = {"text_encoder_quant": "off", "transformer_quant": "off", "speed_mode": "off"}
+    progress, _pipe = _load_offline(QWEN21_BASE, **settings)
+    assert progress["phase"] == "error"
+    with hf_cache_settings.media_hub_cache(folder):
+        progress, pipe = _load_offline(QWEN21_BASE, **settings)
+    assert progress["phase"] == "ready", progress.get("error")
+    loaded = pipe.vae.state_dict()
+    assert loaded and all(torch.equal(v, state[k]) for k, v in loaded.items())
+
+
+@pytest.mark.parametrize(
+    "name", ["Z-Image-Turbo-FP8.safetensors", "Z-Image-Turbo-INT8-ConvRot.safetensors"]
+)
+def test_a_hosted_denoiser_is_found_in_the_folder_of_the_request(
+    two_roots, tmp_path, monkeypatch, name
+):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_prequant as pq
+
+    monkeypatch.setattr(pq, "restricted_prequant_load_supported", lambda *_: True)
+
+    source = pq.PrequantSource(kind = "repo", location = "unsloth/Z-Image-Turbo-FP8", filename = name)
+    folder = tmp_path / "usb" / "hub"
+    file = _snapshot(folder, source.location, "c" * 40) / name
+    file.write_bytes(b"x")
+
+    def path() -> str:
+        return pq._resolve_checkpoint_path(source, None, d.hub_cache_dir(), local_files_only = True)
+
+    assert not pq.prequant_checkpoint_cached(source, cache_dir = d.hub_cache_dir(), online = False)
+    with pytest.raises(OSError):
+        path()
+    with hf_cache_settings.media_hub_cache(folder):
+        assert pq.prequant_checkpoint_cached(source, cache_dir = d.hub_cache_dir(), online = False)
+        assert Path(path()) == file
+
+
 def test_qwen21_hosted_decoder_prefers_the_active_root(two_roots, monkeypatch):
     from safetensors.torch import save_file
 
@@ -673,6 +723,8 @@ def _base_copy(
     [
         ("whole", "partial", 1.0),
         ("no_ref", None, 1.0),
+        ("updated", None, 1.0),
+        (None, "updated", 2.0),
         ("whole", "no_ref", 2.0),
         ("whole", "whole", 2.0),
         ("partial", "whole", 2.0),
@@ -691,6 +743,9 @@ def test_the_complete_copy_of_a_base_loads(
     source = _tiny_wan() if video else _tiny_qwen21()
     repo = prefer_ungated_mirror(base_repo, None)
     for root, state, revision, marker in zip(two_roots, (original, active), "ab", (1.0, 2.0)):
+        if state == "updated":
+            os.utime(_base_copy(source, root, repo, "f" * 40, 3.0), (1e9, 1e9))
+            state = "no_ref"
         if state:
             _base_copy(source, root, repo, revision * 40, marker, state)
     options = {"speed_mode": "off", "text_encoder_quant": "off", "local_files_only": not hub_down}
@@ -721,6 +776,40 @@ def test_the_complete_copy_of_a_base_loads(
     else:
         assert progress["phase"] == "ready", progress.get("error")
         assert set(opened) == {loads}
+
+
+@pytest.mark.parametrize("state", ["whole", "partial"])
+def test_training_opens_an_ltx2_download_without_the_hub(two_roots, state):
+    import json
+
+    from core.training.diffusion_dit_trainer import _load_pipe_without_transformer
+
+    base = _snapshot(two_roots[1], "Lightricks/LTX-2", "a" * 40)
+    index = {"_class_name": "LTX2Pipeline"}
+    source = _tiny_wan()
+    for name, part in (("transformer", _tiny_ltx2()), ("vae", source.vae)):
+        part.save_pretrained(base / name)
+        index[name] = ["diffusers", type(part).__name__]
+    (base / "model_index.json").write_text(json.dumps(index))
+    if state == "partial":
+        (base / "vae" / "config.json").unlink()
+    asked = []
+
+    class Pipe:
+        @classmethod
+        def from_pretrained(cls, repo, **_options):
+            asked.append(repo)
+            if repo == "Lightricks/LTX-2":
+                raise FileNotFoundError("latent_upsampler/diffusion_pytorch_model.safetensors")
+            return SimpleNamespace(vae = source.vae)
+
+    cfg = SimpleNamespace(base_model = "Lightricks/LTX-2", hf_token = None)
+    if state == "whole":
+        assert _load_pipe_without_transformer(Pipe, cfg, "cpu")[1] is source.vae
+        assert asked == ["Lightricks/LTX-2", str(base)]
+    else:
+        with pytest.raises(FileNotFoundError, match = "latent_upsampler"):
+            _load_pipe_without_transformer(Pipe, cfg, "cpu")
 
 
 def test_a_base_without_the_second_experts_config_is_not_complete(
