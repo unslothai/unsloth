@@ -120,6 +120,42 @@ export function uploadTrainingDataset(
   return uploadTrainingDatasetForm(form);
 }
 
+/** Adds a file or folder of this computer by its path; nothing is uploaded. */
+export async function linkTrainingDataset(
+  path: string,
+  options: DatasetImportOptions = {},
+): Promise<UploadDatasetResponse> {
+  const res = await authFetch("/api/hub/datasets/local/link", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path,
+      json_columns: options.jsonColumns ?? false,
+      csv_delimiter: options.csvDelimiter ?? ",",
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(
+      await readFastApiError(res, "The dataset could not be added"),
+    );
+  }
+  return res.json();
+}
+
+/** A page is never told where a dropped file lies: Studio looks in the usual folders. */
+export async function findTrainingDataset(file: File): Promise<string | null> {
+  const res = await authFetch("/api/hub/datasets/local/find", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: file.name,
+      size: file.size,
+      modified_ms: file.lastModified,
+    }),
+  });
+  return res.ok ? ((await res.json()) as { path: string | null }).path : null;
+}
+
 export function uploadNativeTrainingDataset(
   nativePathLease: string,
   options: DatasetImportOptions = {},

@@ -73,6 +73,10 @@ export function classifyNativeTrainingDatasetDrop(
   if (DOCUMENT_EXTENSION_SET.has(extension)) {
     return { kind: "document", filename };
   }
+  // Only the desktop app can tell a folder from a file without an ending.
+  if (extension === "") {
+    return { kind: "dataset", path, filename };
+  }
   return { kind: "unsupported" };
 }
 

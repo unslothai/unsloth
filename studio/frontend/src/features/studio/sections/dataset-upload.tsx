@@ -20,13 +20,44 @@ import {
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useId, useRef } from "react";
+import { Suspense, lazy, useId, useRef } from "react";
 import { DocumentUploadRedirectDialog } from "./document-upload-redirect-dialog";
 import {
   type DatasetUploads,
   TRAINING_UPLOAD_ACCEPT,
+  TRAINING_UPLOAD_EXTENSIONS,
   TRAINING_UPLOAD_LABEL,
 } from "./use-dataset-uploads";
+
+const FolderBrowser = lazy(() =>
+  import("@/features/model-picker").then((module) => ({
+    default: module.FolderBrowser,
+  })),
+);
+
+function DatasetBrowser({ uploads }: { uploads: DatasetUploads }) {
+  const t = useT();
+  const purpose = uploads.browsingFor;
+  if (!purpose) {
+    return null;
+  }
+  return (
+    <Suspense fallback={null}>
+      <FolderBrowser
+        open={true}
+        onOpenChange={(open) => {
+          if (!open) uploads.setBrowsingFor(null);
+        }}
+        onSelect={(path) => uploads.addServerDataset(path, purpose)}
+        files={TRAINING_UPLOAD_EXTENSIONS}
+        title={t("studio.dataset.chooseTitle")}
+        description={t("studio.dataset.inPlaceDetails")}
+        confirmLabel={t("studio.dataset.chooseConfirm")}
+        showModelHints={false}
+      />
+    </Suspense>
+  );
+}
 
 function DatasetImportOption({
   label,
@@ -59,11 +90,17 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
   return (
     <div className="flex flex-col gap-2">
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        {t("studio.wizard.uploadLocalLabel")}
+        {uploads.inPlace
+          ? t("studio.dataset.addLocalLabel")
+          : t("studio.wizard.uploadLocalLabel")}
         <FieldHint
-          text={t("studio.dataset.uploadDetailsTooltip", {
-            limit: uploads.uploadLimitLabel,
-          })}
+          text={
+            uploads.inPlace
+              ? t("studio.dataset.inPlaceDetails")
+              : t("studio.dataset.uploadDetailsTooltip", {
+                  limit: uploads.uploadLimitLabel,
+                })
+          }
           label={t("studio.dataset.uploadDetails")}
         />
       </span>
@@ -71,7 +108,9 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
         id={uploads.datasetDropTargetId}
         type="button"
         disabled={uploads.isUploading}
-        onClick={() => fileInputRef.current?.click()}
+        onClick={() => {
+          if (!uploads.chooseDataset("train")) fileInputRef.current?.click();
+        }}
         onDrop={uploads.handleDatasetDrop}
         onDragOver={uploads.handleDatasetDragOver}
         onDragLeave={() => uploads.setIsDatasetDragOver(false)}
@@ -99,12 +138,25 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
             ? t("studio.dataset.uploading")
             : uploads.isDatasetDragOver
               ? t("studio.wizard.releaseToUpload")
-              : t("studio.dataset.dropFileOrClick")}
+              : uploads.inPlace
+                ? t("studio.dataset.dropOrChoose")
+                : t("studio.dataset.dropFileOrClick")}
         </span>
       </button>
-      <p className="truncate text-ui-10 text-muted-foreground">
-        {TRAINING_UPLOAD_LABEL}
-      </p>
+      <div className="flex items-center justify-between gap-2 text-ui-10 text-muted-foreground">
+        <p className="truncate">{TRAINING_UPLOAD_LABEL}</p>
+        {uploads.nativePicker && (
+          // The system's dialog shows either files or folders.
+          <button
+            type="button"
+            disabled={uploads.isUploading}
+            onClick={() => uploads.chooseDataset("train", true)}
+            className="shrink-0 cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
+          >
+            {t("studio.dataset.chooseFolder")}
+          </button>
+        )}
+      </div>
       <DatasetImportOption
         label={t("studio.dataset.importPandasJson")}
         checked={uploads.pandasJson}
@@ -132,6 +184,7 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
         fileName={uploads.redirectFileName}
         onOpenLearningRecipes={uploads.handleOpenLearningRecipes}
       />
+      <DatasetBrowser uploads={uploads} />
     </div>
   );
 }
@@ -191,7 +244,11 @@ export function EvaluationDatasetUpload({
             size="sm"
             className="w-full cursor-pointer gap-1.5"
             disabled={uploads.isUploading}
-            onClick={() => evalFileInputRef.current?.click()}
+            onClick={() => {
+              if (!uploads.chooseDataset("eval")) {
+                evalFileInputRef.current?.click();
+              }
+            }}
           >
             {uploads.isUploading ? (
               <Spinner className="size-3.5" />
@@ -200,7 +257,9 @@ export function EvaluationDatasetUpload({
             )}
             {uploads.isUploading
               ? t("studio.dataset.uploading")
-              : t("studio.dataset.uploadEvalFile")}
+              : uploads.inPlace
+                ? t("studio.dataset.chooseEvalFile")
+                : t("studio.dataset.uploadEvalFile")}
           </Button>
           <p className="text-ui-10 text-muted-foreground/80">
             {t("studio.dataset.evalDatasetDescription")}

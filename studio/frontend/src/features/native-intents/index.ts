@@ -12,6 +12,7 @@ export {
   pickNativeWorkingFolder,
   readNativeAttachmentFile,
   registerNativeAttachmentPath,
+  pickNativeDataset,
   registerNativeDatasetPath,
 } from "./api";
 export type { NativeDocumentFolderSelection } from "./api";
