@@ -78,7 +78,19 @@ def _parts(heads: int, one_head: int, limit: int) -> list:
 
 
 def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
-    return 4 * (query.numel() + key.numel() + 2 * value.numel()) // max(1, query.shape[dim])
+    # The result has a row per query, which outnumber the values by far in a cross attention.
+    out = query.numel() // max(1, query.shape[-1]) * value.shape[-1]
+    return 4 * (query.numel() + key.numel() + value.numel() + out) // max(1, query.shape[dim])
+
+
+def _mask_as(mask: Any, dtype: Any) -> Any:
+    """In `dtype`, where a finite float32 value must not become an infinity: a row of those alone has a result."""
+    if mask is None or not mask.is_floating_point() or mask.dtype == dtype:
+        return mask
+    cast = mask.to(dtype)
+    if dtype == torch.float16:
+        cast.masked_fill_(cast.isneginf() & ~mask.isneginf(), torch.finfo(dtype).min)
+    return cast
 
 
 def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
@@ -93,25 +105,26 @@ def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
 
 
 class _Float32Attention(torch.autograd.Function):
-    """Keeps Q, K, V as they came and computes each part again in backward, so no float32 copy waits for it."""
+    """Keeps Q, K, V and the mask as they came and computes each part again in backward, so no float32 copy waits for it."""
 
     @staticmethod
-    def forward(ctx, attend, parts, dim, query, key, value):
-        ctx.save_for_backward(query, key, value)
+    def forward(ctx, attend, parts, dim, mask, query, key, value):
+        # Saved, the mask cannot be changed in place unnoticed: the backward would follow another mask.
+        ctx.save_for_backward(query, key, value, mask)
         ctx.attend, ctx.parts, ctx.dim = attend, parts, dim
-        return _forward(attend, parts, dim, query, key, value)
+        return _forward(attend, parts, dim, mask, query, key, value)
 
     @staticmethod
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad):
-        inputs = ctx.saved_tensors
+        *inputs, mask = ctx.saved_tensors
         few, many = ctx.parts, ctx.parts
         if few != [slice(None)]:
             many = _parts(
                 inputs[0].shape[ctx.dim], _one_head(*inputs, ctx.dim), BACKWARD_SLICE_BYTES
             )
         try:
-            return (None, None, None, *_backward(ctx, many, inputs, grad))
+            return (None, None, None, None, *_backward(ctx, many, mask, inputs, grad))
         except RuntimeError as error:
             timed = grad.device.index in TIMED_SLOW
             if (len(many) >= len(few) and not timed) or not is_out_of_memory(error):
@@ -124,19 +137,20 @@ class _Float32Attention(torch.autograd.Function):
                 # The stock backward has the output at hand and copies Q, K, V. Small parts make up for computing it again.
                 heads = inputs[0].shape[ctx.dim]
                 parts = _parts(heads, _one_head(*inputs, ctx.dim), SLICE_BYTES // 4)
-            return _backward(ctx, parts, inputs, grad, dtype)
+            return _backward(ctx, parts, mask, inputs, grad, dtype)
 
-        return (None, None, None, *float32_if_it_fits(run, timed))
+        return (None, None, None, None, *float32_if_it_fits(run, timed))
 
 
 def _backward(
     ctx,
     parts,
+    mask,
     inputs,
     grad,
     dtype = torch.float32,
 ):
-    dim, needed = ctx.dim, ctx.needs_input_grad[3:]
+    dim, needed = ctx.dim, ctx.needs_input_grad[4:]
     at_once = len(parts) == 1 and dtype == torch.float16  # needs no second set of gradients
     grads = [
         torch.empty_like(t) if want and not at_once else None for t, want in zip(inputs, needed)
@@ -145,7 +159,7 @@ def _backward(
         at = (slice(None),) * dim + (part,)
         wide = [t[at].detach().to(dtype).requires_grad_(w) for t, w in zip(inputs, needed)]
         with torch.enable_grad(), torch.autocast("cuda", enabled = False):
-            out = ctx.attend(*wide, part)
+            out = ctx.attend(*wide, mask, part)
         found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].to(dtype))
         if at_once:
             found = iter(found)
@@ -155,13 +169,13 @@ def _backward(
     return grads
 
 
-def _forward(attend, parts, dim, query, key, value):
+def _forward(attend, parts, dim, mask, query, key, value):
     def run(dtype):
         # A full card takes all heads at once in float16, as the stock call does.
         out, pieces = None, parts if dtype == torch.float32 else [slice(None)]
         for part in pieces:
             at = (slice(None),) * dim + (part,)
-            piece = attend(*(t[at].to(dtype) for t in (query, key, value)), part)
+            piece = attend(*(t[at].to(dtype) for t in (query, key, value)), mask, part)
             if len(pieces) == 1:
                 return piece.to(torch.float16)
             if out is None:
@@ -180,13 +194,21 @@ def _forward(attend, parts, dim, query, key, value):
         return float32_if_it_fits(run, query.device.index in TIMED_SLOW)
 
 
-def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: bool) -> Any:
+def in_float32(
+    attend: Any,
+    query: Any,
+    key: Any,
+    value: Any,
+    dim: int,
+    split: bool,
+    mask: Any = None,
+) -> Any:
     heads, parts = query.shape[dim], [slice(None)]
     if split and heads:
         parts = _parts(heads, _one_head(query, key, value, dim), SLICE_BYTES)
     if torch.is_grad_enabled() and any(t.requires_grad for t in (query, key, value)):
-        return _Float32Attention.apply(attend, parts, dim, query, key, value)
-    return _forward(attend, parts, dim, query, key, value)
+        return _Float32Attention.apply(attend, parts, dim, mask, query, key, value)
+    return _forward(attend, parts, dim, mask, query, key, value)
 
 
 def wrap(stock: Any) -> Any:
@@ -218,16 +240,14 @@ def wrap(stock: Any) -> Any:
             return out.to(torch.float16)
         per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
 
-        def attend(q, k, v, part):
-            few = attn_mask[..., part, :, :] if per_head else attn_mask
-            if few is not None and few.is_floating_point():
-                # Here, or every layer keeps a float32 copy until its backward.
-                few = few.to(q.dtype)
-            return stock(q, k, v, **{**kwargs, "attn_mask": few})
+        def attend(q, k, v, mask, part):
+            few = mask[..., part, :, :] if per_head else mask
+            # Cast here, or every layer keeps a float32 copy until its backward.
+            return stock(q, k, v, **{**kwargs, "attn_mask": _mask_as(few, q.dtype)})
 
         same = query.dim() == key.dim() == value.dim() == 4
         split = same and query.shape[:2] == key.shape[:2] == value.shape[:2]
-        return in_float32(attend, query, key, value, 1 if same else 0, split)
+        return in_float32(attend, query, key, value, 1 if same else 0, split, attn_mask)
 
     setattr(scaled_dot_product_attention, _ATTR, True)
     return scaled_dot_product_attention
@@ -255,7 +275,7 @@ def wrap_xformers(stock: Any) -> Any:
         ):
             return stock(query, key, value, attn_bias, p, *args, **kwargs)
 
-        def attend(q, k, v, part):
+        def attend(q, k, v, mask, part):
             return stock(q, k, v, attn_bias, p, *args, **kwargs)
 
         split = query.dim() >= 4 and query.shape[2] == key.shape[2] == value.shape[2]
@@ -283,13 +303,25 @@ def xformers_for_these_cards(stock: Any) -> Any:
     return wrap_xformers(stock) if stock is not None and _cards() else stock
 
 
+def replace(F: Any, name: str, wrapped: Any) -> None:
+    """torch.jit.script finds torch's own functions by identity and cannot read a wrapper."""
+    try:
+        from torch.jit import _builtins
+        op = _builtins._find_builtin(getattr(F, name))
+        if op is not None:
+            _builtins._register_builtin(wrapped, op)
+    except Exception:  # noqa: BLE001
+        logger.debug("torch.jit.script does not know the new %s", name, exc_info = True)
+    setattr(F, name, wrapped)
+
+
 def attend_in_float32_on_gtx10(ordinal: int | None = None, log: Any = None) -> bool:
     if getattr(F.scaled_dot_product_attention, _ATTR, False):
         return True
     cards = _cards()
     if not cards or (ordinal is not None and int(ordinal) not in cards):
         return False
-    F.scaled_dot_product_attention = wrap(F.scaled_dot_product_attention)
+    replace(F, "scaled_dot_product_attention", wrap(F.scaled_dot_product_attention))
     (log or logger).info(
         "Attention runs in float32 on %s, which is slow at float16 maths",
         torch.cuda.get_device_name(cards[0] if ordinal is None else int(ordinal)),

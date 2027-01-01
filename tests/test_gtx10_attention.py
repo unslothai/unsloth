@@ -127,8 +127,7 @@ def _slices(
     at_once,
     dim = 1,
 ):
-    q, k, v = tensors
-    one = 4 * (q.numel() + k.numel() + 2 * v.numel()) // q.shape[dim]
+    one = G._one_head(*tensors, dim)
     monkeypatch.setattr(G, "SLICE_BYTES", one * at_once)
     monkeypatch.setattr(G, "BACKWARD_SLICE_BYTES", one * at_once)
 
@@ -254,9 +253,45 @@ def test_backward_keeps_no_float32_copy(monkeypatch, on_a_gtx10):
 def test_a_float16_mask_is_kept_as_it_came(monkeypatch, on_a_gtx10):
     qkv, mask = _qkv(grad = True), torch.zeros(20, 28, dtype = torch.float16)
     out = G.wrap(STOCK)(*qkv, attn_mask = mask)
-    held = [c.cell_contents for c in out.grad_fn.attend.__closure__]
-    held = [t for t in held if isinstance(t, torch.Tensor)]
-    assert held and all(t is mask for t in held)
+    saved = out.grad_fn.saved_tensors
+    assert (
+        len(saved) == 4 and saved[3].data_ptr() == mask.data_ptr() and saved[3].dtype == mask.dtype
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.float16, torch.float32])
+def test_a_mask_changed_before_the_backward_is_not_followed(monkeypatch, on_a_gtx10, dtype):
+    qkv = _qkv(grad = True)
+    mask = torch.ones(20, 28, dtype = torch.bool).tril()
+    if dtype != torch.bool:
+        mask = torch.zeros(20, 28, dtype = dtype).masked_fill(~mask, -100.0)
+    out = G.wrap(STOCK)(*qkv, attn_mask = mask)
+    mask.fill_(1)
+    with pytest.raises(RuntimeError, match = "modified by an inplace operation"):
+        out.float().sum().backward()
+
+
+def test_a_cross_attention_stays_within_the_slice(monkeypatch, on_a_gtx10):
+    q, k, v = (
+        torch.empty(1, 24, n, 128, dtype = torch.float16, device = "meta") for n in (32768, 128, 128)
+    )
+    out = torch.empty(1, 24, 32768, 128, dtype = torch.float16, device = "meta")
+    for part in G._parts(24, G._one_head(q, k, v, 1), G.SLICE_BYTES):
+        assert sum(4 * t[:, part].numel() for t in (q, k, v, out)) <= G.SLICE_BYTES
+
+
+def test_torch_jit_script_reads_attention_after_the_change(monkeypatch):
+    if not hasattr(torch.jit, "script"):
+        pytest.skip("this torch has no torch.jit.script")
+
+    class Model(torch.nn.Module):
+        def forward(self, x: torch.Tensor):
+            return F.scaled_dot_product_attention(x, x, x)
+
+    _cards(monkeypatch, (6, 1))
+    assert G.attend_in_float32_on_gtx10()
+    x = torch.randn(1, 2, 8, 16)
+    assert torch.equal(torch.jit.script(Model())(x), STOCK(x, x, x))
 
 
 @pytest.mark.parametrize(
@@ -440,6 +475,17 @@ def test_a_full_gtx16_goes_on_in_float16(monkeypatch, on_a_full_gtx16, at_once):
     for a, b in zip(qkv, ref):
         assert a.grad.dtype == torch.float16
         assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
+def test_a_full_gtx16_keeps_the_finite_values_of_a_float32_mask(monkeypatch, on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    q = torch.zeros(1, 1, 3, 8, dtype = torch.float16)
+    inf = float("inf")
+    mask = torch.tensor([[0.0, -1e9, -1e9], [-1e9, -1e9, -1e9], [0.0, 0.0, -inf]])
+    v = torch.tensor([1.0, 2.0, 4.0], dtype = torch.float16)[None, None, :, None].expand(1, 1, 3, 8)
+    got = G.wrap(stock)(q, q, v, attn_mask = mask)
+    assert seen == [torch.float32, torch.float16]
+    assert torch.allclose(got.float(), STOCK(q.float(), q.float(), v.float(), mask), atol = 4e-3)
 
 
 def test_a_full_gtx16_gets_every_block_back_before_float16(monkeypatch, on_a_full_gtx16):
