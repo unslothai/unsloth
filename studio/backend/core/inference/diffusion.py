@@ -26687,7 +26687,6 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
 
 def _is_gguf_repo_id(repo_id: str) -> bool:
     from utils.models.model_config import _GGUF_REPO_NAME_RE
-
     leaf = (repo_id or "").strip().rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1]
     return bool(_GGUF_REPO_NAME_RE.search(leaf))
 
@@ -26702,7 +26701,6 @@ def possible_workflow_info(repo_id: str) -> Optional[tuple[list[str], list[str]]
     if _is_gguf_repo_id(repo_id):
         from .diffusion_engine_router import family_sd_cpp_supported, native_engine_usable
         from .diffusion_families import native_extra_workflows
-
         if family_sd_cpp_supported(fam) and native_engine_usable():
             native_only = native_extra_workflows(fam, workflows)
             workflows = workflows + native_only

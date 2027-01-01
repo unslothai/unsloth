@@ -1615,7 +1615,6 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     workflows_via_native: list[str] = []
     if native_eligible and status.get("engine") != ENGINE_SD_CPP and native_engine_usable():
         from .diffusion_families import native_extra_workflows
-
         workflows_via_native = native_extra_workflows(fam, status.get("workflows") or ())
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
