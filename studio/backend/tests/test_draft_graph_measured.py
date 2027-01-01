@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -185,21 +186,70 @@ def test_nemochonk_gets_a_longer_context_on_the_measured_cards_only(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_a_restart_after_a_crash_is_planned_as_before(tmp_path):
-    card = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24576, "width": 16}
-    text = {"extra_args": ["--no-mmproj"]}
-    profiles = {
-        "full": {**card, "free_mib": 23900},
-        "text": {**card, **text, "free_mib": 23000},
+def test_restarts_after_a_crash_are_planned_as_before(tmp_path):
+    rtx3090 = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24576}
+    a6000 = {"cuda_card": ("NVIDIA RTX A6000", "8.6"), "total_mib": 49140}
+    rtx5080 = {"cuda_card": ("NVIDIA GeForce RTX 5080", "12.0"), "total_mib": 16303}
+    ink, gemma = "inkling2_mini_q4kxl_dspark|v24|g4", "gemma4_26b_a4b_q4kxl|v16|g5"
+    cards = {
+        "full": (ink, rtx3090, 23900),
+        "text": (ink, {**rtx3090, "extra_args": ["--no-mmproj"]}, 23000),
+        # With the longer context of the crashed launch as the cap: two chats, and 8-bit K/V.
+        "chats": (ink, a6000, 27300),
+        "bits": (ink, a6000, 26400),
+        "gemma": (gemma, rtx5080, 15600),
     }
-    profiles = {n: {**p, "oom_headroom_mib": 1024} for n, p in profiles.items()}
-    ids = {n: f"cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r64|{n}" for n in profiles}
+    ids = {n: f"cuda-linux|{cell}|r64|{n}" for n, (cell, _, _) in cards.items()}
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     new, old = H.plan_variants(
         tmp_path,
         [(list(ids.values()), env, release) for env in ({}, {lc._DRAFT_GRAPH_SWITCH: "0"})],
-        profiles = profiles,
+        profiles = {
+            n: {"width": 16, **p, "free_mib": free, "gpu_oom_restarts": 2}
+            for n, (_, p, free) in cards.items()
+        },
     )
+    flags = ("-c", "-np", "--parallel", "--cache-type-k", "--spec-type", "--fit", "--fit-target")
     for name, cid in ids.items():
-        same = [[Path(x).name for x in rows[cid][2]] for rows in (new, old)]
-        assert same[0] == same[1], name
+        now, before = (rows[cid][0] for rows in (new, old))
+        assert now["error"] is None and len(now["restarts"]) == 2, name
+        for (argv, env), (argv_before, env_before) in zip(now["restarts"], before["restarts"]):
+            plans = [{f: H.flag(a, f) for f in flags} for a in (argv, argv_before)]
+            assert plans[0] == plans[1], name
+            assert env.keys() == env_before.keys(), name
+
+
+@pytest.mark.parametrize(
+    "look_back,cap,cancelled",
+    [
+        (lc._FormerLaunch(150000), 150000, False),
+        (lc._FormerLaunch(190000), 180000, False),
+        (RuntimeError("no plan"), 180000, False),
+        (lc._FormerLaunch(150000), 180000, True),
+    ],
+)
+def test_the_cap_of_a_restart(look_back, cap, cancelled):
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._serial_load_lock, b._cancel_event = threading.RLock(), threading.Event()
+    b._metal_oom_key = lambda _intent: "key"
+    b._gpu_oom_strikes, b._gpu_oom_recovery = ("key", 1), ("key", {}, 1024.0)
+    b._gpu_oom_crashed_ctx, b._gpu_oom_crashed_gain = 180000, True
+    loads = []
+
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        loads.append((self._gpu_oom_headroom_mib(intent), self._gpu_oom_recovery))
+        assert self._plans_without_draft_gain(intent)
+        if len(loads) == 1:
+            if cancelled:
+                self._cancel_event.set()
+            raise look_back
+        return True
+
+    assert lc._cap_restart_at_former_ctx(load)(b, object()) is not cancelled
+    assert loads == [(0.0, None), (1024.0, ("key", {}, 1024.0))][: 1 if cancelled else 2]
+    assert b._gpu_oom_crashed_ctx == cap and b._gpu_oom_strikes == ("key", 1)
+    assert not b._plans_former_launch

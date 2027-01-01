@@ -6843,6 +6843,54 @@ def _plan_again_within_assumed_limit(load: Callable):
     return wrapped
 
 
+class _FormerLaunch(Exception):
+    """The context that the launch that crashed would have had without the measured drafter reserve."""
+
+    def __init__(self, ctx: int):
+        super().__init__(ctx)
+        self.ctx = ctx
+
+
+def _cap_restart_at_former_ctx(load: Callable):
+    """After a crash the context is capped at the launch before: a longer one costs the restart chats or 16-bit K/V."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            if self._gpu_oom_headroom_mib(intent) and getattr(self, "_gpu_oom_crashed_gain", False):
+                names = ("_gpu_oom_strikes", "_gpu_oom_device_margins", "_gpu_oom_recovery")
+                crash = {name: getattr(self, name, None) for name in names}
+                ctx = 0
+                for name in names:
+                    setattr(self, name, None)
+                self._plans_former_launch = True
+                try:
+                    load(self, intent, load_cancel_event = load_cancel_event)
+                except _FormerLaunch as former:
+                    ctx = former.ctx
+                except Exception as exc:  # noqa: BLE001 -- the restart itself reports what is wrong
+                    logger.debug("The launch before the crash could not be planned: %s", exc)
+                finally:
+                    self._plans_former_launch = False
+                    for name, value in crash.items():
+                        setattr(self, name, value)
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Studio planned the restart")
+                    return False
+                if ctx > 0:
+                    self._gpu_oom_crashed_ctx = min(self._gpu_oom_crashed_ctx or ctx, ctx)
+                self._gpu_oom_crashed_gain = False
+            return load(self, intent, load_cancel_event = load_cancel_event)
+
+    return wrapped
+
+
 class _OneCardPlan(Exception):
     """Plan again on ``card`` alone (None: today's plan); a plan keeping less than ``today`` is dropped."""
 
@@ -8411,7 +8459,7 @@ def _plan_again_as_auto(load: Callable):
                 except _AsAutoPlan:
                     pass
                 except Exception as exc:
-                    if _cancelled() or isinstance(exc, _AssumedLimitPlan):
+                    if _cancelled() or isinstance(exc, (_AssumedLimitPlan, _FormerLaunch)):
                         raise
                     logger.info("Auto's launch for these values did not start: %s", exc)
                 if _cancelled():
@@ -8600,7 +8648,7 @@ def _plan_again_without_metal_context(load: Callable):
                     loaded = load(self, intent, load_cancel_event = load_cancel_event)
                     if loaded or not _again():
                         return loaded
-                except (_AsAutoPlan, _AsAutoFacts, _AssumedLimitPlan):
+                except (_AsAutoPlan, _AsAutoFacts, _AssumedLimitPlan, _FormerLaunch):
                     raise
                 except _LongMetalContextFailed:
                     if not _again():
@@ -54509,6 +54557,7 @@ class LlamaCppBackend:
     @_with_gguf_load_marker
     @holds_inference
     @_retry_failed_auto_tensor_split
+    @_cap_restart_at_former_ctx
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
     @_plan_again_without_metal_context
@@ -58054,7 +58103,7 @@ class LlamaCppBackend:
                             _draft_graph_gate["on"]
                             and not explicit_ctx
                             # A card that just ran out of memory is no proof for a smaller reserve.
-                            and not self._gpu_oom_headroom_mib(intent)
+                            and not self._plans_without_draft_gain(intent)
                             and _one_card_plan is None
                             and _x86_64_linux()
                             and not _is_wsl()
@@ -66314,7 +66363,7 @@ class LlamaCppBackend:
                         _gemma_shared_res_ub is not None
                         and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
                         and self._architecture == "gemma4"
-                        and not self._gpu_oom_headroom_mib(intent)
+                        and not self._plans_without_draft_gain(intent)
                         and self._n_layers == 30
                         and self._n_experts == 128
                         and len(gpus) == 1
@@ -75617,16 +75666,7 @@ class LlamaCppBackend:
                                 # Memory moved since the trial.
                                 _winner = _as_auto.again(tries = ())
                             if _winner is not None:
-                                self._close_attempt_log()
-                                _template = getattr(self, "_chat_template_file", None)
-                                self._chat_template_file = None
-                                for _path in (
-                                    self._llama_log_path,
-                                    None if _template is None else _template.name,
-                                ):
-                                    if _path is not None:
-                                        with contextlib.suppress(OSError):
-                                            os.unlink(_path)
+                                self._drop_attempt_files()
                                 if isinstance(_winner, _LentContextPlan):
                                     _say_held_lines(drop = True)
                                 elif _as_auto_open and _winner.now.floor_spec:
@@ -75645,6 +75685,10 @@ class LlamaCppBackend:
                                         _AS_AUTO_ENV,
                                     )
                                 raise _winner
+                        if getattr(self, "_plans_former_launch", False):
+                            self._drop_attempt_files()
+                            _say_held_lines(drop = True)
+                            raise _FormerLaunch(effective_ctx)
                         _say_held_lines()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
@@ -78220,6 +78264,9 @@ class LlamaCppBackend:
                     server_caps, _last_spawn_cmd, None, env = env
                 )
                 self._kv_cache_context_total = effective_ctx if effective_ctx > 0 else None
+                self._has_draft_graph_gain = bool(
+                    _draft_graph_gate["spare"] > 0 or _gemma26_16gb_shared
+                )
 
                 # Clear video state first, or a swap to a model without video inherits the old answer.
                 self._has_video_input = False
@@ -79960,6 +80007,16 @@ class LlamaCppBackend:
             self._healthy = True
             self._planned_vram_mib = dict(getattr(self, "_pending_plan_mib", {}))
             return True
+
+    def _drop_attempt_files(self) -> None:
+        """Removes what a plan that never starts has written."""
+        self._close_attempt_log()
+        template = getattr(self, "_chat_template_file", None)
+        self._chat_template_file = None
+        for path in (self._llama_log_path, None if template is None else template.name):
+            if path is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
 
     def _close_attempt_log(
         self,
@@ -83574,6 +83631,7 @@ class LlamaCppBackend:
         device = self._note_gpu_oom_device(key, proc) if proc is not None else None
         # The crashed child's total context caps the recovery's Auto context.
         self._gpu_oom_crashed_ctx = getattr(self, "_kv_cache_context_total", None) or None
+        self._gpu_oom_crashed_gain = getattr(self, "_has_draft_graph_gain", False)
         # A recovery adds no drafter model the crashed child lacked.
         self._gpu_oom_crashed_drafter = str(
             getattr(self, "_speculative_type", None) or ""
@@ -83603,6 +83661,11 @@ class LlamaCppBackend:
         if prior is None or intent is None or prior[0] != self._metal_oom_key(intent):
             return 0.0
         return prior[1] * _GPU_OOM_HEADROOM_STEP_MIB
+
+    def _plans_without_draft_gain(self, intent) -> bool:
+        return bool(
+            getattr(self, "_plans_former_launch", False) or self._gpu_oom_headroom_mib(intent)
+        )
 
     def _gpu_oom_ctx_cap(self, intent) -> Optional[int]:
         prior = getattr(self, "_gpu_oom_strikes", None)
