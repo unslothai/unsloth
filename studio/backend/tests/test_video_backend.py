@@ -3576,6 +3576,8 @@ def _plan_api(monkeypatch, repos):
             return _PlanInfo(repos[repo_id])
 
     monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    # A thread that an earlier test left behind can note the real Hub as unreachable; this one answers.
+    monkeypatch.setattr("core.inference.hub_reachability.hub_unreachable", lambda at = None: False)
     # Keep these hermetic from a developer's real Unsloth cache.
     from core.inference.diffusion import DiffusionBackend
 
