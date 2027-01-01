@@ -1697,14 +1697,19 @@ _ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
 
 
 def _released_layout(names):
-    if not names or "embed.weight" in names or any(n.startswith("layers.") for n in names):
-        return bool(names)
-    # A save by transformers 5 gives the released names back behind the prefix of the model. Before 5.27 it keeps the
-    # names of the embeddings and the head, and every transformers 5 reads such a save by itself.
-    if "model.embed.weight" in names:
+    """Names of DeepSeek's release. Transformers 5 gives them back when it saves, behind the prefix of the model; before
+    5.27 it keeps the names of the embeddings and the head. Such a save counts only where it has to be converted."""
+    from .convert import released_needs_conversion
+
+    if not names:
+        return False
+    if "embed.weight" in names:
         return True
-    saved = re.compile(r"model\.layers\.\d+\.(attn|ffn)\.")
-    return not has_core_model_loading() and any(map(saved.match, names))
+    if "model.embed.weight" in names:
+        return released_needs_conversion()
+    prefix = r"" if has_core_model_loading() else r"(model\.)?"
+    released = re.compile(prefix + r"layers\.\d+\.(attn|ffn)\.")
+    return any(map(released.match, names))
 
 
 _ENGRAM_FULL_SAVE = [0]
@@ -2051,7 +2056,10 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
                 ) from None
             raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
-        if released and missing:
+        # A subclass may add weights of its own, such as a new head: only those may start at random.
+        if not released:
+            missing = [k for k in missing if k.startswith("model.") or k == "lm_head.weight"]
+        if missing:
             raise RuntimeError(
                 f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
                 f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "

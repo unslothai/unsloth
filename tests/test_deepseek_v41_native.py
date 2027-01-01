@@ -409,6 +409,34 @@ def test_a_save_by_transformers_5_loads_where_the_release_has_to_be_converted(
     assert all(torch.equal(got[name], want[name]) for name in want)
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_folder_whose_names_nobody_knows_stops_instead_of_random_weights(tmp_path, sharded):
+    from safetensors.torch import load_file, save_file
+
+    model = _tiny_model(engram_layer_ids = [])
+    model.save_pretrained(tmp_path, **({"max_shard_size": "200KB"} if sharded else {}))
+    for file in tmp_path.glob("*.safetensors"):
+        tensors = load_file(file)
+        renamed = {name.replace("model.layers.", "model.blocks."): t for name, t in tensors.items()}
+        save_file(renamed, file, metadata = {"format": "pt"})
+    for index in tmp_path.glob("*.index.json"):
+        index.write_text(index.read_text().replace("model.layers.", "model.blocks."))
+    with pytest.raises(RuntimeError, match = "weights of DeepseekV41ForCausalLM were not found"):
+        dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
+
+
+def test_the_names_of_the_release_are_told_from_our_own(monkeypatch):
+    own = ["model.layers.0.self_attn.q_a_proj.weight", "layers.0.mlp.gate.weight", "lm_head.weight"]
+    for five in (True, False):
+        monkeypatch.setattr(dsv41, "has_core_model_loading", lambda: five)
+        monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "0" if five else "1")
+        assert not dsv41._released_layout(own) and not dsv41._released_layout([])
+        for name in ("embed.weight", "layers.3.attn.wq_a.weight"):
+            assert dsv41._released_layout([name])
+        for name in ("model.embed.weight", "model.layers.3.ffn.gate.weight"):
+            assert dsv41._released_layout([name]) == (not five)
+
+
 def test_the_declared_released_renames_reach_every_module_name():
     import re
 
