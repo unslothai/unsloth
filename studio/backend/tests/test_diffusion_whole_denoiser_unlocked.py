@@ -9,6 +9,8 @@ import types
 import pytest
 
 torch = pytest.importorskip("torch")
+with contextlib.suppress(Exception):
+    import torchao.quantization  # noqa: F401 - before _env says Linux: its import asks the platform
 
 from core.inference import diffusion_fast_load as fast_load
 from core.inference import diffusion_memory as dm
