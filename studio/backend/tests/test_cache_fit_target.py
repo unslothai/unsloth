@@ -126,6 +126,39 @@ def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
     assert raised(cmd, {}) is None
 
 
+def test_nemochonk_on_32gb_keeps_more_free(monkeypatch):
+    def raised(
+        cmd,
+        share = "1",
+        arch = "nemochonk",
+        total = (32110,),
+    ):
+        return L._nemochonk_card32_fit_target_argv(
+            cmd, {"LLAMA_SHARE_COMPUTE_BUFFERS": share}, arch, total
+        )
+
+    mtp, more = ("--spec-type", "draft-mtp"), ("--ubatch-size", "2048")
+    cmd = [*_cmd("978", spec = mtp), *more]
+    want = [*_cmd("1170", spec = mtp), *more]
+    assert raised(cmd) == want
+    for other in (
+        want,
+        # Windows keeps more than that already.
+        [*_cmd("2048", spec = mtp), *more],
+        [*cmd, "--ubatch-size", "1024"],
+        [*_cmd("978", spec = ()), *more],
+        [*_cmd("978", spec = mtp, cache = ()), *more],
+        [*_cmd("978", spec = mtp, fit = "off"), *more],
+    ):
+        assert raised(other) is None, other
+    assert raised(cmd, share = "0") is None
+    assert raised(cmd, arch = "qwen4exp") is None
+    assert raised(cmd, total = (24110,)) is None
+    assert raised(cmd, total = (32110, 32110)) is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(cmd) is None
+
+
 @pytest.mark.parametrize("have", ["512", "992"])
 def test_lending_on_rocm_raises_the_target_once(have):
     assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")

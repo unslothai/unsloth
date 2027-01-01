@@ -19055,6 +19055,42 @@ def _nemochonk_card12_fit_target_argv(
     return out
 
 
+# RTX 5090, 487,424 tokens: 978 left 167 MiB with both chats full and a picture read before. llama.cpp counts the
+# drafter's 728 MiB compute buffer as shared with the model's, but beside the expert cache it allocates both.
+_NEMOCHONK_CARD32_FIT_TARGET_MIB = 1170
+
+
+def _nemochonk_card32_fit_target_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _NEMOCHONK_ARCHS
+        or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or len(total_mib or ()) != 1
+        or not 30 * 1024 <= total_mib[0] <= 33 * 1024
+        or not 0 < have < _NEMOCHONK_CARD32_FIT_TARGET_MIB
+        or env.get(_SHARE_COMPUTE_BUFFERS_ENV) != "1"
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "2048"
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        _NEMOCHONK_CARD32_FIT_TARGET_MIB
+    )
+    return out
+
+
 # Not higher: at 1248 the draft context keeps its idle 626 MiB compute buffer, leaving almost no VRAM free.
 _QWEN4_ROCM_LEND_FIT_TARGET = 1120
 # A K/V that starts at 32,768 cells leaves the prompt batches less room: a 27K prompt was 1.5x faster with this.
@@ -52788,6 +52824,7 @@ class LlamaCppBackend:
                     if getattr(self, "_spill_cache_12gb", False)
                     else None
                 )
+                or _nemochonk_card32_fit_target_argv(cmd, env, arch, total_mib)
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
