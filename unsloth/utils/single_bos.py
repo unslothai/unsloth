@@ -24,9 +24,7 @@ def tokenize_prompts(
     single = os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") != "0"
     tokenizer = getattr(processing_class, "tokenizer", None)
     if not hasattr(tokenizer, "bos_token_id"):
-        tokenizer = (
-            processing_class  # a tokenizer; processors have no pad() for the mixed rows below
-        )
+        tokenizer = processing_class
     bos = getattr(tokenizer, "bos_token", None)
     rendered = [isinstance(x, str) and x.startswith(bos) for x in prompts] if bos else []
     if not single or kwargs.get("images") is not None:
