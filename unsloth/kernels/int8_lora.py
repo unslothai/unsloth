@@ -1426,7 +1426,6 @@ _NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
 
 
 @functools.lru_cache(maxsize = None)
-@functools.lru_cache(maxsize = None)
 def _sm_count(index):
     return torch.cuda.get_device_properties(index).multi_processor_count
 
