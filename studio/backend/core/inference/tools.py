@@ -16548,7 +16548,6 @@ async def _discover_and_keep(server: dict, scheduled: bool = False) -> None:
 
 MAX_MCP_NOTES_CHARS = 6000
 COMPACT_MCP_NOTES_CHARS = 1200
-# A shorter piece of a note tells the model nothing.
 MIN_MCP_NOTE_EXCERPT_CHARS = 80
 _CUT_MARK = " [cut]"
 
