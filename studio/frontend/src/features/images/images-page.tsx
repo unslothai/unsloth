@@ -8386,7 +8386,7 @@ export function ImagesPage({
       count: 1,
       pickedBatchSize: 1,
       // An automatic Create default must stay implicit when switching to Upscale.
-      negativeChoice: familyNegative && image.negative_prompt === familyNegative &&
+      negativeChoice: sameModel && familyNegative && image.negative_prompt === familyNegative &&
         negativeSource?.default_negative_prompt_workflows?.includes(image.workflow ?? "txt2img")
         ? null
         : negativeFromRecord(image.negative_prompt, image.guidance > 1),
