@@ -260,7 +260,6 @@ def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype, marked):
     bnb = pytest.importorskip("bitsandbytes")
     torch.manual_seed(0)
     model = nn.Module()
-    # PEFT asks the model. One that is built from vLLM's weights (fast_inference) has no mark.
     model.is_loaded_in_4bit = marked
     model.q_proj = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = dtype, quant_type = "nf4")
     model.q_proj.weight = bnb.nn.Params4bit(
@@ -315,7 +314,7 @@ def test_a_4bit_weight_from_vllm_merges_with_its_own_to(monkeypatch, fails):
     weight, params4bit = layer.base_layer.weight, bnb.nn.Params4bit
     weight.to = own_to = lambda *args, **kwargs: weight
 
-    def strict(data, **kwargs):  # bitsandbytes < 0.50 takes no other arguments
+    def strict(data, **kwargs):
         assert "to" not in kwargs
         if fails:
             raise RuntimeError("no room")

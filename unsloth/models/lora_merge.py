@@ -464,7 +464,7 @@ def _keep_4bit_dtype(call):
         base = self.get_base_layer()
         weight = base.weight
         dtype = getattr(getattr(weight, "quant_state", None), "dtype", None)
-        # A weight from vLLM has its own `to`. PEFT passes it on to Params4bit, and bitsandbytes < 0.50 refuses it.
+        # PEFT hands a vLLM weight's own `to` to Params4bit, which bitsandbytes < 0.50 rejects.
         own_to = vars(weight).pop("to", None)
         try:
             out = call(self, *args, **kwargs)
@@ -510,9 +510,8 @@ def _patch_bnb_merge():
 
 
 def _bnb_4bit_layer(base):
-    """PEFT's LoRA class for a packed bitsandbytes 4-bit `base`, else None. With fast_inference = True, PEFT wraps such a
-    base in its 16-bit class, which would add the delta to the packed codes."""
-    peft_bnb = sys.modules.get("peft.tuners.lora.bnb")  # not there without bitsandbytes
+    """With fast_inference = True, PEFT wraps a packed bnb 4-bit base in its 16-bit class, which would add the delta to the packed codes."""
+    peft_bnb = sys.modules.get("peft.tuners.lora.bnb")
     cls = getattr(peft_bnb, "Linear4bit", None)
     if (
         cls is None
