@@ -818,6 +818,21 @@ def test_ods_keeps_the_width_of_empty_runs_before_content(tmp_path):
     assert _text(path) == "Sheet: S\nA |  |  |  |  | F"
 
 
+def test_ods_keeps_currency_when_reading_stored_amounts(tmp_path):
+    path = _odf(
+        tmp_path / "amounts.ods",
+        '<office:spreadsheet><table:table table:name="Sales"><table:table-row>'
+        '<table:table-cell office:value-type="currency" office:currency="USD" office:value="1200"/>'
+        '<table:table-cell office:value-type="currency" office:currency="CNY" office:value="1200"/>'
+        '<table:table-cell office:value-type="currency" office:currency="EUR" office:value="0"/>'
+        '<table:table-cell office:value-type="currency" office:value="-1.5"/>'
+        '<table:table-cell office:value-type="currency" office:currency="USD" office:value="7">'
+        "<text:p>$7.00</text:p></table:table-cell>"
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Sales\n1200 USD | 1200 CNY | 0 EUR | -1.5 | $7.00"
+
+
 def test_ods_reads_typed_values_without_text(tmp_path):
     path = _odf(
         tmp_path / "values.ods",

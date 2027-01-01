@@ -1077,9 +1077,14 @@ def _odf_cell_value(cell: ET.Element) -> str:
         return "TRUE" if value.lower() == "true" else "FALSE"
     if attribute == "value" and value:
         try:
-            return _number(float(value))
+            amount = _number(float(value))
         except ValueError:
-            pass
+            return value
+        if kind == "currency":
+            currency = cell.get(_q("office", "currency"), "").strip()
+            if currency:
+                return f"{amount} {currency}"
+        return amount
     return value
 
 
