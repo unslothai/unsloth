@@ -279,10 +279,13 @@ def test_an_offline_merge_reads_the_base_from_cache_dir(caches, monkeypatch, nam
 
 def _offline_model(monkeypatch, other):
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
-    return SimpleNamespace(
+    model = SimpleNamespace(
         config = SimpleNamespace(_name_or_path = NAME, _commit_hash = SHA),
         _unsloth_hub_cache_dir = str(other),
+        named_parameters = lambda: iter(()),  # no weight was trained without a LoRA
     )
+    model.get_base_model = lambda: model
+    return model
 
 
 def test_a_quantized_base_is_written_in_16bit_from_cache_dir(caches, monkeypatch):
@@ -329,7 +332,6 @@ def test_the_mxfp4_base_is_found_in_cache_dir(caches, monkeypatch):
     monkeypatch.setattr(save, "_has_expert_lora", lambda model: False)
     monkeypatch.setattr(save, "PeftModel", SimpleNamespace)
     model = _offline_model(monkeypatch, other)
-    model.get_base_model = lambda: model
     assert save._gpt_oss_mxfp4_method(model, "mxfp4") == "mxfp4"
     assert constants.HF_HUB_CACHE == str(default)
 

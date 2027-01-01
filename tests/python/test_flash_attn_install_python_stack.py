@@ -514,16 +514,21 @@ class TestEnsureFlashAttn:
         mock_install_wheel.assert_not_called()
         assert ("warning", "No published flash-attn prebuilt wheel found") in step_messages
 
-    def test_an_unchecked_wheel_is_not_reported_as_unpublished(self):
-        step_messages = []
-
-        def fake_step(kind, message, *args, **kwargs):
-            step_messages.append((kind, message))
-
+    @pytest.mark.parametrize("answers, returncode", [([None, None], 1), ([None, True], 0)])
+    def test_a_wheel_that_could_not_be_checked_is_still_tried(
+        self, monkeypatch, answers, returncode
+    ):
+        monkeypatch.setattr(ips.time, "sleep", lambda _seconds: None)
+        looks = iter(answers)
+        steps, run, mock_install_wheel = [], self._import_check(), mock.Mock()
+        mock_install_wheel.return_value = [
+            ("uv", subprocess.CompletedProcess(["uv"], returncode, "no route"))
+        ]
         with (
             mock.patch.object(ips, "NO_TORCH", False),
             mock.patch.object(ips, "IS_WINDOWS", False),
             mock.patch.object(ips, "IS_MACOS", False),
+            mock.patch.object(ips, "VERBOSE", False),
             mock.patch.object(
                 ips,
                 "probe_torch_wheel_env",
@@ -535,16 +540,17 @@ class TestEnsureFlashAttn:
                     "platform_tag": "linux_x86_64",
                 },
             ),
-            mock.patch.object(ips, "url_exists", return_value = None),
-            mock.patch.object(ips, "install_wheel") as mock_install_wheel,
-            mock.patch.object(ips, "_step", side_effect = fake_step),
-            mock.patch("subprocess.run", return_value = self._import_check()),
+            mock.patch.object(ips, "url_exists", side_effect = lambda _url: next(looks)),
+            mock.patch.object(ips, "install_wheel", mock_install_wheel),
+            mock.patch.object(ips, "_step", side_effect = lambda *args: steps.append(args[:2])),
+            mock.patch.object(ips, "_flash_attn_importable", side_effect = [False, True]),
+            mock.patch("subprocess.run", return_value = run),
         ):
             ips._ensure_flash_attn()
 
-        mock_install_wheel.assert_not_called()
-        assert ("warning", "No published flash-attn prebuilt wheel found") not in step_messages
-        assert any("could not" in message.lower() for _kind, message in step_messages)
+        mock_install_wheel.assert_called_once()
+        assert len(steps) == returncode
+        assert all("could not be downloaded" in message for _kind, message in steps)
 
     def _run_with_resident_copy(
         self,

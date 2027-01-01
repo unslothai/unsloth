@@ -35,6 +35,7 @@ SLICE_BYTES = 64 << 20
 # The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
 BACKWARD_SLICE_BYTES = 512 << 20
 _ATTR = "_unsloth_gtx10_attention"
+TIMED_SLOW: set = set()
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,10 @@ def _slow_half(index: int) -> bool:
         not getattr(torch.version, "hip", None)
         and tuple(torch.cuda.get_device_capability(index)[:2]) == SLOW_HALF
     )
+
+
+def _slow_card(index: int) -> bool:
+    return index in TIMED_SLOW or _slow_half(index)
 
 
 def _plain_cuda(tensors: tuple) -> bool:
@@ -63,7 +68,8 @@ def _in_half(query: Any, key: Any, value: Any) -> bool:
         half = all(t.dtype in (torch.float16, torch.float32) for t in tensors)
     else:
         half = all(t.dtype == torch.float16 for t in tensors)
-    return half and _slow_half(query.device.index)
+    index = query.device.index
+    return half and (_slow_half(index) or (index in TIMED_SLOW and query.shape[-2] > 1))
 
 
 def _parts(heads: int, one_head: int, limit: int) -> list:
@@ -73,6 +79,17 @@ def _parts(heads: int, one_head: int, limit: int) -> list:
 
 def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
     return 4 * (query.numel() + key.numel() + 2 * value.numel()) // max(1, query.shape[dim])
+
+
+def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
+    try:
+        return run(torch.float32)
+    except RuntimeError as error:
+        if not fall_back or not is_out_of_memory(error):
+            raise
+    # After the handler, which keeps the float32 copies alive. Float16 would split their freed blocks.
+    torch.cuda.empty_cache()
+    return run(torch.float16)
 
 
 class _Float32Attention(torch.autograd.Function):
@@ -96,40 +113,71 @@ class _Float32Attention(torch.autograd.Function):
         try:
             return (None, None, None, *_backward(ctx, many, inputs, grad))
         except RuntimeError as error:
-            if len(many) >= len(few) or not is_out_of_memory(error):
+            timed = grad.device.index in TIMED_SLOW
+            if (len(many) >= len(few) and not timed) or not is_out_of_memory(error):
                 raise
         torch.cuda.empty_cache()
-        return (None, None, None, *_backward(ctx, few, inputs, grad))
+
+        def run(dtype):
+            parts = few
+            if dtype == torch.float16 and few != [slice(None)]:
+                # The stock backward has the output at hand and copies Q, K, V. Small parts make up for computing it again.
+                heads = inputs[0].shape[ctx.dim]
+                parts = _parts(heads, _one_head(*inputs, ctx.dim), SLICE_BYTES // 4)
+            return _backward(ctx, parts, inputs, grad, dtype)
+
+        return (None, None, None, *float32_if_it_fits(run, timed))
 
 
-def _backward(ctx, parts, inputs, grad):
+def _backward(
+    ctx,
+    parts,
+    inputs,
+    grad,
+    dtype = torch.float32,
+):
     dim, needed = ctx.dim, ctx.needs_input_grad[3:]
-    grads = [torch.empty_like(t) if want else None for t, want in zip(inputs, needed)]
+    at_once = len(parts) == 1 and dtype == torch.float16  # needs no second set of gradients
+    grads = [
+        torch.empty_like(t) if want and not at_once else None for t, want in zip(inputs, needed)
+    ]
     for part in parts:
         at = (slice(None),) * dim + (part,)
-        wide = [t[at].detach().float().requires_grad_(w) for t, w in zip(inputs, needed)]
+        wide = [t[at].detach().to(dtype).requires_grad_(w) for t, w in zip(inputs, needed)]
         with torch.enable_grad(), torch.autocast("cuda", enabled = False):
             out = ctx.attend(*wide, part)
-        found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].float())
+        found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].to(dtype))
+        if at_once:
+            found = iter(found)
+            return [next(found).to(t.dtype) if want else None for t, want in zip(inputs, needed)]
         for whole, piece in zip([g for g in grads if g is not None], found):
             whole[at] = piece
     return grads
 
 
 def _forward(attend, parts, dim, query, key, value):
-    out = None
-    with torch.no_grad(), torch.autocast("cuda", enabled = False):
-        for part in parts:
+    def run(dtype):
+        # A full card takes all heads at once in float16, as the stock call does.
+        out, pieces = None, parts if dtype == torch.float32 else [slice(None)]
+        for part in pieces:
             at = (slice(None),) * dim + (part,)
-            piece = attend(query[at].float(), key[at].float(), value[at].float(), part)
-            if len(parts) == 1:
+            piece = attend(*(t[at].to(dtype) for t in (query, key, value)), part)
+            if len(pieces) == 1:
                 return piece.to(torch.float16)
             if out is None:
+                # Laid out as the stock result: joining the heads then needs no copy.
+                # The stride of a lone head says nothing: it goes next to the columns.
+                strides = [s if n > 1 else 1 for s, n in zip(piece.stride(), piece.shape)]
+                order = sorted(range(piece.dim()), key = strides.__getitem__, reverse = True)
                 shape = list(piece.shape)
                 shape[dim] = query.shape[dim]
-                out = piece.new_empty(shape, dtype = torch.float16)
+                out = torch.empty_permuted(shape, order, dtype = torch.float16, device = piece.device)
             out[at] = piece
-    return out
+            piece = None
+        return out
+
+    with torch.no_grad(), torch.autocast("cuda", enabled = False):
+        return float32_if_it_fits(run, query.device.index in TIMED_SLOW)
 
 
 def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: bool) -> Any:
@@ -158,18 +206,23 @@ def wrap(stock: Any) -> Any:
             return stock(query, key, value, **kwargs)
         grad = torch.is_grad_enabled()
         if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
+            if query.device.index in TIMED_SLOW:
+                # _slow_half.py computes it in float32 below autograd, which then keeps float16 tensors only.
+                return stock(query, key, value, **kwargs)
+
             # Computed again, dropout would drop other scores; a trained mask needs its own gradient.
             if attn_mask is not None and attn_mask.is_floating_point():
                 kwargs["attn_mask"] = attn_mask.float()
             with torch.autocast("cuda", enabled = False):
-                q, k, v = query.float(), key.float(), value.float()
-                return stock(q, k, v, **kwargs).to(torch.float16)
+                out = stock(query.float(), key.float(), value.float(), **kwargs)
+            return out.to(torch.float16)
         per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
 
         def attend(q, k, v, part):
             few = attn_mask[..., part, :, :] if per_head else attn_mask
             if few is not None and few.is_floating_point():
-                few = few.float()  # here, or every layer keeps a float32 copy until its backward
+                # Here, or every layer keeps a float32 copy until its backward.
+                few = few.to(q.dtype)
             return stock(q, k, v, **{**kwargs, "attn_mask": few})
 
         same = query.dim() == key.dim() == value.dim() == 4
@@ -198,7 +251,7 @@ def wrap_xformers(stock: Any) -> Any:
             or isinstance(attn_bias, torch.Tensor)
             or not _plain_cuda(tensors)
             or any(t.dtype != torch.float16 for t in tensors)
-            or not _slow_half(query.device.index)
+            or not _slow_card(query.device.index)
         ):
             return stock(query, key, value, attn_bias, p, *args, **kwargs)
 
@@ -216,14 +269,14 @@ def _cards() -> list:
     try:
         if not torch.cuda.is_available():
             return []
-        return [i for i in range(torch.cuda.device_count()) if _slow_half(i)]
+        return [i for i in range(torch.cuda.device_count()) if _slow_card(i)]
     except Exception:  # noqa: BLE001 - only a speed-up
         logger.debug("the cards could not be read", exc_info = True)
         return []
 
 
 def runs_in_half(query: Any) -> bool:
-    return query.dtype == torch.float16 and query.is_cuda and _slow_half(query.device.index)
+    return query.dtype == torch.float16 and query.is_cuda and _slow_card(query.device.index)
 
 
 def xformers_for_these_cards(stock: Any) -> Any:

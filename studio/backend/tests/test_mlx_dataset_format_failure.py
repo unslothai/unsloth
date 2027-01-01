@@ -119,8 +119,10 @@ def test_a_failed_eval_dataset_stops_the_run(branch):
     assert result["eval_dataset"] == "RAW_EVAL"
 
 
-def test_dropped_row_warnings_reach_the_user_for_both_datasets():
+@both_branches
+def test_dropped_row_warnings_reach_the_user_for_both_datasets(branch):
     result = _run(
+        branch = branch,
         train_warning = "Dropped 3 of 8 rows because the chat template failed: boom",
         eval_warning = "Dropped 1 of 4 rows because the chat template failed: boom",
     )

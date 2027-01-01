@@ -394,6 +394,28 @@ def h3_streamed_card_gib() -> float:
     return H3_8GB_TIER_GPU_GIB if h3_sink_decode_floor_enabled() else H3_12GB_TIER_GPU_GIB
 
 
+def h3_card_renders_default_clip(
+    total_gib: float,
+    free_gb: float,
+    *,
+    rocm: bool = False,
+) -> bool:
+    """Keep in step with ``_h3_sink_decode_vae_gb``, which prices the decode before a clip."""
+    if not rocm and total_gib < H3_12GB_TIER_GPU_GIB and h3_sink_decode_floor_enabled():
+        return total_gib >= H3_8GB_TIER_GPU_GIB
+    from .video_families import detect_video_family
+
+    fam = detect_video_family("MiniMaxAI/MiniMax-H3")
+    need_gb = estimate_h3_diffusers_vram_gb(
+        *fam.ui_default_resolution,
+        fam.default_num_frames,
+        transformer_streamed = True,
+        text_encoder_streamed = True,
+    )
+    # Generate allows the same 0.25 GB.
+    return free_gb + 0.25 >= need_gb
+
+
 def h3_predicted_released_gb(card_gb: float) -> Optional[float]:
     """None: the card is too small for any clip."""
     if card_gb * 1e9 / 2**30 < h3_streamed_card_gib():
@@ -724,9 +746,11 @@ def h3_diffusers_preload_host_shortfall(
     adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
     large_pc_small_plan: Optional[bool] = None,
+    whole_pc: bool = False,
 ) -> Optional[str]:
     """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
-    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough.
+    ``whole_pc``: with all of its RAM free."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -739,7 +763,7 @@ def h3_diffusers_preload_host_shortfall(
         resident_floor = h3_whole_set_host_ram_gb() if whole_set_resident else None
         floor_gb = h3_diffusers_min_host_ram_gb() if resident_floor is None else resident_floor
         total_gb = h3_host_total_bytes() / 1_000_000_000
-        capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
+        capacity_gb = total_gb if whole_pc else h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
     large = max(total_gb, capacity_gb) + 0.5 >= floor_gb
@@ -777,10 +801,11 @@ def h3_diffusers_preload_host_shortfall(
         if resident_floor is None
         else "the load builds its video decoder there before moving it to the GPU"
     )
+    # The advice reads the cards and the engine, and a question about the whole PC shows no text.
+    advice = "" if whole_pc else h3_gguf_host_advice(h3_gguf_host_room_bytes())
     return (
         f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
-        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
-        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded.{advice}"
     )
 
 
@@ -3216,6 +3241,7 @@ class H3NativeServerSlot:
         self.launched_flags: Optional[tuple[str, ...]] = None
         self.attempted_flags: Optional[tuple[str, ...]] = None
         self.render_flags: Optional[tuple[str, ...]] = None
+        self.limit_to_room = True
         self._lock = threading.RLock()
         self._busy = 0
         self._release_pending: Optional[str] = None
@@ -3279,6 +3305,7 @@ class H3NativeServerSlot:
             )
             self.attempted_flags = launch_tuple
             server = SdCppServer(self.server_binary)
+            server.limit_to_room = self.limit_to_room
             managed = is_managed_binary(self.server_binary)
             self._server = server
             self._signature = wanted
@@ -3388,6 +3415,14 @@ class H3NativeServerSlot:
                 return False
             self._stop_locked(reason)
             return True
+
+    def lift_room_limit(self, error: str) -> bool:
+        from .sd_cpp_args import is_vram_refusal_text
+
+        if not getattr(self._server, "room_cap", None) or not is_vram_refusal_text(error):
+            return False
+        self.limit_to_room = False
+        return self.restart_for_retry("the clip does not fit beside other programs")
 
     def stop(self, reason: str = "stopped") -> None:
         with self._lock:

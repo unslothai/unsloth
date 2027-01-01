@@ -4,6 +4,7 @@
 """Rotated INT8 frozen-base GEMMs for LoRA (opt-in: UNSLOTH_LORA_BASE_INT8=1); W is stored as codes of W @ H."""
 
 import contextlib
+import functools
 import math
 import os
 import threading
@@ -13,6 +14,7 @@ from typing import Optional
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
 from ..rocm_build import is_rocm_torch
 from . import fp8_lora as _fp8
 from .fp8_lora import (
@@ -25,13 +27,17 @@ from .fp8_lora import (
     _opaque_under_compile,
     offload_supported,
 )
-from ..out_of_memory import out_of_memory_errors
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 try:
     import triton
     import triton.language as tl
 except Exception:
     triton = None
+try:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+except Exception:
+    TensorDescriptor = None
 
 __all__ = [
     "INT8_LORA_STATS",
@@ -68,9 +74,14 @@ INT8_LORA_STATS = {
     "nf4_tile_decode": 0,
     "nvfp4_decode": 0,
     "fp8_row_decode": 0,
+    "fwd_tma": 0,
+    "dgrad_fast": 0,
+    "dgrad_tma": 0,
 }
 # Below this many rows the activation quantization costs more than the int8 GEMM saves.
 _MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
+# Each micro-batch joined into one product (_merged_accumulation.py) must reach the limit alone, so joining never makes 16-bit products int8.
+JOINED = [1]
 # Models narrower than this convert nothing: too few output columns to amortize the quantization.
 MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
 ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"))
@@ -90,6 +101,11 @@ _TILE = (128, 128, 64, 8, 4, 4)
 # Input gradient (BLOCK_M, BLOCK_R, GROUP_M, warps, stages)
 _DGRAD_TILE = (128, 128, 8, 8, 3)
 _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
+# TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
+_FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
+_TMA_CAPS = {(12, 0)}
+_FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
+_FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
 _ONE_PASS_MAX = 16384
@@ -135,7 +151,11 @@ def _blackwell_triton_floor(capability):
     return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
-_TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
+_TRITON = _triton_version()
+_TRITON_SPLITS_8BIT_PREFETCH = _TRITON >= (3, 8)
+# Triton 3.3 cannot build the fast input gradient. With 3.4 and 3.5 the forward product gains nothing from TMA.
+_FAST_DGRAD_TRITON = (3, 4)
+_FWD_TMA_TRITON = (3, 7)
 
 
 def reset_int8_lora_stats():
@@ -689,6 +709,180 @@ if triton is not None:
             c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
         )
 
+    @triton.jit
+    def _swizzled_tile(
+        M,
+        N,
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+    ):
+        pid = tl.program_id(0)
+        num_pid_in_group = GROUP_M * tl.cdiv(N, BLOCK_N)
+        first_pid_m = (pid // num_pid_in_group) * GROUP_M
+        group_size_m = min(tl.cdiv(M, BLOCK_M) - first_pid_m, GROUP_M)
+        pid_m = first_pid_m + ((pid % num_pid_in_group) % group_size_m)
+        return pid_m * BLOCK_M, ((pid % num_pid_in_group) // group_size_m) * BLOCK_N
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_mm_tma_kernel(
+        as_ptr,
+        bs_ptr,
+        d_ptr,
+        la_ptr,
+        lb_ptr,
+        M,
+        N,
+        K,
+        stride_d,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbn,
+        alpha,
+        inv_alpha,
+        a_desc,
+        b_desc,
+        c_desc,
+        HAS_D: tl.constexpr,  # add d (the LoRA term), as _int8_mm_kernel
+        HAS_L: tl.constexpr,  # add alpha * (la @ lb), as _int8_mm_lora_kernel
+        BLOCK_R: tl.constexpr,  # rank step, >= 16 (smallest tl.dot)
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_N: tl.constexpr,  # columns of c per program
+        BLOCK_K: tl.constexpr,  # reduction step; K % BLOCK_K == 0
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        OUT_DTYPE: tl.constexpr,  # dtype of c (also the launch cache key of the descriptors)
+    ):
+        # _int8_mm_kernel / _int8_mm_lora_kernel with a, b and c moved by TMA: the same bits.
+        om, on = _swizzled_tile(M, N, BLOCK_M, BLOCK_N, GROUP_M)
+        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype = tl.int32)
+        for k in range(0, tl.cdiv(K, BLOCK_K)):
+            a = a_desc.load([om, k * BLOCK_K])
+            b = b_desc.load([on, k * BLOCK_K])
+            acc = tl.dot(a, b.T, acc, out_dtype = tl.int32)
+        offs_m = om.to(tl.int64) + tl.arange(0, BLOCK_M)
+        offs_n = on.to(tl.int64) + tl.arange(0, BLOCK_N)
+        rm = offs_m % M
+        rn = offs_n % N
+        y = acc.to(tl.float32) * tl.load(as_ptr + rm)[:, None] * tl.load(bs_ptr + rn)[None, :]
+        if HAS_D:
+            mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
+            y += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_n[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        if HAS_L:
+            y = y * inv_alpha
+            offs_r = tl.arange(0, BLOCK_R)
+            for r0 in range(0, R, BLOCK_R):
+                rr = r0 + offs_r
+                la = tl.load(
+                    la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+                )
+                lb = tl.load(
+                    lb_ptr + rr[:, None] * stride_lbr + rn[None, :] * stride_lbn,
+                    mask = rr[:, None] < R,
+                    other = 0.0,
+                )
+                y = tl.dot(la, lb, y, out_dtype = tl.float32)
+            y = y * alpha
+        c_desc.store([om, on], y.to(OUT_DTYPE))
+
+    @triton.jit
+    def _butterfly(
+        x,
+        BLOCK_M: tl.constexpr,  # rows of x
+        G: tl.constexpr,  # columns of x
+        SPAN: tl.constexpr,  # distance of the paired columns
+    ):
+        # The columns (i, i + SPAN) of x become (x_i + x_(i + SPAN), x_i - x_(i + SPAN)).
+        x = tl.permute(tl.reshape(x, (BLOCK_M, G // (2 * SPAN), 2, SPAN)), (0, 1, 3, 2))
+        a, b = tl.split(x)
+        return tl.reshape(tl.permute(tl.join(a + b, a - b), (0, 1, 3, 2)), (BLOCK_M, G))
+
+    @triton.jit(do_not_specialize = ["M"])
+    def _int8_dgrad_fast_kernel(
+        as_ptr,
+        d_ptr,
+        la_ptr,
+        lb_ptr,
+        c_ptr,
+        M,
+        N,
+        K,
+        stride_d,
+        R,
+        stride_la,
+        stride_lbr,
+        stride_lbk,
+        alpha,  # runtime fp32 LoRA scale: one binary for every scale
+        inv_alpha,
+        a,  # dyq [M, N]: a TMA descriptor, else the tensor
+        b,  # the transposed codes [K, N], likewise
+        HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
+        HAS_L: tl.constexpr,  # add alpha * (la @ lb), the LoRA input gradient, in the epilogue
+        TMA: tl.constexpr,  # a and b are descriptors
+        BLOCK_LR: tl.constexpr,  # LoRA rank step: 16 when R <= 16, else 32
+        INV_SQRT_G: tl.constexpr,  # 1 / sqrt(G), the Hadamard normalisation
+        G: tl.constexpr,  # output columns per program = the Hadamard block, fixed 128
+        BLOCK_M: tl.constexpr,  # rows of c per program
+        BLOCK_R: tl.constexpr,  # reduction (N) step
+        GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
+        PREFETCH_OFF: tl.constexpr,  # compiled without the sm_8x prefetch pass (cache key only)
+    ):
+        # _int8_dgrad_kernel with a cheaper way back from the rotated basis: the seven butterflies of H_128 in fp32
+        # instead of two products with H.
+        om, ok = _swizzled_tile(M, K, BLOCK_M, G, GROUP_M)
+        offs_m = om.to(tl.int64) + tl.arange(0, BLOCK_M)
+        offs_k = ok.to(tl.int64) + tl.arange(0, G)
+        rm = tl.max_contiguous(tl.multiple_of(offs_m % M, BLOCK_M), BLOCK_M)
+        offs_r = tl.arange(0, BLOCK_R)
+        acc = tl.zeros((BLOCK_M, G), dtype = tl.int32)
+        for r0 in range(0, N, BLOCK_R):
+            if TMA:
+                at = a.load([om, r0])
+                bt = b.load([ok, r0]).T
+            else:
+                rmask = r0 + offs_r < N
+                at = tl.load(
+                    a + rm[:, None] * N + (r0 + offs_r)[None, :], mask = rmask[None, :], other = 0
+                )
+                bt = tl.load(
+                    b + offs_k[None, :] * N + (r0 + offs_r)[:, None], mask = rmask[:, None], other = 0
+                )
+            acc = tl.dot(at, bt, acc, out_dtype = tl.int32)
+        z = acc.to(tl.float32)
+        z = _butterfly(z, BLOCK_M, G, 64)
+        z = _butterfly(z, BLOCK_M, G, 32)
+        z = _butterfly(z, BLOCK_M, G, 16)
+        z = _butterfly(z, BLOCK_M, G, 8)
+        z = _butterfly(z, BLOCK_M, G, 4)
+        z = _butterfly(z, BLOCK_M, G, 2)
+        z = _butterfly(z, BLOCK_M, G, 1)
+        z = z * (tl.load(as_ptr + rm)[:, None] * INV_SQRT_G)
+        mask = offs_m[:, None] < M
+        if HAS_D:
+            z += tl.load(
+                d_ptr + offs_m[:, None] * stride_d + offs_k[None, :], mask = mask, other = 0.0
+            ).to(tl.float32)
+        if HAS_L:
+            z = z * inv_alpha
+            offs_lr = tl.arange(0, BLOCK_LR)
+            for l0 in range(0, R, BLOCK_LR):
+                rr = l0 + offs_lr
+                la = tl.load(
+                    la_ptr + rm[:, None] * stride_la + rr[None, :], mask = rr[None, :] < R, other = 0.0
+                )
+                lb = tl.load(
+                    lb_ptr + rr[:, None] * stride_lbr + offs_k[None, :] * stride_lbk,
+                    mask = rr[:, None] < R,
+                    other = 0.0,
+                )
+                z = tl.dot(la, lb, z, out_dtype = tl.float32)
+            z = z * alpha
+        tl.store(
+            c_ptr + offs_m[:, None] * K + offs_k[None, :], z.to(c_ptr.dtype.element_ty), mask = mask
+        )
+
     @triton.jit(do_not_specialize = ["M"])
     def _int8_scale_epilogue_kernel(
         acc_ptr,
@@ -976,8 +1170,9 @@ def _dgrad_chunk_rows(
 def _free_device_bytes(device):
     """Driver free memory plus the caching allocator's unused memory, within its memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     # Studio caps the allocator via set_per_process_memory_fraction; older torch may lack the getter.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
@@ -985,7 +1180,7 @@ def _free_device_bytes(device):
     except Exception:
         fraction = 1.0
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return usable
 
 
@@ -1037,6 +1232,201 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
     return out
 
 
+_TMA_STATE = {}  # (kernel, device index) -> its TMA form passed the check on this card
+_FAST_DGRAD_OFF = set()  # device indices on which the fast input gradient could not be launched
+
+
+def _warn_off(what, index, error):
+    message = (
+        f"Unsloth: {what} of the INT8 LoRA base off on cuda:{index} ({error}); "
+        "the kernels without it run instead."
+    )
+    try:
+        from transformers.utils import logging as hf_logging
+        hf_logging.get_logger("unsloth").warning(message)
+    except Exception:
+        print(message)
+
+
+def _reraise_foreign(error):
+    # A full card and tracing errors are not for the fallbacks here.
+    if is_out_of_memory(error) or type(error).__module__.startswith("torch._dynamo"):
+        raise error
+
+
+def _tma_failed(kind, index, error):
+    _reraise_foreign(error)
+    _TMA_STATE[(kind, index)] = False
+    _warn_off("TMA", index, f"{type(error).__name__}: {error}")
+
+
+def _capability(device):
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    return tuple(torch.cuda.get_device_capability(index))
+
+
+def _tma_ready(kind, probe, *tensors) -> bool:
+    """TMA wants bases and row pitches on 16 bytes. The first use on a card checks the kernel against fp64."""
+    if not _FAST_KERNELS or _ROCM or TensorDescriptor is None:
+        return False
+    index = tensors[0].device.index
+    state = _TMA_STATE.get((kind, index))
+    if state is False or _capability(tensors[0].device) not in _TMA_CAPS:
+        return False
+    for t in tensors:
+        if t.data_ptr() % 16 or t.stride(0) * t.element_size() % 16 or min(t.shape) < 1:
+            return False
+    if state is None:
+        if torch.cuda.is_current_stream_capturing():
+            return False
+        from torch.utils._python_dispatch import _disable_current_modes
+
+        try:
+            with _disable_current_modes(), torch.no_grad():
+                state = probe()
+        except Exception as error:
+            _tma_failed(kind, index, error)
+            return False
+        _TMA_STATE[(kind, index)] = state
+        if not state:
+            _warn_off("TMA", index, "wrong result in the check")
+    return state
+
+
+_PROBE_SIZE = 0.1  # the size of the base product in both checks
+
+
+def _probe_lora(lora, M, C, g):
+    # Same rank, dtype and stride pattern as the caller's LoRA, so the check compiles nothing extra. No larger than the
+    # base product: else a wrong base passes.
+    if lora is None:
+        return None, 0.0
+    la, lb, alpha = lora
+    R, device = la.shape[1], la.device
+    XA = torch.randn((M, R), device = device, generator = g) * (
+        _PROBE_SIZE / (abs(alpha) * math.sqrt(R))
+    )
+    XA = XA.to(la.dtype)
+    if lb.stride(1) == 1:
+        Bt = torch.randn((R, C), device = device, generator = g).to(lb.dtype)
+    else:
+        Bt = torch.randn((C, R), device = device, generator = g).to(lb.dtype).t()
+    return (XA, Bt, alpha), float(alpha) * (XA.double() @ Bt.double())
+
+
+def _probe_codes(rows, cols, device, g):
+    codes = torch.randint(-127, 128, (rows, cols), device = device, generator = g, dtype = torch.int8)
+    return codes, torch.rand(rows, device = device, generator = g) + 0.5
+
+
+def _close(out, ref) -> bool:
+    return bool((out.double() - ref).norm() <= 0.02 * ref.norm())
+
+
+def _probe_mm_tma(delta, lora, out_dtype, device):
+    M, N, K = 200, 256, 384  # a partial last row tile
+    g = torch.Generator(device = device).manual_seed(3407)
+    a, xs = _probe_codes(M, K, device, g)
+    b, ws = _probe_codes(N, K, device, g)
+    xs, ws = xs * 1e-3, ws * 1e-3
+    lora, ref = _probe_lora(lora, M, N, g)
+    ref = ref + (a.double() @ b.double().t()) * xs.double()[:, None] * ws.double()[None, :]
+    if delta is not None:
+        delta = (torch.randn((M, N), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
+        ref = ref + delta.double()
+    out = torch.empty((M, N), device = device, dtype = out_dtype)
+    _launch_mm_tma(a, xs, b, ws, delta, lora, out)
+    return _close(out, ref)
+
+
+def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
+    M, K = xq.shape
+    N = wq.shape[0]
+    bm, bn, bk, gm, warps, stages = _TILE
+    d = delta if delta is not None else out
+    la, lb, alpha = lora if lora is not None else (out, out, 1.0)
+    R = la.shape[1] if lora is not None else 0
+    with _device_ctx(xq):
+        _launch(
+            _int8_mm_tma_kernel,
+            (((M + bm - 1) // bm) * ((N + bn - 1) // bn),),
+            (
+                xs,
+                ws,
+                d,
+                la,
+                lb,
+                M,
+                N,
+                K,
+                d.stride(0),
+                R,
+                la.stride(0),
+                lb.stride(0),
+                lb.stride(1),
+                alpha,
+                1.0 / alpha,
+                TensorDescriptor.from_tensor(xq, [bm, bk]),
+                TensorDescriptor.from_tensor(wq, [bn, bk]),
+                TensorDescriptor.from_tensor(out, [bm, bn]),
+            ),
+            5,
+            {
+                "HAS_D": delta is not None,
+                "HAS_L": lora is not None,
+                "BLOCK_R": 16 if R <= 16 else 32,
+                "BLOCK_M": bm,
+                "BLOCK_N": bn,
+                "BLOCK_K": bk,
+                "GROUP_M": gm,
+                "OUT_DTYPE": tl.bfloat16 if out.dtype is torch.bfloat16 else tl.float16,
+            },
+            xq.device.index,
+            num_warps = warps,
+            num_stages = stages,
+        )
+
+
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
+
+
+@functools.lru_cache(maxsize = None)
+def _sm_count(index):
+    return torch.cuda.get_device_properties(index).multi_processor_count
+
+
+def _tma_tail(tiles, device) -> bool:
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was 4 to 8% faster at the four
+    counts measured in those two bands (816, 880, 1,472, 1,552) and slower at none of the 57 counts measured from 144 to
+    3,552. Cards between the two are not measured and keep the rule."""
+    sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
+    rounds, left = divmod(tiles, 4 * sms)
+    return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
+
+
+def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
+    """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
+    if out.dtype not in (torch.bfloat16, torch.float16) or _TRITON < _FWD_TMA_TRITON:
+        return False
+    if _ROCM or _capability(xq.device) not in _TMA_CAPS:
+        return False
+    if _tma_tail(-(-out.shape[0] // _TILE[0]) * -(-out.shape[1] // _TILE[1]), xq.device):
+        return False
+    probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
+    if not _tma_ready("fwd", probe, xq, wq, out):
+        return False
+    try:
+        _launch_mm_tma(xq, xs, wq, ws, delta, lora, out)
+    except Exception as error:
+        _tma_failed("fwd", xq.device.index, error)
+        return False
+    _count("fwd_tma")
+    return True
+
+
 def _mm(xq, xs, wq, ws, delta, out_dtype):
     M, K = xq.shape
     N = wq.shape[0]
@@ -1047,6 +1437,8 @@ def _mm(xq, xs, wq, ws, delta, out_dtype):
     bm, bn, bk, gm, warps, stages = _TILE
     if delta is not None and delta.stride(-1) != 1:
         delta = delta.contiguous()  # the epilogue reads rows with a unit column stride
+    if _mm_tma(xq, xs, wq, ws, delta, None, out):
+        return out
     d = delta if delta is not None else out
     off = _arch(xq.device).prefetch_off
     with _device_ctx(xq), _no_prefetch(off):
@@ -1125,6 +1517,8 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
         XA = XA.contiguous()
     alpha = float(alpha)
     out = torch.empty((M, N), device = xq.device, dtype = out_dtype)
+    if _mm_tma(xq, xs, wq, ws, None, (XA, Bt, alpha), out):
+        return out
     bm, bn, bk, gm, warps, stages = _ROCM_TILE if _ROCM else _TILE
     off = _arch(xq.device).prefetch_off
     with _device_ctx(xq), _no_prefetch(off):
@@ -1165,6 +1559,108 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     return out
 
 
+def _fast_dgrad_ok(device) -> bool:
+    if not _FAST_KERNELS or _ROCM or _TRITON < _FAST_DGRAD_TRITON:
+        return False
+    cap = _capability(device)
+    # With the prefetch pass on, sm_8x tiles of 8-bit dots spill.
+    split = cap[0] == 8 and _TRITON_SPLITS_8BIT_PREFETCH and not _arch(device).prefetch_off
+    return cap in _FAST_DGRAD_CAPS and not split
+
+
+def _probe_dgrad_tma(delta, lora, out_dtype, device):
+    M, N, K = 200, 256, 384  # a partial last row tile
+    g = torch.Generator(device = device).manual_seed(3407)
+    a, dys = _probe_codes(M, N, device, g)
+    bt, _ = _probe_codes(K, N, device, g)
+    dys = dys * 1e-6
+    lora, ref = _probe_lora(lora, M, K, g)
+    rot = ((a.double() @ bt.double().t()) * dys.double()[:, None]).view(M, K // GROUP, GROUP)
+    H = _hadamard_pm1(device, torch.bfloat16).double() / math.sqrt(GROUP)
+    ref = ref + (rot @ H).reshape(M, K)
+    if delta is not None:
+        delta = (torch.randn((M, K), device = device, generator = g) * _PROBE_SIZE).to(delta.dtype)
+        ref = ref + delta.double()
+    out = torch.empty((M, K), device = device, dtype = out_dtype)
+    _launch_dgrad_fast(a, dys, bt, delta, lora, out, True)
+    return _close(out, ref)
+
+
+def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
+    M, N = dyq.shape
+    K = wqt.shape[0]
+    bm, br, gm, warps, stages = _FAST_DGRAD_TILE
+    d = delta if delta is not None else out
+    la, lb, alpha = lora if lora is not None else (out, out, 1.0)
+    R = la.shape[1] if lora is not None else 0
+    off = _arch(dyq.device).prefetch_off
+    with _device_ctx(dyq), _no_prefetch(off):
+        _launch(
+            _int8_dgrad_fast_kernel,
+            (((M + bm - 1) // bm) * (K // GROUP),),
+            (
+                dys,
+                d,
+                la,
+                lb,
+                out,
+                M,
+                N,
+                K,
+                d.stride(0),
+                R,
+                la.stride(0),
+                lb.stride(0),
+                lb.stride(1),
+                alpha,
+                1.0 / alpha,
+                TensorDescriptor.from_tensor(dyq, [bm, br]) if tma else dyq,
+                TensorDescriptor.from_tensor(wqt, [GROUP, br]) if tma else wqt,
+            ),
+            5,
+            {
+                "HAS_D": delta is not None,
+                "HAS_L": lora is not None,
+                "TMA": tma,
+                "BLOCK_LR": 16 if R <= 16 else 32,
+                "INV_SQRT_G": 1.0 / math.sqrt(GROUP),
+                "G": GROUP,
+                "BLOCK_M": bm,
+                "BLOCK_R": br,
+                "GROUP_M": gm,
+                "PREFETCH_OFF": off,
+            },
+            dyq.device.index,
+            num_warps = warps,
+            num_stages = stages,
+        )
+
+
+def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
+    """The product into out by the kernel that un-rotates with butterflies; False = nothing launched."""
+    index = dyq.device.index
+    if index in _FAST_DGRAD_OFF or not _fast_dgrad_ok(dyq.device):
+        return False
+    probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
+    if _tma_ready("dgrad", probe, dyq, wqt):
+        try:
+            _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, True)
+            _count("dgrad_fast")
+            _count("dgrad_tma")
+            return True
+        except Exception as error:
+            _tma_failed("dgrad", index, error)
+    try:
+        _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, False)
+    except Exception as error:
+        _reraise_foreign(error)
+        _FAST_DGRAD_OFF.add(index)
+        _warn_off("fast input gradient", index, f"{type(error).__name__}: {error}")
+        return False
+    _count("dgrad_fast")
+    return True
+
+
 def _dgrad_mm(
     dyq,
     dys,
@@ -1189,6 +1685,8 @@ def _dgrad_mm(
         if la.stride(1) != 1:
             la = la.contiguous()
     alpha = float(alpha)
+    if _dgrad_fast(dyq, dys, wqt, delta, None if lora is None else (la, lb, alpha), out):
+        return out
     h = _hadamard_pm1(dyq.device, torch.bfloat16)
     off = arch.prefetch_off
     with _device_ctx(dyq), _no_prefetch(off):
@@ -1547,7 +2045,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     def _use_fp8(self, X):
         # An offloaded master would rebuild the dense weight every 16-bit call, so any row count runs int8.
         return X.dtype in (torch.bfloat16, torch.float16) and (
-            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS
+            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS * JOINED[0]
         )
 
     def matmul(

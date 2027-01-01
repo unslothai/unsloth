@@ -247,11 +247,3 @@ function parentDirectory(path: string): string | null {
   }
   return parent;
 }
-
-export async function revealSavedArchive(savedPath: string): Promise<void> {
-  if (!isTauri) return;
-  const directory = parentDirectory(savedPath);
-  if (!directory) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("open_models_dir", { path: directory });
-}

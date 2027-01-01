@@ -1823,7 +1823,7 @@ test("a pick asks the status about its own model and keeps or replaces the other
   assert.equal(USE_CHAT_MODEL_RUNTIME.match(/await readPickStatus\(\)/g)?.length, 2);
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
-    /let keepsOthers =\s*keepModelsLoaded && !forceReload && \(paramsNow\.engine \?\? "auto"\) === "auto";[\s\S]*?const touchesOnlySelected =\s*forceReload && !isExternalModelId\(modelId\) && loadedNow\.length > 1;/,
+    /let keepsOthers =\s*keepModelsLoaded && !reloadsLoaded && \(paramsNow\.engine \?\? "auto"\) === "auto";[\s\S]*?const touchesOnlySelected =\s*reloadsLoaded && !isExternalModelId\(modelId\) && loadedNow\.length > 1;/,
   );
   assert.match(
     USE_CHAT_MODEL_RUNTIME,
@@ -1875,7 +1875,7 @@ test("cancelling a load clears the selection unless kept models stay loaded and 
 test("reloading one of several stays in its own slot; a new pick with the setting off replaces as before", () => {
   // /load replaces the model in its own slot, so no unload is needed first.
   assert.doesNotMatch(USE_CHAT_MODEL_RUNTIME, /replacesOneOfSeveral/);
-  assert.match(USE_CHAT_MODEL_RUNTIME, /const touchesOnlySelected =\s*forceReload &&/);
+  assert.match(USE_CHAT_MODEL_RUNTIME, /const touchesOnlySelected =\s*reloadsLoaded &&/);
 });
 
 

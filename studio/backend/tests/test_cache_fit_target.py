@@ -106,6 +106,57 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     assert raised(**base) is None
 
 
+def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    raised = L._nemochonk_card16_fit_target_argv
+    ctx, small = ["-c", "286720"], ("--spec-draft-n-ubatch", "256")
+    ctx += ["-m", "NemoChonk-UD-IQ2_XXS.gguf", "--model-draft", "mtp-NemoChonk-Q8_0.gguf"]
+    base = {"cmd": [*_cmd(), *ctx], "env": LEND, "arch": "nemochonk", "free_mib": (15700,)}
+    assert raised(**base) == [*_cmd("768"), *ctx, *small]
+    for other in (
+        {"cmd": raised(**base)},
+        {"cmd": [*_cmd("1536"), *ctx]},
+        {"cmd": [*_cmd(), *ctx, "--spec-draft-n-ubatch", "512"]},
+        {"cmd": [*_cmd(), *ctx, "-c", "32768"]},
+        {"cmd": [*_cmd(), *ctx, "--ubatch-size", "1024"]},
+        {"cmd": [*_cmd(), *ctx, "-m", "NemoChonk-UD-Q4_K_XL.gguf"]},
+        {"cmd": [*_cmd(spec = ()), *ctx]},
+        {"cmd": [*_cmd(cache = ()), *ctx]},
+        {"cmd": [*_cmd(fit = "off"), *ctx]},
+        {"env": {}},
+        {"arch": "qwen4exp"},
+        {"free_mib": (12000,)},
+        {"free_mib": (24100,)},
+        {"free_mib": (15700, 15700)},
+        {"free_mib": None},
+    ):
+        assert raised(**{**base, **other}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(**base) is None
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert raised(**base) is None
+
+
+def test_one_nemochonk_chat_on_16gb_keeps_its_context_where_the_card_lends(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    base = ("nemochonk", [(0, 15700)], 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    assert L._nemochonk_card16_lends(*base)
+    for at, other in (
+        (0, "qwen4exp"),
+        (1, [(0, 12000)]),
+        (1, [(0, 24000)]),
+        (1, [(0, 15700), (1, 15700)]),
+        (2, 32768),
+        (3, "Nemo-UD-Q4_K_XL.gguf"),
+        (4, "mtp-Nemo-BF16.gguf"),
+        (4, None),
+    ):
+        assert not L._nemochonk_card16_lends(*base[:at], other, *base[at + 1 :]), other
+
+
 def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
     raised = L._nemochonk_card12_fit_target_argv
     more = ("--ubatch-size", "1024", "--load-mode", "none")
@@ -740,6 +791,55 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_mtp_short_draft_head(tmp_path):
+    """Only with a build that reads it, only on the RTX 40 cards it was timed on."""
+    names = ["LLAMA_MTP_DRAFT_HEAD_TYPE", "LLAMA_MTP_DRAFT_HEAD_AGAIN"]
+    ti = {**H.PROFILES["auto"], "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9")}
+    ti.update(total_mib = 16303, free_mib = 15841)
+    x90 = {**ti, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "spec": "mtp"}
+    x90.update(total_mib = 24564, free_mib = 24100)
+    cards = {
+        "ti": ti,
+        "ti_typed": {**ti, "extra_args": ["--fit-target", "608"]},
+        "ti_env": {**ti, "env": {names[0]: "off"}},
+        "ti_env_q2": {**ti, "env": {names[0]: "q2_K"}},
+        "x80": {**ti, "cuda_card": ("NVIDIA GeForce RTX 5080", "12.0")},
+        "x90": x90,
+    }
+    profiles = {**H.PROFILES, **cards}
+    profiles.update({f"{k}_lib": {**v, "lib_names": names} for k, v in cards.items()})
+    vram = {"x90": "v24"}
+    ids = {
+        k + lib: f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|{vram.get(k, 'v16')}|g4|r64|{k}{lib}"
+        for k in cards
+        for lib in ("", "_lib")
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], profiles)[0]
+    got = {
+        k: (H.normalize(plans[i][0]["argv"], None), plans[i][0]["env_added"])
+        for k, i in ids.items()
+    }
+    head = {names[0]: "q2_K", names[1]: "64"}
+    for k in cards:
+        assert k.startswith("ti_env") or not head.keys() & got[k][1].keys()
+    assert got["x80_lib"] == got["x80"]
+    assert got["x90_lib"] == (got["x90"][0], {**got["x90"][1], **head})
+    argv, env = got["ti"]
+    assert got["ti_lib"][1] == {**env, **head}
+    assert H.flag(argv, "--fit-target") == "608"
+    assert H.flag(argv, "--spec-draft-n-ubatch") is None
+    want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
+    assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
+    # typed like Studio's own number: the launch of today, which has the room for long prompts
+    argv, env = got["ti_typed"]
+    assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
+    assert got["ti_typed_lib"] == (argv, {**env, **head})
+    for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
+        assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
     profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
     cells = [
@@ -1302,3 +1402,74 @@ def test_radeon_link_counts_the_slowest_bridge(tmp_path):
     assert read(host("igpu", ("8.0", 1), gib = 1, root = "b")) == pytest.approx(31.5, abs = 0.1)
     host("two", ("16.0", 16))
     assert read(host("two", ("8.0", 1), root = "b")) is None
+
+
+def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
+    lends = L._nemochonk_card24_lends
+    card = ([(0, 23736)], {0: 24564})
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    assert lends("nemochonk", *card, 131072) is True
+    assert lends("nemochonk", *card, 40960) is True
+    for other in (
+        ("qwen4exp", *card, 131072),
+        ("nemochonk", *card, 32768),
+        ("nemochonk", *card, None),
+        ("nemochonk", [(0, 22000)], {0: 24564}, 131072),
+        ("nemochonk", [(0, 23736)], {0: 32607}, 131072),
+        ("nemochonk", [(0, 23736), (1, 23736)], {0: 24564, 1: 24564}, 131072),
+        ("nemochonk", [], {}, 131072),
+    ):
+        assert lends(*other) is False, other
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert lends("nemochonk", *card, 131072) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_keeps_its_cache_on_a_pc_whose_free_ram_barely_holds_the_file(tmp_path):
+    name = "nemochonk_95b_a7b_q4kxl"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564, "free_mib": 23736}
+    arms = {
+        f"{off}{gb}": {
+            **card,
+            "ram_mib": 130000,
+            "avail_mib": gb * 1024,
+            "n_parallel": 1,
+            "ctx": 131072,
+        }
+        | ({"env": {"UNSLOTH_KV_LEND": "0"}} if off else {})
+        for gb in range(40, 72, 2)
+        for off in ("", "off")
+    }
+    cells = [f"cuda-linux|{name}|v24|g4|r64|{arm}" for arm in arms]
+    got = H.plan_variants(tmp_path, [(cells, {})], arms)[0]
+    plan = {cid.rsplit("|", 1)[1]: row for cid, row in got.items()}
+    for gb in range(40, 72, 2):
+        now, before = plan[str(gb)], plan[f"off{gb}"]
+        cache = [H.flag(p[2], "--moe-cache-mib") for p in (now, before)]
+        assert cache[0] or not cache[1], gb
+        if H.flag(now[2], "--ubatch-size") != H.flag(before[2], "--ubatch-size"):
+            assert now[0]["env_added"].get("LLAMA_KV_LEND") == "20480", gb
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_with_a_context_set_by_hand_gets_the_measured_24gb_launch(tmp_path):
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|hand"
+    profile = {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "total_mib": 24564,
+        "free_mib": 23736,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+        "ctx": 200000,
+        "n_parallel": 1,
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    own = cell.replace("|hand", "|hand2048")
+    profiles = {"hand": profile, "hand2048": {**profile, "n_ubatch": 2048}}
+    [plan] = H.plan_variants(tmp_path, [([cell, own], {}, release)], profiles = profiles)
+    assert H.flag(plan[own][2], "--ubatch-size", "-ub") == "2048"
+    argv = plan[cell][2].split() if isinstance(plan[cell][2], str) else list(plan[cell][2])
+    value = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
+    assert (value("-c"), value("--ubatch-size")) == ("200000", "1024")
+    assert (value("--fit-target"), value("--spec-draft-n-ubatch")) == ("1815", "256")

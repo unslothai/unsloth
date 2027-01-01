@@ -52,6 +52,7 @@ def formatted(monkeypatch):
             [f"{config.get('format_type')}:{row['messages'][0]['content']}" for row in rows],
             "chatml",
             None,
+            [None] * len(rows),
         )
 
     monkeypatch.setattr(worker, "_format_rows", format_rows)
