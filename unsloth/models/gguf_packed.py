@@ -3228,7 +3228,8 @@ def _install_gguf_metadata_memo():
         memo = _GGUF_METADATA_MEMO.get()
         if memo is None:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
-        if _SCAN_GGUF_SPLITS.get():  # _TensorsOfEveryPart opens the other parts
+        if _SCAN_GGUF_SPLITS.get() and fast is not original:
+            # _TensorsOfEveryPart opens the other parts, in the fast reader only.
             gguf_checkpoint_path = _first_gguf_part(gguf_checkpoint_path)
         parts = gguf_checkpoint_path
         if not isinstance(parts, list):

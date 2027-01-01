@@ -7058,6 +7058,7 @@ def _move_aside_lora_adapter(save_directory):
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
         ADAPTER_BASE_RECORD,
+        "unsloth_lora_init.json",
         "frozen_tables.json",
         "mtp_head.safetensors",
         "mtp_head.json",
