@@ -59,7 +59,6 @@ SAME = {
     "set_ctx": ("cuda-linux|" + Q3, _card(ctx = 65536)),
     "set_ctx_3070": ("cuda-linux|" + Q3, _rtx3070(ctx = 32768)),
     "set_ctx_3070_long": ("cuda-linux|" + Q3, _rtx3070(ctx = 65536)),
-    "set_ubatch_2048": ("cuda-linux|" + Q3, _card(n_ubatch = 2048)),
     "set_ubatch_512": ("cuda-linux|" + Q3, _rtx3070(n_ubatch = 512)),
     "set_batch": ("cuda-linux|" + Q3, _card(n_batch = 2048)),
     "set_mmap": ("cuda-linux|" + Q3, _card(load_mode = "mmap")),
@@ -72,6 +71,7 @@ FASTER = {
     "rtx_4060": _card(),
     "least_free": _card(free = 7480),
     "no_projector": _card(disable_vision = True),
+    "auto_ubatch_set": _card(n_ubatch = 2048),
     "rtx_3070": _card("NVIDIA GeForce RTX 3070", "8.6", width = 16),
     "rtx_5060": _card("NVIDIA GeForce RTX 5060", "12.0"),
 }
@@ -108,7 +108,10 @@ def _num(row, name):
 @pytest.mark.parametrize("name", FASTER)
 def test_an_8gb_card_reads_prompts_in_groups_of_two_steps(plans, name):
     now, old, no_groups = (p[name] for p in plans)
-    assert _num(old, "--ubatch-size") is None and _num(old, "--fit-target") == 640
+    if name == "auto_ubatch_set":
+        assert _num(old, "--ubatch-size") == 2048
+    else:
+        assert _num(old, "--ubatch-size") is None and _num(old, "--fit-target") == 640
     for row in (now, no_groups):
         assert _num(row, "--ubatch-size") == 2048 and _num(row, "--fit-target") == 672
         assert H.flag(row["argv"], "--moe-cache-mib") == "auto"
@@ -126,11 +129,8 @@ def test_every_other_launch_stays(plans, name):
     assert "LLAMA_MOE_LAYER_MAJOR_LOOP" not in now["env_added"]
 
 
-def test_after_a_failed_start_the_launch_is_the_former_one(plans):
-    now, old, _ = plans
-    failed = now["failed"]
-    assert H.flag(failed["first_argv"], "--ubatch-size") == "2048"
-    assert H.summary(failed) == H.summary(old["rtx_4060"])
-    assert "LLAMA_MOE_LAYER_MAJOR_LOOP" not in failed["env_added"]
-    # Without the larger steps nothing new happens after a failed start.
-    assert H.flag(old["failed"]["argv"], "--moe-cache-mib") in (None, "0")
+def test_after_a_failed_start_comes_the_former_second_start(plans):
+    now, old, _ = (p["failed"] for p in plans)
+    assert H.flag(now["first_argv"], "--ubatch-size") == "2048"
+    assert H.flag(old["argv"], "--moe-cache-mib") in (None, "0")
+    assert H.summary(now) == H.summary(old) and now["env_added"] == old["env_added"]
