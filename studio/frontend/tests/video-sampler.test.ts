@@ -39,6 +39,15 @@ for (const [name, change] of Object.entries({
   });
 }
 
+test("another flow shift makes a new clip, the default one may be left out", () => {
+  const clip = { ...CLIP, flow_shift: 8 };
+  assert.equal(samplerToSend(clip, MADE, 8), "euler");
+  assert.equal(samplerToSend(CLIP, MADE, 8), "euler");
+  assert.equal(samplerToSend(clip, { ...MADE, flow_shift: 5 }, 8), undefined);
+  assert.equal(samplerToSend({ ...clip, flow_shift: 5 }, MADE, 8), undefined);
+  assert.equal(samplerToSend({ ...clip, flow_shift: 5 }, { ...MADE, flow_shift: 5 }, 8), "euler");
+});
+
 test("a clip from a picture needs its picture again", () => {
   const clip = { ...CLIP, conditioning: "i2va" };
   assert.equal(samplerToSend(clip, MADE), undefined);
@@ -49,5 +58,5 @@ test("a clip from a picture needs its picture again", () => {
 test("the page asks for every clip, and only with the clip's own model loaded", () => {
   // assert.ok: a failure must not print the page.
   assert.ok(page.includes("lastRestored.current = video;"));
-  assert.ok(/!recipeModelToReload\(restored, restoreStatusRef\.current, ggufQuantLabel\)\) \{\s*named\.sampler = samplerToSend\(restored, named\);/.test(page));
+  assert.ok(/!recipeModelToReload\(restored, restoreStatusRef\.current, ggufQuantLabel\)\) \{\s*named\.sampler = samplerToSend\(restored, named, defaultFlowShift\);/.test(page));
 });

@@ -4489,7 +4489,7 @@ function VideoGenerator({
       };
       const restored = lastRestored.current;
       if (!hosted && restored && !recipeModelToReload(restored, restoreStatusRef.current, ggufQuantLabel)) {
-        named.sampler = samplerToSend(restored, named);
+        named.sampler = samplerToSend(restored, named, defaultFlowShift);
       }
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;

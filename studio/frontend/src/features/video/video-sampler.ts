@@ -21,6 +21,7 @@ interface SavedClip {
   num_frames?: number | null;
   width?: number | null;
   height?: number | null;
+  flow_shift?: number | null;
 }
 
 interface ClipRequest {
@@ -32,6 +33,7 @@ interface ClipRequest {
   num_frames?: number;
   width?: number;
   height?: number;
+  flow_shift?: number;
   first_frame?: string;
   last_frame?: string;
 }
@@ -47,7 +49,11 @@ export function clipSampler(clip: SavedClip): VideoSampler | null {
 const SAME = ["seed", "steps", "guidance", "num_frames", "width", "height"] as const;
 
 /** A restored clip that is made again unchanged keeps its sampler; any other clip leaves the choice to Studio. */
-export function samplerToSend(clip: SavedClip | null, request: ClipRequest): VideoSampler | undefined {
+export function samplerToSend(
+  clip: SavedClip | null,
+  request: ClipRequest,
+  defaultFlowShift: number | null = null,
+): VideoSampler | undefined {
   if (!clip) return undefined;
   const text = (value: string | null | undefined) => (value ?? "").trim();
   const start = clip.conditioning === "i2va" || clip.conditioning === "fl2va";
@@ -56,6 +62,8 @@ export function samplerToSend(clip: SavedClip | null, request: ClipRequest): Vid
     text(clip.prompt) === text(request.prompt) &&
     text(clip.negative_prompt) === text(request.negative_prompt) &&
     SAME.every((key) => clip[key] === request[key]) &&
+    // A request leaves out the default shift, a clip records it.
+    (clip.flow_shift ?? defaultFlowShift) === (request.flow_shift ?? defaultFlowShift) &&
     start === Boolean(request.first_frame) &&
     end === Boolean(request.last_frame);
   return same ? (clipSampler(clip) ?? undefined) : undefined;
