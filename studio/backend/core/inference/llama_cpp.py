@@ -9711,6 +9711,8 @@ _METAL_CONTEXT_SPLIT = os.environ.get("UNSLOTH_METAL_CONTEXT_SPLIT") == "1"
 _METAL_CONTEXT_EDGE = 8192
 _METAL_SAVED_CHATS_MIB = 640
 _METAL_REWIND_POINTS = 5
+# Gemma 4, after thinking replies of 2,400 and 3,500 tokens: with two points the next turn read the whole chat again.
+_METAL_LONG_REPLY_POINTS = 3
 
 
 def _metal_q8_shape(key: Optional[int], value: Optional[int]) -> bool:
@@ -9782,6 +9784,7 @@ def _metal_short_context(
     for quant in [False, True] if q8 else [False]:
         for n in counts:
             price, copies, size = layout(n, quant)
+            copies = copies and max(copies, _METAL_LONG_REPLY_POINTS)
             need = price(goal)
             if need <= 0:
                 continue
@@ -9790,14 +9793,15 @@ def _metal_short_context(
             if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
                 # A second live chat beats the last few hundred MiB of saved chats, unless an earlier layout fits.
                 plan = saved(goal, n, quant, copies, n * size, need)
-                if plan.checkpoints or not copies:
+                if not copies or plan.checkpoints >= _METAL_LONG_REPLY_POINTS:
                     return plan
             layouts.append((n, quant, price, copies, n * size))
 
-    # Without a rewind point the turn after a long thinking reply reads the whole chat again: fewer chats or Q8 first.
-    for n, quant, price, copies, per in layouts:
-        plan = saved(goal, n, quant, copies, per, price(goal)) if price(goal) <= limit else None
-        if plan and plan.checkpoints:
+    # With too few points the turn after a long thinking reply reads the whole chat again: the same chats at Q8 may hold more.
+    fits = [layout for layout in layouts if layout[2](goal) <= limit]
+    for n, quant, price, copies, per in fits:
+        plan = saved(goal, n, quant, copies, per, price(goal))
+        if n == fits[0][0] and (not copies or plan.checkpoints >= _METAL_LONG_REPLY_POINTS):
             return plan
 
     for n, quant, price, copies, per in layouts:
@@ -9807,14 +9811,11 @@ def _metal_short_context(
         if price(goal) <= limit:
             return saved(goal, n, quant, copies, per, price(goal))
         lo, hi = (lo + 255) // 256, goal // 256
-        room = min(budget, host - _CACHE_RAM_MIN_USEFUL_MIB - math.ceil(per)) if copies else limit
-        if price(lo * 256) > room and not (best and best.checkpoints):
-            room = limit
-        if lo > hi or price(lo * 256) > room:
+        if lo > hi or price(lo * 256) > limit:
             continue
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if price(mid * 256) <= room:
+            if price(mid * 256) <= limit:
                 lo = mid
             else:
                 hi = mid - 1
