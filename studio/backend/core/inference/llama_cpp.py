@@ -22903,11 +22903,9 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
-def _idle_f16_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _idle_chats_stay_on_the_card(cmd, env) and _effective_main_cache_types(cmd, env) == (
-        "f16",
-        "f16",
-    )
+def _idle_chats_with_autos_f16_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Auto names no K/V type when it picks f16: a launch that names one was set by the user or is 8 bit."""
+    return _idle_chats_stay_on_the_card(cmd, env) and not _kv_step_user_owned(None, cmd, env)
 
 
 _IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
@@ -24871,7 +24869,7 @@ _PIN_OPT_INS = (
         "UNSLOTH_INKLING_KV_RANGE",
         _LLAMA_LIB_GLOBS,
         _INKLING2_ARCHS,
-        when = _idle_f16_chats_stay_on_the_card,
+        when = _idle_chats_with_autos_f16_stay_on_the_card,
         host = _x86_64_windows,
         gpu_only = True,
         # Timed at about 22,600 MiB free on an RTX 5090 held to 24 GB, and on an RTX 3090.
@@ -44681,7 +44679,7 @@ class LlamaCppBackend:
     def _inkling2_dspark_spare_mib(
         self,
         gpus: Sequence[tuple[int, float]],
-        cache_type_kv: Optional[str],
+        cache_types: tuple[str, str],
         draft_ubatch: Optional[int],
     ) -> float:
         """MiB that the plan reserves for the DSpark draft graph beyond its use, on the one kind of card where that was measured."""
@@ -44690,7 +44688,7 @@ class LlamaCppBackend:
             getattr(self, "_architecture", None) in _INKLING2_ARCHS
             and getattr(self, "_inkling2_dspark_priced", False)
             and draft_ubatch == 64
-            and (cache_type_kv or "f16").strip().lower() == "f16"
+            and cache_types == ("f16", "f16")
             and _x86_64_windows()
             and len(gpus) == 1
             and low < float(gpus[0][1]) <= high
@@ -52092,6 +52090,11 @@ class LlamaCppBackend:
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
+            )
+        if _arch in _INKLING2_ARCHS and getattr(self, "_kv_type_picked", False):
+            # A picked f16 is not in the command.
+            rows = tuple(
+                r for r in rows if r.when is not _idle_chats_with_autos_f16_stay_on_the_card
             )
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if (
@@ -63530,16 +63533,25 @@ class LlamaCppBackend:
 
                                 _res_target = int(n_ubatch)
                                 _res_kept = False
-                                _res_draft_spare = self._inkling2_dspark_spare_mib(
-                                    _res_on,
-                                    cache_type_kv,
-                                    _block_draft_n_ubatch(
-                                        _block_draft_path,
-                                        n_parallel,
-                                        server_caps,
-                                        extra_args,
-                                        os.environ,
-                                    ),
+                                _res_draft_spare = (
+                                    self._inkling2_dspark_spare_mib(
+                                        _res_on,
+                                        _planned_main_cache_types(cache_type_kv, extra_args),
+                                        _block_draft_n_ubatch(
+                                            _block_draft_path,
+                                            n_parallel,
+                                            server_caps,
+                                            extra_args,
+                                            os.environ,
+                                        ),
+                                    )
+                                    # A K/V type set by the user keeps its launch, and streams of
+                                    # their own round the context down once more.
+                                    if planned_kv_unified
+                                    and not _kv_step_user_owned(
+                                        intent.cache_type_kv, intent.extra_args
+                                    )
+                                    else 0.0
                                 )
                                 for _res_try, _res_spare_mib in (
                                     [(_res_target, 0.0)]
@@ -63569,6 +63581,8 @@ class LlamaCppBackend:
                                         per_device_tensor = True,
                                     ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                     if not _res_fit_at(_res_today_ctx)[0]:
+                                        continue
+                                    if _res_spare_mib and not _res_fit_at(_res_masked_ctx())[0]:
                                         continue
                                     _lo_i = -(-_res_today_ctx // _res_step)
                                     _hi_i = effective_ctx // _res_step

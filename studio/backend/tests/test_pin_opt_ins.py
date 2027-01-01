@@ -6740,7 +6740,9 @@ def test_inkling_on_a_24gb_card_in_windows_skips_the_cells_of_idle_chats(tmp_pat
     assert run() == run(sm = 86) == run(free = 22529) == run(free = 25600) == run(free = 25601) == "1"
     assert run(sm = 86, free = 25601) is None
     assert run(free = 22528) is run(sm = 89) is run(n_gpus = 2) is None
-    assert run("--cache-type-k", "q8_0", "--cache-type-v", "q8_0") is None
+    for kv in ("q8_0", "f16"):
+        assert run("--cache-type-k", kv, "--cache-type-v", kv) is None
+        assert run(env = {"LLAMA_ARG_CACHE_TYPE_K": kv}) is None
     assert run(*CACHE) is None
     assert run(env = {names[0]: "0"}) == "0"
     monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
