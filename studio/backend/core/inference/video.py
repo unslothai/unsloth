@@ -384,6 +384,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_own_weights import own_weights_notice
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
@@ -3889,6 +3890,11 @@ class _VideoLoadState:
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     processor_notice: Optional[str] = None
     engine_build: Optional[dict] = None
+    weights_notice: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.weights_notice is None:
+            object.__setattr__(self, "weights_notice", own_weights_notice(self))
 
 
 @dataclass(frozen = True)
@@ -12885,7 +12891,7 @@ class VideoBackend:
             from .diffusion_te_prequant import te_base_equivalent
 
             canonical = getattr(fam, "base_repo", None)
-            if not canonical or not base or not te_base_equivalent(canonical, base):
+            if not canonical or not base or not te_base_equivalent(canonical, base, "text_encoder"):
                 return None
             if _h3_precision_pinned_dense(text_encoder_quant):
                 return None
@@ -25602,6 +25608,7 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "weights_notice": getattr(state, "weights_notice", None),
             **({} if getattr(state, "engine", None) == "sd_cpp" else slower_status()),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),

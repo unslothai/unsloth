@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import asyncio
 import inspect
 import os
@@ -1467,6 +1468,137 @@ def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
 
     assert response.status_code == 400
     assert "NaN" not in response.text
+
+
+_HALF, _SHOWN = "cut \ud83d", "cut \ufffd"
+
+
+@pytest.fixture
+def half_client(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[chat_history.get_current_subject] = lambda: "admin"
+    client = TestClient(app)
+
+    def send(
+        method,
+        path,
+        body = None,
+    ):
+        # json.dumps escapes the half, as JSON.stringify does in a browser.
+        answer = client.request(
+            method,
+            f"/api/chat{path}",
+            content = None if body is None else json.dumps(body),
+            headers = {"Content-Type": "application/json"},
+        )
+        assert answer.status_code == 200, (method, path, answer.text)
+        return answer.json()
+
+    thread = {"id": "t", "title": _HALF, "modelType": "base", "createdAt": 1}
+    assert send("POST", "/threads", thread)["title"] == _SHOWN
+    return send
+
+
+def _half_message(name, text = _HALF):
+    call = {"type": "tool-call", "toolCallId": "1", "toolName": "x", "args": {"a": text}}
+    return {
+        "id": name,
+        "threadId": "t",
+        "role": "assistant",
+        "content": [
+            {"type": "reasoning", "text": text},
+            {**call, "argsText": text, "result": text},
+            {"type": "source", "title": text, "url": "http://localhost"},
+            {"type": "text", "text": text},
+        ],
+        "attachments": [{"id": "f", "name": text, "content": [{"type": "text", "text": text}]}],
+        "metadata": {"custom": {"note": text}},
+        "createdAt": 2,
+    }
+
+
+def _without_file_fields(message):
+    return {key: message[key] for key in ("content", "metadata")}
+
+
+def test_half_an_emoji_does_not_block_a_chat_or_the_export(half_client):
+    whole = _half_message("whole", "\U0001f600 a \U0001f600")
+    saved = half_client("PUT", "/threads/t/messages", {"messages": [_half_message("a"), whole]})
+    one = half_client("PUT", "/threads/t/messages/b", _half_message("b"))
+    shown = _without_file_fields(_half_message("", _SHOWN))
+    changed = {"known": {}, "pageBytes": 100_000}
+    for answer in (
+        {"messages": [*saved["messages"], one]},
+        half_client("GET", "/threads/t/messages"),
+        half_client("POST", "/threads/t/messages:changed", changed),
+        {
+            "messages": half_client("POST", "/messages:batch", {"threadIds": ["t"]})[
+                "messagesByThreadId"
+            ]["t"]
+        },
+        half_client("GET", "/export"),
+    ):
+        got = {m["id"]: _without_file_fields(m) for m in answer["messages"]}
+        assert got == {"a": shown, "b": shown, "whole": _without_file_fields(whole)}
+    assert half_client("GET", "/threads/t/messages/a")["attachments"][0]["name"] == _SHOWN
+    assert half_client("GET", "/attachments")["attachments"]
+    found = half_client("POST", "/messages:search", {"terms": ["cut"]})["matches"]
+    assert found[0]["otherThreadIds"] == ["t"]
+    fork = {"messageId": "b", "newThreadId": "t2", "createdAt": 9}
+    assert (
+        half_client("POST", "/threads/t/fork", fork)["messages"][-1]["content"] == shown["content"]
+    )
+
+
+def test_an_old_database_with_half_an_emoji_opens_again(half_client):
+    from storage import studio_db
+
+    half_client("PUT", "/threads/t/messages/a", _half_message("a", "whole"))
+    conn = sqlite3.connect(studio_db.studio_db_path())
+    old = _half_message("a")
+    conn.execute(
+        "UPDATE chat_messages SET content_json=?, metadata_json=?, attachments_json=?",
+        [json.dumps(old[key]) for key in ("content", "metadata", "attachments")],
+    )
+    conn.commit()
+    conn.close()
+    shown = _without_file_fields(_half_message("", _SHOWN))
+    for path in ("/threads/t/messages", "/export"):
+        assert _without_file_fields(half_client("GET", path)["messages"][0]) == shown
+    # A page that kept the cut text can still save it.
+    assert half_client("PUT", "/threads/t/messages/a", old)["content"] == shown["content"]
+
+
+def test_half_an_emoji_in_titles_projects_and_settings_is_stored(half_client):
+    assert half_client("PATCH", "/threads/t", {"title": f"{_HALF}!"})["title"] == f"{_SHOWN}!"
+    project = {"id": "p", "name": _HALF, "instructions": _HALF, "createdAt": 1, "updatedAt": 1}
+    half_client("POST", "/projects", project)
+    assert half_client("GET", "/projects/p/instructions")["text"] == _SHOWN
+    presets = [{"name": _HALF, "params": {"systemPrompt": _HALF}}]
+    answer = half_client("PUT", "/settings", {"customPresets": presets})
+    assert answer == half_client("GET", "/settings")
+    assert answer["settings"]["customPresets"][0]["params"]["systemPrompt"] == _SHOWN
+
+
+def test_the_studio_database_replaces_half_an_emoji_in_any_text():
+    from storage import studio_db
+    conn = studio_db.get_connection()
+    try:
+        conn.execute("CREATE TEMP TABLE half (a TEXT, b INTEGER)")
+        conn.execute("INSERT INTO half VALUES (?, ?)", (_HALF, 1))
+        conn.execute("INSERT INTO half VALUES (:source, :b)", {"source": _HALF, "b": 2})
+        conn.executemany(
+            "INSERT INTO half VALUES (?, ?)", iter([("whole \U0001f600", 3), (_HALF, 4)])
+        )
+        rows = [tuple(row) for row in conn.execute("SELECT a, b FROM half ORDER BY b")]
+        assert rows == [(_SHOWN, 1), (_SHOWN, 2), ("whole \U0001f600", 3), (_SHOWN, 4)]
+    finally:
+        conn.close()
 
 
 def test_fork_route_numbers_the_title_and_reports_the_boundary(tmp_path, monkeypatch):

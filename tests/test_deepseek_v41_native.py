@@ -353,7 +353,10 @@ def _released_state_dict(model):
     return out
 
 
-def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prefix", ["", "model."], ids = ["released", "saved_by_transformers_5"])
+def test_released_layout_converts_to_the_native_layout_on_any_transformers(
+    tmp_path, monkeypatch, prefix
+):
     from safetensors.torch import save_file
     from unsloth.models.deepseek_v41 import convert
 
@@ -366,6 +369,9 @@ def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_p
     for name in released:
         if not name.startswith("mtp.") and ".experts." not in name and ".engram.embed." not in name:
             assert convert.native_key(name) is not None
+    released = {
+        (name if name == "head.weight" else prefix + name): t for name, t in released.items()
+    }
     save_file(released, os.path.join(src, "model.safetensors"))
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
@@ -380,6 +386,123 @@ def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_p
     stamp = os.listdir(tmp_path / "converted")
     dsv41.DeepseekV41ForCausalLM.from_pretrained(src, dtype = torch.float32)
     assert os.listdir(tmp_path / "converted") == stamp
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_save_by_transformers_5_loads_where_the_release_has_to_be_converted(
+    tmp_path, monkeypatch, dtype
+):
+    from safetensors import safe_open
+    from unsloth.models import deepseek_v41 as package
+
+    if not dsv41.has_core_model_loading() or not package._register_conversions():
+        pytest.skip("only transformers 5 saves the released names")
+    model = _tiny_model().to(dtype).eval()
+    model.save_pretrained(tmp_path / "saved")
+    with safe_open(tmp_path / "saved" / "model.safetensors", "pt") as f:
+        assert any(name.endswith(".attn.wq_a.weight") for name in f.keys())
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    loaded = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path / "saved", dtype = dtype)
+    want, got = dict(model.named_parameters()), dict(loaded.named_parameters())
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[name], want[name]) for name in want)
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_folder_whose_names_nobody_knows_stops_instead_of_random_weights(tmp_path, sharded):
+    from safetensors.torch import load_file, save_file
+
+    model = _tiny_model(engram_layer_ids = [])
+    model.save_pretrained(tmp_path, **({"max_shard_size": "200KB"} if sharded else {}))
+    for file in tmp_path.glob("*.safetensors"):
+        tensors = load_file(file)
+        renamed = {name.replace("model.layers.", "model.blocks."): t for name, t in tensors.items()}
+        save_file(renamed, file, metadata = {"format": "pt"})
+    for index in tmp_path.glob("*.index.json"):
+        index.write_text(index.read_text().replace("model.layers.", "model.blocks."))
+    with pytest.raises(RuntimeError, match = "weights of DeepseekV41ForCausalLM were not found"):
+        dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
+
+
+@pytest.mark.parametrize("convert", ["auto", "1"])
+def test_a_subclass_keeps_its_own_head_and_only_that_may_start_at_random(
+    tmp_path, monkeypatch, convert
+):
+    from safetensors.torch import load_file, save_file
+
+    class Scored(dsv41.DeepseekV41ForCausalLM):
+        def __init__(self, config):
+            super().__init__(config)
+            self.score = torch.nn.Linear(config.get_text_config().hidden_size, 3, bias = False)
+            self.post_init()
+
+    if convert != "auto":
+        monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", convert)
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    plain = _tiny_model(engram_layer_ids = [])
+    plain.save_pretrained(tmp_path / "plain")
+    scored, info = Scored.from_pretrained(tmp_path / "plain", output_loading_info = True)
+    assert set(info["missing_keys"]) == {"score.weight"}
+    want = dict(plain.named_parameters())
+    assert all(torch.equal(p, want[n]) for n, p in scored.named_parameters() if n in want)
+
+    scored.save_pretrained(tmp_path / "scored")
+    want = dict(scored.named_parameters())
+    for cls in (Scored, dsv41.DeepseekV41ForCausalLM):
+        got = dict(cls.from_pretrained(tmp_path / "scored").named_parameters())
+        assert all(torch.equal(p, want[n]) for n, p in got.items())
+
+    file = tmp_path / "plain" / "model.safetensors"
+    tensors = load_file(file)
+    save_file(
+        {n: t for n, t in tensors.items() if "embed" not in n}, file, metadata = {"format": "pt"}
+    )
+    for cls in (Scored, dsv41.DeepseekV41TextModel):
+        with pytest.raises(RuntimeError, match = f"1 weights of {cls.__name__} were not found"):
+            cls.from_pretrained(tmp_path / "plain")
+
+
+def test_the_model_without_a_head_loads_from_a_whole_save_and_saves_again(tmp_path):
+    model = _tiny_model()
+    model.save_pretrained(tmp_path / "whole")
+    want = dict(model.model.named_parameters())
+    source = tmp_path / "whole"
+    for again in ("first", "second"):
+        inner = dsv41.DeepseekV41TextModel.from_pretrained(source)
+        got = dict(inner.named_parameters())
+        assert got.keys() == want.keys()
+        assert all(torch.equal(got[name], want[name]) for name in want)
+        source = tmp_path / again
+        inner.save_pretrained(source)
+
+
+def test_a_save_is_converted_only_where_transformers_cannot_read_it(monkeypatch):
+    if not dsv41.has_core_model_loading():
+        pytest.skip("transformers 4 converts every save with the released names")
+    from transformers.core_model_loading import WeightRenaming
+    from unsloth.models.deepseek_v41 import convert
+
+    monkeypatch.delenv("UNSLOTH_DSV41_CONVERT", raising = False)
+    scoped = hasattr(WeightRenaming("a", "b"), "scope_prefix")
+    for old in (True, False):
+        monkeypatch.setattr(convert, "released_needs_conversion", lambda: old)
+        dense = ["model.embed.weight", "model.layers.0.attn.wq_a.weight"]
+        assert dsv41._released_layout(dense) == (old and not scoped)
+        assert dsv41._released_layout([*dense, "model.layers.0.attn.wq_a.scale"]) == old
+        assert not dsv41._released_layout(["model.embed_tokens.weight", dense[1]])
+
+
+def test_the_names_of_the_release_are_told_from_our_own(monkeypatch):
+    own = ["model.layers.0.self_attn.q_a_proj.weight", "layers.0.mlp.gate.weight", "lm_head.weight"]
+    for five in (True, False):
+        monkeypatch.setattr(dsv41, "has_core_model_loading", lambda: five)
+        monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "0" if five else "1")
+        assert not dsv41._released_layout(own) and not dsv41._released_layout([])
+        for name in ("embed.weight", "layers.3.attn.wq_a.weight"):
+            assert dsv41._released_layout([name])
+        for name in ("model.embed.weight", "model.layers.3.ffn.gate.weight"):
+            assert dsv41._released_layout([name]) == (not five)
 
 
 def test_the_declared_released_renames_reach_every_module_name():
@@ -499,13 +622,14 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     from safetensors import safe_open
     from transformers import PreTrainedModel
 
+    # Once the renames are registered, transformers 5 saves `.ffn.`.
     dense_save = dsv41.zoo_saves_mxfp4_dense()
     packed.save_pretrained(tmp_path / "saved")
     keys = set()
     for f in os.listdir(tmp_path / "saved"):
         if f.endswith(".safetensors"):
             with safe_open(os.path.join(tmp_path / "saved", f), "pt") as h:
-                keys |= set(h.keys())
+                keys |= {k.replace(".ffn.", ".mlp.") for k in h.keys()}
     blocks_key = "model.layers.0.mlp.experts.gate_up_blocks"
     assert (blocks_key not in keys) if dense_save else (blocks_key in keys)
     assert is_mxfp4_expert_param(experts.gate_up_proj)
@@ -523,7 +647,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     for f in os.listdir(tmp_path / "saved_packed"):
         if f.endswith(".safetensors"):
             with safe_open(os.path.join(tmp_path / "saved_packed", f), "pt") as h:
-                keys |= set(h.keys())
+                keys |= {k.replace(".ffn.", ".mlp.") for k in h.keys()}
     assert blocks_key in keys and "model.layers.0.mlp.experts.gate_up_proj" not in keys
     again = load(tmp_path / "saved_packed")
     assert is_mxfp4_expert_param(again.model.layers[0].mlp.experts.gate_up_proj)

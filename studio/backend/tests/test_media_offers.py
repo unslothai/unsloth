@@ -223,7 +223,8 @@ def test_h3_image_leads_with_the_gguf_where_no_layout_of_its_load_fits_the_ram(p
     for gib in (8, 12):
         assert pc(gib, 16, locks_part)[model] == [GGUF, FAST, FULL]
         assert pc(gib, 32, locks_part)[model] == [FAST, GGUF, FULL]
-    assert pc(16, 16, False)[model] == [FAST, GGUF, FULL]
+    assert pc(16, 16, False)[model] == [GGUF, FAST, FULL]
+    assert pc(24, 16, False)[model] == [FAST, GGUF, FULL]
 
 
 def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):

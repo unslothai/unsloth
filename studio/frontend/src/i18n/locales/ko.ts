@@ -1147,6 +1147,13 @@ export const ko = {
       "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
     reloadDescription:
       "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
+    pictureTitle: "지금은 이미지 처리가 느립니다",
+    pictureDescription:
+      "다른 프로그램이 그래픽 카드 메모리를 사용하고 있어 카드에서 이미지를 읽기에 {mib} MiB가 부족합니다. 그 프로그램을 닫으면 다음 이미지부터 다시 빨라집니다.",
+    pictureOwnDescription:
+      "다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있어 카드에서 이미지를 읽기에 {mib} MiB가 부족합니다. 그 모델을 언로드하면 다음 이미지부터 다시 빨라집니다.",
+    pictureNoRoomDescription:
+      "이 모델에서 이미지를 읽는 부분이 모델과 함께 그래픽 카드에 들어가지 않습니다({mib} MiB 부족). 대신 프로세서가 이미지를 읽습니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
