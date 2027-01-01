@@ -356,7 +356,13 @@ def test_a_long_storys_lines_stay_out_of_the_list(client, monkeypatch):
     clip = _clip(0.1)
     for count in (2, 3):
         lines = [
-            {"clip_id": clip, "text": "x", "speaker": "Ada", "voice": "Heart", "voice_id": "made:af_heart"}
+            {
+                "clip_id": clip,
+                "text": "x",
+                "speaker": "Ada",
+                "voice": "Heart",
+                "voice_id": "made:af_heart",
+            }
         ] * count
         body = {"lines": lines, "prompt": "x", "kind": "story", "title": "T"}
         made = client.post(f"{AUDIO}/gallery/join", json = body).json()
