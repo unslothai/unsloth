@@ -8456,6 +8456,10 @@ class _LentContextPlan(Exception):
 _METAL_CONTEXT_PLAN = threading.local()
 
 
+class _LongMetalContextFailed(Exception):
+    """The first start above 65,536 tokens failed: plan today's launch before any retry takes the drafter or pictures."""
+
+
 def _plan_again_without_metal_context(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -8473,7 +8477,7 @@ def _plan_again_without_metal_context(load: Callable):
             )
 
         with self._serial_load_lock:
-            plans.used = plans.off = False
+            plans.used = plans.off = plans.long = False
             try:
                 try:
                     loaded = load(self, intent, load_cancel_event = load_cancel_event)
@@ -8481,14 +8485,18 @@ def _plan_again_without_metal_context(load: Callable):
                         return loaded
                 except (_AsAutoPlan, _AsAutoFacts, _AssumedLimitPlan):
                     raise
+                except _LongMetalContextFailed:
+                    if not _again():
+                        return False
                 except Exception as exc:
                     if not _again():
                         raise
                     logger.info("The longer Metal context did not start: %s", exc)
-                plans.used, plans.off = False, True
+                plans.used = plans.long = False
+                plans.off = True
                 return load(self, intent, load_cancel_event = load_cancel_event)
             finally:
-                plans.used = plans.off = False
+                plans.used = plans.off = plans.long = False
 
     return wrapped
 
@@ -61647,7 +61655,7 @@ class LlamaCppBackend:
                                         else effective_ctx
                                     )
                                     if effective_ctx > _APPLE_AUTO_CTX:
-                                        _METAL_CONTEXT_PLAN.used = True
+                                        _METAL_CONTEXT_PLAN.used = _METAL_CONTEXT_PLAN.long = True
                                         logger.info(
                                             "Auto context: %d tokens for all chats together, %d MiB of memory are free",
                                             effective_ctx,
@@ -74193,6 +74201,15 @@ class LlamaCppBackend:
                             return True
                         if getattr(self, "_health_wait_cancelled", False):
                             return False
+                        if getattr(_METAL_CONTEXT_PLAN, "long", False) and not _load_cancelled():
+                            logger.warning(
+                                "llama-server did not start with %d tokens of context; starting it with %d. Log: %s",
+                                effective_ctx,
+                                _APPLE_AUTO_CTX,
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _LongMetalContextFailed
                         # Only a start right after the switch proves that it was the cure.
                         _did_lookup_retry = False
                         if _grow_plain:

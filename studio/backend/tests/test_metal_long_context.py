@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,26 +145,68 @@ def test_the_launch_keeps_65536(mac, change):
     assert mac.start() == 65536
 
 
-@pytest.mark.parametrize("error", [None, RuntimeError("out of memory")])
-def test_a_failed_start_goes_back_to_65536(mac, monkeypatch, error):
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "ggml_metal_buffer_init: error: failed to allocate buffer, size = 16384.00 MiB",
+        "llama_init_from_model: failed to initialize the context: failed to allocate compute buffers",
+        "error loading model: unable to allocate Metal buffer",
+        "kIOGPUCommandBufferCallbackErrorOutOfMemory",
+    ],
+)
+@pytest.mark.parametrize("always", [False, True])
+def test_a_failed_start_goes_back_to_todays_launch_at_once(mac, monkeypatch, output, always):
+    load = lc.LlamaCppBackend.load_model
+
+    def start():
+        launches = []
+
+        def load_model(self, *args, **kwargs):
+            def healthy(*_args, **_kwargs):
+                if not always and g._ctx_values(launches[-1])[-1] == "65536":
+                    return True
+                self._stdout_lines = [output]
+                return False
+
+            self._wait_for_health = healthy
+            return load(self, *args, **kwargs)
+
+        monkeypatch.setattr(lc.LlamaCppBackend, "load_model", load_model)
+        error = None
+        try:
+            mac.start(launches = launches)
+        except RuntimeError as exc:
+            error = str(exc).split("\n")[0]
+        own = {"--port", "--api-key-file"}
+        return [
+            [a for before, a in zip(["", *cmd], cmd) if before not in own] for cmd in launches
+        ], error
+
+    longer, error = start()
+    assert not any(vars(lc._METAL_CONTEXT_PLAN).values())
+    monkeypatch.setattr(lc, "_METAL_LONG_CTX", False)
+    today, today_error = start()
+    assert g._ctx_values(longer[0])[-1] == "262144"
+    assert longer[1:] == today and error == today_error
+    assert bool(error) == always
+
+
+def test_a_cancelled_load_is_not_started_again(mac, monkeypatch):
     launches, load = [], lc.LlamaCppBackend.load_model
 
-    def healthy(*_args, **_kwargs):
-        if g._ctx_values(launches[-1])[-1] == "65536":
-            return True
-        if error:
-            raise error
-        return False
-
     def load_model(self, *args, **kwargs):
+        def healthy(*_args, **_kwargs):
+            self._cancel_event.set()
+            return False
+
         self._wait_for_health = healthy
         return load(self, *args, **kwargs)
 
     monkeypatch.setattr(lc.LlamaCppBackend, "load_model", load_model)
-    assert mac.start(launches = launches) == 65536
-    got = [g._ctx_values(cmd)[-1] for cmd in launches]
-    assert (got[0], got[-1]) == ("262144", "65536") and len(got) <= 3, got
-    assert not lc._METAL_CONTEXT_PLAN.used and not lc._METAL_CONTEXT_PLAN.off
+    with contextlib.suppress(Exception):
+        mac.start(launches = launches)
+    assert [g._ctx_values(cmd)[-1] for cmd in launches] == ["262144"]
 
 
 def test_a_chosen_context_or_other_settings_are_left_alone(mac, monkeypatch):
