@@ -645,8 +645,8 @@ def _config(rows, K, kind, capability):
 
 def _share(rows, processors, kind, capability):
     """Rows of one expert that share a block of the kernel that reads whole units. 0: so few blocks that a large card
-    idles, and the kernel that reads one code at a time was up to 1.5x as fast. The memory of RTX 50 cards is so fast
-    that sharing a read was slower there (up to 3x), except for Q2_K and IQ2_XXS."""
+    idles, and the kernel that reads one code at a time was up to 1.5x as fast. On an
+    RTX 5080 sharing was slower than that kernel (up to 3x), except for Q2_K and IQ2_XXS."""
     if rows <= 24:
         return 1 if rows <= 12 or processors > 3 * rows or capability >= 120 else 2
     if capability >= 120 and kind not in (10, 16):
