@@ -4852,7 +4852,7 @@ export function ImagesPage({
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
       const next = target ?? "edit";
-      const marked = target === "edit" || target === "reference" ? notes : undefined;
+      const marked = next === "edit" || next === "reference" ? notes : undefined;
       const instruction = marked?.instruction ?? text;
       const before = latestPrompts.current[next];
       const hasText = instruction.trim() !== "";

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { conditionedRequestFields } from "../src/features/images/edit-conditioning.ts";
 import { describePrompt } from "../src/features/images/edit-bar/edit-geometry.ts";
+import { type ToolSource, ToolSources } from "../src/features/images/lib/tool-source.ts";
 import { PICTURE_TOOLS, toolForModel, toolForPicture } from "../src/features/images/workflows.ts";
 import { effect, handler, passed } from "./helpers/page-code.ts";
 
@@ -309,6 +310,25 @@ test("the full editor keeps the annotated input and its instructions together on
     assert.equal(request.saved_prompt, notes.title);
     assert.deepEqual(request.reference_images, ["first", "second"]);
   }
+});
+
+test("marks sent to a model that cannot edit are there once an edit model is loaded", () => {
+  const notes = { marked: "circled left", instruction: "At pin 1: Red\n\nThe marks show where.", title: "Red" };
+  const words: Words = { create: "", edit: "" };
+  const sources = new ToolSources();
+  handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+    isWorkflowEnabled: (id: string) => id === "create",
+    PICTURE_TOOLS,
+    latestPrompts: { current: words },
+    latestReferences: { current: [] },
+    setPromptFor: (id: string, value: string) => { words[id] = value; },
+    changeInit: (image: string, galleryId: string, picked: boolean, viewerEdit: ToolSource["viewerEdit"]) => {
+      sources.put("create", { image, galleryId, viewerEdit }, picked);
+    },
+  })("clean", "abc", undefined, "", [], notes);
+  sources.open("edit");
+  assert.deepEqual(sources.own("edit"), { image: "clean", galleryId: "abc", viewerEdit: notes });
+  assert.equal(words.edit, notes.instruction);
 });
 
 test("the viewer prepares only marks with an instruction and skips empty pins", async () => {
