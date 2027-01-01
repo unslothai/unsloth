@@ -919,7 +919,7 @@ def _kinds_in_chats(
     sample,
     rows = 10,
 ) -> dict:
-    """Column -> kinds of media in its chats. A first chat of plain text says nothing about the next ones."""
+    """A first chat of plain text says nothing about the next ones."""
     chats = [
         col
         for col, value in sample.items()
