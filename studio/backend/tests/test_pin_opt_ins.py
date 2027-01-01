@@ -4516,6 +4516,22 @@ def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, 
     assert switches() == {}
 
 
+def test_rtx_30_24_gb_starts_with_less_chat_memory_in_wsl2(tmp_path, linux, monkeypatch):
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, *KEPT_LOGS)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": reads})
+
+    def launch(wsl):
+        monkeypatch.setattr(lc, "_is_wsl", lambda: wsl)
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [Q4_24[1]], "cuda_sm": 86, "env": {}}
+        return _run(binary, _qwen4(*Q4_24), **kw)[1]
+
+    for switch in ("auto", "on"):
+        monkeypatch.setenv("UNSLOTH_KV_LEND", switch)
+        native = launch(wsl = False)
+        assert native.items() >= LENT_24.items()
+        assert launch(wsl = True) == {**native, LEND: "8192"}
+
+
 def test_rtx_30_24_gb_lends_only_with_the_raised_fit_target(tmp_path, linux, monkeypatch):
     b = object.__new__(lc.LlamaCppBackend)
     b._architecture, b._qsa_pool_inplace = "qwen4exp", True

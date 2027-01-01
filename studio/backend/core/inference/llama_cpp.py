@@ -18969,6 +18969,7 @@ class _PinOptIn:
     measured_card_only: bool = False
     # handed over when the switch is off, for builds that have a default of their own
     off_value: str = ""
+    wsl_value: str = ""  # replaces value under WSL2
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -23957,6 +23958,8 @@ _PIN_OPT_INS = (
         when = _qwen4_dflash_lends_24gb,
         host = _x86_64_linux,
         value = _QWEN4_24GB_LEND_CELLS,
+        # It leaves 130 MiB less of the card free, which Windows shares there: not measured.
+        wsl_value = str(_KV_LEND_KEEP_CELLS),
         free_mib = _KV_LEND_FREE_MIB_24,
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
@@ -26036,7 +26039,7 @@ def _pin_opt_in_env(
         for name in clash:
             del env[name]
             logger.info("Launching without %s: %s does not work with it.", name, row.env)
-        env[row.env] = row.value
+        env[row.env] = row.wsl_value if row.wsl_value and _is_wsl() else row.value
         for name, value in row.sets:
             env.setdefault(name, value)
         done.append(row.env)
