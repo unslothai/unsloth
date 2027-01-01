@@ -140,6 +140,14 @@ def pytest_runtest_teardown(item, nextitem):
 
 
 @pytest.fixture(autouse = True)
+def _dynamo_rules_come_from_the_real_torch():
+    """Built under a mocked torch function, the rules keep the mock as a torch op for every later test."""
+    rules = getattr(sys.modules.get("torch._dynamo.trace_rules"), "get_torch_obj_rule_map", None)
+    if hasattr(rules, "cache_info") and not rules.cache_info().currsize:
+        rules()
+
+
+@pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
     from installer_venv_root import contain_installer_venv_root
     contain_installer_venv_root(monkeypatch, tmp_path_factory)
