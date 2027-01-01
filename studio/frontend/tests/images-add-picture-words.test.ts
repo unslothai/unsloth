@@ -215,6 +215,8 @@ test("a picture and its words follow to a tool that the loaded model has", () =>
       supported,
       pageMode: "create",
       autoPicked,
+      pickInFlight: false,
+      useImageWorkflowStore: { getState: () => ({ supported }) },
       toolForModel,
       toolForPicture,
       autoPickWorkflow: (next: string) => (tool = next),

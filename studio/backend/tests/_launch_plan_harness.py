@@ -1793,6 +1793,7 @@ def _pretend_system(group):
         platform.system = lambda: "Linux"
         platform.machine = lambda: "x86_64"
         sys.platform = "linux"
+        os.sched_getaffinity = lambda _pid: set(range(os.cpu_count()))  # macOS has none
     if group.split("-")[1] == "win":
         sys.platform = "win32"
 

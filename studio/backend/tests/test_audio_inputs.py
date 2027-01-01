@@ -801,3 +801,157 @@ def test_a_refused_pyav_is_named_and_not_called_missing(client, monkeypatch, tmp
         ):
             with pytest.raises((RuntimeError, ValueError), match = "Windows blocked a library"):
                 call()
+
+
+def _video(
+    bursts,
+    picture_start = 0,
+    seconds = 8,
+    codec = "libopus",
+    fmt = "webm",
+) -> bytes:
+    rate = 48000
+    buf = io.BytesIO()
+    with av.open(buf, mode = "w", format = fmt) as out:
+        if seconds:
+            video = out.add_stream("vp8" if fmt == "webm" else "mpeg4", rate = 1)
+            video.width = video.height = 16
+            video.pix_fmt = "yuv420p"
+        sound = out.add_stream(codec, rate = rate, layout = "mono")
+        for t in range(picture_start, picture_start + seconds):
+            frame = av.VideoFrame.from_ndarray(np.zeros((16, 16, 3), dtype = np.uint8), "rgb24")
+            frame.pts = t
+            for packet in video.encode(frame):
+                out.mux(packet)
+        for packet in video.encode(None) if seconds else ():
+            out.mux(packet)
+        size = 1024 if codec == "aac" else 960
+        noise = np.random.default_rng(7).integers(-8000, 8000, (1, size), dtype = np.int16)
+        for t in bursts:
+            for i in range(10):
+                frame = av.AudioFrame.from_ndarray(noise, format = "s16", layout = "mono")
+                frame.sample_rate, frame.pts = rate, t * rate + i * size
+                for packet in sound.encode(frame):
+                    out.mux(packet)
+        for packet in sound.encode(None):
+            out.mux(packet)
+    return buf.getvalue()
+
+
+def _heard(wav) -> list[float]:
+    with wave.open(wav if isinstance(wav, io.BytesIO) else str(wav)) as reader:
+        rate = reader.getframerate()
+        pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype = "<i2")
+    pcm = pcm[:: reader.getnchannels()]
+    loud = np.flatnonzero(np.abs(pcm.astype(np.int32)) > 1500) / rate
+    return [round(float(s), 1) for s in loud[np.diff(loud, prepend = -1.0) > 0.3]]
+
+
+@pytest.mark.parametrize("codec, fmt", [("libopus", "webm"), ("aac", "mp4"), ("aac", "mpegts")])
+def test_the_sound_of_a_video_keeps_the_clock_of_its_picture(client, codec, fmt):
+    data = _video([4, 5, 7], picture_start = 3, codec = codec, fmt = fmt)
+    record = _upload(client, data, f"talk.{fmt}").json()
+    assert record["duration_s"] == pytest.approx(4.2, abs = 0.05)
+    assert "gaps" not in record
+    source = audio_inputs.resolve_source({"input_id": record["id"]})
+    assert _heard(io.BytesIO(client.get(record["url"]).content)) == [1.0, 2.0, 4.0]
+    assert _heard(audio_inputs.prepared_path(source, 16000)) == [1.0, 2.0, 4.0]
+
+
+def test_a_voice_sample_from_a_video_has_no_added_silence(client, tmp_path):
+    src = tmp_path / "talk.webm"
+    src.write_bytes(_video([4, 5, 7]))
+    joined, sample = tmp_path / "joined.wav", tmp_path / "sample.wav"
+    audio_inputs._transcode(src, joined, keep_clock = False)
+    assert _heard(joined) == [0.0]
+    audio_inputs.transcode(
+        joined, sample, rate = audio_inputs.REFERENCE_RATE, mono = True, max_seconds = 30.0, cut = True
+    )
+    record = _save(src.read_bytes(), "talk.webm")
+    ref = {"input_id": record["id"]}
+    source, path = audio_inputs.prepare_reference(ref)
+    assert (source.id, source.name) == (record["id"], "talk.webm")
+    assert path.read_bytes() == sample.read_bytes()
+    voice = client.post("/v1/audio/voices", json = {"name": "Ann", "source": ref}).json()
+    assert voice["duration_s"] == pytest.approx(0.6, abs = 0.01)
+    kept = audio_inputs.resolve_source(ref)
+    whole = audio_inputs.prepared_path(kept, audio_inputs.REFERENCE_RATE, 30.0)
+    assert whole != path and _heard(whole) == [4.0, 5.0, 7.0]
+    assert audio_inputs.delete(record["id"])
+    assert not list(audio_inputs.inputs_dir().glob(f"{record['id']}*"))
+
+
+@pytest.mark.parametrize(
+    "start_s, end_s, clock, sample",
+    [
+        (0.0, None, [40.0, 45.0, 50.0], [0.0]),
+        (42.0, None, [3.0, 8.0], [0.0]),
+        (40.1, 47.0, [0.0, 4.9], [0.0]),
+    ],
+)
+def test_a_voice_sample_from_a_gallery_clip_has_no_added_silence(
+    tmp_path, start_s, end_s, clock, sample
+):
+    src = tmp_path / "clip.webm"
+    src.write_bytes(_video([40, 45, 50], seconds = 52))
+    record, _created = audio_inputs.save_from_media(src, "clip", start_s, end_s)
+    source, path = audio_inputs.prepare_reference({"input_id": record["id"]})
+    assert _heard(audio_inputs.resolve_source({"input_id": record["id"]}).path) == clock
+    assert _heard(path) == sample
+
+
+def test_the_gaps_kept_for_a_voice_sample_start_with_the_cut():
+    second = 1000
+    gaps = [[n * 20 * second, 5 * second] for n in range(1, 50)]
+    info = {"sample_rate": second, "gaps": gaps}
+    assert audio_inputs._voice_gaps(info) == gaps[:1]
+    assert audio_inputs._voice_gaps(info, 500 * second)[0] == [0, 5 * second]
+    assert len(audio_inputs._voice_gaps(info, 500 * second)) == 3
+    assert audio_inputs._voice_gaps(info, 42 * second, 44 * second) == [[0, 2 * second]]
+
+
+def test_sound_before_the_picture_and_plain_audio_stay_as_they_are(tmp_path):
+    dst = tmp_path / "out.wav"
+    for name, data in (
+        ("early.webm", _video([0, 1], picture_start = 1)),
+        ("late.webm", _video([2, 3], seconds = 0)),
+    ):
+        (tmp_path / name).write_bytes(data)
+        info = audio_inputs.transcode(tmp_path / name, dst)
+        assert _heard(dst) == ([0.0, 1.0] if name == "early.webm" else [0.0])
+        assert info["duration_s"] == pytest.approx(1.2 if name == "early.webm" else 0.4, abs = 0.02)
+
+
+def test_the_silence_of_a_video_never_costs_the_upload(tmp_path):
+    src, dst = tmp_path / "talk.webm", tmp_path / "out.wav"
+    src.write_bytes(_video([1, 5]))
+    for limit in ({"max_seconds": 2.0}, {"max_bytes": 96_000}):
+        info = audio_inputs.transcode(src, dst, **limit)
+        assert info["duration_s"] == pytest.approx(0.4, abs = 0.02) and "gaps" not in info
+    info = audio_inputs.transcode(src, dst, max_seconds = 5.1, cut = True)
+    assert info["duration_s"] == 5.1 and _heard(dst) == [1.0, 5.0]
+    for limit in ({"max_seconds": 0.3}, {"max_bytes": 20_000}):
+        with pytest.raises(audio_inputs.AudioInputError) as error:
+            audio_inputs.transcode(src, dst, **limit)
+        assert error.value.status == 413
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_a_broken_time_stamp_adds_no_hours_of_silence(tmp_path):
+    src, dst = tmp_path / "talk.mp4", tmp_path / "out.wav"
+    src.write_bytes(_video([1, 3 * 3600], codec = "aac", fmt = "mp4"))
+    info = audio_inputs.transcode(src, dst, max_seconds = 4 * 3600)
+    assert info["duration_s"] < 2 and _heard(dst)[0] == 1.0
+
+
+def test_an_upload_from_before_the_clock_was_kept_is_read_again():
+    data = _video([2])
+    old = _save(data, "talk.webm")
+    sidecar = audio_inputs.inputs_dir() / f"{old['id']}.json"
+    meta = json.loads(sidecar.read_text())
+    del meta["gaps"]
+    sidecar.write_text(json.dumps(meta))
+    new = _save(data, "talk.webm")
+    assert new["id"] != old["id"]
+    assert _save(data, "talk.webm")["id"] == new["id"]
+    assert audio_inputs.input_path(old["id"]) is not None

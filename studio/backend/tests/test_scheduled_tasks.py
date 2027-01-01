@@ -1595,6 +1595,18 @@ def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
 
 
+@pytest.mark.parametrize("tool_name", ["computer", "view_image"])
+def test_scheduled_image_tools_unpack_mcp_images_envelope(tool_name):
+    raw = (
+        'Screenshot captured (1280x720)\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
+    )
+    assert scheduler_module._tool_result(tool_name, raw) == {
+        "text": "Screenshot captured (1280x720)",
+        "images": [{"data": "aGk=", "mimeType": "image/png"}],
+    }
+    assert scheduler_module._tool_result(tool_name, "plain") == "plain"
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools

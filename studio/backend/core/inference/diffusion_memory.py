@@ -2254,6 +2254,14 @@ def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
     return credit_page_cache(free, total, device)
 
 
+def cuda_mem_get_info_beside_others(device: Any = None) -> tuple[int, int]:
+    """``cuda_mem_get_info`` less what other programs hold where WDDM hides it. To place weights, never to refuse."""
+    free, total = cuda_mem_get_info(device)
+    # A plan's reading is the whole card's already: nothing more to subtract.
+    others = 0 if cuda_media_plan() else other_programs_mib(device)
+    return max(0, int(free) - (others << 20)), int(total)
+
+
 def _available_system_memory_mib() -> Optional[int]:
     from utils import host_memory
     try:
@@ -3820,6 +3828,8 @@ UNIFIED_OVERSIZE_REQUEST_FIELD = "allow_oversized_load"
 UNIFIED_OVERSIZE_SETTING_LABEL = "Allow oversized model loads"
 UNIFIED_OVERSIZE_SETTING_LOCATION = "Settings > System > Model loading"
 UNIFIED_OVERSIZE_REFUSAL_CODE = "unified-memory-load"
+# The files can still be downloaded.
+HOST_RAM_REFUSAL_CODE = "host-ram"
 
 # The per-load flag does not lift the process-wide MPS cap.
 _UNIFIED_OVERSIZE_REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -3975,8 +3985,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         )
     # Text encoders and VAE load dense whatever the quant, so past this floor no quant fits.
     floor = int(companions or 0) + int(overhead or 0)
-    largest = float(estimates.get("largest_gguf_gib") or 0)
-    if largest:
+    # The same number as the page's own limit for this model, see mac_native_route.
+    largest = estimates.get("largest_gguf_gib")
+    if largest is not None and largest <= 0:
+        advice = "No GGUF of this model loads on this device with the default options: use a smaller model."
+    elif largest is not None:
         advice = (
             f"A quant whose own GGUF file has at most {int(largest * 1.024**3 * 10) / 10:.1f} GB loads on this "
             "device with the default options; if this model has none, use a smaller model."
@@ -6832,7 +6845,7 @@ def pin_denoiser_for_call(
             for t in _resident_tensors(group):
                 unique.setdefault(id(t), t)
         need = sum(sum(_storage_nbytes(t)) for t in unique.values())
-        free, total = (int(x) for x in cuda_mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(onload))
         free -= user_budget_reserve_bytes(onload, total)
         cached = max(
             0,
@@ -8636,7 +8649,7 @@ def release_for_decode(
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         need = decode_need_mib(lend, width = width, height = height, batch_size = batch_size)
-        free, total = (int(x) for x in cuda_mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = _decode_usable_cache_bytes(dev.index)
         if cached is None:
@@ -8707,7 +8720,7 @@ def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
         return False
     import torch
 
-    free, total = (int(x) for x in cuda_mem_get_info(device))
+    free, total = (int(x) for x in cuda_mem_get_info_beside_others(device))
     free -= user_budget_reserve_bytes(device, total)
     if (free >> 20) >= need_mib + _DECODE_SLACK_MIB:
         return False
@@ -9170,7 +9183,7 @@ def encode_available_mib(device: Any = None) -> Optional[int]:
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in cuda_mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,
@@ -9871,6 +9884,9 @@ def _measured_request_extra_mib(
     return max(0, int(need) - int(headroom))
 
 
+PLACED_PIPES: weakref.WeakSet = weakref.WeakSet()
+
+
 def apply_memory_plan(
     pipe: Any,
     plan: MemoryPlan,
@@ -9887,6 +9903,8 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    with contextlib.suppress(TypeError):
+        PLACED_PIPES.add(pipe)
     from .diffusion_vae_strips import set_planned_tight
 
     set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))
