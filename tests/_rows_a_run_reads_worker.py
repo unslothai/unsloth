@@ -1033,3 +1033,33 @@ def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
         assert len(kept) == len(theirs.train_dataset) < ROWS
     finally:
         _loaded.clear()
+
+
+@pytest.mark.parametrize("case", ["second turn", "third turn", "marker in the system turn"])
+def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, case):
+    """The first answer is empty and the next one is cut off: the row has nothing to train on."""
+    from datasets import Dataset
+
+    monkeypatch.setitem(_loaded, "tokenizer", _bytes_and())
+    question, answer = PARTS["instruction_part"], PARTS["response_part"]
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    empty = f"{question}What is the next question on file?{answer}"
+    more = {
+        "second turn": f"{question}next?{answer}five",
+        "third turn": f"{question}a{answer}{question}b{answer}five",
+        "marker in the system turn": f"{question}What is the next question on this file?{answer}five",
+    }[case]
+    if case == "marker in the system turn":
+        empty = f"Write it after{answer}"
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = empty + more
+    texts[150] = f"{question}a{answer}{question}b{answer}c"  # here the second answer fits
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert 150 in kept

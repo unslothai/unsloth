@@ -27,7 +27,7 @@ from tokenizers.pre_tokenizers import ByteLevel
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 3
+_VERSION = 4
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 # The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
@@ -607,7 +607,12 @@ class _SureAnswers:
             start = text.find(self.answer)
             if start < 0:
                 continue
-            head = text[: start + len(self.answer)]
+            end = start + len(self.answer)
+            head, seen = text[:end], end + self.room
+            # If the first answer is empty, one of a later turn may not fit: it must not speak for the row.
+            later = text.find(self.answer, end, seen + len(self.answer))
+            if later >= 0 and self._most_tokens(text[:seen]) > self.limit:
+                text = head if text[end:later].isspace() else text[:later]
             parts[i] = self._around_the_answer(text, start)
             if self._most_tokens(head) > self.limit:
                 long[i] = head
