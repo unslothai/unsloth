@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import contextlib
 import importlib.util
 import json
 import multiprocessing
@@ -428,7 +427,6 @@ def test_attached_mtp_head_keeps_the_save_synchronous(async_on, monkeypatch, tmp
     package = m.__package__ or "unsloth.models"
     fake = types.ModuleType("fake_save")
     fake._attached_mtp_head = lambda model: getattr(model, "_unsloth_mtp_head", None)
-    fake._replaces_the_other_layout = lambda directory, variant: contextlib.nullcontext()
     monkeypatch.setitem(sys.modules, f"{package.rsplit('.', 1)[0]}.save", fake)
     run = _trainer(tmp_path / "async", use_async = True)
     assert not m._sharded(run)

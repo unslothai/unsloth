@@ -244,7 +244,6 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
         "_restamp_index_total_size",
-        "_replaces_the_other_layout",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",

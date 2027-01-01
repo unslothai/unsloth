@@ -168,3 +168,45 @@ def test_unsloth_save_pretrained_merged_moves_an_older_lora_aside(tmp_path):
     save.unsloth_save_pretrained_merged(model, str(folder), tokenizer, save_method = "merged_16bit")
     _lora_is(folder, aside = True)
     assert (folder / "model.safetensors").exists()
+
+
+@pytest.mark.parametrize("method", ["merged_4bit_forced", "merged_16bit"])
+def test_a_lora_that_transformers_added_stays(tmp_path, method):
+    """save_pretrained of such a model writes the LoRA itself."""
+    from peft import LoraConfig
+
+    model = _model(0.5)
+    model.add_adapter(LoraConfig(r = 2, target_modules = ["q_proj"]))
+    tokenizer = types.SimpleNamespace(
+        save_pretrained = lambda *args, **kwargs: None, padding_side = "right"
+    )
+    save.unsloth_save_pretrained_merged(model, str(tmp_path), tokenizer, save_method = method)
+    assert (tmp_path / "adapter_config.json").exists()
+    assert not (tmp_path / "lora_adapter_before_merge").exists()
+
+
+def test_a_file_another_process_moved_first_is_no_problem(tmp_path, monkeypatch, caplog):
+    (tmp_path / "model.safetensors").write_bytes(b"old")
+
+    def moved_already(source, target):
+        os.remove(source)
+        raise FileNotFoundError(source)
+
+    with caplog.at_level("WARNING"), _saved_layouts._replaces_the_other_layout(tmp_path):
+        (tmp_path / "model.safetensors.index.json").write_text("{}")
+        monkeypatch.setattr(os, "replace", moved_already)
+    assert not caplog.text
+
+
+def test_a_save_reads_no_old_weights(tmp_path, monkeypatch):
+    import builtins
+
+    _model(0.25).save_pretrained(tmp_path)
+    opened, real = [], builtins.open
+    monkeypatch.setattr(
+        builtins, "open", lambda f, *a, **k: opened.append(str(f)) or real(f, *a, **k)
+    )
+    with _saved_layouts._replaces_the_other_layout(tmp_path):
+        (tmp_path / "model.safetensors.index.json").write_text("{}")
+    assert [os.path.basename(f) for f in opened if f.endswith((".safetensors", ".bin"))] == []
+    assert (tmp_path / "weights_before_this_save" / "model.safetensors").exists()
