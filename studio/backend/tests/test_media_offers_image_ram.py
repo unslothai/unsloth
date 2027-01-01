@@ -21,7 +21,7 @@ for _entry in (str(BACKEND), str(TESTS)):
         sys.path.insert(0, _entry)
 
 import test_diffusion_pipeline_prequant as loads  # noqa: E402
-from test_staged_torchao_stream import _fake_card, host  # noqa: E402, F401
+from test_staged_torchao_stream import host  # noqa: E402, F401
 
 from core.inference import (  # noqa: E402
     diffusion,
@@ -388,7 +388,7 @@ def test_cards_without_bf16_lead_with_gguf_where_the_image_load_refuses_the_ram(
 def test_first_offer_goes_through_real_download_plan_route_and_load_pipeline_entry_points(
     windows_pc, monkeypatch, tmp_path
 ):
-    import diffusers
+    diffusers = pytest.importorskip("diffusers")
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
