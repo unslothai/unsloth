@@ -9,6 +9,7 @@ import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import { sanitizeCustomization } from "../src/features/settings/stores/appearance-custom-store.ts";
 import * as greeting from "../src/features/profile/greeting.ts";
+import * as unsent from "../src/features/profile/unsent-personalization.ts";
 
 type Slot = {
   value?: unknown;
@@ -131,11 +132,23 @@ function createReact() {
   };
 }
 
-function installWindow() {
+function installWindow(storage: Map<string, string>) {
+  const listeners = new Map<string, () => void>();
+  const target = {
+    addEventListener: (type: string, fn: () => void) => listeners.set(type, fn),
+    removeEventListener: (type: string) => listeners.delete(type),
+  };
   const timers = new Map<number, () => void>();
   let nextId = 1;
   Object.assign(globalThis, {
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+    document: { ...target, visibilityState: "visible" },
     window: {
+      ...target,
       setTimeout(fn: () => void): number {
         const id = nextId;
         nextId += 1;
@@ -147,10 +160,13 @@ function installWindow() {
       },
     },
   });
-  return () => {
-    const due = [...timers.values()];
-    timers.clear();
-    for (const fn of due) fn();
+  return {
+    runTimers() {
+      const due = [...timers.values()];
+      timers.clear();
+      for (const fn of due) fn();
+    },
+    closePage: () => listeners.get("pagehide")?.(),
   };
 }
 
@@ -181,6 +197,8 @@ function remotePersonalization(language: string) {
   };
 }
 
+class PersonalizationRejectedError extends Error {}
+
 function setup(
   localeResult: "superseded" | "cancelled" | "stalled",
   options: {
@@ -198,9 +216,14 @@ function setup(
     localPalette?: string;
     localRestore?: string | null;
     localRemovedSeason?: string | null;
+    storage?: Map<string, string>;
+    loadFailures?: number;
+    switched?: () => boolean;
   } = {},
 ) {
-  const runTimers = installWindow();
+  const { runTimers, closePage } = installWindow(options.storage ?? new Map());
+  let loadFailures = options.loadFailures ?? 0;
+  const sendOptions: unknown[] = [];
   const host = createReact();
   const saves: SavedPayload[] = [];
   const localeCalls: unknown[] = [];
@@ -263,13 +286,19 @@ function setup(
     isPalette: (value: unknown) => typeof value === "string",
     loadPersonalization: async () => {
       await options.remoteGate;
+      if (loadFailures > 0) {
+        loadFailures -= 1;
+        throw new Error("server starting");
+      }
       return options.remote ?? remotePersonalization("de");
     },
     migrateAppearanceMenuDefault: (value: unknown) => value,
     migrateShippedSidebarNavDefault: (value: unknown) => value,
     sanitizeCustomization,
-    savePersonalization: (data: SavedPayload) => {
+    PersonalizationRejectedError,
+    savePersonalization: (data: SavedPayload, sendOption?: unknown) => {
       saves.push(data);
+      sendOptions.push(sendOption);
       return options.saveGate?.() ?? Promise.resolve();
     },
     setPalette: (next: string) => {
@@ -308,6 +337,12 @@ function setup(
       useLocalePreference: () => preference,
     },
     "../greeting": greeting,
+    "../unsent-personalization": unsent,
+    "@/lib/account-transition": {
+      BROWSER_ACCOUNT_KEY: "account",
+      accountTransitionPending: () => false,
+      sameBrowserAccount: () => !options.switched?.(),
+    },
     "../personalization-hydrated": { markPersonalizationHydrated: () => {} },
     "@/features/holiday/holiday-store": { useHolidayStore: holidayStore },
     "@/features/settings/lib/color-themes": {
@@ -325,6 +360,8 @@ function setup(
     localeCalls,
     releaseLocale,
     runTimers,
+    closePage,
+    sendOptions,
     saves,
     customization: () => customization,
     profile: () => profile,
@@ -1098,5 +1135,169 @@ test("a holiday palette change uploads its restore target with it", async () => 
     version: 7,
     appearance: { palette: "candy-cane", restorePalette: "matcha" },
   });
+  app.host.unmount();
+});
+
+const HUB_ON = [{ id: "hub", pinned: true }];
+const HUB_OFF = [{ id: "hub", pinned: false }];
+const nav = (value: unknown) => sanitizeCustomization({ sidebarNav: value }).sidebarNav;
+
+function hubOffRemote(extra: Record<string, unknown> = {}) {
+  const remote = remotePersonalization("auto");
+  return {
+    ...remote,
+    version: 7,
+    greetingCustomSaved: true,
+    appearance: { ...remote.appearance, customization: { sidebarNav: HUB_OFF, ...extra } },
+  };
+}
+
+async function start(options: Parameters<typeof setup>[1] = {}) {
+  const app = setup("stalled", {
+    localCustomization: { sidebarNav: HUB_OFF },
+    remote: hubOffRemote(),
+    ...options,
+  });
+  app.render();
+  await settle();
+  app.render();
+  return app;
+}
+
+test("an edit the server never got survives a restart, other newer server values still win", async () => {
+  const storage = new Map<string, string>();
+  const first = await start({ storage });
+  first.edit({ sidebarNav: HUB_ON });
+  first.render();
+  first.host.unmount();
+
+  const second = await start({
+    storage,
+    localCustomization: { sidebarNav: HUB_ON, uiFont: "Arial" },
+    remote: hubOffRemote({ uiFont: "Georgia" }),
+  });
+  assert.deepEqual(second.customization().sidebarNav, nav(HUB_ON));
+  assert.equal(second.customization().uiFont, "Georgia");
+  second.runTimers();
+  await settle();
+  assert.equal(second.saves.length, 1);
+  assert.deepEqual(second.saves[0].appearance.customization.sidebarNav, nav(HUB_ON));
+  assert.equal(storage.has(unsent.UNSENT_PERSONALIZATION_KEY), false);
+  second.host.unmount();
+});
+
+test("once an edit is saved, the next start takes the server's copy again", async () => {
+  const storage = new Map<string, string>();
+  const first = await start({ storage });
+  first.edit({ sidebarNav: HUB_ON });
+  first.render();
+  first.runTimers();
+  await settle();
+  first.host.unmount();
+
+  const second = await start({ storage, localCustomization: { sidebarNav: HUB_ON } });
+  assert.deepEqual(second.customization().sidebarNav, nav(HUB_OFF));
+  second.host.unmount();
+});
+
+test("closing the page sends a waiting edit at once", async () => {
+  const app = await start();
+  app.runTimers();
+  app.closePage();
+  assert.equal(app.saves.length, 0, "nothing to send");
+
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  app.closePage();
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.sendOptions, [{ keepalive: true }]);
+  app.host.unmount();
+});
+
+test("a failed save is tried again without another edit", async () => {
+  let fail = true;
+  const app = await start({
+    saveGate: () => (fail ? Promise.reject(new Error("offline")) : Promise.resolve()),
+  });
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  app.runTimers();
+  await settle();
+  fail = false;
+  app.runTimers();
+  await settle();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1].appearance.customization.sidebarNav, nav(HUB_ON));
+  app.host.unmount();
+});
+
+test("a save the server rejects is not repeated, now or on the next start", async () => {
+  const storage = new Map<string, string>();
+  const app = await start({
+    storage,
+    saveGate: () => Promise.reject(new PersonalizationRejectedError("too large")),
+  });
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  app.runTimers();
+  await settle();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+  assert.equal(storage.has(unsent.UNSENT_PERSONALIZATION_KEY), false);
+  app.host.unmount();
+});
+
+test("a load that fails is tried again, and keeps an edit made meanwhile", async () => {
+  const app = await start({ loadFailures: 2 });
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  for (let i = 0; i < 2; i++) {
+    app.runTimers();
+    await settle();
+  }
+  app.render();
+  assert.deepEqual(app.customization().sidebarNav, nav(HUB_ON));
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0].appearance.customization.sidebarNav, nav(HUB_ON));
+  app.host.unmount();
+});
+
+test("undoing an edit while its save is under way sends the undo", async () => {
+  let release = () => {};
+  const app = await start({
+    saveGate: () => new Promise<void>((resolve) => { release = resolve; }),
+  });
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  app.runTimers();
+  app.edit({ sidebarNav: HUB_OFF });
+  app.render();
+  app.runTimers();
+  release();
+  await settle();
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1].appearance.customization.sidebarNav, nav(HUB_OFF));
+  app.host.unmount();
+});
+
+test("after an account switch nothing from the previous account is sent or remembered", async () => {
+  const storage = new Map<string, string>();
+  let switched = false;
+  const app = await start({ storage, switched: () => switched });
+  app.edit({ sidebarNav: HUB_ON });
+  app.render();
+  storage.clear();
+  switched = true;
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.closePage();
+  app.runTimers();
+  assert.equal(app.saves.length, 0);
+  assert.equal(storage.size, 0);
   app.host.unmount();
 });
