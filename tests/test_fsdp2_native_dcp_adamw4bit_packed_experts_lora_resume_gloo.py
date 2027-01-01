@@ -182,7 +182,7 @@ def _diff(tmp_path, kind):
     return out
 
 
-_LAST_BIT = 1e-7  # a step moves a weight by up to 1e-3
+_LAST_BIT = 1e-7
 _CPU_FSDP2 = pytest.mark.skipif(
     tuple(int(x) for x in __import__("torch").__version__.split("+")[0].split(".")[:2]) < (2, 7),
     reason = "torch < 2.7: CPU FSDP2 all-gather fails ('Stream' object has no attribute 'record_event')",
@@ -204,7 +204,6 @@ def test_dcp_adamw4bit_resume_matches_uninterrupted(tmp_path, kind, packed):
     assert narrow, ref[0]["four_bit"]
     assert all(r["four_bit"] == ref[0]["four_bit"] for r in ref + res)
     if packed == "full":
-        # Dense moments plus block scales: resume is exact, up to the last bit of another process.
         assert all(v[1] <= _LAST_BIT for v in diffs.values()), diffs
         for r0, r1 in zip(ref, res):
             for step in ("4", "5", "6"):

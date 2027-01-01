@@ -321,7 +321,7 @@ def test_towers_are_found_beside_the_language_model():
     }
     for arch, names in expected.items():
         if importlib.util.find_spec(f"transformers.models.{arch}") is None:
-            continue  # an older transformers
+            continue
         parts = ppn._find_parts(tiny.build(arch, lora = False))
         assert {name for _, name, _ in parts.towers} == names, (arch, parts.towers)
         assert type(parts.decoder).__name__.endswith("TextModel"), type(parts.decoder)

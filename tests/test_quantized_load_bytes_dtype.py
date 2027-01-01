@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The size estimate of a whole 4-bit load counts dense weights in the dtype that the load gives them."""
-
 import importlib.metadata
 import types
 
@@ -32,7 +30,6 @@ def _estimates(folder, **kwargs):
         (torch.float32, None, 4),
         (torch.bfloat16, torch.float32, 2),
         (None, torch.bfloat16, 2),
-        # Only Transformers 5 loads in the dtype of the config when none is asked for.
         (None, torch.float32, 4 if V5 else 2),
         (None, None, 2),
     ],

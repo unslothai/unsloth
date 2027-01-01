@@ -1599,8 +1599,7 @@ register_shard_context("bnb_qlora", _qlora_context)
 
 
 def _share_kv_between_layers(module):
-    """Gemma 4 with Transformers 5.5: each layer writes its keys and values into one dict for later layers.
-    FSDP copies a plain dict and ties gradients of the other layers to its tensors: a checkpointed layer then stops."""
+    """Wrap Gemma 4's shared KV dict: FSDP copies a plain dict, and a checkpointed layer then stops getting gradients."""
     if getattr(module, "_unsloth_fsdp2_shared_kv", False):
         return
     try:

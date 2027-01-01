@@ -78,7 +78,7 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
         settle(layer, kwargs, hidden_states)
 
     monkeypatch.setattr(B, "_settle_mask_flags", settle_and_note)
-    # A copy of this module that an earlier test loaded by path may have wrapped the attention already.
+    # An earlier test's copy of this module may have wrapped the attention already.
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     router = ALL_ATTENTION_FUNCTIONS["sdpa"]

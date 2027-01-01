@@ -23,7 +23,6 @@ WORLD = 2
 
 
 def _load(name):
-    """From the package, as in a real run: its functions import their neighbours."""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     return importlib.import_module(f"unsloth.models.{name}")
 

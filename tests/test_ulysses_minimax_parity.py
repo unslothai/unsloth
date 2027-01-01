@@ -405,7 +405,6 @@ def _model_worker(rank, world, kind, cp_size, lora, control, model_kwargs):
         dist.all_reduce(grad)
         param.grad = grad
         if not ref_grad.any():
-            # Two halves that cancel in one process may leave their last bit here.
             assert grad.abs().max() < 1e-15, f"{name}: zero in the reference, nonzero under CP"
         torch.testing.assert_close(grad, ref_grad, **TOL, msg = lambda m: f"{name}: {m}")
 

@@ -11,7 +11,6 @@ from real_accelerator import has_real_cuda
 
 
 def _load(name):
-    """In a worker process, from the package as in a real run: its functions import their neighbours."""
     os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
     return importlib.import_module(f"unsloth.models.{name}")
 
@@ -471,7 +470,7 @@ def _case_dcp_bnb(rank, world_size, m):
     # What accelerate's save_fsdp_model / load_fsdp_model ask for on an adapter checkpoint.
     options = StateDictOptions(full_state_dict = True, cpu_offload = True, ignore_frozen_params = True)
     out = {}
-    # Importing Unsloth has made the repair already: first as it is without it.
+    # Unwrap Unsloth's import-time repair, so the "before" call runs without it.
     places = [(bnb.nn.Linear4bit, "_save_to_state_dict")]
     places += [(dcp, name) for name in m._DCP_FUNCTIONS if hasattr(dcp, name)]
     for owner, name in places:

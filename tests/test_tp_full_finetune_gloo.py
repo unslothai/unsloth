@@ -205,7 +205,6 @@ def _case_qat(
 
     hidden = 32
     if kind == "int4":
-        # Older torchao always takes groups of 128, which a small layer does not hold.
         probe = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False))
         quantize_(probe, QATConfig(_qat_config(kind), step = "prepare"))
         hidden = 256 if probe[0].weight_fake_quantizer.config.group_size == 128 else 32

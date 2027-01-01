@@ -6895,7 +6895,7 @@ _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtra
 def fix_transformers_voxtral_realtime_inplace_audio_add():
     """`inputs_embeds += audio_embeds` raises on a leaf requiring grad (#3013, transformers <= 5.19)."""
     module = sys.modules.get(_VOXTRAL_REALTIME_MODULE)
-    # Older versions (5.5) have no inner model: the sum is in the class with the head.
+    # Transformers 5.5 has no inner model; its sum is in the class with the head.
     for name in ("VoxtralRealtimeModel", "VoxtralRealtimeForConditionalGeneration"):
         _fix_inplace_audio_add(getattr(module, name, None))
 

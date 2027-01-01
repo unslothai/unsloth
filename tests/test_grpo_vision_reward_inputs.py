@@ -100,7 +100,7 @@ def _real_trainer(reward_funcs):
     from trl.trainer import grpo_trainer as trl_grpo
     from unsloth.models import rl_replacements
 
-    # From TRL's file: an earlier test may have put our trainer, from a generated file, in TRL's place.
+    # Read TRL's own file: an earlier test may have put our generated trainer in its place.
     with open(trl_grpo.__file__, encoding = "utf-8") as fh:
         text = fh.read()
     trainer_class = next(
@@ -346,7 +346,7 @@ def test_rewards_in_a_real_run(worker):
     done = subprocess.run(
         command + [os.path.join(REPO_ROOT, "tests", worker)],
         cwd = REPO_ROOT,
-        env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"},  # keeps TRL as it is
+        env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_ALLOW_CPU"},
         capture_output = True,
         text = True,
         timeout = 900,

@@ -62,7 +62,7 @@ class Swap:
 
 
 def _class_old_peft_imports():
-    """PEFT 0.18 imports a class that torchao 0.18 no longer has; Unsloth's import repairs that, this worker has no Unsloth."""
+    """PEFT 0.18 imports a class torchao 0.18 dropped; Unsloth's import repairs it, and this worker never imports Unsloth."""
     try:
         import torchao.quantization as quantization
     except ImportError:

@@ -99,7 +99,6 @@ def train(mode, folder):
     )
     refs = {f"parameter {n}": weakref.ref(p) for n, p in model.named_parameters()}
     refs.update({f"buffer {n}": weakref.ref(b) for n, b in model.named_buffers()})
-    # With Transformers 5.5 the rotary function is one module of `kernels` for the whole process.
     shared = "_create_func_module.<locals>.Func"
     own = ((n, m) for n, m in model.named_modules() if type(m).__qualname__ != shared)
     refs.update({f"module {n or 'model'}": weakref.ref(m) for n, m in own})

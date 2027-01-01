@@ -396,7 +396,6 @@ def _oracle(experts, hidden, index, weights, ids, rslora):
                     A, B = factors[name][u]
                     r = A.shape[1]
                     scale = ALPHAS[u] / (r**0.5 if rslora else r)
-                    # PEFT 0.18 reads a stack's two dimensions the other way round.
                     delta = scale * B[e] @ A[e]
                     W = W + (delta.t() if experts.transposed else delta)
                 return x @ W.t()

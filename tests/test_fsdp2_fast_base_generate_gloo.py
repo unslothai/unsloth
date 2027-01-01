@@ -224,7 +224,7 @@ def test_auto_synced_gpus_forces_dynamic_cache_on_fsdp_multi_rank(monkeypatch):
 @pytest.mark.parametrize("shared_kv", [0, 2])
 def test_fast_base_model_fsdp2_generate_and_train_backward(tmp_path, shared_kv):
     worker = _WORKER
-    if shared_kv:  # as Gemma 4 E2B: the last layers read the keys and values of earlier ones
+    if shared_kv:
         import transformers
         if not hasattr(transformers, "Gemma4Config"):
             pytest.skip("this transformers has no Gemma 4")

@@ -121,7 +121,7 @@ def nvfp4_tensors(w):
             **{k: v for k, v in _FP4.items() if v is not None and k not in ("observer_kwargs",)}
         ),
     )
-    if hasattr(NVFP4PackedCompressor, "compress_weight"):  # compressed-tensors 0.14
+    if hasattr(NVFP4PackedCompressor, "compress_weight"):
         args = scheme.weights.model_copy(update = {"scale_dtype": torch.float8_e4m3fn})
         out = NVFP4PackedCompressor().compress_weight(w, scale, global_scale, args)
     else:

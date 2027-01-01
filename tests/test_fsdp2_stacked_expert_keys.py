@@ -222,7 +222,7 @@ def test_every_stacked_expert_rows_match_the_full_load(name):
     except Exception:
         if name != "NemotronHConfig":
             raise
-        settings["layers_block_type"] = ["moe", "attention"]  # Transformers 5.5's name of the layer
+        settings["layers_block_type"] = ["moe", "attention"]
         config = getattr(transformers, name)(**settings)
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config, torch_dtype = torch.float32)

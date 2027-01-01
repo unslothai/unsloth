@@ -105,7 +105,6 @@ def patch_trl_row_tools():
     if original is _maybe_apply_chat_template:
         return
     _ORIGINAL["maybe_apply_chat_template"] = original
-    # TRL before 0.24 ignores a row's `chat_template_kwargs`.
     try:
         source = inspect.getsource(data_utils.apply_chat_template)
     except (AttributeError, OSError, TypeError):

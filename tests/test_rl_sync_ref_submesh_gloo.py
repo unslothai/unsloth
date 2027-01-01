@@ -148,8 +148,6 @@ def _worker(rank, world, port, out, case, root):
         if case == "callbacks":
             # Import before the stub `unsloth` package: TRL probes find_spec("unsloth").
             import trl.import_utils as trl_imports
-
-            # TRL 0.23 stores what Transformers answers; Transformers 5 answers with a pair. Unsloth repairs that too.
             for name, value in list(vars(trl_imports).items()):
                 if name.endswith("_available") and isinstance(value, tuple):
                     setattr(trl_imports, name, value[0])

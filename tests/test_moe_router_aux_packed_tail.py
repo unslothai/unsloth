@@ -174,7 +174,6 @@ def test_kill_switch_keeps_previous_behavior(restore_globals, monkeypatch):
     batch = _packed(_TAIL)
     out, _ = _run(model, batch)
     ref, _ = _reference(model, batch)
-    # The limits of the equal case: Transformers 5.5 takes the softmax twice, so the padding moves the loss less.
     assert not torch.allclose(out.aux_loss, ref, rtol = 1e-6, atol = 1e-7)
 
 

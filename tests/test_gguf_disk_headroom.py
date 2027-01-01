@@ -28,7 +28,7 @@ def save_mod():
 
 
 def _sized_file(path, size):
-    """A file of `size` bytes without data. On Windows `truncate` writes them all as zeros."""
+    """A sparse file of `size` bytes; on Windows `truncate` would write them as zeros."""
     with open(path, "wb") as fh:
         if os.name != "nt":
             fh.truncate(size)

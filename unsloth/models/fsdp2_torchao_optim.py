@@ -106,8 +106,7 @@ def _key_dtensor_by_local_class():
 
 
 def keep_state_dtype(optimizer):
-    """torch casts loaded moments to the weight's dtype. Older torchao moments ignore that and stay float32, but the
-    layout of their DTensor then says bf16, and the compiled step stops on the mixed dtypes."""
+    """Make a loaded DTensor's spec match its local dtype: older torchao keeps float32 moments under a bf16 spec, which breaks the compiled step."""
     from torch.distributed.tensor import DTensor
     for entry in optimizer.state.values():
         for key, value in entry.items():

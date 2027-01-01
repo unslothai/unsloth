@@ -213,7 +213,7 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
         extra["TEST_DTYPE"] = "float64"
     packs = family in ("gemma4", "muse_spark", *MOE)
     aux = not packs and mode == "padding_free"
-    # One process of Muse Spark with AVX2 instead of AVX-512: the fourth loss moves 9e-5, the weights 14%.
+    # Muse Spark on AVX2 rather than AVX-512: the fourth loss moves 9e-5, the weights 14%.
     muse = family == "muse_spark"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)

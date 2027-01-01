@@ -207,7 +207,6 @@ def _cp_groups(world, size):
 
 
 def _layer_heads(text):
-    """(key / value heads, head size) of each layer, also before Transformers had `per_layer_config`."""
     layers = getattr(text, "per_layer_config", None)
     if layers:
         return [(layer.num_key_value_heads, layer.head_dim) for layer in layers]

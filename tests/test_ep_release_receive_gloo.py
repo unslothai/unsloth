@@ -76,7 +76,6 @@ def _run(rank, device, skew):
 
     model = _tiny_moe(device)
     torch.manual_seed(1)
-    # PEFT 0.18 takes the experts of a stack only by name.
     experts = {}
     if Version(peft.__version__) < Version("0.19"):
         experts = dict(target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"])
