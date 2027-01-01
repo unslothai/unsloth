@@ -1990,6 +1990,105 @@ def test_pp_replica_restores_detached_layers_with_the_live_adapter_state():
     assert "_apply_adapter_state(module, adapters)" in inspect.getsource(pp_env.gather_replica)
 
 
+@pytest.mark.parametrize("second", ["same", "without"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"modules_to_save": ["embed_tokens"]},
+        {"trainable_token_indices": {"embed_tokens": [1, 2, 3]}},
+        {},
+    ],
+    ids = ["modules_to_save", "trainable_token_indices", "lora"],
+)
+def test_pp_stage_follows_the_adapters_of_the_last_one(extra, second):
+    import copy
+
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models import pp_env
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(16, 8)
+            self.proj = torch.nn.Linear(8, 8)
+
+        def forward(self, ids):
+            return self.proj(self.embed_tokens(ids))
+
+        def get_input_embeddings(self):
+            return self.embed_tokens
+
+    lora = dict(r = 2, target_modules = ["proj"])
+    driver = get_peft_model(Model(), LoraConfig(**lora, **extra))
+    driver.add_adapter("ref", LoraConfig(**lora, **(extra if second == "same" else {})))
+    with torch.no_grad():
+        for name, p in driver.named_parameters():
+            if "default" in name or "ref" in name:
+                p.add_(torch.randn_like(p))
+    driver.set_adapter("default")
+    stage, ids = copy.deepcopy(driver), torch.arange(8)[None]
+    grads = {n: p.requires_grad for n, p in stage.named_parameters()}
+
+    def follows():
+        state = pp_env._adapter_state(
+            driver.base_model.model.proj
+        )  # the last stage has no embeddings
+        pp_env._apply_adapter_state(stage, state)
+        assert torch.equal(stage(ids), driver(ids))
+        assert pp_env._adapter_state(driver) == state
+        return stage(ids)
+
+    policy = follows()
+    with driver.disable_adapter():
+        assert not torch.equal(follows(), policy)
+    assert torch.equal(follows(), policy)
+    driver.set_adapter("ref")
+    assert not torch.equal(follows(), policy)
+    driver.set_adapter("default")
+    assert torch.equal(follows(), policy)
+    assert {n: p.requires_grad for n, p in stage.named_parameters()} == grads
+
+
+def test_pp_stages_leave_the_reference_pass_when_a_step_fails():
+    import contextlib
+    import copy
+    from types import SimpleNamespace
+
+    from peft import LoraConfig, get_peft_model
+
+    from unsloth.models import pp_driver, pp_env
+
+    def rank(model, is_driver):
+        driver = object.__new__(pp_driver.PipelineDriver)
+        driver.__dict__.update(
+            model = model, is_driver = is_driver, active = False, broken = None, records = {}, driver_rank = 1
+        )
+        driver.stage, driver.trainer = SimpleNamespace(replica = None), lambda: None
+        driver._as_one_process = contextlib.nullcontext
+        return driver
+
+    model = get_peft_model(
+        torch.nn.Sequential(torch.nn.Embedding(4, 4), torch.nn.Linear(4, 4)),
+        LoraConfig(r = 2, target_modules = ["1"], modules_to_save = ["0"]),
+    )
+    last, first = rank(model, True), rank(copy.deepcopy(model), False)
+    told = []
+    last._tell, first._tell = told.append, lambda message: told[0]
+
+    def step():
+        with model.disable_adapter():
+            pp_env._apply_adapter_state(first.model, last._adapters())
+            raise ValueError("bad batch")
+
+    with pytest.raises(ValueError, match = "bad batch"):
+        last.run(step)
+    with pytest.raises(RuntimeError, match = "bad batch"):
+        first.run(None)
+    off = [m for m in first.model.modules() if getattr(m, "disable_adapters", False) is True]
+    assert not off
+
+
 @pytest.mark.parametrize(
     "schedule, microbatches, expect, auto",
     [

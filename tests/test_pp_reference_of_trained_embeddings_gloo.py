@@ -38,3 +38,19 @@ def test_the_reference_keeps_the_old_embeddings(path, tmp_path, kind, peft):
     one = train(str(tmp_path), "one", path, trainer = kind, peft = peft)
     ranks = train(str(tmp_path), "two", path, layout = "pp=2", world = 2, trainer = kind, peft = peft)
     same_training(ranks, one[0])
+
+
+@pytest.mark.parametrize(
+    "peft",
+    [
+        {"modules_to_save": ["embed_tokens"]},
+        {"trainable_token_indices": {"embed_tokens": list(range(5, 60))}},
+    ],
+)
+def test_the_reference_of_an_adapter_trained_before(path, tmp_path, peft):
+    # Newer TRL scores it with a copy of the adapter ("ref"), older TRL with the base model.
+    one = train(str(tmp_path), "one", path, trainer = "dpo", peft = peft, trained = True)
+    ranks = train(
+        str(tmp_path), "two", path, layout = "pp=2", world = 2, trainer = "dpo", peft = peft, trained = True
+    )
+    same_training(ranks, one[0])

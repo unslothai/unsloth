@@ -105,6 +105,12 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **cfg.get("peft", {}), **gc,
     )
+if cfg.get("trained"):  # an adapter from an earlier training
+    noise = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.requires_grad:
+                p.add_(torch.randn(p.shape, generator = noise), alpha = 0.02)
 for name, p in model.named_parameters():
     if any(part in name for part in cfg.get("freeze", ())):
         p.requires_grad_(False)

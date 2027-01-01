@@ -506,33 +506,42 @@ def gather_replica(
 
 def _adapter_state(model):
     try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTunerLayer
     except ImportError:
         return None
+    state = None
     for module in model.modules():
         if isinstance(module, BaseTunerLayer):
-            return bool(module.disable_adapters), module.active_adapter
-    return None
+            state = bool(module.disable_adapters), module.active_adapter
+            # Trained tokens have no active adapter where the model's has none for them: LoRA layers know it.
+            if not isinstance(module, TrainableTokensLayer):
+                break
+    return state
 
 
 def _apply_adapter_state(root, state):
     # PEFT's private fields: enable_adapters / set_adapter also flip requires_grad on the adapters.
     if state is None:
         return
+    from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
     from peft.tuners.tuners_utils import BaseTunerLayer
     from peft.utils.other import AuxiliaryTrainingWrapper
 
     disabled, active = state
     names = [active] if isinstance(active, str) else list(active)
     for module in root.modules():
-        if isinstance(module, BaseTunerLayer):
-            module._disable_adapters = disabled
-            module._active_adapter = active
-        elif isinstance(module, AuxiliaryTrainingWrapper):
-            # modules_to_save and trained tokens: the embeddings of the first stage follow the last one, too.
-            known = module._get_available_adapters()
-            module._disable_adapters = disabled
-            module._active_adapter = [name for name in names if name in known]
+        # modules_to_save and trained tokens: without one of these adapters they are the original module.
+        if isinstance(module, AuxiliaryTrainingWrapper):
+            own = [name for name in names if name in module._adapters]
+        elif isinstance(module, TrainableTokensLayer):
+            own = [name for name in names if name in module.trainable_tokens_delta]
+        elif isinstance(module, BaseTunerLayer):
+            own = active
+        else:
+            continue
+        module._disable_adapters = disabled
+        module._active_adapter = own
 
 
 def _note_trained(stage):
