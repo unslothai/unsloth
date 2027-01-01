@@ -155,6 +155,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_JOIN",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -5727,6 +5728,17 @@ def test_a_12_gb_rtx_40_groups_prompts_of_a_mapped_file(tmp_path, linux, monkeyp
 )
 def test_no_groups_of_a_mapped_file_where_untimed(tmp_path, linux, args, case):
     assert _mapped_groups(tmp_path, *args, **case) == {}
+
+
+def test_a_12_gb_rtx_40_groups_prompts_of_pinned_experts(tmp_path, linux):
+    timed = [*ONE_LONG_CHAT, "--spec-draft-n-max", "1", "--fit-target", "512"]
+    rtx_40 = {"cuda_sm": 89, "link_gbps": 15.76}
+    assert _wide_groups(tmp_path, timed, **rtx_40) == WIDE_GROUPS
+    for more in (["-c", "98304"], ["--fit-target", "1280"], ["--spec-draft-n-max", "2"]):
+        assert _wide_groups(tmp_path, [*timed, *more], **rtx_40) == {}, more
+    for case in ({"table_in_ram": False}, {"link_gbps": 7.88}, {"cuda_sm": 120}):
+        assert _wide_groups(tmp_path, timed, **{**rtx_40, **case}) == {}, case
+    assert _wide_groups(tmp_path, timed, **rtx_40, env = {"LLAMA_KV_LEND": "8192"}) == {}
 
 
 @pytest.mark.parametrize("name", [*WIDE_GROUPS])
