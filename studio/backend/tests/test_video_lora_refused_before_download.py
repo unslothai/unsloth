@@ -282,7 +282,7 @@ def test_other_layers_and_shapes_are_left_to_the_load():
 
 @pytest.mark.parametrize("offline", [False, True])
 def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
-    monkeypatch, tmp_path, offline
+    monkeypatch, tmp_path, offline, healthy_diffusers
 ):
     class _TakenDown(Exception):
         pass

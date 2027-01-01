@@ -61607,6 +61607,8 @@ async def _external_image_generation(
         untrack_current_media_request,
         untrack_current_request,
     )
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     if request is not None:
         untrack_current_request(request.scope)
@@ -61696,6 +61698,7 @@ async def _external_image_generation(
                 detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
             )
 
+    await require_gallery_available("images")
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
@@ -61910,7 +61913,7 @@ async def _external_image_generation(
             records = await asyncio.to_thread(_persist, images)
         except Exception as exc:
             logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+            raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
 
     def _settled(finishing: asyncio.Task) -> None:
@@ -62562,10 +62565,13 @@ async def _generate_diffusion_image_run(
     )
     from core.inference.diffusion_lora import LoraReloadRequiredError
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     backend = get_active_diffusion_engine()
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_adapters, request)
+    await require_gallery_available("images")
     detailer = (
         await asyncio.to_thread(_detailer_settings, backend, request.detailer)
         if request.detailer is not None
@@ -63017,7 +63023,7 @@ async def _generate_diffusion_image_run(
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
         logger.error("diffusion.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 2 if detailer is not None else 1
 
@@ -66506,7 +66512,13 @@ async def _generate_openai_images(
     from core.inference import openai_image_edits
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import LocationUnavailable, save_failure
 
+    want_b64 = body.response_format == "b64_json"
+    if not want_b64:
+        # A link leads to the gallery. Base64 is answered without it.
+        await require_gallery_available("images")
     # Before the loaded check: auto-switch may bring up the requested model.
     await maybe_auto_switch_media_model(
         body.model,
@@ -66665,7 +66677,6 @@ async def _generate_openai_images(
     _served_repo = str(result.get("repo_id") or "")
     api_monitor.relabel(monitor_id, public_model_id(_served_repo) or _served_repo)
     created = int(time.time())
-    want_b64 = body.response_format == "b64_json"
     recipe = {
         **({"engine": result["engine"]} if result.get("engine") else {}),
         "prompt": body.prompt,
@@ -66734,6 +66745,18 @@ async def _generate_openai_images(
         return saves
 
     def _persist() -> list[ImageGenerationData]:
+        try:
+            return _saved()
+        except LocationUnavailable as exc:
+            if not want_b64:
+                raise
+            logger.error("openai_images.persist_failed: %s", exc)
+            return [
+                ImageGenerationData(b64_json = image_gallery.png_b64(image, meta))
+                for image, meta in _gallery_saves()
+            ]
+
+    def _saved() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
         _yield_to_next_render(backend)
         with image_gallery.keep_written_bytes() as written:
@@ -66805,7 +66828,7 @@ async def _generate_openai_images(
             data = await asyncio.to_thread(_persist)
     except Exception as exc:  # noqa: BLE001
         logger.error("openai_images.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 1
 

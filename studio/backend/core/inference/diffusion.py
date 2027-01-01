@@ -6531,6 +6531,59 @@ def _after_load_mode(
     return "compile" if early else None
 
 
+DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
+
+
+def _first_decode_builds(state: Any) -> bool:
+    raw = (os.environ.get(DECODE_AFTER_LOAD_ENV) or "").strip().lower()
+    ctx = getattr(state, "compile_cache_ctx", None)
+    if raw in ("0", "false", "no", "off") or ctx is None or getattr(ctx, "hit", True):
+        return False
+    import torch
+
+    from .diffusion_vae_fused import _has_offload_hook
+    from .rocm_bf16 import is_rocm_torch
+
+    vae = getattr(state.pipe, "vae", None)
+    if is_rocm_torch(torch) or not isinstance(vae, torch.nn.Module) or _has_offload_hook(vae):
+        return False
+    # Stop hooks would make the first picture recompile a compiled decoder.
+    if getattr(vae, "_unsloth_compiled_decode", False):
+        return False
+    if getattr(vae, "_unsloth_decode_blocks_bypassed", False) or not _decoder_blocks(vae):
+        return False
+    # A step cache is tied to the step count; this pass draws two.
+    if getattr(state, "transformer_cache", None) or _on_two_cards(state.pipe):
+        return False
+    return {p.device.type for p in vae.parameters()} == {"cuda"} and not page_read_ahead._busy()
+
+
+def _first_picture_size(state: Any) -> int:
+    """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
+    name = str(getattr(getattr(state, "family", None), "name", "") or "")
+    small = name.startswith("qwen-image-2.1") and getattr(state, "transformer_quant", None)
+    return 512 if small else 1024
+
+
+def _decoder_blocks(vae: Any) -> list:
+    return [
+        m
+        for m in getattr(vae, "decoder", vae).modules()
+        if "Block" in type(m).__name__ or "sample" in type(m).__name__
+    ]
+
+
+@contextmanager
+def _decode_stops(vae: Any, cancel: Any):
+    from .stop_pacing import stop_before_calls
+    def check() -> None:
+        if cancel.is_set():
+            raise StopRequested(DIFFUSION_CANCELLED_MSG)
+
+    with stop_before_calls(_decoder_blocks(vae), check):
+        yield
+
+
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
     """Guesses an RDNA W8A8 build from dense shards, only to start the parity probe early; a miss is harmless."""
     try:
@@ -24503,7 +24556,9 @@ class DiffusionBackend:
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
                         image_stop = te_stop = nullcontext()
-                        if not batch_idle_race.racing():
+                        if batch_idle_race.decoding():
+                            image_stop = _decode_stops(getattr(pipe, "vae", None), cancel)
+                        elif not batch_idle_race.racing():
                             image_stop = image_stop_scope(pipe, cancel)
                             if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
                                 from .diffusion_minimax_h3_image import deferred_te_stop_scope
@@ -24518,7 +24573,9 @@ class DiffusionBackend:
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
-                            return pipe(**chunk_kwargs).images
+                            drawn = pipe(**chunk_kwargs).images
+                            batch_idle_race.picture_decoded()
+                            return drawn
 
                 if state.cache_auto:
                     if pre_guard_toggle is not None:
@@ -25916,7 +25973,9 @@ class DiffusionBackend:
         if transformer is None:
             return True
         compiles = state.after_load == "compile"
-        left = [2 if compiles else 1]
+        decodes = compiles and _first_decode_builds(state)
+        left = [3, "decode"] if decodes else [2 if compiles else 1]
+        side = _first_picture_size(state) if decodes else 1024
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
@@ -25973,12 +26032,14 @@ class DiffusionBackend:
                 blocks = repeated_blocks(transformer) or [transformer]
             restore = bg_compile.stop_between([*blocks, *_encoder_layers(state.pipe)], halt)
             steps, guidance = self._idle_race_defaults(state)
+            if decodes:
+                steps = min(int(steps), 2)
             try:
                 with prompt_cache.fresh_encodes(), bg_compile.quiet_block_errors():
                     self.generate(
                         prompt = RACE_PROMPTS[0],
-                        width = 1024,
-                        height = 1024,
+                        width = side,
+                        height = side,
                         steps = steps,
                         guidance = guidance,
                         seed = 0,
@@ -25999,6 +26060,8 @@ class DiffusionBackend:
                     ) from exc
             finally:
                 restore()
+        if decodes:
+            self.idle_batch_race_release()
         logger.info(
             "diffusion.bg_compile: the first image's %s "
             + (
