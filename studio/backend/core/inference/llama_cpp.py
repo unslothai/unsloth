@@ -16253,12 +16253,12 @@ _MOE_CACHE_SSD_MIN_FREE_RAM_MIB = 10 * 1024
 # 16 GB cards only: bigger cards keep their drafter, which the cache would drop.
 _MOE_CACHE_SSD_CARD_MIB = (14_500, 17 * 1024)
 _MOE_CACHE_SSD_MIN_FREE_CARD_MIB = 13_000
-_MOE_CACHE_SSD_CARD_SMS = (75, 89)  # Tesla T4, RTX 4060 Ti
+_MOE_CACHE_SSD_CARD_SMS = (75, 89)
 # Not 2,048: slower (222 s) and left 64 MiB of the card free.
 _MOE_CACHE_SSD_N_UBATCH = 1024
 # 1 GiB fits the 4 GiB llama.cpp leaves beside the copied experts.
 _MOE_CACHE_SSD_CACHE_RAM_MIB = 1024
-# A prompt of 90,519 tokens left 198 MiB of the card free without it, 290 MiB with it. A fit target of 608 left 206.
+# A 90,519-token prompt left 290 MiB of the card free with this floor, 198 without; a 608 fit target left 206.
 _MOE_CACHE_SSD_GROW_FLOOR_MIB = 288
 _MOE_CACHE_MAP_FIT_ENV = "LLAMA_MOE_CACHE_MAP_FIT"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
@@ -66992,8 +66992,7 @@ class LlamaCppBackend:
                             + int(_fit_load_mode_kwargs["host_only_bytes"] or 0)
                             - int(_ssd_avail) * 1024 * 1024
                             > _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC * _moe_expert_bytes
-                            # With a short context more experts fit on the card and the rest in RAM. That launch keeps
-                            # its drafter, so an RTX 40 starts as before. A Tesla T4 runs no drafter here.
+                            # T4 has no drafter to lose; RTX 40 keeps its drafter unless RAM is short.
                             and (
                                 _moe_switch(_MOE_CACHE_SSD_ENV) == "on"
                                 or self._single_cuda_gpu_sm(_detected_gpus[0][0]) == 75
