@@ -38,7 +38,7 @@ _DOWNLOAD_CLASSES = frozenset(
 )
 _DOWNLOAD_START_S = 120.0
 _WAITING: list = []  # stop events of helpers that wait or watch a child
-_BUILT: set = set()  # (class, dtype, card) whose kernels a download built in this process
+_BUILT: list = []  # jobs whose kernels a download built in this process
 
 
 def enabled() -> bool:
@@ -114,7 +114,7 @@ def maybe_kick(
         if compile_ctx is None or getattr(compile_ctx, "hit", False):
             return False  # a restart's Triton cache already holds the kernels
         job = plan(pipe)
-        if job is None or _built_key(job) in _BUILT:
+        if job is None or _built(job):
             return False
         from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
@@ -233,8 +233,13 @@ def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
     return router.prebuild(getattr(pipe, "vae", None), logger) > 0
 
 
-def _built_key(job: dict) -> tuple:
-    return job.get("name"), job.get("dtype"), job.get("device")
+def _built(job: dict) -> bool:
+    """A loaded decoder's config also names the defaults that its file leaves out."""
+    return any(
+        all(done[k] == job[k] for k in ("name", "dtype", "device"))
+        and all(job["config"].get(k, v) == v for k, v in done["config"].items())
+        for done in list(_BUILT)
+    )
 
 
 def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
@@ -320,7 +325,7 @@ def build_beside_download(
                     return
             if not os.path.exists(marker):
                 return
-            _BUILT.add(_built_key(job))
+            _BUILT.append(job)
             if logger is not None:
                 logger.info(
                     "diffusion.vae_prebuild: %s's kernels ready in %.1f s beside the download",

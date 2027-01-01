@@ -106,6 +106,28 @@ def test_a_load_waits_for_the_running_kernel_only(card, monkeypatch):
     assert card == [1] and attn._PREBUILDS == {}
 
 
+def test_a_caller_that_holds_the_training_lock_is_not_blocked(card, monkeypatch):
+    """A claim on the card ends the helper while the helper asks whether a training runs."""
+    monkeypatch.setattr(gemm, "_EARLY_PREWARM", {})
+    lock, asked = threading.Lock(), threading.Event()
+
+    def downloading():
+        asked.set()
+        with lock:
+            return True
+
+    with lock:
+        attn.prebuild_beside_download(0, "ZImageTransformer2DModel", downloading)
+        helper = attn._PREBUILDS[0][0]
+        assert asked.wait(10)
+        ending = threading.Thread(target = gemm.join_early_probe_prewarm, daemon = True)
+        ending.start()
+        ending.join(5)
+        assert not ending.is_alive()
+    helper.join(10)
+    assert card == []
+
+
 @pytest.mark.parametrize("off", ["family", "switch", "kernel", "radeon", "other kernel"])
 def test_where_it_starts_no_helper(card, monkeypatch, off):
     model = "ZImageTransformer2DModel"

@@ -74,7 +74,7 @@ def card(monkeypatch, tmp_path):
 
     monkeypatch.setattr(prebuild, "_spawn", spawn)
     monkeypatch.setattr(prebuild, "_LIVE", {})
-    monkeypatch.setattr(prebuild, "_BUILT", set())
+    monkeypatch.setattr(prebuild, "_BUILT", [])
     yield types.SimpleNamespace(
         hub = tmp_path / "hub", marker = marker, free = free, jobs = jobs, child = child, started = started
     )
@@ -170,14 +170,15 @@ def test_a_finished_child_is_not_repeated_after_the_load(card, monkeypatch):
     card.marker.write_text("x")
     card.child.alive = False
     _settled()
-    assert ("AutoencoderKLFlux2", "bfloat16", 0) in prebuild._BUILT
-    monkeypatch.setattr(
-        prebuild,
-        "plan",
-        lambda pipe: {"name": "AutoencoderKLFlux2", "dtype": "bfloat16", "device": 0},
-    )
-    assert not prebuild.maybe_kick(object(), types.SimpleNamespace(hit = False))
+    loaded = {**card.jobs[0], "config": {**card.jobs[0]["config"], "layers_per_block": 2}}
+    monkeypatch.setattr(prebuild, "plan", lambda pipe: dict(loaded))
+    missed = types.SimpleNamespace(hit = False)
+    assert not prebuild.maybe_kick(object(), missed)
     assert len(card.jobs) == 1
+    # the same class in another size still gets its own child
+    loaded["config"] = {**loaded["config"], "block_out_channels": [96, 192, 384, 384]}
+    assert prebuild.maybe_kick(object(), missed)
+    assert len(card.jobs) == 2
 
 
 def _backend_start(

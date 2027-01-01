@@ -2091,6 +2091,7 @@ CUDA_PREBUILD_HEAD_DIMS: dict = {
 _PREBUILD_START_S = 120.0
 _PREBUILDS: dict = {}  # card -> (thread, stop)
 _PREBUILD_LOCK = threading.Lock()
+_PREBUILD_BUILDING = threading.RLock()  # held only while a kernel is built
 
 
 def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
@@ -2129,9 +2130,12 @@ def prebuild_beside_download(index: int, transformer_class: Any, downloading: Ca
             done, t0 = 0, time.perf_counter()
             with torch.cuda.device(index):
                 for build in _cuda_builds(index, head_dim, transformer_class in SINK_DITS):
-                    if stop.is_set() or not downloading():
+                    if not downloading():
                         break
-                    build()
+                    with _PREBUILD_BUILDING:
+                        if stop.is_set():
+                            break
+                        build()
                     done += 1
             logger.info(
                 "diffusion.int8_attention: %d kernel set(s) ready in %.1f s beside the download",
@@ -2141,10 +2145,9 @@ def prebuild_beside_download(index: int, transformer_class: Any, downloading: Ca
         except Exception as exc:  # noqa: BLE001 - the check builds what is missing and judges it
             logger.debug("diffusion.int8_attention: nothing built beside the download: %r", exc)
 
-    end_prebuild(index)
     with _PREBUILD_LOCK:
         if index in _PREBUILDS:
-            return False
+            _PREBUILDS.pop(index)[1].set()
         thread = threading.Thread(target = run, name = "unsloth-int8-attention-early", daemon = True)
         thread.start()
         _PREBUILDS[index] = (thread, stop)
@@ -2158,13 +2161,15 @@ def prebuild_running(index: int) -> bool:
 
 
 def end_prebuild(index: Optional[int] = None) -> None:
-    """The kernel being built is finished, the rest is left to the check."""
+    """The kernel being built is finished, the rest is left to the check. Never joins the helper: its
+    ``downloading()`` takes the training and chat locks, which the caller may hold."""
+    if _thread_compiling():
+        return
     with _PREBUILD_LOCK:
-        held = [_PREBUILDS.pop(i) for i in list(_PREBUILDS) if index is None or i == index]
-    for _thread, stop in held:
-        stop.set()
-    for thread, _stop in held:
-        thread.join()
+        for i in [i for i in _PREBUILDS if index is None or i == index]:
+            _PREBUILDS.pop(i)[1].set()
+    with _PREBUILD_BUILDING:
+        pass
 
 
 def _check(
