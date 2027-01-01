@@ -70,3 +70,26 @@ export function residentModelMatchesPick(
   }
   return residentModelIdMatches(status.active_model, pick.id, pick.loadPath);
 }
+
+export function pickIsLoaded(
+  status: ResidentModelStatus | undefined,
+  loaded: readonly { id: string; quant?: string | null; checkpoint?: string }[],
+  pick: ModelPickNames,
+): boolean {
+  const names = [pick, { ...pick, loadPath: null }];
+  return names.some(
+    (name) =>
+      (status !== undefined && residentModelMatchesPick(status, name)) ||
+      loaded.some((m) => {
+        const running = m.checkpoint ?? m.id;
+        return (
+          modelIdsMatch(
+            withoutNamedQuant(running, m.quant),
+            name.loadPath ?? name.id,
+          ) &&
+          // The quant of a model that was just found is still being read.
+          (m.quant === undefined || variantMatchesPick(m.quant, name))
+        );
+      }),
+  );
+}
