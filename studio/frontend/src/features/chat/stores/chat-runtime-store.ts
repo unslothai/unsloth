@@ -3895,6 +3895,7 @@ type ChatRuntimeStore = {
       migrateOwnedGlobalQwenDefaults?: boolean;
       fromPreset?: boolean;
       pinsSampling?: boolean;
+      fromPresetSave?: boolean;
     },
   ) => void;
   setCustomPresets: (presets: Preset[]) => void;
@@ -4522,13 +4523,21 @@ function presetPickForgetsKeys(params: InferenceParams): (keyof PresetOwnedParam
   return keys.filter((key) => !(chatOwnsSampling && isThreadScopedParamKey(key)));
 }
 
-function persistPresetDefaults(params: InferenceParams): PersistedInferenceParams {
+function persistPresetDefaults(
+  params: InferenceParams,
+  fromPresetSave = false,
+): PersistedInferenceParams {
   const chatOwnsSampling = threadCapturesSampling();
   const owned = getPresetOwnedParams(params) as Record<string, unknown>;
+  // An explicit preset save is a global act: its prompt must reach the global
+  // defaults new chats read, even while a thread owns its own copy. Sampling
+  // stays thread-owned unless the thread has none.
+  const ownedByThreadOnly = (key: string): boolean =>
+    chatOwnsSampling &&
+    isThreadScopedParamKey(key) &&
+    !(fromPresetSave && (key === "systemPrompt" || key === "systemVariables"));
   const defaults = Object.fromEntries(
-    Object.entries(owned).filter(
-      ([key]) => !(chatOwnsSampling && isThreadScopedParamKey(key)),
-    ),
+    Object.entries(owned).filter(([key]) => !ownedByThreadOnly(key)),
   ) as PersistedInferenceParams;
   if (hasKeys(defaults)) {
     saveSettingsPatch({ inferenceParams: defaults });
@@ -4727,7 +4736,7 @@ function persistParamEdit(
   paramsByModel: Record<string, PersistedInferenceParams> | null,
   modelId: string | undefined,
   derived: boolean,
-  preset?: { values: InferenceParams; pinsSampling: boolean },
+  preset?: { values: InferenceParams; pinsSampling: boolean; fromPresetSave?: boolean },
 ): void {
   if (!hasKeys(changedParams) && !preset) return;
   // Changed keys only: the server merges per key; others would overwrite another tab's.
@@ -4748,7 +4757,9 @@ function persistParamEdit(
       mergePatch(preHydrationPatch, patch);
     }
   }
-  const defaults = preset ? persistPresetDefaults(preset.values) : undefined;
+  const defaults = preset
+    ? persistPresetDefaults(preset.values, preset.fromPresetSave === true)
+    : undefined;
   // Derived values can be tab-specific, so they are not broadcast.
   if (derived && !defaults) return;
   const shared = defaults ?? changedParams;
@@ -6433,7 +6444,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           checkpointChanged || fromPreset ? null : paramsByModel,
           editedModel,
           fromModelDefaults || options?.fromThinkingMode === true,
-          fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
+          fromPreset
+            ? {
+                values: nextParams,
+                pinsSampling: options?.pinsSampling === true,
+                fromPresetSave: options?.fromPresetSave === true,
+              }
+            : undefined,
         );
         noteThreadScopedDefaults(sharedParams);
       } else if (fromModelDefaults && !state.settingsHydrated) {
