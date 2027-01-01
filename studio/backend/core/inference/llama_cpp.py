@@ -57560,6 +57560,8 @@ class LlamaCppBackend:
                             _draft_graph_gate["on"]
                             # A context set by hand starts as before.
                             and not explicit_ctx
+                            # Nor does it choose between two cards, which are planned one by one.
+                            and _one_card_plan is None
                             and _x86_64_linux()
                             and not _is_wsl()
                             # With a second card the longer context would move the model to another one.
@@ -65765,6 +65767,7 @@ class LlamaCppBackend:
                         and self._n_layers == 30
                         and self._n_experts == 128
                         and len(gpus) == 1
+                        and _one_card_plan is None
                         and _x86_64_linux()
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"

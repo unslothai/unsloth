@@ -97,6 +97,8 @@ UNCHANGED = {
     "ink_win": ("cuda-win|inkling2_mini_q4kxl_dspark|v24|g3", {}),
     "nemo_win": ("cuda-win|nemochonk_95b_a7b_q4kxl|v32|g5", {}),
     "small": ("cuda-linux|inkling2_mini_q4kxl_dspark|v16", {}),
+    # Each card is planned alone there, and the longer context of one would win over the other.
+    "two_cards": ("cuda-linux|muse_glimmer_q4kxl|v24|g4", H.PROFILES["rtx4090+rtx3090"]),
 }
 
 
