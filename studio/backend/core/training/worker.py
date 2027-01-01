@@ -2695,7 +2695,7 @@ def _adapt_for_mlx_vlm(
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []

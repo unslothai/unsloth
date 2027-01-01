@@ -49,6 +49,10 @@ PARTS = {
     "image": lambda i: {"type": "image", "image": _uri(i)},
     "input_image": lambda i: {"type": "input_image", "image_url": _uri(i)},
     "bytes": lambda i: {"type": "image", "image": {"bytes": _png(i), "path": None}},
+    "input_image_with_image": lambda i: {"type": "input_image", "image": _uri(i)},
+    "image_url_with_image": lambda i: {"type": "image_url", "image": _uri(i), "image_url": None},
+    "empty_image": lambda i: {"type": "image", "image": "", "image_url": {"url": _uri(i)}},
+    "source": lambda i: {"type": "image", "image": {"source": _uri(i)}},
 }
 
 
@@ -94,10 +98,12 @@ def test_a_tool_call_without_content_has_no_parts():
     assert turn["content"] == [] and turn["tool_calls"] == [call]
 
 
-def test_the_mac_trainer_gets_the_pictures_beside_the_turns():
+@pytest.mark.parametrize("column", ["messages", "conversations"])
+def test_the_mac_trainer_gets_the_pictures_beside_the_turns(column):
     from core.training.worker import _adapt_for_mlx_vlm
 
-    rows = Dataset.from_list([_row(0, PARTS["image_url"](7)), _row(1)])
+    rows = [_row(0, PARTS["image_url"](7)), _row(1)]
+    rows = Dataset.from_list([{column: row["messages"]} for row in rows])
     pictured, plain = _adapt_for_mlx_vlm(_format(rows)["dataset"])
     assert pictured["images"] == _uri(7)
     assert {"type": "image"} in pictured["messages"][0]["content"]

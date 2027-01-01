@@ -60,7 +60,9 @@ def pictures_as_image_parts(chat):
 
     def renamed(part):
         found = part_media(part)
-        if not found or found[0] != "image" or part.get("image") is not None:
+        if not found or found[0] != "image":
+            return part
+        if part["type"] == "image" and found[1] is part.get("image"):
             return part
         kept = {k: v for k, v in part.items() if k not in _KINDS and k not in _VALUE_KEYS}
         return {**kept, "type": "image", "image": found[1]}
