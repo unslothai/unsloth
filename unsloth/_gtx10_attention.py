@@ -81,6 +81,15 @@ def _one_head(query: Any, key: Any, value: Any, dim: int) -> int:
     return 4 * (query.numel() + key.numel() + 2 * value.numel()) // max(1, query.shape[dim])
 
 
+def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
+    try:
+        return run(torch.float32)
+    except RuntimeError as error:
+        if not fall_back or not is_out_of_memory(error):
+            raise
+    return run(torch.float16)  # after the handler, which keeps the float32 copies alive
+
+
 class _Float32Attention(torch.autograd.Function):
     """Keeps Q, K, V as they came and computes each part again in backward, so no float32 copy waits for it."""
 
@@ -102,21 +111,29 @@ class _Float32Attention(torch.autograd.Function):
         try:
             return (None, None, None, *_backward(ctx, many, inputs, grad))
         except RuntimeError as error:
-            if len(many) >= len(few) or not is_out_of_memory(error):
+            timed = grad.device.index in TIMED_SLOW
+            if (len(many) >= len(few) and not timed) or not is_out_of_memory(error):
                 raise
         torch.cuda.empty_cache()
-        return (None, None, None, *_backward(ctx, few, inputs, grad))
+        grads = float32_if_it_fits(lambda dtype: _backward(ctx, few, inputs, grad, dtype), timed)
+        return (None, None, None, *grads)
 
 
-def _backward(ctx, parts, inputs, grad):
+def _backward(
+    ctx,
+    parts,
+    inputs,
+    grad,
+    dtype = torch.float32,
+):
     dim, needed = ctx.dim, ctx.needs_input_grad[3:]
     grads = [torch.empty_like(t) if want else None for t, want in zip(inputs, needed)]
     for part in parts:
         at = (slice(None),) * dim + (part,)
-        wide = [t[at].detach().float().requires_grad_(w) for t, w in zip(inputs, needed)]
+        wide = [t[at].detach().to(dtype).requires_grad_(w) for t, w in zip(inputs, needed)]
         with torch.enable_grad(), torch.autocast("cuda", enabled = False):
             out = ctx.attend(*wide, part)
-        found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].float())
+        found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].to(dtype))
         for whole, piece in zip([g for g in grads if g is not None], found):
             whole[at] = piece
     return grads
@@ -127,7 +144,11 @@ def _forward(attend, parts, dim, query, key, value):
     with torch.no_grad(), torch.autocast("cuda", enabled = False):
         for part in parts:
             at = (slice(None),) * dim + (part,)
-            piece = attend(query[at].float(), key[at].float(), value[at].float(), part)
+            few = query[at], key[at], value[at]
+            piece = float32_if_it_fits(
+                lambda dtype: attend(*(t.to(dtype) for t in few), part),
+                query.device.index in TIMED_SLOW,
+            )
             if len(parts) == 1:
                 return piece.to(torch.float16)
             if out is None:
@@ -165,17 +186,23 @@ def wrap(stock: Any) -> Any:
         grad = torch.is_grad_enabled()
         if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
             # Computed again, dropout would drop other scores; a trained mask needs its own gradient.
-            if attn_mask is not None and attn_mask.is_floating_point():
-                kwargs["attn_mask"] = attn_mask.float()
+            def whole(dtype):
+                mask = attn_mask
+                if mask is not None and mask.is_floating_point():
+                    mask = mask.to(dtype)
+                q, k, v = query.to(dtype), key.to(dtype), value.to(dtype)
+                return stock(q, k, v, **{**kwargs, "attn_mask": mask}).to(torch.float16)
+
             with torch.autocast("cuda", enabled = False):
-                q, k, v = query.float(), key.float(), value.float()
-                return stock(q, k, v, **kwargs).to(torch.float16)
+                return float32_if_it_fits(whole, query.device.index in TIMED_SLOW)
         per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
 
         def attend(q, k, v, part):
             few = attn_mask[..., part, :, :] if per_head else attn_mask
             if few is not None and few.is_floating_point():
-                few = few.float()  # here, or every layer keeps a float32 copy until its backward
+                few = few.to(
+                    q.dtype
+                )  # here, or every layer keeps a float32 copy until its backward
             return stock(q, k, v, **{**kwargs, "attn_mask": few})
 
         same = query.dim() == key.dim() == value.dim() == 4

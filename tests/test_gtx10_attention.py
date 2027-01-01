@@ -406,3 +406,51 @@ def test_one_query_stays_float16_on_a_timed_card_only(monkeypatch):
         for t in tensors:
             t.shape = (1, 4, queries, 8)
         assert G._in_half(*tensors) is expected
+
+
+@pytest.fixture
+def on_a_full_gtx16(monkeypatch):
+    """Dtypes of the calls to the stock function, which finds no memory in float32."""
+    monkeypatch.setattr(G, "_plain_cuda", lambda tensors: True)
+    monkeypatch.setattr(G, "TIMED_SLOW", {torch.empty(1).device.index})
+    seen = []
+
+    def stock(q, k, v, **kwargs):
+        seen.append(q.dtype)
+        if q.dtype == torch.float32:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return STOCK(q, k, v, **kwargs)
+
+    return stock, seen
+
+
+@pytest.mark.parametrize("at_once", [1, 6])
+def test_a_full_gtx16_goes_on_in_float16(monkeypatch, on_a_full_gtx16, at_once):
+    stock, seen = on_a_full_gtx16
+    qkv, ref = _qkv(grad = True), _qkv(grad = True)
+    _slices(monkeypatch, qkv, at_once)
+    mask = torch.zeros(20, 28, dtype = torch.float16)
+    out = G.wrap(stock)(*qkv, attn_mask = mask)
+    assert seen == [torch.float32, torch.float16] * (6 // at_once)
+    good = STOCK(*ref, attn_mask = mask)
+    assert out.dtype == torch.float16 and torch.allclose(out.float(), good.float(), atol = 4e-3)
+    for t in (out, good):
+        t.float().square().sum().backward()
+    for a, b in zip(qkv, ref):
+        assert a.grad.dtype == torch.float16
+        assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
+def test_dropout_on_a_full_gtx16(on_a_full_gtx16):
+    stock, seen = on_a_full_gtx16
+    out = G.wrap(stock)(*_qkv(grad = True), dropout_p = 0.5)
+    out.float().sum().backward()
+    assert out.dtype == torch.float16 and seen == [torch.float32, torch.float16]
+
+
+def test_another_error_on_a_gtx16_is_raised(on_a_full_gtx16):
+    def broken(*args, **kwargs):
+        raise RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        G.wrap(broken)(*_qkv())
