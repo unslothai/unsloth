@@ -370,6 +370,31 @@ test("Stop during a load cancels that load on the server before the restore", as
   assert.equal(cancel.headers["X-Unsloth-Bench-Lease"], HOLDER);
 });
 
+test("a failed status read after loading loses only the unverified row", async () => {
+  const read = chat.getInferenceStatus;
+  chat.getInferenceStatus = async (...args) => {
+    if (loads().length === 2) throw new Error("Status unavailable (503)");
+    return read(...args);
+  };
+  try {
+    onLoad = async (body) => {
+      status = { ...status, cache_type_kv: body.cache_type_kv };
+      return loaded();
+    };
+    const variants = math.sweepVariants("kv");
+    const result = await run({ variants });
+    assert.deepEqual(result.outcomes.map((o) => o.state), ["done", "error", "done"]);
+    assert.match(result.outcomes[1].reason ?? "", /Status unavailable/);
+    assert.deepEqual(result.results.map((r) => r.variant), [variants[0].label, variants[2].label]);
+    assert.equal(calls.filter((c) => c.path === "/v1/chat/completions").length, 2);
+    assert.equal(loads().length, 4);
+    assert.equal(loads().at(-1)?.body.cache_type_kv, null);
+    assert.ok(result.finishedAt);
+  } finally {
+    chat.getInferenceStatus = read;
+  }
+});
+
 test("a load past its time limit does not skip the rows after it", async () => {
   const real = page.setTimeout;
   // Only the 8-minute load limit is shortened.
@@ -770,3 +795,39 @@ test("an account switch during a retry blocks the old request before resend", as
   assert.match(outcomes[0].reason ?? "", /benchmark account changed/);
   assert.equal(loads().length, 1);
 });
+
+for (const reason of ["Stop", "account change", "reservation loss"]) {
+  test(`a status failure during ${reason} does not start the next setting`, async () => {
+    const read = chat.getInferenceStatus;
+    const controller = new AbortController();
+    let owns = true;
+    chat.getInferenceStatus = async (...args) => {
+      if (loads().length !== 2) return read(...args);
+      if (reason === "account change") account = "bob";
+      else {
+        if (reason === "reservation loss") owns = false;
+        controller.abort();
+      }
+      throw new Error("Status unavailable");
+    };
+    try {
+      onLoad = async (body) => {
+        status = { ...status, cache_type_kv: body.cache_type_kv };
+        return loaded();
+      };
+      const result = run({ variants: math.sweepVariants("kv") }, controller.signal, {
+        ownsServer: () => owns,
+      });
+      if (reason === "account change") await assert.rejects(result, /benchmark account changed/);
+      else {
+        const row = await result;
+        assert.deepEqual(row.outcomes.map((o) => o.state), ["done", "cancelled", "cancelled"]);
+      }
+      assert.equal(calls.filter((c) => c.path === "/v1/chat/completions").length, 1);
+      assert.equal(loads().length, reason === "Stop" ? 3 : 2);
+      if (reason === "Stop") assert.equal(loads().at(-1)?.body.cache_type_kv, null);
+    } finally {
+      chat.getInferenceStatus = read;
+    }
+  });
+}
