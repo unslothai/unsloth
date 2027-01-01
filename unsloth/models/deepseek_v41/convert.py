@@ -19,6 +19,7 @@ __all__ = [
     "native_key",
     "convert_released_checkpoint",
     "released_needs_conversion",
+    "saved_needs_conversion",
 ]
 
 _RENAMES = [
@@ -196,6 +197,22 @@ def released_needs_conversion():
         return True
 
 
+def saved_needs_conversion(names):
+    """The same for a save by transformers 5, whose released names carry the prefix of the model."""
+    if not released_needs_conversion():
+        return False
+    try:
+        from transformers.core_model_loading import WeightRenaming
+    except Exception:
+        return True
+    if os.environ.get("UNSLOTH_DSV41_CONVERT") == "1":
+        return True
+    if any(re.search(r"\.(attn|ffn)\..*\.scale$", name) for name in names):
+        return True  # still quantized as released
+    # Without a scope, `^embed` and `^head` do not match behind the prefix.
+    return "model.embed.weight" in names and not hasattr(WeightRenaming("a", "b"), "scope_prefix")
+
+
 def _looks_local(path):
     """True for strings that cannot be a Hub repo id."""
     if os.path.isabs(path) or path.startswith((".", "~")):
@@ -347,6 +364,7 @@ def _convert_into(src, tmp, dst):
     index = _read_index(src)
     stored_as = {_released_name(name): name for name in index}
     weight_map = {name: index[stored] for name, stored in stored_as.items()}
+    prefixed = any(name.startswith("model.") for name in index)
     handles = {}
 
     def get(name):
@@ -418,6 +436,8 @@ def _convert_into(src, tmp, dst):
                 key = native_key(name)
                 if key is None:
                     continue
+                if prefixed and stored_as.get(name) == name and key != "lm_head.weight":
+                    key = name  # not under the model: a weight that a subclass added
                 t = get(name)
                 scale_name = name[: -len("weight")] + "scale" if name.endswith(".weight") else None
                 if (

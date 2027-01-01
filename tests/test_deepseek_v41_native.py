@@ -425,6 +425,74 @@ def test_a_folder_whose_names_nobody_knows_stops_instead_of_random_weights(tmp_p
         dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
 
 
+@pytest.mark.parametrize("convert", ["auto", "1"])
+def test_a_subclass_keeps_its_own_head_and_only_that_may_start_at_random(
+    tmp_path, monkeypatch, convert
+):
+    from safetensors.torch import load_file, save_file
+
+    class Scored(dsv41.DeepseekV41ForCausalLM):
+        def __init__(self, config):
+            super().__init__(config)
+            self.score = torch.nn.Linear(config.get_text_config().hidden_size, 3, bias = False)
+            self.post_init()
+
+    if convert != "auto":
+        monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", convert)
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    plain = _tiny_model(engram_layer_ids = [])
+    plain.save_pretrained(tmp_path / "plain")
+    scored, info = Scored.from_pretrained(tmp_path / "plain", output_loading_info = True)
+    assert set(info["missing_keys"]) == {"score.weight"}
+    want = dict(plain.named_parameters())
+    assert all(torch.equal(p, want[n]) for n, p in scored.named_parameters() if n in want)
+
+    scored.save_pretrained(tmp_path / "scored")
+    want = dict(scored.named_parameters())
+    for cls in (Scored, dsv41.DeepseekV41ForCausalLM):
+        got = dict(cls.from_pretrained(tmp_path / "scored").named_parameters())
+        assert all(torch.equal(p, want[n]) for n, p in got.items())
+
+    file = tmp_path / "plain" / "model.safetensors"
+    tensors = load_file(file)
+    save_file(
+        {n: t for n, t in tensors.items() if "embed" not in n}, file, metadata = {"format": "pt"}
+    )
+    for cls in (Scored, dsv41.DeepseekV41TextModel):
+        with pytest.raises(RuntimeError, match = f"1 weights of {cls.__name__} were not found"):
+            cls.from_pretrained(tmp_path / "plain")
+
+
+def test_the_model_without_a_head_loads_from_a_whole_save_and_saves_again(tmp_path):
+    model = _tiny_model()
+    model.save_pretrained(tmp_path / "whole")
+    want = dict(model.model.named_parameters())
+    source = tmp_path / "whole"
+    for again in ("first", "second"):
+        inner = dsv41.DeepseekV41TextModel.from_pretrained(source)
+        got = dict(inner.named_parameters())
+        assert got.keys() == want.keys()
+        assert all(torch.equal(got[name], want[name]) for name in want)
+        source = tmp_path / again
+        inner.save_pretrained(source)
+
+
+def test_a_save_is_converted_only_where_transformers_cannot_read_it(monkeypatch):
+    if not dsv41.has_core_model_loading():
+        pytest.skip("transformers 4 converts every save with the released names")
+    from transformers.core_model_loading import WeightRenaming
+    from unsloth.models.deepseek_v41 import convert
+
+    monkeypatch.delenv("UNSLOTH_DSV41_CONVERT", raising = False)
+    scoped = hasattr(WeightRenaming("a", "b"), "scope_prefix")
+    for old in (True, False):
+        monkeypatch.setattr(convert, "released_needs_conversion", lambda: old)
+        dense = ["model.embed.weight", "model.layers.0.attn.wq_a.weight"]
+        assert dsv41._released_layout(dense) == (old and not scoped)
+        assert dsv41._released_layout([*dense, "model.layers.0.attn.wq_a.scale"]) == old
+        assert not dsv41._released_layout(["model.embed_tokens.weight", dense[1]])
+
+
 def test_the_names_of_the_release_are_told_from_our_own(monkeypatch):
     own = ["model.layers.0.self_attn.q_a_proj.weight", "layers.0.mlp.gate.weight", "lm_head.weight"]
     for five in (True, False):

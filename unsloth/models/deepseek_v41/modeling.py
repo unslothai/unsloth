@@ -1694,22 +1694,18 @@ def _attach_release_quantization_config(cls, path, kwargs, hub):
 
 
 _ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
+# With and without the prefix of the model. Anything else is a weight that a subclass added, such as a new head.
+_OWN_WEIGHTS = re.compile(r"(model|embed_tokens|layers|norm|engram_tables)\.|lm_head\.weight$")
 
 
 def _released_layout(names):
-    """Names of DeepSeek's release. Transformers 5 gives them back when it saves, behind the prefix of the model; before
-    5.27 it keeps the names of the embeddings and the head. Such a save counts only where it has to be converted."""
-    from .convert import released_needs_conversion
+    """Names of DeepSeek's release. Transformers 5 gives them back when it saves, behind the prefix of the model: such a
+    save counts only where it has to be converted."""
+    from .convert import saved_needs_conversion
 
-    if not names:
-        return False
-    if "embed.weight" in names:
-        return True
-    if "model.embed.weight" in names:
-        return released_needs_conversion()
-    prefix = r"" if has_core_model_loading() else r"(model\.)?"
-    released = re.compile(prefix + r"layers\.\d+\.(attn|ffn)\.")
-    return any(map(released.match, names))
+    released = re.compile(r"(model\.)?(embed\.weight$|layers\.\d+\.(attn|ffn)\.)")
+    found = [m for m in map(released.match, names or ()) if m]
+    return any(not m[1] for m in found) or (bool(found) and saved_needs_conversion(names))
 
 
 _ENGRAM_FULL_SAVE = [0]
@@ -1998,9 +1994,14 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             kwargs["config"], (str, os.PathLike)
         ):
             kwargs["config"] = deepcopy(kwargs["config"])
-        if released and not released_needs_conversion():
-            from . import _register_conversions
+        from . import _register_conversions
 
+        # By name: unsloth_zoo's compiler re-creates these classes.
+        lineage = {c.__name__ for c in cls.__mro__}
+        # transformers looks the rename of the head up by class name, so a subclass needs its own entry.
+        if has_core_model_loading() and "DeepseekV41ForCausalLM" in lineage:
+            _register_conversions(cls.__name__)
+        if released and not released_needs_conversion():
             if not _register_conversions():
                 raise RuntimeError(
                     "Unsloth: could not register the DeepSeek-V4.1 checkpoint conversions with transformers."
@@ -2037,6 +2038,16 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                         c.unsloth_experts_format = experts_format
                     else:
                         pop_experts_format(c)
+        # transformers looks for `embed` at the root of the class it loads, which only the causal classes find.
+        embed = None
+        if names and "model.embed.weight" in names and not released:
+            if "DeepseekV41ForCausalLM" not in lineage:
+                embed = r"^model\.embed\.weight"
+                prefix = "" if "DeepseekV41TextModel" in lineage else "model."
+                kwargs["key_mapping"] = {
+                    **(kwargs.get("key_mapping") or {}),
+                    embed: prefix + "embed_tokens.weight",
+                }
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
         kwargs["output_loading_info"] = True
         model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
@@ -2056,9 +2067,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
                 ) from None
             raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
-        # A subclass may add weights of its own, such as a new head: only those may start at random.
-        if not released:
-            missing = [k for k in missing if k.startswith("model.") or k == "lm_head.weight"]
+        missing = [k for k in missing if _OWN_WEIGHTS.match(k)]
         if missing:
             raise RuntimeError(
                 f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
@@ -2070,6 +2079,13 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         if caller_wants_info:
             model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
+        if embed is not None and getattr(target, "_weight_conversions", None):
+            # A save runs these in reverse, and this one is for the folder that was read.
+            target._weight_conversions = [
+                c
+                for c in target._weight_conversions
+                if embed not in getattr(c, "_original_source_patterns", ())
+            ]
         for module in target.modules():
             # duck-typed: unsloth_zoo's compiler re-creates these classes
             if callable(getattr(module, "finalize_packed", None)):
