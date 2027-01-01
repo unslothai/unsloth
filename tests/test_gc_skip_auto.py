@@ -1213,6 +1213,7 @@ def _graphs(
         module.asked.append((tokens, room)) or replays(tokens, room)
     )
     module.drop_graphs_after_oom = lambda: module.held.__setitem__(0, 0) or True
+    module.training_pass_ended = lambda: None
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", module)
     return module
 

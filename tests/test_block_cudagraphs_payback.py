@@ -110,7 +110,7 @@ def test_long_run_records_and_short_run_stays_plain(monkeypatch, checkpoint):
         monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
         trainer = _trainer(monkeypatch, steps)
         layers, calls = _blocks(monkeypatch)
-        for _ in range(8):
+        for _ in range(12):
             out = _step(layers, calls, checkpoint = checkpoint)
             trainer.state.global_step += 1
         auto = bc._CUDAGRAPH_STATE["auto"]
@@ -124,7 +124,7 @@ def test_compile_time_counts_against_a_short_run(monkeypatch):
     trainer = _trainer(monkeypatch, 400)
     bc._GRAPH_COSTS["compile"] = 5.0
     layers, calls = _blocks(monkeypatch)
-    for _ in range(5):
+    for _ in range(12):
         _step(layers, calls)
         trainer.state.global_step += 1
     assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
@@ -137,7 +137,7 @@ def test_a_warm_compile_cache_does_not_hide_the_cost_of_another_region(monkeypat
         trainer = _trainer(monkeypatch, steps)
         bc._GRAPH_COSTS["compile"] = 0.5
         layers, calls = _blocks(monkeypatch)
-        for _ in range(5):
+        for _ in range(12):
             _step(layers, calls)
             trainer.state.global_step += 1
         assert bc._CUDAGRAPH_STATE["auto"]["phase"] == expected
@@ -293,7 +293,7 @@ def test_payback_zero_records_every_shape(monkeypatch):
     monkeypatch.setattr(bc, "_SHAPE_PAYBACK", 0.0)
     trainer = _trainer(monkeypatch, 5)
     layers, calls = _blocks(monkeypatch)
-    for _ in range(6):
+    for _ in range(12):
         out = _step(layers, calls)
         trainer.state.global_step += 1
     assert out == {"graphs"}
@@ -381,7 +381,7 @@ def test_path_lookups_install_only_when_they_agree(monkeypatch, fast, same, swap
 
 
 def test_verdict_waits_for_several_shapes_to_repeat(monkeypatch):
-    trainer = _trainer(monkeypatch, 2000)
+    trainer = _trainer(monkeypatch, 3000)
     bc._GRAPH_COSTS["compile"] = 2.0
     layers, calls = _blocks(monkeypatch)
     phases = []
@@ -435,7 +435,7 @@ class _Trainer:
 def _train(layers, calls, steps):
     trainer = _Trainer(steps)
     bc.install_bucket_collator(trainer)
-    for _ in range(8):
+    for _ in range(12):
         out = _step(layers, calls)
         trainer.state.global_step += 1
     return out
@@ -491,23 +491,23 @@ def _fake_pool(monkeypatch):
 
 def test_lengths_that_change_bind_one_run(monkeypatch):
     layers, calls = _blocks(monkeypatch)
-    assert _run(layers, calls, [100, 90, 80, 70, 60, 50, 101, 91])[-1] == {"plain"}
+    assert _run(layers, calls, [100, 90, 80, 70, 60, 50, 101, 91] * 2)[-1] == {"plain"}
     assert bc._CUDAGRAPH_STATE["auto"]["phase"] == "off"
-    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"graphs"}
 
 
 def test_a_launch_verdict_is_measured_again(monkeypatch):
     layers, calls = _blocks(monkeypatch, host = 1e-3, gpu = 2e-3)
-    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"plain"}
     monkeypatch.setattr(bc, "_auto_time", lambda call, device: (call(), 2e-3, 1e-3))
-    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"graphs"}
 
 
 @pytest.mark.parametrize("why", ["memory", "packed", "mixed keep", "shapes", "recorded again"])
 def test_graphs_turned_off_for_good_come_back_in_the_next_run(monkeypatch, why):
     layers, calls = _blocks(monkeypatch)
     resets = _fake_pool(monkeypatch)
-    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"graphs"}
     bc._graphs_off(why, "off")
     assert _step(layers, calls) == {"plain"}
     assert resets == [1]
@@ -517,7 +517,7 @@ def test_graphs_turned_off_for_good_come_back_in_the_next_run(monkeypatch, why):
     seen = _run(layers, calls, [128] * 40)
     first = seen.index({"graphs"})
     # A run that paid for recordings in vain is followed by a longer look.
-    assert first >= bc._SHORT_RUN_PASSES if why in ("shapes", "recorded again") else first < 8
+    assert first >= bc._SHORT_RUN_PASSES if why in ("shapes", "recorded again") else first < 12
     assert seen[-1] == {"graphs"}
     assert built, "the region of the released pool was called again"
 
@@ -526,9 +526,9 @@ def test_graphs_turned_off_for_good_come_back_in_the_next_run(monkeypatch, why):
 def test_a_failed_graph_stays_off(monkeypatch, why):
     layers, calls = _blocks(monkeypatch)
     _fake_pool(monkeypatch)
-    _run(layers, calls, [128] * 8)
+    _run(layers, calls, [128] * 12)
     bc._graphs_off(why, "off")
-    assert _run(layers, calls, [128] * 8)[-1] == {"plain"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"plain"}
 
 
 @pytest.mark.parametrize(
@@ -611,7 +611,7 @@ def test_one_slow_sample_on_a_busy_host_does_not_decide(monkeypatch, slow):
     assert bc._CUDAGRAPH_STATE["auto"]["why"].startswith("GPU-bound")
 
 
-@pytest.mark.parametrize("ga, steps, latest", [(4, 400, 1), (1, 400, 4), (64, 400, 0)])
+@pytest.mark.parametrize("ga, steps, latest", [(4, 400, 1), (1, 400, 5), (64, 400, 0)])
 def test_graphs_that_pay_come_a_few_steps_in(monkeypatch, ga, steps, latest):
     times = [(4.11, 1.26)] * 4  # Llama 3.2 3B on an RTX 3080 Ti
     at = _timed_run(monkeypatch, times, steps, blocks = 28, ga = ga)
@@ -620,7 +620,7 @@ def test_graphs_that_pay_come_a_few_steps_in(monkeypatch, ga, steps, latest):
 
 def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
     layers, calls = _blocks(monkeypatch)
-    _run(layers, calls, [128] * 8)
+    _run(layers, calls, [128] * 12)
     built = []
     monkeypatch.setattr(torch, "compile", lambda *a, **k: built.append(1))
     assert _run(layers, calls, [128] * 2) == [{"graphs"}] * 2
@@ -630,7 +630,7 @@ def test_the_same_shape_twice_starts_with_graphs(monkeypatch):
 def test_each_run_may_have_its_own_length(monkeypatch):
     layers, calls = _blocks(monkeypatch)
     for length in (100, 101, 102, 103):
-        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+        assert _run(layers, calls, [length] * 12)[-1] == {"graphs"}, length
     assert bc._CUDAGRAPH_STATE["off"] is None
 
 
@@ -706,7 +706,7 @@ def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
     layers, calls = _blocks(monkeypatch, n = 4)
     resets = _fake_pool(monkeypatch)
     for length in range(100, 112):
-        assert _run(layers, calls, [length] * 8)[-1] == {"graphs"}, length
+        assert _run(layers, calls, [length] * 12)[-1] == {"graphs"}, length
         assert calls == ["graphs"] * 4
         assert len(bc._CUDAGRAPH_STATE["shapes"]) <= bc._CUDAGRAPH_MAX_SHAPES + 1
     assert resets == [1] * 3
@@ -724,7 +724,7 @@ def test_the_pool_of_another_model_makes_room(monkeypatch, first_model, free_gb,
     monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: 10 << 30)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 12 << 30)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 2 << 30)
-    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    assert _run(layers, calls, [128] * 12)[-1] == {"graphs"}
     bc._CUDAGRAPH_STATE["managers"][0] = _tree_manager()
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card = None: (free_gb << 30, 80 << 30))
     trainer = _Trainer(400)
@@ -742,7 +742,7 @@ def test_the_pool_of_another_model_makes_room(monkeypatch, first_model, free_gb,
     bc.install_bucket_collator(trainer)
     assert resets == ([] if first and free_gb == 60 else [1])
     assert bc._CUDAGRAPH_STATE["off"] is None
-    for _ in range(8):
+    for _ in range(12):
         _step(second, calls)
         trainer.state.global_step += 1
     assert calls == ["graphs"] * len(second)
@@ -824,3 +824,131 @@ def test_forced_graphs_record_fast_too(monkeypatch):
         )
         bc._wrap(cls, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": on})
         assert bool(watched) is on
+
+
+def _clocked_run(
+    monkeypatch,
+    lengths,
+    seconds,
+    launch = (2e-3, 1e-3),
+    steps = 400,
+    compile_s = 0.0,
+    blocks = 28,
+    layers = None,
+):
+    """What each training pass ran, and how many times the GPU was marked; seconds(tokens, graphs) is a pass's time."""
+    if layers is None:
+        layers = _blocks(monkeypatch, n = blocks, host = launch[0], gpu = launch[1])
+    now, marks = [0.0], []
+    monkeypatch.setattr(bc, "_gpu_mark", lambda device: marks.append(now[0]) or now[0])
+    monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
+    trainer = _Trainer(steps)
+    bc.install_bucket_collator(trainer)
+    bc._GRAPH_COSTS["compile"] = compile_s
+    out = []
+    for length in lengths:
+        out.append(_step(*layers, length))
+        now[0] += seconds(2 * length, out[-1] == {"graphs"})
+        bc.training_pass_ended()
+        trainer.state.global_step += 1
+    return out, marks, layers
+
+
+@pytest.mark.parametrize(
+    "with_graphs, stays", [(0.7, True), (0.94, True), (0.97, False), (1.1, False)]
+)
+@pytest.mark.parametrize("lengths", [[128] * 80, [128, 192, 256, 320] * 20])
+def test_graphs_stay_only_if_the_steps_get_faster(monkeypatch, with_graphs, stays, lengths):
+    resets = _fake_pool(monkeypatch)
+    busy = iter([0.1 if i % 9 == 8 else 0.0 for i in range(80)])  # the host slows some passes down
+    out, marks, layers = _clocked_run(
+        monkeypatch,
+        lengths,
+        lambda tokens, graphs: (0.1 + tokens * 1e-6) * (with_graphs if graphs else 1) + next(busy),
+        steps = 4000,
+    )
+    assert {"graphs"} in out
+    assert out[-1] == ({"graphs"} if stays else {"plain"})
+    assert bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
+    assert resets == ([] if stays else [1])
+    settled = len(marks)
+    _step(*layers)
+    bc.training_pass_ended()
+    assert len(marks) == settled  # nothing is measured any more
+
+
+def test_the_run_after_one_without_a_gain_watches_longer(monkeypatch):
+    _fake_pool(monkeypatch)
+    slow = lambda tokens, graphs: 0.1
+    _, _, layers = _clocked_run(monkeypatch, [128] * 40, slow)
+    assert bc._CUDAGRAPH_STATE["off"] == "no gain"
+    fast = lambda tokens, graphs: 0.05 if graphs else 0.1
+    out, _, _ = _clocked_run(monkeypatch, [128] * 60, fast, layers = layers)
+    assert out.index({"graphs"}) >= bc._SHORT_RUN_PASSES and out[-1] == {"graphs"}
+
+
+_ROWS = [128, 256, 64, 512, 192, 128, 320, 256, 128, 64, 384, 192, 512, 128, 256, 640]
+
+
+@pytest.mark.parametrize("steps", [60, 200, 1000])
+def test_launches_timed_on_a_busy_host_do_not_outweigh_the_passes(monkeypatch, steps):
+    # Qwen3 4B on an RTX 3080 Ti: launches looked 4 times as long as in the passes, whose time grows with their rows.
+    out, _, _ = _clocked_run(
+        monkeypatch,
+        _ROWS * 3,
+        lambda tokens, graphs: 0.02 + tokens * 1e-3,
+        launch = (11.45e-3, 2.53e-3),
+        steps = 4 * steps,
+        compile_s = 40.0,
+        blocks = 36,
+    )
+    assert {"graphs"} not in out
+    assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+
+
+@pytest.mark.parametrize(
+    "launch, compile_s, seconds",
+    [
+        # Qwen3 0.6B on two hosts with an RTX 3090: a layer's launch and GPU time, a pass's time.
+        ((1.51e-3, 0.33e-3), 11.4, 0.102),
+        ((1.27e-3, 0.65e-3), 8.6, 0.072),
+        ((2.10e-3, 0.36e-3), 37.4, 0.135),
+        ((1.72e-3, 0.70e-3), 33.0, 0.101),
+    ],
+)
+def test_long_runs_that_gained_keep_their_graphs(monkeypatch, launch, compile_s, seconds):
+    """400 steps of 4 batches took 25 to 43% less time with graphs; 60 steps took longer."""
+    for steps, on in ((60, False), (400, True)):
+        monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+        out, _, _ = _clocked_run(
+            monkeypatch,
+            _ROWS * 2,
+            lambda tokens, graphs: seconds * (0.5 if graphs else 1) + tokens * 1e-6,
+            launch = launch,
+            steps = 4 * steps,
+            compile_s = compile_s,
+        )
+        assert ({"graphs"} in out) is on
+        assert not on or out.index({"graphs"}) <= bc._LENGTHS_PASSES + 4
+
+
+def test_a_pass_is_timed_from_its_last_forward(monkeypatch):
+    """GRPO scores the rows without gradients first, and waits for its rollouts before that."""
+    layers, calls = _blocks(monkeypatch)
+    now = [0.0]
+    monkeypatch.setattr(bc, "_gpu_mark", lambda device: now[0])
+    monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
+    trainer = _Trainer(400)
+    bc.install_bucket_collator(trainer)
+    for _ in range(4):
+        with torch.no_grad():
+            layers[1](layers[0](torch.randn(2, 128, 8)))
+        now[0] += 5.0
+        _step(layers, calls)
+        now[0] += 0.1
+        bc.training_pass_ended()
+        trainer.state.global_step += 1
+    times = bc._CUDAGRAPH_STATE["auto"]["clock"]["plain"]
+    assert [round(s, 3) for shape in times.values() for s in shape] == [0.1] * len(
+        times[(2, 128, 8)]
+    )

@@ -16541,11 +16541,14 @@ def _retry_step_on_oom(training_step):
             self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
         held, finished = _set_grads_aside(self, marks), False
+        blocks = sys.modules.get("unsloth.models._block_compile")
         marks = marks if held is None else {}
         try:
             while True:
                 try:
                     loss = training_step(self, *args, **kwargs)
+                    if blocks is not None:
+                        blocks.training_pass_ended()
                     finished = True
                     return loss
                 except out_of_memory_errors():

@@ -17,7 +17,7 @@ import time
 import types
 import warnings
 import weakref
-from collections import UserDict
+from collections import UserDict, deque
 from collections.abc import Mapping
 
 import torch
@@ -1024,6 +1024,19 @@ def _new_auto_state():
         "why": None,
         "moe": False,
         "blocks": 0,
+        "clock": _new_clock(),
+    }
+
+
+def _new_clock():
+    """Seconds of whole training passes, before graphs ("plain", per shape) and with them (share of "plain")."""
+    return {
+        "open": None,
+        "marks": deque(),
+        "uses": {},
+        "plain": {},
+        "graphs": [],
+        "done": False,
     }
 
 
@@ -3042,7 +3055,17 @@ _MOE_COMPILE_LAUNCHES = 4500
 _GRAPH_COMPILE_SHARE = 0.6
 _COMPILE_LAUNCHES = 2000
 _SHORT_RUN_PASSES = 32  # passes a run of several shapes may watch before the verdict
+_LENGTHS_PASSES, _LENGTHS_TIMED = (
+    16,
+    6,
+)  # the same for dense blocks in one process, and how many it needs timed
+# Graphs stay only if the passes that replay them take at most this share of the time they took without.
+_GAIN_SHARE, _GAIN_PASSES, _GAIN_PLAIN = 0.95, 12, 3
 _SHORT_RUN_WHY = "this run is too short to pay for recording graphs"
+_NO_GAIN_NOTE = (
+    "Unsloth: block CUDA graphs turned off: training steps took {:.0%} of their time without graphs, "
+    "so the memory goes back to training."
+)
 _FORWARDS_UNKNOWN = 240  # forward passes assumed left without a Trainer
 _GRAPH_COSTS = {"compile": 0.0, "earlier": 0.0, "started": None, "graphs": 0, "seconds": 0.0}
 _TRAINER = [None]
@@ -3340,8 +3363,11 @@ def _shape_gain(shape):
         each = _MOE_GRAPH_SECONDS if launch is None else _MOE_GRAPH_LAUNCHES * launch
         if not moe:
             each = _GRAPH_SECONDS[_FAST_RECORD]
+    saved = blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
+    if _lengths_alone(_CUDAGRAPH_STATE["auto"]):
+        saved = min(saved, _seconds_beyond_gpu())
     # Two of the uses are the warmup and the capture.
-    gain = max(0.0, uses - 2) * blocks * _CUDAGRAPH_STATE["auto"].get("saving", 0.0)
+    gain = max(0.0, uses - 2) * saved
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
 
 
@@ -3379,20 +3405,116 @@ def _run_pays_for_graphs():
     return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
+def _lengths_alone(auto):
+    """One process trains dense blocks on rows of several lengths."""
+    lengths = len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1
+    return lengths and not auto["moe"] and not auto["ddp"] and _step_now() is not None
+
+
+def _gpu_mark(device):
+    mark = torch.cuda.Event(enable_timing = True)
+    mark.record(torch.cuda.current_stream(device))
+    return mark
+
+
+def _gpu_seconds(start, end):
+    """None until the GPU has passed both marks; never waits."""
+    return start.elapsed_time(end) / 1e3 if end.query() else None
+
+
+def _clock_starts(auto, shape):
+    """Marks the GPU at a training pass's last first-block call, until training_pass_ended()."""
+    clock = auto["clock"]
+    graphs = auto["phase"] == "on"
+    clock["open"] = None
+    if _SHAPE_PAYBACK <= 0 or (graphs and not clock["plain"]):  # graphs asked for, or no Trainer
+        clock["done"] = True
+    if clock["done"]:
+        auto["lead"] = None
+        return
+    if graphs:
+        clock["uses"][shape] = clock["uses"].get(shape, 0) + 1
+        if clock["uses"][shape] <= 2:  # the warmup and the capture
+            return
+    elif auto["passes"] <= _AUTO_WARMUP_PASSES or _keep_plan_unsettled():
+        return
+    try:
+        mark = _gpu_mark(auto["device"])
+    except Exception:
+        clock["done"] = True
+        return
+    clock["open"] = (shape, graphs, mark, _GRAPH_COSTS["compile"], _GRAPH_COSTS["graphs"])
+
+
+def training_pass_ended():
+    """After a training pass's backward: compares the passes that replay graphs with those before them."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    clock = auto["clock"]
+    started, clock["open"] = clock["open"], None
+    if clock["done"] or started is None or _CUDAGRAPH_STATE["off"] is not None:
+        return
+    shape, graphs, mark, compiled, recorded = started
+    try:
+        if (compiled, recorded) == (_GRAPH_COSTS["compile"], _GRAPH_COSTS["graphs"]):
+            clock["marks"].append((shape, graphs, mark, _gpu_mark(auto["device"])))
+        while clock["marks"]:
+            shape, graphs, start, end = clock["marks"][0]
+            seconds = _gpu_seconds(start, end)
+            if seconds is None:
+                break
+            clock["marks"].popleft()
+            if graphs:
+                if shape in clock["plain"]:
+                    clock["graphs"].append(seconds / statistics.median(clock["plain"][shape]))
+            else:
+                clock["plain"].setdefault(shape, []).append(seconds)
+    except Exception:
+        clock["done"] = True
+        return
+    if len(clock["graphs"]) < _GAIN_PASSES:
+        return
+    clock["done"] = True
+    cut = _GAIN_PASSES // 6  # a busy host slows a pass now and then
+    share = statistics.fmean(sorted(clock["graphs"])[cut:-cut])
+    if share > _GAIN_SHARE:
+        _graphs_off("no gain", _NO_GAIN_NOTE.format(share))
+    else:
+        _auto_note(f"Unsloth: with CUDA graphs training steps take {share:.0%} of their time.")
+
+
+def _plain_passes_missing(auto, needed = _GAIN_PLAIN):
+    clock = auto["clock"]
+    timed = sum(map(len, clock["plain"].values()))
+    return not clock["done"] and 0 < timed + len(clock["marks"]) and timed < needed
+
+
+def _seconds_beyond_gpu():
+    """Seconds of a training pass that do not grow with its tokens: GPU time does, launches do not. A launch timed
+    beside other work on the host looks longer than in the passes themselves."""
+    plain = _CUDAGRAPH_STATE["auto"]["clock"]["plain"]
+    passes = [(math.prod(shape[:2]), s) for shape, times in plain.items() for s in times]
+    if not passes:
+        return math.inf
+    token = min(s / tokens for tokens, s in passes)
+    return statistics.median(s - token * tokens for tokens, s in passes)
+
+
 def _auto_restart_probe(auto):
     learned = "detail saving launch careful shapes note pending late collated wary tokens worth step quiet compiled"
+    learned += " sampled lead"
     for key in learned.split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
     auto["gpu"].clear()
+    auto["clock"] = _new_clock()
     _CUDAGRAPH_STATE["plan"] = _new_shape_plan()
 
 
 # Failures of the graph itself: the same blocks would fail again.
 _LASTING_OFF = ("ddp", "graph error", "graph compile")
 # The earlier run paid for recordings that did not last: the next one first watches _SHORT_RUN_PASSES passes.
-_COSTLY_OFF = ("shapes", "recorded again")
+_COSTLY_OFF = ("shapes", "recorded again", "no gain")
 
 
 def _graphs_on_again():
@@ -4222,6 +4344,10 @@ def _auto_observe(layer, hidden_states, args, kwargs):
             # Graphs went on in one process, then a process group came up without a DDP model.
             _auto_ddp_veto(auto, "distributed, not DDP")
             return "plain"
+        lead = auto.get("lead")
+        if lead is not None and lead() is layer and layer.training:
+            if not _IN_TRIAL[0] and torch._C._current_graph_task_id() == -1:
+                _clock_starts(auto, _graph_key(hidden_states, kwargs))
         return "graphs"
     outside = _IN_TRIAL[0] or torch._C._current_graph_task_id() != -1
     if auto["first"] is None:
@@ -4273,8 +4399,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
                 return "plain"  # the DDP hook turns graphs on, in one forward for every rank
             if auto["moe"] and _batch_not_padded_yet(auto, hidden_states, kwargs):
                 return "plain"
+            if _plain_passes_missing(auto):
+                _clock_starts(auto, shape)
+                return "plain"
             auto["phase"] = "on"
-            auto["first"] = None
+            auto["lead"], auto["first"] = auto["first"], None
+            _clock_starts(auto, shape)
             return "graphs"
         auto["passes"] += 1
         auto.setdefault("step", _step_now())
@@ -4283,11 +4413,39 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         auto["packed_recompute"] = _packed_kwargs(kwargs) and _in_nonreentrant_checkpoint()
         if auto.get("detail") and auto["decision"] is None:
             _auto_settle(auto)
-    if len(auto["host"]) < _AUTO_MEASURE_CALLS and _times_this_pass(auto):
+        if not session and layer.training and auto["phase"] == "probe":
+            _clock_starts(auto, shape)
+    if (
+        len(auto["host"]) < _AUTO_MEASURE_CALLS
+        and (session or _sample_here(auto, layer))
+        and _times_this_pass(auto)
+    ):
         if auto["moe"] and not _moe_layer(layer):
             return "plain"
+        if not session:
+            auto["sampled"] = (auto["passes"], 1 + _samples_now(auto))
+            auto["clock"]["open"] = None  # the timed call waits for the GPU
         return "measure"
     return "plain"
+
+
+def _samples_now(auto):
+    passes, taken = auto.get("sampled", (0, 0))
+    return taken if passes == auto["passes"] else 0
+
+
+def _sample_here(auto, layer):
+    """A Trainer's samples come from several batches, two each (one at several lengths), and every second pass stays
+    untimed."""
+    if _step_now() is None:
+        return True
+    blocks = _CUDAGRAPH_STATE["plan"]["layers"]
+    if len(blocks) > 1 and auto["first"]() is layer:
+        return False  # its caches are cold
+    taken = _samples_now(auto)
+    if not taken:
+        return auto["passes"] - auto.get("sampled", (0, 0))[0] > 1
+    return taken < (1 if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 2)
 
 
 def _auto_decide(auto, device):
@@ -4338,16 +4496,19 @@ def _careful_share(host, gpu):
 
 
 def _auto_settle(auto):
-    """One shape is judged at once; several take up to _SHORT_RUN_PASSES passes to show how often each recurs."""
+    """One shape is judged at once; several are watched first, to show how often each recurs."""
     detail = auto["detail"]
     plan = _CUDAGRAPH_STATE["plan"]
+    lengths = _lengths_alone(auto)
+    watched = plan["seen"] >= (_LENGTHS_PASSES if lengths else _SHORT_RUN_PASSES)
+    if lengths and _plain_passes_missing(auto, _LENGTHS_TIMED):
+        watched = plan["seen"] >= _SHORT_RUN_PASSES
     if not _run_pays_for_graphs():
-        if (len(plan["uses"]) == 1 or plan["seen"] >= _SHORT_RUN_PASSES) and _forwards_left():
+        if (len(plan["uses"]) == 1 or watched) and _forwards_left():
             _auto_off(auto, _SHORT_RUN_WHY)
         return
-    if (auto.get("wary") or _quiet_probe() and _SHAPE_PAYBACK > 0) and plan[
-        "seen"
-    ] < _SHORT_RUN_PASSES:
+    careful = auto.get("wary") or (lengths or _quiet_probe()) and _SHAPE_PAYBACK > 0
+    if careful and not watched:
         return  # watching is free here; the shapes to come price the recording
     room = _planned_room(auto["first"] and auto["first"]())
     pool = _graph_pool_bytes(plan["uses"], math.inf if room is None else room)
