@@ -14,10 +14,18 @@ logger = logging.getLogger("unsloth")
 
 
 def _reads_pictures(collator):
-    for wrapped in ("inner", "media"):
-        collator = getattr(collator, wrapped, None) or collator
-    names = [cls.__name__ for cls in collator.__class__.__mro__]
-    return any("Vision" in name and "Collator" in name for name in names)
+    """Length buckets wrap the user's own wrapper again. The bound ends proxies that make up every attribute."""
+    todo, seen = [collator], []
+    while todo and len(seen) < 32:
+        collator = todo.pop()
+        if collator is None or any(collator is other for other in seen):
+            continue
+        seen.append(collator)
+        names = [cls.__name__ for cls in collator.__class__.__mro__]
+        if any("Vision" in name and "Collator" in name for name in names):
+            return True
+        todo += [getattr(collator, wrapped, None) for wrapped in ("inner", "media")]
+    return False
 
 
 class _OneStream(torch.utils.data.IterableDataset):
