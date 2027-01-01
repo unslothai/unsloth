@@ -734,10 +734,9 @@ def test_save_does_not_replace_a_preset_from_another_window(monkeypatch, kind):
     first = {"name": "Cover", "params": {"steps": 8}}
     second = {"name": " Cover ", "params": {"steps": 20}}
     assert client.put(create, json = first).status_code == 200
-    assert client.put(create, json = first).status_code == 200  # retry
+    assert client.put(create, json = first).status_code == 200
     assert client.put(create, json = second).status_code == 409
     assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 8
-    # The explicit Overwrite button can still replace a preset.
     assert client.put(url + "/custom", json = second).status_code == 200
     assert client.get(url).json()["customPresets"][0]["params"]["steps"] == 20
 

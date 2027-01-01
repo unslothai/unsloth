@@ -118,6 +118,6 @@ test("a named Saved row removes itself, not the first entry with the same words"
     },
   );
   await useSavedPrompt(older.text, undefined, older).toggle("image");
-  await useSavedPrompt(older.text).toggle("image"); // text-only button still matches by words
+  await useSavedPrompt(older.text).toggle("image");
   assert.deepEqual(removed, ["stacked", "single"]);
 });

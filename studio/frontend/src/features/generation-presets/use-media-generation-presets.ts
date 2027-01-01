@@ -100,7 +100,6 @@ export function useMediaGenerationPresets<Params extends object>({
   // Bumped by every form takeover so late writes do not move a newer selection.
   const formClaim = useRef(0);
   const committedRecipeClaim = useRef(0);
-  // A refused name the list cannot show: the message offers to replace it by saving again.
   const unlistedName = useRef<string | null>(null);
   const defaultParamsRef = useRef(defaultParams);
   const applyParamsRef = useRef(applyParams);

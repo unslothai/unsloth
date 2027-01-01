@@ -131,7 +131,7 @@ if (typeof window !== "undefined")
   });
 
 export function useSavedPrompt(text: string, item?: LibraryItem, savedEntry?: PromptEntry) {
-  // Two named prompts can have the same words. Only the Saved row knows which one to remove.
+  // Two named prompts can share words; only the Saved row knows which one to remove.
   const entry = useSavedPrompts((s) => savedEntry ?? savedAs(s.entries, text, item));
   return {
     saved: entry !== undefined,

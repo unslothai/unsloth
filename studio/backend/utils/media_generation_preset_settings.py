@@ -88,7 +88,6 @@ def upsert_media_generation_preset(
                 index += 1
             name = f"Default {index}"
         elif create_only:
-            # An equal preset is a replay of the same PUT.
             for item in presets:
                 if item.get("name") == name and item != preset:
                     raise ValueError(
