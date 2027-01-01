@@ -53802,7 +53802,7 @@ class LlamaCppBackend:
             if raised is None and not self._typed_fit_target_stays(cmd, env):
                 raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
-            if not self._typed_fit_target_stays(cmd, env):
+            if not self._typed_fit_target_stays(raised or cmd, env):
                 raised = _qwen4_short_head_argv(raised or cmd, env, arch, free_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0) + self._commit_cut_fit_mib

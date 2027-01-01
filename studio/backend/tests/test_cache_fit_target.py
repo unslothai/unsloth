@@ -831,7 +831,10 @@ def test_qwen4_mtp_short_draft_head(tmp_path):
     assert H.flag(argv, "--spec-draft-n-ubatch") is None
     want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
     assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
-    assert H.flag(got["ti_typed_lib"][0], "--fit-target") == "608"
+    # typed like Studio's own number: the launch of today, which has the room for long prompts
+    argv, env = got["ti_typed"]
+    assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
+    assert got["ti_typed_lib"] == (argv, {**env, **head})
     for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
         assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
 
