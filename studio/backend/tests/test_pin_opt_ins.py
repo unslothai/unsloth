@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 52,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 51,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -71,8 +71,9 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    *("LLAMA_KV_LEND",) * 3,
-    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 4,
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 3,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -7042,7 +7043,7 @@ def test_other_flashnext_launches_stay(tmp_path, linux, monkeypatch, case):
     assert env == case.get("env", {}) and target == case.get("target", "736")
 
 
-@pytest.mark.parametrize("card", [RTX5080, {**RTX5080, "sm": 89, "free": 15600, "ctx": "163840"}])
+@pytest.mark.parametrize("card", [RTX5080, {**RTX5080, "free": 15600, "ctx": "163840"}])
 @pytest.mark.parametrize("old", [False, True])
 def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card, old):
     want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS}
@@ -7061,6 +7062,7 @@ FLASHNEXT_ROOM = {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} - 
     "case",
     [
         {"sm": 86},
+        {"sm": 89},
         {"free": 17500},
         {"ctx": "131072"},
         {"target": "1024"},

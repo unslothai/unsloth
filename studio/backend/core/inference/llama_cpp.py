@@ -22625,12 +22625,9 @@ _FLASHNEXT_CARDS = (
     _FlashnextCard(*_FLASHNEXT_RTX40, "f16", ("736", "737"), 864),
     _FlashnextCard(*_FLASHNEXT_RTX40, "q8_0", ("736", "737"), 864),
     _FlashnextCard(120, (29 * 1024, 33 * 1024), (180 * 1024, 210 * 1024), "q8_0", ("978",), 1074),
-    # Studio plans no drafter here.
-    *(
-        _FlashnextCard(
-            sm, _KV_LEND_FREE_MIB_16, (150 * 1024, 190 * 1024), "q8_0", ("512",), 672, None
-        )
-        for sm in (89, 120)
+    # Studio plans no drafter here. An RTX 4080 kept only 215 MiB with this, so RTX 40 stays out.
+    _FlashnextCard(
+        120, _KV_LEND_FREE_MIB_16, (150 * 1024, 190 * 1024), "q8_0", ("512",), 672, None
     ),
 )
 # llama.cpp adds prompt groups, each needing more memory, until this much is free (128 by default).

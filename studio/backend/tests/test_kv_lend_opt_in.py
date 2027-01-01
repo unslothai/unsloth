@@ -533,7 +533,6 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
-        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -548,10 +547,10 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
     assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
     assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
-    for sm in (120, 89, 120):
-        card = rows.pop(10)
-        assert card == dataclasses.replace(
-            flashnext, free_mib = card.free_mib, cuda_sms = frozenset({sm})
+    for _ in range(2):
+        rtx50 = rows.pop(10)
+        assert rtx50 == dataclasses.replace(
+            flashnext, free_mib = rtx50.free_mib, cuda_sms = frozenset({120})
         )
     nemochonk_16gb = rows.pop()
     assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
