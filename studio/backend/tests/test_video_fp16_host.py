@@ -4,6 +4,7 @@
 """The plan of a 16-bit video checkpoint on a card without bf16, against the RAM that its float32 load takes."""
 
 import json
+import re
 import struct
 
 import pytest
@@ -139,8 +140,10 @@ def test_a_card_with_bf16_and_the_switch_refuse_nothing(plan, monkeypatch):
 def test_the_message_names_what_this_computer_can_load(plan):
     bf16 = DIT + "bf16.safetensors"
     fits = plan("ltx-2.5", SPLIT, 63, bf16)
-    assert (
-        "Lightricks/LTX-2.5-Diffusers (about 39 GB) or the GGUF from unsloth/LTX-2.5-GGUF" in fits
+    # 39 GB on Linux, more on Windows, where the encoder's word table does not stay in its file.
+    assert re.search(
+        r"Lightricks/LTX-2\.5-Diffusers \(about \d\d GB\) or the GGUF from unsloth/LTX-2\.5-GGUF",
+        fits,
     )
     assert "132.4 GB" in fits and "63.0 GB is available" in fits
     for ram, capability in ((31, (7, 5)), (63, (7, 0))):
