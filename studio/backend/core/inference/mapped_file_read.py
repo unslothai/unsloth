@@ -211,8 +211,12 @@ def read_only_file_views(modules: Iterable[Any]) -> Iterator[int]:
     places = _to_read_only(modules)
     try:
         yield len(places)
-    finally:
-        _to_writable(modules, places)
+    except BaseException:
+        # A stopped load or a full card is what the caller has to hear of, not that Windows ran out of memory here.
+        with contextlib.suppress(Exception):
+            _to_writable(modules, places)
+        raise
+    _to_writable(modules, places)
 
 
 def _put(table: dict, name: str, tensor: Any, view: Any) -> None:
