@@ -9796,8 +9796,25 @@ def _windows_cuda_fit_extra_mib(
 
 _WINDOWS_PROMPT_FLOOR_ENV = "UNSLOTH_WINDOWS_PROMPT_FLOOR"
 # Most memory a prompt group took on top of the loaded model, which the reserve must hold (Qwen4, 16 and 24 GB cards).
-# Not for NemoChonk: on 16 GB its groups stayed half as large and it wrote 2% slower.
-_WINDOWS_PROMPT_GROUP_MIB = {"qwen4exp": 896}
+# NemoChonk on 24 GB only: on 16 GB its groups stayed half as large and it wrote 2% slower.
+_WINDOWS_PROMPT_GROUP_MIB = {"qwen4exp": 896, "nemochonk": 1280}
+
+
+def _windows_uncounted_mib(probe: tuple[int, int, float]) -> Optional[int]:
+    """MiB of the card in use that CUDA counts as free, with the server's own CUDA context."""
+    try:
+        from utils.hardware import nvidia
+        free = nvidia.get_cuda_free_mib()
+        sms = nvidia.lone_cuda_sm_count()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Windows CUDA free memory probe failed: %s", exc)
+        return None
+    if not isinstance(free, list) or len(free) != 1 or type(free[0]) is not int:
+        return None
+    # nvidia-smi was read before the server has its own CUDA context.
+    own = _CUDA_CONTEXT_MIB + _CUDA_CONTEXT_MIB_PER_SM * sms if sms else _CUDA_FIT_OWN_CONTEXT_MIB
+    hidden = math.ceil(free[0] - probe[1] + own)
+    return hidden if 0 < hidden < probe[0] else None
 
 
 def _windows_prompt_floor(
@@ -9817,6 +9834,7 @@ def _windows_prompt_floor(
         or probe is None
         or sys.platform != "win32"
         or probe[0] < _LM_GROW_FLOOR_MIN_TOTAL_MIB
+        or (arch == "nemochonk" and not 22 * 1024 < probe[0] <= 24 * 1024)
         or _moe_switch(_WINDOWS_PROMPT_FLOOR_ENV) == "off"
         or not _moe_cache_on(cmd, env)
         or _LM_GROW_FLOOR_ENV in env
@@ -9827,19 +9845,8 @@ def _windows_prompt_floor(
         or not _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV)
     ):
         return None
-    try:
-        from utils.hardware import nvidia
-        free = nvidia.get_cuda_free_mib()
-        sms = nvidia.lone_cuda_sm_count()
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Windows CUDA free memory probe failed: %s", exc)
-        return None
-    if not isinstance(free, list) or len(free) != 1 or type(free[0]) is not int:
-        return None
-    # nvidia-smi was read before the server has its own CUDA context.
-    own = _CUDA_CONTEXT_MIB + _CUDA_CONTEXT_MIB_PER_SM * sms if sms else _CUDA_FIT_OWN_CONTEXT_MIB
-    hidden = math.ceil(free[0] - probe[1] + own)
-    if not 0 < hidden < probe[0]:
+    hidden = _windows_uncounted_mib(probe)
+    if hidden is None:
         return None
     floor = _LM_GROW_FLOOR_MIB + hidden
     return floor, floor + room
@@ -20341,6 +20348,100 @@ def _nemochonk_card16_fit_target_argv(
         _NEMOCHONK_CARD16_FIT_TARGET_MIB
     )
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
+
+
+# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
+_NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
+_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
+_NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
+_NEMOCHONK_WIN16_FILES = ("ud-iq2_xxs", "q8_0")
+_NEMOCHONK_WIN16_DRAFTS_ENV = "UNSLOTH_NEMOCHONK_WIN16_DRAFTS"
+_NEMOCHONK_WIN16_SETS = (
+    ("LLAMA_KV_LEND", "20480"),
+    ("LLAMA_SHARE_COMPUTE_BUFFERS", "0"),
+    ("LLAMA_KV_LEND_KEEP", "2"),
+    ("LLAMA_KV_LEND_SHRINK", "1"),
+    ("LLAMA_KV_LEND_SHRINK_FIRST", "1"),
+    ("LLAMA_MOE_LAYER_MAJOR_LEND_RETRY", "1"),
+    ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "1"),
+    ("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+)
+
+
+def _nemochonk_win16_drafts(
+    probe: Optional[tuple[int, int, float]],
+    model_path: Optional[str],
+    drafter_path: Optional[str],
+    ctx: Optional[int],
+    caps: Mapping[str, object],
+    binary: Optional[str],
+    sm: Optional[int],
+) -> Optional[int]:
+    """Memory CUDA does not count, or None where the drafter does not fit beside the expert cache."""
+    if (
+        sys.platform != "win32"
+        or probe is None
+        or not _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB[0]
+        <= probe[0]
+        <= _SPILL_MTP_CACHE_DEFAULT_VRAM_MIB[1]
+        or not _NEMOCHONK_WIN16_FREE_MIB[0] <= probe[1] <= _NEMOCHONK_WIN16_FREE_MIB[1]
+        or any(
+            _moe_switch(name) == "off"
+            for name in (
+                _NEMOCHONK_WIN16_DRAFTS_ENV,
+                _WINDOWS_PROMPT_FLOOR_ENV,
+                _MEASURED_RESERVE_SWITCH,
+                "UNSLOTH_KV_LEND",
+                "UNSLOTH_KV_LEND_KEEP",
+                "UNSLOTH_MOE_PROMPT_LEND",
+                "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+            )
+        )
+        or os.environ.get("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "").strip()
+        or any(
+            name in os.environ
+            for name in (
+                *dict(_NEMOCHONK_WIN16_SETS),
+                _LM_GROW_FLOOR_ENV,
+                "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",
+            )
+        )
+        or sm not in (89, 120)
+        or (ctx or 0) < 2 * _KV_LEND_CELLS
+        or _NEMOCHONK_WIN16_FILES[0] not in _model_file_name(model_path)
+        or _NEMOCHONK_WIN16_FILES[1] not in _model_file_name(drafter_path)
+        or not caps.get("supports_spec_draft_n_ubatch")
+        or not caps.get("supports_spec_draft_p_min")
+        or (LlamaCppBackend._available_system_memory_mib() or 0) <= _NEMOCHONK_PROMPTS_MIN_RAM_MIB
+    ):
+        return None
+    lib_dir = _llama_lib_dir(binary)
+    names = (*(name for name, _ in _NEMOCHONK_WIN16_SETS), _LM_GROW_FLOOR_ENV)
+    if not all(
+        _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, name)
+        for name in (*names, "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB")
+    ):
+        return None
+    return _windows_uncounted_mib(probe)
+
+
+def _nemochonk_win16_launch(
+    cmd: Sequence[str], env: Mapping[str, str], uncounted_mib: int
+) -> tuple[list[str], dict[str, str]]:
+    floor = str(_NEMOCHONK_WIN16_GROUP_FLOOR_MIB + uncounted_mib)
+    flags = {_LM_GROW_FLOOR_ENV: floor, "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": floor}
+    have = _single_device_fit_margin(cmd, None) or 0
+    out = _fit_target_lowered_argv(
+        cmd, -max(0, _NEMOCHONK_WIN16_FIT_TARGET_MIB + uncounted_mib - have)
+    )
+    if _last_flag_value(out, _CACHE_RAM_FLAGS) is None and not env.get("LLAMA_ARG_CACHE_RAM"):
+        out = [*out, "--cache-ram", "7168"]
+    out_env = {**env, **dict(_NEMOCHONK_WIN16_SETS), **flags}
+    if not os.environ.get(_CUDA_MMQ_PREC_ENV):
+        # The timed launch ran without it.
+        out_env.pop(_CUDA_MMQ_PREC_ENV, None)
+    return out, out_env
 
 
 # RTX 3080 Ti, 220,160 tokens: 512 left 134 MiB with the context full, 768 left 306 and read 32K prompts 1.23x as fast.
@@ -72457,6 +72558,26 @@ class LlamaCppBackend:
                 _joined_head = bool(
                     launch_mtp_draft_path and launch_mtp_draft_path == _joining_mtp_head
                 )
+                _win16_uncounted = (
+                    _nemochonk_win16_drafts(
+                        _windows_fit_probe,
+                        model_path,
+                        launch_mtp_draft_path,
+                        effective_ctx,
+                        server_caps,
+                        binary,
+                        self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                    )
+                    if _win_all_moe_mtp_dropped
+                    and not self._spill_cache_12gb
+                    and not self._nemochonk_by_hand
+                    and self._architecture == "nemochonk"
+                    and n_parallel == 2
+                    and len(_detected_gpus or ()) == 1
+                    and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
+                    and not _AS_AUTO_PLAN.no_nemochonk
+                    else None
+                )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
                     room_for_deeper_drafts = _ctx_leaves_room_for_drafts(
@@ -72471,7 +72592,8 @@ class LlamaCppBackend:
                     target_spilled = _spec_target_spilled,
                     speculative_type = (
                         "off"
-                        if _gemma_mtp_dropped_for_cache or _spec_dropped_disk_spill
+                        if (_gemma_mtp_dropped_for_cache and not _win16_uncounted)
+                        or _spec_dropped_disk_spill
                         else speculative_type
                     ),
                     spec_draft_n_max = spec_draft_n_max,
@@ -72550,6 +72672,8 @@ class LlamaCppBackend:
                         "dflash": intent.dflash_draft_path,
                     }.get(kind, intent.mtp_draft_path)
                     launch_mtp_draft_path = None
+                elif _win16_uncounted:
+                    spec_flags.extend(["--spec-draft-n-ubatch", "256", "--spec-draft-p-min", "0.5"])
                 elif _gemma_mtp_dropped_for_cache:
                     # The "off" above is Auto's choice: keep the ask, or every Auto /load relaunches.
                     self._requested_spec_mode = "auto"
@@ -77387,6 +77511,12 @@ class LlamaCppBackend:
                                 extra_args,
                             )
                             _spawn_argv = _cuda_own_context_argv(_spawn_argv, _cuda_own_context_mib)
+                            if _win16_uncounted:
+                                if not _moe_cache_on(_spawn_argv, _attempt_env):
+                                    raise _LentContextPlan(nemochonk = _FORMER_LAUNCH)
+                                _spawn_argv, _attempt_env = _nemochonk_win16_launch(
+                                    _spawn_argv, _attempt_env, _win16_uncounted
+                                )
                             _prompt_floor = _windows_prompt_floor(
                                 _spawn_argv,
                                 _attempt_env,
@@ -77840,7 +77970,7 @@ class LlamaCppBackend:
                                 _did_rocm_retry = True
                                 continue
                         if (
-                            (_nemochonk_ub_kept or self._spill_cache_12gb)
+                            (_nemochonk_ub_kept or self._spill_cache_12gb or _win16_uncounted)
                             and not label
                             and not _spawn_attempt
                             and _startup_crashed
@@ -77852,6 +77982,8 @@ class LlamaCppBackend:
                                 _crashed_proc.returncode,
                                 "the longer context that NemoChonk's smaller micro-batch leaves room for"
                                 if _nemochonk_ub_kept
+                                else "the MTP drafter beside the expert cache"
+                                if _win16_uncounted
                                 else "the expert cache in the place of the MTP drafter",
                                 self._llama_log_path,
                             )
