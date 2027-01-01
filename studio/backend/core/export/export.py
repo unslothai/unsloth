@@ -642,12 +642,13 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 """
 
 
-# Bookkeeping that can hold private local paths, and the adapter a merged save moved aside.
+# Left out of uploads: they can hold private local paths, or what a merged save moved aside.
 _HUB_UPLOAD_IGNORE = [
     "export_metadata.json",
     "unsloth_gguf_lora.json",
     "._*",
     "lora_adapter_before_merge*",
+    "weights_before_this_save/*",
 ]
 # Uploaded with a pruned export, deleted from a reused repo by any other merged or base upload.
 _REAP_REPORT = "reap_report.json"
