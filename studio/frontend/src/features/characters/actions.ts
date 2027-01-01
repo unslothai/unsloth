@@ -13,6 +13,7 @@ import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { isTauri } from "@/lib/api-base";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
@@ -188,7 +189,7 @@ export async function exportCharacter(character: Character, format: "png" | "jso
   try {
     const { blob, filename } = await charactersApi.exportCharacter(character.id, format);
     await downloadBlobStreaming(blob, filename);
-    toast.success(t("characters.exported", { name: filename }));
+    if (!isTauri) toast.success(t("characters.exported", { name: filename }));
   } catch (error) {
     if (isDownloadCancelled(error)) return;
     toast.error(t("characters.exportFailed"), { description: errorMessage(error) });

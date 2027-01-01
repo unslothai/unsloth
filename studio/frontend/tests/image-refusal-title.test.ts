@@ -106,6 +106,7 @@ const plan = { entries: [], total_bytes: 0 };
 const CARD = "org/model needs at least 6.1 GiB of VRAM, this card has 6.0 GiB.";
 const BUSY = "This model needs about 40 GB of free RAM, and 20 GB is available. Close other applications and try again.";
 const TORCH = "This model needs PyTorch, which this install does not have. Pick a GGUF version, or upgrade to the full install.";
+const NO_GPU = "This device has no GPU PyTorch can use, so Krea 2 runs only as a GGUF on the native engine (sd.cpp).";
 const WHOLE = "Unsloth cannot run ERNIE-Image from a GGUF or a single file. Pick org/model instead.";
 
 test("a refused picture model says in the title why it is refused", async () => {
@@ -117,6 +118,11 @@ test("a refused picture model says in the title why it is refused", async () => 
     assert.deepEqual(await pick({ ...plan, incompatible_reason: reason }), [title, reason]);
     assert.deepEqual(await pick(new LoadRequestError(reason, 409, {})), [title, reason]);
   }
+});
+
+test("a PC without a usable GPU is a refusal, not a failed check", async () => {
+  assert.deepEqual(await pick(new LoadRequestError(NO_GPU, 400, {})), ["This model cannot run on this PC", NO_GPU]);
+  assert.equal(await offered(new LoadRequestError(NO_GPU, 400, {})), NO_GPU);
 });
 
 test("a refused file is not blamed on the model", async () => {
@@ -138,7 +144,15 @@ test("a check that failed keeps its title", async () => {
   assert.deepEqual(await pick({ ...plan, plan_failed: true, incompatible_reason: CARD }), ["This model cannot run on this PC", CARD]);
 });
 
-async function offered(answer: object | Error) {
+function classOf(node: unknown, text: string): string | undefined {
+  if (Array.isArray(node)) return node.map((child) => classOf(child, text)).find((found) => found !== undefined);
+  if (!node || typeof node !== "object") return undefined;
+  const { type, props } = node as StubElement;
+  if (typeof type === "function") return classOf(type(props), text);
+  return props.children === text ? String(props.className) : classOf(props.children, text);
+}
+
+async function offered(answer: object | Error, read = (menu: StubElement) => textOf(menu, "p")) {
   const states: unknown[] = [];
   let slot = 0;
   const effects: (() => unknown)[] = [];
@@ -188,12 +202,12 @@ async function offered(answer: object | Error) {
   );
   const shown = () => {
     slot = 0;
-    return textOf(EditModelOffers({ title: "Title", models: [], onGet: () => undefined }), "p");
+    return read(EditModelOffers({ title: "Title", models: [], onGet: () => undefined }));
   };
   shown();
   for (const run of effects) run();
   await new Promise((done) => setTimeout(done, 0));
-  return shown().replace("Title", "");
+  return shown()?.replace("Title", "");
 }
 
 test("the Edit bar gives the reason of a refusal, and blames the connection only for a failed check", async () => {
@@ -204,4 +218,12 @@ test("the Edit bar gives the reason of a refusal, and blames the connection only
   assert.equal(await offered({ ...plan, plan_failed: true }), failed);
   assert.equal(await offered(new LoadRequestError("Bad gateway", 502, {})), failed);
   assert.equal(await offered(new Error("Failed to fetch")), failed);
+});
+
+test("the Edit bar shows a failed check and a refusal in full, and cuts only the line with the size", async () => {
+  const cut = (text: string) => (menu: StubElement) => classOf(menu, text)?.includes("truncate") ? "cut" : "whole";
+  const failed = "imageEdit.sizeUnknown";
+  assert.equal(await offered(new Error("Failed to fetch"), cut(failed)), "whole");
+  assert.equal(await offered({ ...plan, incompatible_reason: CARD }, cut(CARD)), "whole");
+  assert.equal(await offered(plan, cut("imageEdit.downloaded · imageEdit.fits")), "cut");
 });

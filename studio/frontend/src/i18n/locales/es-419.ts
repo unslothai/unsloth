@@ -86,6 +86,11 @@ export const es419 = {
     lensShrink: "Reducir",
   },
 
+  savedFile: {
+    copy: "Se guardó una copia en {folder}",
+    named: "Se guardó {name} en {folder}",
+    many: "Se guardaron {count} archivos en {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir en el navegador de Unsloth",
     openExternal: "Abrir en el navegador externo",
@@ -503,9 +508,15 @@ export const es419 = {
       "Cuando abres un enlace en una pestaña nueva con ⌘ o Ctrl, se muestra en lugar de abrirse en segundo plano.",
     switchToNewTabsNative:
       "Las páginas en la aplicación de escritorio siempre abren las pestañas nuevas en primer plano.",
-    blockAdsSetting: "Bloquear anuncios",
+    blockAdsSetting: "Bloquear anuncios y rastreadores",
     blockAdsSettingDescription:
-      "Las páginas omiten servidores conocidos de anuncios, ventanas emergentes y redirecciones (EasyList). Desactívalo si un sitio no funciona.",
+      "Las páginas del navegador integrado omiten servidores conocidos de anuncios, rastreo y ventanas emergentes. Desactívalo si un sitio no funciona.",
+    blockHarmfulSetting: "Bloquear sitios dañinos",
+    blockHarmfulSettingDescription:
+      "Las páginas del navegador integrado no pueden acceder a servidores conocidos por malware o páginas de inicio de sesión falsas.",
+    blockHarmfulOffTitle: "¿Desactivar el bloqueo de sitios dañinos?",
+    blockHarmfulOffDescription:
+      "Las páginas del navegador integrado podrían entonces cargar desde servidores conocidos por malware o páginas de inicio de sesión falsas.",
     defaultZoomSetting: "Zoom predeterminado",
     defaultZoomSettingDescription:
       "El tamaño de las páginas al abrirse. Restablecer el zoom de una página vuelve a este valor.",
@@ -2714,6 +2725,7 @@ export const es419 = {
     },
     sandbox: {
       title: "Seguridad",
+      turnOff: "Desactivar",
       description:
         "Si las llamadas a herramientas de Python y Terminal se ejecutan dentro de un sandbox del sistema en esta computadora.",
       docs: "Documentación",
@@ -2823,6 +2835,23 @@ export const es419 = {
       trustedFoldersAdd: "Agregar carpeta",
       trustedFoldersChooseTitle: "Elegir una carpeta de confianza",
       trustedFoldersInvalidPathError: "No se pueden agregar carpetas cuyas rutas contengan saltos de línea o espacios al principio o al final.",
+      modelChecks: {
+        title: "Comprobaciones de modelos",
+        gguf: {
+          label: "Comprobar plantillas de chat GGUF",
+          description: "Antes de cargar un GGUF, busca comandos ocultos en su plantilla de chat y archivos ocultos detrás de sus pesos.",
+          offTitle: "¿Desactivar la comprobación de GGUF?",
+          offDescription: "Los archivos GGUF sospechosos se cargarían sin aviso. Una plantilla de chat dañina puede hacer que un modelo ejecute comandos con sus herramientas.",
+        },
+        remoteCode: {
+          label: "Comprobar el código propio de los modelos",
+          description: "Analiza el código Python que necesitan algunos modelos safetensors (trust_remote_code) antes de que pueda ejecutarse.",
+          offTitle: "¿Desactivar la comprobación de código propio?",
+          offDescription: "El código dañino ya no se detectaría ni se bloquearía, y puede hacer en esta computadora todo lo que puedes hacer tú. Unsloth seguirá preguntando antes de ejecutar el código de un modelo.",
+        },
+        loadError: "No se pudieron cargar las comprobaciones de modelos.",
+        saveError: "No se pudieron guardar las comprobaciones de modelos.",
+      },
       network: {
         title: "Red",
         modeLabel: "Lo que el modelo puede alcanzar",
@@ -2898,9 +2927,7 @@ export const es419 = {
       downloadingAllLogs: "Empaquetando los registros...",
       exportMaskedNote:
         "Las credenciales se enmascaran en los archivos exportados. Los registros muy grandes conservan solo sus líneas más recientes y algunos registros pueden quedar fuera por completo; consulta EXPORT_WARNINGS.txt en el archivo comprimido.",
-      downloadedTo: "Guardado en {path}",
       downloadedToBrowser: "Se inició la descarga.",
-      showInFolder: "Mostrar en la carpeta",
       openLogsFolder: "Abrir la carpeta de registros",
       openLogsFolderFailed: "No se pudo abrir la carpeta de registros.",
       exportFailed: "No se pudieron descargar los registros.",
@@ -8378,6 +8405,7 @@ export const es419 = {
     filesIntro: "Archivos de Python que pueden ejecutarse en tu computadora si continúas:",
     nothingFlagged:
       "Nuestro analizador automático no detectó archivos preocupantes, pero verifícalo tú también.",
+    notChecked: "Este código no se comprobó porque la comprobación de código propio está desactivada en Configuración > Seguridad.",
     unscannedTitle: "No se pudieron analizar los archivos del modelo",
     unscannedBody: "{model} incluye pesos pickle, que pueden ejecutar código al cargarse, y no hay ningún análisis de malware disponible para ellos, por lo que no se puede cargar. {note}",
     unscannedIntro: "Archivos que no se pudieron analizar:",
