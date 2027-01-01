@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A vLLM engine that TRL builds itself also keeps token ids that already hold every picture token."""
-
 import sys
 import types
 
@@ -15,7 +13,7 @@ def test_helper_asks_the_installed_zoo(monkeypatch):
     calls = []
     zoo = types.ModuleType("unsloth_zoo.vllm_utils")
     monkeypatch.setitem(sys.modules, "unsloth_zoo.vllm_utils", zoo)
-    assert keeps() is False  # an older unsloth_zoo
+    assert keeps() is False
     zoo.patch_vllm_expanded_prompts = lambda: calls.append(1) or True
     assert keeps() is True and calls == [1]
 

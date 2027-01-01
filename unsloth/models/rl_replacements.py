@@ -7052,13 +7052,11 @@ def _unsloth_bind_adapter_request(model):
 
 
 def _unsloth_vllm_keeps_expanded_prompts():
-    """An engine TRL builds itself needs this too: TRL's token ids already hold every picture token."""
+    """TRL-built engines need this too: TRL's token ids already hold every picture token."""
     try:
         from unsloth_zoo.vllm_utils import patch_vllm_expanded_prompts
     except Exception:
-        return (
-            False  # an older unsloth_zoo, or one that fails to import: the engine must still start
-        )
+        return False  # older or broken unsloth_zoo: the engine must still start
     return patch_vllm_expanded_prompts()
 
 
