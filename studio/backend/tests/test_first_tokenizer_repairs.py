@@ -138,6 +138,7 @@ def test_a_lora_on_the_tokenizer_of_its_base_is_rendered_as_it_learned(tmp_path,
     from utils.datasets import chat_templates
 
     if not mac:
+        pytest.importorskip("unsloth_zoo")
         pytest.importorskip("unsloth.tokenizer_utils")
     monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: mac)
     learned = "{%- if (clear_thinking is defined and not clear_thinking) %}x{%- endif %}"
