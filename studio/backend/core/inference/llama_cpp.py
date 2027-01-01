@@ -65239,10 +65239,14 @@ class LlamaCppBackend:
                         _gemma_shared_res_ub is not None
                         and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
                         and self._architecture == "gemma4"
-                        and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and self._n_layers == 30
                         and self._n_experts == 128
                         and len(gpus) == 1
+                        and _x86_64_linux()
+                        and not _is_wsl()
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        # The longer context was filled on an RTX 5080.
+                        and self._single_cuda_gpu_sm(gpus[0][0]) == 120
                         and _GEMMA26_16GB_CARD_MIB[0]
                         <= (total_by_idx.get(gpus[0][0]) or 0)
                         <= _GEMMA26_16GB_CARD_MIB[1]

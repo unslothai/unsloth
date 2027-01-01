@@ -43,31 +43,33 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         q2 = {"hide": ("__none__",), "rename": "gemma-4-26B-A4B-it-UD-Q2_K_XL"}
         return {**q2, "cuda_card": card, "total_mib": 16376, "free_mib": 15754, **more}
 
+    def on_5080(free, **more):
+        return on_4080(cuda_card = card50, total_mib = 16303, free_mib = free, **more)
+
     longer = {
-        "lin_4080": ("cuda-linux", 16, on_4080()),
-        "lin_5080": ("cuda-linux", 16, on_4080(cuda_card = card50, total_mib = 16303, free_mib = 15685)),
+        "lin_5080": ("cuda-linux", 16, on_5080(15685)),
         # Here the longer context alone would bring the picture encoder back to the card and end shorter than today.
-        "lin_5080_edge": (
-            "cuda-linux",
-            16,
-            on_4080(cuda_card = card50, total_mib = 16303, free_mib = 15540),
-        ),
-        "lin_5080_four_chats": (
-            "cuda-linux",
-            16,
-            on_4080(cuda_card = card50, total_mib = 16303, free_mib = 14900),
-        ),
-        "lin_4080_desk": ("cuda-linux", 16, on_4080(free_mib = 14144)),
-        "win_4080_desk": ("cuda-win", 16, on_4080(free_mib = 14584)),
+        "lin_5080_edge": ("cuda-linux", 16, on_5080(15540)),
+        "lin_5080_four_chats": ("cuda-linux", 16, on_5080(14900)),
+        "lin_5080_desk": ("cuda-linux", 16, on_5080(14144)),
     }
     same = {
-        "text_only": ("cuda-linux", 16, on_4080(disable_vision = True)),
-        "own_ctx": ("cuda-linux", 16, on_4080(ctx = 65536)),
-        "own_draft_ub": ("cuda-linux", 16, on_4080(extra_args = ["--spec-draft-n-ubatch", "32"])),
+        # The longer context was never filled there.
+        "lin_4080": ("cuda-linux", 16, on_4080()),
+        "win_5080": ("cuda-win", 16, on_5080(15685)),
+        # Only a draft of two tokens is priced.
+        "own_draft_length": ("cuda-linux", 16, on_5080(15685, spec = "mtp", depth = 3)),
+        "text_only": ("cuda-linux", 16, on_5080(15685, disable_vision = True)),
+        "own_ctx": ("cuda-linux", 16, on_5080(15685, ctx = 65536)),
+        "own_draft_ub": (
+            "cuda-linux",
+            16,
+            on_5080(15685, extra_args = ["--spec-draft-n-ubatch", "32"]),
+        ),
         "no_shared": (
             "cuda-linux",
             16,
-            on_4080(env = {"UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX": "0"}),
+            on_5080(15685, env = {"UNSLOTH_GEMMA_SHARED_MTP_RESIDENT_CTX": "0"}),
         ),
         "spill_12gb": (
             "cuda-linux",
