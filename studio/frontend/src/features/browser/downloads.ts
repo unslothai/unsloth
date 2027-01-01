@@ -89,12 +89,15 @@ export function saveBrowserDownloadOnClick(download: BrowserDownload): void {
   offerSave(downloadName(download.name, download.contentType), () => saveBrowserDownload({ ...download, temporary }), nextPrompt());
 }
 
+/** A file the reader asked for may come from an ad server, not from a harmful site. */
+const blockedSites = () => ({ blockAds: false, blockHarmful: useBrowserPrefsStore.getState().blockHarmful });
+
 type LinkedFile = Pick<BrowserDownload, "site" | "temporary"> & { agentRule: (fileUrl: string) => DownloadsRule | null };
 
 export function saveLinkedFile(url: string, name: string, file: LinkedFile, askFirst = false): void {
   const temporary = file.temporary ?? useChatRuntimeStore.getState().incognito;
   const save = () =>
-    fetchBrowserPage({ url, initiator: file.site }, new AbortController().signal).then(
+    fetchBrowserPage({ url, initiator: file.site, blocking: blockedSites() }, new AbortController().signal).then(
       (page) => saveBrowserDownload({ ...linkDownload(page, url, name), site: file.site, temporary, agentRule: file.agentRule(page.url) }),
       (error: unknown) => {
         const locale = getLocale();
@@ -236,7 +239,7 @@ export async function savePage(source: string, url: string, title: string, tempo
 export async function saveLinkAs(url: string): Promise<void> {
   const temporary = useChatRuntimeStore.getState().incognito;
   const controller = new AbortController();
-  const pending = fetchBrowserPage({ url }, controller.signal).then((page) => linkDownload(page, url));
+  const pending = fetchBrowserPage({ url, blocking: blockedSites() }, controller.signal).then((page) => linkDownload(page, url));
   // A slow fetch can outlast the menu click the dialog needs.
   let target: SaveHandle | null | undefined;
   let asked: string | undefined;

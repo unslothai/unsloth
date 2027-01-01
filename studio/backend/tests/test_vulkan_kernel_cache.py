@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -110,6 +112,9 @@ def test_nvidia_starts_without_the_folder(tmp_path, monkeypatch, platform, card,
 
     monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
     monkeypatch.setattr(sys, "platform", platform)
+    if platform == "linux" and not hasattr(os, "uname"):  # the test itself runs on Windows
+        uname = SimpleNamespace(release = "6.8.0", machine = "x86_64")
+        monkeypatch.setattr(os, "uname", lambda: uname, raising = False)
     env = _child_env(tmp_path, monkeypatch, names = (card,), weights_gb = 12)
     assert env.get(_DIR) == ("the-folder" if on else None)
 

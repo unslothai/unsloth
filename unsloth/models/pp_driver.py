@@ -557,7 +557,14 @@ class PipelineDriver:
                 result = call()
         except BaseException as error:
             if self.broken is None:  # else no stage listens
-                self._tell({"op": "error", "error": f"{type(error).__name__}: {error}"[:2000]})
+                self._tell(
+                    {
+                        "op": "error",
+                        "error": f"{type(error).__name__}: {error}"[:2000],
+                        "training": self.model.training,
+                        "adapters": self._adapters(),
+                    }
+                )
             raise
         self.records.clear()
         if trainer.__dict__.get("_unsloth_pending_metrics"):
@@ -607,6 +614,7 @@ class PipelineDriver:
                 self._drop(message["drop"])
                 self._generation(message["on"], message["plan_len"])
             elif op == "error":
+                self._set_state(message)  # it may have failed in the reference pass
                 raise RuntimeError(
                     f"Unsloth: pipeline parallel: the trainer step failed on rank {self.driver_rank} (the last "
                     f"stage, which computes the loss): {message['error']}"
@@ -949,7 +957,7 @@ class PipelineDriver:
         # A block that runs again before its backward would overwrite what its graphs keep.
         alone = cache is None and len(parts) == 1 and not (grad and self.records)
         with (
-            pipeline_schedule_step(self.stage, 1 if alone else 2)
+            pipeline_schedule_step(self.stage, 1 if alone else 2, grad)
             if self.replays
             else contextlib.nullcontext(),
             torch.inference_mode(message["inference"]),
