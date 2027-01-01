@@ -246,6 +246,36 @@ def test_a_12gb_card_keeps_the_drafter_where_the_cache_would_be_too_small(tmp_pa
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_launch_with_the_cache_that_does_not_start_gets_its_drafter_back(tmp_path):
+    # The fixture is UD-Q4_K_XL: count it as the smaller file that was timed.
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"),
+        "total_mib": 10240,
+        "free_mib": 9872,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+        "constants": {
+            "_SPILL_MTP_CACHE_12GB_MAX_BYTES": 2**40,
+            "_SPILL_MTP_CACHE_12GB_LEAST_BYTES": 1,
+        },
+    }
+    profiles = {
+        "starts": card,
+        "exits": {**card, "first_start_exits": True},
+        "drafter": {**card, "constants": {}},
+    }
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r128|"
+    (rows,) = H.plan_variants(
+        tmp_path,
+        [([cell + name for name in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles = profiles,
+    )
+    starts, exits, drafter = (rows[cell + name][2] for name in profiles)
+    assert "--moe-cache-mib" in starts and "--model-draft" not in starts
+    assert "--moe-cache-mib" not in exits and exits == drafter
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
     """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
