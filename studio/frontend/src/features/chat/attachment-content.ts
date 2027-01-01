@@ -456,13 +456,13 @@ export function isTextAttachment(
   name: string,
   contentType: string | undefined,
 ): boolean {
-  const extension = `.${name.split(".").pop()?.toLowerCase() ?? ""}`;
+  // Linked-folder sources keep a relative path; the last "." is not always the extension.
+  if (isTextAttachmentName(name)) return true;
   const mime = contentType?.toLowerCase() ?? "";
+  if (!mime) return false;
   return TEXT_ATTACHMENT_ACCEPT.split(",").some((entry) => {
     const accepted = entry.trim().toLowerCase();
-    if (accepted.startsWith(".")) {
-      return accepted === extension;
-    }
+    if (accepted.startsWith(".")) return false;
     if (accepted.endsWith("/*")) {
       return mime.startsWith(`${accepted.slice(0, -1)}`);
     }
