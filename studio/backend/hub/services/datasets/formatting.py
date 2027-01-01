@@ -856,7 +856,6 @@ def _media_row_of(path: Path) -> Optional[dict]:
 
 
 def _start_media_search(dataset_name: str):
-    """Chats can start with text only: looks for pictures and sounds past the preview while it is read."""
     from utils.datasets.chat_media import SCAN_MAX_BYTES
     from utils.paths import dataset_files_in_dir
 

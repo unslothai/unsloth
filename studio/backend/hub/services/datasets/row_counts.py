@@ -174,7 +174,6 @@ def _count_jsonl_lines(path: Path) -> Optional[int]:
 
 
 def _count_lines_by_block(path: Path) -> Optional[int]:
-    """Lines that hold more than whitespace. None: a line that starts with whitespace goes on in the next block."""
     import numpy as np
 
     spaces = np.frombuffer(b" \t\n\r\x0b\x0c", np.uint8)

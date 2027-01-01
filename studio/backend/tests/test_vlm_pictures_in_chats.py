@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chats that hold their pictures inside the turns train with the pictures, or the page says why not."""
-
 import base64
 import io
 import json
@@ -61,7 +59,6 @@ def _format(rows, **kwargs):
 
 
 def _shades(row):
-    """The red of every picture as the vision collator gets it."""
     found = []
     for turn in row["messages"]:
         for part in turn["content"]:
@@ -307,7 +304,7 @@ def test_a_picture_is_found_at_any_place_of_a_file(tmp_path, monkeypatch, window
     path = tmp_path / "rows.jsonl"
     part = {"type": "image", "image": "a.png"}
     lines = [json.dumps(_row(i)) for i in range(6700)]
-    lines.insert(6650, json.dumps({"n": 1, **_row(0, {"type": "image"})}))  # no picture of its own
+    lines.insert(6650, json.dumps({"n": 1, **_row(0, {"type": "image"})}))
     lines.append(json.dumps({"n": 2, **_row(1, part)}))
     path.write_text("\n".join(lines))
     assert path.stat().st_size > 1 << 20

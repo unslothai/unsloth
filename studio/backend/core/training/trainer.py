@@ -4453,7 +4453,7 @@ class UnslothTrainer:
             final_ds = dataset_info.get("dataset")
             final_n = len(final_ds) if hasattr(final_ds, "__len__") else "?"
             count = f"{final_n:,}" if isinstance(final_n, int) else final_n
-            named = "" if "_" in detected else f", {detected} format"  # no internal names
+            named = "" if "_" in detected else f", {detected} format"
             self._update_progress(status_message = f"Dataset ready ({count} samples{named})")
             logger.info(f"Dataset formatted successfully ({final_n} samples, {detected})\n")
 

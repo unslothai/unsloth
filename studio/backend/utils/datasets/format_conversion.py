@@ -1587,7 +1587,7 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                     if not isinstance(part, dict):
                         continue
                     found = part_media(part)
-                    if found and found[0] == "image":  # what pictures_as_image_parts hands on
+                    if found and found[0] == "image":
                         values.append(("image", found[1]))
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"

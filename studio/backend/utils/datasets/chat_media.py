@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pictures, sounds and videos that stand inside the turns of a chat."""
-
 _KINDS = {
     "image": "image",
     "image_url": "image",
@@ -19,9 +17,7 @@ _VALUE_KEYS = ("bytes", "base64", "data", "path", "url", "source", "array")
 # A JSON string cannot hold an unescaped quote, so chats about these words do not match.
 _TYPE_IN_JSON = r'"type"\s*:\s*"(' + "|".join(_KINDS) + ')"'
 SCAN_MAX_BYTES = 256 * 1024 * 1024
-# A longer line or array is not parsed: parsing holds the GIL and every picture at once.
 ARRAY_MAX_BYTES = 32 * 1024 * 1024
-# Parts without a picture of their own match too; a file full of them is not read to its end.
 _MAX_TRIES = 200
 _WINDOW = 4 << 20
 # Longer than any match of _TYPE_IN_JSON without unusual spacing.
@@ -29,7 +25,6 @@ _OVERLAP = 64
 
 
 def part_media(part):
-    """(kind, value) of what a part holds; None for text and for a bare place such as {"type": "image"}."""
     kind = _KINDS.get(part.get("type")) if isinstance(part, dict) else None
     if kind is None:
         return None
@@ -47,7 +42,6 @@ def _is_set(value) -> bool:
 
 
 def chat_media(chat) -> list:
-    """(kind, value) of every picture, sound and video in the turns of a chat."""
     return [
         found
         for turn in (chat if isinstance(chat, list) else ())
@@ -83,7 +77,6 @@ def pictures_as_image_parts(chat):
 
 
 def _part_types(chats):
-    """The `type` of every part as one Arrow array, or the parts as JSON text. None: turns hold no parts."""
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -105,7 +98,6 @@ def _part_types(chats):
 
 
 def _may_hold_media(chats):
-    """Whether a part of these chats names a picture, sound or video. None: their turns hold no parts."""
     import pyarrow.compute as pc
 
     types = _part_types(chats)
@@ -126,7 +118,6 @@ def _chat_columns(schema) -> list:
 
 
 def first_media_row(dataset):
-    """(index, row) of the first row with a picture, sound or video in its chat. Reads only the part types."""
     table = getattr(getattr(dataset, "data", None), "table", None)
     if table is None:
         return None
@@ -144,9 +135,7 @@ def first_media_row(dataset):
             if not found:
                 continue
             chats = dataset.select_columns([name])
-            for at in range(
-                start, start + len(part), 16
-            ):  # few rows at once: they bring their pictures
+            for at in range(start, start + len(part), 16):
                 if not _may_hold_media(table.slice(at, 16).column(name)):
                     continue
                 for index, chat in enumerate(chats[at : at + 16][name], at):
@@ -175,17 +164,14 @@ def _left_out(kind, where, seen) -> str:
 
 
 def left_out_media(dataset, name = "dataset") -> str | None:
-    """Why a model that reads pictures or sounds must not train on these rows as text."""
     found = first_media_row(dataset)
     if found is None:
         return None
     index, row = found
-    # The format check reads the first 10 rows of every source.
     return _left_out(row_media(row)[0][0], f"Row {index + 1} of the {name}", index < 10)
 
 
 def refuse_left_out_media(dataset, name = "dataset"):
-    """The same rows; a stream is checked as it is read."""
     from .iterable import is_streaming_dataset
 
     if not is_streaming_dataset(dataset):
@@ -202,7 +188,6 @@ def refuse_left_out_media(dataset, name = "dataset"):
 
 
 def _type_in_window(path, start: int, end: int) -> int:
-    """Offset of the first media part that begins in [start, end), or -1. Arrow searches without the GIL."""
     import struct
 
     import pyarrow as pa
@@ -229,7 +214,6 @@ def _next_type(path, start: int, end: int, pool) -> int:
 
 
 def _line_at(file, at: int):
-    """(line, its end) around an offset; the line is None if it is longer than ARRAY_MAX_BYTES."""
     start, before = at, b""
     while start > 0 and b"\n" not in before and at - start <= ARRAY_MAX_BYTES:
         step = min(start, 1 << 16)
@@ -243,7 +227,6 @@ def _line_at(file, at: int):
 
 
 def first_media_line(path):
-    """The first row of a JSON or JSON Lines file with a picture, sound or video in its chat."""
     import json
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -283,11 +266,8 @@ def _first_media_in_array(path):
 
 
 def first_media_row_of_parquet(path):
-    """Like first_media_row; reads only the chat columns, and only if their turns can hold media."""
     import pyarrow.parquet as pq
-
     with open(path, "rb") as handle:
-        # A buffer: without one, each column of a row group is read whole, with every picture in it.
         file = pq.ParquetFile(handle, buffer_size = 1 << 20)
         types = {field.name: str(field.type) for field in file.schema_arrow}
         names = [

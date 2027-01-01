@@ -1488,7 +1488,6 @@ def _decoded_start(text) -> bytes:
 
 
 def _picture_problem(value) -> str | None:
-    """Why the vision collator cannot open a picture of a chat."""
     if _is_decoded_image_value(value) or isinstance(value, (bytes, bytearray)):
         return None
     if not isinstance(value, str):
@@ -1508,7 +1507,6 @@ def _picture_problem(value) -> str | None:
 
 
 def _detect_pictures_in_chats(dataset, sample):
-    """Chats whose turns hold their own pictures, as the vision collator reads them."""
     chat_col = next((col for col in ("messages", "conversations") if col in sample), None)
     if chat_col is None or sample.get("images") is not None:
         return None
