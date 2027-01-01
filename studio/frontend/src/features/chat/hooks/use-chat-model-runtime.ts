@@ -1861,6 +1861,7 @@ export function useChatModelRuntime() {
       >;
       const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =
         useChatRuntimeStore.getState();
+      // Run settings force a reload even for a model that is not loaded yet.
       const reloadsLoaded =
         forceReload &&
         (reopensNativeFile ||
