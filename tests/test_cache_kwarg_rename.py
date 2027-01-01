@@ -124,5 +124,9 @@ def test_tensor_parallel_guard_sees_the_cache_keyword():
         with pytest.raises(RuntimeError, match = "cached decoding"):
             layer(torch.zeros(1), None, cache)
         assert layer(torch.zeros(1)) is not None
+        # A whole replica decodes with a cache whose length may be on the GPU: not to be read while a graph is recorded.
+        tp_native._replica_in = lambda module: True
+        cache.get_seq_length = lambda *args: pytest.fail("reads the cache's length")
+        assert layer(torch.zeros(1), cache = cache) is not None
     finally:
         tp_native._replica_in = original

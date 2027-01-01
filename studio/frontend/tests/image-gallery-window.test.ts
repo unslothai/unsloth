@@ -50,7 +50,7 @@ test("without a selection past the window, the refresh fetches the same count as
   gallery.insertNewest("new1");
   const refreshed = await collect(gallery.fetchPage, strip(range(100)), 100, 50, () => "old10");
   assert.equal(refreshed.images.length, 100);
-  assert.equal(gallery.calls, 2);
+  assert.equal(gallery.calls, 1);
   const noSelection = await collect(gallery.fetchPage, strip(range(100)), 100, 50, () => null);
   assert.equal(noSelection.images.length, 100);
 });
@@ -59,10 +59,10 @@ test("a selection deleted elsewhere costs one extra page on the next refresh, an
   const gallery = fakeGallery(range(4000));
   const refreshed = await collect(gallery.fetchPage, strip(["gone", ...range(99)]), 100, 50, () => "gone");
   assert.equal(refreshed.images.length, 150);
-  assert.equal(gallery.calls, 3);
+  assert.equal(gallery.calls, 2);
   const again = await collect(gallery.fetchPage, refreshed.images, 150, 50, () => "gone");
   assert.equal(again.images.length, 150);
-  assert.equal(gallery.calls, 6);
+  assert.equal(gallery.calls, 3);
 });
 
 test("a refresh superseded during a request stops before the next page", async () => {
@@ -83,20 +83,32 @@ test("a short gallery stops at its end", async () => {
 
 test("a pick made while the refresh is fetching is kept, even one pushed past the window by the new record", async () => {
   for (const pickDuringCall of [1, 2]) {
-    const gallery = fakeGallery(range(100));
+    const gallery = fakeGallery(range(300));
     gallery.insertNewest("new1");
     let selected: string | null = "old5";
     const fetchPage = async (offset: number, limit: number) => {
       const page = await gallery.fetchPage(offset, limit);
-      if (gallery.calls === pickDuringCall) selected = "old100";
+      if (gallery.calls === pickDuringCall) selected = "old300";
       return page;
     };
-    const refreshed = await collect(fetchPage, strip(range(100)), 100, 50, () => selected);
+    const refreshed = await collect(fetchPage, strip(range(300)), 300, 50, () => selected);
     assert.ok(
-      refreshed.images.some((image) => image.id === "old100"),
+      refreshed.images.some((image) => image.id === "old300"),
       `picked during request ${pickDuringCall}`,
     );
-    assert.equal(refreshed.images.length, 101);
+    assert.equal(refreshed.images.length, 301);
     assert.equal(refreshed.hasMore, false);
   }
+});
+
+test("a long gallery is read again in requests of 200, the most the server gives", async () => {
+  const gallery = fakeGallery(range(1000));
+  const limits: number[] = [];
+  const fetchPage = (offset: number, limit: number) => {
+    limits.push(limit);
+    return gallery.fetchPage(offset, limit);
+  };
+  const { images } = await collect(fetchPage, strip(range(460)), 460, 20, () => "old3");
+  assert.deepEqual(images.map(({ id }) => id), range(460));
+  assert.deepEqual(limits, [200, 200, 60]);
 });

@@ -164,8 +164,8 @@ def test_accumulation_divides_the_router_loss_once(n, divisor, packed, monkeypat
     assert seen == [((0.5, divisor), 0.25 if n is None else 1.0)]
 
 
-@pytest.mark.parametrize("pack", [True, False])
-def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
+@pytest.mark.parametrize("pack, batch", [(True, 16), (False, 16), (True, 2)])
+def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, batch, tmp_path):
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("qwen3", str(tmp_path / "model"))
@@ -173,7 +173,7 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
     kw = dict(
         trainer = "sft",
         rows = 60,
-        args = dict(padding_free = False, packing = False, per_device_train_batch_size = 16),
+        args = dict(padding_free = False, packing = False, per_device_train_batch_size = batch),
     )
     [one] = train(str(tmp_path), "one", path, **kw)
     env = {} if pack else {"UNSLOTH_PP_PACK": "0"}
@@ -181,7 +181,7 @@ def test_pp2_padded_batch_packs_its_rows_when_cheaper(pack, tmp_path):
     for res in (one, *two):
         assert all("attention_mask" in s for s in res["seen"]), res["seen"]
     for res in two:
-        assert bool(res["fold"].get("packed")) == pack, res["fold"]
+        assert res["fold"].get("packed", 0) == (len(res["loss"]) if pack else 0), res["fold"]
     same_training(two, one)
 
 

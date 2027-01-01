@@ -318,11 +318,12 @@ def test_never_stacks_with_the_gemma_rule(lib):
 
 def test_spawn_site_gates_and_order():
     src = Path(lc.__file__).read_text(encoding = "utf-8")
-    small = src.index("_small_env := _qwen4_spill_prefill_env(")
+    small = src.index("_prompt_groups_env = functools.partial(")
+    used = src.index("_small_env := _prompt_groups_env(_attempt_env, run_cmd)")
     gemma = src.index("_lm_env := _moe_layer_major_batch_env(")
     pair = src.index("_pair_env := _moe_lm_pair_batch_env(")
     pins = src.index("else _cuda_pin_env(\n                                run_cmd,")
-    assert small < gemma < pair < pins
+    assert small < used < gemma < pair < pins
     site = src[src.rindex("if (", 0, small) : small + 1200]
     for gate in (
         "not label",
@@ -335,7 +336,7 @@ def test_spawn_site_gates_and_order():
         "gpu_sm = self._single_cuda_gpu_sm(_detected_gpus[0][0])",
         'getattr(self, "_moe_cache_flags", None)',
         "single_gpu = _fit_devices == 1 and len(_detected_gpus) == 1",
-        "extra_args,",
+        "extra_args = extra_args,",
     ):
         assert gate in site, gate
 
