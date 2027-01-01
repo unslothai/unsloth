@@ -99,7 +99,8 @@ def test_corrupt_local_file_keeps_its_own_error(no_hub):
     corrupt.write_text("{not valid json at all\n")
 
     error = _check(str(corrupt))
-    assert error.status_code == 500, "an unreadable file is not a missing one"
+    assert error.status_code == 400, "an unreadable file is not a missing one"
+    assert "Invalid JSON at corrupt-test-fixture.jsonl:1" in str(error.detail)
     assert "no longer on disk" not in str(error.detail)
 
 

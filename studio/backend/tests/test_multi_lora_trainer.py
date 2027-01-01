@@ -710,11 +710,12 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
         )
         mine = _member_events(events, "job_b")
         losses = [e["loss"] for e in mine if e["type"] == "progress"]
+        assert losses.pop(0) is None  # before the first step; pytest 9.2 compares no None
         runs.append(
             (losses, load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")))
         )
     (loss_1, adapter_1), (loss_2, adapter_2) = runs
-    assert len(loss_1) == EXPECTED_STEPS["job_b"] + 1
+    assert len(loss_1) == EXPECTED_STEPS["job_b"]
     assert loss_2 == pytest.approx(loss_1, rel = 1e-5)
     assert adapter_1.keys() == adapter_2.keys()
     for key in adapter_1:
@@ -1172,11 +1173,12 @@ def test_a_vision_models_processor_tokenizes_text_as_the_single_job_does(
         mine = _member_events(events, m["run_id"])
         assert mine[-1]["type"] == "complete", mine[-1]
         assert os.path.exists(os.path.join(mine[-1]["output_dir"], "preprocessor_config.json"))
-        losses = [e["loss"] for e in mine if e["type"] == "progress"]
-        assert losses == pytest.approx(
-            [e["loss"] for e in _member_events(plain, m["run_id"]) if e["type"] == "progress"],
-            rel = 1e-5,
+        losses, alone = (
+            [e["loss"] for e in _member_events(run, m["run_id"]) if e["type"] == "progress"]
+            for run in (events, plain)
         )
+        assert losses[0] is None and alone[0] is None  # before the first step
+        assert losses[1:] == pytest.approx(alone[1:], rel = 1e-5)
 
 
 def test_pack_rows_packs_as_the_single_job_does():
