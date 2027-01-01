@@ -222,3 +222,46 @@ def test_a_picture_is_refused_only_on_this_programs_own_reading(card):
     card.cuda = 2_036
     with pytest.raises(dm.ImageActivationShortfallError):
         dm.raise_on_image_activation_shortfall(device_memory = memory, **large)
+
+
+def test_what_is_kept_on_the_card_during_a_picture_leaves_room_for_other_programs(card):
+    def free():
+        return dm.cuda_mem_get_info_beside_others(0)[0] // MIB
+
+    assert free() == ALONE
+    card.nvml.free = ALONE - COVERED
+    assert free() == ALONE
+    card.nvml.free = 3_000
+    assert free() == 3_000 + COVERED
+    with media_plan_scope():
+        assert free() == 3_000
+
+
+@pytest.fixture
+def h3i():
+    """Imported before ``card`` stands in for Windows."""
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion_minimax_h3_image
+
+    return diffusion_minimax_h3_image
+
+
+def test_minimax_h3_image_moves_to_ram_beside_other_programs_and_is_not_refused(
+    h3i, card, monkeypatch
+):
+    monkeypatch.delenv(h3i.VRAM_BUDGET_ENV, raising = False)
+    assert h3i.other_programs_gb("cuda:0") == 0
+    card.nvml.free = 3_000
+    others = h3i.other_programs_gb("cuda:0")
+    assert others == pytest.approx((ALONE - 3_000 - COVERED) * MIB / 1e9)
+    with media_plan_scope():
+        assert h3i.other_programs_gb("cuda:0") == 0
+
+    args = {"vram_gb": 48.0, "dit_gb": 21.0, "te_gb": 17.0}
+    alone = h3i.plan_placement(host_gb = 200.0, **args)
+    beside = h3i.plan_placement(host_gb = 200.0, others_gb = 30.0, **args)
+    assert alone.placement != h3i.PLACE_STREAM and beside.placement == h3i.PLACE_STREAM
+    tight = h3i.plan_placement(host_gb = 18.0, **args)
+    assert h3i.plan_placement(host_gb = 18.0, others_gb = 30.0, **args).placement == tight.placement
+    with pytest.raises(RuntimeError):
+        h3i.plan_placement(host_gb = 18.0, **dict(args, vram_gb = 18.0))
