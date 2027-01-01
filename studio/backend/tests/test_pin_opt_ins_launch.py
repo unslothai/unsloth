@@ -399,9 +399,9 @@ def test_text_only_retry_carries_the_logits_guard_too(tmp_path):
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
-    lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
+    lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4", "q4_rocm16", "q4_rdna4")
     for key in lending:
-        keeps = key in ("g12", "g16")
+        keeps = key in ("g12", "g16", "q4")
         assert "--moe-cache-mib" in plans[key]["argv"], key
         assert _env(plans[key], KV_LEND) == ("8192" if keeps else "20480"), key
         assert _env(plans[key], SHARE) == "0", key

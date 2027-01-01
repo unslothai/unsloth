@@ -420,6 +420,20 @@ def test_the_bf16_encoder_is_not_kept_when_its_download_does_not_fit(
         assert "17.5 GB download" in note and f"{free_gb:.1f} GB is free" in note
 
 
+def test_the_encoder_check_also_works_before_the_folder_exists(monkeypatch, tmp_path):
+    import shutil
+
+    _te_listing(monkeypatch, 17_534_340_584)
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: str(tmp_path / "new" / "hub"))
+
+    def usage(path):
+        assert str(path) == str(tmp_path)
+        return types.SimpleNamespace(total = 10**13, used = 0, free = 10**10)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    assert dmod._te_bf16_auto_disk_shortfall("Qwen/Qwen-Image-2.1-Turbo", None) is not None
+
+
 def test_a_cached_dense_encoder_or_twin_needs_no_disk(monkeypatch, tiny, _hub_cache):
     _snapshot(_hub_cache, "o/Base", tiny.base_files)
     _snapshot(_hub_cache, "o/Turbo", {"model_index.json": tiny.turbo_files["model_index.json"]})
