@@ -58,6 +58,8 @@ def test_other_texts_of_a_full_card():
         "HIP error: out of memory",
         "MPS backend out of memory (MPS allocated: 1 GB)",
         "cuDNN error: CUDNN_STATUS_ALLOC_FAILED",
+        "CUDA driver error: Code: 2, CUDA_ERROR_OUT_OF_MEMORY",
+        "hipErrorOutOfMemory",
     ):
         assert is_out_of_memory(RuntimeError(text)), text
 
@@ -211,6 +213,20 @@ def test_a_card_that_stays_full_ends_the_load(triton_loads, monkeypatch):
     with pytest.raises(RuntimeError, match = "out of memory"):
         CompiledKernel()._init_handles()
     assert not CompiledKernel.loads and len(emptied) == 1
+
+
+def test_a_kernel_that_did_not_load_is_not_taken_for_loaded(triton_loads):
+    CompiledKernel, _ = triton_loads
+    CompiledKernel.loads[:] = [RuntimeError(FULL)] * 2 + [None]
+    kernel = CompiledKernel()
+    kernel._run = (
+        "launcher"  # Triton 3.5+ sets it before the load and tries no second one while it is there
+    )
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        kernel._init_handles()
+    assert kernel._run is None
+    kernel._init_handles()
+    assert kernel.module == "loaded"
 
 
 def test_without_cuda_the_cards_own_error_is_raised(triton_loads, monkeypatch):

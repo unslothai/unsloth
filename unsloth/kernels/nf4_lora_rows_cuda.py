@@ -749,6 +749,8 @@ def nf4_lora_linear(
         else:
             with torch.cuda.device(device.index):
                 launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
+    except out_of_memory_errors():
+        raise
     except Exception as error:
         _failed(error)
         return None

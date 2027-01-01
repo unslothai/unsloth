@@ -132,7 +132,13 @@ def _mapped_linux(kind):
     return sorted(same, key = len)
 
 
+_FULL = 2  # hipErrorOutOfMemory
+
+
 def check(code, what):
+    if code == _FULL and not what.startswith("hiprtc"):
+        # PyTorch's own error: the callers run again with more room instead of giving the kernel up for good.
+        raise torch.cuda.OutOfMemoryError(f"HIP out of memory: error {code} in {what}")
     if code != 0:
         raise RuntimeError(f"HIP error {code} in {what}")
 
@@ -233,10 +239,12 @@ def function(kernels, key, index, name, source, defines):
                 options += ["-mllvm", "-amdgpu-enable-vopd=0"]
             data = _build(source, options)
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
-            check(
-                hip.hipModuleLoadData(ctypes.byref(module), ctypes.c_char_p(data)),
-                "hipModuleLoadData",
-            )
+            arguments = ctypes.byref(module), ctypes.c_char_p(data)
+            code = hip.hipModuleLoadData(*arguments)
+            if code == _FULL and not torch.cuda.is_current_stream_capturing():
+                torch.cuda.empty_cache()  # the driver cannot use what PyTorch keeps unused
+                code = hip.hipModuleLoadData(*arguments)
+            check(code, "hipModuleLoadData")
             check(
                 hip.hipModuleGetFunction(ctypes.byref(found), module, name.encode()),
                 "hipModuleGetFunction",

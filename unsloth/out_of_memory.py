@@ -11,7 +11,11 @@ __all__ = ["is_out_of_memory", "out_of_memory_errors", "load_triton_kernels_on_a
 
 _OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 # The card is named, so host memory or a user's own "out of memory" does not count.
-_FULL_CARD = re.compile(r"\b(cuda|hip|xpu|mps|npu)\b.{0,40}\bout of memory", re.IGNORECASE)
+_FULL_CARD = re.compile(
+    r"\b(cuda|hip|xpu|mps|npu)\b.{0,40}\bout of memory"
+    r"|\b(cudaErrorMemoryAllocation|hipErrorOutOfMemory|CUDA_ERROR_OUT_OF_MEMORY)\b",
+    re.IGNORECASE,
+)
 
 
 def is_out_of_memory(error):
@@ -50,14 +54,22 @@ def load_triton_kernels_on_a_full_card():
     def _init_handles(self):
         if self.module is not None:
             return
-        try:
-            return load(self)
-        except out_of_memory_errors():
-            # XPU has no CUDA calls; memory freed while a graph records is unsafe.
-            if not torch.cuda.is_initialized() or torch.cuda.is_current_stream_capturing():
-                raise
-        torch.cuda.empty_cache()
-        load(self)
+        for last in (False, True):
+            try:
+                return load(self)
+            except out_of_memory_errors():
+                if hasattr(self, "_run"):
+                    self._run = (
+                        None  # Triton 3.5+ would take the kernel for loaded and launch nothing
+                    )
+                # XPU has no CUDA calls; memory freed while a graph records is unsafe.
+                if (
+                    last
+                    or not torch.cuda.is_initialized()
+                    or torch.cuda.is_current_stream_capturing()
+                ):
+                    raise
+            torch.cuda.empty_cache()
 
     _init_handles._unsloth_loads_again = True
     CompiledKernel._init_handles = _init_handles
