@@ -23014,6 +23014,11 @@ def _idle_chats_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> 
     )
 
 
+def _idle_chats_with_autos_f16_stay_on_the_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Auto names no K/V type when it picks f16: a launch that names one was set by the user or is 8 bit."""
+    return _idle_chats_stay_on_the_card(cmd, env) and not _kv_step_user_owned(None, cmd, env)
+
+
 _IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
 
 _QWEN4_VULKAN_ROOM_PINS = tuple(
@@ -24991,6 +24996,19 @@ _PIN_OPT_INS = (
         # Timed at 27,000 and about 31,600 MiB free, not at the edges.
         free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    # 24 GB cards. Not with LLAMA_INKLING_BANDED_CAUSAL_SEQS: at micro-batch 512 it reads 60K prompts 11% slower.
+    _PinOptIn(
+        "LLAMA_KV_RANGE",
+        "UNSLOTH_INKLING_KV_RANGE",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _idle_chats_with_autos_f16_stay_on_the_card,
+        host = _x86_64_windows,
+        gpu_only = True,
+        # Timed at about 22,600 MiB free on an RTX 5090 held to 24 GB, and on an RTX 3090.
+        free_mib = (22 * 1024, 25 * 1024),
+        cuda_sms = frozenset({86, 120}),
     ),
     # RTX Spark: beside an idle 32K chat a step takes 0.82 of the time.
     _PinOptIn(
@@ -44653,6 +44671,8 @@ class LlamaCppBackend:
     _MTP_DRAFT_COMPUTE_BYTES = 224 * 1024 * 1024  # MTP draft decode graph beyond its KV
     # DFlash/DSpark draft graph, independent of n_ctx: the excess over _MTP_DRAFT_COMPUTE_BYTES.
     _DFLASH_DRAFT_COMPUTE_BYTES = 349 * 1024 * 1024
+    # Inkling 2's DSpark at a draft micro-batch of 64 takes 171 MiB there, so that excess stays free (RTX 5090, Windows).
+    _INKLING2_DSPARK_WIN_FREE_MIB = (22 * 1024, 25 * 1024)
     # Deeper of the shipped defaults (3 and 16): under-reserving hybrid Mamba rollback copies OOMs the load.
     _UNKNOWN_SPEC_DRAFT_N_MAX = 16
     # Vocabulary-wide float32 copies per verified draft token (logits and sampling).
@@ -44804,6 +44824,27 @@ class LlamaCppBackend:
         if arch in _INKLING2_ARCHS:
             return int(n_parallel) > 1 and getattr(self, "_inkling2_seqs", False)
         return False
+
+    def _inkling2_dspark_spare_mib(
+        self,
+        gpus: Sequence[tuple[int, float]],
+        cache_types: tuple[str, str],
+        draft_ubatch: Optional[int],
+    ) -> float:
+        """MiB that the plan reserves for the DSpark draft graph beyond its use, on the one kind of card where that was measured."""
+        low, high = self._INKLING2_DSPARK_WIN_FREE_MIB
+        if (
+            getattr(self, "_architecture", None) in _INKLING2_ARCHS
+            and getattr(self, "_inkling2_dspark_priced", False)
+            and draft_ubatch == 64
+            and cache_types == ("f16", "f16")
+            and _x86_64_windows()
+            and len(gpus) == 1
+            and low < float(gpus[0][1]) <= high
+            and self._single_cuda_gpu_sm(gpus[0][0]) == 120
+        ):
+            return self._DFLASH_DRAFT_COMPUTE_BYTES / (1024 * 1024)
+        return 0.0
 
     def _hip_bit_mask_raise(
         self,
@@ -52198,6 +52239,11 @@ class LlamaCppBackend:
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
+            )
+        if _arch in _INKLING2_ARCHS and getattr(self, "_kv_type_picked", False):
+            # A picked f16 is not in the command.
+            rows = tuple(
+                r for r in rows if r.when is not _idle_chats_with_autos_f16_stay_on_the_card
             )
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
         if (
@@ -63399,6 +63445,7 @@ class LlamaCppBackend:
                         )
 
                         _res_draft_ub = None
+                        _res_spare_mib = 0.0
 
                         def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
@@ -63475,6 +63522,7 @@ class LlamaCppBackend:
                             _res_need_mib = _res_footprint_mib(
                                 _res_cb_delta * _res_n - _res_wide_bytes, ctx
                             )
+                            _res_need_mib -= _res_spare_mib
                             if _res_wide_bytes:
                                 _res_need_mib += _qwen4_wide_prompt_growth_mib(_effective_ubatch)
                             _res_cost_mib = _res_need_mib - _res_before_mib
@@ -63643,10 +63691,60 @@ class LlamaCppBackend:
                                     < effective_ctx * _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE
                                 ):
                                     _res_today_ctx = effective_ctx
+
+                                def _res_masked_ctx() -> int:
+                                    """The context at the old micro-batch with the KQ mask of several slots."""
+                                    nonlocal _effective_ubatch
+                                    kept = self._inkling2_seqs, _effective_ubatch
+                                    self._inkling2_seqs, _effective_ubatch = False, _pre_raise[2]
+                                    budget = _pool_budget_mib(_res_on, _pin_fraction)
+                                    lo = _res_today_ctx // _res_step
+                                    hi = effective_ctx // _res_step + 1
+                                    while hi - lo > 1:
+                                        mid = (lo + hi) // 2
+                                        if _res_footprint_mib(0, mid * _res_step) <= budget:
+                                            lo = mid
+                                        else:
+                                            hi = mid
+                                    self._inkling2_seqs, _effective_ubatch = kept
+                                    return min(effective_ctx, max(_res_today_ctx, lo * _res_step))
+
                                 _res_target = int(n_ubatch)
                                 _res_kept = False
-                                for _res_try in [_res_target] + _resident_ubatch_steps(
-                                    _res_target, int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH)
+                                _res_draft_spare = (
+                                    self._inkling2_dspark_spare_mib(
+                                        _res_on,
+                                        _planned_main_cache_types(cache_type_kv, extra_args),
+                                        _block_draft_n_ubatch(
+                                            _block_draft_path,
+                                            n_parallel,
+                                            server_caps,
+                                            extra_args,
+                                            os.environ,
+                                        ),
+                                    )
+                                    # A K/V type set by the user keeps its launch, and streams of
+                                    # their own round the context down once more.
+                                    if planned_kv_unified
+                                    and not _kv_step_user_owned(
+                                        intent.cache_type_kv, intent.extra_args
+                                    )
+                                    else 0.0
+                                )
+                                for _res_try, _res_spare_mib in (
+                                    [(_res_target, 0.0)]
+                                    + (
+                                        [(_res_target, _res_draft_spare)]
+                                        if _res_draft_spare
+                                        else []
+                                    )
+                                    + [
+                                        (step, 0.0)
+                                        for step in _resident_ubatch_steps(
+                                            _res_target,
+                                            int(_pre_raise[1] or _DEFAULT_LLAMA_N_UBATCH),
+                                        )
+                                    ]
                                 ):
                                     n_ubatch = _res_try
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
@@ -63662,8 +63760,13 @@ class LlamaCppBackend:
                                     ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
                                     if not _res_fit_at(_res_today_ctx)[0]:
                                         continue
+                                    if _res_spare_mib and not _res_fit_at(_res_masked_ctx())[0]:
+                                        continue
                                     _lo_i = -(-_res_today_ctx // _res_step)
                                     _hi_i = effective_ctx // _res_step
+                                    if _res_spare_mib:
+                                        # Room for the micro-batch only: the context stays the one without it.
+                                        _hi_i = _res_masked_ctx() // _res_step + 1
                                     if _lo_i * _res_step > effective_ctx:
                                         _lo_i = _hi_i
                                     while _hi_i - _lo_i > 1:
@@ -63700,28 +63803,13 @@ class LlamaCppBackend:
                                     _res_kept = True
                                     break
                                 if not _res_kept:
+                                    _res_spare_mib = 0.0
                                     n_ubatch = _res_target
                                     _effective_ubatch = _ubatch_for_slots(n_parallel)
                                     _res_fits = False
                                     if self._inkling2_seqs:
+                                        effective_ctx = _res_masked_ctx()
                                         self._inkling2_seqs = False
-                                        _effective_ubatch = _pre_raise[2]
-                                        _res_budget_now = _pool_budget_mib(_res_on, _pin_fraction)
-                                        _lo_i = _res_today_ctx // _res_step
-                                        _hi_i = effective_ctx // _res_step + 1
-                                        while _hi_i - _lo_i > 1:
-                                            _mid = (_lo_i + _hi_i) // 2
-                                            if (
-                                                _res_footprint_mib(0, _mid * _res_step)
-                                                <= _res_budget_now
-                                            ):
-                                                _lo_i = _mid
-                                            else:
-                                                _hi_i = _mid
-                                        effective_ctx = min(
-                                            effective_ctx, max(_res_today_ctx, _lo_i * _res_step)
-                                        )
-                                        _effective_ubatch = _ubatch_for_slots(n_parallel)
                                 _res_lo = None
                             if _res_lo is not None:
                                 _lo_i, _hi_i = -(-_res_lo // _res_step), effective_ctx // _res_step

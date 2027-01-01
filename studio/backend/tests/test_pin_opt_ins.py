@@ -240,6 +240,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
+    "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
@@ -6702,7 +6703,7 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
         assert run(arch = arch) == (False, None), arch
     for backend in ("rocm", "vulkan", "cpu"):
         assert run(backend = backend) == (False, None), backend
-    for other in ({"sm": 89}, {"sm": None}, {"free": 23000}, {"free": 120000}, {"n_gpus": 2}):
+    for other in ({"sm": 89}, {"sm": None}, {"free": 22000}, {"free": 120000}, {"n_gpus": 2}):
         assert run(**other) == (False, None), other
     assert run(env = {"LLAMA_KV_RANGE": "0"}) == (False, "0")
     monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
@@ -6713,6 +6714,42 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
+
+
+def test_inkling_on_a_24gb_card_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    names = ("LLAMA_KV_RANGE", "LLAMA_INKLING_BANDED_CAUSAL_SEQS")
+    (tmp_path / "llama.dll").write_bytes(b"".join(b"x\0%s\0" % n.encode() for n in names))
+    binary = _build(tmp_path, {})
+
+    def run(
+        *more,
+        sm = 120,
+        free = 22621,
+        **kw,
+    ):
+        _, env = _run(
+            binary,
+            [*IDLE_CHATS, *more],
+            arch = "inkling2_loop",
+            cuda_sm = sm,
+            gpu_free_mib = [free],
+            **kw,
+        )
+        assert names[1] not in env  # slower prompts at micro-batch 512
+        return env.get(names[0])
+
+    assert run() == run(sm = 86) == run(free = 22529) == run(free = 25600) == run(free = 25601) == "1"
+    assert run(sm = 86, free = 25601) is None
+    assert run(free = 22528) is run(sm = 89) is run(n_gpus = 2) is None
+    for kv in ("q8_0", "f16"):
+        assert run("--cache-type-k", kv, "--cache-type-v", kv) is None
+        assert run(env = {"LLAMA_ARG_CACHE_TYPE_K": kv}) is None
+    assert run(*CACHE) is None
+    assert run(env = {names[0]: "0"}) == "0"
+    monkeypatch.setenv("UNSLOTH_INKLING_KV_RANGE", "off")
+    assert run() is None
 
 
 def test_inkling_on_an_rtx_spark_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
