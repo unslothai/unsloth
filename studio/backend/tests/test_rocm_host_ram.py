@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Radeon RX 6000 and PRO W6800: an image load that RAM refuses is not offered first and is refused before its download."""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +37,6 @@ FLUX3 = "black-forest-labs/flux-3-image-klein"
 
 @pytest.fixture
 def pc(monkeypatch):
-    """A PC with this Radeon and RAM, as torch and psutil describe it; Studio's own code reads the rest."""
     for env in ("SMALL_HOST_ENV", "HOST_RAM_CHECK_ENV", "DOWNLOAD_FIRST_ENV", "HOST_RAM_LIMIT_ENV"):
         monkeypatch.delenv(getattr(diffusion_small_host, env), raising = False)
     monkeypatch.delenv("UNSLOTH_STUDIO_ROCM_BF16", raising = False)
@@ -108,7 +105,6 @@ def no_hub(monkeypatch):
 @pytest.mark.parametrize(
     "ram_gib, gguf_first, full_first",
     [
-        # Where the GGUF is refused too, for its text encoder, the order stays.
         (16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3)),
         (32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3)),
         (128, (), (ZIMAGE, KLEIN4, QWEN21, MOSS, KLEIN9, FLUX1, FLUX3)),
@@ -144,9 +140,8 @@ def test_other_radeons_keep_their_offers(pc, arch, integrated):
 @pytest.mark.parametrize("nvidia", [False, True])
 @pytest.mark.parametrize("ram_gib, refused", [(12, True), (16, False)])
 def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_gib, refused):
-    """The start cards leave it out: Cosmos3 Edge has no GGUF, and converts to float32 in RAM."""
     target = pc(ram_gib)
-    if nvidia:  # A Tesla T4
+    if nvidia:
         monkeypatch.setattr(torch.version, "hip", None, raising = False)
         monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (7, 5))
@@ -231,11 +226,11 @@ def test_what_the_other_engine_cannot_do_stays_with_pytorch(pc, engine_of, monke
     assert engine_of(KLEIN9_GGUF, engine = "diffusers") == "diffusers"
     assert engine_of(KLEIN9_GGUF, load_blocker = "a precision of PyTorch") == "diffusers"
     assert engine_of(KLEIN9_GGUF, size_mib = 9_500) == "diffusers"  # Q8_0
-    assert "reference" not in diffusion.possible_workflows(KLEIN9_GGUF[0])
+    assert not {"reference", "inpaint"} & set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
     monkeypatch.setenv("UNSLOTH_DIFFUSION_APU_NATIVE_WHEN_SHORT", "0")
     assert engine_of(KLEIN9_GGUF) == "diffusers"
     assert _offers(target)[KLEIN9.lower()] == [FULL, GGUF]
-    assert "reference" in diffusion.possible_workflows(KLEIN9_GGUF[0])
+    assert {"reference", "inpaint"} < set(diffusion.possible_workflows(KLEIN9_GGUF[0]))
 
 
 def test_layered_loras_stay_with_pytorch(pc, engine_of):
@@ -252,11 +247,10 @@ def test_radeons_with_bf16_keep_pytorch(pc, engine_of, arch, integrated):
 
 
 def _write(path, tensors: dict) -> None:
-    """A safetensors file without its weights: every size is read from the header."""
     header, offset = {}, 0
     for name, (dtype, mib) in tensors.items():
         size = mib << 20
-        shape = [size // {"F32": 4, "BF16": 2}[dtype]]
+        shape = [size // {"F32": 4, "BF16": 2, "F16": 2}[dtype]]
         header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [offset, offset + size]}
         offset += size
     text = json.dumps(header).encode()
@@ -266,7 +260,6 @@ def _write(path, tensors: dict) -> None:
 
 @pytest.fixture
 def zimage_repo(tmp_path, monkeypatch):
-    """Z-Image-Turbo as published: a float32 denoiser of 23.5 GB and a bf16 encoder."""
     index = {
         "_class_name": "ZImagePipeline",
         "transformer": ["diffusers", "ZImageTransformer2DModel"],
@@ -301,7 +294,6 @@ def _before(
 
 
 def _load(repo, monkeypatch):
-    """The real load up to its RAM decision; None when it goes on to read the weights."""
     diffusers = pytest.importorskip("diffusers")
 
     class Reading(Exception):
@@ -328,7 +320,6 @@ def test_the_answer_before_the_download_is_the_answer_of_the_load(
     pc(ram_gib)
     before = _before()
     assert (before is not None) is refused
-    # What the "Full" row of the download window asks.
     assert _before(transformer_quant = "none", text_encoder_quant = "none") == before
     assert _before("unsloth/Z-Image-Turbo-GGUF", "gguf") is None
     assert _load(zimage_repo, monkeypatch) == before
@@ -376,7 +367,6 @@ def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):
     plan = DiffusionBackend().download_plan
     full = plan(ZIMAGE, model_kind = "pipeline")
     assert "Not enough system RAM" in (full["incompatible_reason"] or "")
-    # A download for training is another load.
     assert not plan(ZIMAGE, model_kind = "pipeline", memory_verdict = False)["incompatible_reason"]
 
 
@@ -390,6 +380,21 @@ def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo
     assert _before() is not None
 
 
+def test_a_folder_with_fp16_files_is_not_refused(pc, zimage_repo, monkeypatch):
+    """The load reads the .fp16 files as stored and converts nothing."""
+    pc(16)
+    assert _before(str(zimage_repo)) is not None
+    vae, denoiser = (
+        zimage_repo / f"{part}/diffusion_pytorch_model.fp16.safetensors"
+        for part in ("vae", "transformer")
+    )
+    _write(vae, {"c": ("F16", 80)})
+    _write(denoiser, {"a": ("F16", 11735)})
+    _write(zimage_repo / "text_encoder/model.fp16.safetensors", {"b": ("F16", 7672)})
+    assert _before(str(zimage_repo)) is None
+    assert _load(zimage_repo, monkeypatch) is None
+
+
 @pytest.mark.parametrize("env", ["HOST_RAM_CHECK_ENV", "SMALL_HOST_ENV"])
 def test_the_switches_of_the_load_turn_it_off(pc, zimage_repo, monkeypatch, env):
     target = pc(16)
@@ -401,9 +406,7 @@ def test_the_switches_of_the_load_turn_it_off(pc, zimage_repo, monkeypatch, env)
 @pytest.mark.parametrize(
     "model, refused",
     [
-        # No size table: the headers of the files answer alone.
         ("lodestones/Chroma1-HD", True),
-        # Read as stored, or by a RAM rule of their own.
         (FLUX3, False),
         ("ideogram-ai/ideogram-4-nf4", False),
     ],

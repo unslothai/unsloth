@@ -8907,10 +8907,10 @@ class DiffusionBackend:
         return refusal(stored) if stored else None
 
     def _rocm_ram_refusal(self, fam: Any, kind: str, kwargs: dict) -> Optional[str]:
-        """What _small_host_decision refuses on a discrete Radeon without bf16, asked before the unload and the download."""
+        from .diffusion_comfy_components import TEXT_ENCODER_COMPONENTS
         from .diffusion_rocm_host_ram import converts_in_ram, refusal_before_download
+        from .diffusion_small_host import INT8_DENOISER_NAMES
 
-        # These builds do not convert the published 16-bit denoiser, or have a size that only the load knows.
         quant = str(kwargs.get("transformer_quant") or TQ_AUTO).strip().lower()
         if kind == "pipeline" and (
             quant not in (TQ_AUTO, "none") or kwargs.get("transformer_prequant_path")
@@ -8937,8 +8937,12 @@ class DiffusionBackend:
 
                 def converted(source: str) -> tuple:
                     snapshot = resolve_snapshot_dir(source, hub_cache_dir())
+                    if kind != "pipeline":
+                        return ()
+                    if local_fp16_variant(snapshot and str(snapshot), load_dtype = target.dtype):
+                        return (*INT8_DENOISER_NAMES, *TEXT_ENCODER_COMPONENTS)
                     rows = _image_cast_candidates(fam, snapshot, dtype = target.dtype, base = base)
-                    return tuple(_image_cast_cached(rows, None)) if kind == "pipeline" else ()
+                    return tuple(_image_cast_cached(rows, None))
 
                 return refusal_before_download(
                     fam,
@@ -27198,7 +27202,7 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
     if _native_cannot_edit(fam, repo_id):
-        workflows = [w for w in workflows if w not in ("edit", "reference")]
+        workflows = [w for w in workflows if w not in ("edit", "reference", "inpaint", "outpaint")]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]

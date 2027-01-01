@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A discrete Radeon without bf16 converts a model's 16-bit parts in RAM: the refusal of that load, before its download."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -51,7 +49,6 @@ def _checked(fam: Any, gguf: bool) -> bool:
 
 
 def _replaced(fam: Any, base: str, target: Any, text_encoder_quant: Optional[str]) -> set:
-    """Encoders that this load reads from a file of ours instead of converting them."""
     from .diffusion_precision import resolve_te_quant_request
     from .diffusion_te_prequant import te_prequant_sources_for_base
 
@@ -90,7 +87,6 @@ def table_refusal(
     room_mib: Optional[int],
     text_encoder_quant: Optional[str] = None,
 ) -> Optional[str]:
-    """By the size table, without the Hub."""
     import torch
 
     from .diffusion_auto_policy import family_bf16_components_gb
@@ -154,7 +150,6 @@ def refusal_before_download(
     hf_token: Optional[str] = None,
     allow_hub: bool = True,
 ) -> Optional[str]:
-    """The table first, if it knows the model, then the headers of the files. ``converted``: the parts that the cast cache holds for a repository."""
     import torch
     from utils.hf_cache_settings import active_hf_hub_cache
     from utils.host_memory import ram_for_a_load_mib
@@ -209,7 +204,6 @@ def refusal_before_download(
 
     if not gguf and gguf_loads(fam, base, target):
         return refusal
-    # Its GGUF is refused too: name one that is not.
     small = replace(target, dtype = torch.float16)
     if not gguf_loads(detect_family(_SMALL_MODEL), _SMALL_MODEL, small):
         return refusal
