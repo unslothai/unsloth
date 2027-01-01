@@ -154,7 +154,7 @@ def remove_token(home: Optional[Path] = None) -> bool:
 def erase_home(home: Path) -> None:
     for name in (CONFIG_FILE, SECRETS_FILE):
         (home / name).unlink(missing_ok = True)
-    for name in ("jobs", "sent"):
+    for name in ("jobs", "sent", "memory", "memory-before-restore"):
         shutil.rmtree(home / name, ignore_errors = True)
 
 

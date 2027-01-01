@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cache
@@ -23,6 +24,8 @@ PRONUNCIATIONS = "pronunciations.json"
 VOICE_DICTIONARY = "audio/voices/" + PRONUNCIATIONS
 FILES = ("studio.db", "AGENTS.md", "skill-overrides.json", PRONUNCIATIONS)
 AGENT_JOBS = "claw/jobs"
+# Kept in the agent's project folder; its next start takes a restored copy from here.
+AGENT_MEMORY = "claw/memory"
 FOLDERS = (
     "rag",
     "library",
@@ -35,6 +38,7 @@ FOLDERS = (
     "skills",
     "assets/datasets",
     AGENT_JOBS,
+    AGENT_MEMORY,
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
 # A restore adds files here and never swaps the folder.
@@ -71,6 +75,7 @@ class Source:
     executable: bool = False
     fingerprint: Optional[str] = None
     chat_workdir: Optional[tuple[str, str]] = None
+    data: Optional[bytes] = None
 
 
 def is_skill(name: str) -> bool:
@@ -81,10 +86,30 @@ def is_agent_job(name: str) -> bool:
     return split_account(name)[1].startswith(f"{AGENT_JOBS}/")
 
 
+def is_agent_memory(name: str) -> bool:
+    return split_account(name)[1].startswith(f"{AGENT_MEMORY}/")
+
+
+def _agent_memory() -> Iterator[Source]:
+    """Read here: a command in the sandbox could put a link at the name, or rules that nobody allowed."""
+    from core.claw import workspace
+
+    try:
+        files = run_as(OWNER, workspace.memory_files)
+    except Exception as exc:  # noqa: BLE001 -- an agent that cannot be read costs only its own files
+        logger.warning("backup.agent_memory_skipped", error = str(exc))
+        return
+    for name, text in files.items():
+        data = text.encode("utf-8")
+        yield Source(f"{AGENT_MEMORY}/{name}", Path(name), len(data), time.time_ns(), data = data)
+
+
 def may_change(name: str) -> bool:
     """Files that a backup takes as it finds them: a job of the agent can end at any time and write its own.
     Its goal changes only when the owner changes, makes or deletes a job, and must fit the saved database."""
-    return is_skill(name) or (is_agent_job(name) and not name.endswith("/JOB.md"))
+    if is_skill(name) or is_agent_memory(name):
+        return True
+    return is_agent_job(name) and not name.endswith("/JOB.md")
 
 
 def is_executable(inner: str, mode: int) -> bool:
@@ -385,6 +410,10 @@ def sources(
         prefix = account_prefix(account_id)
         workspace = root / prefix
         for name in names:
+            if name == AGENT_MEMORY:
+                if account_id is None:
+                    yield from _agent_memory()
+                continue
             path = workspace / name
             if name == PRONUNCIATIONS and _is_link(path):
                 continue

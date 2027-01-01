@@ -90,6 +90,11 @@ async def autostart(app: Any, delay_s: float = 3.0) -> None:
     from utils.account_context import OWNER_USERNAME
 
     try:
+        # Also for an agent that stays off: its window shows these files.
+        await asyncio.to_thread(workspace.take_restored)
+    except Exception:
+        logger.exception("claw: could not take the memory files of a restored backup")
+    try:
         config = await asyncio.to_thread(claw_config.load_config)
     except ValueError as exc:
         logger.warning("claw: not started: %s", exc)
@@ -425,6 +430,7 @@ class ClawService:
     def _prepare(self) -> None:
         workspace.ensure_project()
         store.set_state(STARTED_STATE_KEY, store.now_ms())
+        workspace.take_restored()
         workspace.seed_templates()
         self.conversation.ensure_thread()
         store.set_state(OWNER_STATE_KEY, self.owner_subject)

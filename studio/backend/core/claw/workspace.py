@@ -18,6 +18,9 @@ from typing import Callable, Iterable, Optional
 
 from core.claw import store
 from core.claw.config import _write_private, claw_home
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 PROJECT_STATE_KEY = "project_id"
 PROJECT_NAME = "Agent"
@@ -249,6 +252,35 @@ def _approved(name: str) -> str:
     from core.claw import rules
     text = rules.approved(name)
     return _read(name) if text is None else text
+
+
+def memory_files() -> dict[str, str]:
+    """What the agent knows and how it behaves, for a backup: with the rules that the owner allowed."""
+    if not store.get_state(PROJECT_STATE_KEY):
+        return {}
+    texts = {name: _approved(name) for name in TEMPLATES}
+    return {name: text for name, text in texts.items() if text}
+
+
+_restoring = threading.Lock()
+
+
+def take_restored() -> None:
+    """Puts the files that a restored backup left in the home folder (core/backup) into the working folder."""
+    folder = home() / "memory"
+    with _restoring:
+        if folder.is_symlink() or not folder.is_dir() or not workspace_dir():
+            return
+        for name in TEMPLATES:
+            try:
+                text = (folder / name).read_text(encoding = "utf-8")
+            except FileNotFoundError:
+                continue
+            if (now := _read(name)) and now != text:
+                _write_private(home() / "memory-before-restore" / name, now)
+            _write(name, text)
+        shutil.rmtree(folder)
+        logger.info("claw: took the memory files of a restored backup")
 
 
 def shown_files() -> dict[str, str]:

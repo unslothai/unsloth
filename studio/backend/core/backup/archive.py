@@ -340,7 +340,9 @@ def create(
                         path = work / uuid.uuid4().hex
                         copy_database(source, path, missing, fingerprints, chat_workdirs)
                     try:
-                        handle_in = open(path, "rb")
+                        handle_in = (
+                            open(path, "rb") if source.data is None else io.BytesIO(source.data)
+                        )
                     except OSError as exc:
                         if contents.may_change(source.name):
                             logger.warning(
@@ -355,7 +357,9 @@ def create(
                     missing.discard(source.name)
                     if source.name in dictionaries:
                         version = max(version, 3)
-                    elif contents.is_agent_job(source.name):
+                    elif contents.is_agent_job(source.name) or contents.is_agent_memory(
+                        source.name
+                    ):
                         version = 4
                     entries.append(
                         {
