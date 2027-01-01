@@ -125,12 +125,10 @@ def _first_size_b(model_id: str, patterns: tuple) -> float | None:
 
 
 def extract_model_size_b(model_id: str) -> float | None:
-    # First match wins, in priority order: active > effective > total.
     return _first_size_b(model_id, (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE))
 
 
 def extract_model_total_size_b(model_id: str) -> float | None:
-    """As extract_model_size_b, but 26 rather than 4 for a name like 26B-A4B."""
     if _ACTIVE_SIZE_RE.search(model_id or ""):
         return _first_size_b(model_id, (_MODEL_SIZE_RE, _ACTIVE_SIZE_RE))
     return extract_model_size_b(model_id)

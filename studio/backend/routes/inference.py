@@ -7221,7 +7221,7 @@ def _build_tool_action_nudge(
             file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
-    # A mixture-of-experts model reads long notes as its total size does, not its active one.
+    # MoE models: gate compact notes on total size, not active size.
     total_size_b = extract_model_total_size_b(model_name)
     compact_notes = brief or (total_size_b is not None and total_size_b < 9)
     app_notes = mcp_server_notes(tools, compact = compact_notes)
