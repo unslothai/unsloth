@@ -388,7 +388,6 @@ def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
             stored.update({name: codes, name + "_scale": saved})
             if "zero" in one_scale_per:
                 stored[name + "_zero_point"] = zero.to(torch.int8)
-    # Other layers pass through unchanged: transformers decodes them.
     linear = {
         "weight": torch.arange(24, dtype = torch.int8).view(6, 4),
         "weight_scale": torch.rand(6, 1).to(torch.bfloat16),

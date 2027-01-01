@@ -55,7 +55,6 @@ _RENAMES = [
 ]
 _DROPPED = re.compile(r"^(mtp\.|vision\.|aligner\.|image_(start|end|newline)$)")
 _EXPERT = re.compile(r"^layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)$")
-# FP8/INT8 expert scales and zero points are folded in here, not left for transformers.
 _EXPERT_WEIGHT_SCALE = re.compile(
     r"^layers\.\d+\.ffn\.experts\.\d+\.w[123]\.weight_(scale|zero_point)$"
 )
@@ -520,7 +519,6 @@ def _convert_into(src, tmp, dst):
         json.dump({"metadata": {}, "weight_map": new_map}, f)
     with open(os.path.join(src, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
-    # Only the experts of an export are decoded above.
     kept = ("bitsandbytes", "compressed-tensors")
     if (config.get("quantization_config") or {}).get("quant_method") not in kept:
         config.pop("quantization_config", None)
