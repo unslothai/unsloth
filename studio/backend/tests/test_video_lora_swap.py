@@ -106,7 +106,7 @@ def test_a_model_on_the_second_card_is_changed_there(lora, loaded, monkeypatch):
     """The load thread starts on the first card, and its free memory decided whether a larger LoRA fits."""
     from core.inference import video as v
 
-    backend, pipe, ask = loaded([(lora("one", 4), 1.0)])
+    backend, _pipe, ask = loaded([(lora("one", 4), 1.0)])
     backend._state.gpu_ordinal = backend._state.placed_ordinal = 1
     on, used = [0], []
 

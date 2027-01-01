@@ -6034,9 +6034,7 @@ def _resident_te_room_mib(
         return 0
     from .windows_card_limit import applies
 
-    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies(
-        getattr(memory, "device", None)
-    ):
+    if str(family or "").lower() in _NO_TE_ROOM_AT_CARD_LIMIT and applies():
         return 0
     return min(
         int(encoders_mib),

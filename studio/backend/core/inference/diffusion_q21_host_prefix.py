@@ -563,14 +563,11 @@ def _driver_spills() -> bool:
     return not _platform_ok()
 
 
-def _own_card_mib(device: Any = None) -> Optional[int]:
-    """``device``: the card whose free memory the sum is added to, not the one this thread is on."""
+def _own_card_mib() -> Optional[int]:
     try:
         import torch
         from .diffusion_memory import _graph_held_cache_bytes
-
-        card = torch.device(device or "cuda").index
-        return (int(torch.cuda.memory_allocated(card)) + _graph_held_cache_bytes(card)) >> 20
+        return (int(torch.cuda.memory_allocated()) + _graph_held_cache_bytes()) >> 20
     except Exception:  # noqa: BLE001 - unknown: nothing is refused for it
         return None
 
@@ -581,8 +578,7 @@ def _card_cannot_hold(on_card_mib: int, guard_kwargs: dict) -> bool:
 
     if guard_kwargs.get("allow_oversized") or dm._oversized_generate_override() or _driver_spills():
         return False
-    memory = guard_kwargs["device_memory"]
-    own = _own_card_mib(getattr(memory, "device", None))
+    memory, own = guard_kwargs["device_memory"], _own_card_mib()
     if own is None:
         return False
     most = min(memory.free_mib + own, memory.total_mib or math.inf)
