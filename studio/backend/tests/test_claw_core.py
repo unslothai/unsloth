@@ -707,7 +707,13 @@ def test_a_deleted_job_leaves_no_state_to_the_next_one_of_its_name(late):
 
 def test_the_files_a_job_makes_are_listed(ws):
     made = ("jobs/digest/report.csv", "jobs/digest/plots/STATE.md", "out/a.png", "notes.md")
-    hidden = ("jobs/digest/GOAL.md", "jobs/digest/STATE.md", "jobs/digest/run.log", "inbox/a.png")
+    hidden = (
+        "jobs/digest/GOAL.md",
+        "jobs/digest/FOCUS.md",
+        "jobs/digest/STATE.md",
+        "jobs/digest/run.log",
+        "inbox/a.png",
+    )
     for name in (*made, *hidden, "MEMORY.md"):
         (ws / name).parent.mkdir(parents = True, exist_ok = True)
         (ws / name).write_text("x")
@@ -735,3 +741,27 @@ def test_a_goal_with_a_focus_heading_of_its_own_stays_whole():
     for focus in ("the loss", "first\n## Focus\nsecond", ""):
         workspace.set_job_focus("train", focus)
         assert workspace.read_job_goal("train") == (goal, focus.replace("## F", "### F"))
+
+
+@pytest.mark.parametrize("window, most", [(4096, 9_000), (131072, 30_000)])
+def test_no_part_of_a_brief_outgrows_the_window(ws, window, most):
+    long = "\n".join(f"- line {n} of it" for n in range(8000))
+    job = store.create_job("news", "News", HALF_HOURLY, "UTC", "always", None)
+    workspace.write_job_goal("news", "Goal.", long)
+    workspace.write_job_state("news", long)
+    shown = jobs.run_user_message(job, store.now_ms(), None, None, window)
+    assert len(shown) < most and "Read jobs/news/FOCUS.md for the rest." in shown
+    assert (ws / "jobs" / "news" / "FOCUS.md").read_text() == long
+    tasks = [f"check {n}" for n in range(8000)]
+    workspace.write_job_state(jobs.HEARTBEAT_SLUG, long)
+    beat = jobs.heartbeat_user_message(tasks, store.now_ms(), "UTC", long, window)
+    assert len(beat) < most and "Read HEARTBEAT.md for the rest." in beat
+
+
+def test_a_discarded_retry_takes_its_conversation_along():
+    job = store.create_job("news", "News", HALF_HOURLY, "UTC", "always", None)
+    run, thread = store.request_run(job["id"]), _thread([], archived = True)
+    store.start_run(run["id"], thread)
+    store.retry_run(run["id"], store.now_ms(), "timeout", None)
+    store.delete_run(run["id"])
+    assert store.recent_runs(job["id"]) == [] and studio_db.get_chat_thread(thread) is None

@@ -795,8 +795,9 @@ def finish_run(
 
 
 def delete_run(run_id: str) -> None:
+    """With its conversation: a run that is tried again has one from the last time."""
     with connect() as conn:
-        conn.execute("DELETE FROM claw_job_runs WHERE id = ?", (run_id,))
+        _delete_runs(conn, "id = ?", (run_id,))
 
 
 def recent_runs(job_id: str, limit: int = 10) -> list[dict]:

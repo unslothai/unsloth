@@ -637,6 +637,9 @@ def run_user_message(
     goal = _shown(
         job["slug"], "The goal", "GOAL.md", goal.encode("utf-8"), window, workspace.JOB_GOAL_CAP
     )
+    focus = _shown(
+        job["slug"], "The focus", "FOCUS.md", focus.encode("utf-8"), window, workspace.JOB_FOCUS_CAP
+    )
     state = _state_shown(job["slug"], window)
     if previous:
         outcome = previous.get("outcome") or previous.get("errorCode") or previous["status"]
@@ -682,7 +685,17 @@ def heartbeat_user_message(
     last_delivered: Optional[str],
     window: Optional[int] = None,
 ) -> str:
-    listing = "\n".join(f"- {task}" for task in tasks)
+    listing = workspace._capped(
+        "The list",
+        "\n".join(f"- {task}" for task in tasks).encode("utf-8"),
+        fit.job_bytes(window, workspace.JOB_GOAL_CAP),
+        f" Read {workspace.HEARTBEAT_FILE} for the rest.",
+    )
+    last_delivered = workspace._capped(
+        "The message",
+        (last_delivered or "").encode("utf-8"),
+        fit.job_bytes(window, workspace.TEXT_NOW_CAP),
+    )
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )

@@ -34,6 +34,7 @@ TEXT_NOW_CAP = 2048
 HEARTBEAT_FILE = "HEARTBEAT.md"
 JOB_GOAL_CAP = 8192
 JOB_STATE_CAP = 8192
+JOB_FOCUS_CAP = 4096
 HEARTBEAT_DONE_KEEP = 20
 NEARLY_FULL = 0.8
 MIN_FILE_SHARE = 512
@@ -121,7 +122,7 @@ def seed_templates() -> list[str]:
 
 
 # What a run is shown in its working folder (show_job_file).
-JOB_COPIES = ("GOAL.md", "STATE.md")
+JOB_COPIES = ("GOAL.md", "FOCUS.md", "STATE.md")
 
 
 def made_by_agent(relative: str) -> bool:
