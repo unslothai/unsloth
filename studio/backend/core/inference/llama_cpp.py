@@ -64803,6 +64803,12 @@ class LlamaCppBackend:
                                         and intent.n_parallel_from_default,
                                         q8 = (
                                             cache_type_kv is None
+                                            # Muse is less exact with 8 bits, so not when the number of chats is set by hand.
+                                            and (
+                                                intent.n_parallel_from_default
+                                                or getattr(self, "_architecture", None)
+                                                not in _MUSE_GLIMMER_ARCHS
+                                            )
                                             and _kv_can_step()
                                             and _metal_q8_shape(
                                                 getattr(self, "_kv_key_length", None),
