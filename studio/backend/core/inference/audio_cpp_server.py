@@ -463,6 +463,15 @@ def runs_off_torch_gpu() -> bool:
     return vendor is not None and vendor != torch_vendor
 
 
+def runs_on_picked_card() -> bool:
+    binary = find_audio_cpp_server_binary()
+    return (
+        bool(binary)
+        and select_backend(binary, False) == "vulkan"
+        and vulkan_device(binary, launch = False) is not None
+    )
+
+
 def runtime_runs_on_cpu() -> bool:
     binary = find_audio_cpp_server_binary()
     if not binary:

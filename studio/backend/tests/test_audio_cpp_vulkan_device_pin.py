@@ -312,3 +312,17 @@ def test_no_runtime_is_not_off_the_torch_gpu(monkeypatch):
     _torch(monkeypatch, "CUDA")
     monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: None)
     assert srv.runs_off_torch_gpu() is False
+
+
+@pytest.mark.parametrize(
+    "backend, rows, picked",
+    [
+        ("vulkan", RYZEN_AND_RADEON, True),
+        ("vulkan", 'Vulkan:0 "AMD Radeon RX 9070 XT" [GPU]\n', False),
+        ("cuda", RYZEN_AND_RADEON, False),
+    ],
+)
+def test_dictation_knows_when_speech_left_the_chip(host, monkeypatch, backend, rows, picked):
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)
+    host.vendors, host.rows, host.backend = {"amd"}, rows, backend
+    assert srv.runs_on_picked_card() is picked

@@ -129,3 +129,31 @@ def test_auto_looks_at_the_card_dictation_runs_on(monkeypatch, tmp_path, free, y
     )
     monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [])
     assert stt_auto_yields_gpu("auto", tmp_path) is yields
+
+
+CHIP_ROWS = [{"unified": True}, {"free_mib": 20000, "total_mib": 32000, "apu_pool": True}]
+
+
+@pytest.mark.parametrize("chip", CHIP_ROWS, ids = ["unified", "pool"])
+@pytest.mark.parametrize(
+    "rows, free, yields",
+    [([CHIP, CARD], 300, True), ([CHIP, CARD], 11000, False), ([CHIP], 300, False)],
+    ids = ["card full", "card free", "not pinned"],
+)
+def test_auto_ignores_the_chip_when_pytorch_lists_it_first(
+    host, monkeypatch, chip, rows, free, yields
+):
+    import routes.training_vram as training_vram
+    import utils.hardware.hardware as hardware
+
+    host.rows = rows
+    memory = {0: chip, 1: {"free_mib": free, "total_mib": 12272}}
+    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [0, 1])
+    monkeypatch.setattr(gpu_residency, "_free_mib_by_gpu", lambda: (memory, None))
+    monkeypatch.setattr(
+        training_vram, "summarize_resident_chat", lambda: {"any": True, "loading": False}
+    )
+    monkeypatch.setattr(llama_cpp, "_serving_backends_snapshot", lambda: [])
+    monkeypatch.setattr("core.inference.audio_device._loaded_weights_mib", lambda paths: 500)
+    _card("auto")
+    assert ("--no-gpu" in host.command) is yields

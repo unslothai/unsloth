@@ -109,8 +109,13 @@ def _chat_servers_reserve_mib(gpu: int) -> Optional[float]:
     return reserve
 
 
-def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
-    """Call it once the previous voice model is gone, or its memory counts as taken."""
+def stt_auto_yields_gpu(
+    value: Optional[str],
+    *paths: Any,
+    on_card: bool = False,
+) -> bool:
+    """Call it once the previous voice model is gone, or its memory counts as taken. on_card: the engine was
+    pinned to a card instead of the integrated GPU."""
     if sys.platform == "darwin" or (
         (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
     ):
@@ -125,7 +130,11 @@ def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
             return False
         rows = gpu_residency._free_mib_by_gpu()[0] or {}
         # A voice engine takes the first GPU this process may use; without ids, the first card with its own memory.
-        gpu = next(iter(get_parent_visible_gpu_ids() or rows), 0)
+        ids = list(get_parent_visible_gpu_ids() or rows)
+        gpu = next(iter(ids), 0)
+        if on_card:
+            own = (i for i in ids if "free_mib" in rows.get(i, {}) and not rows[i].get("apu_pool"))
+            gpu = next(own, gpu)
         row = rows.get(gpu, {})
         # The CPU would use the same RAM.
         if row.get("unified") or row.get("apu_pool"):

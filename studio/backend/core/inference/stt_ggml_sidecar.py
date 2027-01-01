@@ -831,6 +831,7 @@ class GgmlSttSidecar:
                 self._release_locked()
                 # Decided under the loading flag: training reads is_loading() without this lock.
                 yields = False
+                card = None
                 if force_cpu:
                     command.append("--no-gpu")
                 elif _training_active():
@@ -839,12 +840,13 @@ class GgmlSttSidecar:
                 elif marker is not None and marker.get("backend") == "cpu":
                     # Slim wiring links every ggml backend, so a cpu install still grabs the GPU without this.
                     command.append("--no-gpu")
-                elif (yields := stt_auto_yields_gpu(device, model_path)) or _training_active():
-                    command.append("--no-gpu")
+                else:
+                    card = _card_instead_of_integrated_gpu(binary)
+                    yields = stt_auto_yields_gpu(device, model_path, on_card = card is not None)
+                    if yields or _training_active():
+                        command.append("--no-gpu")
                 env = _whisper_server_child_env(binary)
-                if "--no-gpu" not in command and (
-                    (card := _card_instead_of_integrated_gpu(binary)) is not None
-                ):
+                if card is not None:
                     env[_WHISPER_DEVICE_ENV] = str(card)
                 logger.info(
                     "Starting whisper-server for STT model %s on 127.0.0.1:%s",
