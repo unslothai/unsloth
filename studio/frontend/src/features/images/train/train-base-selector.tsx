@@ -43,7 +43,7 @@ export function TrainBaseSelector({
         <button
           type="button"
           aria-label="Training base model"
-          className="unsloth-model-selector-trigger flex h-[var(--studio-chat-control-height,34px)] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-[10px] pl-3 pr-1 transition-colors hover:bg-nav-surface-hover @[68rem]:gap-2 @[68rem]:pl-4 @[68rem]:pr-2"
+          className="unsloth-model-selector-trigger flex h-[var(--studio-chat-control-height,34px)] min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full pl-3 pr-2 transition-colors hover:bg-nav-surface-hover aria-expanded:bg-nav-surface-hover @[68rem]:gap-2 @[68rem]:pl-4 @[68rem]:pr-3"
         >
           <span className="flex min-w-0 flex-1 items-baseline">
             <span className="min-w-0 shrink-0 truncate whitespace-nowrap font-heading text-ui-14 font-medium leading-tight text-black dark:text-foreground @[68rem]:text-ui-16">
@@ -64,7 +64,7 @@ export function TrainBaseSelector({
           </span>
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="max-h-[min(calc(420px*var(--ui-space-scale,1)),var(--radix-dropdown-menu-content-available-height))] w-[calc(340px*var(--ui-space-scale,1))] overflow-y-auto">
+      <DropdownMenuContent align="end" sideOffset={8} className="unsloth-plus-menu sidebar-row-menu create-menu create-pill-menu max-h-[min(calc(420px*var(--ui-space-scale,1)),var(--radix-dropdown-menu-content-available-height))] w-[calc(340px*var(--ui-space-scale,1))] overflow-y-auto">
         {families.map((f) => (
           <DropdownMenuGroup key={f.name}>
             <DropdownMenuLabel className="text-ui-11 text-muted-foreground">

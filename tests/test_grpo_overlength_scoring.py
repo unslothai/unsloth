@@ -151,6 +151,103 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
 
 
 @pytest.mark.parametrize(
+    "trainer_name, module, method_name",
+    [
+        ("GRPOTrainer", "grpo", "_calculate_rewards"),
+        ("RLOOTrainer", "rloo", "_calculate_rewards"),
+        ("SDPOTrainer", "sdpo", "_calculate_rewards"),
+        ("OnlineDPOTrainer", "online_dpo", "_calculate_rewards_from_functions"),
+        ("OnlineDPOTrainer", "online_dpo", "training_step"),
+        ("XPOTrainer", "xpo", "_compute_rewards"),
+        ("NashMDTrainer", "nash_md", "_compute_rewards"),
+    ],
+)
+def test_a_reward_model_reads_whole_rows(trainer_name, module, method_name):
+    from unsloth.models._rl_scoring_length import wrap_unpatched_trl_scoring
+
+    trainer_class = _trainer_class(trainer_name, module)
+    if not hasattr(trainer_class, method_name):
+        pytest.skip(f"{trainer_name}.{method_name} is not in TRL {trl.__version__}")
+    wrap_unpatched_trl_scoring(trainer_class)
+    reward_model, seen = _model(), []
+
+    def score_and_stop(*args, **kwargs):
+        seen.append(_scored_length(reward_model))
+        raise _Scored
+
+    class _Probe(trainer_class):
+        __getattr__ = score_and_stop
+
+    trainer = _Probe.__new__(_Probe)
+    single = module in ("xpo", "nash_md")
+    vars(trainer)["reward_funcs"] = reward_model if single else [len, reward_model]
+    arguments = {
+        "_calculate_rewards": ([{}], ["a"], ["b"], [[1]]),
+        "_calculate_rewards_from_functions": (["a"], ["b"], [[1]]),
+        "training_step": (torch.nn.Module(), {"prompt": ["a"]}),
+        "_compute_rewards": ({"input_ids": None}, {"input_ids": None}, 1),
+    }[method_name]
+    with pytest.raises(_Scored):
+        getattr(trainer, method_name)(*arguments)
+
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(reward_model) == MAX_SEQ_LENGTH
+
+
+def test_generate_reads_a_prompt_longer_than_max_seq_length_whole():
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    decoder = _model()
+    model = LlamaForCausalLM(LlamaConfig(**decoder.config.to_dict()))
+    model.model, model.max_seq_length = decoder, MAX_SEQ_LENGTH
+    seen = []
+
+    def generate(*args, **kwargs):
+        seen.append(_scored_length(decoder))
+        return torch.zeros(2, 1)
+
+    model._old_generate = generate
+    llama_module.unsloth_fast_generate(
+        model, input_ids = torch.ones(2, ROW_LENGTH, dtype = torch.long), max_new_tokens = 1
+    )
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(decoder) == MAX_SEQ_LENGTH
+
+
+def _pipeline_driver(monkeypatch, model, **methods):
+    """A one-stage PipelineDriver from its own __init__, so that a field added there is here too."""
+    from unsloth.models import pp_driver
+
+    alone = SimpleNamespace(
+        get_world_size = lambda: 1,
+        get_rank = lambda *group: 0,
+        all_gather_object = lambda box, mine: box.__setitem__(0, mine),
+        new_group = lambda *ranks, **options: None,
+    )
+    monkeypatch.setattr(pp_driver, "_dist", lambda: alone)
+    stage = MagicMock(shared_experts = False, cp = None, tp_mesh = None, _global_ranks = [0])
+    stage.model, stage.device, stage.activation_dtype = model, torch.device("cpu"), torch.float32
+    stage.ctx = SimpleNamespace(ple = None, moe = None, stage_forward = None)
+    stage.parts = SimpleNamespace(decoder = model, inner = model)
+    return type("_Driver", (pp_driver.PipelineDriver,), methods)(stage, MagicMock())
+
+
+def test_generate_over_pipeline_stages_reads_the_whole_prompt(monkeypatch):
+    from transformers import GenerationMixin
+
+    model, seen = _model(), []
+    driver = _pipeline_driver(
+        monkeypatch, model, fast_decoder = False, _tell_generation = lambda self, *args: None
+    )
+    monkeypatch.setattr(
+        GenerationMixin, "generate", lambda self, **kwargs: seen.append(_scored_length(self))
+    )
+    driver.generate(input_ids = torch.ones(2, ROW_LENGTH, dtype = torch.long))
+    assert seen == [ROW_LENGTH]
+    assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+@pytest.mark.parametrize(
     "lengths, longest",
     [(None, 9), ((3, 4), 4), ((3, 6), 6)],
 )
@@ -211,31 +308,24 @@ def test_overlapping_scopes_do_not_leave_the_flag_on_or_drop_it_early():
     assert _scored_length(model) == MAX_SEQ_LENGTH
 
 
-def test_pipeline_stages_hear_that_the_scope_has_ended():
-    from unsloth.models.pp_driver import PipelineDriver
+def test_pipeline_stages_hear_that_the_scope_has_ended(monkeypatch):
     from unsloth.utils.packing import allow_overlength
 
     model, sent = _model(), []
 
-    class _Driver(PipelineDriver):
-        def _tell(self, message):
-            sent.append(message["attrs"]["_unsloth_allow_packed_overlength"])
-            raise _Captured
+    def tell(self, message):
+        sent.append(message["attrs"]["_unsloth_allow_packed_overlength"])
+        raise _Captured
 
-        def _taken(self, records):
-            return []
-
-        _parts = _adapters = _autocast = lambda self, *args: 1
-
-    driver = _Driver.__new__(_Driver)
-    vars(driver).update(
-        numbers = iter(range(9)),
-        ctx = SimpleNamespace(ple = None, moe = None),
-        parts = SimpleNamespace(decoder = model, inner = model),
-        model = model,
-        stage = MagicMock(shared_experts = False),
-        dropped_records = [],
-        dropped_caches = [],
+    one = lambda self, *args: 1
+    driver = _pipeline_driver(
+        monkeypatch,
+        model,
+        _tell = tell,
+        _taken = lambda self, records: [],
+        _parts = one,
+        _adapters = one,
+        _autocast = one,
     )
 
     def forward():

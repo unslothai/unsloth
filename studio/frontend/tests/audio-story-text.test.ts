@@ -8,9 +8,10 @@ import { tidyDocument } from "../src/features/audio/story/story-blocks.ts";
 import {
   type Story,
   type StoryChoices,
-  looksLikeStory,
   readStory,
+  storyWayFor,
 } from "../src/features/audio/story/story-text.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 const said = (story: Story) =>
   story.chapters.flatMap(({ paragraphs }) =>
@@ -226,16 +227,31 @@ test("offers the page for stories only", () => {
     ["Read this slowly: it is good", false],
     ["word ".repeat(200), true],
   ] as const)
-    assert.equal(looksLikeStory(text), wanted, text.slice(0, 30));
+    assert.equal(storyWayFor(text) !== null, wanted, text.slice(0, 30));
+});
+
+test("routes scripts to podcast and narrative dialogue to story", () => {
+  assert.equal(storyWayFor("Sam: Welcome back.\nMina: Good to be here."), "podcast");
+  const longPodcast = Array.from(
+    { length: 25 },
+    (_, i) =>
+      `${i % 2 ? "Mina" : "Sam"}: We are recording episode ten of our podcast right now.`,
+  ).join("\n");
+  assert.ok(longPodcast.length > 900);
+  assert.equal(storyWayFor(longPodcast), "podcast");
+  assert.equal(storyWayFor(`"Go," said Iris.\n"No," said Walter.`), "story");
+  assert.equal(storyWayFor("word ".repeat(200)), "story");
+  assert.equal(storyWayFor("hi there"), null);
+  assert.equal(storyWayFor(`${longPodcast}\n`.repeat(10)), "podcast");
 });
 
 test("a book is read at once", () => {
   const book = Array.from({ length: 6000 }, (_, i) =>
     i % 2 ? `"And a reply to it, number ${i}."` : `"Line ${i} is here," said ${i % 4 ? "Iris" : "Walter"}. "It goes on for a while."`,
   ).join("\n\n");
-  const started = performance.now();
+  const started = cpuNow();
   assert.equal(readStory(book).cast.length, 3);
-  assert.ok(performance.now() - started < 2000);
+  assert.ok(cpuNow() - started < 2000);
 });
 
 test("documents lose the lines that belong to their pages", () => {

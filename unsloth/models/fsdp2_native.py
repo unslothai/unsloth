@@ -3718,6 +3718,42 @@ def native_full_state_dict(
         )
         if is_writer or not cpu_offload:
             state.update(full_frozen_table_state(model))
+    return _share_tied_tensors(model, state)
+
+
+def _names_tied_on_load(model):
+    """Names from_pretrained ties again. Any other shared weight must stay a copy, or saving it raises or loses it."""
+    try:
+        from transformers.modeling_utils import PreTrainedModel, _get_tied_weight_keys
+    except ImportError:
+        return set()
+    if not isinstance(model, PreTrainedModel):
+        return set()
+    tied = getattr(model, "all_tied_weights_keys", None)
+    if tied is not None:
+        return set(tied)
+    if not getattr(model.config.get_text_config(decoder = True), "tie_word_embeddings", True):
+        return set()
+    patterns = _get_tied_weight_keys(model)
+    return {
+        name
+        for name, _ in model.named_parameters(remove_duplicate = False)
+        if any(re.search(pattern, name) for pattern in patterns)
+    }
+
+
+def _share_tied_tensors(model, state):
+    """One gathered tensor per tied weight again: save_pretrained writes a shared tensor once, a copy twice."""
+    tied = _names_tied_on_load(model)
+    groups = {}
+    for name, param in model.named_parameters(remove_duplicate = False) if tied else ():
+        if name in state:
+            groups.setdefault(id(param), []).append(name)
+    for names in groups.values():
+        kept = next((name for name in names if name not in tied), names[0])
+        for name in names:
+            if name in tied:
+                state[name] = state[kept]
     return state
 
 
@@ -4669,6 +4705,15 @@ def _split_mixed_param_groups(optimizer):
     splits = _mixed_param_groups(optimizer)
     if splits:
         optimizer.param_groups[:] = split_param_groups(groups)
+    layouts = optimizer.__dict__.get("_legacy_layouts")
+    if layouts:
+        layouts[:] = [
+            [
+                (g["use_muon"], g["params"])
+                for g in split_param_groups([{"use_muon": m, "params": ps} for m, ps in layout])
+            ]
+            for layout in layouts
+        ]
     return splits
 
 
@@ -5527,17 +5572,42 @@ def native_load_optimizer(
     trainer = None,
 ):
     """Collective: every rank reads the full optimizer state (or a sharded directory) and keeps its own shards."""
-    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+    from .portable_resume import saved_muon_groups
 
+    root, inner = _native_root(model), _inner_optimizer(optimizer)
     state = path_or_state
     if isinstance(state, (str, os.PathLike)):
         # A sharded directory, or the complete copy a save that stopped mid-swap left beside it.
         resolved = _resolve_dcp_dir(state) if not os.path.isfile(state) else None
         _agree_on_optimizer_format(model, state, resolved is not None)
         if resolved is not None:
-            return native_load_optimizer_sharded(model, optimizer, resolved)
+            with saved_muon_groups(root, inner, _dcp_muon_routes(inner, resolved)):
+                return native_load_optimizer_sharded(model, optimizer, resolved)
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
+    with saved_muon_groups(root, inner, state):
+        return _native_load_full_optimizer(model, optimizer, state, trainer)
+
+
+def _dcp_muon_routes(inner, directory):
+    if not hasattr(inner, "routed_as_saved"):
+        return {}
+    routes = {}
+    for key in _read_dcp_metadata(directory):
+        name, _, kind = key.removeprefix("state.").rpartition(".")
+        if key.startswith("state.") and kind in ("momentum_buffer", "momentum_q", "exp_avg"):
+            routes[name] = kind != "exp_avg"
+    return {"param_groups": [{"params": [n], "use_muon": m} for n, m in routes.items()]}
+
+
+def _native_load_full_optimizer(
+    model,
+    optimizer,
+    state,
+    trainer = None,
+):
+    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+
     from .fsdp2_bnb_optim import rename_optimizer_state_for
     from .portable_resume import (
         _adamw_4bit,
@@ -5904,8 +5974,12 @@ def _write_dcp_inventory(temp):
     os.replace(tmp, path)
 
 
-def _commit_dcp_dir(temp, directory):
-    """One complete copy exists at every point; a missing `temp` means a writer on this filesystem swapped it."""
+def _commit_dcp_dir(
+    temp,
+    directory,
+    replaces = None,
+):
+    """Keeps one complete copy; `replaces` (optimizer.pt) goes first, since resume prefers it."""
     if not os.path.isdir(temp):
         return
     _write_dcp_inventory(temp)
@@ -5914,6 +5988,8 @@ def _commit_dcp_dir(temp, directory):
         if os.path.lexists(old):
             _remove_tree(old)
         os.rename(directory, old)
+    if replaces is not None:
+        _remove_tree(replaces)
     os.rename(temp, directory)
     _fsync_parent(directory)
     _, temps = _dcp_siblings(directory)
@@ -5971,6 +6047,7 @@ def native_save_optimizer_sharded(
     optimizer,
     directory,
     step = None,
+    replaces = None,
 ):
     """Collective: writes only this rank's shards; every rank must see the same directory (shared storage)."""
     import torch.distributed as dist
@@ -5996,10 +6073,11 @@ def native_save_optimizer_sharded(
         _DCP_SAVE_COUNTER[directory] = _DCP_SAVE_COUNTER.get(directory, 0) + 1
         step = _DCP_SAVE_COUNTER[directory]
     temp = f"{directory}.tmp-{int(step)}"
+
     if not distributed:
         _clear_dcp_temp(temp, directory)
         dcp.save(state, checkpoint_id = temp, process_group = group)
-        _commit_dcp_dir(temp, directory)
+        _commit_dcp_dir(temp, directory, replaces)
         return state
     from .fsdp2_save import WriterFailed, _writers_in_turn
     from .tp_native import _flag_device
@@ -6060,7 +6138,7 @@ def native_save_optimizer_sharded(
     _writers_in_turn(
         dist,
         leaders,
-        lambda: _commit_dcp_dir(temp, directory),
+        lambda: _commit_dcp_dir(temp, directory, replaces),
         group = group,
         name = "unsloth_fsdp2_dcp_commit",
     )
@@ -6994,8 +7072,13 @@ def _converted_checkpoint_by_name(root, saved, unmatched):
     return converted_checkpoint_values(root, list(unmatched), extra, saved.__getitem__, shapes)
 
 
-def checkpoint_state_by_name(root, checkpoint):
-    """Checkpoint weights keyed by root's names, as full CPU tensors; raises if a trainable parameter has none."""
+def checkpoint_state_by_name(
+    root,
+    checkpoint,
+    collective = True,
+):
+    """Checkpoint weights keyed by root's names, as full CPU tensors; raises if a trainable parameter has none.
+    collective = False only reads, for a rank whose peers may not call it."""
     adapters = []
     active = getattr(root, "active_adapters", None)
     if isinstance(active, (list, tuple)):
@@ -7017,7 +7100,7 @@ def checkpoint_state_by_name(root, checkpoint):
             saved = _read_checkpoint_weights(directory)[0]
             sources.append((adapter, _peft_trained_layout(root, saved, adapter)))
             directories.append((adapter, directory))
-        legacy_lora_b = _legacy_lora_b_configs(root, directories)
+        legacy_lora_b = _legacy_lora_b_configs(root, directories) if collective else {}
         is_adapter = True
     else:
         saved, is_adapter = _read_checkpoint_weights(checkpoint)
@@ -7070,7 +7153,7 @@ def checkpoint_state_by_name(root, checkpoint):
         recovered = _converted_checkpoint_by_name(root, sources[0][1], unmatched)
         mapped.update(recovered)
         missing = [name for name in missing if name not in recovered]
-    if absent:
+    if absent and collective:
         _print_rank0(
             f"Unsloth: native FSDP2 resume: {checkpoint} holds no weights for the inactive adapters "
             f"{absent}; they keep their current values."
@@ -7309,15 +7392,17 @@ def _install_trainer_hooks():
         group, usable = _dcp_group(_native_root(model))
         sharded = usable and _all_ranks_agree(_env_on("UNSLOTH_FSDP2_DCP_OPTIM", False), group)
         dcp_dir = os.path.join(output_dir, _OPTIMIZER_DCP_DIR)
-        stale = [os.path.join(output_dir, _OPTIMIZER_NAME)] if sharded else [dcp_dir]
+        full_path = os.path.join(output_dir, _OPTIMIZER_NAME)
         if sharded:
             step = getattr(getattr(self, "state", None), "global_step", None)
-            native_save_optimizer_sharded(model, self.optimizer, dcp_dir, step = step)
+            native_save_optimizer_sharded(
+                model, self.optimizer, dcp_dir, step = step, replaces = full_path
+            )
         else:
             native_save_optimizer(
                 model,
                 self.optimizer,
-                os.path.join(output_dir, _OPTIMIZER_NAME),
+                full_path,
                 should_save = should_save,
             )
         scheduler = getattr(self, "lr_scheduler", None)
@@ -7335,9 +7420,8 @@ def _install_trainer_hooks():
                 if not sharded:
                     # Also what a sharded save that stopped mid-swap left, which a resume would read.
                     old, temps = _dcp_siblings(dcp_dir)
-                    stale += [old] + temps
-                for path in stale:
-                    _remove_tree(path)
+                    for path in [dcp_dir, old] + temps:
+                        _remove_tree(path)
         except BaseException as exc:
             failure = exc
             raise
@@ -7382,7 +7466,14 @@ def _install_trainer_hooks():
                 f"Unsloth: native FSDP2 resume: the ranks see different optimizer / scheduler files "
                 f"in {checkpoint} (node-local storage?); every rank must read the same checkpoint."
             )
-        # The sharded directory wins when both formats are present.
+        if sharded and full:
+            # A sharded save removes optimizer.pt in its swap, so a later save wrote this one.
+            from .tp_native import _print_rank0
+            _print_rank0(
+                f"Unsloth: {checkpoint}/{_OPTIMIZER_DCP_DIR} was left by an older run; resuming from the "
+                f"checkpoint's {_OPTIMIZER_NAME}."
+            )
+            sharded = False
         loaded = native_load_optimizer(
             model,
             self.optimizer,

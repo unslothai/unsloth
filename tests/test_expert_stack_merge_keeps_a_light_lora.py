@@ -179,8 +179,9 @@ def test_without_room_to_unpack_in_float32_a_gguf_stack_merges_in_16_bit(monkeyp
     assert torch.allclose(experts.down_proj.float(), base + delta, rtol = 2**-7, atol = 1e-4)
 
 
-def test_a_refused_second_adapter_leaves_neither_merged():
-    model, wrapper, _, _ = _lora("nvfp4")
+@pytest.mark.parametrize("kind", ["bfloat16", "nvfp4"])
+def test_a_refused_second_adapter_leaves_neither_merged(kind):
+    model, wrapper, _, _ = _lora(kind)
     before = wrapper.get_base_layer().down_proj
     try:
         model.add_adapter("second", model.peft_config["default"])
@@ -190,3 +191,150 @@ def test_a_refused_second_adapter_leaves_neither_merged():
     with pytest.raises(ValueError, match = "NaN"):
         model.merge_and_unload(safe_merge = True, adapter_names = ["default", "second"])
     assert wrapper.get_base_layer().down_proj is before and not wrapper.merged_adapters
+
+
+@pytest.mark.parametrize("safe_merge", [False, True])
+@pytest.mark.parametrize("size", [1e-4, 1e-3, 1.0])
+@pytest.mark.parametrize("kind", ["bfloat16", "float16"])
+def test_a_few_experts_at_a_time_give_the_same_stack(monkeypatch, kind, size, safe_merge):
+    whole, wrapper, base, _ = _lora(kind, size)
+    with monkeypatch.context() as patch:
+        patch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        whole.merge_and_unload(safe_merge = safe_merge)
+    for experts in (1, 3, EXPERTS):
+        monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", experts * ROWS * COLUMNS)
+        model, parts, _, _ = _lora(kind, size)
+        monkeypatch.setattr(lora_merge, "_float32_stack", None)
+        model.merge_and_unload(safe_merge = safe_merge)
+        monkeypatch.undo()
+        merged = parts.get_base_layer().down_proj
+        assert torch.equal(merged, wrapper.get_base_layer().down_proj)
+        assert not torch.equal(merged.float(), base) and parts.merged_adapters == ["default"]
+
+
+@pytest.mark.parametrize(
+    "size, first_weight, first_lora, passes",
+    [(1e-3, 1.0, 1.0, 1), (1e-3, 1e-3, 1.0, 2), (1.0, 1.0, 1e-4, 2)],
+    ids = ["alike", "nearest_then_chance", "chance_then_nearest"],
+)
+def test_only_a_first_part_unlike_the_rest_costs_a_second_pass(
+    monkeypatch, size, first_weight, first_lora, passes
+):
+    from unsloth.models import _qat_lora_merged_experts as slices
+
+    merged, seen, plain = [], [], slices._delta_slice
+
+    def counted(
+        wrapper,
+        adapter,
+        start,
+        stop,
+        dtype = None,
+    ):
+        seen.append(start)
+        return plain(wrapper, adapter, start, stop, dtype)
+
+    for in_parts in (False, True):
+        model, wrapper, _, _ = _lora("bfloat16", size)
+        wrapper.get_base_layer().down_proj.data[0] *= first_weight
+        wrapper.lora_A["default"].weight.data[:8] *= first_lora
+        if in_parts:
+            monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", ROWS * COLUMNS)
+            monkeypatch.setattr(slices, "_delta_slice", counted)
+        else:
+            monkeypatch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        model.merge_and_unload()
+        monkeypatch.undo()
+        merged.append(wrapper.get_base_layer().down_proj)
+    assert torch.equal(*merged)
+    assert seen == [*range(EXPERTS)] * passes
+
+
+def test_a_final_merge_never_holds_a_float32_stack(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    model, wrapper, _, _ = _lora("bfloat16")
+    sizes = []
+
+    class Sizes(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if isinstance(out, torch.Tensor) and out.dtype == torch.float32 and out.dim() == 3:
+                sizes.append(out.untyped_storage().nbytes() // 4)
+            return out
+
+    monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", ROWS * COLUMNS)
+    with Sizes():
+        model.merge_and_unload()
+    assert wrapper.merged_adapters == ["default"]
+    assert max(sizes) == ROWS * COLUMNS
+
+
+def test_two_adapters_a_few_experts_at_a_time(monkeypatch):
+    results = []
+    for in_parts in (False, True):
+        model, wrapper, _, _ = _lora("bfloat16")
+        try:
+            model.add_adapter("second", model.peft_config["default"])
+        except ValueError as error:
+            pytest.skip(f"this PEFT: {error}")
+        generator = torch.Generator().manual_seed(3)
+        for factor in (wrapper.lora_A["second"].weight, wrapper.lora_B["second"].weight):
+            factor.data = torch.randn(factor.shape, generator = generator) * 0.01
+        if not in_parts:
+            monkeypatch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        else:
+            monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", 1)
+            monkeypatch.setattr(lora_merge, "_float32_stack", None)
+        model.merge_and_unload(adapter_names = ["default", "second"])
+        monkeypatch.undo()
+        assert wrapper.merged_adapters == ["default", "second"]
+        results.append(wrapper.get_base_layer().down_proj)
+    assert torch.equal(*results)
+
+
+@pytest.mark.parametrize("error", _NO_ROOM, ids = ["gpu", "cpu"])
+def test_without_room_for_the_second_part_the_whole_stack_merges_once(monkeypatch, error):
+    from unsloth.models import _qat_lora_merged_experts as slices
+
+    merged, whole, plain, starts, tries = [], lora_merge._float32_stack, slices._delta_slice, [], []
+
+    def no_room(wrapper, adapter, start, *args):
+        starts.append(start)
+        if start:
+            raise error[0](error[1])
+        return plain(wrapper, adapter, start, *args)
+
+    def float32_stack(experts, name):
+        if experts._parameters[name].dtype != torch.float32:
+            tries.append(experts._parameters[name] is before)
+        return whole(experts, name)
+
+    monkeypatch.setattr(lora_merge, "_float32_stack", float32_stack)
+    monkeypatch.setattr(slices, "_delta_slice", no_room)
+    for part in (0, ROWS * COLUMNS):
+        model, wrapper, _, _ = _lora("bfloat16")
+        before = wrapper.get_base_layer().down_proj
+        with monkeypatch.context() as patch:
+            patch.setattr(lora_merge, "_PART_ELEMENTS", part)
+            if not part:
+                patch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+            model.merge_and_unload()
+        assert wrapper.merged_adapters == ["default"]
+        merged.append(wrapper.get_base_layer().down_proj)
+    assert starts == [0, 1] and tries == [True, True]
+    assert torch.equal(*merged)
+
+
+def test_a_transposed_stack_merges_into_one_that_can_be_saved():
+    model, wrapper, _, _ = _lora("bfloat16")
+    stack = wrapper.get_base_layer().down_proj
+    stack.data = stack.data.transpose(1, 2).contiguous().transpose(1, 2)
+    model.merge_and_unload()
+    assert wrapper.get_base_layer().down_proj.is_contiguous()

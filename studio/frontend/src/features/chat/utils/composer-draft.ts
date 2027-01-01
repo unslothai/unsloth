@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
-import { noteOutsideText, typedSitesIn } from "./typed-sites.ts";
+import { addDraftFiles, adoptDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
 const LEGACY_DRAFT_PREFIX = "chat-draft:";
 const LEGACY_PASTE_DRAFT_PREFIX = "chat-draft-pastes:";
-const TYPED_SITES_PREFIX = "chat-draft-typed-sites:";
 export const NEW_CHAT_DRAFT_ID = "__new__";
 export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
 export const QUERY_DRAFT_ID_PREFIX = "query-";
@@ -46,13 +44,6 @@ export function readComposerDraft(key: string): string | null {
   } catch {
     return null;
   }
-}
-
-function readDraftText(key: string): string {
-  const text = readComposerDraft(key) ?? "";
-  const typedSites = readComposerDraft(TYPED_SITES_PREFIX + slotId(key));
-  if (typedSites) noteOutsideText(text, parsePastes(typedSites));
-  return text;
 }
 
 function storeSlot(storage: DraftStorage, key: string, value: string | null): void {
@@ -145,8 +136,6 @@ export function writeComposerDraft(key: string, text: string): void {
   }
   try {
     writeSlot(key, text || null);
-    const typedSites = typedSitesIn(text);
-    writeSlot(TYPED_SITES_PREFIX + slotId(key), typedSites && JSON.stringify(typedSites));
   } catch {
   }
   if (text) storeMemoryOff(key);
@@ -202,11 +191,13 @@ export async function saveDraftFiles(key: string, files: readonly File[], append
 
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
-  const filesOff = !off && draftMemoryIsOff(to);
   keepDraftMemoryOff(from, false);
-  if (!filesOff) return keepDraftMemoryOff(to, off);
+  if (off || !draftMemoryIsOff(to)) return keepDraftMemoryOff(to, off);
+  keepMemoryOffForFiles(to, draftFiles(to));
+}
+
+function keepMemoryOffForFiles(to: string, pending: Promise<readonly File[]>): void {
   memoryOff.set(to, false);
-  const pending = draftFiles(to);
   pendingFiles.set(to, pending);
   void pending.then((files) => {
     if (pendingFiles.get(to) === pending) keepDraftMemoryOff(to, files.length > 0);
@@ -238,7 +229,6 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     try {
       storeSlot(storage, DRAFT_KEY, text);
       storeSlot(storage, PASTE_DRAFT_KEY, pastes);
-      storeSlot(storage, TYPED_SITES_PREFIX + slotId(DRAFT_KEY), storageFor(textKey).getItem(TYPED_SITES_PREFIX + id));
     } catch {
       // A partial copy would block the next adoption attempt.
       storeSlot(storage, DRAFT_KEY, prevText);
@@ -248,12 +238,37 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     latest = text ?? "";
     seeded = null;
     latestPastes = parsePastes(pastes);
-    moveDraftMemoryOff(textKey, DRAFT_KEY);
-    dropPerChatDraft(id);
+    const off = draftMemoryIsOff(textKey);
+    const adopted = adoptDraftFiles(textKey, DRAFT_KEY);
+    dropPerChatDraft(id, true);
+    if (off) {
+      keepDraftMemoryOff(DRAFT_KEY, true);
+      void keepMemoryOffWithFiles(textKey, adopted);
+    } else {
+      const stored = MEMORY_OFF_PREFIX + slotId(DRAFT_KEY);
+      const sharedOff = draftMemoryIsOff(DRAFT_KEY) || readComposerDraft(stored) !== null;
+      keepMemoryOffForFiles(DRAFT_KEY, adopted.then((files) =>
+        sharedOff || readComposerDraft(stored) !== null ? files : [],
+      ));
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+// Files that could not move stay private in the first chat.
+async function keepMemoryOffWithFiles(key: string, adopted: Promise<unknown>): Promise<void> {
+  keepDraftMemoryOff(key, true);
+  const stored = MEMORY_OFF_PREFIX + slotId(key);
+  const token = readComposerDraft(stored);
+  await adopted;
+  if (memoryOff.get(DRAFT_KEY)) storeMemoryOff(DRAFT_KEY);
+  if (hasDraftFiles(key) || readComposerDraft(stored) !== token) return;
+  memoryOff.delete(key);
+  try {
+    storageFor(stored).removeItem(stored);
+  } catch {}
 }
 
 type DraftListener = (text: string, source: symbol) => void;
@@ -273,11 +288,11 @@ export function adoptCurrentDraft(): boolean {
 
 export function latestDraft(key = DRAFT_KEY): string {
   if (key !== DRAFT_KEY) {
-    if (!perChatDrafts.has(key)) perChatDrafts.set(key, readDraftText(key));
+    if (!perChatDrafts.has(key)) perChatDrafts.set(key, readComposerDraft(key) ?? "");
     return perChatDrafts.get(key)!;
   }
   if (latest !== null) return latest;
-  seeded ??= readDraftText(DRAFT_KEY);
+  seeded ??= readComposerDraft(DRAFT_KEY) ?? "";
   return seeded;
 }
 
@@ -298,9 +313,27 @@ export function subscribeDraft(source: symbol, listener: (text: string) => void)
 // Late autosaves must not reopen a deleted chat's slot.
 const deletedDraftIds = new Set<string>();
 
+// A selection belongs to its source chat even when typed drafts are shared.
+const QUOTE_PREFIX = "chat-draft-quotes:";
+
+export function readQuoteDraft(threadId: string): string | null {
+  return readComposerDraft(QUOTE_PREFIX + threadId);
+}
+
+export function saveQuoteDraft(threadId: string, value: string | null): void {
+  const key = QUOTE_PREFIX + threadId;
+  if (composerDraftClosed(threadId) || !slotIsOurs(key)) return;
+  try {
+    writeSlot(key, value);
+  } catch {}
+}
+
 export function clearComposerDraft(threadId: string): void {
   deletedDraftIds.add(threadId);
   dropPerChatDraft(threadId);
+  try {
+    writeSlot(QUOTE_PREFIX + threadId, null);
+  } catch {}
 }
 
 export function closeComposerDraft(threadId: string): void {
@@ -315,7 +348,7 @@ export function reopenComposerDraft(threadId: string): void {
   deletedDraftIds.delete(threadId);
 }
 
-function dropPerChatDraft(threadId: string): void {
+function dropPerChatDraft(threadId: string, movingFiles = false): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   const textKey = composerDraftKey(threadId);
   const pasteKey = composerPasteDraftKey(threadId);
@@ -323,9 +356,9 @@ function dropPerChatDraft(threadId: string): void {
   perChatPastes.delete(pasteKey);
   memoryOff.delete(textKey);
   pendingFiles.delete(textKey);
-  void keepDraftFiles(textKey, []);
+  if (!movingFiles) void keepDraftFiles(textKey, []);
   try {
-    for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId, TYPED_SITES_PREFIX + threadId]) storageFor(key).removeItem(key);
+    for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId]) storageFor(key).removeItem(key);
   } catch {}
 }
 

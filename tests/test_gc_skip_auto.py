@@ -5,10 +5,12 @@
 import ast, functools, logging, os
 import pytest
 import torch
+from source_segments import top_level_code
 from real_accelerator import has_real_cuda
 
 transformers = pytest.importorskip("transformers")
 from transformers import Qwen3Config, Qwen3ForCausalLM
+from tests._card_errors import FULL_CARD, full_card_errors, the_test_itself
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -21,6 +23,8 @@ NAMES = (
     "_gc_keep_layers_env",
     "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
+    "_forget_forward_without_backward",
+    "_inside_training_step",
     "attention_used_in_training",
     "usable_cuda_bytes",
     "_memory_fraction",
@@ -106,13 +110,12 @@ def _load():
         "spare_gpu_bytes": lambda free, *args, **kwargs: free,
         "warn_if_too_large": lambda trainer: None,
         "_FLEX_PREFERRED_MODELS": (),
+        **the_test_itself(),
     }
-    found = set()
-    for n in ast.parse(src).body:
-        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in NAMES:
-            exec(ast.get_source_segment(src, n), ns)
-            found.add(n.name)
-    return ns, found
+    code = top_level_code(src, NAMES)
+    for _, function in code:
+        exec(function, ns)
+    return ns, {name for name, _ in code}
 
 
 def _base(model):
@@ -1099,6 +1102,8 @@ def test_the_trainer_says_how_safely_a_step_runs_again(
 
 
 class _OomTrainer:
+    error = "allocator"
+
     def __init__(
         self,
         model,
@@ -1110,7 +1115,7 @@ class _OomTrainer:
 
     def _full(self, *_):
         if self.always or not all(_checkpointed(self.model)):
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+            raise full_card_errors()[self.error]
 
     def training_step(self, ids):
         self.steps += 1
@@ -1154,10 +1159,12 @@ def _reference_grads(ids, micro_batches = 1):
     return loss.detach(), {n: p.grad for n, p in model.named_parameters()}
 
 
+@FULL_CARD
 @pytest.mark.parametrize("where", ["forward", "backward"])
 def test_oom_with_kept_layers_retries_the_step_once_with_every_layer_recomputed(
-    monkeypatch, capsys, where
+    monkeypatch, capsys, where, full_card
 ):
+    monkeypatch.setattr(_OomTrainer, "error", full_card)
     import sys, types
 
     ns, found = _load()
@@ -2814,6 +2821,49 @@ def _planned(
 
 
 @pytest.mark.parametrize(
+    "cap, kept_long, kept_short, kept_next",
+    [("0.0625", 0, 1, 0), ("0.1875", 0, 3, 2), ("0.25", 1, 4, 2)],
+)
+def test_oom_in_the_backward_of_a_short_batch_is_retried(
+    monkeypatch, capsys, cap, kept_long, kept_short, kept_next
+):
+    """The marks return to the longest batch's plan after the last layer's gradient; that plan may keep nothing."""
+    import types
+
+    ns, _ = _load()
+    gib = 1 << 30
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
+    assert len(planner.kept) == kept_long
+    _backward(model)
+    model.zero_grad()
+    kept, trainer = [], type("SFTTrainer", (), {})()
+    trainer.model, trainer.state = model, types.SimpleNamespace(global_step = 5)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 1)
+
+    def training_step(self):
+        model(torch.zeros(1, 16, 4))
+        kept.append(len(planner.kept))
+
+        def full_card(grad):
+            if kept[-1]:
+                raise torch.cuda.OutOfMemoryError()
+
+        hook = model.model.layers[5].adapter.register_hook(full_card)
+        try:
+            _backward(model)
+        finally:
+            hook.remove()
+
+    ns["_retry_step_on_oom"](training_step)(trainer)
+    assert kept == [kept_short, 0]
+    assert ("then keeping fewer" in capsys.readouterr().out) == (kept_next > 0)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_next
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(
     "cap, kept_long, kept_short",
     [(None, 2, 8), ("0.25", 1, 4), ("0.0625", 0, 1), ("0", 0, 0), ("100", 2, 8)],
 )
@@ -3037,4 +3087,39 @@ def test_auto_first_planned_forward_owns_its_measured_room(monkeypatch):
     longer = planner.count_for(1, 20)
     s.pop("loop_room"), s.pop("loop_slack")
     assert longer == planner.count_for(1, 20)
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_stopped_step_does_not_count_the_room_it_never_reached(monkeypatch, stopped):
+    ns, _ = _load()
+    gib, peak = 1 << 30, [0]
+    model, planner = _hybrid_planned(monkeypatch, ns, 7, 20, peak, 1)
+    peak[0] = 8 * gib
+    assert _next_forward(model, planner) == 8
+    before = _next_forward(model, planner, rows = 48)
+    peak[0] = 19 * gib // 2 if stopped else 16 * gib
+    if stopped:
+        for _ in range(2):  # both train() wrappers call it
+            ns["_forget_forward_without_backward"](model)
+        model(torch.zeros(1, 48, 4))
+        assert planner.sizing is not None and len(planner.kept) == before
+    peak[0] = 16 * gib
+    assert _next_forward(model, planner, rows = 48) == before + 1
+    monkeypatch.undo()
+
+
+def test_starting_a_run_does_not_hide_its_first_chunked_loss(monkeypatch):
+    ns, _ = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = 4 * gib + (1 << 20))
+    model = _FakeModel([gib // 16] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    ns["_forget_forward_without_backward"](model)
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is not None
+    model(torch.zeros(1, 16, 4))
+    assert planner.sizing is None
     monkeypatch.undo()

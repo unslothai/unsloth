@@ -63,6 +63,20 @@ test("the page reads the folder a call ran in off its result, and nothing else",
   assert.deepEqual(extractCreatedFiles("\n__FOLDER__:1 is what it printed"), { text: "\n__FOLDER__:1 is what it printed", files: [] });
 });
 
+test("a DataFrame leaves the text and sits beside the files", () => {
+  const table = { shape: [150, 3], index: ["station"], columns: ["Town", "Rain"], dtypes: ["str", "float64"], rows: [["300", "Hill\u2028top", "37.2"]] };
+  const line = (value: unknown) => `\n__TABLE__:${JSON.stringify(value)}`;
+  const files = '\n__FILES__:[{"name":"a.png","size":1}]';
+  const images = '\n__IMAGES__:["a.png"]';
+  assert.deepEqual(extractCreatedFiles(`ok${line(table)}`), { text: "ok", files: [], table });
+  assert.deepEqual(extractCreatedFiles(`ok${line(table)}\n__FOLDER__:2${files}${images}`), {
+    text: `ok${images}`, files: [{ name: "a.png", size: 1 }], folder: 2, table,
+  });
+  for (const bad of [{ ...table, rows: [["300"]] }, { ...table, shape: [0, 3] }, { ...table, index: Array(51).fill(""), rows: [Array(53).fill("")] }, { ...table, columns: [1, 2] }, null, {}])
+    assert.deepEqual(extractCreatedFiles(`ok${line(bad)}`), { text: `ok${line(bad)}`, files: [] });
+  assert.equal(extractCreatedFiles("ok\n__TABLE__:{").text, "ok\n__TABLE__:{");
+});
+
 test("a reply shows the files of the folder its calls ran in, whatever the project uses now", () => {
   const project = "project-p1";
   const at = (message: Parameters<typeof replySandboxSession>[0], partIndex?: number) => replySandboxSession(message, partIndex);
@@ -361,4 +375,43 @@ test("the toast names the files and says why they stayed", () => {
     ["Not copied: a.csv, b.md, c.md +1", text.filesKeptDescription],
     ["Not copied: b.md", text.filesKeptOwnFolder],
   ]);
+});
+
+test("copy follows the Python table preview or the selected text view", () => {
+  const table: sandboxFiles.TablePreview = {
+    shape: [100, 1],
+    index: ["", "row"],
+    columns: ["Product"],
+    dtypes: ["object"],
+    rows: Array.from({ length: 60 }, (_, i) => ["A", String(i), `V${i}`]),
+  };
+  const summary = "V0 ... V99";
+  const copy = sandboxFiles.pythonOutputForCopy;
+  const lines = copy(summary, table, false).split("\n");
+  assert.equal(lines.length, 61);
+  assert.equal(lines[0], "\trow\tProduct");
+  assert.equal(lines[60], "A\t59\tV59");
+  assert.equal(copy(summary, table, true), summary);
+  assert.equal(copy(summary, undefined, false), summary);
+  table.rows = [["A", "1", 'red\t"large"\nitem']];
+  assert.equal(copy(summary, table, false), '\trow\tProduct\nA\t1\t"red\t""large""\nitem"');
+  table.rows = [];
+  assert.equal(copy("Empty DataFrame", table, false), "Empty DataFrame");
+});
+
+test("the parts of a reply are read once however many text blocks ask", () => {
+  let reads = 0;
+  const parts = Array.from({ length: 40 }, (_, i) => ({
+    ...ran("python", "project-p1", i),
+    get toolName() {
+      reads += 1;
+      return "python";
+    },
+  }));
+  const message = { parts };
+  const answers = parts.map((_, i) => replySandboxSession(message, i));
+  assert.deepEqual(answers, parts.map((_, i) => `project-p1@${Math.max(0, i - 1)}`));
+  assert.equal(replySandboxSession(message), "project-p1@39");
+  assert.equal(replySandboxSession(message, 99), "project-p1@39");
+  assert.equal(reads, parts.length);
 });

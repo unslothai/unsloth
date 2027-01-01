@@ -18,7 +18,6 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 PORT = int(next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--port=")), "8765"))
 BASE = f"http://127.0.0.1:{PORT}"
 ADDRESS_CLIENTS = "--address-clients" in sys.argv
-CALLBACK_PATHS = ("api/mcp/servers/oauth/callback", "callback")
 REGISTRATION = not ADDRESS_CLIENTS and "--strict-clients" not in sys.argv
 
 if not REGISTRATION:
@@ -32,6 +31,12 @@ if not REGISTRATION:
     server_auth.build_metadata = without_registration
 
 
+class AddressClient(OAuthClientInformationFull):
+    def validate_redirect_uri(self, redirect_uri):
+        """Home Assistant shows its login page first and checks this afterwards."""
+        return redirect_uri
+
+
 class ConsentProvider(InMemoryOAuthProvider):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -39,9 +44,9 @@ class ConsentProvider(InMemoryOAuthProvider):
 
     async def get_client(self, client_id: str):
         if ADDRESS_CLIENTS and client_id.startswith("http://127.0.0.1:"):
-            self.clients[client_id] = OAuthClientInformationFull(
+            self.clients[client_id] = AddressClient(
                 client_id = client_id,
-                redirect_uris = [f"{client_id}{path}" for path in CALLBACK_PATHS],
+                redirect_uris = [client_id],
                 token_endpoint_auth_method = "none",
             )
         return await super().get_client(client_id)
@@ -108,6 +113,8 @@ async def consent_answer(request: Request):
     if pending is None:
         return HTMLResponse("<h1>Unknown sign-in request</h1>", status_code = 400)
     client, params = pending
+    if ADDRESS_CLIENTS and not str(params.redirect_uri).startswith(client.client_id):
+        return HTMLResponse("Invalid redirect URI", status_code = 403)
     if request.query_params.get("allow") != "1":
         return RedirectResponse(
             construct_redirect_uri(

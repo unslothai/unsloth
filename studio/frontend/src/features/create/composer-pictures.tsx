@@ -17,8 +17,10 @@ export async function readPicture(
   if (!file.type.startsWith("image/")) return null;
   try {
     return await fitImageDataUrl(await blobToDataUrl(file), maxSide);
-  } catch {
-    toast.error("Could not read the image");
+  } catch (error) {
+    toast.error("Could not read the image", {
+      description: error instanceof Error ? error.message : undefined,
+    });
     return null;
   }
 }
@@ -32,6 +34,8 @@ export function ComposerPictures({
     icon?: IconSvgElement;
     label: string;
     badge?: string;
+    /** Puts the picture back on the stage. */
+    onShow?: () => void;
   }[];
   onRemove: (index: number) => void;
 }) {
@@ -41,9 +45,19 @@ export function ComposerPictures({
       aria-label="Pictures to work from"
       className="flex flex-wrap gap-2 px-1 pb-1 pt-1.5"
     >
-      {pictures.map(({ src, icon, label, badge }, index) => (
+      {pictures.map(({ src, icon, label, badge, onShow }, index) => (
         <li key={label} className="group/source create-pop relative">
-          {src ? (
+          {src && onShow ? (
+            <button
+              type="button"
+              aria-label={`Show ${label.toLowerCase()}`}
+              title={`Show ${label.toLowerCase()}`}
+              onClick={onShow}
+              className="block cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <img src={src} alt="" className={cn("object-cover", SLOT)} />
+            </button>
+          ) : src ? (
             <img
               src={src}
               alt={label}
@@ -72,7 +86,7 @@ export function ComposerPictures({
           {(badge || pictures.length > 1) && (
             <span
               aria-hidden="true"
-              className="absolute inset-x-0 bottom-0 rounded-b-md bg-gradient-to-t from-black/75 to-transparent pb-0.5 pt-2 text-center text-ui-10 font-medium leading-tight text-white"
+              className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-md bg-gradient-to-t from-black/75 to-transparent pb-0.5 pt-2 text-center text-ui-10 font-medium leading-tight text-white"
             >
               {badge ?? index + 1}
             </span>

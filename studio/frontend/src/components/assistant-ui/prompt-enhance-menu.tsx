@@ -46,10 +46,10 @@ import {
   isTypedPart,
   splitInlinePastes,
 } from "@/features/chat/utils/pasted-text";
-import { noteOutsideText, typedSitesIn } from "@/features/chat/utils/typed-sites";
 import { NewChatNonceContext } from "@/features/chat/query-draft";
 import { useInDetachedChat } from "@/features/chat/runtime-provider";
 import { type TranslationKey, translate, useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
@@ -162,7 +162,6 @@ async function runEnhance(
           stream,
           { threadId },
         );
-    noteOutsideText(after, typedSitesIn(before) ?? []);
     stream(after);
     const left = settled || typedOnly ? [] : shown.getState().attachments;
     const used = pastes.filter((paste) =>
@@ -479,7 +478,7 @@ export function PromptEnhanceSubmenu({
     <DropdownMenuSub
       onOpenChange={(open) => {
         if (!open) {
-          setDraft(null);
+          // Hovering a neighboring submenu also closes this one.
           setExpanded(false);
         }
       }}
@@ -598,7 +597,7 @@ export function PromptEnhanceSubmenu({
                       if (
                         e.key === "Enter" &&
                         (e.metaKey || e.ctrlKey) &&
-                        !e.nativeEvent.isComposing
+                        !isImeKey(e.nativeEvent)
                       ) {
                         e.preventDefault();
                         runDescribed();
@@ -628,7 +627,7 @@ export function PromptEnhanceSubmenu({
                   value={describe}
                   onChange={(e) => setDescribe(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
                       e.preventDefault();
                       runDescribed();
                     }

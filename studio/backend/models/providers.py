@@ -6,15 +6,33 @@
 from __future__ import annotations
 
 import re
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_serializer,
+)
 
 from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
 ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
+
+ReasoningLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+ReasoningLevelValue = Annotated[
+    str,
+    StringConstraints(
+        max_length = 64,
+        pattern = r"^[^\s\x00-\x1f\x7f]([^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$",
+    ),
+]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -26,6 +44,15 @@ class ProviderReasoningConfig(BaseModel):
     style: Literal[
         "reasoning_effort", "reasoning", "thinking", "chat_template_kwargs.enable_thinking"
     ]
+    effort_levels: Optional[dict[ReasoningLevel, ReasoningLevelValue]] = Field(None, min_length = 1)
+
+    @model_serializer(mode = "wrap")
+    def _omit_unset_levels(self, handler):
+        # Clients from before effort_levels reject a config with a key they do not know.
+        data = handler(self)
+        if data.get("effort_levels") is None:
+            data.pop("effort_levels", None)
+        return data
 
 
 def normalize_provider_reasoning_config(value) -> Optional[dict]:
@@ -36,6 +63,16 @@ def normalize_provider_reasoning_config(value) -> Optional[dict]:
         return ProviderReasoningConfig.model_validate(value).model_dump()
     except (ValidationError, TypeError, ValueError):
         return None
+
+
+def custom_effort_levels(config: Optional[dict]) -> dict[str, str]:
+    if (
+        not config
+        or not config["enabled"]
+        or config["style"] not in ("reasoning_effort", "reasoning")
+    ):
+        return {}
+    return config.get("effort_levels") or {}
 
 
 def validate_provider_reasoning_contract(provider_type: str, api_type: str, config) -> None:
@@ -507,6 +544,9 @@ class ProviderModelReasoningInfo(BaseModel):
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
     preserve_thinking_default: Optional[bool] = None
+    supports_preserve_thinking: Optional[bool] = Field(
+        None, description = "Custom connections: whether a request can keep earlier thoughts"
+    )
 
 
 class ProviderSpeechModelInfo(BaseModel):
@@ -520,12 +560,35 @@ class ProviderVoiceInfo(BaseModel):
     name: str = Field(..., description = "How the connection names the voice")
 
 
+class ProviderServerModel(BaseModel):
+    id: str
+    state: Literal["loaded", "loading", "unloading", "unloaded", "failed"]
+
+
+class ProviderServerModels(BaseModel):
+    server: Optional[Literal["llama_swap", "llama_server", "ollama", "lm_studio"]] = Field(
+        None, description = "Null when the server has no calls to list and unload its models"
+    )
+    can_load: bool = False
+    models: list[ProviderServerModel] = Field(default_factory = list)
+
+
+class ProviderServerModelRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 1000)
+
+
 class ProviderModelCapabilityInfo(BaseModel):
     id: str
     input_modalities: Optional[list[str]] = None
     reasoning: Optional[ProviderModelReasoningInfo] = None
     max_output_tokens: Optional[int] = None
     supported_parameters: Optional[list[str]] = None
+
+
+class CustomEngineInfo(BaseModel):
+    engine: Optional[str] = Field(None, description = "Null when the server was not recognised")
+    style: Optional[str] = Field(None, description = "The reasoning style this engine reads")
+    reasoning: bool = Field(False, description = "It says at least one of its models can think")
 
 
 class ModelCatalogResponse(BaseModel):

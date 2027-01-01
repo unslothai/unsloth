@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { playbackSeconds } from "@/features/library/audio-playback";
+import { onPlaybackChange, playbackSeconds } from "@/features/library/audio-playback";
 import { cn } from "@/lib/utils";
 import { formatSeconds, resamplePeaks } from "../components/waveform-peaks";
 import type { RecordSound } from "../records/record-sound";
@@ -49,6 +49,7 @@ export function Wave({
   className?: string;
 }) {
   const [box, { width }] = useBoxSize<HTMLDivElement>();
+  const seen = width > 0;
   const count = Math.max(1, Math.floor((width + STEP - BAR) / STEP));
   const path = useMemo(() => {
     if (width === 0) return "";
@@ -61,22 +62,34 @@ export function Wave({
   const seconds = length ?? sound?.seconds ?? null;
   useEffect(() => {
     let frame = 0;
+    let drawn = -1;
     const draw = () => {
-      if (played.current)
-        played.current.style.width = `${loaded && seconds ? Math.min(100, (playbackSeconds() / seconds) * 100) : 0}%`;
-      if (playing && loaded) frame = requestAnimationFrame(draw);
+      const share =
+        loaded && seconds ? Math.min(1, playbackSeconds() / seconds) : 0;
+      // A long song moves a few pixels a second: the frames between them change nothing.
+      const at = Math.round(share * width * 2);
+      if (played.current && at !== drawn) {
+        played.current.style.width = `${share * 100}%`;
+        drawn = at;
+      }
+      if (playing && loaded && seen) frame = requestAnimationFrame(draw);
     };
     draw();
-    return () => cancelAnimationFrame(frame);
+    // A paused clip can still be sought from another player.
+    const stop = loaded && !playing ? onPlaybackChange(draw) : undefined;
+    return () => {
+      stop?.();
+      cancelAnimationFrame(frame);
+    };
   });
   const [now, setNow] = useState(0);
   useEffect(() => {
     const read = () => setNow(loaded ? Math.floor(playbackSeconds()) : 0);
     read();
-    if (!(playing && loaded)) return;
+    if (!(playing && loaded && seen)) return;
     const timer = setInterval(read, 1000);
     return () => clearInterval(timer);
-  }, [playing, loaded]);
+  }, [playing, loaded, seen]);
   const dragging = useRef<0 | 1 | null>(null);
   const shareAt = (event: React.PointerEvent<HTMLElement>) => {
     const { left, width: wide } = event.currentTarget.getBoundingClientRect();

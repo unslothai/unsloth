@@ -78,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -104,7 +105,9 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
+import { resetVoicePreferences } from "../stores/voice-settings-store";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
 import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
@@ -216,15 +219,25 @@ const PREFS_KEYS: string[] = [
   LOADED_MODELS_PREFERENCE_KEYS.position,
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
-  "unsloth_voice_settings",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
 ];
 
 // Set by resetAllPrefs so the unmount commit skips writing back the in-memory draft.
 let resetInProgress = false;
+// Bumped to cancel a reset that is still reading preferences.
+let resetRun = 0;
 
-async function resetAllPrefs() {
+async function resetAllPrefs(cancelled: () => boolean) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      if (!cancelled()) toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs || cancelled()) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
   if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
@@ -238,15 +251,18 @@ async function resetAllPrefs() {
       // ignore
     }
   }
+  try {
+    resetVoicePreferences();
+  } catch {
+    // Leave the original history intact if storage is unavailable.
+  }
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }
@@ -271,6 +287,19 @@ export function GeneralTab() {
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const closeReset = () => {
+    resetRun++;
+    setResetting(false);
+    setConfirmOpen(false);
+  };
+  const confirmReset = async () => {
+    const run = resetRun;
+    const switched = accountWatch();
+    setResetting(true);
+    await resetAllPrefs(() => run !== resetRun || switched());
+    if (run === resetRun) setResetting(false);
+  };
   const uploadLimit = useServerSetting({
     enabled: isOwner,
     load: loadUploadLimitSettings,
@@ -342,6 +371,7 @@ export function GeneralTab() {
 
   useEffect(() => {
     return () => {
+      resetRun++;
       if (resetInProgress || !tokenEditedRef.current) return;
       const credential = useHfTokenStore.getState();
       if (
@@ -913,7 +943,7 @@ export function GeneralTab() {
         <DesktopRepairControl />
       </SettingsSection>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={closeReset}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -924,11 +954,12 @@ export function GeneralTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+            <Button variant="outline" onClick={closeReset}>
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={resetAllPrefs}
+              onClick={confirmReset}
+              disabled={resetting}
               variant="destructive"
             >
               {t("settings.general.resetPreferences.confirmAction")}

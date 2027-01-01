@@ -287,7 +287,7 @@ def test_row5_pack_oom_falls_back_untouched(cpu, monkeypatch):
     def empty(*args, **kwargs):
         calls.append(1)
         if len(calls) == 6:  # the second fused chunk's second buffer
-            raise flat._OOM("simulated")
+            raise torch.cuda.OutOfMemoryError("simulated")
         return real_empty(*args, **kwargs)
 
     monkeypatch.setattr(flat.torch, "empty", empty)
@@ -338,7 +338,7 @@ def _raise_oom_in(monkeypatch, when):
             frame = sys._getframe(1)
             if frame.f_globals is vars(flat) and allocates(kwargs) and when(frame):
                 raised.append(frame.f_code.co_name)
-                raise flat._OOM("simulated")
+                raise torch.cuda.OutOfMemoryError("simulated")
             return real(*args, **kwargs)
 
         return fn

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import version
 
 import pytest
 
@@ -25,14 +26,19 @@ sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
 assert importlib.util.find_spec("triton") is None
 import torch, unsloth
 from tokenizers import Tokenizer, models
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import (LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast, Qwen3MoeConfig,
+                          Qwen3MoeForCausalLM)
 
 assert unsloth.__file__.startswith(root) and unsloth._IS_CPU_BACKEND
 torch.manual_seed(0)
 config = LlamaConfig(vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 1,
                      num_attention_heads = 2, num_key_value_heads = 2)
 model = LlamaForCausalLM(config)
-want = model.model.layers[0].mlp.up_proj.weight.detach().clone()
+if kind == "fp8 experts":
+    model = Qwen3MoeForCausalLM(Qwen3MoeConfig(
+        vocab_size = 64, hidden_size = 32, intermediate_size = 64, moe_intermediate_size = 16, num_hidden_layers = 1,
+        num_attention_heads = 2, num_key_value_heads = 2, head_dim = 16, num_experts = 4, num_experts_per_tok = 2))
+want = model.model.layers[0].self_attn.o_proj.weight.detach().clone()
 model.save_pretrained(folder)
 vocab = {**{f"w{i}": i for i in range(62)}, "<unk>": 62, "</s>": 63}
 PreTrainedTokenizerFast(tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>")),
@@ -44,13 +50,13 @@ if kind != "plain":
     state = load_file(file)
     for name in [n for n in state if n.endswith("_proj.weight")]:
         state[name], state[name + "_scale"] = fp8_channel_tensors(state[name])
-    name = "model.layers.0.mlp.up_proj.weight"
+    name = "model.layers.0.self_attn.o_proj.weight"
     want = state[name].float() * state[name + "_scale"].float()
     save_file(state, file, metadata = {"format": "pt"})
     path = os.path.join(folder, "config.json")
     saved = json.load(open(path))
     saved["quantization_config"] = {
-        "config_groups": {"group_0": {"targets": ["Linear"], "weights": _FP8_W}},
+        "config_groups": {"group_0": {"targets": ["Linear", "re:.*experts.*_proj$"], "weights": _FP8_W}},
         "format": "float-quantized", "ignore": ["lm_head"], "quant_method": "compressed-tensors",
         "quantization_status": "compressed"}
     json.dump(saved, open(path, "w"))
@@ -60,17 +66,26 @@ if kind == "fp8 plain transformers":
     assert "unsloth.models" not in sys.modules
 else:
     model, _ = unsloth.FastLanguageModel.from_pretrained(folder, load_in_4bit = False, max_seq_length = 32)
-got = model.model.layers[0].mlp.up_proj.weight.float()
+if kind == "fp8 experts":
+    model.save_pretrained(folder + "/saved")
+    saved = load_file(folder + "/saved/model.safetensors")
+    assert saved.keys() == {name for name in state if not name.endswith("_scale")}, sorted(saved)
+    for name, value in saved.items():
+        dense = state[name].float() * state[name + "_scale"].float() if name + "_scale" in state else state[name]
+        assert torch.allclose(value.float(), dense.float(), rtol = 2**-7, atol = 1e-6), name
+got = model.model.layers[0].self_attn.o_proj.weight.float()
 package = sys.modules.get("unsloth.models")
 print("RESULT " + json.dumps({"close": torch.allclose(got, want.float(), rtol = 2**-7, atol = 1e-6),
                               "package": package is not None, "gpu": hasattr(package, "FastLlamaModel")}))
 """
 
 
-@pytest.mark.parametrize("kind", ["plain", "fp8", "fp8 plain transformers"])
+@pytest.mark.parametrize("kind", ["plain", "fp8", "fp8 experts", "fp8 plain transformers"])
 def test_a_cpu_load_needs_no_triton(tmp_path, kind):
     if kind != "plain":
         pytest.importorskip("compressed_tensors")
+    if kind == "fp8 experts" and int(version("transformers").split(".")[0]) < 5:
+        pytest.skip("transformers 4 loads one Linear per expert")
     env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
     run = subprocess.run(
         [sys.executable, "-c", _SCRIPT, _ROOT, str(tmp_path), kind],
@@ -152,3 +167,46 @@ def test_a_hub_lora_on_a_cpu_needs_no_triton():
     assert result["record"]["gguf_file"] == "m.gguf"
     assert result["gguf"] == "m.gguf"
     assert not result["gpu loader"]
+
+
+_EXCLUDE_SCRIPT = """
+import importlib.machinery, os, sys
+sys.path.insert(0, sys.argv[1])
+
+class NoTriton(importlib.machinery.PathFinder):
+    @classmethod
+    def find_spec(cls, name, path = None, target = None):
+        return None if name.split(".")[0] == "triton" else super().find_spec(name, path, target)
+
+sys.meta_path[sys.meta_path.index(importlib.machinery.PathFinder)] = NoTriton
+import unsloth
+from peft import LoraConfig, get_peft_model
+from transformers import AutoConfig, AutoModelForCausalLM
+
+assert unsloth.__file__.startswith(sys.argv[1]) and unsloth._IS_CPU_BACKEND
+common = dict(vocab_size = 64, hidden_size = 32, intermediate_size = 64, num_hidden_layers = 1,
+              num_attention_heads = 2, num_key_value_heads = 2)
+experts = dict(head_dim = 16, moe_intermediate_size = 8, num_experts = 4, num_experts_per_tok = 2)
+for kind, more in (("llama", {}), ("qwen3_moe", experts)):
+    model = AutoModelForCausalLM.from_config(AutoConfig.for_model(kind, **common, **more))
+    targets = ["q_proj", "gate_proj", "up_proj", "down_proj"]
+    model = get_peft_model(
+        model, LoraConfig(r = 2, target_modules = targets, exclude_modules = r".*\\.mlp(\\..*)?")
+    )
+    trained = {n.split(".lora_")[0].rsplit(".", 1)[-1] for n, _ in model.named_parameters() if ".lora_" in n}
+    assert trained == {"q_proj"}, trained
+assert "unsloth.models.llama" not in sys.modules
+print("RESULT ok")
+"""
+
+
+def test_exclude_modules_on_a_cpu_needs_no_triton():
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
+    run = subprocess.run(
+        [sys.executable, "-c", _EXCLUDE_SCRIPT, _ROOT],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 600,
+    )
+    assert run.returncode == 0 and "RESULT ok" in run.stdout, run.stderr[-3000:]

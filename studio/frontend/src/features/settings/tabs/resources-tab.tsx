@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import {
   MONITOR_DETAIL_METRICS,
   formatPower,
@@ -67,6 +68,7 @@ import {
   MonitorRefreshSetting,
   MonitorWindowSetting,
 } from "../components/monitor-window-setting";
+import { MonitorHistorySetting } from "../components/monitor-history-setting";
 import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -731,7 +733,7 @@ export function ResourcesTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex flex-wrap items-start justify-between gap-3 pe-10 group-data-stacked/settings:pe-0">
+      <header className={cn(SETTINGS_PAGE_HEADER, "flex-wrap")}>
         <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-xl font-semibold font-heading">
             {t("settings.resources.title")}
@@ -740,8 +742,7 @@ export function ResourcesTab() {
             {t("settings.resources.description")}
           </p>
         </div>
-        {/* Top edge on the h1's cap top (text-xl at leading 1.4; Hellix: 0.322em). */}
-        <div className="mt-[calc(var(--text-xl)*0.322)] flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -1258,6 +1259,11 @@ export function ResourcesTab() {
                       total: totalText,
                     })}
                   </span>
+                  {displayedGpu?.backend === "cuda" && device.no_llama_kernels ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("settings.resources.gpu.noGgufKernels")}
+                    </span>
+                  ) : null}
                 </div>
                 {/* 392px: the Model downloads control's width, so both start on one edge. */}
                 <div className="flex w-[min(calc(392px*var(--ui-space-scale,1)),100%)] shrink-0 flex-col gap-2.5 pt-0.5 max-[992px]:w-full">
@@ -1484,6 +1490,7 @@ export function ResourcesTab() {
       <SettingsSection title={t("settings.resources.monitorPage")}>
         <MonitorRefreshSetting />
         <MonitorWindowSetting />
+        <MonitorHistorySetting />
       </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}

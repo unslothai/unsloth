@@ -182,34 +182,59 @@ jobs:
               tests/test_parallel_[!c]*gloo*.py
               tests/test_po*gloo*.py
           - shard: gloo-ep-1
-            split: 1/3
+            split: 1/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-2
-            split: 2/3
+            split: 2/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-3
-            split: 3/3
+            split: 3/4
+            selection: >-
+              tests/test_e*gloo*.py
+              tests/test_la*gloo*.py
+          - shard: gloo-ep-4
+            split: 4/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-cp-files-1
-            split: 1/4
+            split: 1/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/4
+            split: 2/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-3
-            split: 3/4
+            split: 3/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-4
-            split: 4/4
+            split: 4/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-5
+            split: 5/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-6
+            split: 6/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-7
+            split: 7/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-8
+            split: 8/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-9
+            split: 9/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-tp-env-1
@@ -253,25 +278,65 @@ jobs:
               tests/test_tp_n*gloo*.py
           # A test_pp_e* or test_pp[!_]* gloo file not selected by the gloo-pp shards is reported dropped.
           - shard: gloo-pp-1
-            split: 1/2
+            split: 1/3
             selection: >-
-              tests/test_pp_[!de]*gloo*.py
+              tests/test_pp_[!dem]*gloo*.py
+              tests/test_pp_m[!o]*gloo*.py
+              tests/test_pp_moe_[!l]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-2
-            split: 2/2
+            split: 2/3
             selection: >-
-              tests/test_pp_[!de]*gloo*.py
+              tests/test_pp_[!dem]*gloo*.py
+              tests/test_pp_m[!o]*gloo*.py
+              tests/test_pp_moe_[!l]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
+          - shard: gloo-pp-3
+            split: 3/3
+            selection: >-
+              tests/test_pp_[!dem]*gloo*.py
+              tests/test_pp_m[!o]*gloo*.py
+              tests/test_pp_moe_[!l]*gloo*.py
+              tests/test_pp_env_[!g]*gloo*.py
+          # Two workers here and for gloo-pp-driver: a test takes 4 to 6 GB of the runner's 16 GB.
+          - shard: gloo-pp-layouts-1
+            split: 1/3
+            workers: 2
+            selection: >-
+              tests/test_pp_moe_l*gloo*.py
+          - shard: gloo-pp-layouts-2
+            split: 2/3
+            workers: 2
+            selection: >-
+              tests/test_pp_moe_l*gloo*.py
+          - shard: gloo-pp-layouts-3
+            split: 3/3
+            workers: 2
+            selection: >-
+              tests/test_pp_moe_l*gloo*.py
+          - shard: gloo-moe-pp-1
+            split: 1/2
+            workers: 2
+            selection: >-
+              tests/test_moe_pp*gloo*.py
+          - shard: gloo-moe-pp-2
+            split: 2/2
+            workers: 2
+            selection: >-
+              tests/test_moe_pp*gloo*.py
           - shard: gloo-pp-driver-1
             split: 1/3
+            workers: 2
             selection: >-
               tests/test_pp_d*gloo*.py
           - shard: gloo-pp-driver-2
             split: 2/3
+            workers: 2
             selection: >-
               tests/test_pp_d*gloo*.py
           - shard: gloo-pp-driver-3
             split: 3/3
+            workers: 2
             selection: >-
               tests/test_pp_d*gloo*.py
           - shard: gloo-pp-env-1
@@ -400,7 +465,7 @@ jobs:
       fail-fast: false
       # Two workers: four, each spawning gloo ranks, come close to 16 GB.
       matrix:
-        part: ['1/3', '2/3', '3/3']
+        part: ['1/5', '2/5', '3/5', '4/5', '5/5']
     steps: &floor_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

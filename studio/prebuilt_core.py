@@ -8,8 +8,10 @@ import errno
 import functools
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
+import platform
 import stat
 import random
 import re
@@ -1791,6 +1793,25 @@ def parse_macos_version(value: str | None) -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(2) or 0)
 
 
+_GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
+
+
+def glibc_below(min_os: str | None) -> str | None:
+    if not sys.platform.startswith("linux") or not isinstance(min_os, str):
+        return None
+    floor = _GLIBC_MIN_OS.fullmatch(min_os.strip())
+    if not floor:
+        return None
+    name, version = platform.libc_ver()
+    try:
+        parsed = tuple(int(x) for x in version.split(".")[:2])
+    except ValueError:
+        return None
+    if name != "glibc" or len(parsed) != 2 or parsed >= (int(floor.group(1)), int(floor.group(2))):
+        return None
+    return version
+
+
 def normalize_compute_cap(value: Any) -> str | None:
     raw = str(value).strip()
     if not raw:
@@ -2040,6 +2061,19 @@ class CudaRuntimePreference:
     selection_log: list[str]
 
 
+def _cuda_version_of_unloaded_torch(host: Any, gpu_hidden_by_mask: bool) -> str | None:
+    try:
+        spec = None if "torch" in sys.modules else importlib.util.find_spec("torch")
+        text = Path(spec.origin).with_name("version.py").read_text("utf-8") if spec else ""
+    except (OSError, TypeError, ValueError):
+        return None
+    found = re.search(r"^cuda\b[^=]*=\s*['\"]((\d+)[\d.]*)['\"]", text, re.MULTILINE)
+    driver = host.driver_cuda_version
+    if found and (gpu_hidden_by_mask or (driver and driver[0] >= int(found[2]))):
+        return found[1]
+    return None
+
+
 def detect_torch_cuda_runtime_preference(
     host: Any, *, gpu_hidden_by_mask: bool = False
 ) -> CudaRuntimePreference:
@@ -2054,13 +2088,16 @@ def detect_torch_cuda_runtime_preference(
         )
         return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)
 
+    unloaded = _cuda_version_of_unloaded_torch(host, gpu_hidden_by_mask)
+    torch = None
     try:
-        import torch
+        if unloaded is None:
+            import torch
     except Exception as exc:
         selection_log.append(f"torch_cuda_preference: import failed: {exc}")
         return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)
 
-    cuda_version = getattr(getattr(torch, "version", None), "cuda", None)
+    cuda_version = unloaded or getattr(getattr(torch, "version", None), "cuda", None)
     if not isinstance(cuda_version, str) or not cuda_version.strip():
         selection_log.append(
             "torch_cuda_preference: torch.version.cuda missing; skipping Torch shortcut"
@@ -2075,7 +2112,7 @@ def detect_torch_cuda_runtime_preference(
         )
     else:
         try:
-            cuda_available = bool(torch.cuda.is_available())
+            cuda_available = unloaded is not None or bool(torch.cuda.is_available())
         except Exception as exc:
             selection_log.append(f"torch_cuda_preference: torch.cuda.is_available() failed: {exc}")
             return CudaRuntimePreference(runtime_line = None, selection_log = selection_log)

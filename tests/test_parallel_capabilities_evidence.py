@@ -247,7 +247,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),
-            "MoE qwen3_moe x full x aux off x cp, block compile",
+            "cp on MoE models, full finetuning, two cards, block",
         ),
     ):
         query = caps.Query(
@@ -416,17 +416,24 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra in ({}, {"memory": "gc"}, {"attention": "eager"}, {"dp": 2}, {"cp": 4}):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        # LoRA on two ranks: the rows of FastModel's defaults come first.
-        own = mode == "full" or extra in ({"cp": 4}, {"dp": 2})
-        ran = "test_gemma4_cp_matches_fp64_reference" if own else "vision_language_and_moe_models"
+        ran = (
+            "vision_language_and_moe_models"
+            if mode == "lora"
+            else "test_two_cards_match_one_process"
+        )
+        if extra == {"cp": 4} or mode == "full" and extra == {"dp": 2}:
+            ran = "test_gemma4_cp_matches_fp64_reference"
+        elif extra == {"dp": 2}:
+            ran = "test_context_parallel_with_replicas_or_expert_parallel"
         assert status == "supported" and ran in cell.parity, (extra, cell)
         caps.check(query)
     refused = [({"fsdp2": True}, "fsdp2_cp"), ({"router_aux_loss": True}, "router auxiliary loss")]
     if mode == "full":
+        four = {"cp": 4}
         refused += [
-            ({"memory": "unsloth_offload"}, "Unsloth checkpoint"),
-            ({"compile": "block"}, "no numeric parity|nearest"),
-            ({"multimodal": True}, "bidirectional"),
+            ({"memory": "unsloth_offload", **four}, "Unsloth checkpoint"),
+            ({"compile": "block", **four}, "no numeric parity|nearest"),
+            ({"multimodal": True, **four}, "bidirectional"),
         ]
     for extra, match in refused:
         with pytest.raises(NotImplementedError, match = match):
@@ -725,14 +732,187 @@ def test_deepseek_v41_lora_under_pp_follows_its_gloo_evidence(memory, expert_lor
     assert set(ids) <= set(parity.CELLS) and any("gc" in i for i in ids), ids
     assert all(parity.CELLS[i]["mode"] == "pp" for i in ids)
     for extra in (
-        {"mode": "qlora"},
-        {"mode": "full"},
+        {"mode": "qlora", "pp": 4},
+        {"mode": "full", "pp": 4},
         {"attention": "sdpa"},
         {"memory": "unsloth_gc"},
         {"router_aux_loss": True},
         {"cp": 2},
     ):
         assert caps.cell_status(caps.Query(**{**kw, **extra}))[0] != "supported", extra
+
+
+_CP2 = dict(cp = 2, cp_backend = "ulysses")
+_PP2 = dict(pp = 2, pp_schedule = "1f1b")
+
+
+@pytest.mark.parametrize(
+    "runs, refused",
+    [
+        (dict(_CP2, family = "qwen3_moe"), dict(family = "glm4_moe")),
+        (dict(_PP2, family = "qwen3_moe"), dict(family = "glm4_moe")),
+        (dict(_CP2, family = "nemochonk"), dict(mode = "full")),
+        (dict(_PP2, family = "nemochonk"), dict(mode = "full")),
+        (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
+        (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
+        (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
+    ],
+)
+def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused):
+    query = caps.Query(trainer = "dpo", moe = True, mode = "qlora", torch = (2, 14), **runs)
+    caps.check(query)
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(dataclasses.replace(query, **refused))
+
+
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode):
+    query = caps.Query(
+        **_PP2,
+        family = "deepseek_v41",
+        moe = True,
+        mode = mode,
+        attention = "eager",
+        torch = (2, 14),
+    )
+    for trainer in ("dpo", "grpo"):
+        asked = dataclasses.replace(query, trainer = trainer)
+        caps.check(asked)
+        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 4)):
+            with pytest.raises(NotImplementedError):
+                caps.check(dataclasses.replace(asked, **layout))
+    for trainer in ("kto", "orpo", "other_rl"):
+        with pytest.raises(NotImplementedError):
+            caps.check(dataclasses.replace(query, trainer = trainer))
+
+
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+@pytest.mark.parametrize("family", ["qwen3_moe", "qwen4_exp", "gemma4", "deepseek_v41"])
+@pytest.mark.parametrize(
+    "layout",
+    [_PP2, dict(_CP2, compile = "eager"), dict(_CP2, compile = "block")],
+    ids = ["pp2", "cp2-eager", "cp2-block"],
+)
+def test_moe_full_finetuning_over_two_cards_follows_its_runs(layout, family, trainer):
+    query = caps.Query(
+        trainer = trainer, family = family, moe = True, mode = "full", torch = (2, 14), **layout
+    )
+    assert caps.cell_status(query)[0] == "supported"
+    caps.check(query)
+    more = dict(pp = 4) if "pp" in layout else dict(cp = 4)
+    if trainer != "sft":
+        with pytest.raises(NotImplementedError, match = "does not run on this model"):
+            caps.check(dataclasses.replace(query, **more))
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(dataclasses.replace(query, family = "nemochonk"))
+
+
+@pytest.mark.parametrize("layout", [dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2)])
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
+def test_moe_cp_with_replicas_or_expert_parallel_follows_its_runs(trainer, layout):
+    query = caps.Query(
+        **_CP2, trainer = trainer, family = "nemochonk", moe = True, mode = "qlora", torch = (2, 14)
+    )
+    asked = dataclasses.replace(query, **layout)
+    status, cell = caps.cell_status(asked)
+    assert status == "supported", cell
+    assert "test_context_parallel_with_replicas_or_expert_parallel" in cell.parity
+    caps.check(asked)
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(dataclasses.replace(asked, family = "glm4_moe"))
+
+
+@pytest.mark.parametrize(
+    "layout", [{}, dict(dp = 2), dict(dp = 2, ep = 2)], ids = ["pp2", "dp2_pp2", "ep2_pp2"]
+)
+@pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo", "kto", "orpo"])
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_moe_pp_with_replicas_or_expert_parallel_follows_its_runs(mode, trainer, layout):
+    query = caps.Query(
+        **_PP2, trainer = trainer, family = "nemochonk", moe = True, mode = mode, torch = (2, 14), **layout
+    )
+    status, cell = caps.cell_status(query)
+    assert status == "supported", cell
+    caps.check(query)
+    for refused in (dict(family = "glm4_moe"), dict(mode = "full"), dict(trainer = "other_rl")):
+        with pytest.raises(NotImplementedError, match = "does not run on this model"):
+            caps.check(dataclasses.replace(query, **refused))
+
+
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+@pytest.mark.parametrize(
+    "trainer, layout",
+    [("kto", {}), ("orpo", {})]
+    + [
+        (trainer, layout)
+        for trainer in ("dpo", "grpo", "kto", "orpo")
+        for layout in (dict(dp = 2), dict(dp = 2, ep = 2))
+    ],
+)
+def test_deepseek_v41_preference_layouts_without_a_run_stay_refused(mode, trainer, layout):
+    query = caps.Query(
+        **_PP2, trainer = trainer, family = "deepseek_v41", moe = True, mode = mode, torch = (2, 14), **layout
+    )
+    with pytest.raises(NotImplementedError, match = "does not run on this model"):
+        caps.check(query)
+
+
+def test_kto_and_orpo_have_their_own_name_and_keep_the_cells_of_the_other_trainers():
+    kinds = {}
+    for name in ("KTOTrainer", "ORPOTrainer", "CPOTrainer", "DPOTrainer"):
+        kinds[name] = caps._trainer_kind(type("Unsloth" + name, (type(name, (), {}),), {}))
+    assert list(kinds.values()) == ["kto", "orpo", "other_rl", "dpo"]
+    for cell in caps.CELLS:
+        if "other_rl" in cell.match.get("trainer", ()):
+            values = {k: v[0] for k, v in cell.match.items()}
+            fits = [
+                cell.covers(caps.Query(**{**values, "trainer": t, "torch": (2, 14)}))
+                for t in ("kto", "orpo", "other_rl")
+            ]
+            assert fits == [True] * 3, cell.name
+
+
+def test_a_refused_orpo_router_loss_names_a_switch_its_config_has():
+    from types import SimpleNamespace
+
+    text = dict(num_experts = 4, model_type = "qwen3_moe", router_aux_loss_coef = 0.01)
+    on, off = (
+        SimpleNamespace(config = SimpleNamespace(**text, output_router_logits = flag))
+        for flag in (True, False)
+    )
+    orpo = type("ORPOTrainer", (), {})
+    layout = SimpleNamespace(pp = 2, schedule = "1f1b")
+    asked = caps.query_from(layout, orpo, on, SimpleNamespace())
+    assert (
+        asked.router_aux_loss
+        and not caps.query_from(layout, orpo, off, SimpleNamespace()).router_aux_loss
+    )
+    asked = dataclasses.replace(asked, mode = "qlora", torch = (2, 14))
+    with pytest.raises(
+        NotImplementedError, match = "ORPO with .*model.config.output_router_logits = False"
+    ):
+        caps.check(asked)
+    caps.check(dataclasses.replace(asked, router_aux_loss = False))
+
+
+@pytest.mark.parametrize(
+    "asked, words",
+    [
+        (dict(dp = 4), "SFT with context parallel (dp 4 x cp 2) .* runs with the layout dp 2 x cp 2"),
+        (dict(cp = 4), "SFT with context parallel (cp 4) .* runs with the layout cp 2"),
+        (dict(dp = 2, fsdp2 = True), "(dp 2 x cp 2, FSDP2) .* runs with the layout dp 2 x cp 2[.]"),
+        (dict(dp = 2, trainer = "other_rl"), "this trainer with .* runs with SFTTrainer[.]"),
+        (
+            dict(cp = 4, mode = "full"),
+            "runs with .*, or with the layout|run it without context parallel",
+        ),
+    ],
+)
+def test_a_refused_moe_layout_names_the_layout_that_runs(asked, words):
+    kw = dict(_CP2, trainer = "sft", family = "nemochonk", moe = True, mode = "qlora", torch = (2, 14))
+    words = words.replace("(", "[(]").replace(")", "[)]")
+    with pytest.raises(NotImplementedError, match = words):
+        caps.check(caps.Query(**{**kw, **asked}))
 
 
 def test_native_port_attention_is_not_the_fast_kernels():
@@ -798,7 +978,7 @@ def test_legacy_layout_cell_cites_real_test_ids(layout):
         {"moe": True},
         {"packing": True},
         {"compile": "block"},
-        {"cp": 2, "cp_backend": "ulysses"},
+        {"cp": 4, "cp_backend": "ulysses"},
         {"trainer": "sft"},
         {"family": "qwen3"},
         {"attention": "sdpa"},
@@ -911,7 +1091,6 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     [
         {"torch": (2, 12)},
         {"pp": 4},
-        {"packing": True},
         {"mode": "full"},
         {"family": "deepseek_v41", "attention": "eager"},
     ],

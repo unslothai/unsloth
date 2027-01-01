@@ -169,7 +169,7 @@ export const zhCN = {
     sizeUnknown: "无法检查下载。请检查网络连接，然后重新打开。",
     downloaded: "已下载",
     fits: "适合此电脑",
-    fitsWithMemory: "可在此运行，同时使用系统内存",
+    fitsWithMemory: "可运行，但稍慢",
     download: "下载",
     load: "加载",
     downloading: "正在下载 {model}",
@@ -228,6 +228,7 @@ export const zhCN = {
     noResult: "模型没有返回图片。请重试。",
     loadFailed: "无法加载 {model}。请先在图像页面打开一次，然后重试。",
     cannotEdit: "{model} 只能生成新图片。请选择其他模型来编辑这张图片。",
+    pickGone: "{model} 目前不可用。请为这次编辑选择其他模型。",
     notExtended: "无法扩展图片",
     notExtendedHint: "模型没有填充新的边缘。未做任何更改。",
     notExtendedPaid: "模型没有填充新的边缘。提供商仍会对此订单收费。图片会在几分钟后出现在图库中，并标记为“{mark}”。",
@@ -826,6 +827,7 @@ export const zhCN = {
     ask: "{tool} 想要连接 {host}。",
     upload: "{tool} 已向 {host} 发送 {size}，并想继续发送。",
     page: "模型想要打开 {host}。",
+    pickSites: "允许此消息访问：",
     allow: "在此对话中允许",
     always: "始终允许",
     deny: "拒绝",
@@ -1141,6 +1143,17 @@ export const zhCN = {
     title: "模型速度变慢了",
     description:
       "另一个程序正在占用显卡内存。关闭该程序即可恢复全速。",
+    ownDescription:
+      "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
+    reloadDescription:
+      "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
+    pictureTitle: "现在读取图片较慢",
+    pictureDescription:
+      "另一个程序正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。关闭该程序后，下一张图片就会恢复正常速度。",
+    pictureOwnDescription:
+      "另一个 Unsloth 模型正在占用显卡内存，在显卡上读取图片还缺 {mib} MiB。卸载它后，下一张图片就会恢复正常速度。",
+    pictureNoRoomDescription:
+      "该模型读取图片的部分无法与模型一起放入显卡：还缺 {mib} MiB。图片改由处理器读取。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1395,6 +1408,8 @@ export const zhCN = {
       translate: "翻译",
       characters: "角色",
       monitor: "监控",
+      usage: "用量",
+      usageDetails: "查看用量详情",
       assistants: "助手",
       imagesDescription: "生成图像",
       videoDescription: "生成视频",
@@ -2297,6 +2312,10 @@ export const zhCN = {
           label: "搜索聊天",
           description: "打开聊天搜索对话框",
         },
+        openAudioTools: {
+          label: "音频工具",
+          description: "打开全部音频工具列表",
+        },
         openMcpServers: {
           label: "MCP 服务器",
           description: "为该聊天配置 MCP 服务器",
@@ -2758,8 +2777,13 @@ export const zhCN = {
           "上限越小，内存占用越少。如果录音超出上限，请提高上限或选择“自动”。适用于“语音”和“转写”中的 Qwen3-ASR。",
         sttContextTokens: "{count} 个 token",
         sttDeviceAuto: "有 GPU 时使用 GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU 内存",
-        sttDeviceAutoDescription: "有 GPU 时使用 GPU，否则使用 CPU。",
+        sttDeviceAutoDescription: "聊天模型之外还有空间时使用 GPU，否则使用 CPU。",
+        sttDeviceGpuDescription: "始终使用 GPU。如果聊天模型已占满 GPU，聊天会明显变慢。",
+        sttDeviceBesideChat: "聊天模型正在使用 GPU 内存，因此目前在 CPU 上运行。选择 GPU 可更改。",
+        sttDeviceSlowOnCpu:
+          "此模型在 CPU 上较慢，所需时间可能是录音时长的数倍。较小的模型快得多。",
         sttDeviceCpuDescription:
           "将模型保留在系统内存中。转写速度较慢，但不占用显存。",
         sttModelSearchPlaceholder: "搜索模型",
@@ -2973,6 +2997,7 @@ export const zhCN = {
         datasetsDescription: "准备 Datasets 及其依赖项，以供预览和处理使用。",
         mediaLabel: "图像和视频模型",
         mediaDescription: "准备 Diffusers 及模型共享的依赖项。",
+        mediaAutomatic: "过去 14 天内加载过图像或视频模型，因此已自动开启。",
         advanced: "高级",
         quantizationLabel: "图像量化预检查",
         quantizationDescription: "在首次加载量化图像模型前检查支持情况。可能短暂增加 RAM 占用。",
@@ -3018,7 +3043,7 @@ export const zhCN = {
           "在提供服务前，加载 API 请求中指定的已下载模型。默认关闭。",
         idleUnload: "空闲自动卸载",
         idleUnloadDescription:
-          "空闲达到该秒数后释放 VRAM。设为 0 则保持加载，最小值为 60 秒。",
+          "空闲达到该秒数后释放 VRAM。下一条消息会重新加载模型。设为 0 则保持加载，最小值为 60 秒。",
         idleSecondsAriaLabel: "空闲自动卸载秒数",
         mediaEnable: "按请求切换图像和视频模型",
         mediaEnableDescription:
@@ -3029,8 +3054,6 @@ export const zhCN = {
         mediaIdleSecondsAriaLabel: "图像和视频空闲自动卸载秒数",
         mediaIdlePaused:
           "当“将模型保留在 GPU 内存中”开启时暂停。",
-        idleNeedsEnable: "请先开启“按请求切换模型”。",
-        idleActiveViaEnv: "已通过 UNSLOTH_MODEL_IDLE_TTL 启用。",
         loadError: "加载模型自动切换设置失败。",
         saveError: "保存模型自动切换设置失败。",
         idleError: "输入 0 保持模型加载，或输入至少 60 秒。",
@@ -3040,7 +3063,7 @@ export const zhCN = {
           "获取 API 请求中指定但尚未下载的 GGUF。开启后，任何持有 API 密钥的人都可以占用你的磁盘空间和带宽。",
         keepKv: "卸载后保留聊天上下文",
         keepKvDescription:
-          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 10 GB 磁盘空间。",
+          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 32 GB 磁盘空间。",
         keepKvKeywords: "kv 缓存 上下文 切换 恢复 图像 视频",
         apiOnly: "仅卸载由 API 加载的模型",
         apiOnlyDescription:
@@ -3335,15 +3358,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
-        confirmTitle: "要升级到完整安装吗？",
-        confirmDescription:
-          "此轻量安装运行 GGUF 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
-        confirmDescriptionMlx:
-          "此轻量安装运行 GGUF/MLX 模型。完整安装会为本机 GPU 添加 PyTorch，从而启用训练、导出、视频、safetensors 模型和更多图像生成功能。它会下载几 GB 数据（至少 5 GB 磁盘空间）并重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
-        confirmDescriptionCpu:
-          "此轻量安装运行 GGUF 模型。本机未找到受支持的 GPU，因此完整安装会添加 CPU 版 PyTorch，从而启用 CPU 训练。CPU 训练比 GPU 训练慢得多。它需要至少 5 GB 磁盘空间并会重启服务器。聊天记录、模型和设置会保留。这可能需要几分钟。",
+        enableFast: "启用快速生成",
+        confirmTitle: "需要安装 PyTorch",
+        confirmDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。",
+        confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch，它需要 5 GB 磁盘空间。速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
-        confirmAction: "升级",
+        modelTitle: "此模型需要 PyTorch",
+        modelDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        useGguf: "使用 GGUF",
+        install: "安装",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },
@@ -3797,6 +3821,15 @@ export const zhCN = {
       monitorWindowOff: "关闭",
       monitorRefresh: "刷新频率",
       monitorRefreshDescription: "频率越低，通过远程连接时占用的 CPU 和网络越少。",
+      monitorHistoryShort: "记录历史",
+      monitorHistory: "在后台记录历史",
+      monitorHistoryDescription: "Unsloth 运行期间，即使没有打开监视器，也会每 {seconds} 秒读取一次数据，并保留 {days} 天。会占用少量 CPU，并可能使部分笔记本电脑的 GPU 无法休眠。",
+      monitorHistorySaved: "已保存的历史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已保存的历史？",
+      monitorHistoryClearDescription: "所有已记录的数据都会被删除，且无法撤销。",
+      monitorHistoryError: "无法更新监视器历史",
       monitorWindowUnit: "分钟",
       showFloatingWindow: "显示悬浮窗口",
       showFloatingWindowDescription: "在 Unsloth 上方持续显示 CPU、内存和 GPU 使用情况。",
@@ -3859,6 +3892,8 @@ export const zhCN = {
         title: "GPU 设备",
         memory: "GPU 内存",
         sharedWithSystemRam: "与系统 RAM 共享",
+        noGgufKernels:
+          "GGUF 模型不使用此显卡：已安装的 llama.cpp 引擎没有适用于它的代码。",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -3957,7 +3992,7 @@ export const zhCN = {
         title: "模型加载",
         keepResident: "将模型保留在显存中",
         keepResidentDescription: "在两次提问之间保持驻留显存。",
-        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。",
+        keepResidentHint: "模型保持加载期间，不把权重交还给系统内存。关闭空闲自动卸载；当权重确实位于主机内存中时（统一内存，或部分卸载到 GPU），还会传入 --mlock，使操作系统无法将其换出、并在你下次提问时重新上传。但电脑进入睡眠时，Windows 仍可能把模型移到内存中。",
         noRamReserve: "不为模型预留系统内存",
         noRamReserveDescription: "减少模型权重占用的内存。",
         noRamReserveHint: "当模型完全卸载到 GPU 时，在受支持的 Windows 版本上跳过内存映射加载，使其页面不再常驻；否则保持内存映射加载。必要的 CPU 缓冲区仍可能占用内存。移除 --no-mmap 和 --mlock。",
@@ -5773,6 +5808,7 @@ export const zhCN = {
       dropoutTooltip: "LoRA 层的 dropout 概率，用于减少过拟合。",
       visionLayers: "视觉层",
       languageLayers: "语言层",
+      audioLayers: "音频层",
       attentionModules: "注意力模块",
       mlpModules: "MLP 模块",
       targetModules: "目标模块",
@@ -5951,6 +5987,10 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        audioLoraTargetRequired:
+          "没有可训练的内容。请开启语言层或音频层，以及注意力模块或 MLP 模块。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:
@@ -6605,6 +6645,7 @@ export const zhCN = {
       descriptionPlaceholder: "{{char}} 是一位退休的灯塔看守人，他...",
       greetings: "开场白",
       greetingsHint: "新聊天的开场方式。",
+      greetingsOpenWith: "新聊天以“{greeting}”开场。使用其下方的箭头可切换到其他开场白。",
       mainGreeting: "主要",
       alternateGreeting: "备选 {number}",
       addGreeting: "添加开场白",
@@ -7206,6 +7247,7 @@ export const zhCN = {
     selectItem: "选择 {name}",
     selection: {
       startChat: "开始聊天",
+      joinClips: "拼接片段",
       move: "移动",
       selectAll: "全选",
       countOfTotal: "已选择 {count} 个，共 {total} 个",
@@ -7217,6 +7259,7 @@ export const zhCN = {
       chatWithModel: "与此模型聊天",
       editImage: "编辑图片",
       makeVideo: "制作视频",
+      joinBefore: "与前一个片段拼接",
       addToFavorites: "加入收藏",
       regenerateTitle: "重新生成标题",
       removeFromFavorites: "取消收藏",
@@ -7422,6 +7465,7 @@ export const zhCN = {
       chatFilesWaiting: "{count} 个文件将在加载可读取它们的模型后附加。",
       openFilesFailed: "无法打开这些文件",
       editImageFailed: "无法打开图片进行编辑",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是语音模型",
       speechModelDescription: "请在音频页面的模型菜单中选择它。",
       noMediaLink: "服务器未返回用于播放此文件的链接。",
@@ -7727,6 +7771,11 @@ export const zhCN = {
     notOnModelScopeBody: "{model} 在 ModelScope 上不可用,因此无法运行安全检查,也无法从该来源加载。请在设置中将模型来源切换为 Hugging Face 后使用。",
     checksFailedTitle: "无法运行安全检查",
     checksFailedBody: "无法从 {source} 读取 {model},因此安全检查未能完成,也无法加载。请检查网络连接和令牌后重试。{note}",
+    ggufTitle: "此模型文件被标记为可疑",
+    ggufBlockedTitle: "模型文件已被阻止",
+    ggufBody: "{model} 包含正常模型文件中不会有的内容。{note}",
+    ggufBlockedNote: "它可能让模型给出下载或启动有害程序的命令，因此无法加载。要使用此模型，请为它设置你自己的聊天模板。",
+    loadAnyway: "仍然加载",
     enableAndContinue: "启用并继续",
   },
   tour: {
@@ -8213,6 +8262,8 @@ export const zhCN = {
       queueStoppedDescription: "某个对比步骤失败，剩余的提示词未发送。",
       queueProgress: "提示词 {current} / {total}",
       queuePausedDescription: "无法发送下一条消息。请恢复队列以重试。",
+      messageNotSent: "消息未发送",
+      documentFailedDescription: "无法处理 {name}。你仍可以不带此文件发送。",
       messageNotQueued: "消息未加入队列",
       messageNotQueuedDescription: "聊天或设置已更改。请重新发送。",
       queueStartFailed: "无法启动消息队列",
@@ -9400,7 +9451,7 @@ export const zhCN = {
     },
     announcement: {
       title: "认识全新的侧边面板",
-      createTitle: "图片、音频和视频，焕然一新",
+      createTitle: "认识 Unsloth Creative Studio",
       learnMore: "了解详情",
       description: "在聊天旁浏览网页、打开文件并查看每一步。",
       editsTitle: "查看、提交并推送",
@@ -9437,6 +9488,13 @@ export const zhCN = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在检查哪些文件属于此模型…",
+      localFiles: "将删除的文件：{count} 个（{size}）",
+      localKept: "不属于此模型，会留在文件夹中：{names}",
+      foreign: "此文件夹中还有不是由 Unsloth 创建的文件：{names}。它们也会被删除。",
+      foreignMore: "{names} 以及另外 {count} 项",
+      foreignFolder: "{name}（文件夹，{count} 个文件）",
+      foreignFolderOne: "{name}（文件夹，1 个文件）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 等另外 {count} 个",
       blocked: "这些是 {models} 仍需要的共享资源，暂时无法删除。请先删除那些模型。",
@@ -9445,8 +9503,11 @@ export const zhCN = {
       deleteAll: "删除全部 {count} 个",
       folder: "文件夹：{path}",
       reclaimed: "将释放 {size} 磁盘空间。",
+      ownParts: "其中包括此模型在 {assets} 中的文件（{size}）。",
       retained: "{size} 的共享资源会保留在磁盘上：{models} 仍需要 {assets}。",
       freeable: "这还会留下 {size} 不再被其他内容需要的共享资源（{assets}）。可在“本机”标签页中使用“释放空间”将其删除。",
+      unread: "Unsloth 目前无法读取 {path}。其中的模型可能需要这些文件。",
+      ownFiles: "{names} 位于您自己的文件夹中。将该文件夹从模型文件夹中移除后，Unsloth 也不再计入它。",
     },
     transport: {
       title: "传输模式不同",
@@ -10069,6 +10130,8 @@ export const zhCN = {
       memoryOffHint: "开启后适用于你的所有聊天。",
       apps: "应用和 MCP 服务器",
       appsHint: "选择此项目的聊天可以使用什么。",
+      appsOwn: "使用此项目自己的应用",
+      appsOwnHint: "此处的新聊天会默认启用下面选择的应用，其他聊天不受影响。",
       appsNone: "还没有启用任何应用或 MCP 服务器。",
       useMemory: "使用记忆",
       useMemoryHint: "此处的聊天会记住有用的细节，供下次使用。",

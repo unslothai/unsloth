@@ -29,6 +29,8 @@ mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
 #[cfg(target_os = "linux")]
+mod frame_memory;
+#[cfg(target_os = "linux")]
 mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
@@ -135,6 +137,9 @@ static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 /// Stored apart from the OS entry, since uninstallers and cleaners can silently delete the Windows Run value.
 const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
     OnOffPreference::new("launch-at-login-v1", "launch-at-login");
+
+const LAUNCH_AT_LOGIN_RESTORED: OnOffPreference =
+    OnOffPreference::new("launch-at-login-restored-v1", "restored launch-at-login");
 
 struct CloseToTrayState(AtomicBool);
 
@@ -367,9 +372,14 @@ fn store_launch_at_login_preference(app: &tauri::AppHandle, enabled: bool) {
             if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(&dir, enabled) {
                 warn!("Could not record the launch-at-login preference: {error}");
             }
+            clear_launch_at_login_restored(&dir);
         }
         Err(error) => warn!("Could not determine app configuration directory: {error}"),
     }
+}
+
+fn clear_launch_at_login_restored(config_dir: &Path) {
+    let _ = fs::remove_file(LAUNCH_AT_LOGIN_RESTORED.path(config_dir));
 }
 
 fn stored_launch_at_login_preference(app: &tauri::AppHandle) -> Option<bool> {
@@ -586,6 +596,28 @@ fn harden_autostart_entry(app: &tauri::AppHandle) {
     rewrite_macos_launch_agent(app);
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_run_value_is_current(value: &str, exe: &str) -> bool {
+    quoted_windows_run_command(&format!("{exe} {}", AUTOSTART_ARGS.join(" "))).as_deref()
+        == Some(value)
+}
+
+/// False while enable() can still clear a value an older elevated build left in HKLM.
+#[cfg(windows)]
+fn windows_autostart_entry_is_current(name: &str, exe: &str) -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE};
+    use winreg::RegKey;
+
+    let run_value = |hive, access| {
+        RegKey::predef(hive)
+            .open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", access)
+            .and_then(|run| run.get_value::<String, _>(name))
+    };
+    run_value(HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE | KEY_SET_VALUE).is_err()
+        && run_value(HKEY_CURRENT_USER, KEY_QUERY_VALUE)
+            .is_ok_and(|value| windows_run_value_is_current(&value, exe))
+}
+
 /// auto-launch writes the Run value unquoted, breaking spaced paths. None if already quoted.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn quoted_windows_run_command(value: &str) -> Option<String> {
@@ -639,6 +671,25 @@ fn should_restore_autostart_entry(
     stored == Some(true) && !entry_present && !disabled
 }
 
+/// Restores once: rewriting an entry deleted again looks like malware, so turn the setting off.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn restore_autostart_entry_once(config_dir: &Path) -> bool {
+    if LAUNCH_AT_LOGIN_RESTORED.read(config_dir) == Some(true) {
+        info!("The \"Run Unsloth at login\" entry was deleted again; turning the setting off.");
+        if let Err(error) = LAUNCH_AT_LOGIN_PREFERENCE.write(config_dir, false) {
+            warn!("Could not record the launch-at-login preference: {error}");
+        }
+        clear_launch_at_login_restored(config_dir);
+        return false;
+    }
+    if let Err(error) = LAUNCH_AT_LOGIN_RESTORED.write(config_dir, true) {
+        warn!("Could not record the restored launch-at-login entry: {error}");
+        return false;
+    }
+    info!("The \"Run Unsloth at login\" entry is gone but was last set to on; restoring it.");
+    true
+}
+
 /// Unreadable registry reads as present and disabled, which restores nothing.
 #[cfg(windows)]
 fn windows_autostart_entry_state(app: &tauri::AppHandle) -> (bool, bool) {
@@ -670,17 +721,11 @@ fn restore_missing_autostart_entry(app: &tauri::AppHandle) -> bool {
     #[cfg(windows)]
     {
         let (present, disabled) = windows_autostart_entry_state(app);
-        let restore = should_restore_autostart_entry(
-            stored_launch_at_login_preference(app),
-            present,
-            disabled,
-        );
-        if restore {
-            info!(
-                "The \"Run Unsloth at login\" entry is gone but was last set to on; restoring it."
-            );
-        }
-        restore
+        should_restore_autostart_entry(stored_launch_at_login_preference(app), present, disabled)
+            && app
+                .path()
+                .app_config_dir()
+                .is_ok_and(|dir| restore_autostart_entry_once(&dir))
     }
     #[cfg(not(windows))]
     {
@@ -844,6 +889,18 @@ fn reconcile_autostart_entry(app: &tauri::AppHandle) {
         // Adopt an entry made before a record was kept, so its deletion can be undone.
         if stored_launch_at_login_preference(app).is_none() {
             store_launch_at_login_preference(app, true);
+        }
+        #[cfg(windows)]
+        {
+            if let Ok(dir) = app.path().app_config_dir() {
+                clear_launch_at_login_restored(&dir);
+            }
+            let name = &app.package_info().name;
+            if std::env::current_exe().is_ok_and(|exe| {
+                windows_autostart_entry_is_current(name, &exe.display().to_string())
+            }) {
+                return;
+            }
         }
     } else if !restore_missing_autostart_entry(app) {
         return;
@@ -2677,6 +2734,7 @@ fn main() {
             native_intents::pick_native_model,
             native_intents::pick_hugging_face_cache_dir,
             native_intents::pick_native_model_folder,
+            native_intents::pick_native_working_folder,
             native_intents::pick_native_document_folder,
             native_intents::consume_native_path_token,
             native_intents::register_artifact_path,
@@ -2759,8 +2817,9 @@ fn main() {
             if let Err(error) = desktop_backend_owner::ensure_installed_studio_root_id() {
                 warn!("Desktop backend ownership id unavailable: {error}");
             }
-            // After the staged-update reconcile, so the preflight's `-h` overlaps the webview load.
-            preflight::start_launch_cli_probe();
+            preflight::start_launch_cli_probe(commands::start_backend_at_launch(
+                app.handle().clone(),
+            ));
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -2776,6 +2835,10 @@ fn main() {
             appimage_webkit::list_plugins_in_background();
             #[cfg(target_os = "linux")]
             keep_resizable_across_first_configure(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(Ok(window)) = app.get_webview_window("main").map(|w| w.gtk_window()) {
+                frame_memory::reuse_frames(&window);
+            }
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]
@@ -3221,6 +3284,40 @@ media-src 'self' https:"
     }
 
     #[test]
+    fn a_deleted_entry_is_restored_once_and_then_stays_off() {
+        let dir = tempfile::tempdir().unwrap();
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+
+        assert!(restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+
+        assert!(!restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(false));
+        assert_eq!(LAUNCH_AT_LOGIN_RESTORED.read(dir.path()), None);
+    }
+
+    #[test]
+    fn a_restored_entry_that_stayed_can_be_restored_again() {
+        let dir = tempfile::tempdir().unwrap();
+        LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
+
+        assert!(restore_autostart_entry_once(dir.path()));
+        clear_launch_at_login_restored(dir.path());
+        assert!(restore_autostart_entry_once(dir.path()));
+        assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
+    }
+
+    #[test]
+    fn only_the_quoted_command_of_this_app_counts_as_current() {
+        let exe = r"C:\Users\A B\AppData\Local\Unsloth\unsloth.exe";
+
+        assert!(windows_run_value_is_current(&format!("\"{exe}\" --hidden"), exe));
+        assert!(!windows_run_value_is_current(&format!("{exe} --hidden"), exe));
+        assert!(!windows_run_value_is_current(&format!("\"{exe}\""), exe));
+        assert!(!windows_run_value_is_current(r#""C:\Old\unsloth.exe" --hidden"#, exe));
+    }
+
+    #[test]
     fn startup_approved_bytes_are_read_from_the_state_byte() {
         assert!(!startup_approved_disabled(&[
             0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
@@ -3287,7 +3384,13 @@ media-src 'self' https:"
             enable_windows_autostart(&name, &exe).unwrap();
             assert!(has(HKEY_CURRENT_USER, &name));
             assert!(!has(HKEY_LOCAL_MACHINE, &name));
+            assert!(!windows_autostart_entry_is_current(&name, &exe));
         }
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey_with_flags(RUN, KEY_SET_VALUE)
+            .and_then(|run| run.set_value(&name, &format!("\"{exe}\" --hidden")))
+            .unwrap();
+        assert!(windows_autostart_entry_is_current(&name, &exe));
         let launcher = windows_autostart_builder(&name, &exe).build().unwrap();
         launcher.disable().unwrap();
         assert!(!has(HKEY_CURRENT_USER, &name));

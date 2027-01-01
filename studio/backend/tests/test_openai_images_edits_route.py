@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from PIL import Image
+from starlette.datastructures import FormData
 
 from auth.authentication import get_current_subject
 from core.inference import (
@@ -196,9 +198,7 @@ def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, 
     assert "at most 16" in _edit(client, _files(*[_png((64, 64))] * 18)).json()["error"]["message"]
     for param, value in (
         ("background", "transparent"),
-        ("partial_images", "2"),
         ("output_format", "gif"),
-        ("stream", "true"),
         ("size", "100x100"),
         ("n", "11"),
     ):
@@ -212,6 +212,58 @@ def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, 
     # Accepted without effect: apps send these by themselves.
     common = dict(quality = "high", moderation = "low", input_fidelity = "high", background = "auto")
     assert _edit(client, photo, user = "u", **common).status_code == 200
+
+
+def test_openais_streaming_example(serve, fake_runtime, tmp_path):
+    client = serve(_pytorch(tmp_path, KLEIN))
+    form = {"model": "gpt-image-2", "stream": "true", "partial_images": "2"}
+    reply = _edit(client, _files(_png()), **form)
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["content-type"].startswith("text/event-stream")
+    events = [json.loads(x[6:]) for x in reply.text.splitlines() if x.startswith("data: ")]
+    assert [e["type"] for e in events] == ["image_edit.partial_image", "image_edit.completed"]
+    width, height = _matched(KLEIN)
+    for event in events:
+        image = Image.open(io.BytesIO(base64.b64decode(event["b64_json"])))
+        assert (image.size, event["size"]) == ((width, height), f"{width}x{height}")
+    as_url = _edit(client, _files(_png()), stream = "true", response_format = "url")
+    assert "always b64_json" in _refusal(as_url, "response_format")
+    # Without stream a GPT Image name is answered with the bytes, other names with a link.
+    assert _size(_edit(client, _files(_png()), model = "gpt-image-2")) == (width, height)
+    assert "url" in _edit(client, _files(_png()), model = "flux2-klein").json()["data"][0]
+
+
+def test_large_uploads_leave_no_open_file(serve, fake_runtime, tmp_path, monkeypatch):
+    closed = []
+    real = FormData.close
+
+    async def _close(form):
+        closed.append(form)
+        await real(form)
+
+    monkeypatch.setattr(FormData, "close", _close)
+    client = serve(_pytorch(tmp_path, KLEIN))
+    assert _edit(client, _files(_png())).status_code == 200
+    assert _edit(client, _files(b"%PDF-1.7")).status_code == 400
+    assert len(closed) == 2
+
+
+def test_the_openai_client(serve, fake_runtime, tmp_path):
+    openai = pytest.importorskip("openai")
+    http = serve(_pytorch(tmp_path, KLEIN))
+    client = openai.OpenAI(
+        api_key = "k", base_url = "http://testserver/v1", http_client = http, max_retries = 0
+    )
+    common = dict(model = "gpt-image-1.5", prompt = "make it snow")
+    one = client.images.edit(image = ("a.png", _png()), **common)
+    assert Image.open(io.BytesIO(base64.b64decode(one.data[0].b64_json))).size == _matched(KLEIN)
+    client.images.edit(image = [("a.png", _png()), ("b.png", _png((400, 400)))], n = 2, **common)
+    assert (len(http.calls[1]["reference_images"]), http.calls[1]["batch_size"]) == (1, 2)
+    events = list(client.images.edit(image = ("a.png", _png()), stream = True, **common))
+    assert [event.type for event in events] == ["image_edit.completed"]
+    with pytest.raises(openai.BadRequestError) as refused:
+        client.images.edit(image = ("a.png", b"nothing"), **common)
+    assert refused.value.param == "image"
 
 
 def test_a_photo_over_the_byte_limit_is_refused(serve, fake_runtime, tmp_path, monkeypatch):

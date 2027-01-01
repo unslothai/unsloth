@@ -14,4 +14,8 @@ export function csvDocument(lines: string[]): string {
 
 export const COMBINED_CSV_HEADER = "chat,title,role,content";
 
+export const PROMPTS_CSV_HEADER = "name,text";
+
+export const PROMPT_LIST_CSV_HEADER = "list_name,order,prompt_text";
+
 export const PROMPT_LISTS_CSV_HEADER = "list,list_name,order,prompt_text";

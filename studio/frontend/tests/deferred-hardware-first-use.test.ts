@@ -31,9 +31,9 @@ globalThis.fetch = (async (url: string) => {
   return response;
 }) as unknown as typeof fetch;
 
-const { fetchDeviceType, forgetMeasuredVerdict, usePlatformStore } = await import("../src/config/env.ts");
+const { fetchDeviceType, forgetMeasuredVerdict, hardwareCheckStarted, usePlatformStore } = await import("../src/config/env.ts");
 const { isServedByMlx } = await import("../src/features/model-picker/model-config/per-model-config.ts");
-const { routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
+const { routeLoadsTorch, routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
 
 function reset() {
   store.set("unsloth_auth_token", "token");
@@ -71,6 +71,144 @@ test("idle health keeps capabilities unknown and preserves the first real detect
   assert.equal(state.capabilitiesUnknown(), false);
   assert.equal(state.isTrainUnavailable(), false);
 });
+
+test("the server says before any check whether PyTorch is installed, and an older one says nothing", async () => {
+  for (const [sent, kept] of [[{ light_install: false }, false], [{ light_install: true }, true], [{}, null]] as const) {
+    reset();
+    replies = [{ ...DEFERRED, ...sent }];
+    await fetchDeviceType();
+    assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+    assert.equal(usePlatformStore.getState().lightInstall, kept);
+  }
+});
+
+test("a hardware check counts as started only once this server took the request", async (t) => {
+  reset();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  await fetchDeviceType({ detectHardware: true });
+  t.mock.restoreAll();
+  assert.equal(usePlatformStore.getState().detectionDeferred, false);
+  assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  // The poll after a restart finds a server that waits to be asked, and polling ends there.
+  await fetchDeviceType({ force: true });
+  assert.equal(usePlatformStore.getState().detectionDeferred, true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  replies = [DETECTING, GPU];
+  await fetchDeviceType({ detectHardware: true });
+  assert.equal(hardwareCheckStarted(), true);
+  forgetMeasuredVerdict();
+  assert.equal(hardwareCheckStarted(), false);
+});
+
+test("only a hardware page also asks for the PyTorch import", async () => {
+  reset();
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  await fetchDeviceType({ force: true, confirmTorch: true });
+  assert.deepEqual(urls, ["/api/health?detect_hardware=true&confirm_torch=true", "/api/health"]);
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true, loadTorch: true });
+  assert.equal(urls.at(-1), "/api/health?detect_hardware=true&confirm_torch=true&load_torch=true");
+  assert.deepEqual(["/video", "/video/x", "/studio", "/export", "/chat"].map(routeLoadsTorch), [true, true, false, false, false]);
+});
+
+test("a verdict that PyTorch has not confirmed is read again until it has", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    t.mock.timers.tick(1000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const refused = { ...GPU, chat_only: true, chat_only_reason: "detection_failed" };
+  replies = [{ ...GPU, torch_unconfirmed: true }, { ...GPU, torch_unconfirmed: true }, refused];
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), false);
+  await settle();
+  await settle();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+  await settle();
+  assert.equal(urls.length, 3);
+});
+
+const REFUSED = { ...GPU, chat_only: true, chat_only_reason: "detection_failed" };
+const flush = async () => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+
+test("a read answered after a newer one does not bring its older verdict back", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answered = globalThis.fetch;
+  t.after(() => (globalThis.fetch = answered));
+  let answerOld: (body: Record<string, unknown>) => void = () => undefined;
+  globalThis.fetch = (async () => {
+    globalThis.fetch = answered;
+    const body = await new Promise<Record<string, unknown>>((resolve) => (answerOld = resolve));
+    const response = { ok: true, json: async () => body, clone: () => response };
+    return response;
+  }) as unknown as typeof fetch;
+  const old = fetchDeviceType({ force: true });
+  await flush();
+  replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+  answerOld({ ...GPU, torch_unconfirmed: true });
+  await old;
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+});
+
+test("a confirming read overtaken by another read still asks PyTorch again", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answered = globalThis.fetch;
+  t.after(() => (globalThis.fetch = answered));
+  let answerFirst: (body: Record<string, unknown>) => void = () => undefined;
+  globalThis.fetch = (async () => {
+    globalThis.fetch = answered;
+    const body = await new Promise<Record<string, unknown>>((resolve) => (answerFirst = resolve));
+    const response = { ok: true, json: async () => body, clone: () => response };
+    return response;
+  }) as unknown as typeof fetch;
+  const first = fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  await flush();
+  replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+  await fetchDeviceType({ force: true });
+  answerFirst({ ...GPU, torch_unconfirmed: true });
+  await first;
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+});
+
+for (const [name, fail] of [
+  ["throws", async () => { throw new TypeError("Failed to fetch"); }],
+  ["is not ok", async () => ({ ok: false, status: 503 })],
+] as const) {
+  test(`a confirming read that ${name} is sent again`, async (t) => {
+    reset();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const answered = globalThis.fetch;
+    t.after(() => (globalThis.fetch = answered));
+    replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+    await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+    globalThis.fetch = fail as unknown as typeof fetch;
+    t.mock.timers.tick(1000);
+    await flush();
+    globalThis.fetch = answered;
+    t.mock.timers.tick(1000);
+    await flush();
+    const state = usePlatformStore.getState();
+    assert.deepEqual([state.capabilitiesUnknown(), state.isTrainUnavailable()], [false, true]);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(urls.length, 2);
+  });
+}
 
 test("explicit detection bypasses a cached platform and honours an unsupported result", async () => {
   reset();
@@ -157,11 +295,11 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   assert.ok(match, "root route guard moved");
   let noted = 0;
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect", "noteHardwarePageOpened",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => true, () => true, () => { throw new Error("unexpected redirect"); }, () => noted++,
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 
@@ -170,7 +308,7 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   assert.equal(noted, 0, "a hover is not a visit");
   replies = [GPU];
   await beforeLoad({ location: { pathname: "/studio" }, preload: false });
-  assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true"]);
+  assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true&confirm_torch=true"]);
   assert.equal(noted, 1);
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true, "a cold page opens before the check answers");
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -267,11 +405,11 @@ test("a deferred verdict neither redirects nor blocks Train entry points on a gu
   const match = /beforeLoad: async \(\{ location, preload \}\) => \{([\s\S]*?)\n  \},\n  component: RootLayout/.exec(rootSource);
   assert.ok(match, "root route guard moved");
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => false, () => false, () => { throw new Error("redirected"); },
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 

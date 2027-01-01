@@ -3,7 +3,7 @@
 
 // JSX-free so the node test runner can load it.
 
-import type { AudioOptionSpec } from "../audio-options";
+import { type AudioOptionSpec, VOICE_OPTION_NAMES } from "../audio-options";
 import { type AudioSourceSelection, sourceRefOf } from "../audio-run-request";
 import { INDEX_TTS2_EMOTIONS, emotionVectorString } from "../clone-policy";
 import type { AudioSourceStatus } from "../hooks/audio-source-state";
@@ -266,8 +266,6 @@ export const SAVED_VOICE_DELETED =
   "That voice was deleted. Pick another one.";
 export const SAVED_VOICE_NO_TRANSCRIPT =
   "This model needs the words of this voice's recording. Add them under Voices.";
-
-const VOICE_OPTION_NAMES = ["voice", "voice_id", "speaker"] as const;
 
 /** A model that cannot clone always uses its built-in voice. */
 export const usesSavedVoice = (value: SpeakVoiceValue, ctx?: AudioModelContext) =>

@@ -28,6 +28,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+from _whole_model_files import write_whole  # noqa: E402
 import test_video_batch_ltx25 as ltx  # noqa: E402
 from test_video_backend import (  # noqa: E402, F401 - fixtures by name
     _FakePipe,
@@ -321,9 +322,9 @@ def test_a_lora_of_another_model_ends_the_plan(monkeypatch, layer, fits):
     """The page plans before it downloads: the header alone refuses it."""
     from core.inference import diffusion_lora
 
-    keys = [f"{layer}.lora_{side}.weight" for side in ("down", "up")]
+    shapes = {f"{layer}.lora_{side}.weight": [1] for side in ("down", "up")}
     monkeypatch.setattr(diffusion_lora, "lora_sources", lambda *a, **k: [("some/repo", "x")])
-    monkeypatch.setattr(diffusion_lora, "lora_file_keys", lambda *a, **k: keys)
+    monkeypatch.setattr(diffusion_lora, "lora_file_shapes", lambda *a, **k: shapes)
     with pytest.raises(_Planned if fits else ValueError, match = None if fits else "different model"):
         _plan(monkeypatch)
 
@@ -421,7 +422,7 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
         return 1
 
     monkeypatch.setattr(video_lora, "bake_into_module_", attach)
-    (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf")
     backend = video_mod.VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),
@@ -577,9 +578,9 @@ def test_the_row_padding_wrapper_and_a_packed_wan_layer(tmp_path):
 def test_a_lora_of_another_model_ends_a_wan_plan(monkeypatch, layer, fits):
     from core.inference import diffusion_lora
 
-    keys = [f"{layer}.lora_{side}.weight" for side in ("down", "up")]
+    shapes = {f"{layer}.lora_{side}.weight": [1] for side in ("down", "up")}
     monkeypatch.setattr(diffusion_lora, "lora_sources", lambda *a, **k: [("some/repo", "x")])
-    monkeypatch.setattr(diffusion_lora, "lora_file_keys", lambda *a, **k: keys)
+    monkeypatch.setattr(diffusion_lora, "lora_file_shapes", lambda *a, **k: shapes)
     with pytest.raises(_Planned if fits else ValueError, match = None if fits else "different model"):
         _plan(
             monkeypatch,
@@ -795,10 +796,8 @@ def test_a_two_expert_wan_gguf_load_attaches_and_prices_both_experts(
 
     high_gguf = tmp_path / "HighNoise" / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
     low_gguf = tmp_path / "LowNoise" / "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf"
-    high_gguf.parent.mkdir()
-    low_gguf.parent.mkdir()
-    high_gguf.write_bytes(b"h" * (2 * 1024 * 1024))
-    low_gguf.write_bytes(b"l" * (2 * 1024 * 1024))
+    write_whole(high_gguf, size = 2 * 1024 * 1024)
+    write_whole(low_gguf, size = 2 * 1024 * 1024)
 
     plain_backend = video_mod.VideoBackend()
     plain_backend.load_pipeline(

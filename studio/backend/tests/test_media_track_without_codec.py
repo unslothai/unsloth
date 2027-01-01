@@ -34,7 +34,7 @@ READERS = {
     "print('READ', len(m.decode_clip(path, num_frames = 22, width = 64, height = 64)[0]))",
     "thumbnail": "from core.inference import video_gallery as m; from pathlib import Path; "
     "print('READ', len(m.first_frame_webp(Path(path))))",
-    "training": "from core.training import diffusion_h3_trainer as m; print('READ', m._hdr_key(path), "
+    "training": "from core.training import diffusion_h3_trainer as m; print('READ', m._reading_key(path), "
     "m._dataset_canvas(path, 768))",
 }
 PICTURE = ("h3_video", "continue", "restyle", "documents", "thumbnail", "training", "training_clip")

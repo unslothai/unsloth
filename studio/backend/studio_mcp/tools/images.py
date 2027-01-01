@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal, Optional
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from studio_mcp import loading
 from studio_mcp.caller import Caller, current_caller
@@ -35,6 +35,7 @@ from studio_mcp.media import (
 from studio_mcp.outputs import ImageItem, ImageResult
 from studio_mcp.tools import WRITES, integer, number, opt_text, present, route_json
 from studio_mcp.tools.status import LORAS_ROUTE, loaded_loras
+from utils.lazy_model import BaseModel
 
 MAX_REQUEST_IMAGE_BYTES = 128 * 1024 * 1024 * 3 // 4
 
@@ -169,7 +170,10 @@ async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[s
     installed = {l.id: l for l in loaded_loras(await route_json("GET", LORAS_ROUTE, caller = caller))}
     unknown = [pick.id for pick in picks if pick.id not in installed]
     if unknown:
-        available = ", ".join(list(installed)[:24]) or "none for the loaded image model"
+        available = ", ".join(list(installed)[:24]) or (
+            "none for the loaded image model (an INT8 or FP8 model takes a LoRA only when it is loaded with it, "
+            "on the Images page)"
+        )
         raise ToolError(f"Unknown LoRA {', '.join(unknown)}. Available: {available}.")
     specs = []
     for pick in picks:
@@ -180,7 +184,10 @@ async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[s
 
 async def generate_image(
     prompt: str,
-    negative_prompt: Optional[str] = None,
+    negative_prompt: Annotated[
+        Optional[str],
+        Field(description = "What to avoid; left out, the model's own text, empty for none."),
+    ] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     steps: Optional[int] = None,

@@ -30,7 +30,7 @@ HOLD_FIRST_PLAN = os.environ.get("PW_HOLD_FIRST_PLAN", "0") == "1"
 RESOLVE_FIRST = os.environ.get("PW_RESOLVE_FIRST", "0") == "1"
 DIFFERENT_QUANT = os.environ.get("PW_DIFFERENT_QUANT", "0") == "1"
 SECOND_FILENAME = FILENAME.replace("Q4_K_M", "Q8_0")
-# The Z-Image-Turbo BF16 row resolves to the unsloth mirror (model-catalog.check.ts).
+# The Z-Image-Turbo row resolves to the unsloth mirror (model-catalog.check.ts).
 SECOND = REPO_ID if LOAD_SECOND else "unsloth/Z-Image-Turbo"
 COMPANION = "black-forest-labs/FLUX.2-klein-4B"
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_image_download_queue"))
@@ -219,15 +219,22 @@ def main() -> None:
             trigger = page.locator(".unsloth-model-selector-trigger:visible")
             trigger.scroll_into_view_if_needed()
             trigger.click()
-            page.locator(".unsloth-model-selector-menu [data-model-picker-option]").filter(
-                has_text = "Z-Image-Turbo"
-            ).filter(has_text = "BF16").first.click()
+            page.locator(
+                f'.unsloth-model-selector-menu [data-download-row="{SECOND}"] [data-model-picker-option]'
+            ).first.click()
         wait_for(lambda: len(state["plans"]) > plan_count and SECOND in state["plans"])
         if LOAD_SECOND:
             # A load pick with companions asks first (#23554); Download only was its own consent.
             dialog = page.get_by_role("dialog")
             expect(dialog).to_contain_text("Download model files?")
-            expect(dialog).to_contain_text("Decoder & configuration")
+            # The window lists builds, not files (#28553): the size must hold the 1 KB GGUF and the 2 KB decoder.
+            picked = dialog.get_by_role("radio", checked = True)
+            expect(picked).to_have_accessible_name(
+                re.compile(rf"GGUF \({'Q8_0' if DIFFERENT_QUANT else 'Q4_K_M'}\).*\b4 KB\b")
+            )
+            expect(dialog.get_by_role("button", name = re.compile(r"^Download"))).to_have_text(
+                "Download 4 KB"
+            )
             assert not state["calls"], state
             dialog.get_by_role("button", name = re.compile(r"^Download")).click()
             expect(dialog).to_have_count(0)

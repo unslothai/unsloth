@@ -388,6 +388,11 @@ export function buildVoiceCreateBody(
 
 const SHORT_S = 5;
 
+export const sourceLengthNote = (maxSeconds: number) => (durationS: number | null) =>
+  durationS !== null && durationS > maxSeconds + 0.5
+    ? `Only the first ${Math.round(maxSeconds / 60)} minutes are used.`
+    : null;
+
 export function referenceLengthNote(durationS: number | null): string | null {
   if (durationS === null || !Number.isFinite(durationS)) return null;
   if (durationS < SHORT_S)

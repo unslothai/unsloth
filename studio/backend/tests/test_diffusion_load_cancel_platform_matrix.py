@@ -10,6 +10,8 @@ import pytest
 
 from core.inference.diffusion import DiffusionBackend
 
+from ._whole_model_files import write_whole  # noqa: E402
+
 _SIBLING = "test_diffusion_backend"
 if _SIBLING in sys.modules:
     _backend_tests = sys.modules[_SIBLING]
@@ -78,7 +80,7 @@ def cell(request, monkeypatch, fake_runtime):  # noqa: F811
 @pytest.mark.parametrize("cell", CELLS, indirect = True, ids = [f"{o}-{v}" for o, v in CELLS])
 def test_an_eject_cancels_the_load_that_was_already_in_flight(cell, tmp_path):
     backend = cell
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     token = backend._load_token
     backend.unload()
     with pytest.raises(RuntimeError, match = "cancelled"):
@@ -95,7 +97,7 @@ def test_an_eject_cancels_the_load_that_was_already_in_flight(cell, tmp_path):
 @pytest.mark.parametrize("cell", CELLS, indirect = True, ids = [f"{o}-{v}" for o, v in CELLS])
 def test_a_load_arriving_during_an_eject_queues_and_then_runs(cell, tmp_path, monkeypatch):
     backend = cell
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     held, release, outcome = threading.Event(), threading.Event(), {}
     dispatched = threading.Event()
     monkeypatch.setattr(backend, "_run_load", lambda **kwargs: dispatched.set())

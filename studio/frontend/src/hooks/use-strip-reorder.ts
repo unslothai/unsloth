@@ -11,6 +11,7 @@ export interface StripDropCue {
 
 // Custom type: drop targets see no file or link.
 export const GALLERY_ITEM_DRAG_TYPE = "application/x-unsloth-gallery-item";
+export const GALLERY_CLIP_DRAG_TYPE = "application/x-unsloth-gallery-clip";
 
 /** Skips portalled menu and dialog events */
 function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
@@ -19,14 +20,16 @@ function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
 
 /** Tiles need `data-reorder-id` in display order; a null afterId means front. */
 export function useStripReorder(
-  onMove: (id: string, afterId: string | null) => void,
+  onMove: ((id: string, afterId: string | null) => void) | null,
   {
     axis = "x",
     dragData = (id) => id,
+    dragType = GALLERY_ITEM_DRAG_TYPE,
   }: {
     axis?: "x" | "y";
     /** What an image drop target reads as the dragged item's id. */
     dragData?: (id: string) => string;
+    dragType?: string;
   } = {},
 ) {
   const vertical = axis === "y";
@@ -73,7 +76,7 @@ export function useStripReorder(
 
   const stripProps = {
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
-      if (!dragIdRef.current || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
+      if (!dragIdRef.current || !event.dataTransfer.types.includes(dragType)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       const next = resolve(event.currentTarget, vertical ? event.clientY : event.clientX)?.cue ?? null;
@@ -88,15 +91,15 @@ export function useStripReorder(
     },
     onDrop: (event: React.DragEvent<HTMLElement>) => {
       const dragged = dragIdRef.current;
-      if (!dragged || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
+      if (!dragged || !event.dataTransfer.types.includes(dragType)) return;
       event.preventDefault();
       const drop = resolve(event.currentTarget, vertical ? event.clientY : event.clientX);
       end();
-      if (drop) onMove(dragged, drop.afterId);
+      if (drop) onMove?.(dragged, drop.afterId);
     },
   };
 
-  function tileProps(id: string) {
+  const tileProps = useCallback((id: string) => {
     return {
       "data-reorder-id": id,
       draggable: true,
@@ -106,11 +109,12 @@ export function useStripReorder(
         setDraggingId(id);
         event.dataTransfer.effectAllowed = "copyMove";
         const source = (event.target as HTMLElement).dataset.dragId ?? id;
-        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(source));
+        event.dataTransfer.setData(dragType, dragData(source));
       },
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
         if (
+          !latestMove.current ||
           !fromTile(event) ||
           !event.altKey ||
           (event.key !== backKey && event.key !== forwardKey)
@@ -131,7 +135,7 @@ export function useStripReorder(
         }
       },
     };
-  }
+  }, [backKey, forwardKey, dragType, dragData, end]);
 
   return { stripProps, tileProps, cue, draggingId };
 }

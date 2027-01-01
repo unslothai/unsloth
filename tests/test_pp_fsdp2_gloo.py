@@ -261,11 +261,11 @@ def _case_compose(
         losses.append(float(loss))
     moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
     if arch in MOE_ARCHS:
-        # Turned on after the split (TRL >= 1.x does): refused, as pp does not carry it on a dp x pp mesh.
-        inner = pp.ctx.uncarried_moe
-        inner.config.output_router_logits, inner.router_aux_loss_coef = True, 0.01
-        moe["refused"] = _raised(lambda: ppn._refuse_uncarried_router_aux(pp.ctx, {}))
-        inner.config.output_router_logits, inner.router_aux_loss_coef = False, 0.0
+        owner = pp.ctx.moe.owner
+        owner.config.output_router_logits, owner.router_aux_loss_coef = True, 0.01
+        on = float(pp.eval_loss(ids[mine], labels[mine]))
+        owner.config.output_router_logits, owner.router_aux_loss_coef = False, 0.0
+        moe["with_router_loss"] = on - float(pp.eval_loss(ids[mine], labels[mine]))
     pp.save_adapter(os.path.join(tmp, "pp"))
     dist.barrier()
     placements = {
@@ -659,13 +659,13 @@ def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
 
 
 def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
-    """Split for pp x dp, an aux-off MoE carries nothing and refuses aux being turned on later."""
+    """Split for pp x dp with the router loss off, and turned on later: the stages carry it."""
     dims = {"pp": 2, "dp": 2}
     results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
     _check(results, dims)
     for rank, res in enumerate(results):
-        assert res["moe"]["ctx_moe"] is False and res["moe"]["guarded"] is True, (rank, res["moe"])
-        assert "pp-only mesh" in (res["moe"]["refused"] or ""), (rank, res["moe"])
+        assert res["moe"]["ctx_moe"] is True and res["moe"]["guarded"] is False, (rank, res["moe"])
+        assert res["moe"]["with_router_loss"] > 1e-3, (rank, res["moe"])
 
 
 def test_pp2_x_fsdp2_dp2_1f1b_sharded_layout_matches_one_process():

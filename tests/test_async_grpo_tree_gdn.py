@@ -9,6 +9,7 @@ import importlib
 import os
 import sys
 import types
+import weakref
 
 import pytest
 import torch
@@ -24,6 +25,12 @@ NAMES = (
     "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
+    "record_tree_namespace_patch",
+    "_tree_repatch_hook",
+    "_keep_tree_patched",
+    "_stock_patch_tree",
+    "_wraps_tree_wrapper",
+    "release_tree_namespace_patches",
     "_patch_tree_gdn_namespace",
     "_unsloth_patch_tree_gdn",
 )
@@ -63,10 +70,19 @@ def _kernels_module(async_module):
 
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
-    ns = {"types": types, "torch": torch, "importlib": importlib, "logger": _Logger()}
+    ns = {
+        "__name__": "unsloth.models.rl",
+        "__package__": "unsloth.models",
+        "types": types,
+        "torch": torch,
+        "importlib": importlib,
+        "sys": sys,
+        "weakref": weakref,
+        "logger": _Logger(),
+    }
     for node in ast.parse(src).body:
         is_constant = isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id in ("_ASYNC_GRPO_TREE_GDN_COUNTS", "_TREE_GDN_NAMES")
+            isinstance(t, ast.Name) and t.id.startswith(("_TREE_", "_ASYNC_GRPO_TREE_"))
             for t in node.targets
         )
         if is_constant or (isinstance(node, ast.FunctionDef) and node.name in NAMES):

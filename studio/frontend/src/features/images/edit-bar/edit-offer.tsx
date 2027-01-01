@@ -17,12 +17,12 @@ import { loadSpecFor } from "@/features/model-picker/components/model-selector/m
 import { useHostClass } from "@/hooks/use-host-class";
 import { useT } from "@/i18n";
 import { type MediaName, mediaModelName } from "@/lib/loaded-media-name";
-import { canChooseImageEncoder, diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { type DiffusionDownloadPlan, type DiffusionLoadRequest, getDiffusionDownloadPlan } from "../api";
 import foxWatercolor from "../examples/fox-watercolor.webp";
 import fox from "../examples/fox.webp";
 import { modelEdits } from "../lib/model-note";
-import type { EditModelOffer } from "./edit-download";
+import { type EditModelOffer, plannedBody } from "./edit-download";
 import type { EditModel } from "./edit-models";
 import "./edit-offer.css";
 
@@ -44,11 +44,7 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
     id: `local:${option.id}:${option.meta.ggufFilename ?? ""}`,
     label: name,
     detail: quant,
-    body: {
-      ...body,
-      planned_te_bf16_auto: plan.planned_te_bf16_auto,
-      ...(canChooseImageEncoder(plan) ? { text_encoder_quant: "fp8", require_cached_text_encoder: "fp8" } : {}),
-    },
+    body: plannedBody(body, plan),
     entries: diffusionStagingEntries(plan.entries, option.id, { filename: body.gguf_filename }),
   };
 }
@@ -118,18 +114,25 @@ function describeOffer({ entry, option }: StarterCard, plan: Plan | undefined, t
     offer,
     onDisk: offer !== null && bytes === 0,
     name: mediaModelName(option.id, option.meta.ggufFilename, option.meta.ggufVariant),
-    about: (
-      <>
-        {size}
-        {offer && ` · ${t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}`}
-        {entry.note && (
-          <span className="ml-1 inline-flex translate-y-0.5 [&_[data-slot=info-hint]]:pointer-events-auto! [&_[data-slot=info-hint]]:opacity-100!">
-            <InfoHint>{entry.note}</InfoHint>
-          </span>
-        )}
-      </>
-    ),
+    about: {
+      text: offer ? `${size} · ${t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}` : size,
+      refused: Boolean(plan?.incompatible_reason),
+      note: entry.note,
+    },
   };
+}
+
+function About({ about: { text, refused, note } }: { about: { text: string; refused: boolean; note?: string } }) {
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <span title={refused ? undefined : text} className={refused ? "text-balance" : "min-w-0 truncate"}>{text}</span>
+      {note && (
+        <span className="inline-flex shrink-0 [&_[data-slot=info-hint]]:pointer-events-auto! [&_[data-slot=info-hint]]:opacity-100!">
+          <InfoHint>{note}</InfoHint>
+        </span>
+      )}
+    </span>
+  );
 }
 
 function Name({ name: { name, quant, full } }: { name: MediaName }) {
@@ -153,7 +156,7 @@ function FirstOffer({ card, plan, title, onGet }: OfferProps & { title: string }
         <Heading>{title}</Heading>
         <div className="mt-1 px-3 text-center text-ui-12 leading-relaxed text-muted-foreground">
           <div className="flex justify-center"><Name name={name} /></div>
-          <p aria-live="polite">{about}</p>
+          <p aria-live="polite" className="flex justify-center"><About about={about} /></p>
         </div>
       </div>
       <DropdownMenuItem asChild={true} onSelect={(event) => (offer ? onGet(offer) : event.preventDefault())}>
@@ -177,7 +180,7 @@ function OfferRow({ card, plan, onGet }: OfferProps) {
     >
       <span className="grid min-w-0 flex-1">
         <Name name={name} />
-        <span className="text-ui-12 leading-snug text-muted-foreground">{about}</span>
+        <span className="min-w-0 text-ui-12 leading-snug text-muted-foreground"><About about={about} /></span>
       </span>
       <HugeiconsIcon icon={onDisk ? PlayIcon : Download01Icon} strokeWidth={1.75} className="size-4 shrink-0" />
       <span className="sr-only">{t(onDisk ? "imageEdit.load" : "imageEdit.download")}</span>

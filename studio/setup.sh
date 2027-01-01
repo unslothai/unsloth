@@ -3390,7 +3390,6 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
 fi
 
-# Only the dependency pass runs _ensure_xpu_torch, which fixes a non-XPU torch on XPU installs.
 if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     _setup_xpu_torch_stale=false
     if command -v timeout >/dev/null 2>&1; then
@@ -3403,9 +3402,9 @@ if [ "$_SKIP_PYTHON_DEPS" = true ] && [ -x "$VENV_DIR/bin/python" ]; then
     fi
     if [ "$_setup_xpu_torch_stale" = true ]; then
         if [ "${_OFFLINE_FAST_PATH:-false}" = true ] || _uv_offline_requested; then
-            substep "installed PyTorch is not the XPU build this install chose but UV_OFFLINE is set -- left for the next online update"
+            substep "installed PyTorch is not the XPU build for this Intel GPU but UV_OFFLINE is set -- left for the next online update"
         else
-            substep "installed PyTorch is not the XPU build this install chose -- forcing dependency pass to repair..."
+            substep "installed PyTorch is not the XPU build for this Intel GPU -- forcing dependency pass to repair..."
             _SKIP_PYTHON_DEPS=false
         fi
     fi
@@ -3424,6 +3423,7 @@ else
             >/dev/null 2>&1 || true
     fi
     _hnsw_backfill || true
+    "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --add-missing-wheels || true
     "$VENV_DIR/bin/python" "$SCRIPT_DIR/install_python_stack.py" --retry-security-floors || true
 fi
 _frontend_bg_reap
@@ -3775,7 +3775,7 @@ _setup_amd_smi_gpu_records() {
 }
 
 # Intel XPU. There is no vendor probe here like nvidia-smi / rocminfo -- Linux Intel support is
-# an explicit index pin, not autodetection -- so the installed runtime IS the signal. The local
+# decided by the dependency pass or an index pin -- so the installed runtime IS the signal. The local
 # label is read off disk first so a CPU-only host never pays for an `import torch`.
 _setup_torch_is_xpu=false
 _setup_xpu_ready=false
@@ -4184,7 +4184,7 @@ elif [ "$(uname -s 2>/dev/null)" = "Darwin" ] && [ "$(uname -m 2>/dev/null)" = "
     step "gpu" "Apple Silicon (Metal, unified memory)"
 else
     step "gpu" "none (chat-only / GGUF)" "$C_WARN"
-    substep "Training and GPU inference require an NVIDIA or AMD ROCm GPU."
+    substep "Training and GPU inference require an NVIDIA, AMD ROCm or Intel Arc GPU."
 fi
 
 _frontend_bg_reap

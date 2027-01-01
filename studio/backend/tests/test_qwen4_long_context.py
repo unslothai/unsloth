@@ -348,7 +348,11 @@ Q4 = "/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 FIXED = b"LLAMA_KV_LEND\0%s: KV lend: a MoE cache of %.2f MiB leaves only\0"
 
 
-def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
+@pytest.mark.parametrize("system", ["linux", "win32"])
+def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path, monkeypatch, system):
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.delenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", raising = False)
+
     def keep(
         ctx = 131072,
         spec = MTP,
@@ -362,19 +366,24 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
         cmd = _cmd(ctx, *spec, *more, "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
         return lc._qwen4_keep_env(cmd, env, tmp_path)
 
-    assert keep() == {
+    kept = {
         "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
         "LLAMA_KV_LEND_KEEP": "2",
         "LLAMA_KV_LEND_SHRINK": "1",
         "LLAMA_KV_LEND_SHRINK_FIRST": "1",
         "LLAMA_KV_LEND_STEP": "8192",
     }
+    assert keep() == kept
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
-    assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
+    # Windows also keeps it with a chosen q8_0 cache (#28448).
+    q8 = ("--ubatch-size", "1536", "--cache-type-k", "q8_0")
+    assert keep(more = q8) == (kept if system == "win32" else {})
+    monkeypatch.setenv("UNSLOTH_QWEN4_LONG_CONTEXT_Q8", "0")
+    assert keep(more = q8) == {}
 
 
 def test_q4_leaves_room_beside_its_prompt_groups(tmp_path, monkeypatch):
@@ -555,8 +564,8 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
-        "full": {**W12, "free_mib": 10599},
-        "w40_full": {**W12_40, "free_mib": 10599},
+        "full": {**W12, "free_mib": 10499},
+        "w40_full": {**W12_40, "free_mib": 10499},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -633,6 +642,36 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         assert on[cell][2] == off[cell][2], cell
 
 
+def test_a_chosen_8_bit_cache_keeps_autos_context_on_windows(tmp_path):
+    cell = "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
+    q8 = {"page": {"kv": "q8_0"}, "typed": {"extra_args": ("-ctk", "q8_0", "-ctv", "q8_0")}}
+    profiles = {
+        f"{card}_{how}": {**have, **asked, "server_runs": 1}
+        for card, have in (("w30", {**W12_30, "free_mib": 10600}), ("w50", W12))
+        for how, asked in q8.items()
+    }
+    profiles["least"] = {**W12_30, "free_mib": 10499, "kv": "q8_0"}
+    cells = [cell + name for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LONG_CONTEXT_Q8": "0"}, release)],
+        profiles,
+    )
+    for name in profiles:
+        (row, _, argv), was = on[cell + name], off[cell + name][2]
+        assert _flag(was, "-c") == "32768", name
+        if name == "least":
+            assert argv == was
+            continue
+        assert _flag(argv, "-c") == "131072" and _flag(argv, "--fit-target") == "1104", name
+        assert _flag(argv, "-ctk" if "-ctk" in argv else "--cache-type-k") == "q8_0", name
+        assert _flag(argv, "--spec-type") == "draft-mtp", name
+        assert row["env_added"]["LLAMA_KV_LEND"] == "20480", name
+        assert row["env_added"]["LLAMA_KV_LEND_KEEP"] == "2", name
+        assert row["started"]["reused"], name
+
+
 def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(tmp_path):
     iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|r32|" for q in ("iq3xxs", "q4kxl"))
     card = {
@@ -669,6 +708,11 @@ def test_a_32gb_windows_pc_gets_the_prompt_switches_without_the_longer_context(t
     for cell in on:
         argv, was = on[cell][2], off[cell][2]
         new = dict(on[cell][0]["env_added"].items() - off[cell][0]["env_added"].items())
+        if cell in (q4 + "own", q4 + "target"):
+            # The model file stays mapped here, and an RTX 50 reads long prompts faster from it too.
+            chain = {"LLAMA_MOE_PROMPT_CHAIN": "1", "LLAMA_MOE_PROMPT_CHAIN_MAPPED": "1"}
+            assert (argv, new) == (was, chain), cell
+            continue
         if cell not in (iq3 + "w50", iq3 + "own", iq3 + "own_batch"):
             assert (argv, new) == (was, {}), cell
             if cell == iq3 + "saved_batch":
@@ -781,3 +825,36 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "win32")
     assert not lc._qwen4_lends(binary, 12288, Q4)
+
+
+def test_a_saved_thread_count_of_the_older_auto_keeps_the_long_context(tmp_path):
+    base = "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|"
+    profiles = {
+        name: {
+            "cpus": 20,
+            "phys": 8,
+            "halves": 4,
+            "width": 8,
+            "avail_mib": 58368,
+            "extra_args": args,
+        }
+        for name, args in (
+            ("prompt", ["-tb", "4"]),
+            ("draft", ["-td", "4"]),
+            ("mixed", ["-t", "4", "--fit-target", "2048"]),
+        )
+    }
+    cells = [base + name for name in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_QWEN4_LEND_THREADS": "0"}, release)],
+        profiles,
+    )
+    for name in ("prompt", "draft"):
+        cmd = on[base + name][2]
+        assert _flag(cmd, profiles[name]["extra_args"][0]) == "4"
+        assert _flag(cmd, "-c") == "131072"
+        assert _flag(cmd, "--batch-size") == "3072"
+        assert _flag(off[base + name][2], "-c") == "32768"
+    assert on[base + "mixed"][2] == off[base + "mixed"][2]

@@ -644,7 +644,8 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
         )
 
 
-def test_asset_specs_flux2_klein_selects_encoder_by_variant():
+def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -2676,6 +2677,28 @@ def _start(shift, share):
     return shift * share / (1 + (shift - 1) * share)
 
 
+def test_the_prompt_enhancer_makes_room_for_the_size_that_is_drawn(monkeypatch):
+    from core.inference import diffusion_hires, flux3_prompt_upsampler as pup
+
+    asked = []
+    monkeypatch.setattr(pup, "make_room_for_render", lambda pixels, _cancel: asked.append(pixels))
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    sent = server.payloads[-1]
+    assert asked == [sent["width"] * sent["height"]]
+    # Hires fix draws the target, not the requested base.
+    plan = types.SimpleNamespace(target = (1536, 1536), refine_steps = 4)
+    monkeypatch.setattr(diffusion_hires, "plan_sd_cpp", lambda *_a, **_k: plan)
+
+    def _drawn(*_a, **_k):
+        raise RuntimeError("drawn")
+
+    monkeypatch.setattr(b, "_generate_server", _drawn)
+    with pytest.raises(RuntimeError, match = "drawn"):
+        b.generate(prompt = "x", steps = 4, seed = 1, width = 1024, height = 1024, hires = object())
+    assert asked[1:] == [1536 * 1536]
+
+
 @pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
 def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
     b, server = _redraw_backend("flux.3-klein")
@@ -2741,6 +2764,44 @@ def test_native_extend_fades_into_the_kept_picture():
     assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
 
 
+def test_native_inpaint_keeps_the_size_and_the_pixels_of_the_picture():
+    picture = Image.effect_noise((500, 375), 80).convert("RGB")
+    mask = Image.new("L", picture.size, 0)
+    mask.paste(255, (0, 0, 200, 375))
+    b, server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
+    out = b.generate(**job, init_image = _data_url(picture))["images"][0]
+    assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (496, 368)
+    rest = (200, 0, 500, 375)
+    assert out.size == picture.size
+    assert out.crop(rest).tobytes() == picture.crop(rest).tobytes()
+
+
+def test_native_inpaint_keeps_the_transparency_of_the_picture():
+    picture = Image.effect_noise((500, 375), 80).convert("RGBA")
+    picture.putalpha(Image.linear_gradient("L").resize(picture.size))
+    mask = Image.new("L", picture.size, 0)
+    mask.paste(255, (0, 0, 200, 375))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
+    out = b.generate(**job, init_image = _data_url(picture))["images"][0]
+    rest = (200, 0, 500, 375)
+    assert out.mode == "RGBA" and out.crop(rest).tobytes() == picture.crop(rest).tobytes()
+    assert out.getpixel((100, 5)) == (0, 0, 255, 255)
+
+
+def test_the_detailer_gets_its_native_crop_as_drawn():
+    from core.inference import diffusion_bg_compile
+
+    mask = Image.new("L", (512, 384), 0)
+    mask.paste(255, (0, 0, 200, 384))
+    b, _server = _redraw_backend()
+    job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
+    assert b.generate(**job)["images"][0].getpixel((300, 100)) == (255, 0, 0)
+    with diffusion_bg_compile.auxiliary_pass():
+        assert b.generate(**job)["images"][0].getpixel((300, 100)) == (0, 0, 255)
+
+
 def test_native_live_preview_reaches_progress_and_can_be_turned_off():
     b, server = _redraw_backend()
     size = dict(width = 256, height = 256)
@@ -2754,6 +2815,21 @@ def test_native_live_preview_reaches_progress_and_can_be_turned_off():
 def test_status_native_reports_supports_controlnet_false():
     b = _loaded_backend()
     assert b.status()["supports_controlnet"] is False
+
+
+def test_the_native_engine_gets_the_models_text_unless_a_request_names_one():
+    engine = _FakeEngine()
+    backend = _loaded_backend("chroma", engine = engine)
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+    for asked, sent in (
+        (dict(guidance = 3.5), default),
+        (dict(guidance = 3.5, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 3.5, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        out = backend.generate(prompt = "a sloth", seed = 7, **asked)
+        assert (engine.calls[-1][1].negative_prompt, out["negative_prompt"]) == (sent, sent)
 
 
 def test_native_negative_prompt_reaches_sd_cli_only_when_cfg_runs():

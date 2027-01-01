@@ -136,6 +136,7 @@ export function useAudioSource({
       else
         dispatch({
           type: "fail",
+          gone: true,
           message:
             value.kind === "voice"
               ? "This saved voice was deleted. Pick another one."
@@ -294,6 +295,7 @@ export function useAudioSource({
     });
     recorderRef.current = recorder;
     discardRecording.current = false;
+    uploadAbort.current?.abort();
     onMicrophoneLost(stream, () => {
       if (recorder.state !== "inactive") recorder.stop();
     });

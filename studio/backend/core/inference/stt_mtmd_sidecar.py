@@ -29,7 +29,7 @@ from utils.process_lifetime import (
 )
 from utils.windows_power import full_speed_without_window
 
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes, _transcribe_timeout
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttContextSizeError,
@@ -55,6 +55,7 @@ from core.inference.stt_sidecar import (
     _write_revision_record,
     QWEN3_ASR_LANGUAGE_NAMES,
     normalize_whisper_language,
+    without_long_silence,
 )
 
 logger = get_logger(__name__)
@@ -154,7 +155,6 @@ def _cold_start_context(model_id: str, audio_seconds: Optional[float]) -> int:
 
 
 _SERVER_START_TIMEOUT_SECONDS = 180.0
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
 def resolve_mtmd_model_id(model: Optional[str]) -> str:
@@ -186,7 +186,9 @@ def is_available() -> bool:
 
 def _llama_server_child_env(binary: str) -> dict:
     from core.inference.llama_cpp import LlamaCppBackend
-    return LlamaCppBackend._llama_server_env_for_binary(binary)
+    return LlamaCppBackend._leave_out_old_cuda_cards(
+        LlamaCppBackend._llama_server_env_for_binary(binary), binary
+    )
 
 
 def ensure_engine_available() -> str:
@@ -525,6 +527,7 @@ class MtmdSttSidecar:
         self._starting_process: Optional[subprocess.Popen] = None
         # Resident server launched with GPU off for training; kept so later dictation is not stuck on CPU.
         self._gpu_disabled = False
+        self.yielded_gpu = False
         # Apart from _gpu_disabled, so training restarts while the preference survives.
         self._forced_cpu = False
         self._load_cancel_event: Optional[threading.Event] = None
@@ -604,6 +607,7 @@ class MtmdSttSidecar:
             self._binary_path_revision = None
             self._context_length = 0
             self._context_preference = 0
+            self.yielded_gpu = False
 
     def _drain_active_requests(self, deadline: float) -> None:
         """Must not hold _lock: transcribe updates _active_requests under it."""
@@ -736,7 +740,8 @@ class MtmdSttSidecar:
         *,
         context_length: Optional[int] = None,
         auto_start_context: Optional[int] = None,
-    ) -> None:
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Report the resident before and after loading without an intervening Auto resize."""
         _validate_context_length(context_length)
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -751,6 +756,7 @@ class MtmdSttSidecar:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
             self._raise_if_update_in_progress()
+            before = self.loaded_model
             self._load_locked(
                 model_id,
                 binary,
@@ -760,6 +766,7 @@ class MtmdSttSidecar:
                 context_length = context_length,
                 auto_start_context = auto_start_context,
             )
+            return before, self.loaded_model
 
     def _load_locked(
         self,
@@ -774,7 +781,11 @@ class MtmdSttSidecar:
         _context_size: Optional[int] = None,
         _active_request: bool = False,
     ) -> None:
-        from core.inference.audio_device import stt_device_forces_cpu
+        from core.inference.audio_device import (
+            stt_auto_yields_gpu,
+            stt_device_asks_for_gpu,
+            stt_device_forces_cpu,
+        )
 
         if path_revision is None:
             from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
@@ -818,7 +829,9 @@ class MtmdSttSidecar:
                     )
                 # Never restart a busy server just to move it back to the GPU; the next idle load does it.
                 if self._context_length == context_size and (
-                    self._gpu_disabled == training or other_requests > 0
+                    self._gpu_disabled == training
+                    or (self.yielded_gpu and not (device and stt_device_asks_for_gpu(device)))
+                    or other_requests > 0
                 ):
                     self._context_preference = preference
                     # Recorded though nothing restarts: dropping it sends the next device-less load to the GPU.
@@ -851,9 +864,10 @@ class MtmdSttSidecar:
                     self._loading = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None
-            # Re-read last: training may have started while the old server was reaped.
-            training = _training_active() or forced_cpu
         try:
+            yields = not forced_cpu and stt_auto_yields_gpu(device, model_path, mmproj_path)
+            # Re-read last: training may have started while the old server was reaped.
+            training = _training_active() or forced_cpu or yields
             sock, port = self._reserve_free_port()
             cmd = [
                 binary,
@@ -966,6 +980,7 @@ class MtmdSttSidecar:
                 self._context_preference = preference
                 self._binary_path_revision = path_revision
                 self._gpu_disabled = training
+                self.yielded_gpu = yields
                 self._forced_cpu = forced_cpu
                 self._generation += 1
                 self._schedule_idle_unload_locked()
@@ -1013,6 +1028,7 @@ class MtmdSttSidecar:
         context_length: Optional[int] = None,
         prompt: Optional[str] = None,
         decoded_audio = None,
+        preloaded: bool = False,
     ) -> dict:
         """``fast`` has no effect: decoding is greedy."""
         ensure_engine_available()
@@ -1028,16 +1044,29 @@ class MtmdSttSidecar:
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
         if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
             raise SttAudioDecodeError("Audio is too short (min 1 ms).")
-        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
+        duration = audio_seconds
+        decoded_audio = without_long_silence(decoded_audio)
+        if not len(decoded_audio):
+            return self._transcription("", language, duration, model_id)
+        audio_seconds = len(decoded_audio) / _TARGET_SAMPLE_RATE
+        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
-        self.load(
-            model_id,
-            request_cancel_event = cancel_event,
-            **({"context_length": context_length} if context_length is not None else {}),
-            **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
-        )
-        with self._lock:
+        if not preloaded:
+            self.load(
+                model_id,
+                request_cancel_event = cancel_event,
+                **({"context_length": context_length} if context_length is not None else {}),
+                **(
+                    {"auto_start_context": start_context}
+                    if start_context > _AUTO_CONTEXT_MIN
+                    else {}
+                ),
+            )
+        # A concurrent Auto resize can restart the server while we decode the WAV.
+        with self._start_lock, self._lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
             port = self._port
             api_key = self._api_key
             if port is None or not self._process_alive():
@@ -1093,7 +1122,7 @@ class MtmdSttSidecar:
             payload["max_tokens"] = min(payload["max_tokens"], available)
             if assistant_prefix and audio_seconds and audio_seconds <= _NO_SPEECH_CHECK_SECONDS:
                 if not self._hears_speech(port, payload, cancel_event, api_key):
-                    return self._transcription("", language, audio_seconds, model_id)
+                    return self._transcription("", language, duration, model_id)
             text = self._post_transcribe(
                 port,
                 model_id,
@@ -1115,7 +1144,7 @@ class MtmdSttSidecar:
             with self._lock:
                 self._active_requests -= 1
                 self._schedule_idle_unload_locked()
-        return self._transcription(text, language, audio_seconds, model_id)
+        return self._transcription(text, language, duration, model_id)
 
     @staticmethod
     def _transcription(
@@ -1178,7 +1207,8 @@ class MtmdSttSidecar:
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:
             return None
-        start_context = _cold_start_context(model_id, len(decoded) / _TARGET_SAMPLE_RATE)
+        seconds = len(without_long_silence(decoded)) / _TARGET_SAMPLE_RATE
+        start_context = _cold_start_context(model_id, seconds)
         return (start_context if start_context > _AUTO_CONTEXT_MIN else None), decoded
 
     def _check_request_server(self, model_id: str, generation: int) -> None:
@@ -1334,7 +1364,7 @@ class MtmdSttSidecar:
         if on_progress is not None:
             payload["stream"] = True
         connection = http.client.HTTPConnection(
-            "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
+            "127.0.0.1", port, timeout = _transcribe_timeout(audio_seconds)
         )
         gpu_stop.begin_work(f"port {port}")
         cancel_done = threading.Event()

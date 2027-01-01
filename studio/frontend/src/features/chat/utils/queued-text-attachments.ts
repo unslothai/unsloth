@@ -10,9 +10,11 @@ import { cachedTextAttachment } from "../text-attachment-accept.ts";
 import { attachmentContentText, isPastedTextFile } from "./pasted-text.ts";
 
 import { annotationsContentText, annotationsOfFile } from "./document-annotations.ts";
+import type { Submission } from "./typed-sites.ts";
 
 export type QueuedPrompt = {
   prompt: string;
+  submission?: Submission;
   attachments?: CompleteAttachment[];
   attachmentFiles?: File[];
   /** Files a restart could not restore. */
@@ -149,6 +151,7 @@ export function queuedPromptMessage(item: QueuedPrompt) {
   return {
     role: "user" as const,
     content: item.prompt ? [{ type: "text" as const, text: item.prompt }] : [],
+    ...(item.submission?.text === item.prompt.trim() && { metadata: { custom: { submission: item.submission } } }),
     attachments: item.attachments ?? [],
     createdAt: new Date(),
   };

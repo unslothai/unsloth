@@ -12,7 +12,7 @@ import {
   getVideoQueueState,
   type VideoGenerateProgress,
 } from "./api";
-import { type MoreClip, newClip, progressReading, queueReading, sortClips } from "./more-clips";
+import { type MoreClip, newClip, progressReading, queueReading, sameClip, sortClips } from "./more-clips";
 import { VIDEO_QUEUE_POLL_MS } from "./video-queue";
 
 export function useMoreClips({
@@ -21,7 +21,7 @@ export function useMoreClips({
   onLate,
 }: {
   onCompleted: (clip: GalleryVideo) => void;
-  onFailed: (error: string | null, tryAgain?: () => void) => void;
+  onFailed: (error: string | null, tryAgain?: () => void, videoId?: string) => void;
   onLate: (count: number) => void;
 }) {
   const [clips, setClips] = useState<MoreClip[]>([]);
@@ -106,6 +106,8 @@ export function useMoreClips({
           }
           if (stopped || !held.current.some((c) => c.videoId === clip.videoId)) continue;
           if (reading.kind === "keep") {
+            const now = held.current.find((c) => c.videoId === clip.videoId);
+            if (now && sameClip(now, reading.clip)) continue;
             put(held.current.map((c) => (c.videoId === clip.videoId ? reading.clip : c)));
             if (reading.clip.late && !clip.late) handlers.current.onLate(held.current.filter((c) => c.late).length);
             continue;
@@ -113,7 +115,7 @@ export function useMoreClips({
           drop(clip.videoId);
           if (reading.kind === "completed" && reading.progress.video) handlers.current.onCompleted(reading.progress.video);
           if (reading.kind === "failed") {
-            handlers.current.onFailed(reading.error, reading.progress && tryAgain(reading.progress));
+            handlers.current.onFailed(reading.error, reading.progress && tryAgain(reading.progress), clip.videoId);
           }
         }
       } catch {

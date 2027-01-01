@@ -150,7 +150,7 @@ import {
 import {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -214,6 +214,7 @@ import {
   subscribeChatHistoryUpdated,
 } from "./api/chat-api";
 import { subscribeChatImageToolSettled } from "./api/chat-image-tool-events";
+import { watchProjectApps } from "./api/project-apps";
 import {
   clearAutoOpenedArtifacts,
   useChatArtifactsStore,
@@ -284,6 +285,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { provideModelReload } from "./hooks/use-gpu-memory-notice";
 import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
@@ -445,6 +447,7 @@ import { ExportFormatItems } from "./components/export-format-items";
 import { useModelDisplayNamesVersion } from "./model-display-names";
 import { syncThreadScroll, trackThreadScroll } from "./thread-scroll-flag";
 import { lazyWithoutSuspense, preloadWhenIdle } from "@/lib/lazy-without-suspense";
+import { isImeKey } from "@/lib/ime-key";
 
 // Not lazy(): a Suspense reveal can be held up to 300 ms, delaying the pane's first open.
 const BrowserPanel = lazyWithoutSuspense(() =>
@@ -1592,6 +1595,9 @@ const LoraCompareContent = memo(function LoraCompareContent({
   const [loraThreadId, setLoraThreadId] = useState<string>();
   const [pairLoraModelId, setPairLoraModelId] = useState<string>();
   const [threadsSettled, setThreadsSettled] = useState(false);
+  const [listedPairId, setListedPairId] = useState<string>();
+  // A new pair's LoRA until a listing names it, so a reply started meanwhile cannot use another one.
+  const runLoraRef = useRef<string | undefined>(undefined);
   const [pairSaved, setPairSaved] = useState<boolean>();
   const [submittedPairId, setSubmittedPairId] = useState<string | null>(null);
   const markInitialHistoryReady = useCompareReloadReadiness(pairId);
@@ -1631,7 +1637,10 @@ const LoraCompareContent = memo(function LoraCompareContent({
         }
       })
       .finally(() => {
-        if (isActive) setThreadsSettled(true);
+        if (!isActive) return;
+        runLoraRef.current = undefined;
+        setThreadsSettled(true);
+        setListedPairId(pairId);
       });
     return () => {
       isActive = false;
@@ -1662,11 +1671,13 @@ const LoraCompareContent = memo(function LoraCompareContent({
   useEffect(
     () =>
       registerComparePaneRunPreparer(pairId, async () => {
-        if (!threadsSettled) throw new Error(translate("chatCompare.loadingHistory"));
+        // Only the first list: one side's finished run starts the next while the other side may be about to answer.
+        if (listedPairId !== pairId) throw new Error(translate("chatCompare.loadingHistory"));
         const store = useChatRuntimeStore.getState();
         const current = store.params.checkpoint;
+        const pairLora = pairLoraModelId ?? runLoraRef.current;
         if (
-          (pairLoraModelId && !modelIdsMatch(pairLoraModelId, current)) ||
+          (pairLora && !modelIdsMatch(pairLora, current)) ||
           checkpointCompareClass({
             checkpoint: current,
             isExternal: isExternalModelId(current),
@@ -1678,8 +1689,9 @@ const LoraCompareContent = memo(function LoraCompareContent({
         ) {
           throw new Error(translate("chatCompare.loadLoraBeforeRunning"));
         }
+        runLoraRef.current = current;
       }, true),
-    [pairId, pairLoraModelId, threadsSettled],
+    [pairId, pairLoraModelId, listedPairId],
   );
 
   return (
@@ -1698,6 +1710,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
             model1ThreadId={baseThreadId}
             model2ThreadId={loraThreadId}
             sendUnavailableReason={sendUnavailableReason}
+            historyLoading={!threadsSettled}
             requireStableCheckpoint={true}
           />
         ) : (
@@ -2144,6 +2157,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
             sendUnavailableReason={
               threadsSettled ? undefined : t("chatCompare.loadingHistory")
             }
+            historyLoading={!threadsSettled}
           />
         ) : (
           <></>
@@ -2775,11 +2789,7 @@ function ProjectLanding({
                               setRenameDraft(event.target.value)
                             }
                             onKeyDown={(event) => {
-                              if (
-                                event.nativeEvent.isComposing ||
-                                event.keyCode === 229
-                              )
-                                return;
+                              if (isImeKey(event.nativeEvent)) return;
                               if (event.key === "Enter") {
                                 event.preventDefault();
                                 skipRenameBlurRef.current = true;
@@ -3114,7 +3124,7 @@ function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
 ) {
-  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  const supported = providerSupportsPreserveThinking(provider?.providerType, modelId, provider);
   return {
     supportsPreserveThinking: supported,
     preserveThinking: resolvePreserveThinkingOnLoad({
@@ -3138,6 +3148,7 @@ export function ChatPage({
     (s) => s.showContextWindowUsage,
   );
   const navigate = useNavigate();
+  useEffect(watchProjectApps, []);
 
   const [editorPreviewOpen, setEditorPreviewOpen] = useState(false);
   const closeEditorPreview = useCallback(() => setEditorPreviewOpen(false), []);
@@ -4932,6 +4943,13 @@ export function ChatPage({
       handleCheckpointChange,
     ],
   );
+  useEffect(
+    () =>
+      provideModelReload(() =>
+        handleReloadActiveModel(currentRuntimePerModelConfig({ includeMaxSeqLength: true })),
+      ),
+    [handleReloadActiveModel],
+  );
   const handleLoadFailedModel = useCallback(
     (config: PerModelConfig, isDiffusion?: boolean) => {
       if (!failedModelLoad) return;
@@ -5327,7 +5345,6 @@ export function ChatPage({
         adoptOnly: true,
         stillWanted: wanted,
       });
-      // A copy loaded with other settings is not adopted, so the chat still has to leave a connected model.
       void Promise.resolve(adopted).then(() => {
         if (wanted()) leaveConnectedModelRef.current(target);
       });

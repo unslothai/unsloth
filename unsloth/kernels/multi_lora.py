@@ -28,6 +28,14 @@ from .utils import (
 )
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     import triton
     import triton.language as tl
     HAS_TRITON = True
@@ -1102,7 +1110,7 @@ def _grouped_supported(device: torch.device, dtype: torch.dtype) -> bool:
             if moe_grouped_fp16.triton_grouped_available(device):
                 return True
         return bool(moe_utils._grouped_mm_supported_on(device))
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise  # no verdict: the caller probes again later
     except Exception:  # noqa: BLE001
         return False
@@ -1303,7 +1311,7 @@ class MultiLoraExperts(nn.Module):
             reason = self._grouped_unsupported(hidden_states, args) or self._grouped_parity(
                 hidden_states, args, groups
             )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             # No verdict; handled after the except so the failed probe's tensors are freed first.
             out_of_memory = True
         except Exception as error:  # noqa: BLE001 - anything unexpected keeps the per-adapter path
@@ -1447,15 +1455,33 @@ class MultiLoraExperts(nn.Module):
             )
 
         recompute = moe_utils._moe_recompute_enabled(src, dtype = dtype)
-        y = moe_utils._base_grouped_mm(
-            x, offs_expert, provider, recompute, plan if recompute else None
-        )
         if name in self.adapters:
             adapter = self.adapters[name]
             first, second, scales = adapter.grouped_stacks(self.reversed_io, dtype)
             h = moe_utils._grouped_mm_with_backward_fix(x, first, offs_pair).contiguous()
             delta = moe_utils._grouped_mm_with_backward_fix(h, second, offs_pair)
-            y.addcmul_(delta, scales[pair_slots].unsqueeze(-1))
+            scales = scales[pair_slots].unsqueeze(-1)
+            # A small LoRA is rounded away when it is added to the finished product.
+            join = getattr(moe_utils, "base_mm_from_lora", None)
+            y = None
+            if join is not None:
+                y = join(
+                    x,
+                    offs_expert,
+                    provider,
+                    recompute,
+                    plan,
+                    lambda: delta.mul_(scales),
+                    src,
+                    delta.shape[1],
+                )
+            if y is not None:
+                return y
+        y = moe_utils._base_grouped_mm(
+            x, offs_expert, provider, recompute, plan if recompute else None
+        )
+        if name in self.adapters:
+            y.addcmul_(delta, scales)
         return y
 
     def _grouped(
@@ -1587,7 +1613,7 @@ class MultiLoraExperts(nn.Module):
             out_of_memory = False
             try:
                 return self._grouped(hidden_states, *args, _token_adapters(batch))
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 # Handled after the except so the failed pass's tensors are freed first.
                 out_of_memory = True
             if out_of_memory:

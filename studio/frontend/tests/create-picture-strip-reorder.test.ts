@@ -60,8 +60,9 @@ test("a strip tile dropped on an image picker hands over the gallery file id", (
   const hook = readSrc("hooks/use-strip-reorder.ts");
   assert.match(readSrc("features/create/picture-thumbs.tsx"), /"data-drag-id": version.id/);
   assert.match(hook, /dataset.dragId \?\? id/);
-  assert.match(hook, /setData\(GALLERY_ITEM_DRAG_TYPE, dragData\(source\)\)/);
-  assert.equal(hook.match(/!event\.dataTransfer\.types\.includes\(GALLERY_ITEM_DRAG_TYPE\)/g)?.length, 2);
+  assert.match(hook, /dragType = GALLERY_ITEM_DRAG_TYPE/);
+  assert.match(hook, /setData\(dragType, dragData\(source\)\)/);
+  assert.equal(hook.match(/!event\.dataTransfer\.types\.includes\(dragType\)/g)?.length, 2);
   assert.match(hook, /dragData = \(id\) => id/);
 });
 
@@ -72,6 +73,6 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
   assert.ok(!page.includes("setOlderVersion(selected)"));
   assert.match(
     page,
-    /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
+    /onReorder=\{\(\) => \{[\s\S]{0,200}if \(!stageUpload && selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,
   );
 });

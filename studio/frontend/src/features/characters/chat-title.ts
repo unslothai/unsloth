@@ -17,6 +17,17 @@ export function castNames(scene: ChatScene | null | undefined, characters: Recor
   return names.every((name): name is string => typeof name === "string") ? names : null;
 }
 
+export function awaitsTopicTitle(
+  title: string | undefined,
+  scene: ChatScene | null | undefined,
+  characters: Record<string, Character>,
+  autoTitle: boolean,
+): boolean {
+  const names = castNames(scene, characters);
+  if (!scene || !names?.length || title !== castTitle(names)) return false;
+  return autoTitle || (names.length === 1 && Boolean(characters[scene.cast[0].characterId].assistant));
+}
+
 export async function retitleForCast(threadId: string, before: string[] | null, after: string[] | null): Promise<void> {
   if (!before || !after) return;
   const previous = castTitle(before);

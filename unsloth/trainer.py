@@ -3,6 +3,7 @@
 
 import copy
 import copyreg
+import json
 import logging
 import math
 import os
@@ -10,7 +11,7 @@ import psutil
 import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Optional, List, Union
 from functools import partial, wraps
 
 import importlib
@@ -20,6 +21,8 @@ import trl
 from trl import SFTTrainer
 
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -84,6 +87,7 @@ from unsloth_zoo.training_utils import (
 from unsloth_zoo.vision_utils import (
     UnslothVisionDataCollator as _UnslothVisionDataCollatorBase,
 )
+from unsloth.models._config_reuse import config_for_trainer
 from unsloth.models.vision import check_dataset_for_missing_videos
 from unsloth_zoo.hf_utils import get_transformers_model_type
 from unsloth_zoo.utils import Version
@@ -378,15 +382,18 @@ def _collator_packing_conflict(
     return None
 
 
-def _unpacked_for_evaluation(trainer, collator):
+def _unpacked_for_evaluation(trainer):
     """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
-    unpacked = copy.copy(collator)
-    unpacked._padding_free = False
 
     def unpack(original):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
-            packed, trainer.data_collator = trainer.data_collator, unpacked
+            packed = trainer.data_collator
+            if not (isinstance(packed, UnslothVisionDataCollator) and packed.padding_free):
+                return original(*args, **kwargs)
+            # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
+            trainer.data_collator = unpacked = copy.copy(packed)
+            unpacked._padding_free = False
             try:
                 return original(*args, **kwargs)
             finally:
@@ -494,12 +501,13 @@ def _default_packing_batch(
     batch_size,
     grad_accum,
     drop_last = False,
+    max_batch = None,
 ):
     """(batch size, gradient accumulation) for `rows` packed rows holding `documents` documents that keeps the
     documents per optimizer step near batch_size x grad_accum, or None when even 1 x 1 packs too many.
 
-    Neither value grows, and the real (integer) optimizer steps per epoch drop by at most
-    `_DEFAULT_PACKING_MAX_FEWER_STEPS`."""
+    Neither value nor (with a lower `max_batch`) their product grows, and the real (integer) optimizer steps per
+    epoch drop by at most `_DEFAULT_PACKING_MAX_FEWER_STEPS`."""
     if documents <= 0 or rows <= 0 or batch_size < 1 or grad_accum < 1:
         return None
     unpacked = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
@@ -507,8 +515,11 @@ def _default_packing_batch(
         batch_size * grad_accum * rows / documents
     )  # packed rows per step at the unpacked docs per step
     best = None
-    for new_batch in range(1, batch_size + 1):
-        for new_accum in range(1, grad_accum + 1):
+    if max_batch is None:
+        max_batch = batch_size
+    max_accum = max(grad_accum, batch_size * grad_accum // max_batch)
+    for new_batch in range(1, max_batch + 1):
+        for new_accum in range(1, max_accum + 1):
             steps = _steps_per_epoch(rows, new_batch, new_accum, drop_last)
             if steps < 1 or unpacked > _DEFAULT_PACKING_MAX_FEWER_STEPS * steps:
                 continue
@@ -517,6 +528,16 @@ def _default_packing_batch(
             if best is None or key < best[0]:
                 best = (key, (new_batch, new_accum))
     return None if best is None else best[1]
+
+
+def _packed_documents(packed, documents):
+    """How many of `documents` the packed rows hold: those without a trained token were dropped."""
+    if "seq_lengths" not in (getattr(packed, "column_names", None) or ()):
+        return documents
+    import pyarrow.compute as pc
+
+    lengths = packed.select_columns("seq_lengths").with_format("arrow")[:]["seq_lengths"]
+    return min(documents, pc.sum(pc.list_value_length(lengths)).as_py() or documents)
 
 
 def _restore_default_packing_batch(config):
@@ -646,18 +667,30 @@ def _guard_default_packing_steps(trainer):
             batch_size = int(config.per_device_train_batch_size)
             grad_accum = int(config.gradient_accumulation_steps)
             drop_last = bool(getattr(config, "dataloader_drop_last", False))
+            kept = _packed_documents(packed, documents)
         except Exception:
             return packed
         chosen = _default_packing_batch(documents, rows, batch_size, grad_accum, drop_last)
+        if chosen is not None and kept < documents:
+            chosen = _default_packing_batch(
+                kept, rows, batch_size, grad_accum, drop_last, max_batch = chosen[0]
+            )
+        documents = kept
         unpacked_steps = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
         if chosen is None:
             packed_steps = _steps_per_epoch(rows, batch_size, grad_accum, drop_last)
+            if unpacked_steps > _DEFAULT_PACKING_MAX_FEWER_STEPS * packed_steps:
+                reason = (
+                    f"{documents} documents fit {rows} packed rows, so batch size {batch_size} x gradient "
+                    f"accumulation {grad_accum} would train {packed_steps} optimizer steps per epoch instead of "
+                    f"{unpacked_steps}"
+                )
+            else:
+                reason = f"only {documents} of {len(dataset)} documents have tokens to train on"
             # Restart __init__: the generated trainer caps pre-tokenized rows at max_length only when not packing.
             raise _DefaultPackingSkipped(
-                f"Unsloth: Default packing skipped: {documents} documents fit {rows} packed rows, so batch size "
-                f"{batch_size} x gradient accumulation {grad_accum} would train {packed_steps} optimizer steps "
-                f"per epoch instead of {unpacked_steps}. Training unpacked; set packing = True in SFTConfig to "
-                f"pack anyway."
+                f"Unsloth: Default packing skipped: {reason}. Training unpacked; set packing = True in SFTConfig "
+                f"to pack anyway."
             )
         new_batch, new_accum = chosen
         if (new_batch, new_accum) != (batch_size, grad_accum):
@@ -1414,7 +1447,13 @@ _LORAPLUS_WITH_Q_GALORE = (
 )
 
 
+@dataclass(init = False, repr = False, eq = False, **_KW_ONLY)
 class UnslothTrainingArguments(TrainingArguments):
+    # The SFTConfig captured at import can predate the patched TRL config.
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+    q_galore_config: Optional[Union[dict, str]] = None
+
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
 
@@ -1435,6 +1474,11 @@ class UnslothTrainingArguments(TrainingArguments):
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
         if kwargs.get("max_steps", -1) is None:
             kwargs["max_steps"] = -1
+        # From to_dict() or a HfArgumentParser flag.
+        if isinstance(q_galore_config, str):
+            q_galore_config = json.loads(q_galore_config)
+        if isinstance(q_galore_config, dict):
+            q_galore_config = QGaloreConfig(**q_galore_config)
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
@@ -1507,6 +1551,14 @@ class UnslothTrainingArguments(TrainingArguments):
                 'Set `eval_strategy = "steps"` to evaluate every `eval_steps` steps.',
                 stacklevel = 2,
             )
+
+    def to_dict(self):
+        # Loggers write this as JSON; left out when unset, as other trainers' configs report an unknown key.
+        values = super().to_dict()
+        config = values.pop("q_galore_config", None)
+        if config is not None:
+            values["q_galore_config"] = dataclasses.asdict(config)
+        return values
 
 
 def _embedding_weight_ids(model):
@@ -1756,6 +1808,7 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        _check_loraplus_ratio(loraplus_lr_ratio)
         # Pipeline parallel: this stage's parameters only; models/pp_env.py checked the whole model at init.
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
         if (
@@ -2141,6 +2194,12 @@ def _backwards_compatible_trainer(trainer_class, config_class):
             additional_config_kwargs.update(migrated)
             trainer_kwargs.update(unroutable)
 
+            # Moved fields may be set on an existing config without running its constructor.
+            ratio = additional_config_kwargs.get("loraplus_lr_ratio")
+            if ratio is not None and not ratio > 0:
+                raise ValueError(
+                    f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
+                )
             config_dict.update(additional_config_kwargs)
 
             # Reinitialising TrainingArguments would re-trigger the mutually-exclusive param checks.
@@ -2154,7 +2213,9 @@ def _backwards_compatible_trainer(trainer_class, config_class):
                 config = config_class(**{**dict_args, **additional_config_kwargs})
             else:
                 # Every trl config subclasses TrainingArguments: set moved values on the caller's config.
-                config = training_args
+                config = config_for_trainer(
+                    training_args, trainer_kwargs.get("model", args[0] if args else None)
+                )
                 for key, value in additional_config_kwargs.items():
                     if key in config_fields or key in moved_params or key in migrated:
                         setattr(config, key, value)
@@ -2211,13 +2272,15 @@ def _patch_sft_trainer_auto_packing(trl_module):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
-        config_arg = None
-        if len(args) >= 2:
-            config_arg = args[1]
-        else:
-            config_arg = kwargs.get("args")
         # Set by a restart after default packing was skipped or refused: build this trainer unpacked.
         default_packing_off = self.__dict__.pop("_unsloth_default_packing_off", False)
+        config_arg = args[1] if len(args) >= 2 else kwargs.get("args")
+        if not default_packing_off:
+            config_arg = config_for_trainer(config_arg, args[0] if args else kwargs.get("model"))
+            if len(args) >= 2:
+                args = (args[0], config_arg, *args[2:])
+            elif config_arg is not None:
+                kwargs["args"] = config_arg
         if config_arg is not None:
             _restore_default_packing_batch(config_arg)
         # A config reused for another trainer decides again, unless the user changed packing since.
@@ -2793,7 +2856,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     f"Unsloth: UnslothVisionDataCollator(padding_free=True) ignored ({reason})."
                 )
             else:
-                _unpacked_for_evaluation(self, collator)
+                _unpacked_for_evaluation(self)
 
         if (
             packed_rows == "text_prepended"

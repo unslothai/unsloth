@@ -17,6 +17,7 @@ import importlib.metadata
 import importlib.util
 import json
 import locale
+import logging
 import os
 import platform
 import re
@@ -39,6 +40,10 @@ for _dir in (_BACKEND_DIR, _STUDIO_DIR):
         sys.path.insert(1, str(_dir))
 
 import install_manifest  # noqa: E402
+
+# Its import lets Windows and macOS check certificates; an unreadable store must not stop the install.
+with contextlib.suppress(Exception):
+    import prebuilt_core  # noqa: F401
 
 try:
     import nvidia_probe as _nvidia_probe  # noqa: E402
@@ -636,14 +641,46 @@ def _write_space_free_override(text: str) -> tuple[str, str | None]:
     return "", None
 
 
+def _own_triton_override() -> "list[str]":
+    """torch for ROCm and XPU brings triton under a name of its own, so PyPI's, which unsloth asks for, would only be
+    downloaded for _ensure_xpu_triton to swap it back. Twin of install.sh's _build_unsloth_torch_overrides."""
+    if not IS_LINUX:
+        return []
+    try:
+        rows = importlib.metadata.requires("torch") or []
+    except importlib.metadata.PackageNotFoundError:
+        return []
+    names = {re.match(r"[A-Za-z0-9._-]*", row)[0].lower() for row in rows} - {"triton"}
+    if any("triton" in name and _installed_distribution_version(name) for name in names):
+        return ["triton; sys_platform == 'never'"]
+    return []
+
+
+_PYPI_TRITON_LEFT_OUT = False
+
+
+def _restore_pypi_triton() -> None:
+    """The core update left it out for a torch that this pass then replaced, as after a move to an NVIDIA card."""
+    if (
+        not _PYPI_TRITON_LEFT_OUT
+        or _own_triton_override()
+        or _installed_distribution_version("triton")
+    ):
+        return
+    rows = importlib.metadata.requires("torch") or []
+    spec = next(
+        (row.partition(";")[0].strip() for row in rows if re.match(r"triton\b", row)), "triton"
+    )
+    pip_install("Installing triton", "--no-cache-dir", "--no-deps", spec)
+
+
 class _FreezeNewTorchForCoreUpdate:
     def __enter__(self):
         self._path = None
         self._previous = os.environ.get("UV_OVERRIDE")
         release = _resident_torch_release()
-        if release is None:
-            return self
-        if not (
+        pins: list[str] = []
+        if release is not None and (
             (
                 (
                     sys.platform.startswith("linux")
@@ -653,12 +690,12 @@ class _FreezeNewTorchForCoreUpdate:
             )
             or (sys.platform == "darwin" and platform.machine() == "arm64")
         ):
-            return self
-        pins = _resident_torch_trio_pins()
-        if not pins:
+            pins = _resident_torch_trio_pins()
+        own_triton = _own_triton_override()
+        lines = pins + own_triton
+        if not lines:
             return self
         # uv stacks overrides: merge inherited files without their trio entries.
-        lines = list(pins)
         for inherited in (self._previous or "").split():
             try:
                 text = Path(inherited).read_text(encoding = "utf-8")
@@ -666,7 +703,7 @@ class _FreezeNewTorchForCoreUpdate:
                 continue
             base = Path(inherited).parent
             for line in text.splitlines():
-                if _TORCH_TRIO_LINE.match(line):
+                if pins and _TORCH_TRIO_LINE.match(line):
                     continue
                 include = _OVERRIDE_INCLUDE.match(line)
                 if include and "://" not in include[2] and not os.path.isabs(include[2]):
@@ -675,7 +712,7 @@ class _FreezeNewTorchForCoreUpdate:
         name, safe = _write_space_free_override("\n".join(lines) + "\n")
         if safe is None:
             # uv splits UV_OVERRIDE on whitespace; spaced paths abort on Linux, keeping torch.
-            if sys.platform == "win32":
+            if sys.platform == "win32" or not pins:
                 return self
             _step(
                 "error",
@@ -685,8 +722,9 @@ class _FreezeNewTorchForCoreUpdate:
             raise SystemExit(1)
         self._path = Path(name)
         os.environ["UV_OVERRIDE"] = safe
-        global _TORCH_FREEZE_ACTIVE
-        _TORCH_FREEZE_ACTIVE = True
+        global _TORCH_FREEZE_ACTIVE, _PYPI_TRITON_LEFT_OUT
+        _TORCH_FREEZE_ACTIVE = bool(pins)
+        _PYPI_TRITON_LEFT_OUT = bool(own_triton)
         return self
 
     def __exit__(self, *exc):
@@ -1200,6 +1238,7 @@ def _torchcodec_blocker() -> "str | None":
 
 _TORCH_RUNTIME_PROBE: "tuple[bool, bool, str | None, str, str] | None" = None
 _TORCH_RUNTIME_XPU: str = ""
+_TORCH_RUNTIME_XPU_CARD: str = ""
 
 _TORCH_PROBE_MARKER = "UNSLOTH_TORCH_PROBE|"
 
@@ -1241,7 +1280,9 @@ def _torch_version_py_value(name: str) -> str:
     return match.group(1) if match else ""
 
 
-def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
+def _probe_torch_runtime(
+    *, ask_xpu_card: bool = False
+) -> "tuple[bool, bool, str | None, str, str]":
     """Classify the venv's torch with ONE `import torch` subprocess per install run.
 
     Returns ``(ran, importable, version, hip, cuda)``:
@@ -1267,9 +1308,10 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
 
     A policy refusal is retried in a new process; if it stays refused, the wheel is not broken, so no reinstall.
     """
-    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU
+    global _TORCH_RUNTIME_PROBE, _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD
     if _TORCH_RUNTIME_PROBE is not None:
         return _TORCH_RUNTIME_PROBE
+    card = "str(torch.xpu.is_available()) if x else ''" if ask_xpu_card else "''"
     try:
         for attempt in range(_TORCH_PROBE_REFUSED_ATTEMPTS):
             if attempt:
@@ -1286,7 +1328,8 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
                         "h = getattr(_v, 'hip', '') or ''; "
                         "c = getattr(_v, 'cuda', '') or ''; "
                         "x = getattr(_v, 'xpu', '') or ''; "
-                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x)))"
+                        f"d = {card}; "
+                        f"print('{_TORCH_PROBE_MARKER}' + '|'.join((v, h, c, x, d)))"
                     ),
                 ],
                 stdout = subprocess.PIPE,
@@ -1326,7 +1369,7 @@ def _probe_torch_runtime() -> "tuple[bool, bool, str | None, str, str]":
     if _marked:
         _fields = _marked[-1][len(_TORCH_PROBE_MARKER) :].split("|")
         version, hip, cuda = (_fields + ["", "", ""])[:3]
-        _TORCH_RUNTIME_XPU = (_fields + ["", "", "", ""])[3]
+        _TORCH_RUNTIME_XPU, _TORCH_RUNTIME_XPU_CARD = (_fields + [""] * 5)[3:5]
     _TORCH_RUNTIME_PROBE = (True, probe.returncode == 0, version, hip, cuda)
     return _TORCH_RUNTIME_PROBE
 
@@ -3723,6 +3766,10 @@ def _intel_xpu_auto_route_holds() -> bool:
         or os.environ.get("UNSLOTH_ROCM_GFX_ARCH")
     ):
         return False
+    return _intel_xpu_listed_alone()
+
+
+def _intel_xpu_listed_alone() -> bool:
     intel = False
     try:
         devices = sorted(Path(_PCI_DEVICES_ROOT).iterdir())
@@ -3747,9 +3794,168 @@ def _intel_xpu_auto_route_holds() -> bool:
     return intel
 
 
+def _record_torch_choice(tag: str, pinned: bool) -> None:
+    global _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED
+    _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = tag, pinned
+
+
+def _unchosen_cpu_torch_on_intel_xpu(probe_only: bool) -> bool:
+    if (
+        _explicit_torch_index_family() is not None
+        or _TORCH_BACKEND
+        or _RECORDED_TORCH_TAG not in (None, "cpu")
+        or _deliberate_cpu_torch()
+        or platform.machine().lower() not in ("x86_64", "amd64")
+        or _is_wsl()
+    ):
+        return False
+    opted_out = os.environ.get("UNSLOTH_DISABLE_XPU_AUTO", "0") == "1"
+    if not (_intel_xpu_listed_alone() if opted_out else _intel_xpu_auto_route_holds()):
+        return False
+    if _has_usable_nvidia_gpu() or _has_rocm_gpu():
+        return False
+    _ran, _importable, _version, _hip, _cuda = _probe_torch_runtime()
+    if not (_ran and _importable and _version):
+        return False
+    label = _version.lower()
+    if _is_gpu_torch_label(label) or _hip or _cuda or _TORCH_RUNTIME_XPU:
+        if "+xpu" in label and not opted_out and not probe_only:
+            _record_torch_choice("xpu", False)
+        return False
+    if opted_out:
+        if not probe_only:
+            _record_torch_choice("cpu", True)
+        return False
+    if _xpu_move_was_tried():
+        return False
+    # Only a released build can be put back if the move fails.
+    return re.fullmatch(r"\d+\.\d+\.\d+\+cpu", label) is not None
+
+
+_XPU_TORCH_DISK_BYTES = 8 * 1024**3
+_XPU_MOVE_TRIED_KEY = "xpu_move_tried"
+_XPU_MOVE_DECLINED = False
+
+
+def _xpu_move_version() -> str:
+    return _installed_distribution_version(os.environ.get("STUDIO_PACKAGE_NAME", "unsloth")) or ""
+
+
+def _xpu_move_was_tried() -> bool:
+    return _XPU_MOVE_DECLINED or bool(_XPU_MOVE_TRIED) and _XPU_MOVE_TRIED == _xpu_move_version()
+
+
+def _keep_cpu_torch(why: str, *, tried: bool = False) -> None:
+    global _XPU_MOVE_DECLINED, _XPU_MOVE_TRIED
+    _XPU_MOVE_DECLINED = True
+    if tried:
+        _XPU_MOVE_TRIED = _xpu_move_version()
+        why += "; the next Unsloth version tries again, and Repair installation does it now"
+    _safe_print(f"   this Intel GPU keeps the CPU build of PyTorch: {why}")
+
+
+def _disk_short_for_xpu_torch() -> str:
+    folders = [sys.prefix]
+    if not USE_UV or _uv_env_flag("UV_NO_CACHE"):
+        folders.append(tempfile.gettempdir())
+    else:
+        cache = os.environ.get("UV_CACHE_DIR") or os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "uv"
+        )
+        folders.append(cache)
+    for folder in folders:
+        path = Path(folder).absolute()
+        while not path.exists() and path != path.parent:
+            path = path.parent
+        try:
+            if shutil.disk_usage(path).free < _XPU_TORCH_DISK_BYTES:
+                return str(path)
+        except OSError:
+            continue
+    return ""
+
+
+def _torch_trio_versions() -> dict[str, str]:
+    importlib.invalidate_caches()
+    found = {n: _installed_distribution_version(n) for n in ("torch", "torchvision", "torchaudio")}
+    return {name: version for name, version in found.items() if version}
+
+
+def _move_cpu_torch_to_xpu() -> None:
+    pin = _pytorch_whl_leaf_url("xpu")
+    if pin is None:
+        return _keep_cpu_torch("this mirror has no XPU index")
+    if _uv_is_offline():
+        return _keep_cpu_torch("UV_OFFLINE is set, so the XPU build waits for an online update")
+    short = _disk_short_for_xpu_torch()
+    if short:
+        return _keep_cpu_torch(
+            f"the XPU build needs 8 GB of free disk space at {short}", tried = True
+        )
+    _safe_print(
+        f"   this Intel GPU can train and run models with XPU PyTorch, but the CPU build is "
+        f"installed -- replacing it from {_strip_index_url_credentials(pin)} (2.4 GB download, "
+        f"about 7 GB on disk; set UNSLOTH_DISABLE_XPU_AUTO=1 to keep the CPU build)"
+    )
+    before = _torch_trio_versions()
+    with _install_heartbeat("XPU PyTorch"):
+        installed = pip_install_try(
+            "XPU torch repair",
+            "--force-reinstall",
+            "--no-cache-dir",
+            *_XPU_TORCH_PKG_SPEC,
+            "--index-url",
+            pin,
+            constrain = False,
+        )
+    _invalidate_torch_runtime_probe()
+    ran, importable, version, _hip, _cuda = _probe_torch_runtime(ask_xpu_card = True)
+    works = bool(ran and importable and version)
+    if installed and works and "+xpu" in version.lower():
+        _record_torch_choice("xpu", False)
+        if _TORCH_RUNTIME_XPU_CARD == "False":
+            _safe_print(
+                "   XPU PyTorch is installed but finds no Intel GPU, so training stays off: Intel's "
+                "compute driver (Level Zero) is missing or too old. Install intel-compute-runtime "
+                "and oneapi-level-zero on Fedora, or libze-intel-gpu1 and libze1 on Ubuntu 24.04 "
+                "and newer, then restart Unsloth"
+            )
+        return
+    if not works or _torch_trio_versions() != before:
+        _restore_cpu_torch(before)
+    _keep_cpu_torch(
+        "the XPU build does not load here"
+        if installed
+        else "the XPU build could not be installed (UNSLOTH_VERBOSE=1 shows why)",
+        tried = True,
+    )
+
+
+def _restore_cpu_torch(versions: dict[str, str]) -> None:
+    left = _torch_trio_versions()
+    for name in versions:
+        # A copy cut off by a full disk has no metadata, so uv would leave its files and need their space.
+        if name not in left:
+            shutil.rmtree(Path(sysconfig.get_path("platlib")) / name, ignore_errors = True)
+    pip_install(
+        "CPU torch restore",
+        "--force-reinstall",
+        "--no-cache-dir",
+        *(f"{name}=={version.partition('+')[0]}" for name, version in versions.items()),
+        "--index-url",
+        _pytorch_whl_leaf_url("cpu") or "",
+        constrain = False,
+    )
+
+
 def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
     """Windows is setup.ps1's. False: mirror lacks XPU index, abort. probe_only installs nothing."""
     if NO_TORCH or IS_MACOS or IS_WINDOWS:
+        return
+    if _unchosen_cpu_torch_on_intel_xpu(probe_only):
+        if probe_only:
+            return _pytorch_whl_leaf_url("xpu") is not None
+        _move_cpu_torch_to_xpu()
         return
     pin = _explicit_xpu_torch_index_url()
     _source = "an explicit XPU index is pinned"
@@ -3806,14 +4012,11 @@ def _ensure_xpu_torch(probe_only: bool = False) -> "bool | None":
         f"   {_why} but {_source} -- reinstalling XPU torch from "
         f"{_strip_index_url_credentials(pin)}"
     )
-    _torch_pkg, _vision_pkg, _audio_pkg = _XPU_TORCH_PKG_SPEC
     pip_install(
         "XPU torch repair",
         "--force-reinstall",
         "--no-cache-dir",
-        _torch_pkg,
-        _vision_pkg,
-        _audio_pkg,
+        *_XPU_TORCH_PKG_SPEC,
         "--index-url",
         pin,
         constrain = False,
@@ -5541,6 +5744,14 @@ _KEEPING_RECORDED_ROCM_TORCH = (
     "   keeping ROCm torch (UNSLOTH_FORCE_ROCM_TORCH=1 from an earlier run; =0 to switch back)"
 )
 _RECORDED_TORCH_TAG_PINNED = install_manifest.recorded_torch_flavor_was_pinned()
+_XPU_MOVE_TRIED = (install_manifest.read_manifest() or {}).get(_XPU_MOVE_TRIED_KEY)
+# The pass that this file finishes deleted the manifest before it replaced the installer.
+_RERUN_KEPT_CPU_ENV = "UNSLOTH_INSTALLER_KEPT_CPU_TORCH"
+_RERUN_XPU_TRIED_ENV = "UNSLOTH_INSTALLER_XPU_MOVE_TRIED"
+if install_manifest.read_manifest() is None:
+    _XPU_MOVE_TRIED = os.environ.get(_RERUN_XPU_TRIED_ENV) or None
+    if os.environ.get(_RERUN_KEPT_CPU_ENV) == "1":
+        _RECORDED_TORCH_TAG, _RECORDED_TORCH_TAG_PINNED = "cpu", True
 
 # Set by install.sh; empty (standalone `studio update`) re-detects.
 _TORCH_BACKEND: str = os.environ.get("UNSLOTH_TORCH_BACKEND", "").lower()
@@ -6767,101 +6978,168 @@ def _int8_gemm_install_disabled() -> bool:
     )
 
 
-def _ensure_int8_gemm() -> None:
-    if _int8_gemm_install_disabled() or NO_TORCH or IS_MACOS:
+_WHEEL_LOOK_AGAIN_SECONDS = 5
+
+
+def _wheel_is_published(wheel_url: str, look_again: bool = True) -> "bool | None":
+    """None: still no answer, so the caller tries the download itself."""
+    logger = logging.getLogger("backend.utils.wheel_utils")
+    was_disabled, logger.disabled = logger.disabled, not VERBOSE
+    try:
+        found = url_exists(wheel_url)
+        if found is None and look_again and not _uv_is_offline():
+            time.sleep(_WHEEL_LOOK_AGAIN_SECONDS)
+            found = url_exists(wheel_url)
+        return found
+    finally:
+        logger.disabled = was_disabled
+
+
+def _download_retries(answered: "bool | None"):
+    """After no answer, retries behind a firewall that drops GitHub cost minutes per wheel."""
+    names = () if answered else ("UV_HTTP_RETRIES", "PIP_RETRIES")
+    return _temporary_environ({name: "0" for name in names if name not in os.environ})
+
+
+def _install_optional_wheel(
+    wheel_url: str, distribution: str, version: str, *, name: str, without: str, updating: bool
+) -> None:
+    found = _wheel_is_published(wheel_url, look_again = not updating)
+    if found is False:
         return
-    if not int8_gemm_platform_supported():
-        return
-    if _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION:
-        return
-    # Bounded: a wedged Windows driver must not hang setup.
-    env = probe_torch_wheel_env(
-        timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
-        include_windows = True,
-    )
-    wheel_url = int8_gemm_wheel_url(env)
-    if not wheel_url or not url_exists(wheel_url):
-        return
-    _count_install_action()
-    with _install_heartbeat("int8 GEMM"):
-        outcome = install_prebuilt(
-            wheel_url,
-            install = install_wheel,
-            verify = lambda: _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION,
-            on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                f"Installing the prebuilt int8 GEMM wheel with {installer}",
-                wheel_result,
-            ),
-            use_uv = USE_UV,
-            uv_needs_system = UV_NEEDS_SYSTEM,
-            reinstall = _installed_distribution_version(I8GEMM_DISTRIBUTION) is not None,
-        )
+    outcome = "failed"
+    retry = "`unsloth studio update` tries again."
+    # An update takes one short look; only the full pass downloads without an answer.
+    if found or not updating:
+        if updating:
+            retry = f"{_FULL_DEPS_ENV}=1 tries again."
+
+        def _on_failed(installer: str, result: "subprocess.CompletedProcess[str]") -> None:
+            if found or VERBOSE:
+                _print_optional_install_failure(f"Installing the {name} with {installer}", result)
+
+        _count_install_action()
+        with _install_heartbeat(name), _download_retries(found):
+            outcome = install_prebuilt(
+                wheel_url,
+                install = install_wheel,
+                verify = lambda: _installed_distribution_version(distribution) == version,
+                on_failed = _on_failed,
+                use_uv = USE_UV,
+                uv_needs_system = UV_NEEDS_SYSTEM,
+                reinstall = _installed_distribution_version(distribution) is not None,
+            )
     if outcome != "installed":
-        _step(
-            "warning",
-            "Continuing without the prebuilt int8 GEMM (diffusion INT8 keeps Triton / cuBLAS)",
-            _warn,
+        _step("warning", f"Continuing without the {name}: {without}. {retry}", _warn)
+
+
+def _int8_gemm_missing() -> bool:
+    return not (
+        _int8_gemm_install_disabled()
+        or NO_TORCH
+        or IS_MACOS
+        or not int8_gemm_platform_supported()
+        or _installed_distribution_version(I8GEMM_DISTRIBUTION) == I8GEMM_VERSION
+    )
+
+
+def _int8_gemm_url_on_disk() -> "str | None":
+    """Read from version.py: importing torch would add seconds to every update."""
+    return int8_gemm_wheel_url(
+        {
+            "platform_tag": wheel_platform_tag() or "",
+            "cuda_major": _torch_version_py_value("cuda").split(".", 1)[0],
+            "hip_version": _torch_version_py_value("hip"),
+        }
+    )
+
+
+def _ensure_int8_gemm(updating: bool = False) -> None:
+    if not _int8_gemm_missing():
+        return
+    if updating:
+        wheel_url = _int8_gemm_url_on_disk()
+    else:
+        # Bounded: a wedged Windows driver must not hang setup.
+        wheel_url = int8_gemm_wheel_url(
+            probe_torch_wheel_env(
+                timeout = _FLASH_ATTN_IMPORT_PROBE_TIMEOUT if IS_WINDOWS else None,
+                include_windows = True,
+            )
+        )
+    if wheel_url:
+        _install_optional_wheel(
+            wheel_url,
+            I8GEMM_DISTRIBUTION,
+            I8GEMM_VERSION,
+            name = "prebuilt INT8 kernels",
+            without = "INT8 images and video can be slower",
+            updating = updating,
         )
 
 
-def _ensure_triton_helper() -> None:
-    if not IS_WINDOWS or NO_TORCH or _installed_distribution_version("triton-windows") is None:
-        return
-    installed = _installed_distribution_version(TRITON_HELPER_DISTRIBUTION)
-    if installed == TRITON_HELPER_VERSION:
+def _triton_helper_missing() -> bool:
+    return (
+        IS_WINDOWS
+        and not NO_TORCH
+        and _installed_distribution_version("triton-windows") is not None
+        and _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) != TRITON_HELPER_VERSION
+    )
+
+
+def _ensure_triton_helper(updating: bool = False) -> None:
+    if not _triton_helper_missing():
         return
     wheel_url = triton_helper_wheel_url()
-    if not wheel_url or not url_exists(wheel_url):
-        return
-    _count_install_action()
-    outcome = install_prebuilt(
-        wheel_url,
-        install = install_wheel,
-        verify = lambda: (
-            _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
-        ),
-        on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-            f"Installing the signed Triton helper with {installer}",
-            wheel_result,
-        ),
-        use_uv = USE_UV,
-        uv_needs_system = UV_NEEDS_SYSTEM,
-        reinstall = installed is not None,
-    )
-    if outcome != "installed":
-        _step(
-            "warning",
-            "Continuing without the signed Triton helper (Triton compiles its own)",
-            _warn,
+    if wheel_url:
+        _install_optional_wheel(
+            wheel_url,
+            TRITON_HELPER_DISTRIBUTION,
+            TRITON_HELPER_VERSION,
+            name = "signed Triton helper",
+            without = "Triton compiles its own",
+            updating = updating,
         )
 
 
-_TRITON_HELPER_TRIED_KEY = "triton_helper_tried"
-
-
-def _add_missing_triton_helper() -> None:
-    """Tried once per version: the wheel may not fit this PC."""
+def _add_missing_wheels() -> None:
+    """Each is tried once per version: the wheel may not fit this PC."""
     global USE_UV
-    if (
-        not IS_WINDOWS
-        or NO_TORCH
-        or _uv_is_offline()
-        or _installed_distribution_version("triton-windows") is None
-        or _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION
+    if NO_TORCH or _uv_is_offline():
+        return
+    for label, name, key, version, missing, ensure in (
+        (
+            "int8",
+            "prebuilt kernels",
+            "int8_gemm_tried",
+            I8GEMM_VERSION,
+            lambda: _int8_gemm_missing() and _int8_gemm_url_on_disk() is not None,
+            _ensure_int8_gemm,
+        ),
+        (
+            "triton",
+            "signed helper",
+            "triton_helper_tried",
+            TRITON_HELPER_VERSION,
+            _triton_helper_missing,
+            _ensure_triton_helper,
+        ),
     ):
-        return
-    if (install_manifest.read_manifest() or {}).get(_TRITON_HELPER_TRIED_KEY):
-        _step("triton", f"signed helper not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
-        return
-    with install_manifest.pass_lock() as uncontended:
-        if not uncontended:
-            return
-        USE_UV = _bootstrap_uv()
-        _ensure_triton_helper()
-        if _INSTALL_ACTIONS:  # 0: the download was unreachable, not tried
-            install_manifest.update_manifest(**{_TRITON_HELPER_TRIED_KEY: TRITON_HELPER_VERSION})
-    if _installed_distribution_version(TRITON_HELPER_DISTRIBUTION) == TRITON_HELPER_VERSION:
-        _step("triton", "signed helper installed")
+        if not missing():
+            continue
+        if (install_manifest.read_manifest() or {}).get(key) == version:
+            _step(label, f"{name} not installed ({_FULL_DEPS_ENV}=1 tries again)", _dim)
+            continue
+        with install_manifest.pass_lock() as uncontended:
+            if not uncontended:
+                return
+            USE_UV = _bootstrap_uv()
+            before = _INSTALL_ACTIONS
+            ensure(updating = True)
+            if _INSTALL_ACTIONS > before:  # else the download was unreachable, not tried
+                install_manifest.update_manifest(**{key: version})
+        if not missing():
+            _step(label, f"{name} installed")
 
 
 def _flash_attn_gpu_below_floor() -> bool:
@@ -6928,18 +7206,22 @@ def _ensure_flash_attn() -> None:
         if stale:
             _remove_stale_flash_attn()
         return
-    wheel_available = url_exists(wheel_url) if wheel_url else False
-    if wheel_available:
+    wheel_available = _wheel_is_published(wheel_url) if wheel_url else False
+    if wheel_available is not False:
+
+        def _on_failed(installer: str, result: "subprocess.CompletedProcess[str]") -> None:
+            if wheel_available or VERBOSE:
+                _print_optional_install_failure(
+                    f"Installing flash-attn prebuilt wheel with {installer}", result
+                )
+
         _count_install_action()
-        with _install_heartbeat("flash-attn"):
+        with _install_heartbeat("flash-attn"), _download_retries(wheel_available):
             outcome = install_prebuilt(
                 wheel_url,
                 install = install_wheel,
                 verify = _flash_attn_importable,
-                on_failed = lambda installer, wheel_result: _print_optional_install_failure(
-                    f"Installing flash-attn prebuilt wheel with {installer}",
-                    wheel_result,
-                ),
+                on_failed = _on_failed,
                 use_uv = USE_UV,
                 uv_needs_system = UV_NEEDS_SYSTEM,
                 reinstall = stale,
@@ -6963,7 +7245,14 @@ def _ensure_flash_attn() -> None:
                 )
         elif stale:
             _remove_stale_flash_attn()
-        _step("warning", "Continuing without flash-attn", _warn)
+        _step(
+            "warning",
+            "Continuing without flash-attn"
+            if wheel_available or outcome == "rejected"
+            else "The flash-attn prebuilt wheel could not be downloaded; continuing without it. "
+            f"{_FULL_DEPS_ENV}=1 tries again.",
+            _warn,
+        )
         return
 
     if wheel_url is None:
@@ -6971,12 +7260,6 @@ def _ensure_flash_attn() -> None:
             _note("no flash-attn prebuilt wheel for this torch build; skipped")
         else:
             _step("warning", "No compatible flash-attn prebuilt wheel found", _warn)
-    elif wheel_available is None:
-        _step(
-            "warning",
-            "Could not check the flash-attn prebuilt wheel; skipped it",
-            _warn,
-        )
     else:
         _step("warning", "No published flash-attn prebuilt wheel found", _warn)
     if stale:
@@ -7376,6 +7659,50 @@ def _effective_constraints() -> "tuple[Path, list[Path]]":
                 path = rewritten
                 temps.append(rewritten)
     return path, temps
+
+
+def _triton_windows_range(torch_version: str, win_arm64: bool) -> "str | None":
+    """The triton-windows that setup.ps1 pairs with this torch (Get-TritonWindowsSpec, Get-TritonWindowsRocmSpec)."""
+    found = re.match(r"2\.(\d+)\.(\d+).*?\+(cu|rocm)", torch_version)
+    if not found:
+        return None
+    minor, patch, family = int(found[1]), int(found[2]), found[3]
+    if family == "rocm":
+        return ">=3.8,<3.9" if minor in (11, 12) else None
+    ranges = {12: (7, 8), 13: (7, 8), 14: (8, 9), 15: (9, 10), 16: (9, 10)}
+    if win_arm64:
+        low, high = ranges.get(minor, (0, 0))
+        if low < 8:
+            return ">=3.8.0.post28"
+        return f">={'3.8.0.post28' if low == 8 else f'3.{low}'},<3.{high}"
+    if minor not in ranges:
+        return "<3.7"
+    if (minor, patch) == (12, 0):
+        return ">=3.7,<3.7.1"
+    return ">=3.{},<3.{}".format(*ranges[minor])
+
+
+def _write_installer_constraints(target: str) -> None:
+    """For install.sh and install.ps1's own resolve. The core pair is fixed, or uv could take an older one."""
+    constraints, temps = _effective_constraints()
+    try:
+        text = [constraints.read_text(encoding = "utf-8")]
+        for name in ("extras.txt", "extras-no-deps.txt", "studio.txt", "diffusers-pin.txt"):
+            req = REQ_ROOT / name
+            rewritten = _datasets_pin_for_torchvision(req)
+            if rewritten is not None:
+                temps.append(rewritten)
+            text.append((rewritten or req).read_text(encoding = "utf-8"))
+    finally:
+        for temp in temps:
+            temp.unlink(missing_ok = True)
+    text += [f"{name}=={importlib.metadata.version(name)}" for name in ("unsloth", "unsloth-zoo")]
+    if IS_WINDOWS:
+        torch_version = _installed_distribution_version("torch") or ""
+        triton = _triton_windows_range(torch_version, _is_win_arm64_interpreter())
+        if triton:
+            text.append(f"triton-windows{triton}")
+    Path(target).write_text("\n".join(text) + "\n", encoding = "utf-8")
 
 
 def _ensure_datasets_tolerates_torchvision() -> None:
@@ -8690,6 +9017,43 @@ def _no_torch_pair(
         cap = [f"unsloth<{version}"]
 
 
+def _read_newest_unsloth() -> "str | None":
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps"]
+    argv += ["--resolution", "highest", "--no-header", "--no-annotate", "--quiet"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "probe.txt"
+            result = subprocess.run(
+                [*argv, "--output-file", str(out), "-"],
+                input = "unsloth\nunsloth-zoo\n",
+                env = {**os.environ, "UV_HTTP_RETRIES": "1"},
+                stdout = subprocess.DEVNULL,
+                stderr = subprocess.DEVNULL,
+                text = True,
+                timeout = 8,
+                **_windows_hidden_subprocess_kwargs(),
+            )
+            if result.returncode != 0:
+                return None
+            found = re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", out.read_text("utf-8"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found.group(1) if found else None
+
+
+def _warn_if_unsloth_stayed_behind(newest: "str | None") -> None:
+    installed = newest and install_manifest.installed_version_probe("unsloth")[0]
+    numbers = lambda version: [int(n) for n in re.findall("[0-9]+", version.split("+")[0])]  # noqa: E731
+    if not installed or numbers(installed) >= numbers(newest):
+        return
+    _note(
+        f"[WARN] unsloth {newest} is out, but {installed} stays installed: a package that the newer version needs "
+        'is not available for this setup yet. Run "unsloth studio update" again later.',
+        _warn,
+    )
+
+
 def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     zoo_spec = "unsloth-zoo"
     desktop_min_ver = os.environ.get("UNSLOTH_DESKTOP_BACKEND_VERSION", "").strip()
@@ -9840,14 +10204,18 @@ def _direct_reference_is_installed(req: Path, dist_name: str) -> bool:
         )
     if not (
         _vcs_url_key(str(payload.get("url") or "")) == _vcs_url_key(url)
-        and str(vcs.get("requested_revision") or "") == revision
         and str(payload.get("subdirectory") or "") == subdirectory
     ):
+        return False
+    commit_id = str(vcs.get("commit_id") or "").strip().lower()
+    # Installed from a branch that stood at the pinned commit: the same build.
+    if len(revision) == 40 and commit_id == revision.lower():
+        return True
+    if str(vcs.get("requested_revision") or "") != revision:
         return False
     if _COMMIT_REVISION_RE.fullmatch(revision):
         return True
     # A branch can move: ask the remote; keep the build if unreachable.
-    commit_id = str(vcs.get("commit_id") or "").strip().lower()
     if not _COMMIT_REVISION_RE.fullmatch(commit_id or "x"):
         return False
     remote = _git_remote_commit(url, revision)
@@ -10751,10 +11119,76 @@ def _rerun_replaced_installer() -> int:
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
     env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
+    if not IS_WINDOWS:
+        kept_cpu = _RECORDED_TORCH_TAG == "cpu" and _RECORDED_TORCH_TAG_PINNED
+        env[_RERUN_KEPT_CPU_ENV] = "1" if kept_cpu else ""
+        env[_RERUN_XPU_TRIED_ENV] = str(_XPU_MOVE_TRIED or "")
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
     ).returncode
+
+
+def _specs_that_hold_torch(*wanted: str) -> "list[str]":
+    """xformers 0.0.35 and newer need torch 2.10, so uv would swap an older torch that works."""
+    if (
+        not USE_UV
+        or _TORCH_FREEZE_ACTIVE
+        or _is_win_arm64_interpreter()
+        or os.environ.get("UNSLOTH_TORCH_UPGRADE", "") == "1"
+    ):
+        return []
+    held = _resident_torch_trio_pins()
+    if not held or not held[0].startswith("torch=="):
+        return []
+
+    upgrade = [arg for name in ("unsloth", "unsloth-zoo") for arg in ("--upgrade-package", name)]
+
+    def plan(*specs: str) -> "str | None":
+        constraints, temps = _effective_constraints()
+        limits = ["-c", _uv_safe_path(constraints)] if CONSTRAINTS.is_file() else []
+        cmd, env = _pinned_cmd_and_env(
+            _build_uv_cmd((*upgrade, *wanted, *specs, "--dry-run", "--color=never")) + limits
+        )
+        try:
+            done = subprocess.run(
+                cmd, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, env = env, timeout = 300
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            for temp in temps:
+                temp.unlink(missing_ok = True)
+        return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else None
+
+    def moves_torch(text: str) -> bool:
+        return bool(re.search(r"^ *- torch(vision|audio)?==", text, re.M))
+
+    planned = plan()
+    if planned is None or not moves_torch(planned):
+        return []
+    ran, importable, *_ = _probe_torch_runtime()
+    if ran and not importable:
+        return []
+    if (
+        _cuda_torch_needs_dependency_pass()
+        or _amd_torch_needs_dependency_pass()
+        or _xpu_torch_needs_dependency_pass()
+        or "+cpu" not in held[0]
+        and (_explicit_cpu_torch_index_url() or _rocm_miscomputing_host())
+    ):
+        return []
+    # Hold the unsloth versions the update picks, else uv may settle a conflict with an old release.
+    for name in ("unsloth", "unsloth-zoo"):
+        new = re.search(rf"^ *\+ {name}==(\S+)", planned, re.M)
+        version = new[1] if new else _installed_distribution_version(name)
+        if version:
+            held.append(f"{name}=={version}")
+    kept = plan(*held)
+    if kept is None or moves_torch(kept):
+        return []
+    _note(f"keeping {held[0]}: the newest packages would have replaced it")
+    return held
 
 
 def _under_pass_lock(func):
@@ -10945,6 +11379,8 @@ def install_python_stack() -> int:
         _GFX906_BNB_ABSENT_BEFORE_BASE = not _bitsandbytes_installed()
 
     # 3. Core packages: unsloth-zoo + unsloth (or custom package name)
+    released_core = not skip_base and not local_repo and package_name == "unsloth"
+    newest_unsloth = _read_newest_unsloth() if released_core and USE_UV else None
     if skip_base:
         pass
     elif NO_TORCH:
@@ -10987,6 +11423,7 @@ def install_python_stack() -> int:
                 "unsloth-zoo",
                 "unsloth",
                 "unsloth-zoo",
+                *_specs_that_hold_torch("unsloth", "unsloth-zoo"),
             )
         _overlay_local_core_packages(local_repo)
     elif package_name != "unsloth":
@@ -11009,8 +11446,10 @@ def install_python_stack() -> int:
                 "unsloth-zoo",
                 unsloth_spec,
                 zoo_spec,
+                *_specs_that_hold_torch(unsloth_spec, zoo_spec),
             )
 
+    _warn_if_unsloth_stayed_behind(newest_unsloth)
     # Raise to release the pass lock before the new installer runs.
     if _installer_replaced():
         raise _InstallerReplaced
@@ -11063,6 +11502,7 @@ def install_python_stack() -> int:
             return 1
         # The +xpu label drives this swap, so run after torch migrations.
         _ensure_xpu_triton()
+        _restore_pypi_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
@@ -11417,6 +11857,7 @@ def install_python_stack() -> int:
                 "pip_check_ok": _pip_check_ok,
                 "uv_version": _uv_version(),
                 "installer_python_tag": _installer_python_tag(),
+                **({_XPU_MOVE_TRIED_KEY: _XPU_MOVE_TRIED} if _XPU_MOVE_TRIED else {}),
             },
         )
         is None
@@ -11470,11 +11911,15 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--diffusers-main-needs-dependency-pass"]:
         # Exit 0 forces the dependency pass; exit 1 keeps the fast path.
         sys.exit(0 if _diffusers_main_needs_dependency_pass() else 1)
-    if sys.argv[1:] == ["--add-missing-triton-helper"]:
-        _add_missing_triton_helper()
+    # The second name: a setup.ps1 from v0.1.943 to v0.1.945 still passes it.
+    if sys.argv[1:] in (["--add-missing-wheels"], ["--add-missing-triton-helper"]):
+        _add_missing_wheels()
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
         sys.exit(_install_data_recipes())
+    if sys.argv[1:2] == ["--write-installer-constraints"] and len(sys.argv) == 3:
+        _write_installer_constraints(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)

@@ -616,3 +616,30 @@ def test_resolved_network_or_device_alias_is_rejected_before_stat(
     assert response.status_code == 400, response.text
     assert "Choose a local projects folder" in response.text
     assert studio_db.get_app_settings(keys) == before
+
+
+def test_docker_requires_a_persistent_custom_projects_folder(client, tmp_path, monkeypatch):
+    from utils import docker_data, update_status
+
+    selected = _folder(tmp_path, "volume")
+    disposable = _folder(tmp_path, "container")
+    monkeypatch.setattr(update_status, "detect_install_source", lambda: "docker")
+    monkeypatch.setattr(docker_data, "lost_with_container", lambda path: path == str(disposable))
+    url = "/api/settings/projects-home"
+    assert client.put(url, json = {"projects_home": str(selected)}).status_code == 200
+    before = settings.owner_project_workspaces_roots()
+    response = client.put(url, json = {"projects_home": str(disposable)})
+    assert response.status_code == 400
+    assert "volume" in response.text
+    assert project_workspaces_root() == selected
+    assert settings.owner_project_workspaces_roots() == before
+    assert client.put(url, json = {"projects_home": None}).json()["source"] == "default"
+
+    with monkeypatch.context() as unmounted:
+        # Without a data volume the default is lost too.
+        unmounted.setattr(docker_data, "lost_with_container", lambda _path: True)
+        assert client.put(url, json = {"projects_home": str(disposable)}).status_code == 200
+        assert client.put(url, json = {"projects_home": None}).status_code == 200
+
+    monkeypatch.setattr(update_status, "detect_install_source", lambda: "local")
+    assert client.put(url, json = {"projects_home": str(disposable)}).status_code == 200

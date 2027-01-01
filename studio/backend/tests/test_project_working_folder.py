@@ -837,6 +837,119 @@ def _keep_sandbox(env, on = True):
     return chat_history.patch_project("p1", patch, current_subject = "u")
 
 
+def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(env, monkeypatch):
+    from auth import policy
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+    (env.repo / ".ssh").mkdir()
+    (env.repo.parent / "notes.txt").write_text("private")
+    # With slashes: a POSIX shell reads backslashes differently, so those ask on Windows.
+    repo = env.repo.as_posix()
+    inside, outside = f"{repo}/main.py", (env.repo.parent / "notes.txt").as_posix()
+
+    def asks(
+        kind,
+        text,
+        session = "project-p1",
+    ):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = kind,
+            arguments = {"code" if kind == "python" else "command": text},
+            session_id = session,
+        )
+
+    reads = [("terminal", "cat {}"), ("python", "print(open({!r}).read())")]
+    writes = [("terminal", "echo a > {}"), ("python", "open({!r}, 'w').write('a')")]
+    for kind, call in reads + writes:
+        assert not asks(kind, call.format(inside)), call
+        assert asks(kind, call.format(outside)), call
+        assert asks(kind, call.format(f"{repo}/.ssh/id_rsa")), call
+        assert asks(kind, call.format(inside), "project-other"), call
+    assert not asks("terminal", f"cd {repo} && cat main.py")
+    assert asks("terminal", f"rm {inside}") and asks("terminal", "rm main.py")
+    if sys.platform != "win32":
+        (env.repo / "link").symlink_to(outside)
+        assert asks("terminal", f"cat {repo}/link")
+    # As on a drive under /run/media, where only a folder the user named runs unasked.
+    with monkeypatch.context() as drive:
+        mount = (os.path.normcase(str(env.repo.parent)),)
+        drive.setattr(tool_path_approval, "_USER_STORAGE_MOUNTS", mount)
+        drive.setattr(tool_path_approval, "_WRITABLE_RUNTIME_SUBTREES", mount)
+        for kind, call in reads + writes:
+            assert not asks(kind, call.format(inside)), call
+            assert asks(kind, call.format(outside)), call
+    lookups = []
+    find = env.tools._user_folder
+    monkeypatch.setattr(env.tools, "_user_folder", lambda sid: lookups.append(sid) or find(sid))
+    assert not asks("python", f"open({inside!r}).read()\n" * 20)
+    assert lookups == ["project-p1"]
+    assert env.tools.classified_user_folder() is None
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
+    assert asks("terminal", f"cat {inside}")
+
+
+def test_a_write_to_a_quoted_full_path_in_the_chosen_folder_does_not_ask(env):
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+
+    def asks(command):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+
+    for shell in ("echo a > {}", "echo a >> {}", "echo a >{}"):
+        assert not asks(shell.format(f'"{env.repo / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo.parent / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo / ".ssh" / "id_rsa"}"')), shell
+    for written, opened in (
+        (r'"C:\Users\me\a b.txt"', r"C:\Users\me\a b.txt"),
+        (r'"C:\\Users\\me"', r"C:\Users\me"),
+        (r'"/srv/\$x\"y"', '/srv/$x"y'),
+        (r"/srv/a\ b", "/srv/a b"),
+        (r"'/srv/a\b'", r"/srv/a\b"),
+    ):
+        assert tool_path_approval._raw_redirection_targets(f"echo a > {written}") == [
+            (opened, True)
+        ]
+
+
+@pytest.mark.parametrize("isolated", [True, False, None])
+def test_an_unasked_full_path_is_not_refused_where_nothing_isolates(env, monkeypatch, isolated):
+    from core.inference import os_sandbox
+    from state import tool_policy
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_isolation", lambda _tool: isolated)
+
+    def decide(command):
+        call = dict(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "off",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+        asks = tool_policy.needs_tool_confirmation(**call)
+        return asks, tool_policy.requires_os_isolation(**call, prompted = asks)
+
+    path = env.repo.as_posix()
+    assert decide(f"cat {path}/main.py") == (False, isolated is True)
+    assert decide(f"rm {path}/main.py") == (isolated is not True, isolated is True)
+
+
 def _needs_isolation(kind):
     from core.inference import os_sandbox
     capability = os_sandbox.capability_snapshot(
@@ -1466,10 +1579,10 @@ def test_a_call_moved_to_the_background_hides_its_caches_while_it_runs(env):
         {"command": "mkdir -p ~/.npm/_logs; echo x > ~/.npm/_logs/x; sleep 60"},
         timeout = 4,
         session_id = "project-p1",
-        thread_id = "chat-1",
+        thread_id = "own-caches",
         background_tasks = True,
     )
-    (task,) = tool_tasks.thread_tasks("chat-1")
+    (task,) = tool_tasks.thread_tasks("own-caches")
     try:
         assert task.running(), result
         assert _uncommitted(env) == []
@@ -1486,8 +1599,11 @@ def test_the_managed_folder_gets_no_ignore_files(env):
 
 
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
+    # A parent of its own: Windows does not rename a folder that also holds Studio's open database.
+    parent = env.repo.parent / "code"
+    parent.mkdir()
+    env.repo = env.repo.rename(parent / "repo")
     _use_repo(env)
-    parent = env.repo.parent
     moved = parent.with_name(parent.name + "-moved")
     parent.rename(moved)
     try:
@@ -2637,4 +2753,4 @@ def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
     assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
     _keep_sandbox(env, True)
     paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
-    assert paths is not None and paths["read"]
+    assert paths is not None and paths.card()["read"]

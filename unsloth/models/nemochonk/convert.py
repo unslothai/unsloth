@@ -293,6 +293,7 @@ def dense_expert_stacks(name, **hub):
 
     folder, keys = str(name), []
     if os.path.isdir(folder):
+        folder = os.path.join(folder, hub.get("subfolder") or "")
         for file in sorted(os.listdir(folder)):
             if file.startswith("model") and file.endswith(".safetensors"):
                 with safe_open(os.path.join(folder, file), "pt") as f:
@@ -309,6 +310,21 @@ def dense_expert_stacks(name, **hub):
                 with safe_open(single, "pt") as f:
                     keys.extend(f.keys())
     return sorted(k for k in keys if k.endswith((".experts.gate_up_proj", ".experts.down_proj")))
+
+
+FULL_FINETUNING_REFUSED = (
+    "Unsloth: NemoChonk cannot be fully finetuned: its routed experts are stored packed in 4-bit (MXFP4), which take "
+    "no gradient. Load it without full_finetuning = True and train a LoRA with FastLanguageModel.get_peft_model."
+)
+
+
+def refuse_full_finetuning(name, config, **hub):
+    """A merged copy whose expert stacks are all plain tensors still trains."""
+    if getattr(config, "unsloth_experts_format", None) != "mxfp4":
+        return
+    stacks = 2 * sum(block.endswith("E") for block in config.blocks)
+    if len(dense_expert_stacks(name, **hub)) < stacks:
+        raise NotImplementedError(FULL_FINETUNING_REFUSED)
 
 
 def ensure_converted(name, **hub):

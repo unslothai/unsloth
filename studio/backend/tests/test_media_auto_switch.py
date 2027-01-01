@@ -26,6 +26,7 @@ import routes.models as models_route
 import utils.openai_auto_switch_settings as settings
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.openai_auto_download import preferred_quant
+from core.inference.openai_image_edits import Edit
 from utils.api_errors import install_api_error_handlers
 from routes.video import router as video_router
 import core.inference.diffusion as diffusion_module
@@ -912,6 +913,24 @@ def test_the_exact_resident_shortcut_never_answers_for_a_gguf(
         assert [p.gguf_filename for _o, p in loads] == [f"flux1-dev-{preferred}.gguf"]
 
 
+@pytest.mark.parametrize(
+    "files, want",
+    [
+        (
+            ("minimax_h3_ref2va_pruned-Q6_K", "minimax_h3_fl2va_pruned-Q4_K"),
+            "minimax_h3_fl2va_pruned-Q4_K",
+        ),
+        (("minimax_h3_ref2va_pruned-Q6_K",), "minimax_h3_ref2va_pruned-Q6_K"),
+    ],
+)
+def test_a_bare_h3_name_is_the_text_and_frames_file(catalog, tmp_path, files, want):
+    for stem in files:
+        (tmp_path / f"{stem}.gguf").write_bytes(b"\0")
+    catalog.append(_gguf_info("unsloth/MiniMax-H3-GGUF", tmp_path, task = mas.VIDEO_TASK))
+    pick = mas.resolve_local_media_model("unsloth/MiniMax-H3-GGUF", task = mas.VIDEO_TASK)
+    assert pick.gguf_filename == f"{want}.gguf"
+
+
 def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     catalog, tmp_path, monkeypatch
 ):
@@ -1385,12 +1404,18 @@ def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_
     backend.repo_id = "Qwen/Qwen-Image"
 
     with pytest.raises(HTTPException) as excinfo:
-        _switch("black-forest-labs/FLUX.1-dev", edit_workflows = ("edit", "reference"))
+        _switch("black-forest-labs/FLUX.1-dev", edit = Edit(("photo",)))
     assert excinfo.value.status_code == 400
     assert "cannot edit photos" in str(excinfo.value.detail)
     assert loads == []
 
-    _switch("local/edit", edit_workflows = ("edit", "reference"))
+    # With a mask it is refused before the loaded model is thrown out for it.
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("local/edit", edit = Edit(("photo",), "mask"))
+    assert "takes no mask" in str(excinfo.value.detail)
+    assert loads == []
+
+    _switch("local/edit", edit = Edit(("photo",)))
     assert [pick.model_id for _owner, pick in loads] == ["local/edit"]
 
 
@@ -1549,7 +1574,7 @@ def test_a_pre_switch_refusal_evicts_nothing(flux, enabled, backend, loads):
             ("unsloth/MiniMax-H3-GGUF", "ref2va/minimax_h3_ref2va-Q4_K_M.gguf"),
             {"first_frame": "data:image/png;base64,AAAA"},
             400,
-            "Ref2VA partition",
+            "loaded for references",
         ),
     ],
 )

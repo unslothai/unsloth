@@ -24,11 +24,10 @@ NOT_LOADED_MSG = (
 )
 BUSY_MSG = "Error: another video is rendering in Unsloth Studio; try again when it finishes."
 STOPPED_MSG = "Error: video generation was stopped."
-STILL_RENDERING_MSG = (
-    "Error: the video is still rendering; find it on the Video page when it finishes."
-)
+# Not "Error: ...": two of these would end the reply as if both clips had failed.
+STILL_RENDERING_MSG = "The video is still rendering. Do not order it again; tell the user to find it on the Video page when it finishes."
 STILL_RENDERING_TEMPORARY_MSG = (
-    "Error: the video is still rendering. This chat is temporary, so the Video page lists the clip "
+    "The video is still rendering. Do not order it again. This chat is temporary, so the Video page lists the clip "
     "only after the chat is saved."
 )
 OTHER_ACCOUNT_MSG = (
@@ -138,6 +137,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return NO_LOOP_MSG
+    if cancel_event is not None and cancel_event.is_set():
+        return STOPPED_MSG
     if run_as(acct, media_chat_status, "text-to-video") is None:
         return NOT_LOADED_MSG
 

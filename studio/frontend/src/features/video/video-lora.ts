@@ -33,6 +33,14 @@ export function bakedVideoLoraSpecs(status: VideoStatus | null | undefined): Lor
   return videoLoraSpecs(heldVideoLoraSpecs(status)) ?? [];
 }
 
+export function clipLorasNotLoaded(
+  made: readonly string[] | null | undefined,
+  status: VideoStatus | null | undefined,
+): string[] {
+  const held = new Set(status?.loaded ? status.baked_loras : []);
+  return (made ?? []).filter((name) => !held.has(name));
+}
+
 /** With the file where Studio picked one. */
 export function bakedVideoLoraLabels(status: VideoStatus | null | undefined): string[] {
   const files = status?.baked_lora_files ?? {};
@@ -86,6 +94,15 @@ export function videoLoraMayStay(
       videoLoraSpecs(selection) &&
       videoLoraReloadNeeded(selection, status),
   );
+}
+
+/** The plan's own answer to the selected LoRAs. Without one, the load may still find them on disk. */
+export function videoLoraRefusal(
+  error: unknown,
+  selection: readonly LoraSpecInput[] | null | undefined,
+): string | null {
+  const refused = error instanceof Error && (error as { status?: number }).status === 400;
+  return refused && videoLoraSpecs(selection) ? error.message : null;
 }
 
 export function videoLoraKind(kind: string | null | undefined): boolean {

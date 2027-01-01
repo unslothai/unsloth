@@ -193,6 +193,7 @@ test("a Clear asks for the free space again, also with live updates off", async 
       },
     },
     "@/config/env": { refreshDeviceTypeAfterSystemInfo: () => undefined },
+    "../features/chat/lib/gpu-placement": { noteGpuCards: () => undefined },
     "../features/hub/lib/abort-signals": {
       disposableTimeoutSignal: () => ({ dispose() {} }),
     },

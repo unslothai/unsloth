@@ -3,6 +3,7 @@
 
 """Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
+import contextlib
 import gzip
 import hashlib
 import hmac
@@ -17,7 +18,7 @@ from urllib.parse import quote, urlencode
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -33,6 +34,7 @@ from loggers import get_logger
 from storage import library_db
 from storage.studio_db import ChatMessageProtectedError
 from utils.account_context import run_as
+from utils.lazy_model import BaseModel
 from utils.upload_limits import LIBRARY_UPLOAD_MAX_BYTES
 from utils.utils import log_and_http_error, safe_curated_detail
 
@@ -225,22 +227,31 @@ def _still_there(item_id: str, fingerprint: Optional[str]) -> bool:
 
 @router.patch("/items")
 def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subject)) -> dict:
-    with library.overlay_write():
-        fingerprint = library.fingerprint(body.id)
-        if fingerprint is None and library.path_derived(body.id):
-            raise HTTPException(status_code = 404, detail = "Item not found")
-        try:
-            for item_id in library.overlay_ids(body.id):
-                library_db.update_entry(
-                    item_id,
-                    name = body.name.strip() if body.name else None,
-                    favorite = body.favorite,
-                    folder_id = body.folderId,
-                    move = "folderId" in body.model_fields_set,
-                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
-                )
-        except KeyError:
-            raise HTTPException(status_code = 404, detail = "Folder not found")
+    guard = library.starring(body.id) if body.favorite else contextlib.nullcontext()
+    try:
+        with guard, library.overlay_write():
+            fingerprint = library.fingerprint(body.id)
+            move = "folderId" in body.model_fields_set
+            if (fingerprint is None and library.path_derived(body.id)) or (
+                move and not library.item_exists(body.id)
+            ):
+                raise HTTPException(status_code = 404, detail = "Item not found")
+            try:
+                for item_id in library.overlay_ids(body.id):
+                    library_db.update_entry(
+                        item_id,
+                        name = body.name.strip() if body.name else None,
+                        favorite = body.favorite,
+                        folder_id = body.folderId,
+                        move = move,
+                        fingerprint = fingerprint
+                        if item_id == body.id
+                        else library.fingerprint(item_id),
+                    )
+            except KeyError:
+                raise HTTPException(status_code = 404, detail = "Folder not found")
+    except LookupError:
+        raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
 
 

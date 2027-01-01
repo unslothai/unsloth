@@ -1296,6 +1296,18 @@ def test_the_route_refuses_a_malformed_speaker(chat_home, speaker):
     assert response.status_code == 422
 
 
+def test_the_route_stores_the_claude_parent_on_the_reply(chat_home):
+    parent = "a" * 64
+    with _speaker_client() as client:
+        response = client.post(
+            "/api/chat-generation-runs", json = _run_body(assistantClaudeParent = parent)
+        )
+    assert response.status_code == 202, response.text
+    runs_db.request_cancel("run-1", "alice")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["claudeParent"] == parent
+
+
 def test_a_run_without_a_speaker_hashes_as_before():
     args = dict(
         thread_id = "thread-1",
@@ -1417,6 +1429,23 @@ def test_research_handoff_accepts_json_prompt_text_but_still_checks_config():
         request.researchSettings = invalid
         with pytest.raises(HTTPException, match = "Invalid research"):
             _sanitize_request(request)
+
+
+def test_research_handoff_keeps_json_pasted_in_the_user_message():
+    from fastapi import HTTPException
+
+    sample = json.dumps(
+        {"token": "word", "description": "A word in the sample text.", "count": 127}
+    )
+    request = _model(
+        deep_research_armed = True,
+        messages = [{"role": "user", "content": "Explain the counts.\n" + sample}],
+    )
+    request.researchSettings = {"inlinePastes": [sample, "not in the message"]}
+    assert _sanitize_request(request)["research_handoff"]["inlinePastes"] == [sample]
+    request.researchSettings = {"inlinePastes": [{"token": "word"}]}
+    with pytest.raises(HTTPException, match = "Invalid research"):
+        _sanitize_request(request)
 
 
 @pytest.mark.parametrize(("matching", "retried"), [(True, False), (False, False), (True, True)])
