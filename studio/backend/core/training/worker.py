@@ -3917,6 +3917,12 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
+
+            problem = None if format_type == "raw" else left_out_media(dataset)
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
             # The MLX loader leaves the template of the Hub file as it is.
             from utils.datasets.chat_templates import with_loader_repairs
 
