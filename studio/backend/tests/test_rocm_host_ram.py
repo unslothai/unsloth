@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import struct
 import types
+from dataclasses import replace
 
 import psutil
 import pytest
@@ -135,6 +136,22 @@ def test_other_radeons_keep_their_offers(pc, arch, integrated):
     offers = _offers(pc(16, arch, 16, integrated))
     for model in (ZIMAGE, KLEIN4, MOSS):
         assert offers[model.lower()][0] != GGUF, model
+
+
+@pytest.mark.parametrize("nvidia", [False, True])
+@pytest.mark.parametrize("ram_gib, refused", [(12, True), (16, False)])
+def test_a_video_model_that_ram_refuses_is_marked(pc, monkeypatch, nvidia, ram_gib, refused):
+    """The start cards leave it out: Cosmos3 Edge has no GGUF, and converts to float32 in RAM."""
+    target = pc(ram_gib)
+    if nvidia:  # A Tesla T4
+        monkeypatch.setattr(torch.version, "hip", None, raising = False)
+        monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a: (7, 5))
+        target = replace(target, backend = "cuda", vendor = "nvidia")
+    rows = media_offers.media_offers(target)
+    marked = {model for row in rows if row["refused"] for model in row["models"]}
+    assert ("nvidia/cosmos3-edge" in marked) is refused
+    assert not [model for model in marked if "gguf" in model or "wan2.2-ti2v" in model]
 
 
 def _write(path, tensors: dict) -> None:

@@ -649,6 +649,7 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
                 auto = _auto_build(model, target) if on_a_card else None
                 short_of_ram = on_a_card and _gguf_suits_the_ram(model, target, auto)
                 offers = _order(model, target, auto, short_of_ram)
+                refused = on_a_card and GGUF not in offers and _full_cannot_load(model, target)
                 if FULL in offers and _full_is_refused(model, target):
                     offers, auto = [kind for kind in offers if kind == GGUF], None
         except Exception:  # noqa: BLE001 -- a model without an answer keeps the list's own order
@@ -660,12 +661,13 @@ def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
             offers[:1] == [GGUF] and not model.video and _native_gguf(model) and _is_gtx_10(target)
         )
         row = rows.setdefault(
-            (*offers, needs_card, in_8_bits, weigh_engines),
+            (*offers, needs_card, in_8_bits, weigh_engines, refused),
             {
                 "offers": offers,
                 "needs_card": needs_card,
                 "full_in_8_bits": in_8_bits,
                 "weigh_engines": weigh_engines,
+                "refused": refused,
                 "models": [],
             },
         )
