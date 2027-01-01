@@ -15,6 +15,7 @@ import importlib.metadata
 import importlib.util
 import math
 import os
+import random
 import shutil
 import sys
 import time
@@ -6571,7 +6572,39 @@ _NEGATIVE_COLUMN = re.compile(
 )
 
 
-def _embedding_columns(dataset):
+# Left out, these would turn the other texts into the pair, or wrong answers into matches.
+_PAIR_COLUMN = re.compile(
+    r"(.*[_ -])?(anchor|query|question|prompt|positive|pos|answer|response|completion|output|chosen|rejected)"
+    r"([_ -]?(text|\d+)|[_ -][a-z])?|(sentence|text)[_ -]?\d+",
+    re.I,
+)
+
+
+def _repeated_columns(dataset, pair):
+    """Columns with one value, or a few one-word values: the name of a source, a language, a split.
+    Batches hold no text twice, so such a column would leave one row, or a few, in each."""
+    count = len(dataset)
+    # Not every n-th row: texts that come back in a cycle would look like one value.
+    picked = sorted(random.Random(0).sample(range(count), min(count, 100)))
+    rows = dataset.select_columns(pair)[picked]
+    repeated = []
+    for name, cells in rows.items():
+        values = set(map(str, cells))
+        if (
+            len(cells) > 1
+            and not _PAIR_COLUMN.fullmatch(name)
+            and (
+                len(values) == 1
+                # Chinese, Japanese or Thai sentences have no spaces.
+                or len(values) <= len(cells) // 10
+                and all(value.isascii() and len(value.split()) < 2 for value in values)
+            )
+        ):
+            repeated.append(name)
+    return repeated if len(pair) - len(repeated) >= 2 else []
+
+
+def _embedding_columns(dataset, trained = ()):
     from utils.datasets.cells import typed_csv_columns
 
     names = list(dataset.column_names)
@@ -6605,6 +6638,9 @@ def _embedding_columns(dataset):
                 "are higher for more similar texts, or remove it."
             )
         used = [name for name in used if name == score or name in texts]
+    if not score and len(pair) > 2:
+        repeated = _repeated_columns(dataset, pair)
+        used = [name for name in used if name in trained or name not in repeated]
     if score and len(texts) > 2 and not any(map(_NEGATIVE_COLUMN.fullmatch, texts)):
         numbered = [name for name in texts if re.fullmatch(r"sentence_?\d+", name)]
         numbered = numbered or [name for name in texts if re.search(r"\d$", name)]
@@ -6621,14 +6657,21 @@ def _embedding_columns(dataset):
     return dataset.select_columns(used), [name for name in names if name not in used]
 
 
-def _embedding_eval_columns(eval_dataset, dataset):
+def _embedding_eval_columns(
+    eval_dataset,
+    dataset,
+    unused = (),
+):
     names = set(dataset.column_names)
     if names <= set(eval_dataset.column_names) and names & set(_EMBEDDING_SCORE_COLUMNS):
         return eval_dataset.select_columns(dataset.column_names)
     try:
-        return _embedding_columns(eval_dataset)[0]
+        eval_dataset = _embedding_columns(eval_dataset, names)[0]
     except ValueError as e:
         raise ValueError(f"In the evaluation data: {e}") from e
+    # Few rows do not show whether a column repeats, so what was left out of the training is left out here.
+    kept = [name for name in eval_dataset.column_names if name not in unused]
+    return eval_dataset.select_columns(kept) if names <= set(kept) else eval_dataset
 
 
 def _drop_empty_pairs(dataset, text_columns):
@@ -7037,12 +7080,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     load_dataset,
                     lambda message: _send_status(event_queue, message),
                 )
-                eval_dataset = _embedding_eval_columns(eval_dataset, dataset)
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset, unused)
             elif not hf_dataset and config.get("local_eval_datasets"):
                 eval_dataset = _load_local_embedding_dataset(
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
-                eval_dataset = _embedding_eval_columns(eval_dataset, dataset)
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset, unused)
                 if csv_text_columns:
                     eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns)
             else:

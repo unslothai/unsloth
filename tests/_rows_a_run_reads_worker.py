@@ -961,6 +961,46 @@ def test_a_second_training_prepares_nothing(monkeypatch, tmp_path):
     assert not searched and not prepared
 
 
+def _bytes_and(*merges):
+    """A tokenizer of bytes and these merges."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    pieces = [*sorted(pre_tokenizers.ByteLevel.alphabet()), *map("".join, merges)]
+    backend = Tokenizer(models.BPE({piece: i for i, piece in enumerate(pieces)}, list(merges)))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False)
+    backend.decoder = decoders.ByteLevel()
+    return PreTrainedTokenizerFast(
+        tokenizer_object = backend, bos_token = "<s>", eos_token = "</s>", pad_token = "</s>"
+    )
+
+
+@pytest.mark.parametrize(
+    "space, past_the_word", [("", False), (" ", False), ("\n", False), ("", True)]
+)
+def test_a_marker_in_one_token_with_the_first_word(monkeypatch, tmp_path, space, past_the_word):
+    """As in "### Response:YES" with Llama 3: no token begins with ":Y", so one letter of the answer tells nothing."""
+    from datasets import Dataset
+
+    marker = {"": ":", " ": "\u0120", "\n": "\u010a"}[space]
+    merges = [("Y", "E"), ("YE", "S"), (marker, "YES")]
+    if past_the_word:  # as SuperBPE does
+        merges[2:] = [("YES", "\u0120"), (marker, "YES\u0120")]
+    monkeypatch.setitem(_loaded, "tokenizer", _bytes_and(*merges))
+    monkeypatch.setitem(PARTS, "response_part", "\n### Answer:" + space)
+    lost = range(200, ROWS, 9)
+    texts = [
+        f"### Question:\n{i}?\n### Answer:{space}{'YES' if i in lost else 'Yes'} it is"
+        for i in range(ROWS)
+    ]
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    assert len(ours.train_dataset) == len(theirs.train_dataset) < ROWS
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
+
+
 @pytest.mark.parametrize("case", ["token", "token in a longer one", "single word"])
 def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
     from datasets import Dataset
