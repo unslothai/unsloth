@@ -677,6 +677,7 @@ def _functions(
     config: dict,
     sinks: bool = False,
     fold: Optional[bool] = None,
+    only_compile: bool = False,
 ) -> tuple:
     config = kernel_variant(config, sinks)
     if fold is None:
@@ -700,15 +701,18 @@ def _functions(
                 {**kernel_defines(head_dim, config), **extra, **({"RFOLD": 1} if fold else {})},
                 config.get("max_registers"),
                 shared,
+                only_compile,
             ),
             cuda_kernel.load_quantisers(
                 index,
                 capability,
                 {"HD": head_dim, "BN": int(config["bn"]), "RGX": group.bit_length() - 5, **extra},
+                only_compile,
             ),
             shared,
         )
-        _LOADED[key] = found
+        if not only_compile:
+            _LOADED[key] = found
     return found
 
 
@@ -2099,9 +2103,11 @@ def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
     builds = []
     for keys in sorted({0, int(config.get("long_keys") or 0)}):
         chosen = select_config(config, keys)
-        builds.append(partial(_functions, index, head_dim, chosen, sinks = False))
+        # Another model may take the card during a build, so none touches it.
+        build = partial(_functions, index, head_dim, chosen, only_compile = True)
+        builds.append(partial(build, sinks = False))
         if sinks:
-            builds.append(partial(_functions, index, head_dim, chosen, sinks = True, fold = fold))
+            builds.append(partial(build, sinks = True, fold = fold))
     return builds
 
 
@@ -2116,7 +2122,6 @@ def prebuild_beside_download(index: int, transformer_class: Any, downloading: Ca
     stop = threading.Event()
 
     def run() -> None:
-        import torch
         try:
             began = time.monotonic()
             while (now := downloading()) is None:
@@ -2125,15 +2130,14 @@ def prebuild_beside_download(index: int, transformer_class: Any, downloading: Ca
             if not now:
                 return
             done, t0 = 0, time.perf_counter()
-            with torch.cuda.device(index):
-                for build in _cuda_builds(index, head_dim, transformer_class in SINK_DITS):
-                    if not downloading():
+            for build in _cuda_builds(index, head_dim, transformer_class in SINK_DITS):
+                if not downloading():
+                    break
+                with _PREBUILD_BUILDING:
+                    if stop.is_set():
                         break
-                    with _PREBUILD_BUILDING:
-                        if stop.is_set():
-                            break
-                        build()
-                    done += 1
+                    build()
+                done += 1
             logger.info(
                 "diffusion.int8_attention: %d kernel set(s) ready in %.1f s beside the download",
                 done,

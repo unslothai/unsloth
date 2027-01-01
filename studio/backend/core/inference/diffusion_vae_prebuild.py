@@ -39,6 +39,7 @@ _DOWNLOAD_CLASSES = frozenset(
 )
 _DOWNLOAD_START_S = 120.0
 _WAITING: list = []
+_STARTING = threading.Lock()  # held from the stop check until the child is in _LIVE
 _BUILT: list = []
 
 
@@ -175,6 +176,12 @@ def _marker_path(job: dict) -> Optional[str]:
         triton_version = version("triton")
     except Exception:  # noqa: BLE001
         triton_version = None
+    toolkit = None
+    if job.get("owner") == "download":
+        from torch.utils.cpp_extension import CUDA_HOME
+
+        # Its libdevice is part of every kernel's key.
+        toolkit = os.path.realpath(CUDA_HOME) if CUDA_HOME else "none"
     key = json.dumps(
         [
             job.get("name"),
@@ -187,6 +194,7 @@ def _marker_path(job: dict) -> Optional[str]:
             _fused_source_digest(),
             # Triton keys its cache on these too.
             sorted((k, v) for k, v in os.environ.items() if k.startswith("TRITON_")),
+            *([toolkit] if toolkit else []),
         ],
         sort_keys = True,
     )
@@ -242,14 +250,12 @@ def _built(job: dict) -> bool:
     )
 
 
-def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
+def _downloaded_plan(hub: str, repos: Any, dtype: Any, device: int) -> Optional[dict]:
     import json
     from pathlib import Path
 
-    from .diffusion import hub_cache_dir
-
     for repo in repos:
-        root = Path(hub_cache_dir()) / ("models--" + str(repo).replace("/", "--")) / "snapshots"
+        root = Path(hub) / ("models--" + str(repo).replace("/", "--")) / "snapshots"
         for path in root.glob("*/vae/config.json"):
             try:
                 cfg = json.loads(path.read_text(encoding = "utf-8"))
@@ -287,6 +293,9 @@ def build_beside_download(
 
     if is_rocm_torch(torch) or not torch.cuda.is_available():
         return False
+    from .diffusion import hub_cache_dir
+
+    hub = hub_cache_dir()  # the chosen model folder is known to this thread only
     end_beside_download()
     stop = threading.Event()
 
@@ -298,13 +307,16 @@ def build_beside_download(
                 if now is False or (now is None and time.monotonic() - began > _DOWNLOAD_START_S):
                     return
                 if now and not others_build():
-                    job = _downloaded_plan(repos, dtype, device)
+                    job = _downloaded_plan(hub, repos, dtype, device)
                     if job is not None:
                         break
                 if stop.wait(0.5):
                     return
             marker = _marker_path(job)
-            if marker is None or os.path.exists(marker):
+            if marker is None:
+                return
+            if os.path.exists(marker):
+                _BUILT.append(job)
                 return
             from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
@@ -313,8 +325,9 @@ def build_beside_download(
                 return
             job["marker"] = marker
             t0 = time.perf_counter()
-            if stop.is_set() or not _spawn(job, None):
-                return
+            with _STARTING:
+                if stop.is_set() or not _spawn(job, None):
+                    return
             while _running("download"):
                 if stop.wait(0.25) or downloading() is False:
                     cancel_all("download")
@@ -353,6 +366,8 @@ def end_beside_download() -> None:
     with _LIVE_LOCK:
         for stop in _WAITING:
             stop.set()
+    with _STARTING:
+        pass
     cancel_all("download")
 
 
@@ -426,11 +441,13 @@ def _spawn(
 
 
 def _stop(proc: Any) -> None:
-    with _LIVE_LOCK:
-        _LIVE.pop(proc, None)
-    if proc.is_alive():
-        proc.kill()
-        proc.join(5.0)
+    try:
+        if proc.is_alive():
+            proc.kill()
+            proc.join(5.0)
+    finally:  # listed until it is gone: a second caller waits for it too
+        with _LIVE_LOCK:
+            _LIVE.pop(proc, None)
     try:
         from utils.process_lifetime import forget_pid
         if not proc.is_alive():

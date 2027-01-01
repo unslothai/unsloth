@@ -2289,8 +2289,14 @@ def load_module(
     names: tuple,
     defines: dict,
     max_registers: Optional[int] = None,
+    only_compile: bool = False,
 ) -> dict:
-    """Do not call while a CUDA graph is being captured: compiling and loading are not stream operations."""
+    """Do not call while a CUDA graph is being captured: compiling and loading are not stream operations.
+    ``only_compile`` leaves the card alone: no context, no memory."""
+    if only_compile:
+        with _LOCK:
+            binary(capability, source, defines, max_registers)
+        return {}
     import torch
 
     key = (int(device_index), names, tuple(sorted(defines.items())), max_registers)
@@ -2336,19 +2342,35 @@ def load(
     defines: dict,
     max_registers: Optional[int] = None,
     shared: int = 0,
-) -> Function:
+    only_compile: bool = False,
+) -> Optional[Function]:
     """The attention kernel compiled with ``defines`` for this device; cached per process."""
     fn = load_module(
-        device_index, capability, KERNEL_SOURCE, (KERNEL_NAME,), defines, max_registers
-    )[KERNEL_NAME]
+        device_index,
+        capability,
+        KERNEL_SOURCE,
+        (KERNEL_NAME,),
+        defines,
+        max_registers,
+        only_compile,
+    ).get(KERNEL_NAME)
+    if fn is None:
+        return None
     fn.allow_shared(shared)
     return fn
 
 
-def load_quantisers(device_index: int, capability: tuple, defines: dict) -> dict:
+def load_quantisers(
+    device_index: int,
+    capability: tuple,
+    defines: dict,
+    only_compile: bool = False,
+) -> dict:
     """Defines: HD, BN, RGX; SINKS adds the attention-sink path and unsloth_i8resid."""
     names = QUANT_KERNELS + (("unsloth_i8resid",) if "SINKS" in defines else ())
-    return load_module(device_index, capability, QUANT_SOURCE, names, defines)
+    return load_module(
+        device_index, capability, QUANT_SOURCE, names, defines, only_compile = only_compile
+    )
 
 
 def source_digest() -> str:

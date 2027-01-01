@@ -19,6 +19,7 @@ from core.inference import diffusion as D
 from core.inference import diffusion_memory, diffusion_vae_prebuild as prebuild, gpu_arbiter
 
 REPO = "unsloth/flux-3-image-klein-FP8"
+REAL_HUB = D.hub_cache_dir
 CONFIG = {
     "_class_name": "AutoencoderKLFlux2",
     "_diffusers_version": "0.42.1",
@@ -175,6 +176,91 @@ def test_any_claim_on_the_card_ends_the_child_first(card, monkeypatch):
     assert seen == [False]
 
 
+def test_every_caller_returns_only_when_the_child_is_gone(card):
+    _write_config(card.hub)
+    _start()
+    assert card.started.wait(10)
+    go, killing = threading.Event(), threading.Event()
+
+    def kill():
+        killing.set()
+        go.wait(10)
+        card.child.alive = False
+
+    card.child.kill = kill
+    alive = []
+    ends = [
+        threading.Thread(
+            target = lambda: (prebuild.end_beside_download(), alive.append(card.child.alive))
+        )
+        for _ in range(2)
+    ]
+    for end in ends:
+        end.start()
+        assert killing.wait(10)
+    ends[1].join(0.3)
+    assert alive == []
+    go.set()
+    for end in ends:
+        end.join(10)
+    assert alive == [False, False]
+
+
+def test_a_claim_during_the_start_still_finds_the_child(card, monkeypatch):
+    spawn, starting, go = prebuild._spawn, threading.Event(), threading.Event()
+
+    def slow(job, logger):
+        starting.set()
+        go.wait(10)
+        return spawn(job, logger)
+
+    monkeypatch.setattr(prebuild, "_spawn", slow)
+    _write_config(card.hub)
+    _start()
+    assert starting.wait(10)
+    end = threading.Thread(target = prebuild.end_beside_download)
+    end.start()
+    end.join(0.3)
+    assert end.is_alive()
+    go.set()
+    end.join(10)
+    assert card.jobs and not card.child.alive
+
+
+def test_the_chosen_model_folder_is_searched(card, monkeypatch, tmp_path):
+    from utils.hf_cache_settings import media_hub_cache
+
+    monkeypatch.setattr(D, "hub_cache_dir", REAL_HUB)
+    _write_config(tmp_path / "other" / "hub")
+    with media_hub_cache(tmp_path / "other" / "hub"):
+        _start()
+    assert card.started.wait(10)
+
+
+def test_kernels_of_an_earlier_start_get_no_helper_after_the_load(card, monkeypatch):
+    _write_config(card.hub)
+    card.marker.write_text("x")
+    _start()
+    _settled()
+    (built,) = prebuild._BUILT
+    monkeypatch.setattr(prebuild, "plan", lambda pipe: dict(built))
+    assert not prebuild.maybe_kick(object(), types.SimpleNamespace(hit = False))
+    assert card.jobs == []
+
+
+def test_a_toolkit_installed_since_needs_new_kernels(monkeypatch, tmp_path):
+    from torch.utils import cpp_extension
+
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (8, 9))
+    paths = {}
+    for home in (None, str(tmp_path / "cuda")):
+        monkeypatch.setattr(cpp_extension, "CUDA_HOME", home)
+        for owner in ("download", "video"):
+            paths.setdefault(owner, set()).add(prebuild._marker_path({"owner": owner, "device": 0}))
+    assert len(paths["download"]) == 2 and len(paths["video"]) == 1
+
+
 def test_a_finished_child_is_not_repeated_after_the_load(card, monkeypatch):
     _write_config(card.hub)
     _start()
@@ -232,13 +318,24 @@ def test_both_kinds_of_kernels_start_with_the_download(monkeypatch):
     assert _backend_start(monkeypatch, speed_mode = "off") == []
 
 
+def test_the_attention_kernels_wait_for_the_test_kernels(monkeypatch):
+    from core.inference import diffusion_int8_gemm
+
+    busy = [True]
+    monkeypatch.setattr(diffusion_int8_gemm, "early_builds_running", lambda index: busy[0])
+    (_, attention), _ = _backend_start(monkeypatch)
+    assert attention() is None
+    busy[0] = False
+    assert attention() is True
+
+
 @pytest.mark.parametrize("device", ["cpu", "mps", "xpu"])
 def test_without_an_nvidia_card_nothing_starts(monkeypatch, device):
     assert _backend_start(monkeypatch, device = device) == []
 
 
 @pytest.mark.parametrize("gone", ["cancelled", "another load"])
-def test_cancel_or_another_model_ends_the_page_downloads_child(monkeypatch, gone):
+def test_cancel_or_another_model_ends_the_page_downloads_child(monkeypatch, tmp_path, gone):
     """The closure that the page's download hands to the helpers."""
     from core.inference import page_read_ahead, rocm_bf16
 
@@ -253,10 +350,11 @@ def test_cancel_or_another_model_ends_the_page_downloads_child(monkeypatch, gone
     monkeypatch.setattr(
         backend,
         "_kernels_beside_download",
-        lambda fam, target, downloading, *a: held.append(downloading),
+        lambda fam, target, downloading, *a: held.append((downloading, D.hub_cache_dir())),
     )
-    backend.prepare_beside_download(None, int8 = True, repos = (REPO,))
-    (downloading,) = held
+    backend.prepare_beside_download(None, int8 = True, repos = (REPO,), download_dir = str(tmp_path))
+    ((downloading, hub),) = held
+    assert hub == str(tmp_path / "hub")
     assert downloading() is True
     if gone == "cancelled":
         running[0] = False

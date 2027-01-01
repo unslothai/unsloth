@@ -53,7 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
-from utils.hf_cache_settings import carry_media_hub_cache
+from utils.hf_cache_settings import carry_media_hub_cache, media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -7517,6 +7517,7 @@ class DiffusionBackend:
         speed_mode: Optional[str] = None,
         gpu_ordinal: Optional[int] = None,
         repos: tuple = (),
+        download_dir: Optional[str] = None,
     ) -> None:
         _engage_imports(speed_mode)
         try:
@@ -7559,7 +7560,8 @@ class DiffusionBackend:
                 return True if seen[-1] else False if any(seen) else None
 
             seen: list = []
-            self._kernels_beside_download(fam, target, downloading, repos, speed_mode)
+            with media_hub_cache(Path(download_dir) / "hub" if download_dir else None):
+                self._kernels_beside_download(fam, target, downloading, repos, speed_mode)
         except Exception as exc:  # noqa: BLE001 - an early start only
             logger.debug("kernels beside the download skipped: %r", exc)
 
@@ -7593,8 +7595,15 @@ class DiffusionBackend:
 
         ordinal = getattr(target, "ordinal", None)
         index = int(ordinal) if ordinal is not None else torch.cuda.current_device()
+
+        def after_the_tests() -> Optional[bool]:
+            now = alone()
+            return None if now and early_builds_running(index) else now
+
         if int8 and enabled():
-            prebuild_beside_download(index, getattr(fam, "transformer_class", None), alone)
+            prebuild_beside_download(
+                index, getattr(fam, "transformer_class", None), after_the_tests
+            )
         if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
             return
         diffusion_vae_prebuild.build_beside_download(

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import threading
 import types
 
@@ -27,12 +26,13 @@ def card(monkeypatch):
         "device_config",
         lambda index, head_dim, impl = None: {"bn": 128, "long_keys": 4608, "long": {"wpc": 8}},
     )
-    monkeypatch.setattr(torch.cuda, "device", lambda index: contextlib.nullcontext())
     built = []
     monkeypatch.setattr(
         attn,
         "_functions",
-        lambda index, head_dim, config, sinks = False, fold = None: built.append((config, sinks)),
+        lambda index, head_dim, config, sinks = False, fold = None, only_compile = False: (
+            built.append((config, sinks)) if only_compile else failed.append("took the card")
+        ),
     )
     told = []
     monkeypatch.setattr(
@@ -85,6 +85,27 @@ def test_it_stops_when_the_download_ends(card):
     attn.prebuild_beside_download(0, "ZImageTransformer2DModel", lambda: answers.pop(0))
     _wait()
     assert len(card) == 1
+
+
+def test_a_build_beside_the_download_leaves_the_card_alone(monkeypatch):
+    """Another model may take the card while a kernel is being compiled."""
+    from core.inference import diffusion_int8_attention_cuda as kernels
+
+    def card(*_args, **_kwargs):
+        raise AssertionError("touched the card")
+
+    compiled = []
+    monkeypatch.setattr(attn, "_LOADED", {})
+    monkeypatch.setattr(attn, "device_config", lambda *a: dict(attn.KERNEL_CONFIGS[(8, 9)][128]))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: (8, 9))
+    monkeypatch.setattr(torch.cuda, "device", card)
+    monkeypatch.setattr(torch, "zeros", card)
+    monkeypatch.setattr(kernels, "_load_image", card)
+    monkeypatch.setattr(kernels, "binary", lambda cap, source, *a: compiled.append(source))
+    for build in attn._cuda_builds(0, 128, True):
+        build()
+    assert set(compiled) == {kernels.KERNEL_SOURCE, kernels.QUANT_SOURCE}
+    assert attn._LOADED == {}
 
 
 def test_a_load_waits_for_the_running_kernel_only(card, monkeypatch):
