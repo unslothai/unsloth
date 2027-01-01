@@ -467,16 +467,19 @@ def _run(
     return out
 
 
-def _fake_pool(monkeypatch):
-    """A graph tree that holds only our graphs; returns the number of resets."""
-    from torch._inductor import cudagraph_trees as trees
-
-    manager = types.SimpleNamespace(
+def _tree_manager():
+    return types.SimpleNamespace(
         id_to_compile_id = {},
         running_forwards_with_pending_backwards = False,
         live_cudagraph_pool_storages_in_curr_execution = list,
     )
-    containers, resets = {0: types.SimpleNamespace(tree_manager = manager)}, []
+
+
+def _fake_pool(monkeypatch):
+    """A graph tree that holds only our graphs; returns the number of resets."""
+    from torch._inductor import cudagraph_trees as trees
+
+    containers, resets = {0: types.SimpleNamespace(tree_manager = _tree_manager())}, []
     monkeypatch.setattr(trees, "get_obj", lambda local, name: containers)
     monkeypatch.setattr(trees, "reset_cudagraph_trees", lambda: resets.append(1))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
@@ -619,30 +622,41 @@ def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["auto", "on"])
-@pytest.mark.parametrize("first_model", ["deleted", "in a cycle", "alive"])
-def test_graphs_of_a_model_that_is_gone_leave_the_pool(monkeypatch, first_model, mode):
+@pytest.mark.parametrize("first_model, free_gb", [("deleted", 60), ("held", 12), ("held", 60)])
+def test_the_pool_of_another_model_makes_room(monkeypatch, first_model, free_gb, mode):
+    """A notebook cell that runs again: the old trainer, or what compiled the blocks, still holds the first model."""
     if mode == "on":
         monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
         monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
     layers, calls = _blocks(monkeypatch)
     resets = _fake_pool(monkeypatch)
+    monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: 10 << 30)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 12 << 30)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 2 << 30)
     assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
-    assert _run(layers, calls, [128] * 2) == [{"graphs"}] * 2
-    assert not resets  # the same model replays what it recorded
-    kept, second = None, torch.nn.ModuleList([type(layers[0])() for _ in layers]).train()
-    if first_model == "in a cycle":
-        layers[0].__dict__["around"] = layers
-    elif first_model == "alive":
-        kept = layers
-    del layers
+    bc._CUDAGRAPH_STATE["managers"][0] = _tree_manager()
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda card = None: (free_gb << 30, 80 << 30))
+    trainer = _Trainer(400)
+    trainer.model = layers
+    bc.install_bucket_collator(trainer)
+    _step(layers, calls)
+    assert (
+        calls == ["graphs"] * len(layers) and not resets
+    )  # the same model replays what it recorded
+    second = torch.nn.ModuleList([type(layers[0])() for _ in layers]).train()
+    first = (trainer, layers) if first_model == "held" else None
+    del layers, trainer
     trainer = _Trainer(400)
     trainer.model = second
     bc.install_bucket_collator(trainer)
-    assert resets == ([] if kept is not None else [1])
+    assert resets == ([] if first and free_gb == 60 else [1])
     assert bc._CUDAGRAPH_STATE["off"] is None
     for _ in range(8):
         _step(second, calls)
     assert calls == ["graphs"] * len(second)
+    if first:
+        _step(first[1], calls)
+        assert calls == ["graphs"] * len(second)  # recorded anew where its pool was given up
 
 
 def test_forced_graphs_keep_one_limit_for_the_process(monkeypatch):

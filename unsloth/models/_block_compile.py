@@ -5,7 +5,6 @@
 
 import contextlib
 import functools
-import gc
 import importlib
 import inspect
 import math
@@ -991,6 +990,7 @@ def _new_cudagraph_state():
         "kept_tokens": 0,
         "outside": {},
         "refused": set(),
+        "pool_sizes": (None, {}),  # per card, after that many allocator segments
         "pool_bytes": (None, {}),
     }
 
@@ -2926,6 +2926,25 @@ def _outside_torch(card):
     return total - free - torch.cuda.memory_reserved(card)
 
 
+def _segments_moved(card):
+    """Counts up with each allocator segment that comes or goes: without one no pool changed its size."""
+    segments = torch.cuda.memory_stats_as_nested_dict(card)["segment"]["all"]
+    return segments["allocated"], segments["freed"]
+
+
+def _pool_sizes(state):
+    """Bytes per card. A snapshot of the allocator takes over a millisecond: too long for every batch that records."""
+    moved = (state["pool"], *map(_segments_moved, state["managers"]))
+    if state["pool_sizes"][0] != moved:
+        pools, sizes = {tuple(m.cuda_graphs_thread_pool) for m in state["managers"].values()}, {}
+        for segment in torch.cuda.memory_snapshot():
+            if tuple(segment.get("segment_pool_id", (0, 0))) in pools:
+                card = segment.get("device", 0)
+                sizes[card] = sizes.get(card, 0) + segment["total_size"]
+        state["pool_sizes"] = moved, sizes
+    return state["pool_sizes"][1]
+
+
 def _graph_memory(device):
     state = _CUDAGRAPH_STATE
     if not state["managers"] or not torch.cuda.is_available():
@@ -2935,17 +2954,12 @@ def _graph_memory(device):
         held = {}
         if state["release"] != "done":
             try:
-                pools = {tuple(m.cuda_graphs_thread_pool) for m in state["managers"].values()}
-                for segment in torch.cuda.memory_snapshot():
-                    if tuple(segment.get("segment_pool_id", (0, 0))) in pools:
-                        card = segment.get("device", 0)
-                        held[card] = held.get(card, 0) + segment["total_size"]
                 held = {
                     card: (
                         size,
                         max(0, _outside_torch(card) - state["outside"].get(card, math.inf)),
                     )
-                    for card, size in held.items()
+                    for card, size in _pool_sizes(state).items()
                 }
             except Exception:
                 held = {}
@@ -3394,25 +3408,36 @@ def _graphs_on_again():
     return True
 
 
-def _recorded_model_is_gone():
-    """The model whose blocks recorded was deleted or replaced: nothing replays its graphs again."""
-    blocks = _CUDAGRAPH_STATE["recorded_by"]
-    if not _CUDAGRAPH_STATE["shapes"]:
+def _room_for_a_second_pool(card):
+    try:
+        free, total = torch.cuda.mem_get_info(card)
+        pool = graph_pool_bytes(card)
+        idle = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card) - pool
+    except Exception:
         return False
-    if blocks:
-        model = getattr(_TRAINER[0](), "model", None)
-        if not isinstance(model, torch.nn.Module) or any(m in blocks for m in model.modules()):
-            return False
-        gc.collect()  # a replaced model often waits in a reference cycle
-    return not blocks
+    return free + max(idle, 0) >= 2 * pool + _graph_memory_need(total)
+
+
+def _pool_of_another_model():
+    """No block of the model that trains now recorded: the graphs stay only while their model lives and both fit."""
+    state = _CUDAGRAPH_STATE
+    blocks = state["recorded_by"]
+    if not state["shapes"]:
+        return False
+    model = getattr(_TRAINER[0](), "model", None)
+    if blocks and (
+        not isinstance(model, torch.nn.Module) or any(m in blocks for m in model.modules())
+    ):
+        return False
+    return not blocks or not all(map(_room_for_a_second_pool, state["managers"]))
 
 
 def _pool_is_spent():
-    """Earlier runs left more shapes in the pool than one run may record, or a model's that is gone; it can be freed."""
+    """Earlier runs left more shapes in the pool than one run may record, or another model's; it can be freed."""
     state = _CUDAGRAPH_STATE
     shapes = state["shapes"]
     return (
-        len(shapes) > max(map(_shape_cap, shapes), default = 0) or _recorded_model_is_gone()
+        len(shapes) > max(map(_shape_cap, shapes), default = 0) or _pool_of_another_model()
     ) and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
 
 
@@ -3422,7 +3447,7 @@ def _auto_new_run():
     auto = state["auto"]
     off = state["off"]
     alone = _auto_world() <= 1
-    if _CUDAGRAPH_MODE == "on" and alone and off is None and _recorded_model_is_gone():
+    if _CUDAGRAPH_MODE == "on" and alone and off is None and _pool_of_another_model():
         _graphs_on_again()
     if _CUDAGRAPH_MODE != "auto" or auto["ddp"]:
         return
