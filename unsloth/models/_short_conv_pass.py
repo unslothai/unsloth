@@ -7,6 +7,7 @@ import operator
 import os
 
 import torch
+from packaging.version import Version
 
 try:
     from torch._inductor.custom_graph_pass import CustomGraphPass
@@ -133,6 +134,8 @@ def shifted_rows_options(layers):
     names = [name for layer in layers for name, _ in layer.named_parameters() if "conv" in name]
     if not names or os.environ.get("UNSLOTH_CONV_AS_SHIFTED_ROWS", "1") == "0":
         return {}
+    if Version(torch.__version__.split("+")[0]) < Version("2.8"):
+        return {}  # Inductor 2.7 cannot build the backward of linear attention in this form (KeyError)
     try:
         import torch._inductor.config as config
     except Exception:

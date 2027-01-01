@@ -12,9 +12,9 @@ import pytest
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux" or tuple(int(n) for n in torch.__version__.split(".")[:2]) < (2, 7),
-    reason = "needs a C++ compiler; torch 2.6 drops the option, and compiles no graph per row length",
+needs_pass = pytest.mark.skipif(
+    sys.platform != "linux" or tuple(int(n) for n in torch.__version__.split(".")[:2]) < (2, 8),
+    reason = "needs a C++ compiler, and torch 2.8: older versions keep PyTorch's convolution",
 )
 
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "unsloth")
@@ -142,6 +142,7 @@ def counted(monkeypatch):
     torch._dynamo.reset()
 
 
+@needs_pass
 @pytest.mark.parametrize("kind", MODELS)
 def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
     M = _load("_block_compile")
@@ -187,6 +188,7 @@ def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
     assert sum(counts[3:]) == 0, f"graphs compiled per row length: {dict(zip(rows, counts))}"
 
 
+@needs_pass
 @pytest.mark.parametrize(
     "groups,bias,dilation,padding,autocast",
     [
@@ -236,6 +238,7 @@ def test_shifted_rows_equal_the_convolution(groups, bias, dilation, padding, aut
     assert type(options["pre_grad_custom_pass"]).replaced == before
 
 
+@needs_pass
 def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
     M, passes = _load("_block_compile"), _load("_short_conv_pass")
     torch.manual_seed(0)
@@ -252,16 +255,21 @@ def test_one_row_length_keeps_the_convolution_of_a_short_conv_layer(counted):
     cls = type(layers[0])
     conv_layer = next(layer for layer in layers if hasattr(layer, "conv"))
     M._wrap(cls, {"pre_grad_custom_pass": row_pass}, kinds = 4)
+    graphs = []
     try:
-        for n, rewritten in ((24, False), (24, False), (31, True), (45, True)):
+        for n in (24, 24, 31, 45):
             rows = torch.randn(1, n, 32, requires_grad = True)
             conv_layer(rows, position_embeddings = None).sum().backward()
-            assert (type(row_pass).replaced > replaced) == rewritten, n
+            graphs.append(counted.graphs)
+            # Some torch versions (2.12 on the CPU) keep the first graph for every length: nothing to rewrite then.
+            assert (type(row_pass).replaced > replaced) == (graphs[-1] > graphs[0]), n
+        assert graphs[0] == graphs[1]
     finally:
         cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
     assert row_pass.uuid() != first
 
 
+@needs_pass
 @pytest.mark.parametrize("reentrant", [False, True])
 def test_a_second_length_before_the_backward(counted, reentrant):
     # The recompute of the first row must not pick the graph that the second row just compiled.
@@ -287,3 +295,13 @@ def test_a_second_length_before_the_backward(counted, reentrant):
             torch.testing.assert_close(step(), want, rtol = 1e-3, atol = 1e-4)
     finally:
         cls.forward = getattr(cls.forward, "_unsloth_block_original", cls.forward)
+
+
+@pytest.mark.parametrize("version", [None, "2.7.1+cu126", "2.8.0", "2.14.1+cu130"])
+def test_torch_before_2_8_keeps_its_options(monkeypatch, version):
+    passes = _load("_short_conv_pass")
+    if version is not None:
+        monkeypatch.setattr(torch, "__version__", version)
+    rows = tuple(int(n) for n in torch.__version__.split(".")[:2]) >= (2, 8)
+    layer = torch.nn.ModuleDict({"conv": torch.nn.Conv1d(4, 4, 4, groups = 4)})
+    assert list(passes.shifted_rows_options([layer])) == ["pre_grad_custom_pass"] * rows
