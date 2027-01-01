@@ -26,7 +26,7 @@ from datasets import Dataset
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 2  # of what is found in the texts: it stays on the disk
+_VERSION = 2
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 # The next run of the script loses about 2 s: every row was on the disk. So the first one has to gain more.
@@ -206,10 +206,8 @@ def _own_backend(backend):
 
 
 def _masking_code():
-    """What masks the rows: hashing the masker itself takes about a second, its source and its switches do not."""
     import unsloth_zoo.dataset_utils as zoo
 
-    # Other modules of Unsloth Zoo tell where a chat stops and what its tokens are.
     names = {getattr(value, "__module__", None) for value in vars(zoo).values()}
     names = sorted(n for n in names if isinstance(n, str) and n.startswith("unsloth_zoo."))
     code = []
@@ -1052,7 +1050,6 @@ def mask_rows_on_request(mask, trainer, arguments):
             # The markers as they are: a newline more can match other rows.
             asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in given]
             asked += [given, code]
-            # Markers found in the template can train more than the same ones given by the user.
             asked += [
                 arguments.get(x) for x in ("instruction_part", "response_part", "force_match")
             ]

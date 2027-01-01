@@ -875,7 +875,6 @@ def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change
     "change", ["newline", "zoo", "zoo's chat stops", "switch", "found in the template"]
 )
 def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, change):
-    """One row's marker has one newline, the others have two: the marker given last trains all but that one."""
     import unsloth_zoo.chat_stops as stops
     import unsloth_zoo.dataset_utils as zoo
 
@@ -922,7 +921,6 @@ def test_masking_code_that_cannot_be_read_prepares_every_row(monkeypatch, tmp_pa
 
 @pytest.mark.parametrize("ties, limit", [(100, 80), (200, 80), (200, 66)])
 def test_the_longest_row_among_many_of_its_length(monkeypatch, tmp_path, ties, limit):
-    """Rows that already hold the special tokens count as many as the one that gets them when it is prepared."""
     from datasets import Dataset
 
     texts = ["hi"] * ROWS
