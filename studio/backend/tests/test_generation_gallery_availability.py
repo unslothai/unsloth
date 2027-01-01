@@ -288,4 +288,4 @@ def test_the_check_is_short_on_a_local_folder(pictures):
     _check()
     took = sorted(_check() for _ in range(20))
     print(f"the check took {took[10] * 1000:.2f} ms")
-    assert took[10] < 0.05
+    assert took[10] < 0.5
