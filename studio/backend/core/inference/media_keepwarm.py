@@ -339,17 +339,26 @@ def _empty_idle_mps_pool(emptied: bool = False) -> bool:
     # The mask finder shares the pool: emptying waits for the GPU, which can abort a copy running beside it.
     locks = [t.gate for t in trackers] + ([segmenter._run_lock] if segmenter is not None else [])
     held: list = []
-    try:
-        for lock in locks:
+
+    def _take(wanted: list) -> bool:
+        for lock in wanted:
             if not lock.acquire(blocking = False):
                 return False
             held.append(lock)
+        return True
+
+    try:
+        if not _take(locks):
+            return False
         if diffusion_gc_settle._busy():
             # A clip renders after its request has ended.
             for tracker in trackers:
                 tracker.note_activity()
             return False
         if not all(t.is_idle(POOL_QUIET_S) for t in trackers):
+            return False
+        # After _busy(), which reads these locks. A cache write copies under them long after the request.
+        if not _take(diffusion_gc_settle.render_locks()):
             return False
         for tracker in trackers:
             tracker.pool_used = False

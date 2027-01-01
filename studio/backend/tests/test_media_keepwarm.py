@@ -537,6 +537,40 @@ def test_the_mac_memory_stays_while_the_mask_finder_runs(mac, monkeypatch):
     assert mac.emptied == 1 and not lock.locked()
 
 
+def test_a_background_copy_and_the_mac_memory_step_exclude_each_other(mac, monkeypatch):
+    import threading
+
+    import core.inference.diffusion_gc_settle as settle
+
+    class _Backend:
+        def __init__(self):
+            self._generate_lock = threading.Lock()
+
+        def busy(self):
+            return self._generate_lock.locked()
+
+    backend, seen = _Backend(), []
+    monkeypatch.setattr(settle, "_BUSY", [])
+    settle.register_busy(backend.busy)
+    real = sys.modules["torch"].mps.empty_cache
+
+    def _empty():
+        seen.append(backend._generate_lock.locked())
+        real()
+
+    monkeypatch.setattr(sys.modules["torch"].mps, "empty_cache", _empty)
+    _draw()
+    # The copy takes its turn right after the busy check.
+    with monkeypatch.context() as patch:
+        patch.setattr(settle, "_busy", lambda: False)
+        with backend._generate_lock:
+            _step(*_BOTH)
+    assert seen == []
+    _step(*_BOTH)
+    assert seen == [True]
+    assert not backend._generate_lock.locked()
+
+
 def test_the_low_memory_step_does_not_empty_the_mac_memory_twice(mac, monkeypatch):
     import types
 
