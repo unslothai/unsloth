@@ -414,7 +414,6 @@ KLEIN_3 = "flux-3-image-klein-Q4_K_M.gguf"
     "engine, installed, gguf_native_only, listed",
     [
         ("sd_cpp", True, False, {KLEIN_3}),
-        # Without the binary the load can fall back to PyTorch, but not on a PC without a GPU.
         ("sd_cpp", False, False, {KLEIN_2, KLEIN_3}),
         ("sd_cpp", False, True, {KLEIN_3}),
         ("diffusers", True, True, {KLEIN_2, KLEIN_3}),

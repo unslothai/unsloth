@@ -588,7 +588,6 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
 def test_a_swap_is_not_made_for_an_edit_its_engine_cannot_do(
     monkeypatch, file, build, native, edits
 ):
-    """The chat model was unloaded and the image model loaded, only to say that it cannot edit."""
     from core.inference import diffusion_engine_router, media_locality
     from core.inference.media_model_index import MediaModelPick
 
@@ -603,7 +602,6 @@ def test_a_swap_is_not_made_for_an_edit_its_engine_cannot_do(
     chosen = swap.request_image_build.set(build)
     try:
         assert media_chat_tools.edits_after_swap() is edits
-        # The only downloaded model is swapped in without being named.
         monkeypatch.setattr(swap, "named_image_model", lambda: None)
         monkeypatch.setattr(swap, "default_image_model", lambda: file)
         assert media_chat_tools.edits_after_swap() is edits

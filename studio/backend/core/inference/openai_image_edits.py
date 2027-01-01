@@ -86,7 +86,6 @@ class Edit:
 
 
 def engine_workflows(engine: str, fam: Any) -> list[list[str]]:
-    """What a family can do once this engine has loaded it, and with the engine that may stand in."""
     from core.inference import diffusion_engine_router as router
     from core.inference.diffusion import _family_workflows
     from core.inference.torch_free import torch_absent
@@ -97,7 +96,7 @@ def engine_workflows(engine: str, fam: Any) -> list[list[str]]:
     if not (
         router.host_runs_gguf_native_only() or torch_absent() or router.native_binary_installed()
     ):
-        # The load falls back to PyTorch when the binary cannot be installed.
+        # The load can fall back to PyTorch when the binary is not installed.
         offers.append(_family_workflows(fam))
     return offers
 

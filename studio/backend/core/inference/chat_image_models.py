@@ -28,7 +28,6 @@ class ChatImageModel:
     name: str
     pick: MediaModelPick
     repo_id: Optional[str] = None
-    # The picture to change counts as one. Only in the list of models that edit.
     max_condition_images: Optional[int] = None
 
 
@@ -38,7 +37,6 @@ def generator_name(model: str, filename: Optional[str]) -> str:
 
 
 def _loads_for_chat(pick: MediaModelPick, workflows: frozenset[str] = DRAWS) -> Any:
-    """The family of a model that loads here and does one of ``workflows``, else None."""
     from core.inference.diffusion import _family_workflows, get_diffusion_backend
     from core.inference.diffusion_content import assert_local_pick_is_dit
 

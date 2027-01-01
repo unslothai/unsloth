@@ -72,7 +72,6 @@ def _workflows_after_swap() -> list[str]:
 
 
 def edits_after_swap() -> bool:
-    """Whether the model a swap would load can change a picture with the engine that opens it."""
     from core.inference.chat_media_swap import (
         default_image_model,
         request_image_build,
