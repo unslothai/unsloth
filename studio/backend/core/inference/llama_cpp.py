@@ -54605,6 +54605,7 @@ class LlamaCppBackend:
                     _qwen4_16gb_can_lend_f16,
                     _qwen4_16gb_can_lend_fast,
                     _qwen4_16gb_can_lend_fast_f16,
+                    _qwen4_16gb_can_lend_slow,
                 )
             )
         typed = getattr(self, "_as_auto_fit_target", None)

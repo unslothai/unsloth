@@ -464,11 +464,12 @@ def test_muse_keeps_16_bit_kv_and_its_context_with_the_picture_encoder_in_ram(tm
         assert H.flag(again, "-c") == H.flag(crashed, "-c"), cell
 
 
-def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again(tmp_path):
+@pytest.mark.parametrize("gen", [3, 4])
+def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again(tmp_path, gen):
     card = {"cuda_card": ("NVIDIA GeForce RTX 5060 Ti", "12.0"), "total_mib": 16311}
     link = {"width": 8, "cpus": 32, "phys": 16}
     profiles = {"5060": {**card, **link, "free_mib": 15_800, "gpu_oom_restarts": 1}}
-    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|5060"
+    cell = f"cuda-linux|qwen4_35b_a3b_q4kxl|v16|g{gen}|r64|5060"
     (rows,) = H.plan_variants(
         tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
     )
