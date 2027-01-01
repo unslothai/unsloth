@@ -22906,9 +22906,24 @@ class _MeasuredReserve(NamedTuple):
     fit_target: int
     grow_floor: Optional[int] = None
     kv: Optional[str] = None  # None: any K/V type
+    mapped: bool = False  # the experts stay in the mapped file
 
 
 _MEASURED_RESERVES = (
+    # RTX 3060 with little free RAM: a full context left 140 MiB of the card free without this.
+    _MeasuredReserve(
+        (11264, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (32767, 163840),
+        "1024",
+        False,
+        False,
+        768,
+        344,
+        "q8_0",
+        mapped = True,
+    ),
     # No drafter, 8 to 12 GB: a larger reserve alone went to the prompt groups, and a floor alone to 0.7x on prompts.
     *(
         _MeasuredReserve(
@@ -23003,7 +23018,11 @@ def _measured_reserve(
             and _extra_args_requests_mtp(cmd, env) == row.mtp
             and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
-            and _argv_loads_pinned(cmd, env)
+            and (
+                env.get(_MOE_CACHE_DEVICE_ENV) == "0" and not _is_wsl()
+                if row.mapped
+                else _argv_loads_pinned(cmd, env)
+            )
             and _moe_cache_on(cmd, env)
             and fit_is_effectively_on(cmd, env)
         ):
