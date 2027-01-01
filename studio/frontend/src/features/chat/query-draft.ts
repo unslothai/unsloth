@@ -4,6 +4,7 @@
 import { createContext } from "react";
 import { createNavigationNonce } from "../../lib/navigation-nonce.ts";
 import {
+  LIBRARY_DRAFT_ID_PREFIX,
   QUERY_DRAFT_ID_PREFIX,
   composerDraftKey,
   composerPasteDraftKey,
@@ -50,6 +51,8 @@ export function takeQueryDraftToResume(): string | null {
     const nonce = window.sessionStorage.getItem(RESUME_KEY);
     window.sessionStorage.removeItem(RESUME_KEY);
     if (!nonce) return null;
+    // Its files are not in session storage.
+    if (nonce.startsWith(LIBRARY_DRAFT_ID_PREFIX)) return nonce;
     const saved = [composerDraftKey(nonce), composerPasteDraftKey(nonce)];
     return saved.some((key) => window.sessionStorage.getItem(key) !== null) ? nonce : null;
   } catch {

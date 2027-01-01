@@ -49,11 +49,11 @@ for (const mode of ["single", "multi"]) {
   });
 }
 
-test("a query chat open on a stale token reopens after sign-in", async (t) => {
+for (const nonce of ["query-1", "library-1"]) test(`${nonce}, open on a stale token, reopens after sign-in`, async (t) => {
   const previousWindow = globalThis.window;
   const previousFetch = globalThis.fetch;
-  const location = { pathname: "/chat", search: "?new=query-1", href: "" };
-  const session = new Map<string, string>([["chat-draft:query-1", "edited"]]);
+  const location = { pathname: "/chat", search: `?new=${nonce}`, href: "" };
+  const session = new Map<string, string>(nonce === "query-1" ? [["chat-draft:query-1", "edited"]] : []);
   globalThis.window = {
     location,
     sessionStorage: {
@@ -89,6 +89,6 @@ test("a query chat open on a stale token reopens after sign-in", async (t) => {
   assert.equal(location.href, "/login");
   // The route reads the marker back under query-draft.ts's names.
   const { takeQueryDraftToResume } = await import("../src/features/chat/query-draft.ts");
-  assert.equal(takeQueryDraftToResume(), "query-1");
+  assert.equal(takeQueryDraftToResume(), nonce);
   assert.equal(takeQueryDraftToResume(), null);
 });

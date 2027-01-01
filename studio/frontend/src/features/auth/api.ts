@@ -127,7 +127,7 @@ async function isPasswordChangeRequiredResponse(
 function rememberOpenQueryChat(): void {
   try {
     const nonce = new URLSearchParams(window.location.search).get("new");
-    if (nonce?.startsWith("query-")) window.sessionStorage.setItem("chat-query-resume", nonce);
+    if (nonce && /^(query|library)-/.test(nonce)) window.sessionStorage.setItem("chat-query-resume", nonce);
   } catch {
     // Only the reopen is lost.
   }
