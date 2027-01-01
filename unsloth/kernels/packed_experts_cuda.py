@@ -38,7 +38,9 @@ GRIDS = {
 }
 # These read whole units of 64 weights on WIDE_CARDS, one row of N per lane (WIDE).
 UNITS = {*GRIDS, 10, 11}
-WIDE_CARDS = {86}  # the NVIDIA generations where that was timed; the others read one code at a time
+# The NVIDIA generations where that was timed, on cards of up to 84 processors; the others read one code at a time.
+WIDE_CARDS = {86, 89, 120}
+WIDE_PROCESSORS = 84
 TYPES = {
     **G.TYPES,
     2: (32, 18),  # Q4_0
@@ -641,11 +643,14 @@ def _config(rows, K, kind, capability):
     return tiles[0], E._split(tiles[1], K), tiles[2]
 
 
-def _share(rows, processors):
+def _share(rows, processors, kind, capability):
     """Rows of one expert that share a block of the kernel that reads whole units. 0: so few blocks that a large card
-    idles, and the kernel that reads one code at a time was up to 1.5x as fast."""
+    idles, and the kernel that reads one code at a time was up to 1.5x as fast. The memory of RTX 50 cards is so fast
+    that sharing a read was slower there (up to 3x), except for Q2_K and IQ2_XXS."""
     if rows <= 24:
-        return 1 if rows <= 12 or processors > 3 * rows else 2
+        return 1 if rows <= 12 or processors > 3 * rows or capability >= 120 else 2
+    if capability >= 120 and kind not in (10, 16):
+        return 0
     return 4 if 4 * rows >= 3 * processors else 0
 
 
@@ -658,8 +663,7 @@ _SLOWER_LONG = {
     (89, 2): (13, MAX_ROWS),
     (89, 6): (1, MAX_ROWS),
     (89, 13): (1, MAX_ROWS),
-    (89, 22): (1, 12),
-    (89, 29): (1, 60),
+    (89, 29): (25, 60),
     (120, 2): (1, 60),
     (120, 13): (1, MAX_ROWS),
 }
@@ -733,7 +737,9 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     wn, split, share = config or _config(M, K, kind, capability)
     wide = kind in UNITS and (capability in WIDE_CARDS or _ENV == "all")
     if wide and config is None:
-        together = _share(M, C.processors(index))
+        processors = C.processors(index)
+        timed = processors <= WIDE_PROCESSORS or _ENV == "all"
+        together = _share(M, processors, kind, capability) if timed else 0
         wide, share = together > 0, together or share
     if wide:
         wn = max(1, WIDE_WARPS // split)

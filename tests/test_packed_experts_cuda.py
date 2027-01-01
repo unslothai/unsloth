@@ -180,7 +180,9 @@ def test_on_a_card(fresh, reads, kind, K, rows):
         (6, 40, 4096, 512, 86, False),
         (6, 40, 4096, 512, 120, True),
         (2, 80, 4096, 512, 86, True),
-        (29, 10, 4096, 512, 89, False),
+        (29, 10, 4096, 512, 89, True),
+        (29, 40, 4096, 512, 89, False),
+        (22, 10, 4096, 512, 89, True),
         (21, 10, 4096, 512, 86, True),
         (29, 10, 4096, 512, 86, True),
         (16, 12, 4096, 8, 86, True),
@@ -211,12 +213,15 @@ def test_it_takes_what_it_does_faster(monkeypatch, kind, rows, K, experts, capab
     + [(32, 82, 0), (48, 82, 0), (64, 82, 4), (64, 84, 4), (512, 82, 4)],
 )
 def test_rows_share_a_block_where_enough_blocks_are_left(rows, processors, share):
-    assert P._share(rows, processors) == share
+    for capability in (86, 89):
+        assert P._share(rows, processors, 19, capability) == share
+    assert P._share(rows, processors, 16, 120) == (1 if rows <= 24 else share)
+    assert P._share(rows, processors, 19, 120) == (1 if rows <= 24 else 0)
 
 
 @pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
 @pytest.mark.parametrize(
-    "cards, processors, wide", [({120}, 28, 1), ({120}, 82, 0), (set(), 28, 0)]
+    "cards, processors, wide", [({120}, 28, 1), ({120}, 82, 0), ({120}, 170, 0), (set(), 28, 0)]
 )
 def test_which_way_the_blocks_are_read(fresh, monkeypatch, tmp_path, cards, processors, wide):
     H.install(monkeypatch, tmp_path, C)
