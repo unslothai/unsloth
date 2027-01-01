@@ -49,8 +49,11 @@ test("a typed Hub search still keeps only the linked audio tasks", () => {
   assert.equal(matchesHubAudioTask(undefined, asr), true);
   assert.equal(matchesHubAudioTask("text-to-speech", null), true);
   assert.equal(matchesHubAudioTask("text-to-speech", []), true);
+});
+
+test("parameter filters can hide extra audio.cpp rows without dropping the linked tool", () => {
   assert.match(
     hubPageSource,
-    /linkedAudioTool === null \|\| !showsAudioCpp\s*\? matchesHubAudioTask\(row\.result\.pipelineTag, linkedAudioTask\)\s*: resultServesTool\(\s*row\.result,\s*linkedAudioTool,/,
+    /linkedAudioTool === null\s*\? matchesHubAudioTask\(row\.result\.pipelineTag, linkedAudioTask\)\s*: resultServesTool\(\s*row\.result,\s*linkedAudioTool,\s*audioCppModels\.catalog,/,
   );
 });

@@ -10,7 +10,9 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 const { catalogById } = await import("../src/features/audio/audio-catalog-rows.ts");
-const { audioCppResults, withAudioFacts } = await import("../src/features/hub/lib/audio-cpp-models.ts");
+const { audioCppResults, resultServesTool, withAudioFacts } =
+  await import("../src/features/hub/lib/audio-cpp-models.ts");
+const { matchesRange } = await import("../src/features/hub/lib/model-search-filters.ts");
 const { hubAudioRunRefused, hubModelRunsOnAudioPage } =
   await import("../src/features/hub/lib/model-run-selection.ts");
 
@@ -42,6 +44,29 @@ const DRAMA = row("Jmica/Drama-3-GGUF", ["speak", "clone"], { downloads: 348, li
 const LISTED = [KOKORO, DEMUCS, DENOISE, REFUSED];
 const CATALOG = catalogById([...LISTED, DRAMA]);
 const ids = (rows: readonly { id: string }[]) => rows.map(({ id }) => id);
+
+test("Separate keeps only matching Hub models as the parameter limit changes", () => {
+  const small = row("example/small-GGUF", ["separate"], { task: "sep" });
+  const large = row("example/large-GGUF", ["separate"], { task: "sep" });
+  const clean = row("example/clean-GGUF", ["clean"], { task: "sep" });
+  const catalog = catalogById([small, large, clean]);
+  const results = [small, large, clean].map(({ id }) => ({
+    id,
+    pipelineTag: "audio-to-audio",
+    totalParams: id === large.id ? 8e9 : 2e9,
+  }));
+  const visible = (max?: number) =>
+    ids(
+      results.filter(
+        (result) =>
+          matchesRange(result.totalParams, undefined, max) &&
+          resultServesTool(result, "separate", catalog),
+      ),
+    );
+  assert.deepEqual(visible(12e9), [small.id, large.id]);
+  assert.deepEqual(visible(6e9), [small.id]);
+  assert.deepEqual(visible(), [small.id, large.id]);
+});
 
 test("Discover lists audio.cpp's models by name, by tool, and never one Unsloth cannot run", () => {
   const all = { query: "", tool: null };
