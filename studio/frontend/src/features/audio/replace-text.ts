@@ -9,14 +9,15 @@ export function replaceText(
     text: string;
     put: (text: string) => void;
     onUndo?: () => void;
+    lostVoice?: boolean;
   }[]
 ): void {
   for (const { text, put } of fields) put(text);
-  const lost = fields.filter(
+  const lost = fields.some(
     ({ before, text }) => before.trim() && before.trim() !== text.trim(),
   );
-  if (lost.length === 0) return;
-  toast("Your text was replaced", {
+  if (!lost && !fields.some(({ lostVoice }) => lostVoice)) return;
+  toast(lost ? "Your text was replaced" : "The voice was replaced", {
     action: {
       label: "Undo",
       onClick: () => {

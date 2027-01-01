@@ -151,3 +151,24 @@ test("Speech Undo brings back the script and voice, also after more typing", asy
   await page.act(() => page.world.actions.pop()?.onClick());
   assert.deepEqual([readLastPrompt("audio"), voice()], ["Original script.", prior]);
 });
+
+test("Speech Undo is offered when only the voice was replaced, and brings the language back", async () => {
+  const id = model("Supertonic-3");
+  const page = await audioPage({ here: [id], opened: id });
+  await page.type("Doors open at eight.");
+  const values = () => page.clones.getState().toolValues;
+  const [voice, language] = [`${id}:speak:speak-voice`, `${id}:speak:supertonic-language`];
+  const prior = { source: "builtin", voiceId: null, builtin: "M1" };
+  await page.act(() => page.clones.getState().setToolValue(voice, prior));
+  await page.act(() => page.clones.getState().setToolValue(language, "de"));
+  const again = (builtin: string) => page.act(() => page.find("SimplePage")[0].props.page.steps(null, {
+    id: "c", workflow: "speak", model: id, prompt: "Doors open at eight.", settings: { language: "en", options: { voice: builtin } },
+  }).find((one: { id: string }) => one.id === "again").run());
+  await again("M1");
+  assert.equal(page.world.actions.length, 0);
+  await page.act(() => page.clones.getState().setToolValue(language, "de"));
+  await again("F1");
+  assert.deepEqual([(values()[voice] as typeof prior).builtin, values()[language]], ["F1", "en"]);
+  await page.act(() => page.world.actions.pop()?.onClick());
+  assert.deepEqual([values()[voice], values()[language]], [prior, "de"]);
+});

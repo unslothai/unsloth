@@ -2420,17 +2420,24 @@ export function AudioPage({
       return;
     }
     if (withScript) {
+      const had = toolValues["speak-voice"] as SpeakVoiceValue | undefined;
+      const voiceId = had?.voiceId ?? had?.builtin;
       replaceText(
         {
           before: prompt,
           text: clip.prompt,
           put: (words) => setPrompt(words, "speak"),
+          lostVoice: !!voiceId && voiceId !== (recipe.voice.voiceId ?? recipe.voice.builtin),
           onUndo: () => {
-            // Voice belongs to this model. A subsequent pick replaces the stored object.
-            const key = toolValueKey(clip.model, "speak", "speak-voice");
+            // These belong to this model. A later pick is kept.
             const store = useAudioCloneStore.getState();
-            if (store.toolValues[key] === recipe.voice)
-              store.setToolValue(key, toolValues["speak-voice"]);
+            for (const [panel, used] of [
+              ["speak-voice", recipe.voice],
+              ["supertonic-language", recipe.language],
+            ] as const) {
+              const key = toolValueKey(clip.model, "speak", panel);
+              if (store.toolValues[key] === used) store.setToolValue(key, toolValues[panel]);
+            }
           },
         },
         {
