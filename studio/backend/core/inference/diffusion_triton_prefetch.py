@@ -215,6 +215,12 @@ def _cover_inductor_workers(module):
     return True
 
 
+def _cover_inductor_pool(module):
+    from . import diffusion_compile_helper
+    diffusion_compile_helper.cover(module)
+    return _cover_inductor_workers(module)
+
+
 def _current_cuda_capability():
     from .rocm_bf16 import is_rocm_torch
     torch = sys.modules.get("torch")
@@ -254,7 +260,7 @@ def _salt_fx_graph_cache(module):
 _INDUCTOR_CODECACHE_MODULE = "torch._inductor.codecache"
 _POST_IMPORT = {
     _TRITON_COMPILER_MODULE: lambda module: fix_triton_sm8x_8bit_prefetch(),
-    _INDUCTOR_POOL_MODULE: _cover_inductor_workers,
+    _INDUCTOR_POOL_MODULE: _cover_inductor_pool,
     _INDUCTOR_CODECACHE_MODULE: _salt_fx_graph_cache,
 }
 
