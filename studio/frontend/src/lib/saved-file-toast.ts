@@ -5,7 +5,6 @@ import { type TranslationKey, getLocale, translate } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { toast } from "@/lib/toast";
 
-/** From saved_files.rs; `name` is the last of `count` files saved together. */
 export type SavedFile = {
   id: string;
   name: string;

@@ -1,5 +1,3 @@
-//! Announces saved files to the webview, which only gets opaque ids.
-
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
