@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hands memory that an idle server does not touch back to the system: PyTorch, loaded for one answer of a page,
-holds 500 to 700 MB until Unsloth is closed."""
+"""Hands memory an idle server is not using back to the system; PyTorch otherwise holds 500-700 MB until exit."""
 
 from __future__ import annotations
 
@@ -19,10 +18,10 @@ logger = get_logger(__name__)
 ENV_VAR = "UNSLOTH_STUDIO_RETURN_IDLE_MEMORY"
 CHECK_SECONDS = 15.0
 QUIET_CHECKS = 2
-# Open pages keep polling: an idle server uses 1 to 2 percent of a core.
+# Open pages poll, so an idle server still uses 1-2% of a core.
 QUIET_CPU_SHARE = 0.05
 GROWN_BYTES = 128 << 20
-# More than this is data in use: weights that an unloaded model left cached, for example.
+# Above this is model data in use, such as cached weights.
 MODEL_BYTES = 1536 << 20
 
 
@@ -42,18 +41,17 @@ def _give_back() -> Optional[Callable[[], None]]:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error = True)
             kernel32.GetCurrentProcess.restype = ctypes.c_void_p
             kernel32.K32EmptyWorkingSet.argtypes = [ctypes.c_void_p]
-            # Pages in use come straight back; Windows may give the others to any program.
             return lambda: kernel32.K32EmptyWorkingSet(kernel32.GetCurrentProcess())
         if sys.platform.startswith("linux"):
             trim = ctypes.CDLL(None).malloc_trim
             return lambda: trim(0)
-    except Exception as exc:  # noqa: BLE001 - no psutil, or a libc without malloc_trim
+    except Exception as exc:  # noqa: BLE001
         logger.debug("idle memory stays with the server: %s", exc)
     return None
 
 
 def _a_model_waits() -> bool:
-    """A model kept for its next use, maybe on the card with little in RAM: the next picture must not start slower."""
+    """True while a model is loaded or loading: giving memory back would slow its next use."""
     stt = sys.modules.get("core.inference.stt_sidecar")
     if stt is not None and stt.get_stt_sidecar().loaded_model:
         return True

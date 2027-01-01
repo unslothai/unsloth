@@ -19,7 +19,6 @@ def _run(
     after = 60 * MB,
     model = False,
 ):
-    """One size (MB) per check; `busy` names the checks before which the server worked. Returns the checks that gave back."""
     check = -1
     cpu = 0.0
     resident = 0
