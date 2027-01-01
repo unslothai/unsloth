@@ -167,6 +167,7 @@ def test_inkling_2_lends_on_16gb_under_windows(tmp_path, monkeypatch):
 
 def test_inkling_2_lends_on_a_16gb_rtx_50_beside_a_desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: False)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     binary = _build(tmp_path, kept = True)
 
