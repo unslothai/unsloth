@@ -2262,8 +2262,7 @@ def attach_int8_lora_base(
     offload: Optional[bool] = None,
     device = None,
 ) -> Int8LoRABaseState:
-    """Quantize the frozen nn.Linear `module` once and route its GEMMs through the rotated int8 kernels. `device`: a weight
-    that is in host RAM stays there, and only its codes go to that GPU."""
+    """`device`: a weight that is in host RAM stays there, and only its codes go to that GPU."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")

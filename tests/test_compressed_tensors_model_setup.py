@@ -400,7 +400,6 @@ def test_a_model_saved_in_16bit_loads_again(
         ("re:.*b$", "re:.*", ("x.b",), "re:(?!.*b$)(?:.*)"),
         # The pattern of the right group also takes a layer of the other one.
         ("re:.*", "re:x.*", ("x.b",), r"re:(?!x\.b$)(?:x.*)"),
-        # The lookahead must hold for both halves.
         ("re:.*b$", r"re:x\.a|x\.b|.*c$", ("x.b",), r"re:(?!.*b$)(?:x\.a|x\.b|.*c$)"),
         ("Linear", "re:x.*", ("x.a", "x.b"), r"re:(?!x\.a$|x\.b$)(?:x.*)"),
     ],

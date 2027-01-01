@@ -266,7 +266,6 @@ def test_a_layer_with_its_weights_in_ram_lives_on_the_gpu_of_its_codes():
 
 
 def _full_card(monkeypatch, tries):
-    """The card has no room for a 16-bit weight, `tries` times per layer."""
     left = {}
 
     def move(weight, device):
@@ -279,7 +278,6 @@ def _full_card(monkeypatch, tries):
 
 
 def test_a_full_card_gets_the_codes_straight_from_ram(made, monkeypatch):
-    """Else the weights stayed in host RAM without codes, and the next forward stopped."""
     model, asked = _model(), []
 
     def attach(
@@ -363,7 +361,6 @@ class _Held:
     ],
 )
 def test_a_failed_move_stops_if_a_weight_did_not_come_back(monkeypatch, was, left, error):
-    """Else training went on and stopped in the next forward with an empty weight."""
     layers, held = _model().layers, _Held(*was)
     monkeypatch.setattr(offload, "_tensors_of", lambda weight: [held])
 

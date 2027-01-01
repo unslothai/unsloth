@@ -896,7 +896,6 @@ def _repo_image_lookup(dataset, column, first_image, dataset_name, revision, not
 
 
 def _number_text(value, as_label):
-    """The class name or the number; empty for NaN and for -1, which marks a missing class."""
     if as_label and isinstance(value, int):
         return as_label(value) if value >= 0 else ""
     return cell_text(value)

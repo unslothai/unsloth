@@ -866,7 +866,6 @@ def test_fast_inference_is_refused_before_converting_while_vllm_lacks_the_model(
 
 @pytest.mark.parametrize("pin", [None, "v2"])
 def test_an_adapter_asks_about_the_revision_of_its_base(monkeypatch, pin):
-    """On the default branch the early refusal found no release, and the pinned one was converted first."""
     from types import SimpleNamespace
 
     from unsloth.models import loader as loaders

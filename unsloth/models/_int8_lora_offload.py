@@ -24,7 +24,6 @@ def _tensors_of(weight):
 
 
 def grow_swap(swapper, layers, picks):
-    """swapper.extend(), which after an error can leave a layer without its weights on a full GPU: that stops."""
     before = {
         i: [(t, t.device.type) for p in layers[i].parameters() for t in _tensors_of(p) if t.numel()]
         for i in picks
@@ -195,7 +194,6 @@ def codes_again(model, codes):
 
 
 def _on_the_gpu_again(model, code, in_ram):
-    """The weight of one layer, or only its codes, back on the GPU; False if neither fits now."""
     from ..out_of_memory import out_of_memory_errors
 
     module = code[1]
@@ -217,7 +215,6 @@ def _codes_from_ram(model, code, device):
     index, module, attach, _ = code
     torch.cuda.empty_cache()
     if attach is int8_lora.attach_int8_lora_base and not _turned_off(_owner(model)):
-        # Small tiles from RAM: half the room of the 16-bit weight.
         codes_again(model, [(index, module, functools.partial(attach, device = device), True)])
     return "_unsloth_fp8_lora" in module.__dict__
 
@@ -263,7 +260,6 @@ def without_codes(
         for code in codes:
             if not _on_the_gpu_again(model, code, in_ram):
                 full.append(code)
-        # The others have given back what they needed only while they moved.
         full = [code for code in full if not _on_the_gpu_again(model, code, in_ram)]
         if in_ram:
             _free_pinned_copies()

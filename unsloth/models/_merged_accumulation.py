@@ -579,7 +579,6 @@ def _as_free_as_before(trainer, state, moved):
 def _skip_checkpoint_again(model, layers, moved, back):
     planner = getattr(model, "_unsloth_auto_skip", None)
     for i in set(moved.get("kept", ())).intersection(back):
-        # A planner that chose again since the move would never take back a mark it does not know.
         if planner is None or i in (planner.kept or ()):
             layers[i].__dict__["_unsloth_skip_checkpoint"] = True
 

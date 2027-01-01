@@ -563,7 +563,6 @@ def test_a_classlabel_answer_trains_on_the_class_name():
 
 
 def test_rows_without_a_class_or_a_number_are_left_out():
-    """-1 marks a missing class and stopped the conversion; a missing number trained the word nan."""
     from datasets import ClassLabel, Features, Value
 
     from utils.datasets.format_conversion import convert_video_to_vlm_format
