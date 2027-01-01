@@ -406,7 +406,7 @@ _CARD_INSTEAD_OF_IGPU: dict[tuple, Optional[int]] = {}
 
 
 def _card_instead_of_integrated_gpu(binary: str) -> Optional[int]:
-    """Only for Vulkan packages: whisper.cpp counts the GPUs of all its backends, and there they are one."""
+    """Vulkan packages only: whisper.cpp numbers the GPUs of all its backends together, and those have just one."""
     from utils import binary_scan
 
     if (_whisper_install_marker(binary) or {}).get("backend") != "vulkan" or any(
