@@ -2063,7 +2063,7 @@ def test_status_clears_when_the_server_died_a_second_time(monkeypatch):
     _run_server_load(monkeypatch, b, servers)
     assert b.status()["loaded"] is True
     servers[0].alive = False
-    assert b.status()["loaded"] is True  # the next picture starts it again, once
+    assert b.status()["loaded"] is True
     b._state = dataclasses.replace(b._state, crash_restarted = True)
     st = b.status()
     assert st["loaded"] is False

@@ -3732,7 +3732,6 @@ class _SdState:
     weights_prompt: bool = True
     processor_notice: Optional[str] = None
     engine_build: Optional[dict] = None
-    # The engine crashed and was started again once; another crash clears the load.
     crash_restarted: bool = False
 
     def spawn_env(self) -> Optional[dict[str, str]]:
@@ -7861,7 +7860,6 @@ class SdCppDiffusionBackend:
         return getattr(state.server, "ended_for_job", False) is True
 
     def _starts_again(self, state: _SdState) -> bool:
-        """The next request starts a dead server again: always after a stopped render, once after a crash."""
         return self._ended_for_job(state) or not state.crash_restarted
 
     def _with_restart_hint(self, state: _SdState, exc: Exception) -> Exception:
