@@ -19439,7 +19439,7 @@ class _PinOptIn:
     measured_card_only: bool = False
     # handed over when the switch is off, for builds that have a default of their own
     off_value: str = ""
-    wsl_value: str = ""  # replaces value under WSL2
+    wsl_value: str = ""  # replaces value under WSL2, and where the room for prompts is set by hand
 
 
 def _lib_has_bytes(lib_dir: Optional[Path], globs: Iterable[str], marker: bytes) -> bool:
@@ -22210,6 +22210,8 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
+        # Set by hand, the two values of _QWEN4_16GB_LEND_ROOM are compared below.
+        and _LM_GROW_FLOOR_ENV not in os.environ
         and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         in ("65536", str(_QWEN4_16GB_LONG_CTX))
         and _extra_args_n_parallel(cmd, env) in (1, 2)
@@ -27364,7 +27366,8 @@ def _pin_opt_in_env(
         for name in clash:
             del env[name]
             logger.info("Launching without %s: %s does not work with it.", name, row.env)
-        env[row.env] = row.wsl_value if row.wsl_value and _is_wsl() else row.value
+        earlier = row.wsl_value and (_is_wsl() or _prompt_room_by_hand())
+        env[row.env] = row.wsl_value if earlier else row.value
         for name, value in row.sets:
             env.setdefault(name, value)
         done.append(row.env)
@@ -54383,6 +54386,9 @@ class LlamaCppBackend:
                 _qwen4_16gb_can_lend_slow,
                 _nemochonk_prompts_lend_16gb,
             )
+        if _prompt_room_by_hand() and _pin_cuda_sm() == 89:
+            # Newer on an RTX 4090 than on RTX 50 cards, and timed with Studio's own room only.
+            larger += (_qwen4_windows_24gb_prompts,)
         rows = tuple(r for r in rows if r.when not in larger)
         if (
             sys.platform == "win32"
