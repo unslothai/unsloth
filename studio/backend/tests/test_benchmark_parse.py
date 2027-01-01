@@ -148,3 +148,25 @@ def test_a_run_is_dated_from_its_id(suffix):
     data = {"results": {"copa": {"acc,none": 0.8}}, "configs": {"copa": {}}}
     run = parse_run_summary(f"benchmark_copa_20261229_101112{suffix}", data)
     assert run["created_at"] == "2026-12-29T10:11:12"
+
+
+@pytest.mark.parametrize("kind, connector", [("cause", "because"), ("effect", "therefore")])
+@pytest.mark.parametrize("shots", [0, 1, 3])
+def test_copa_shows_the_scored_prompt_without_demonstrations(kind, connector, shots):
+    sample = _choice_sample(0, [-1, -2], acc = 1.0)
+    sample["doc"] = {"question": kind, "premise": "The light changed."}
+    prompt = f"The light changed {connector}"
+    context = "A different cause had an effect therefore it happened.\n\n" * shots + prompt
+    sample["arguments"] = [(context, c) for _, c in sample["arguments"]]
+    row = _one(sample)
+    assert row["question"] == prompt
+    assert row["target"] == row["response"] == "the toilet filled with water."
+    assert row["correct"] and row["score"] == 1.0
+
+
+def test_other_tasks_keep_the_full_multiline_prompt():
+    sample = _choice_sample(0, [-1, -2], acc = 1.0)
+    sample["doc"] = {}
+    context = "A passage.\n\nWhat follows?"
+    sample["arguments"] = [(context, c) for _, c in sample["arguments"]]
+    assert extract_samples({"samples": {"other": [sample]}}, "other")[0]["question"] == context

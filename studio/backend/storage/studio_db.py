@@ -35,7 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
-from core.benchmark.parse import pick_default_metric
+from core.benchmark.parse import copa_prompt, pick_default_metric
 from storage import db_repair, sqlite_gate, usage_cap_db
 from utils.account_context import is_owner_context
 from utils.paths import (
@@ -8731,12 +8731,43 @@ def get_benchmark_samples(run_id: str) -> list[dict]:
         conn.close()
 
 
+def _restore_copa_questions(run: dict, samples: list[dict]) -> None:
+    """Repair old display text on read, leaving recorded scores and answers untouched."""
+    missing = {}
+    for sample in samples:
+        question = sample["question"]
+        if question in ("cause", "effect"):
+            missing[sample["doc_id"]] = sample
+        elif question and "\n\n" in question:
+            sample["question"] = copa_prompt(question)
+
+    # Older rows sometimes contain only the relation. Recover the scored prompt from
+    # this run's log when available. Runs still work if results.json was removed.
+    if not missing or not run.get("output_path"):
+        return
+    try:
+        path = Path(run["output_path"]) / "results.json"
+        with path.open(encoding = "utf-8") as f:
+            logged = json.load(f)["samples"]["copa"]
+        for item in logged:
+            row = missing.get(item["doc_id"])
+            if row is None or str(item["target"]).strip() != row["target"]:
+                continue
+            context = item["arguments"][0][0]
+            if isinstance(context, str) and context.strip():
+                row["question"] = copa_prompt(context)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        logger.debug("Could not recover COPA questions for %s", run["id"])
+
+
 def get_benchmark_run_detail(run_id: str) -> Optional[dict]:
     """Get a benchmark run with its per-sample results."""
     run = get_benchmark_run(run_id)
     if run is None:
         return None
     samples = get_benchmark_samples(run_id)
+    if run["task"] == "copa":
+        _restore_copa_questions(run, samples)
     correct_count = sum(1 for s in samples if s["correct"])
     run["samples"] = samples
     run["correct_count"] = correct_count

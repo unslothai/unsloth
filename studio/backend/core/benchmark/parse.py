@@ -238,6 +238,11 @@ def _headline_filter(data: dict, task_name: str) -> Optional[str]:
     return filt if sep else None
 
 
+def copa_prompt(context: str) -> str:
+    """COPA separates answered demonstrations from the scored premise by a blank line."""
+    return context.rsplit("\n\n", 1)[-1].strip()
+
+
 def extract_samples(data: dict, task_name: str) -> list[dict]:
     samples = []
     raw_samples = data.get("samples", {})
@@ -263,9 +268,10 @@ def extract_samples(data: dict, task_name: str) -> list[dict]:
         args = s.get("arguments") or []
         first = args[0] if args else None
         if isinstance(first, (list, tuple)) and first and isinstance(first[0], str):
-            # The rendered prompt stands in where the doc has no question (hellaswag), or has a
-            # field by that name the model never saw (copa's is "cause" or "effect").
-            if not question or str(question).strip() not in first[0]:
+            # COPA's question names the relation. "cause" even matches inside "because".
+            if task_name == "copa":
+                question = copa_prompt(first[0])
+            elif not question or str(question).strip() not in first[0]:
                 question = first[0]
         target = s.get("target", "")
         filtered = s.get("filtered_resps", [])

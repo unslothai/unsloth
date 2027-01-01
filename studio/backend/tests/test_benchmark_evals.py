@@ -1818,3 +1818,40 @@ def test_task_cache_retries_after_discovery_failure(monkeypatch):
     assert benchmark_routes._is_registered_task("extra_task")
     assert not benchmark_routes._is_registered_task("tag")
     assert attempts == 2
+
+
+def test_copa_history_recovers_only_matching_questions(monkeypatch, tmp_path):
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    run = "benchmark_copa_20261229_101112_abcd12"
+    dest = tmp_path / "outputs" / "evals" / run
+    dest.mkdir(parents = True)
+    studio_db.insert_benchmark_run(run, "copa", "m.gguf", [], 3, str(dest))
+    old = ["cause", "A demo therefore ...\n\nIt rained therefore", "cause"]
+    studio_db.insert_benchmark_samples(
+        run,
+        [
+            dict(doc_id = i, question = q, target = "yes", response = "no", score = 0.0)
+            for i, q in enumerate(old)
+        ],
+    )
+
+    def questions():
+        rows = studio_db.get_benchmark_run_detail(run)["samples"]
+        assert all(r["score"] == 0.0 and r["response"] == "no" for r in rows)
+        return [r["question"] for r in rows]
+
+    # Missing or truncated artifacts still leave the saved effect prompt usable.
+    partial = ["cause", "It rained therefore", "cause"]
+    assert questions() == partial
+    path = dest / "results.json"
+    path.write_text("{")
+    assert questions() == partial
+    raw = [
+        dict(doc_id = 2, target = "different", arguments = [["Wrong item because", "x"]]),
+        dict(doc_id = 0, target = " yes", arguments = [["Demo\n\nIt froze because", "x"]]),
+    ]
+    path.write_text(json.dumps({"samples": {"copa": raw}}))
+    assert questions() == ["It froze because", "It rained therefore", "cause"]
+    assert [r["question"] for r in studio_db.get_benchmark_samples(run)] == old
