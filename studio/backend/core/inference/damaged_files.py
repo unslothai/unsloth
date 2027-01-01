@@ -58,7 +58,15 @@ def _safetensors_spans(path: str) -> tuple[int, list]:
             for key, entry in payload.items()
             if key != "__metadata__"
         ]
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError) as exc:
+    except (
+        AttributeError,
+        IndexError,
+        KeyError,
+        OverflowError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ) as exc:
         raise _Unreadable from exc
     return 8 + n, spans
 
@@ -153,8 +161,6 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
 
 def has_end_bytes(path: str) -> bool:
     """A whole .safetensors file, no gap between its tensors, with a few bytes after the last one."""
-    if not str(path).lower().endswith((".safetensors", ".sft")):
-        return False
     try:
         start, spans = _safetensors_spans(str(path))
         at = 0
@@ -197,9 +203,12 @@ def _model_files(place: str) -> Iterable[str]:
 
 
 def damaged_load_message(exc: BaseException, *places: Optional[str]) -> Optional[str]:
+    marked = None  # Studio reads many of these, so end bytes are named only when nothing else explains a refusal
     for place in places:
         if place and os.path.isfile(str(place)) and (reason := damaged_file_reason(str(place))):
-            return reason
+            if not has_end_bytes(str(place)):
+                return reason
+            marked = marked or reason
     if _SAFETENSORS_ERROR not in str(exc):
         return None
     for place in places:
@@ -208,11 +217,12 @@ def damaged_load_message(exc: BaseException, *places: Optional[str]) -> Optional
         try:
             for path in _model_files(str(place)):
                 reason = damaged_file_reason(path)
-                if reason:
+                if reason and not has_end_bytes(path):
                     return reason
+                marked = marked or reason
         except OSError:
             continue
-    return (
+    return marked or (
         "One of the files of this model is damaged or not complete, so it cannot be loaded. Delete the model and "
         "download it again."
     )

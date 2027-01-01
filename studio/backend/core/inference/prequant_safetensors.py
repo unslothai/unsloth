@@ -418,6 +418,13 @@ _ST_DTYPES = {
 _MAX_HEADER_BYTES = 100_000_000
 
 
+def _no_repeats(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a name appears twice in the safetensors header")
+    return out
+
+
 def _mapped_tensors(path: str, *, end_bytes: int = 0) -> tuple:
     import struct
 
@@ -431,21 +438,23 @@ def _mapped_tensors(path: str, *, end_bytes: int = 0) -> tuple:
         (length,) = struct.unpack("<Q", head)
         if length <= 0 or length > _MAX_HEADER_BYTES or 8 + length > size:
             raise ValueError(f"{path} has a corrupt safetensors header")
-        header = json.loads(fh.read(length))
+        header = json.loads(fh.read(length), object_pairs_hook = _no_repeats)
     if not isinstance(header, dict):
         raise ValueError(f"{path} has a corrupt safetensors header")
     metadata = header.pop("__metadata__", None) or {}
+    if not isinstance(metadata, dict) or not all(isinstance(v, str) for v in metadata.values()):
+        raise ValueError(f"{path} has a corrupt safetensors header")
     base = 8 + length
     entries = []
     for name, info in header.items():
         try:
             dtype = getattr(torch, _ST_DTYPES[info["dtype"]])
-            start, end = (int(v) for v in info["data_offsets"])
+            start, end = info["data_offsets"]
             shape = list(info["shape"])
         except Exception:  # noqa: BLE001 - unknown dtype (on this torch) or a malformed entry
             raise ValueError(f"{path}: unreadable tensor entry {name!r}") from None
-        if not all(isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape):
-            raise ValueError(f"{path}: tensor {name!r} has an invalid shape")
+        if not all(type(d) is int and d >= 0 for d in (*shape, start, end)):
+            raise ValueError(f"{path}: tensor {name!r} has an invalid shape or place")
         count = 1
         for d in shape:
             count *= d

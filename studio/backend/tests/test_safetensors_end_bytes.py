@@ -131,6 +131,64 @@ def test_a_file_with_a_gap_or_wrong_sizes_is_not_read(tmp_path):
                 read(path)
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        '{"a":{"dtype":"U8","shape":[4],"data_offsets":[0.2,4.7]}}',
+        '{"a":{"dtype":"U8","shape":[4],"data_offsets":["0","4"]}}',
+        '{"a":{"dtype":"U8","shape":[1],"data_offsets":[false,true]}}',
+        '{"a":{"dtype":"U8","shape":[4],"data_offsets":[0,Infinity]}}',
+        '{"a":{"dtype":"U8","shape":[4],"data_offsets":[-4,0]}}',
+        '{"a":{"dtype":"U8","shape":[4611686018427387905,4],"data_offsets":[0,4]}}',
+        '{"a":7,"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]}}',
+        '{"a":{"dtype":"U8","dtype":"U8","shape":[4],"data_offsets":[0,4]}}',
+        '{"__metadata__":{"k":1},"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]}}',
+        '{"__metadata__":[["k","v"]],"a":{"dtype":"U8","shape":[4],"data_offsets":[0,4]}}',
+    ],
+)
+def test_the_second_reader_refuses_what_the_library_refuses(tmp_path, header):
+    from safetensors import SafetensorError, safe_open
+
+    raw = header.encode()
+    data = b"\1" if "true" in header else b"1234"
+    for name, extra in (("whole", b""), ("marked", MARK)):
+        (tmp_path / f"{name}.safetensors").write_bytes(
+            struct.pack("<Q", len(raw)) + raw + data + extra
+        )
+    with pytest.raises(SafetensorError):
+        safe_open(str(tmp_path / "whole.safetensors"), "pt")
+    with pytest.raises((SafetensorError, ValueError)):
+        open_tensors(str(tmp_path / "marked.safetensors"))
+
+
+def test_another_failure_of_a_marked_file_is_not_blamed_on_its_end_bytes(tmp_path):
+    marked = _marked(_denoiser(tmp_path, "q.safetensors"))
+    refused = RuntimeError("Error while deserializing header: incomplete metadata")
+    assert damaged.damaged_load_message(RuntimeError("CUDA out of memory"), marked) is None
+    assert "extra bytes" in damaged.damaged_load_message(refused, marked)
+    folder = tmp_path / "base"
+    folder.mkdir()
+    with open(_denoiser(tmp_path, "whole.safetensors"), "rb") as handle:
+        (folder / "cut.safetensors").write_bytes(handle.read()[:-5])
+    assert "'cut.safetensors' is not complete" in damaged.damaged_load_message(
+        refused, marked, str(folder)
+    )
+
+
+def test_a_marked_flux3_file_still_gets_the_variant_check(tmp_path):
+    from core.inference.diffusion_families import assert_flux3_checkpoint_matches_family
+
+    tensors = {"emb_in.weight": torch.zeros(2, 2), "emb_in.comfy_quant": _conf(format = "nvfp4")}
+    path = _marked(_save(tmp_path / "base.safetensors", tensors))
+    with pytest.raises(ValueError, match = "Klein base checkpoint"):
+        assert_flux3_checkpoint_matches_family(types.SimpleNamespace(name = "flux.3-klein"), path)
+
+
+def test_a_cache_file_without_a_suffix_opens_too(tmp_path):
+    path = _marked(_save(tmp_path / "blob", {"a": torch.arange(4.0)}))
+    assert torch.equal(load_tensors(path)["a"], torch.arange(4.0))
+
+
 def test_a_normal_file_stays_with_the_library_and_a_marked_one_is_named_in_the_log(
     tmp_path, monkeypatch
 ):
