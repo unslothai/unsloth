@@ -2080,7 +2080,6 @@ def prebuild_check_kernels(
 
 
 PREBUILD_ENV = "UNSLOTH_DIFFUSION_ATTENTION_BESIDE_DOWNLOAD"
-# DiT -> head dim of the INT8 attention that Auto checks on an NVIDIA card.
 CUDA_PREBUILD_HEAD_DIMS: dict = {
     "Flux3Transformer2DModel": 128,
     "Krea2Transformer2DModel": 128,
@@ -2089,9 +2088,9 @@ CUDA_PREBUILD_HEAD_DIMS: dict = {
     "ZImageTransformer2DModel": 128,
 }
 _PREBUILD_START_S = 120.0
-_PREBUILDS: dict = {}  # card -> (thread, stop)
+_PREBUILDS: dict = {}
 _PREBUILD_LOCK = threading.Lock()
-_PREBUILD_BUILDING = threading.RLock()  # held only while a kernel is built
+_PREBUILD_BUILDING = threading.RLock()
 
 
 def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
@@ -2107,8 +2106,6 @@ def _cuda_builds(index: int, head_dim: int, sinks: bool) -> list:
 
 
 def prebuild_beside_download(index: int, transformer_class: Any, downloading: Callable) -> bool:
-    """One helper builds an NVIDIA card's attention kernels, one by one, only while ``downloading()`` holds.
-    ``downloading()``: None = it may still begin, False = it ended or something else needs the PC."""
     head_dim = CUDA_PREBUILD_HEAD_DIMS.get(transformer_class)
     if head_dim is None or mode() == "off" or _is_rocm():
         return False
@@ -2142,7 +2139,7 @@ def prebuild_beside_download(index: int, transformer_class: Any, downloading: Ca
                 done,
                 time.perf_counter() - t0,
             )
-        except Exception as exc:  # noqa: BLE001 - the check builds what is missing and judges it
+        except Exception as exc:  # noqa: BLE001
             logger.debug("diffusion.int8_attention: nothing built beside the download: %r", exc)
 
     with _PREBUILD_LOCK:
@@ -2161,8 +2158,7 @@ def prebuild_running(index: int) -> bool:
 
 
 def end_prebuild(index: Optional[int] = None) -> None:
-    """The kernel being built is finished, the rest is left to the check. Never joins the helper: its
-    ``downloading()`` takes the training and chat locks, which the caller may hold."""
+    """Waits out the running kernel. Never joins the helper: its downloading() takes locks the caller may hold."""
     if _thread_compiling():
         return
     with _PREBUILD_LOCK:

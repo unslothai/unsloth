@@ -27,7 +27,6 @@ _CHILD_BYTES = 3 * 1024**3
 _LIVE: dict = {}
 _LIVE_LOCK = threading.Lock()
 _DOWNLOAD_ENV = "UNSLOTH_DIFFUSION_DECODER_BESIDE_DOWNLOAD"
-# Image decoders whose fused kernels a download can build from the model's own vae/config.json.
 _DOWNLOAD_CLASSES = frozenset(
     {
         "AutoencoderKL",
@@ -37,8 +36,8 @@ _DOWNLOAD_CLASSES = frozenset(
     }
 )
 _DOWNLOAD_START_S = 120.0
-_WAITING: list = []  # stop events of helpers that wait or watch a child
-_BUILT: list = []  # jobs whose kernels a download built in this process
+_WAITING: list = []
+_BUILT: list = []
 
 
 def enabled() -> bool:
@@ -169,7 +168,6 @@ def _marker_path(job: dict) -> Optional[str]:
     if not root:
         return None
     try:
-        # Not imported here: a download's helper runs beside the load's own imports.
         from importlib.metadata import version
         triton_version = version("triton")
     except Exception:  # noqa: BLE001
@@ -234,7 +232,6 @@ def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
 
 
 def _built(job: dict) -> bool:
-    """A loaded decoder's config also names the defaults that its file leaves out."""
     return any(
         all(done[k] == job[k] for k in ("name", "dtype", "device"))
         and all(job["config"].get(k, v) == v for k, v in done["config"].items())
@@ -243,7 +240,6 @@ def _built(job: dict) -> bool:
 
 
 def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
-    """The job of a model whose small files are on the disk while its weights still come."""
     import json
     from pathlib import Path
 
@@ -255,7 +251,7 @@ def _downloaded_plan(repos: Any, dtype: Any, device: int) -> Optional[dict]:
             try:
                 cfg = json.loads(path.read_text(encoding = "utf-8"))
             except (OSError, ValueError):
-                continue  # still being written
+                continue
             name = cfg.get("_class_name") if isinstance(cfg, dict) else None
             if name not in _DOWNLOAD_CLASSES:
                 continue
@@ -282,8 +278,6 @@ def build_beside_download(
     others_build: Callable[[], bool],
     logger: Any = None,
 ) -> bool:
-    """A child builds the decoder's kernels while the model downloads; it ends with the download or the first load.
-    ``downloading()``: None = it may still begin, False = it ended or something else needs the PC."""
     if not enabled() or (os.environ.get(_DOWNLOAD_ENV) or "").strip().lower() in _FALSE:
         return False
     import torch
@@ -300,7 +294,6 @@ def build_beside_download(
                 now = downloading()
                 if now is False or (now is None and time.monotonic() - began > _DOWNLOAD_START_S):
                     return
-                # One after the other: the test kernels already use up to 8 threads.
                 if now and not others_build():
                     job = _downloaded_plan(repos, dtype, device)
                     if job is not None:
@@ -332,7 +325,7 @@ def build_beside_download(
                     job["name"],
                     time.perf_counter() - t0,
                 )
-        except Exception as exc:  # noqa: BLE001 - the first decode builds them as before
+        except Exception as exc:  # noqa: BLE001
             if logger is not None:
                 logger.debug("diffusion.vae_prebuild: nothing built beside the download: %r", exc)
         finally:
@@ -507,8 +500,7 @@ def _untrained(cls: Any, config: dict, device: str, dtype: Any) -> Any:
 
 
 def _take_the_loads_libdevice() -> None:
-    """A load switches Triton to the CUDA toolkit's libdevice before its first decode. Its bytes are part of every
-    kernel's key, so a child started before that load has to switch too (a child started after it inherits the path)."""
+    """Libdevice's bytes are in every kernel's cache key, so a child started before the load must switch too."""
     from torch._inductor import config
 
     from .diffusion_aot_cache import pin_triton_libdevice

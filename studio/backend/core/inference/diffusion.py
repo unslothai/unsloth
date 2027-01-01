@@ -6525,7 +6525,6 @@ def _after_load_mode(
 
 
 def _picture_downloads(repos: Any) -> bool:
-    """A download job of one of ``repos`` is running."""
     from hub.utils import download_registry
 
     wanted = {str(repo).lower() for repo in repos}
@@ -7573,7 +7572,6 @@ class DiffusionBackend:
         speed_mode: Optional[str] = None,
         int8: bool = True,
     ) -> None:
-        """The attention check's kernels, then the decoder's: the first picture of an install waited for both."""
         import torch
 
         from . import diffusion_vae_prebuild, gpu_arbiter
@@ -7590,7 +7588,7 @@ class DiffusionBackend:
 
         def alone() -> Optional[bool]:
             if set(gpu_arbiter.residents()) - {gpu_arbiter.DIFFUSION}:
-                return False  # a chat or video model is on a card
+                return False
             return downloading()
 
         ordinal = getattr(target, "ordinal", None)
@@ -10845,7 +10843,6 @@ class DiffusionBackend:
                         ):
                             return False
                         seen = self.load_progress()
-                        # a finished or small download is over before a kernel would be
                         left = (seen.get("bytes_total") or 0) - (seen.get("bytes_downloaded") or 0)
                         return True if left >= 256 << 20 else None
 
@@ -10859,7 +10856,7 @@ class DiffusionBackend:
                             int8 = kind == "pipeline"
                             and kwargs.get("_pipeline_prequant_planned") == "int8",
                         )
-                    except Exception as exc:  # noqa: BLE001 - the load builds them as before
+                    except Exception as exc:  # noqa: BLE001
                         logger.debug("kernels beside the download skipped: %r", exc)
                 try:
                     staged = self._prefetch_files(

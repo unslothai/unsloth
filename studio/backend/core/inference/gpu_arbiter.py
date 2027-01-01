@@ -280,7 +280,6 @@ def _release_idle_restyle_server() -> None:
 
 
 def _end_kernels_beside_download() -> None:
-    """A child of an image model's download may hold card memory that this claim is about to measure."""
     prebuild = sys.modules.get("core.inference.diffusion_vae_prebuild")
     if prebuild is not None:
         prebuild.end_beside_download()

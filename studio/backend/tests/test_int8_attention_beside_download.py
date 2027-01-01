@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""NVIDIA: the kernels of the INT8 attention check are built while the model downloads, and only then."""
-
 from __future__ import annotations
 
 import contextlib
@@ -107,7 +105,6 @@ def test_a_load_waits_for_the_running_kernel_only(card, monkeypatch):
 
 
 def test_a_caller_that_holds_the_training_lock_is_not_blocked(card, monkeypatch):
-    """A claim on the card ends the helper while the helper asks whether a training runs."""
     monkeypatch.setattr(gemm, "_EARLY_PREWARM", {})
     lock, asked = threading.Lock(), threading.Event()
 
@@ -148,7 +145,7 @@ def test_where_it_starts_no_helper(card, monkeypatch, off):
 def test_the_head_dims_match_the_models(monkeypatch):
     import inspect
 
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)  # diffusers asks at import
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     diffusers = pytest.importorskip("diffusers")
     for name, head_dim in attn.CUDA_PREBUILD_HEAD_DIMS.items():
         cls = getattr(diffusers, name, None)
