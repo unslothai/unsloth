@@ -75,6 +75,7 @@ def upsert_media_generation_preset(
     is_readable: Callable[[dict], bool],
     *,
     copy: bool = False,
+    create_only: bool = False,
 ) -> str:
     def added(stored: dict) -> dict:
         presets = _custom_presets(stored)
@@ -86,6 +87,13 @@ def upsert_media_generation_preset(
             while f"Default {index}" in taken:
                 index += 1
             name = f"Default {index}"
+        elif create_only:
+            # Save did not offer Overwrite. Check on every retry, allowing a replay of the same PUT.
+            for item in presets:
+                if item.get("name") == name and item != preset:
+                    raise ValueError(
+                        "A preset with this name already exists. Choose another name or reload to see it."
+                    )
         readable = [item for item in presets if is_readable(item)]
         replacing = any(item.get("name") == name for item in readable)
         if not replacing and len(readable) >= _MAX_PRESETS:
