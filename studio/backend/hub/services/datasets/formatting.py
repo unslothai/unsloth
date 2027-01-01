@@ -245,11 +245,50 @@ def _grpo_warning(rows) -> Optional[str]:
         return None
 
 
-def _serialize_preview_rows(rows):
-    return [
-        {str(key): _serialize_preview_value(value) for key, value in dict(row).items()}
-        for row in rows
-    ]
+def _serialize_preview_rows(
+    rows,
+    pictures = None,
+    picture_column = None,
+    text_column = None,
+):
+    """Without a ``picture_column`` the user picks it, so any other column than the text can be it."""
+
+    def cell(column, value):
+        if pictures is None or column == text_column or picture_column not in (None, column):
+            return _serialize_preview_value(value)
+        if isinstance(value, list):
+            return [_own_picture_preview(item, pictures) for item in value]
+        return _own_picture_preview(value, pictures)
+
+    return [{str(key): cell(key, value) for key, value in dict(row).items()} for row in rows]
+
+
+def _own_picture_preview(value, pictures):
+    from PIL import Image
+    try:
+        opened = pictures.open(value)
+        if opened is not None:
+            with opened, Image.open(opened) as image:
+                if _image_pixel_count(image) <= _IMAGE_PREVIEW_MAX_PIXELS:
+                    image = turn_upright(image)
+                return _serialize_pil_image(image)
+    except Exception:  # noqa: BLE001 - text, or a picture that training reports
+        pass
+    return _serialize_preview_value(value)
+
+
+def _pictures_beside(dataset_name: str):
+    from utils.datasets.own_pictures import own_pictures
+    from utils.datasets.saved import saved_split_folder
+    from utils.paths import dataset_files_in_dir
+
+    try:
+        path = resolve_dataset_path(dataset_name)
+        if not path.is_dir():
+            return own_pictures([path]) if path.is_file() else None
+        return None if saved_split_folder(path) else own_pictures(dataset_files_in_dir(path))
+    except (OSError, ValueError):
+        return None
 
 
 def _latest_cached_dataset_snapshot(
@@ -820,26 +859,39 @@ def check_format_response(
         raw_slice, preview_slice = preview_slice, _decode_preview_rows_once(preview_slice)
 
         more_rows = total_rows is None or total_rows > PREVIEW_SIZE
-        result = check_dataset_format(preview_slice, is_vlm = request.is_vlm, more_rows = more_rows)
+        # A text model trains on the names, so its preview shows them.
+        pictures = _pictures_beside(request.dataset_name) if request.is_vlm else None
+        result = check_dataset_format(
+            preview_slice,
+            is_vlm = request.is_vlm,
+            more_rows = more_rows,
+            source = request.dataset_name if _is_local_dataset_ref(request.dataset_name) else None,
+            pictures = pictures,
+        )
 
         logger.info(
             f"Format check result: requires_mapping={result['requires_manual_mapping']}, format={result['detected_format']}, is_image={result.get('is_image', False)}"
         )
 
+        shown = (
+            pictures,
+            result.get("detected_image_column"),
+            result.get("detected_text_column"),
+        )
         preview_samples = None
         if not result["requires_manual_mapping"]:
             if result.get("suggested_mapping"):
                 # Heuristic-detected: show raw data so columns match the response (stripping happens at training).
-                preview_samples = _serialize_preview_rows(preview_slice)
+                preview_samples = _serialize_preview_rows(preview_slice, *shown)
             else:
                 try:
                     processed = format_dataset_preview(preview_slice)
-                    preview_samples = _serialize_preview_rows(processed)
+                    preview_samples = _serialize_preview_rows(processed, *shown)
                 except Exception as e:
                     logger.warning(f"Processed preview generation failed (non-fatal): {e}")
-                    preview_samples = _serialize_preview_rows(preview_slice)
+                    preview_samples = _serialize_preview_rows(preview_slice, *shown)
         else:
-            preview_samples = _serialize_preview_rows(preview_slice)
+            preview_samples = _serialize_preview_rows(preview_slice, *shown)
 
         warning = result.get("warning")
         image_col = result.get("detected_image_column")

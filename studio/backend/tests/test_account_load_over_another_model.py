@@ -26,6 +26,7 @@ from test_video_lora_load_identity import H3, h3_route_env  # noqa: F401
 from test_video_routes import _ample_cpu_host_ram  # noqa: F401 -- fixture
 from test_video_routes import _FakeBackend as _VideoFake
 from test_video_routes import _unloaded_status as _no_video
+from test_video_routes import host_with_enough_ram
 from utils.account_context import run_as
 
 HIDDEN = {"loaded": True, "yours": False}
@@ -110,6 +111,7 @@ def studio(request, monkeypatch, tmp_path):
     monkeypatch.setattr(keepwarm, "engine_if_imported", lambda _slot: backend)
     cuda = types.SimpleNamespace(device = "cuda")
     monkeypatch.setattr(devices, "resolve_diffusion_device_target", lambda **_k: cuda)
+    host_with_enough_ram(monkeypatch)
     media_load_ids._reset_for_tests()
     active_generations.reset_for_tests()
     names = ("x/z-image", "unsloth/z-image") if slot == "diffusion" else ("a/ltx-2", "b/ltx-2")

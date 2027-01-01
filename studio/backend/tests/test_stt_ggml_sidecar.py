@@ -52,7 +52,7 @@ def isolate_runtime_and_stub_audio_decoder(monkeypatch, tmp_path):
     monkeypatch.setattr(
         ggml_module,
         "_decode_audio_bounded",
-        lambda audio, cancel_event = None: np.zeros(16000, dtype = np.float32),
+        lambda audio, cancel_event = None: np.full(16000, 0.1, dtype = np.float32),
     )
     monkeypatch.setattr(ggml_module, "_supports_request_path", lambda binary: True)
 
@@ -593,6 +593,27 @@ def test_slim_child_env_reads_vendored_cuda_runtime_from_paired_llama(monkeypatc
     reset_whisper_caches()
 
     assert str(vendored.resolve()) in env[_loader_path_var()].split(os.pathsep)
+
+
+@pytest.mark.parametrize("system", ["win32", "linux"])
+def test_slim_child_env_finds_the_cublas_of_the_paired_llama_on_windows(
+    monkeypatch, tmp_path, system
+):
+    # Windows ARM64: cublas64_13.dll lies beside llama-server, and no wheel brings it without PyTorch.
+    import utils.prebuilt.runtime_libs as rl
+
+    monkeypatch.setattr(rl, "python_runtime_dirs", lambda: [])
+    monkeypatch.setattr(ggml_module.sys, "platform", system)
+    llama_bin = tmp_path / "llama.cpp" / "build" / "bin" / "Release"
+    llama_bin.mkdir(parents = True)
+    bindir = _make_cuda_bundle(tmp_path, runtime_line = None, linked_from = llama_bin)
+    (bindir / "ggml-cuda.dll").write_text("")
+    env = ggml_module._whisper_server_child_env(str(bindir / _SERVER_NAME))
+    parts = env["PATH" if system == "win32" else "LD_LIBRARY_PATH"].split(os.pathsep)
+    if system == "linux":
+        assert str(llama_bin.resolve()) not in parts
+    else:
+        assert parts.index(str(bindir.resolve())) < parts.index(str(llama_bin.resolve()))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux loader path only")
@@ -1344,3 +1365,26 @@ def test_both_unload_callables_accept_the_arguments_the_route_passes(monkeypatch
 
     for unload in (registry_unload, orchestrator_unload):
         inspect.signature(unload).bind(["whisper"], expected_model = "whisper-small")
+
+
+def test_whisper_cpp_hears_the_speech_and_not_the_long_silence(monkeypatch, fake_whisper_server):
+    seen = _capturing_server(
+        monkeypatch, {"text": " Hi.\n", "segments": [{"text": " Hi.", "start": 0.5, "end": 1.0}]}
+    )
+    audio = np.zeros(60 * 16000, dtype = np.float32)
+    audio[32 * 16000 : 34 * 16000 : 100] = 0.1
+    audio[48 * 16000 : 49 * 16000 : 100] = 0.1
+    monkeypatch.setattr(ggml_module, "_decode_audio_bounded", lambda *_a: audio)
+    sidecar = _served_sidecar(monkeypatch, fake_whisper_server)
+    result = sidecar.transcribe(b"RIFF", model = "small", timestamps = True)
+    assert [len(body) // 32000 for body in seen] == [2, 1]
+    assert (result["text"], result["duration"]) == ("Hi. Hi.", 60.0)
+    assert result["segments"] == [
+        {"start": 32.5, "end": 33.0, "text": "Hi."},
+        {"start": 48.5, "end": 49.0, "text": "Hi."},
+    ]
+
+    audio[:] = 0
+    result = sidecar.transcribe(b"RIFF", model = "small", timestamps = True)
+    assert (result["text"], result["duration"]) == ("", 60.0)
+    assert "segments" not in result and len(seen) == 2

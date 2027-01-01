@@ -12,7 +12,7 @@ const { deps } = await import("./helpers/recipe-tracker-deps.ts");
 const { trackRecipeExecution } = await import(
   "../src/features/recipe-studio/executions/tracker.ts"
 );
-const { createBaseExecutionRecord } = await import(
+const { applyExecutionStatusSnapshot, createBaseExecutionRecord } = await import(
   "../src/features/recipe-studio/executions/runtime.ts"
 );
 
@@ -202,4 +202,32 @@ test("a terminal event during an in-flight status read still breaks after that r
     "status#0->completed",
     ...COMPLETED_TAIL.slice(1),
   ]);
+});
+
+test("a poll that brings nothing new does not touch the page, and any news still does", async () => {
+  const answer = {
+    job_id: "job-1",
+    status: "active",
+    stage: "generating",
+    progress: { done: 5, total: 9 },
+    batch: { idx: 1, total: 2 },
+  };
+  const first = applyExecutionStatusSnapshot(
+    createBaseExecutionRecord({ recipeId: "r", kind: "full", rows: 9, currentSignature: "s" }),
+    answer,
+  );
+  const again = (patch: object) =>
+    applyExecutionStatusSnapshot(first, { ...structuredClone(answer), ...patch });
+  assert.equal(again({}), first);
+  for (const patch of [
+    { progress: { done: 6, total: 9 } },
+    { status: "cancelling" },
+    { stage: "profiling" },
+    { batch: { idx: 2, total: 2 } },
+    { completed_columns: ["a"] },
+    { error: "slow" },
+    { status: "error" },
+  ]) {
+    assert.notEqual(again(patch), first, JSON.stringify(patch));
+  }
 });

@@ -525,3 +525,21 @@ def test_sweep_still_reaps_a_deactivated_accounts_stalled_run(clock, tmp_path, m
         )
     finally:
         policy.invalidate_account_cache()
+
+
+def test_a_sweep_with_nothing_to_settle_never_takes_the_write_lock(monkeypatch, clock):
+    statements = []
+    real = runs_db._connect
+
+    def traced():
+        conn = real()
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(runs_db, "_connect", traced)
+    assert runs_db.reconcile_runs(stale_after_ms = 1000) == []
+    assert statements and not [s for s in statements if s.startswith("BEGIN")]
+
+    _running_run()
+    clock.advance_ms(5_000)
+    assert runs_db.reconcile_runs(stale_after_ms = 1000) == ["run-1"]

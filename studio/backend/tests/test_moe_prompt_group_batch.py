@@ -165,6 +165,15 @@ def test_windows_cuda_stays_opt_in(monkeypatch):
     assert _call(_CMD_4070_Q4_MTP, switch = "1") == _PAIR
 
 
+def test_windows_reads_in_groups_without_a_drafter(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    cmd = [*_CMD_4070_Q4_MTP, "--spec-type", "none"]
+    assert _call(cmd) == []
+    assert _call(cmd, windows_plain = True) == _PAIR
+    assert _call(cmd, windows_plain = True, switch = "0") == []
+    assert _call([*cmd, "--ubatch-size", "1024"], windows_plain = True) == []
+
+
 def test_iq3_rule_and_its_kill_switch_unchanged():
     kw = dict(qwen4_iq3 = True, qwen4_q4 = False, gpu_backend = "cuda", single_gpu = True)
     assert lc._qwen4_prompt_group_batch(_CMD_4070_Q4_MTP, {}, switch_env = {}, **kw) == _PAIR

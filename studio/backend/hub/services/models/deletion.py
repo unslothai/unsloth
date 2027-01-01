@@ -1682,6 +1682,7 @@ def _delete_cached_model_blocking(
             scans = cache_inventory.all_hf_cache_scans()
             copies = companion_cleanup._repos_by_id(scans).get(repo_id.strip().lower(), [])
             # Check only this root: a full copy elsewhere must not block deleting this orphan.
+            everywhere = copies
             if cache_path:
                 wanted = Path(cache_path)
                 copies = [
@@ -1692,7 +1693,11 @@ def _delete_cached_model_blocking(
                 if not copies:
                     # An empty match means the root was not scanned, not that it is orphaned; fail closed.
                     raise RuntimeError(f"cache root not present in the scan: {cache_path}")
-            still_orphan = not any(companion_assets.repo_is_install(repo, scans) for repo in copies)
+            still_orphan = not any(
+                companion_assets.repo_is_install(repo, scans)
+                or companion_assets.leftover_is_needed(repo, everywhere)
+                for repo in copies
+            ) and not companion_cleanup.stopped_download_needs(repo_id, scans)
         except Exception as e:
             logger.warning(f"Orphan re-check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(

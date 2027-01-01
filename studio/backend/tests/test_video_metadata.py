@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -196,6 +197,93 @@ def test_a_comfyui_clip_is_read(client):
 def test_a_looping_or_odd_comfyui_graph_ends(inputs):
     graph = {"1": {"class_type": "KSampler", "inputs": inputs}}
     assert video_metadata.checked_settings(video_metadata._comfy_settings(graph)) == {}
+
+
+WORKFLOWS = json.loads(
+    (Path(__file__).parent / "fixtures/workflow_texts.json").read_text(encoding = "utf-8")
+)
+
+
+@pytest.mark.parametrize("row", WORKFLOWS, ids = [row["name"] for row in WORKFLOWS])
+def test_the_texts_and_loras_of_another_programs_workflow(row):
+    graph = {k: {"class_type": c, "inputs": i} for k, (c, i) in row["graph"].items()}
+    found = video_metadata._comfy_settings(graph)
+    assert (found["prompt"] or "", found["negative_prompt"]) == (row["prompt"], row["negative"])
+    assert found["guidance"] == row.get("guidance", found["guidance"])
+    assert [re.sub(r"^(LoRA \S+) \(.*", r"\1", note) for note in found["notes"]] == row["notes"]
+
+
+def test_what_does_not_come_over_is_told_beside_the_settings(client):
+    lora = {"lora_name": "style.safetensors", "strength_model": 0.5, "model": ["1", 0]}
+    graph = {
+        **COMFY,
+        "2": _node("CLIPTextEncode", text = ["8", 0], clip = ["9", 0]),
+        "5": _node("KSampler", seed = 1234, steps = 20, cfg = 3.5, model = ["7", 0], **CONDITIONS),
+        "7": _node("LoraLoaderModelOnly", **lora),
+        "8": _node("TextGenerate", prompt = "expand: a fox", max_length = 512),
+    }
+    told = _read(client, tiny_clip(metadata = {"comment": json.dumps({"prompt": graph})}))
+    assert told["settings"] == {k: v for k, v in COMFY_SETTINGS.items() if k != "prompt"}
+    assert told["notes"] == [
+        "prompt (no text could be read, the text in the box is kept)",
+        "LoRA style.safetensors (strength 0.5, add it by hand)",
+    ]
+
+
+@pytest.mark.parametrize("switched", [False, True])
+def test_one_output_with_both_texts(switched):
+    graph = {
+        "1": _node("WanVideoTextEncode", positive_prompt = "a fox", negative_prompt = "blurry"),
+        "2": _node("WanVideoSampler", text_embeds = ["1", 0], model = ["3", 0], cfg = 6),
+        "3": _node("WanVideoModelLoader", model = "wan.safetensors", lora = ["4", 0]),
+        "4": _node("WanVideoLoraSelect", lora = "style.safetensors", prev_lora = ["5", 0]),
+        "5": _node("WanVideoLoraSelect", lora = "fast.safetensors"),
+    }
+    if switched:
+        graph["6"] = _node("ComfySwitchNode", switch = True, on_true = ["1", 0], on_false = ["7", 0])
+        graph["2"]["inputs"]["text_embeds"] = ["6", 0]
+    found = video_metadata._comfy_settings(graph)
+    assert [found[k] for k in ("prompt", "negative_prompt", "model")] == [
+        *("a fox", "blurry", "wan.safetensors")
+    ]
+    assert {note.split()[1] for note in found["notes"]} == {
+        *("style.safetensors", "fast.safetensors")
+    }
+
+
+def test_what_studio_has_no_setting_for_is_named():
+    row = next(row for row in WORKFLOWS if "guidance" in row)
+    graph = {k: _node(c, **i) for k, (c, i) in row["graph"].items()}
+    guider = next(n["inputs"] for n in graph.values() if "audio_cfg" in n["inputs"])
+    guider.update(audio_cfg = 7, positive = ["30", 0], negative = ["30", 1])
+    sides = {"positive": ["17", 0], "negative": ["17", 1], "control_net": ["31", 0]}
+    graph["30"] = _node("ControlNetApplyAdvanced", strength = 1, **sides)
+    graph["31"] = _node("ControlNetLoader", control_net_name = "depth.safetensors")
+    found = video_metadata._comfy_settings(graph)
+    assert (found["prompt"], found["guidance"]) == (row["prompt"], row["guidance"])
+    assert found["notes"] == [
+        "audio guidance 7 (there is no setting for it)",
+        "ControlNet depth.safetensors (not available for video)",
+    ]
+
+
+def test_the_notes_of_a_strangers_clip_stay_short():
+    loras = {f"lora_{i}": {"on": True, "lora": f"{i}{'x' * 5000}.pt"} for i in range(1000)}
+    twice = {"string_a": ["8", 0], "string_b": ["8", 0], "delimiter": ["8", 0]}
+    graph = {
+        "1": _node("KSampler", seed = 1, model = ["2", 0], positive = ["3", 0]),
+        "2": _node("Power Lora Loader", **loras),
+        "3": _node("CLIPTextEncode", text = ["4", 0]),
+        **{
+            str(i): _node("StringConcatenate", **{**twice, "string_a": [str(i + 1), 0]})
+            for i in (4, 5)
+        },
+        "6": _node("PrimitiveString", value = "x" * 90_000),
+        "8": _node("PrimitiveString", value = "x" * 90_000),
+    }
+    notes = video_metadata._comfy_settings(graph)["notes"]
+    assert notes[0].startswith("prompt (no text could be read") and notes[-1].startswith("984 more")
+    assert len(notes) == 18 and max(map(len, notes)) < 160
 
 
 def test_every_field_is_checked_on_the_way_in(client):

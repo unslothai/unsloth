@@ -24,14 +24,17 @@ from core.inference._html_to_md import METADATA_RECORD
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
     _ARG_COMPACTION_TOTAL_FLOOR_CHARS,
+    _FILE_WRITING_TOOLS,
     AskedAgain,
     SentAgain,
+    WithoutThought,
     _counted_overflow,
     _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
     estimate_message_tokens,
+    is_loop_notice,
     prompt_budget,
     prompt_ceiling,
     source_of,
@@ -50,6 +53,9 @@ _NAMES_SHARE = 0.1
 # Smaller list shares, tried when a needed quote would not fit.
 _LIST_PARTS = (1, 0.5, 0.25)
 _QUOTES_SHARE = 0.4
+_CHANGES_SHARE = 0.15
+_CHANGE_NOTE_CHARS = 160
+_RUN_TOKENS = 8 * 1024
 _RECENT_SHARE = float(os.environ.get("UNSLOTH_TURN_RECORD_RECENT_SHARE", "0.4"))
 _RECENT_MIN_CHARS = 240
 _OPENING_SHARE = 0.25
@@ -77,6 +83,7 @@ _OWN_QUOTES = "Exact quotes from it that match the request:"
 _OWN_UNUSUAL = "Exact quotes from it that stand out:"
 _OWN_OVERVIEW = "Other exact passages from it:"
 _OWN_REST = "The part of it that is kept:"
+_CHANGED = "Every file that this request changed{until}:"
 _RECENT = "The newest removed results{cut}:"
 _SEARCHABLE = "search_conversation finds the rest of the removed text."
 
@@ -1179,6 +1186,7 @@ class _Notes:
         live: list[_Exchange],
         searchable: bool,
         printed: Callable = _printed,
+        finished: bool = False,
     ):
         self.lines, self.source_of = _progress(dropped, live, printed)
         self.searchable = searchable
@@ -1186,6 +1194,32 @@ class _Notes:
         newest = dict(zip(self.source_of, dropped))
         self.pairs = [_standins(newest[source]) for source in range(self.last + 1)[-2:]]
         self.older = sum(source < self.last for source in self.source_of)
+        self.edits = [e for e in (*dropped, *live) if e.name in _FILE_WRITING_TOOLS]
+        self.until = "" if finished else " until this list was made"
+        self.changed: list[str] = []
+
+    def name_changes(self, chars: float) -> None:
+        """No search finds them all; those that newer calls changed are named too, or the list reads as complete without them."""
+        said: dict[str, list[str]] = {}
+        for exchange in self.edits:
+            path = str(exchange.arguments.get("path") or "")
+            if path and _status(exchange).startswith("finished"):
+                notes = said.setdefault(path, [])
+                notes.append(" ".join(exchange.note.split())[:_CHANGE_NOTE_CHARS])
+        files = {path: [*dict.fromkeys(filter(None, notes))] for path, notes in said.items()}
+        for most in (3, 1, 0):
+            lines = [
+                f"{path}: {' '.join(notes[-most:])}" if most and notes else path
+                for path, notes in files.items()
+            ]
+            if _size(lines) + 3 * len(lines) <= chars:
+                break
+        kept = len(lines)
+        while kept and _size(lines[-kept:]) + 3 * kept > chars:
+            kept -= 1
+        if gone := len(lines) - kept:
+            lines = [f"({gone} more, changed before these)", *lines[gone:]]
+        self.changed = lines
 
     def listed(self, chars: float) -> dict[int, str]:
         return _listed(self.lines[: self.last], chars * _CALLS_SHARE, chars * _NAMES_SHARE)
@@ -1202,7 +1236,18 @@ class _Notes:
             text += "\n" + _SEARCHABLE
         if not self.older:
             return [text]
-        return [_render(self.older, self.lines[: self.last], listed, older), text]
+        above = _render(self.older, self.lines[: self.last], listed, older)
+        if self.changed:
+            head, *rest = above.split("\n")
+            above = "\n".join(
+                [
+                    head,
+                    _CHANGED.format(until = self.until),
+                    *(f"- {line}" for line in self.changed),
+                    *rest,
+                ]
+            )
+        return [above, text]
 
     def messages(self, texts: list[str]) -> list[dict]:
         return [
@@ -1285,6 +1330,8 @@ class _Sent(NamedTuple):
     # The chat is longer than this many tokens.
     over: int
     settings: Optional[str]
+    settled: int = 0
+    bare: bool = False
 
 
 # By account and chat; in memory, as the server's prompt cache dies with the process.
@@ -1298,7 +1345,7 @@ class TurnRecord:
         self,
         branch: Callable[[], list[dict]],
         chat: Optional[tuple] = None,
-        extends: Callable[[bool, Optional[str]], bool] = lambda _thought, _then: True,
+        extends: Callable[..., bool] = lambda _thought, _then, _past = False: True,
         settings: Optional[str] = None,
     ):
         """``extends``: whether the next prompt starts with a run that had thoughts or not and was sent with these settings."""
@@ -1319,6 +1366,10 @@ class TurnRecord:
         self.look_up_room = 0
         self._made: dict[int, dict] = {}
         self._current: Optional[dict] = None
+        self.finished: Optional[dict] = None
+        self._since: list[str] = []
+        self.kept_run = False
+        self.outgrown = False
         # Each compaction reads all removed results again; what they say stays.
         self.once = {
             work: lru_cache(maxsize = _PASSAGES)(work)
@@ -1430,8 +1481,11 @@ class TurnRecord:
                 settings = self.sent_as,
             )
             self._store()
-        if not self._stays(prompt[place + 1 :], self.sent_as):
+        if not self._stays(prompt[place + 1 :], self.sent_as, self._sent):
             return None, []
+        if self._sent.settled:
+            at = next((i for i, m in enumerate(prompt) if source_of(m) is request), len(prompt))
+            return None, prompt[at + 1 :]
         return self._sent.cut, prompt[place + 1 :]
 
     def leave_run(self) -> None:
@@ -1444,8 +1498,10 @@ class TurnRecord:
             if _SENT.get(self._chat) is sent:
                 del _SENT[self._chat]
 
-    def _stays(self, run: list[dict], then: Optional[str]) -> bool:
+    def _stays(self, run: list[dict], then: Optional[str], sent: _Sent) -> bool:
         """A template that drops earlier thoughts would have the server read the whole run again."""
+        if sent.settled:
+            return self._extends(not sent.bare, then, True)
         return self._extends(any(message.get("reasoning_content") for message in run), then)
 
     def _run(self, messages: list[dict]) -> Optional[tuple[_Sent, int, list[dict]]]:
@@ -1476,7 +1532,7 @@ class TurnRecord:
             call = next(c for m in reversed(gone) for c in reversed(m.get("tool_calls") or ()))
             if (_named(call), _printed_by(call, gone)) != (_named(sent.cut), sent.printed):
                 return None
-        if run and not self._stays(run, sent.settings):
+        if run and not self._stays(run, sent.settings, sent):
             self._left = sent
             return None
         return (sent, asked, run) if run else None
@@ -1500,6 +1556,10 @@ class TurnRecord:
         request = messages[asked]
         if _text_of(request) != _text_of(sent.request):
             request = AskedAgain(request, content = sent.request.get("content"))
+        if sent.bare:
+            run[: sent.settled] = [
+                WithoutThought(m) if m.get("reasoning_content") else m for m in run[: sent.settled]
+            ]
         return [*before, request, *between, *run]
 
     def originals(self, messages: list[dict]) -> list[dict]:
@@ -1510,12 +1570,82 @@ class TurnRecord:
 
     def open(self, messages: list[dict], source: Optional[list[dict]]) -> Optional["_Draft"]:
         branch = self._branch()
+        if self.finished:
+            branch = branch or messages
         question = _followup_index(branch, source)
         if MAX_FRACTION <= 0 or question is None:
             return None
-        exchanges = _exchanges(self.originals(branch[question + 1 :]))
-        items = _items(_URL.sub(" ", request_text(source or branch, branch[question]))[:8000])
+        turn = branch[question + 1 :]
+        if self.finished:
+            turn = list(takewhile(lambda m: source_of(m) is not self.finished, turn))
+        exchanges = _exchanges(self.originals(turn))
+        asked = request_text(source or branch, branch[question])
+        if self.finished:
+            asked = "\n".join([*self._since, asked])
+        items = _items(_URL.sub(" ", asked)[:8000])
         return _Draft(self, messages, source, exchanges, items) if exchanges else None
+
+    def cut_finished_run(
+        self,
+        messages: list[dict],
+        source: Optional[list[dict]],
+        prompt_target: int,
+        count_tokens: Callable[[list[dict]], int],
+        fit: Callable,
+        over: bool = True,
+    ) -> Optional[tuple[list[dict], Optional[dict]]]:
+        """Cuts the last long run as a compaction inside it would have, but leaves less of it: the server reads that again."""
+        source = source or messages
+        asked = _followup_index(messages, source)
+        if self._chat is None or not asked or self.finished:
+            return None
+        end = asked
+        for at in range(asked - 1, -1, -1):
+            if messages[at].get("role") != "user" or is_loop_notice(messages[at]):
+                continue
+            last = next(
+                (i for i in range(end - 1, at, -1) if messages[i].get("role") == "tool"), at
+            )
+            if sum(map(estimate_message_tokens, messages[at + 1 : last + 1])) >= prompt_target / 4:
+                break
+            end = at
+        else:
+            return None
+        request = next((i for i, m in enumerate(source) if m is source_of(messages[at])), None)
+        if request is None:
+            return None
+        if not over and count_tokens(list(messages)) <= prompt_target:
+            return messages, None
+        after = messages[last + 1 :]
+        system = takewhile(lambda m: m.get("role") in ("system", "developer"), messages)
+        answer = next((text for m in messages[last + 1 : end] if (text := _text_of(m)).strip()), "")
+        self._since = [_text_of(messages[asked])[:2000], answer[-2000:]]
+        self.finished = source_of(messages[end])
+        try:
+            made = fit(
+                messages[: last + 1],
+                source[: request + 1],
+                lambda rows: count_tokens([*rows, *after]),
+                count_tokens([*system, messages[at], *after]) + _RUN_TOKENS,
+            )
+        finally:
+            self.finished = None
+        fitted, truncation = made or (messages, None)
+        run = {id(m) for m in messages[at + 1 : last + 1] if m.get("role") == "tool"}
+        kept = sum(id(m) in run for m in fitted) > 1 and truncation and truncation["fits"]
+        sent, self._sent = self._sent, None
+        rows = rows_after_cut(source[request + 1 :], sent.cut) if kept and sent else None
+        whole = next((i for i, m in enumerate(rows or ()) if m is source_of(messages[asked])), None)
+        if whole is None:
+            # Without a record of it, each later message would be cut and read anew.
+            if sent:
+                self._store()
+            return None
+        bare = any(isinstance(m, WithoutThought) for m in messages[at + 1 : asked])
+        self._sent = sent._replace(settled = whole, bare = bare)
+        self._store()
+        self.kept_run = True
+        return [*fitted, *after], truncation
 
     def _keep(self, made: list[dict]) -> None:
         self._current = made[-1]
@@ -1644,7 +1774,7 @@ class _Draft:
             return projected, tokens
         once = self.record.once
         plan = _open_plan(dropped, live, room * _CHARS_PER_TOKEN / 4)
-        notes = _Notes(dropped, live, searchable, once[_printed])
+        notes = _Notes(dropped, live, searchable, once[_printed], bool(self.record.finished))
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
         # The model's kept messages are in the prompt too; its notes are counted above.
@@ -1657,6 +1787,7 @@ class _Draft:
         focus = self.wanted | _features(doing[:8000])
 
         def compose(chars: float, brief: bool) -> tuple[list[str], bool, int, bool]:
+            notes.name_changes(chars * _CHANGES_SHARE)
             for part in _LIST_PARTS:
                 told = compose_with(chars, chars * part, brief)
                 if brief or not told[-1]:
@@ -1721,6 +1852,8 @@ class _Draft:
             for _ in range(6):
                 texts, *has = compose(chars, brief)
                 made = [*plan, *notes.messages(texts)]
+                if self.record.finished:
+                    made = list(map(SentAgain, made))
                 candidate = [*projected[:at], *made, *projected[at:]]
                 try:
                     cost = count_tokens(candidate)
@@ -1768,7 +1901,7 @@ def fit_as_sent(
     **_other_fits,
 ) -> Optional[tuple[list[dict], dict]]:
     """A message after a run that was compacted while it worked: its prompt goes on while it fits."""
-    turn_record.look_up_room = 0
+    turn_record.look_up_room, turn_record.outgrown = 0, False
     if any(map(turn_record.owns, messages)):
         return None  # A later step of the same message.
     prompt = turn_record.goes_on(messages)
@@ -1780,6 +1913,7 @@ def fit_as_sent(
     # Its first message may ask for lost calls and needs room to look them up.
     looks_back = turn_record.first_after
     if (after := count_tokens(prompt)) > most - (reserve_tokens if looks_back else 0):
+        turn_record.outgrown = True
         return None
     before = max(target + 1, sum(map(estimate_message, messages)))
     if turn_record.over < target:
@@ -1788,9 +1922,10 @@ def fit_as_sent(
             return None
     turn_record.looks_back = looks_back
     turn_record.look_up_room = reserve_tokens if looks_back else 0
-    alive = {id(message) for message in prompt}
+    alive = {id(source_of(message)) for message in prompt}
     dropped = sum(
-        id(m) not in alive and m.get("role") not in ("system", "developer") for m in messages
+        id(source_of(m)) not in alive and m.get("role") not in ("system", "developer")
+        for m in messages
     )
     return prompt, {
         "dropped_messages": dropped,
@@ -1817,6 +1952,7 @@ def fit_without_reset(
     headroom_ratio: Optional[float] = None,
     searchable: bool = False,
     force: bool = False,
+    most_kept: Optional[int] = None,
     on_evict: Optional[Callable[[], None]] = None,
     **_other_fits,
 ) -> Optional[tuple[list[dict], Optional[dict]]]:
@@ -1825,8 +1961,32 @@ def fit_without_reset(
 
     prompt_target = context_window.prompt_budget(context_length, max_tokens)
     draft = turn_record.open(messages, source)
+
+    def cut_finished_run(over: bool = True):
+        return turn_record.cut_finished_run(
+            messages,
+            source,
+            prompt_target,
+            count_tokens,
+            lambda run, asked, count, most: fit_without_reset(
+                run,
+                turn_record,
+                context_length = context_length,
+                max_tokens = max_tokens,
+                count_tokens = count,
+                estimate_message = estimate_message,
+                source = asked,
+                protected_message_ids = protected_message_ids,
+                headroom_ratio = headroom_ratio,
+                searchable = searchable,
+                on_evict = on_evict,
+                most_kept = most,
+            ),
+            over,
+        )
+
     if draft is None:
-        return None
+        return cut_finished_run(over = False)
     base = turn_record.originals(messages)
     # Proves a history too long from its newest part, without rendering it all.
     proof = context_window._counted_overflow(
@@ -1843,10 +2003,12 @@ def fit_without_reset(
             prompt_target + 1,
             context_window._calibrated_total(total, window, window_tokens, estimate_message),
         )
+    if not force and (finished := cut_finished_run()):
+        return finished
     ratio = context_window.clamp_compaction_headroom_ratio(headroom_ratio)
     if ratio is None:
         ratio = context_window._COMPACTION_HEADROOM_RATIO
-    hold_target = prompt_target - int(prompt_target * ratio)
+    hold_target = min(prompt_target - int(prompt_target * ratio), most_kept or prompt_target)
 
     def cut(least: int) -> tuple[list[dict], int, bool]:
         kept, _ = context_window.truncate_oldest_messages(
