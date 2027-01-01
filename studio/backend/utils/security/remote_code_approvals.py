@@ -149,6 +149,7 @@ def lookup(subject: str, target_key: str) -> Optional[StoredApproval]:
 
 
 def approved_local_fingerprint(subject: str, approved_as, load_dir: str) -> Optional[str]:
+    from utils.model_check_settings import REMOTE_CODE_CHECK, model_check_enabled
     from utils.paths import is_local_path
     from utils.security.consent import _fingerprint_target_key
     from utils.security.remote_code_scan import (
@@ -157,13 +158,14 @@ def approved_local_fingerprint(subject: str, approved_as, load_dir: str) -> Opti
         repo_remote_code_files,
     )
 
+    scanned = model_check_enabled(REMOTE_CODE_CHECK)
     ids = [approved_as] if isinstance(approved_as, str) else list(dict.fromkeys(approved_as))
     approvals = [
         (target, stored)
         for target in ids
         if target
         and (stored := lookup(subject, approval_target_key([target]))) is not None
-        and stored.scanner_version == SCANNER_VERSION
+        and (not scanned or stored.scanner_version == SCANNER_VERSION)
     ]
     if not approvals:
         return None

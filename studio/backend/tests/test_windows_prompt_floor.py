@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from test_auto_fit_target_trim import _fit_target, windows_cuda  # noqa: E402, F401
+from test_second_model_cuda_fit import CUDA_FREE, _spawned, small_card  # noqa: E402, F401
+
+from core.inference import llama_cpp as lc  # noqa: E402
+
+FLOOR = lc._LM_GROW_FLOOR_ENV
+CUDA = {"CUDA_VISIBLE_DEVICES": "0"}
+# nvidia-smi and CUDA free MiB: 16 GB and 24 GB cards with a busy desktop, and one where CUDA has less.
+CARDS = {
+    "v16": {"free_mib": 14469, "cuda_free_mib": 15172, "cuda_sm_count": 36},
+    "v24": {"free_mib": 22621, "cuda_free_mib": 23324, "cuda_sm_count": 82},
+    "v16idle": {"free_mib": 15442, "cuda_free_mib": 15172, "cuda_sm_count": 36},
+    "v12": {"free_mib": 10440, "cuda_free_mib": 11182, "cuda_sm_count": 46},
+}
+CARDS = {card: {**profile, "pin_oi_lib": True} for card, profile in CARDS.items()}
+QWEN4, GEMMA4 = "qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl"
+
+
+def _cell(model, card):
+    return f"cuda-win|{model}|v{card[1:3]}|g4|r64|{card}"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_prompt_groups_leave_what_cuda_does_not_count(tmp_path):
+    import _launch_plan_harness as harness
+
+    cells = [_cell(QWEN4, card) for card in CARDS] + [_cell(GEMMA4, "v16")]
+    off = {**CUDA, lc._WINDOWS_PROMPT_FLOOR_ENV: "0"}
+    retry = ([_cell(QWEN4, "v16")], CUDA, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"})
+    now, old, text = harness.plan_variants(tmp_path, [(cells, CUDA), (cells, off), retry], CARDS)
+    room = lc._WINDOWS_PROMPT_GROUP_MIB["qwen4exp"]
+    for card, hidden in (("v16", 836), ("v24", 965)):
+        new, was = now[_cell(QWEN4, card)], old[_cell(QWEN4, card)]
+        assert new[0]["env_added"][FLOOR] == str(512 + hidden) and FLOOR not in was[0]["env_added"]
+        assert float(_fit_target(new[2])) == max(512 + hidden + room, float(_fit_target(was[2])))
+        assert [a for a in new[2] if a != _fit_target(new[2])] == [
+            a for a in was[2] if a != _fit_target(was[2])
+        ]
+    for cell in (_cell(QWEN4, "v16idle"), _cell(QWEN4, "v12"), _cell(GEMMA4, "v16")):
+        assert now[cell][1:] == old[cell][1:] and FLOOR not in now[cell][0]["env_added"]
+    row = text[_cell(QWEN4, "v16")][0]
+    assert _fit_target(row["retry_argv"]) == _fit_target(row["argv"])
+    assert row["retry_env_added"][FLOOR] == row["env_added"][FLOOR]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_fit_target_that_equals_autos_keeps_autos_launch(tmp_path):
+    """With the reserve raised, Auto's launch no longer had the typed value: 162,304 tokens became 132,096."""
+    import _launch_plan_harness as harness
+
+    card = {"free_mib": 15103, "cuda_free_mib": 15845, "cuda_sm_count": 84, "pin_oi_lib": True}
+    card |= {"ram_mib": 130172, "avail_mib": 115000, "extra_args": ["-fitt", "2048"]}
+    cell = "cuda-win|qwen38_flash_next_q4kxl|v16|g4|r128|typed"
+    off = {**CUDA, lc._WINDOWS_PROMPT_FLOOR_ENV: "0"}
+    now, old = harness.plan_variants(tmp_path, [([cell], CUDA), ([cell], off)], {"typed": card})
+    assert now[cell][2] == old[cell][2] and FLOOR not in now[cell][0]["env_added"]
+    assert _fit_target(now[cell][2]) == "2048" and "ngram-mod" in now[cell][2]
+
+
+def test_a_refused_launch_first_gives_back_the_room_for_prompts(tmp_path, monkeypatch, small_card):  # noqa: F811
+    monkeypatch.setattr(lc, "_windows_prompt_floor", lambda *_a: (1344, 12000))
+    beside = str(1024 + CUDA_FREE - 3000)
+    cmds = _spawned(tmp_path, refuses_above = float(beside))
+    assert cmds.loaded is True and [_fit_target(c) for c in cmds] == ["12000", beside]
+    cmds = _spawned(tmp_path, refuses_above = 1024)
+    assert cmds.loaded is True and [_fit_target(c) for c in cmds] == ["12000", beside, "1024"]
+
+
+@pytest.mark.parametrize(
+    "case", ["cache_off", "fit_off", "typed_target", "typed_floor", "reserve", "linux", "sms"]
+)
+def test_only_an_auto_windows_cache_launch_gets_a_floor(monkeypatch, windows_cuda, case):  # noqa: F811
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(lc, "_lib_reads_env", lambda *_a: True)
+    monkeypatch.setattr(windows_cuda, "lone_cuda_sm_count", lambda: 36)
+    cmd, env, user = ["llama-server", "--fit", "on", "--moe-cache-mib", "auto"], {}, []
+    probe = (16311, 14469, 1024.0)
+
+    def floor():
+        return lc._windows_prompt_floor(cmd, env, "qwen4exp", probe, user)
+
+    free = 15172
+    monkeypatch.setattr(windows_cuda, "get_cuda_free_mib", lambda: [free])
+    assert floor() == (1348, 1348 + 896)
+    if case == "sms":
+        monkeypatch.setattr(windows_cuda, "lone_cuda_sm_count", lambda: None)
+        assert floor() == (512 + 703 + lc._CUDA_FIT_OWN_CONTEXT_MIB, 1727 + 896)
+        free = None
+    elif case == "cache_off":
+        cmd[-1] = "0"
+    elif case == "fit_off":
+        cmd[2] = "off"
+    elif case == "typed_target":
+        user += ["--fit-target", "1024"]
+    elif case == "typed_floor":
+        env[FLOOR] = "512"
+    elif case == "reserve":
+        monkeypatch.setenv("UNSLOTH_WINDOWS_SYSMEM_RESERVE_MIB", "1024")
+    else:
+        monkeypatch.setattr(sys, "platform", "linux")
+    assert floor() is None

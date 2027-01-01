@@ -44,6 +44,7 @@ from core.inference.audio_cpp_server import (
     AudioCppStartCancelledError,
     AudioCppUnavailableError,
     runs_off_torch_gpu,
+    runs_on_picked_card,
     runtime_runs_on_cpu,
 )
 from core.inference.stt_ggml_sidecar import (
@@ -921,7 +922,7 @@ class AudioCppSttSidecar:
                 yields = (
                     not must_use_cpu
                     and not runs_off_torch_gpu()
-                    and stt_auto_yields_gpu(device, *weights)
+                    and stt_auto_yields_gpu(device, *weights, on_card = runs_on_picked_card())
                 )
                 run_on_cpu = must_use_cpu or yields or _training_active()
                 _notify(on_phase, "loading")
