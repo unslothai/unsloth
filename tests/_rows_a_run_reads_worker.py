@@ -711,3 +711,131 @@ def test_reasoning_left_out_of_other_answers(monkeypatch, tmp_path):
         (SimpleNamespace(finds_lost_reasoning = True, reasoning_opener = "what is 2999 plus"), False),
     ):
         assert _no_reasoning_to_leave_out(masker, preparation) is plain
+
+
+def _count(monkeypatch):
+    """The batches of texts searched for an answer, and the lots of rows prepared."""
+    from unsloth.models import _rows_a_run_reads as on_request
+
+    searched, prepared = [], []
+    search, some = on_request._SureAnswers.__call__, on_request._Preparation.some
+
+    def count_search(self, batch):
+        searched.append(len(batch["text"]))
+        return search(self, batch)
+
+    def count_some(self, rows):
+        prepared.append(len(rows))
+        return some(self, rows)
+
+    monkeypatch.setattr(on_request._SureAnswers, "__call__", count_search)
+    monkeypatch.setattr(on_request._Preparation, "some", count_some)
+    return searched, prepared
+
+
+def _from_disk(monkeypatch, path, dataset):
+    import datasets
+
+    monkeypatch.setattr(datasets.config, "HF_DATASETS_CACHE", str(path / "cache"))
+    if dataset is not None:  # else the file of the run before
+        dataset.to_parquet(str(path / "rows.parquet"))
+    return datasets.load_dataset("parquet", data_files = str(path / "rows.parquet"), split = "train")
+
+
+LOST = range(200, ROWS, 9)
+
+
+@pytest.mark.parametrize(
+    "change", [None, "tokenizer", "template", "marker", "max_length", "dataset", "masker"]
+)
+def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change):
+    # One look at some rows, and the whole dataset in one batch if it is searched.
+    searched, _ = _count(monkeypatch)
+    got = []
+    try:
+        for run in range(2):
+            _loaded.clear()
+            tokenizer, options, rows = _model()[1], {}, None if run else _dataset(LOST)
+            if run and change == "tokenizer":
+                tokenizer.add_tokens(["plus"])
+            elif run and change == "template":
+                tokenizer.chat_template = "{{ bos_token }}"
+            elif run and change == "marker":
+                monkeypatch.setitem(PARTS, "instruction_part", "### Question:\nwhat")
+            elif run and change == "max_length":
+                options = {"max_length": 70}
+            elif run and change == "dataset":
+                rows = _dataset(range(201, ROWS, 9))
+            elif run and change == "masker":
+                monkeypatch.setenv("UNSLOTH_TRAIN_ALL_ANSWERS", "1")
+            dataset = _from_disk(monkeypatch, tmp_path, rows)
+            trainer = _trainer(monkeypatch, tmp_path, False, dataset = dataset, **options)
+            searched.clear()
+            got.append(_batches(trainer))
+            assert _kind(trainer) == "RowsOnRequest"
+            assert searched[1:] == [ROWS] * (not run or change is not None)
+        theirs = _trainer(monkeypatch, tmp_path, True, dataset = dataset, **options)
+        assert _same(got[1], _batches(theirs))
+    finally:
+        _loaded.clear()
+
+
+def test_a_cache_folder_that_cannot_be_written(monkeypatch, tmp_path):
+    import datasets.arrow_dataset
+
+    dataset = _from_disk(monkeypatch, tmp_path, _dataset(LOST))
+    theirs = _batches(_trainer(monkeypatch, tmp_path, True, dataset = dataset))
+    trainer = _trainer(monkeypatch, tmp_path, False, dataset = dataset)
+    refused = []
+
+    def refuse(*args, **kwargs):
+        refused.append(kwargs.get("dir") or args)
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(datasets.arrow_dataset.tempfile, "NamedTemporaryFile", refuse)
+    assert _same(_batches(trainer), theirs)
+    assert refused and _kind(trainer) == "RowsOnRequest"
+
+
+def test_a_second_training_prepares_nothing(monkeypatch, tmp_path):
+    searched, prepared = _count(monkeypatch)
+    trainer = _trainer(monkeypatch, tmp_path, False, dataset = _dataset(LOST))
+    first = _batches(trainer)
+    assert searched and prepared
+    searched.clear(), prepared.clear()
+    assert _same(first, _batches(trainer))
+    assert not searched and not prepared
+
+
+@pytest.mark.parametrize("case", ["token", "token in a longer one", "single word"])
+def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
+    from datasets import Dataset
+    from tokenizers import AddedToken
+
+    from unsloth.models import _rows_a_run_reads as on_request
+
+    question, answer, end = "<|role|>question\n", "<|role|>answer\n", "<|end|>"
+    monkeypatch.setitem(PARTS, "instruction_part", question)
+    monkeypatch.setitem(PARTS, "response_part", answer)
+    texts = [f"{question}what is {i} plus {i % 7}?{end}\n" for i in range(ROWS)]
+    texts = [f"{text}{answer}it is {i + i % 7}{end}\n" for i, text in enumerate(texts)]
+    for i in range(200, ROWS, 40):
+        # Quoted markers are no answers, and some of these rows have none.
+        quoted = f"{question}why say{' ' * (i % 3)}{answer}now {i}?{end}\n"
+        texts[i] = quoted + f"{answer}no{end}\n" * (i % 80 == 0)
+    try:
+        _loaded.clear()
+        tokens = [AddedToken("<|role|>", normalized = False)]
+        tokens.append(AddedToken(end, normalized = False, single_word = case == "single word"))
+        if case == "token in a longer one":
+            tokens.append(AddedToken("5?<|end|>", normalized = False))
+        _model()[1].add_tokens(tokens, special_tokens = True)
+        ours, theirs = _both(monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}))
+        assert _kind(ours) == "RowsOnRequest"
+        search = on_request._SureAnswers(ours.train_dataset._preparation)
+        assert (search._token_at_the_end("what?<|end|>") == end) is (case == "token")
+        assert _same(_batches(ours), _batches(theirs))
+        kept = ours.train_dataset._preparation.rows_to_train_on()
+        assert len(kept) == len(theirs.train_dataset) < ROWS
+    finally:
+        _loaded.clear()

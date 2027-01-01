@@ -24,6 +24,7 @@ from datasets import Dataset
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
+_VERSION = 1  # of the search for an answer: its result stays on the disk
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
 _FEWEST_ROWS_SAVED = 2_000
@@ -273,7 +274,9 @@ class _Preparation:
         self.args = copy.copy(args)
         self.source = copy.copy(dataset)
         self.tokenizer = _own_tokenizer(tokenizer)
-        self.masker = self.mask_all = self.columns = self.answer = self.short = self.room = None
+        self.masker = self.mask_all = self.columns = self.asked = self.answer = self.short = (
+            self.room
+        ) = None
         self.run = self.kept = self.lengths = None
         self.lock = threading.RLock()
 
@@ -283,10 +286,12 @@ class _Preparation:
         mask_all,
         question,
         answer,
+        asked = (),
         columns = None,
     ):
         own = copy.copy(self)
-        own.masker, own.mask_all, own.answer, own.columns = masker, mask_all, answer, columns
+        own.masker, own.mask_all, own.columns = masker, mask_all, columns
+        own.answer, own.asked = answer, (question, answer, *asked)
         # One letter could also be the start of the next question.
         own.short = not question[:1].isalnum()
         # After an empty answer all of the next question's marker has to be seen.
@@ -342,9 +347,10 @@ class _Preparation:
         if self.source._indices is not None:
             sizes = sizes[self.source._indices.column(0).to_numpy()]
         order = np.argsort(-sizes, kind = "stable")
-        longest = max(map(len, self.some(order[:_FIRST_ROWS])[0]["input_ids"]))
-        if limit and longest >= limit:
-            return longest
+        for count in (4, _FIRST_ROWS):
+            longest = max(map(len, self.some(order[:count])[0]["input_ids"]))
+            if limit and longest >= limit:
+                return longest
         if repr(normalizer) in ("NFC()", "NFKC()"):
             # These can make letters that are not ASCII longer.
             normal = functools.partial(unicodedata.normalize, repr(normalizer)[:-2])
@@ -364,71 +370,119 @@ class _Preparation:
         if self.kept is None:
             kept = np.ones(self.source.num_rows, bool)
             if self.masker is not None:
-                doubtful = self._without_a_sure_answer()
-                if doubtful is None:
+                answer = self._answers()
+                if answer is None:
                     return None
+                kept, doubtful = answer == 1, np.flatnonzero(answer < 0)
                 if len(doubtful):
-                    kept[doubtful[self.some(doubtful)[1]]] = False
+                    kept[doubtful] = ~self.some(doubtful)[1]
             self.kept = np.flatnonzero(kept)
         return self.kept
 
-    def _without_a_sure_answer(self):
-        limit = self._limit()
-        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        if not limit:
+    def _answers(self):
+        if not self._limit():
             return None
-        import unsloth_zoo.dataset_utils as zoo
+        find = _SureAnswers(self)
+        field = find.field
+        texts, n_rows = self.source.select_columns([field]), self.source.num_rows
+        # The look at a few rows from everywhere saves the whole search where it would be for nothing.
+        few = np.unique(np.linspace(0, n_rows - 1, _ROWS_TO_LOOK_AT, dtype = np.int64))
+        if _LARGEST_SHARE * (np.array(find(texts[few])["answer"]) < 1).sum() > len(few):
+            return None
+        from datasets.fingerprint import Hasher
 
-        threads = getattr(zoo, "_tokenizer_threads", contextlib.nullcontext)
-        limit -= _TOKENS_TO_SPARE + tokenizer.num_special_tokens_to_add()
-        field = getattr(self.args, "dataset_text_field", None) or "text"
-        normalizer, known = self._normalizer()
+        # The next run of the same script finds it on the disk. Hashing the masker too would take as long again.
+        name = Hasher.hash([texts._fingerprint, find.tokenizer, *find.reads])
+        search = functools.partial(
+            texts.map,
+            find,
+            batched = True,
+            batch_size = 10_000,
+            remove_columns = [field],
+            new_fingerprint = name,
+        )
+        with _quiet():
+            try:
+                found = search()
+            except OSError:  # a cache folder that is full or cannot be written
+                found = search(keep_in_memory = True, load_from_cache_file = False)
+        answer = found.data.column("answer").to_numpy()
+        return None if (answer < 1).sum() * _LARGEST_SHARE > n_rows else answer
 
-        def most_tokens(text):
-            """No text has more tokens than bytes, once it is normalized."""
-            if normalizer is not None and not (known and text.isascii()):
-                text = normalizer.normalize_str(text).replace("\u2581", " ")
-            return len(text.encode())
 
-        def token_ids(texts):
-            return tokenizer(texts, add_special_tokens = False)["input_ids"] if texts else []
+class _SureAnswers:
+    """Tells of each text if its tokens have an answer to train on: 1, 0, or -1 where only preparing it tells."""
 
-        def too_long(heads, whole):
+    def __init__(self, preparation):
+        import unsloth_zoo as zoo
+
+        own = _own_tokenizer(preparation.tokenizer)
+        self.tokenizer = getattr(own, "tokenizer", own)
+        self.masker, self.answer = preparation.masker, preparation.answer
+        self.short, self.room = preparation.short, preparation.room
+        self.cut = preparation._limit()
+        self.limit = self.cut - _TOKENS_TO_SPARE - self.tokenizer.num_special_tokens_to_add()
+        self.field = getattr(preparation.args, "dataset_text_field", None) or "text"
+        self.known = preparation._normalizer()[1]
+        backend = self.tokenizer._tokenizer
+        added = [] if backend.encode_special_tokens else backend.get_added_tokens_decoder().values()
+        self.added = {token.content: token for token in added}
+        self.added_sizes, self.ends = sorted({*map(len, self.added)}, reverse = True), {}
+        version = (_VERSION, zoo.__version__)
+        self.reads = (preparation.asked, self.limit, self.field, version)
+
+    def _token_at_the_end(self, word):
+        """An added token there makes the rest of the word the same to the tokens after it."""
+        for text, splits in self.ends.items():
+            if word.endswith(text):
+                return text if splits else None
+        text = next((word[-n:] for n in self.added_sizes if word[-n:] in self.added), None)
+        if text is None:
+            return None
+        token = self.added[text]
+        splits = not (
+            token.single_word or token.normalized and self.tokenizer._tokenizer.normalizer
+        )
+        for other in self.added if splits else ():
+            # A token that begins before this one and reaches into it would be read first.
+            rests = [other[i:] for i in range(1, len(other)) if other[i] == text[0]]
+            splits &= not any(r.startswith(text) or text.startswith(r) for r in rests)
+        self.ends[text] = splits
+        return text if splits else None
+
+    def _most_tokens(self, text):
+        """No text has more tokens than bytes, once it is normalized."""
+        normalizer = self.tokenizer._tokenizer.normalizer
+        if normalizer is not None and not (self.known and text.isascii()):
+            text = normalizer.normalize_str(text).replace("\u2581", " ")
+        return len(text.encode())
+
+    def _encode(self, texts):
+        if not texts:
+            return []
+        backend = self.tokenizer._tokenizer
+        backend.no_truncation()
+        backend.no_padding()
+        return backend.encode_batch_fast(texts, add_special_tokens = False)
+
+    def _too_long(self, heads):
+        """The tokens of the texts up to the answer that may not fit."""
+        begins, rooms = [], []
+        for head in heads.values():
             # Fewer tokens than bytes in the first part mostly show that all of a text fits.
-            begins, rooms = [], []
-            for head in heads.values():
-                cut = -1 if whole else head.find(" ", (most_tokens(head) - limit) * 3 // 2)
-                cut = len(head) if cut < 0 else cut
-                begins.append(head[:cut])
-                rooms.append(limit - most_tokens(head[cut:]))
-            return {
-                i: heads[i]
-                for i, ids, room in zip(heads, token_ids(begins), rooms)
-                if len(ids) > room
-            }
+            cut = head.find(" ", (self._most_tokens(head) - self.limit) * 3 // 2)
+            cut = len(head) if cut < 0 else cut
+            begins.append(head[:cut])
+            rooms.append(self.limit - self._most_tokens(head[cut:]))
+        parts = zip(heads.items(), self._encode(begins), rooms)
+        heads = dict(head for head, part, room in parts if len(part) > room)
+        whole = zip(heads, self._encode(list(heads.values())))
+        return {i: tokens.ids for i, tokens in whole if len(tokens) > self.limit}
 
-        doubtful, answered, row = [], {}, 0
-        for batch in self.source.select_columns([field]).iter(10_000):
-            parts, long = {}, {}
-            for i, text in enumerate(batch[field], row):
-                start = text.find(self.answer)
-                if start < 0:
-                    doubtful.append(i)
-                    continue
-                head = text[: start + len(self.answer)]
-                parts[i] = self._around_the_answer(text, start)
-                if most_tokens(head) > limit:
-                    long[i] = head
-            row += len(batch[field])
-            new = [part for part in dict.fromkeys(parts.values()) if part not in answered]
-            with _quiet(), threads(None):
-                long = too_long(too_long(long, whole = False), whole = True)
-                labels = self.masker({"input_ids": token_ids(new)})["labels"] if new else []
-            answered.update(zip(new, (set(of_part) > {-100} for of_part in labels)))
-            doubtful += [i for i, part in parts.items() if not answered[part] or i in long]
-            if len(doubtful) * _LARGEST_SHARE > self.source.num_rows:
-                return None
-        return np.array(sorted(doubtful), np.int64)
+    def _trains(self, ids):
+        """If each of these rows has something to train on."""
+        labels = self.masker({"input_ids": ids})["labels"] if ids else []
+        return [set(of_row) > {-100} for of_row in labels]
 
     def _around_the_answer(self, text, start):
         end = start + len(self.answer)
@@ -437,11 +491,47 @@ class _Preparation:
         if before.isspace():
             return text[:end] + after
         word = before.rstrip()
-        before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
+        token = self._token_at_the_end(word)
+        if token:
+            before = (
+                "a" + token + before[len(word) :]
+            )  # not the first token: that one may mean a new turn
+        else:
+            before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
         answer = after.lstrip()
         if self.short and answer[:1].isalnum():
             after = after[: len(after) - len(answer) + 1]
         return before + self.answer + after
+
+    def __call__(self, batch):
+        import unsloth_zoo.dataset_utils as zoo
+
+        threads = getattr(zoo, "_tokenizer_threads", contextlib.nullcontext)
+        texts = batch[self.field]
+        answer, parts, long = [-1] * len(texts), {}, {}
+        for i, text in enumerate(texts):
+            start = text.find(self.answer)
+            if start < 0:
+                continue
+            head = text[: start + len(self.answer)]
+            parts[i] = self._around_the_answer(text, start)
+            if self._most_tokens(head) > self.limit:
+                long[i] = head
+        new = list(dict.fromkeys(parts.values()))
+        with threads(None):
+            long = self._too_long(long)
+            ids = self.tokenizer(new, add_special_tokens = False)["input_ids"] if new else []
+        answered = dict(zip(new, self._trains(ids)))
+        for i, part in parts.items():
+            if answered[part] and i not in long:
+                answer[i] = 1
+        # Cut long before the answer.
+        cut = {
+            i: ids[: self.cut] for i, ids in long.items() if len(ids) > self.cut + _TOKENS_TO_SPARE
+        }
+        for i, trains in zip(cut, self._trains(list(cut.values()))):
+            answer[i] = -1 if trains else 0
+        return {"answer": answer}
 
 
 class _Unprepared(Dataset):
@@ -534,12 +624,14 @@ class RowsOnRequest(_Unprepared):
         return None if empty.any() else rows
 
     def _unsloth_token_lengths(self):
-        """Enough to plan the memory of a run: of 512 rows from everywhere, and at least the longest."""
+        """Enough to plan the memory of a run: of its rows or 512 from everywhere, and at least the longest."""
         preparation = self._preparation
         with preparation.lock:
             if preparation.lengths is None:
                 longest = preparation.longest_row()
-                rows = self._unsloth_rows_at(np.linspace(0, len(self) - 1, 512, dtype = np.int64))
+                rows = None if preparation.run is None else preparation.run.rows
+                if rows is None or len(rows) < 256:
+                    rows = self._unsloth_rows_at(np.linspace(0, len(self) - 1, 512, dtype = np.int64))
                 if rows is None or longest is None:
                     return None
                 preparation.lengths = np.array([*map(len, rows["input_ids"]), longest])
@@ -895,8 +987,12 @@ def mask_rows_on_request(mask, trainer, arguments):
             **rows.features,
             **first.features,
         }:
+            # What else the masker depends on: the key of the result that stays on the disk.
+            own_ids = getattr(later["tokenizer"], "tokenizer", later["tokenizer"])
+            asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in parts]
+            asked += [arguments.get("force_match"), os.environ.get("UNSLOTH_TRAIN_ALL_ANSWERS")]
             trainer.train_dataset = RowsOnRequest(
-                preparation.masked(masker, mask_all, *parts, first.column_names), first
+                preparation.masked(masker, mask_all, *parts, asked, first.column_names), first
             )
             return True
     except Exception as error:
