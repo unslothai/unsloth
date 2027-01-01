@@ -437,17 +437,22 @@ def test_qwen4_keeps_its_head_on_fewer_slots_before_less_context(tmp_path):
     assert placement._launched(result, "-c") == "8192"
 
 
-def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "floor, want", [(False, ("draft-mtp", "4096")), (True, ("ngram-mod", "8192"))]
+)
+def test_qwen4_pays_context_when_fewer_slots_cannot_hold_its_head(
+    tmp_path, monkeypatch, floor, want
+):
     backend, gguf = placement._tight_embedded_mtp_backend(
         tmp_path, monkeypatch, architecture = "qwen4exp", floor = 8192
     )
     caps = {**backend.probe_server_capabilities(), "supports_kv_unified": True}
     backend.probe_server_capabilities = lambda _binary = None: caps
     _qwen4_named(backend)
+    monkeypatch.setattr(lc, "_draft_ctx_floor_enabled", lambda: floor)
     result = placement._launch_default_slots(backend, gguf, model_identifier = "unsloth/Qwen4-GGUF")
-    assert placement._launched(result, "--spec-type") == "draft-mtp"
     assert placement._launched(result, "--parallel") == "4"
-    assert placement._launched(result, "-c") == "4096"
+    assert tuple(placement._launched(result, flag) for flag in ("--spec-type", "-c")) == want
 
 
 def test_the_spilled_qwen4_residency_floor():
