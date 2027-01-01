@@ -377,6 +377,37 @@ def test_the_copies_of_a_part_are_gone_before_the_next(monkeypatch, on_the_cpu):
     assert len(alive) == 2
 
 
+@FULL_CARD
+def test_float32_gradients_of_a_convolution_are_gone_before_its_retry(monkeypatch, full_card):
+    import weakref
+
+    made, seen, to = [], [], torch.Tensor.to
+
+    def backward(grad, x, w, *rest):
+        seen.append(grad.dtype)
+        found = (x * 2, w * 2, None)
+        made.extend(weakref.ref(t) for t in found[:2] if t.dtype == FULL)
+        return found
+
+    def no_room(self, *args, **kwargs):
+        if self.dtype == FULL and HALF in args:
+            raise full_card_errors()[full_card]
+        return to(self, *args, **kwargs)
+
+    def empty_cache():
+        assert len(made) == 2 and all(t() is None for t in made)
+        seen.append("empty")
+
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
+    monkeypatch.setattr(S, "_convolve_backward", backward)
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    grad, x, w = (torch.randn(2, 3, 4, 4).to(HALF) for _ in range(3))
+    monkeypatch.setattr(torch.Tensor, "to", no_room)
+    found = S._convolution_backward(grad, x, w)
+    assert seen == [FULL, "empty", HALF]
+    assert torch.equal(found[0], x * 2) and torch.equal(found[1], w * 2) and found[2] is None
+
+
 def test_depthwise_convolutions_stay_float16(monkeypatch):
     seen = []
     monkeypatch.setattr(S, "_convolve", lambda out, x, *rest: seen.append(x.dtype))

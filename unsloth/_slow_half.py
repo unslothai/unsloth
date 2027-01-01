@@ -447,9 +447,13 @@ def _convolution(input, weight, padding, stride, dilation, *rest):
 def _convolution_backward(grad, input, weight, *rest):
     if grad.dtype == input.dtype == weight.dtype == HALF and input.device.index in SLOW:
         try:
-            wide = _convolve_backward(grad.to(FULL), input.to(FULL), weight.to(FULL), *rest)
+            # No name for the float32 gradients: it would keep them alive during the retry.
+            found = tuple(
+                None if t is None else t.to(HALF)
+                for t in _convolve_backward(grad.to(FULL), input.to(FULL), weight.to(FULL), *rest)
+            )
             CALLS["convolution"] += 1
-            return tuple(None if t is None else t.to(HALF) for t in wide)
+            return found
         except out_of_memory_errors():
             pass
         _give_back()
