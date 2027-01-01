@@ -44,8 +44,7 @@ after(() => vite.close());
 async function openPage() {
   vite.moduleGraph.invalidateAll();
   const { createOpenAIStreamAdapter } = await vite.ssrLoadModule("/src/features/chat/api/chat-adapter.ts");
-  const { useChatRuntimeStore: store, rememberPillForModels } = await vite.ssrLoadModule("/src/features/chat/stores/chat-runtime-store.ts");
-  const { isExternalModelId } = await vite.ssrLoadModule("/src/features/chat/external-providers.ts");
+  const { useChatRuntimeStore: store, setCompareModels } = await vite.ssrLoadModule("/src/features/chat/stores/chat-runtime-store.ts");
   const { useCharactersStore } = await vite.ssrLoadModule("/src/features/characters/store.ts");
   useCharactersStore.setState({ indexLoaded: true });
   store.setState({ settingsHydrated: true });
@@ -56,13 +55,11 @@ async function openPage() {
       params: { ...store.getState().params, checkpoint, systemPrompt: "" },
     });
 
-  const switches = (left: string, right: string) =>
-    composerSwitches(
-      { id: left }, { id: right },
-      (select: (state: unknown) => unknown) => select(store.getState()),
-      (state: { codeToolsEnabled: boolean }) => state.codeToolsEnabled,
-      rememberPillForModels, isExternalModelId,
-    );
+  const compare = (left: string, right: string) => {
+    let close = () => {};
+    mountCompare({ id: left }, { id: right }, setCompareModels, (effect: () => () => void) => { close = effect(); });
+    return close;
+  };
 
   const ask = async (modelType: string, model: string) => {
     load(model);
@@ -79,18 +76,21 @@ async function openPage() {
     return { search: tools.includes("web_search"), tools: tools.includes("python") };
   };
   const askBoth = async (left: string, right: string) => [await ask("model1", left), await ask("model2", right)];
-  return { store, load, switches, askBoth };
+  return { store, load, compare, askBoth };
 }
 
 const composer = readSrc("features/chat/shared-composer.tsx");
-const from = composer.indexOf("const toolsEnabled = useChatRuntimeStore");
-const to = composer.indexOf("const createImageEnabled", from);
+const from = composer.indexOf("useEffect(() => {\n    setCompareModels(");
+const end = "}, [model1?.id, model2?.id]);";
+const to = composer.indexOf(end, from);
 assert.ok(from > 0 && to > from);
-const composerSwitches = new Function(
-  "model1", "model2", "useChatRuntimeStore", "codeToolsOn", "rememberPillForModels", "isExternalModelId",
-  `${stripTypeScriptTypes(composer.slice(from, to))}
-  return { toolsEnabled, setToolsEnabled, codeToolsEnabled, setCodeToolsEnabled };`,
+const mountCompare = new Function(
+  "model1", "model2", "setCompareModels", "useEffect",
+  stripTypeScriptTypes(composer.slice(from, to + end.length)),
 );
+
+const savedSwitches = (model: string) =>
+  JSON.parse(localStorage.getItem("unsloth_chat_pills_by_model") ?? "{}")[model] ?? {};
 
 test("Search and Tools switched in Compare count for both models, also after a reload", async () => {
   let page = await openPage();
@@ -99,13 +99,14 @@ test("Search and Tools switched in Compare count for both models, also after a r
     page.load(left);
     page.store.getState().setToolsEnabled(!on);
     page.store.getState().setCodeToolsEnabled(!on);
+    const close = page.compare(left, right);
     const before = { search: !on, tools: !on };
     assert.deepEqual(await page.askBoth(left, right), [before, before]);
-
-    page.switches(left, right).setToolsEnabled(on);
+    page.store.getState().setToolsEnabled(on);
     assert.deepEqual(await page.askBoth(left, right), [{ search: on, tools: !on }, { search: on, tools: !on }]);
-    page.switches(left, right).setCodeToolsEnabled(on);
+    page.store.getState().setCodeToolsEnabled(on);
     assert.deepEqual(await page.askBoth(left, right), [{ search: on, tools: on }, { search: on, tools: on }]);
+    close();
   }
 
   page = await openPage();
@@ -113,19 +114,27 @@ test("Search and Tools switched in Compare count for both models, also after a r
     const [left, right] = [`left-${on}`, `right-${on}`];
     page.load(right);
     assert.deepEqual(await page.askBoth(left, right), [{ search: on, tools: on }, { search: on, tools: on }]);
-    const { toolsEnabled, codeToolsEnabled } = page.switches(left, right);
+    const { toolsEnabled, codeToolsEnabled } = page.store.getState();
     assert.deepEqual([toolsEnabled, codeToolsEnabled], [on, on]);
   }
 
-  for (const model of ["other", "pair-left"]) {
-    page.load(model);
-    page.store.getState().setToolsEnabled(true);
+  const connected = "external::server::model";
+  const switches = {
+    toolsEnabled: "setToolsEnabled",
+    codeToolsEnabled: "setCodeToolsEnabled",
+    webFetchToolsEnabled: "setWebFetchToolsEnabled",
+    mcpEnabledForChat: "setMcpEnabledForChat",
+  };
+  for (const [key, set] of Object.entries(switches)) {
+    page.load("other");
+    page.store.getState()[set](true);
+    page.load("local");
+    const close = page.compare(connected, "local");
+    page.store.getState()[set](true);
+    page.store.getState()[set](false);
+    assert.deepEqual([connected, "local", "other"].map((model) => savedSwitches(model)[key]), [false, false, true], key);
+    close();
+    page.store.getState()[set](true);
+    assert.deepEqual([connected, "local"].map((model) => savedSwitches(model)[key]), [false, true], `${key} after Compare`);
   }
-  page.load("pair-right");
-  page.switches("pair-left", "pair-right").setToolsEnabled(false);
-  const saved = JSON.parse(localStorage.getItem("unsloth_chat_pills_by_model")!);
-  assert.deepEqual(
-    ["other", "pair-left", "pair-right"].map((model) => saved[model].toolsEnabled),
-    [true, false, false],
-  );
 });

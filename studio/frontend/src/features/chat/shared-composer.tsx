@@ -306,10 +306,10 @@ import {
 } from "./lib/gpu-placement";
 import {
   reconcilePersistedGpuIds,
-  rememberPillForModels,
   resolveToolsEnabledOnLoad,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
+  setCompareModels,
   codeToolsOn,
   openChatTokens,
   useChatRuntimeStore,
@@ -928,23 +928,18 @@ export function SharedComposer({
     (s) => s.supportsBuiltinWebSearch,
   );
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
-  const localModels = [model1?.id, model2?.id].filter((id): id is string => !!id && !isExternalModelId(id));
-  const setModelSearch = useChatRuntimeStore((s) => s.setToolsEnabled);
-  const setToolsEnabled = (enabled: boolean) => {
-    setModelSearch(enabled);
-    rememberPillForModels("toolsEnabled", enabled, localModels);
-  };
+  const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
-  const setModelCodeTools = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
-  const setCodeToolsEnabled = (enabled: boolean) => {
-    setModelCodeTools(enabled);
-    rememberPillForModels("codeToolsEnabled", enabled, localModels);
-  };
+  const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
   const createImageEnabled = useCreateImageStore((s) => s.enabled);
   const mcpEnabledForChat = useChatRuntimeStore((s) => s.mcpEnabledForChat);
   const setMcpEnabledForChat = useChatRuntimeStore(
     (s) => s.setMcpEnabledForChat,
   );
+  useEffect(() => {
+    setCompareModels([model1?.id, model2?.id].filter((id): id is string => !!id));
+    return () => setCompareModels([]);
+  }, [model1?.id, model2?.id]);
   const { projects } = useChatProjects();
   const recentProjects = [...projects]
     .sort((a, b) => b.updatedAt - a.updatedAt)
