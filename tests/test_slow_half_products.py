@@ -464,6 +464,7 @@ def _there_and_back(q, k, v):
 def test_attention_without_memory_is_made_in_float16(monkeypatch):
     seen = _attention_without_memory(monkeypatch)
     q, k, v = (torch.randn(2, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: seen.append("empty"))
     out, grads = _there_and_back(q, k, v)
-    assert seen == [(2, FULL), (2, HALF)] * 2 and S.CALLS["no_memory"] == 2
+    assert seen == [(2, FULL), "empty", (2, HALF)] * 2 and S.CALLS["no_memory"] == 2
     assert torch.equal(out, q * 2) and torch.equal(grads[0], q * 4) and grads[3] is None

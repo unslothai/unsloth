@@ -295,6 +295,12 @@ def _wide_mask(mask):
     return wide[..., :columns].expand(mask.shape)
 
 
+def _give_back():
+    """After the handler, which keeps the float32 copies alive: their freed blocks are too large for float16, which would split them."""
+    CALLS["no_memory"] += 1
+    torch.cuda.empty_cache()
+
+
 def _float32_attention(query):
     return query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
 
@@ -333,7 +339,8 @@ def _attention(
             CALLS["attention"] += 1
             return found
         except torch.OutOfMemoryError:
-            CALLS["no_memory"] += 1
+            pass
+        _give_back()
     return run(query, key, value, attn_bias)
 
 
@@ -386,7 +393,8 @@ def _attention_backward(
             CALLS["attention"] += 1
             return found
         except torch.OutOfMemoryError:
-            CALLS["no_memory"] += 1
+            pass
+        _give_back()
     return run(grad_out, query, key, value, attn_bias, out)
 
 
@@ -429,7 +437,8 @@ def _convolution(input, weight, padding, stride, dilation, *rest):
             CALLS["convolution"] += 1
             return out
         except torch.OutOfMemoryError:
-            CALLS["no_memory"] += 1
+            pass
+        _give_back()
     return run(input, weight)
 
 
@@ -440,7 +449,8 @@ def _convolution_backward(grad, input, weight, *rest):
             CALLS["convolution"] += 1
             return tuple(None if t is None else t.to(HALF) for t in wide)
         except torch.OutOfMemoryError:
-            CALLS["no_memory"] += 1
+            pass
+        _give_back()
     return _convolve_backward(grad, input, weight, *rest)
 
 

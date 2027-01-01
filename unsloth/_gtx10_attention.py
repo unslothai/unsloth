@@ -87,7 +87,9 @@ def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
     except RuntimeError as error:
         if not fall_back or not is_out_of_memory(error):
             raise
-    return run(torch.float16)  # after the handler, which keeps the float32 copies alive
+    # After the handler, which keeps the float32 copies alive. Float16 would split their freed blocks.
+    torch.cuda.empty_cache()
+    return run(torch.float16)
 
 
 class _Float32Attention(torch.autograd.Function):
@@ -115,8 +117,16 @@ class _Float32Attention(torch.autograd.Function):
             if (len(many) >= len(few) and not timed) or not is_out_of_memory(error):
                 raise
         torch.cuda.empty_cache()
-        grads = float32_if_it_fits(lambda dtype: _backward(ctx, few, inputs, grad, dtype), timed)
-        return (None, None, None, *grads)
+
+        def run(dtype):
+            parts = few
+            if dtype == torch.float16 and few != [slice(None)]:
+                # The stock backward has the output at hand and copies Q, K, V. Small parts make up for computing it again.
+                heads = inputs[0].shape[ctx.dim]
+                parts = _parts(heads, _one_head(*inputs, ctx.dim), SLICE_BYTES // 4)
+            return _backward(ctx, parts, inputs, grad, dtype)
+
+        return (None, None, None, *float32_if_it_fits(run, timed))
 
 
 def _backward(
@@ -127,36 +137,45 @@ def _backward(
     dtype = torch.float32,
 ):
     dim, needed = ctx.dim, ctx.needs_input_grad[3:]
-    grads = [torch.empty_like(t) if want else None for t, want in zip(inputs, needed)]
+    at_once = len(parts) == 1 and dtype == torch.float16  # needs no second set of gradients
+    grads = [
+        torch.empty_like(t) if want and not at_once else None for t, want in zip(inputs, needed)
+    ]
     for part in parts:
         at = (slice(None),) * dim + (part,)
         wide = [t[at].detach().to(dtype).requires_grad_(w) for t, w in zip(inputs, needed)]
         with torch.enable_grad(), torch.autocast("cuda", enabled = False):
             out = ctx.attend(*wide, part)
         found = torch.autograd.grad(out, [t for t in wide if t.requires_grad], grad[at].to(dtype))
+        if at_once:
+            found = iter(found)
+            return [next(found).to(t.dtype) if want else None for t, want in zip(inputs, needed)]
         for whole, piece in zip([g for g in grads if g is not None], found):
             whole[at] = piece
     return grads
 
 
 def _forward(attend, parts, dim, query, key, value):
-    out = None
-    with torch.no_grad(), torch.autocast("cuda", enabled = False):
-        for part in parts:
+    def run(dtype):
+        # A full card takes all heads at once in float16, as the stock call does.
+        out, pieces = None, parts if dtype == torch.float32 else [slice(None)]
+        for part in pieces:
             at = (slice(None),) * dim + (part,)
-            few = query[at], key[at], value[at]
-            piece = float32_if_it_fits(
-                lambda dtype: attend(*(t.to(dtype) for t in few), part),
-                query.device.index in TIMED_SLOW,
-            )
-            if len(parts) == 1:
+            piece = attend(*(t[at].to(dtype) for t in (query, key, value)), part)
+            if len(pieces) == 1:
                 return piece.to(torch.float16)
             if out is None:
+                # Laid out as the stock result: joining the heads then needs no copy.
+                order = sorted(range(piece.dim()), key = piece.stride().__getitem__, reverse = True)
                 shape = list(piece.shape)
                 shape[dim] = query.shape[dim]
-                out = piece.new_empty(shape, dtype = torch.float16)
+                out = torch.empty_permuted(shape, order, dtype = torch.float16, device = piece.device)
             out[at] = piece
-    return out
+            piece = None
+        return out
+
+    with torch.no_grad(), torch.autocast("cuda", enabled = False):
+        return float32_if_it_fits(run, query.device.index in TIMED_SLOW)
 
 
 def in_float32(attend: Any, query: Any, key: Any, value: Any, dim: int, split: bool) -> Any:
@@ -185,16 +204,16 @@ def wrap(stock: Any) -> Any:
             return stock(query, key, value, **kwargs)
         grad = torch.is_grad_enabled()
         if grad and (dropout_p or (attn_mask is not None and attn_mask.requires_grad)):
-            # Computed again, dropout would drop other scores; a trained mask needs its own gradient.
-            def whole(dtype):
-                mask = attn_mask
-                if mask is not None and mask.is_floating_point():
-                    mask = mask.to(dtype)
-                q, k, v = query.to(dtype), key.to(dtype), value.to(dtype)
-                return stock(q, k, v, **{**kwargs, "attn_mask": mask}).to(torch.float16)
+            if query.device.index in TIMED_SLOW:
+                # _slow_half.py computes it in float32 below autograd, which then keeps float16 tensors only.
+                return stock(query, key, value, **kwargs)
 
+            # Computed again, dropout would drop other scores; a trained mask needs its own gradient.
+            if attn_mask is not None and attn_mask.is_floating_point():
+                kwargs["attn_mask"] = attn_mask.float()
             with torch.autocast("cuda", enabled = False):
-                return float32_if_it_fits(whole, query.device.index in TIMED_SLOW)
+                out = stock(query.float(), key.float(), value.float(), **kwargs)
+            return out.to(torch.float16)
         per_head = attn_mask is not None and attn_mask.dim() >= 3 and attn_mask.shape[-3] > 1
 
         def attend(q, k, v, part):

@@ -2284,7 +2284,9 @@ if (
                 if groups > 1:
                     # fp32 sum over each kv head's query group, as autograd reduces an expand.
                     shape = (*key.shape[:3], groups, key.shape[3])
-                    dk, dv = (g.view(shape).sum(3, dtype = torch.float32) for g in (dk, dv))
+                    dk, dv = (
+                        g.view(shape).sum(3, dtype = torch.float32).to(query.dtype) for g in (dk, dv)
+                    )
                 return tuple(g.to(query.dtype).contiguous() for g in (dq, dk, dv))
 
             return float32_if_it_fits(run, True) if runs_in_half(query) else run(query.dtype)
