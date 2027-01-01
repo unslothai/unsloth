@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field
 from http.client import HTTPException
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
@@ -169,6 +169,13 @@ def _is_ip(host: str) -> bool:
     return True
 
 
+def _site(host: str) -> str:
+    """The registered name by shape, as `site` in routes/browser_blocking.py."""
+    parts = host.split(".")
+    country = len(parts) > 2 and len(parts[-1]) == 2 and len(parts[-2]) <= 3
+    return ".".join(parts[-3 if country else -2 :])
+
+
 def key(host: str) -> int:
     """36 bits that stand for a host in a page, where the names would be five times the size."""
     name = host.encode()
@@ -206,7 +213,7 @@ class Blocklists:
             for name, (blocked, allowed) in (("ads", kinds[False]), ("harmful", kinds[True]))
         }
         self.version = f"{zlib.crc32(repr(self.packed).encode()):08x}"
-        self._harmful = kinds[True][0].everywhere, kinds[True][1].everywhere
+        self._kinds = kinds
         # Rules that name sites, found by the site; those that only name exceptions are judged for every page.
         self._by_site: dict[str, list] = {}
         self._any_site: list = []
@@ -230,9 +237,33 @@ class Blocklists:
     def harmful(self, host: str) -> bool:
         """Whether a page of this host may not open."""
         host = host.rstrip(".").lower()
-        blocked, allowed = self._harmful
+        blocked, allowed = self._kinds[True]
         names = (host,) if _is_ip(host) else tuple(suffixes(host))
-        return not blocked.isdisjoint(names) and allowed.isdisjoint(names)
+        return not blocked.everywhere.isdisjoint(names) and allowed.everywhere.isdisjoint(names)
+
+    def refuser(self, page_host: str, ads: bool, harmful: bool) -> Callable[[str], bool]:
+        """Whether this page may not load from a host: `listed` in routes/browser_blocking.py."""
+        rules = self.rules_for(page_host)
+        own = _site(page_host.rstrip(".").lower())
+
+        def refuses(host: str) -> bool:
+            host = host.rstrip(".").lower()
+            names = {host} if _is_ip(host) else set(suffixes(host))
+            other = _site(host) != own
+            for kind in (kind for kind, on in ((False, ads), (True, harmful)) if on):
+                blocked, allowed = self._kinds[kind]
+                here = [rule[2:] for rule in rules if rule[1] == kind and rule[0] in names]
+                if not allowed.everywhere.isdisjoint(names) or any(allow for allow, _ in here):
+                    continue
+                if (
+                    not blocked.everywhere.isdisjoint(names)
+                    or (other and not blocked.elsewhere.isdisjoint(names))
+                    or any(other or not away for _, away in here)
+                ):
+                    return True
+            return False
+
+        return refuses
 
 
 _lock = threading.Lock()

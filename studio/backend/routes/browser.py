@@ -20,7 +20,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal, Optional
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -1976,6 +1976,7 @@ def _fetch_module(
     deadline: float,
     cancel_event: Optional[threading.Event],
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
     """A self-contained module's code, safe to inline; None to leave its tag alone."""
     key = (url, integrity, credentials, user_agent)
@@ -1993,6 +1994,7 @@ def _fetch_module(
             meta_out = meta,
             cancel_event = cancel_event,
             host_headers = _studio_headers,
+            on_redirect = lambda to, *_: "Blocked" if refuses and refuses(to) else None,
             proxy_hostname = True,
         )
     except Exception as exc:
@@ -2118,6 +2120,7 @@ def _inline_module_scripts(
     base_url: str,
     cancel_event: Optional[threading.Event] = None,
     user_agent: str = _DEFAULT_BROWSER_UA,
+    refuses: Optional[Callable[[str], bool]] = None,
 ) -> str:
     """Inline the page's self-contained module scripts, which the sandbox can't load itself."""
     tags: list[tuple[re.Match[str], str, str, bool]] = []
@@ -2132,6 +2135,9 @@ def _inline_module_scripts(
         src = attrs.get("src")
         url = _join(base_url, src) if src else None
         if not url or not url.lower().startswith("https://"):
+            continue
+        # Left as it is, for the frame to refuse.
+        if refuses and refuses(url):
             continue
         # A tag inside text (comment, textarea, style...) stays; inlined code could end that element.
         if inert is None:
@@ -2148,7 +2154,7 @@ def _inline_module_scripts(
     deadline = time.monotonic() + _MODULE_TIMEOUT_S
     codes = list(
         _MODULE_POOL.map(
-            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent), tags
+            lambda tag: _fetch_module(*tag[1:], deadline, cancel_event, user_agent, refuses), tags
         )
     )
     parts: list[str] = []
@@ -2186,26 +2192,41 @@ def _site(url: str) -> Optional[str]:
 _HARMFUL_SITE = "Blocked: this site is on a list of harmful sites."
 
 
+def _listed_name(url: str) -> Optional[str]:
+    """The host as the lists write it: %61ds.example and names in other scripts are spelled out."""
+    try:
+        host = unquote(urlsplit(url).hostname or "")
+    except ValueError:
+        return None
+    try:
+        return normalize_domain(host)
+    except ValueError:
+        # my_site.example is no valid domain, but it opens.
+        return host
+
+
 def _harmful(request: BrowserFetchRequest, url: str) -> Optional[str]:
     if not request.block_harmful:
         return None
-    try:
-        host = urlsplit(url).hostname
-    except ValueError:
-        return None
+    host = _listed_name(url)
     lists = browser_blocklists.current()
     return _HARMFUL_SITE if host and lists and lists.harmful(host) else None
 
 
-def _page_block(request: BrowserFetchRequest, url: str) -> Optional[dict]:
-    """What the page's frame needs besides the lists themselves, which the panel holds (``/blocklists``)."""
+def _page_block(request: BrowserFetchRequest, url: str) -> dict:
+    """What the page's frame needs besides the lists themselves, which the panel holds (``/blocklists``), and the
+    same check for the scripts fetched here."""
     if not (request.block_ads or request.block_harmful):
-        return None
+        return {}
     lists = browser_blocklists.current()
-    host = urlsplit(url).hostname
+    host = _listed_name(url)
     if lists is None or not host:
-        return None
-    return {"version": lists.version, "rules": lists.rules_for(host)}
+        return {}
+    listed = lists.refuser(host, request.block_ads, request.block_harmful)
+    return {
+        "block": {"version": lists.version, "rules": lists.rules_for(host)},
+        "refuses": lambda script: listed(_listed_name(script) or ""),
+    }
 
 
 def _fetch(
@@ -2336,7 +2357,7 @@ def _build_response(
             )
         page, own_base, refresh = _prepare_page(_decode_html(body, meta.get("charset")), final_url)
         base_url = own_base or final_url
-        page = _inline_module_scripts(page, base_url, cancel_event, user_agent)
+        page = _inline_module_scripts(page, base_url, cancel_event, user_agent, meta.get("refuses"))
         payload = {
             "url": final_url,
             "base": base_url,
@@ -2663,7 +2684,7 @@ def _fetch_and_build(
     error, body, content_type, meta = _fetch(request, cancel_event, subject, user_agent)
     if error == _HARMFUL_SITE:
         raise HTTPException(status_code = 403, detail = {"message": error, "harmful": True})
-    meta["block"] = _page_block(request, meta.get("url") or request.url)
+    meta.update(_page_block(request, meta.get("url") or request.url))
     return _build_response(request.url, error, body, content_type, meta, cancel_event, user_agent)
 
 

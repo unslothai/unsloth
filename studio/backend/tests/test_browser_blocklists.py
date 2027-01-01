@@ -89,10 +89,15 @@ def _config(
 
 
 def _refused(lists, page, hosts, **kinds):
-    return _run(
+    on = kinds.get("kinds", ("ads", "harmful"))
+    refuses = lists.refuser(page.split("/")[2], "ads" in on, "harmful" in on)
+    here = [host for host in hosts if refuses(browser_mod._listed_name(f"https://{host}/x.js"))]
+    in_page = _run(
         "const b = blocker(data.cfg); console.log(JSON.stringify(data.hosts.filter((h) => b.refuses(`https://${h}/x.js`))));",
         {"cfg": _config(lists, page, **kinds), "hosts": hosts},
     )
+    assert here == in_page
+    return in_page
 
 
 def test_keeps_the_rules_a_host_name_can_enforce():
@@ -114,7 +119,7 @@ def test_keeps_the_rules_a_host_name_can_enforce():
 
 def test_a_page_refuses_listed_hosts_and_their_subdomains(lists):
     wanted = ["ads.example", "cdn.ads.example", "ADS.example", "ads.example.", "bad.example"]
-    wanted += ["%61ds.example", "xn--bcher-kva.example", "b\u00fccher.example"]
+    wanted += ["%61ds.example", "my_ad.ads.example", "xn--bcher-kva.example", "b\u00fccher.example"]
     kept = [
         "ok.ads.example",
         "x.ok.ads.example",
@@ -202,9 +207,12 @@ def test_html_is_cleaned_before_it_is_parsed(lists):
     )
 
 
-def test_an_ad_exception_never_opens_a_harmful_site(lists):
+def test_an_ad_exception_never_opens_a_harmful_site(lists, monkeypatch):
     assert lists.harmful("www.bad.example")
     assert lists.harmful("worse.example.")
+    asked = browser_mod.BrowserFetchRequest(url = "https://news.example/", block_harmful = True)
+    monkeypatch.setattr(lists_mod, "current", lambda: lists)
+    assert browser_mod._harmful(asked, "https://www.%62ad.example/")
     assert not lists.harmful("ads.example")
     assert not lists.harmful("example")
 
@@ -349,3 +357,35 @@ def test_a_page_brings_the_rules_of_its_own_site(lists, monkeypatch, asked):
         return
     assert block["version"] == lists.version
     assert ["player.ads.example", False, True, False] in block["rules"]
+
+
+def test_a_listed_module_script_is_not_fetched_for_the_page(lists, monkeypatch):
+    monkeypatch.setattr(lists_mod, "current", lambda: lists)
+    monkeypatch.setattr(lists_mod, "prepare", lambda: None)
+    monkeypatch.setattr(browser_mod, "_module_cached", lambda key: (False, None))
+    page = "".join(
+        f'<script type="module" src="https://{host}/a.js"></script>'
+        for host in ("ads.example", "cdn.example", "moved.example")
+    )
+    fetched = []
+
+    def fetch(url, meta_out, on_redirect, **_):
+        meta_out["url"] = url
+        if url == "https://news.example/":
+            return None, page.encode(), "text/html"
+        fetched.append(url)
+        if "moved" in url and (error := on_redirect("https://ads.example/b.js", "GET", False, {})):
+            return error, b"", ""
+        return None, b"ready()", "text/javascript"
+
+    monkeypatch.setattr(browser_mod, "_fetch_url_raw", fetch)
+
+    def shown(**asked):
+        fetched.clear()
+        request = browser_mod.BrowserFetchRequest(url = "https://news.example/", **asked)
+        response = browser_mod._fetch_and_build(request, threading.Event())
+        return json.loads(response.body)["html"].count("ready()")
+
+    assert shown(block_ads = True) == 1
+    assert sorted(fetched) == ["https://cdn.example/a.js", "https://moved.example/a.js"]
+    assert shown() == 3
