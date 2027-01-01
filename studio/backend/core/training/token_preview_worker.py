@@ -181,7 +181,40 @@ def _mask(
     return list(trainer.train_dataset["labels"]), masking
 
 
-def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+def _chat_prompts(dataset, template) -> list:
+    from utils.datasets.chat_templates import _row_tools
+    from utils.datasets.format_detection import without_columns_read_before_text
+
+    dataset = without_columns_read_before_text(dataset, True)
+    if not {"prompt", "completion"} <= set(dataset.column_names):
+        return [None] * len(dataset)
+    # Formatting can replace the model's template, and training then renders the prompt with the new one.
+    shared = {"chat_template": template} if template else {}
+    return [
+        (
+            row["prompt"],
+            _row_tools(row.get("tools")),
+            {**shared, **(row.get("chat_template_kwargs") or {})},
+        )
+        for row in dataset
+    ]
+
+
+def _leave_out_the_prompt(tokenizer, text, input_ids, labels, chat, add_special_tokens) -> list:
+    from unsloth_zoo.dataset_utils import _prompt_completion_boundary
+
+    prompt, tools, options = chat
+    prompt = [{k: v for k, v in turn.items() if v is not None} for turn in prompt]
+    prompt_text = tokenizer.apply_chat_template(
+        prompt, tokenize = False, add_generation_prompt = True, tools = tools, **options
+    )
+    prompt_ids = tokenizer([prompt_text], add_special_tokens = add_special_tokens)["input_ids"][0]
+    whole_ids = tokenizer([text], add_special_tokens = add_special_tokens)["input_ids"][0]
+    end = min(_prompt_completion_boundary(prompt_ids, whole_ids), len(input_ids))
+    return [-100] * end + list(input_ids if labels is None else labels)[end:]
+
+
+def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None, list]:
     from datasets import Dataset
     from utils.datasets import format_and_template_dataset
     from utils.datasets.raw_text import prepare_raw_text_dataset
@@ -195,7 +228,7 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
             eos_token = getattr(tokenizer, "eos_token", None),
             append_eos = True,
         )
-        return list(result.dataset["text"]), "raw_text", None
+        return list(result.dataset["text"]), "raw_text", None, [None] * len(result.dataset)
 
     info = format_and_template_dataset(
         dataset,
@@ -213,8 +246,10 @@ def _format_rows(tokenizer, config: dict, rows: list) -> tuple[list, str, str | 
         raise ValueError("; ".join(info.get("errors") or []) or "Dataset formatting failed")
     final_format = str(info.get("final_format", "")).lower()
     if final_format == PRETOKENIZED_FORMAT:
-        return info["dataset"].to_list(), final_format, None
-    return list(info["dataset"]["text"]), final_format, info.get("dataset_template")
+        return info["dataset"].to_list(), final_format, None, [None] * len(info["dataset"])
+    texts = list(info["dataset"]["text"])
+    prompts = _chat_prompts(info["dataset"], getattr(tokenizer, "chat_template", None))
+    return texts, final_format, info.get("dataset_template"), prompts
 
 
 def _pretokenized(tokenizer, model_name: str, rows: list, max_length: int, request: dict):
@@ -288,7 +323,7 @@ def _format_memo_key(config: dict, rows: list) -> str | None:
     return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None]:
+def _format_pool(tokenizer, config: dict, rows: list) -> tuple[list, str, str | None, list]:
     key = _format_memo_key(config, rows)
     hit = _FORMAT_MEMO.get(key) if key is not None else None
     if hit is not None and hit[0] is tokenizer:
@@ -316,8 +351,9 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
     from utils.datasets.online_tokenization import resolve_add_special_tokens
 
     model_name = config["model_name"]
+    chats: list = [None]
     if request.get("text") and request.get("raw_text"):
-        texts, final_format, dataset_template = _format_rows(
+        texts, final_format, dataset_template, _ = _format_rows(
             tokenizer, request, [{"text": request["text"]}]
         )
         first_text = texts[0]
@@ -331,11 +367,13 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         first_text = texts[0]
     else:
         # The pool decides raw-text and BOS rules.
-        texts, final_format, dataset_template = _format_pool(
+        texts, final_format, dataset_template, chats = _format_pool(
             tokenizer, {**config, **request}, request["rows"]
         )
         first_text = texts[0] if texts else None
-        texts = _sample(texts, int(request.get("num_samples") or 3), request.get("seed") or 0)
+        # Sampling picks by position, so both lists give the same rows.
+        count, seed = int(request.get("num_samples") or 3), request.get("seed") or 0
+        texts, chats = _sample(texts, count, seed), _sample(chats, count, seed)
     if not getattr(tokenizer, "chat_template", None):
         tokenizer = copy.deepcopy(tokenizer)
     tokenizer = get_training_chat_template(tokenizer, model_name, final_format)
@@ -360,6 +398,12 @@ def _preview(tokenizer, config: dict, request: dict) -> dict:
         labels = [None] * len(texts)
         if request.get("train_on_completions") and final_format != "raw_text" and any(texts):
             labels, masking = _mask(tokenizer, model_name, dict(encoded), dataset_template)
+            labels = [
+                _leave_out_the_prompt(tokenizer, text, ids, row_labels, chat, add_special_tokens)
+                if chat
+                else row_labels
+                for text, ids, row_labels, chat in zip(texts, all_ids, labels, chats)
+            ]
 
     samples = []
     for text, input_ids, row_labels, full_length in zip(texts, all_ids, labels, full_lengths):

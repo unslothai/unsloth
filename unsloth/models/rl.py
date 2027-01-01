@@ -712,6 +712,10 @@ try:
 except Exception:
     def _unsloth_release_traceback_locals(error): pass
 try:
+    from unsloth.out_of_memory import is_out_of_memory as _unsloth_is_out_of_memory
+except Exception:
+    def _unsloth_is_out_of_memory(error): return isinstance(error, torch.OutOfMemoryError)
+try:
     from unsloth.models._utils import _unsloth_dataset_column_names
 except Exception:
     def _unsloth_dataset_column_names(dataset): return dataset.column_names
@@ -788,7 +792,7 @@ def prepare_for_training_mode(f):
                 try:
                     # A notebook keeps the traceback, and its frames the stopped step's activations. Other errors
                     # keep their variables for a debugger until the next train().
-                    if isinstance(error, (KeyboardInterrupt, torch.OutOfMemoryError)):
+                    if isinstance(error, KeyboardInterrupt) or _unsloth_is_out_of_memory(error):
                         _unsloth_release_traceback_locals(error)
                     reset_unsloth_gradient_checkpointing_buffers()
                     break
@@ -949,11 +953,12 @@ pass
 
 {RLTrainer_extras}
 
+from unsloth.models.rl_replacements import refused_trainer_leaves_model
 class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
     """
     {__RLTrainer_doc__}
     """
-    def __init__({RLTrainer_arguments},
+{RLTrainer_decorator}    def __init__({RLTrainer_arguments},
         **kwargs
     ):
         if args is None: args = Unsloth{RLConfig_name}()
@@ -996,6 +1001,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 install_nonfinite_debug(self)
             except Exception as _unsloth_exc:
                 print(f"Unsloth: could not enable the non-finite module check ({{_unsloth_exc}}).")
+        # TRL may have loaded the processor itself, or just replaced a missing pad token.
+        from unsloth.models._processor_fields import show_tokenizer_fields
+        show_tokenizer_fields(getattr(self, "processing_class", None))
         # A tensor parallel model (tp_native.tp_trainer_setup) stays on its training path: for_inference would
         # route the decoder layers onto decode paths outside the tensor parallel regions.
         if "model" in locals() and hasattr(model, "for_inference") and not getattr(self, "_unsloth_tensor_parallel", False):
@@ -4151,6 +4159,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                 "from unsloth.trainer import _route_vision_assistant_only_loss\n"
                 "data_collator = _route_vision_assistant_only_loss(args, data_collator, model, __tokenizer, train_dataset, "
                 "eval_dataset if 'eval_dataset' in locals() else None)\n"
+                "from unsloth._unread_pictures import warn_unread_pictures\n"
+                "if (formatting_func if 'formatting_func' in locals() else None) is None:\n"
+                "    warn_unread_pictures(model, data_collator, train_dataset, "
+                "eval_dataset if 'eval_dataset' in locals() else None)\n"
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
@@ -4882,6 +4894,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         if trainer_file == "sft_trainer"
         else "        args = config_for_trainer(args, locals().get('model'))\n",
         RLTrainer_extra_args = RLTrainer_extra_args,
+        RLTrainer_decorator = "    @refused_trainer_leaves_model(drop = "
+        f"{trainer_file in ('grpo_trainer', 'rloo_trainer')})\n"
+        if "model" in inspect.signature(RLTrainer.__init__).parameters
+        else "",
         RLTrainer_call_args = RLTrainer_call_args,
         RLTrainer_kwargs = ",**kwargs"[1 if RLTrainer_call_args.endswith(",") else 0 :],
         RLConfig_name = RLConfig_name,

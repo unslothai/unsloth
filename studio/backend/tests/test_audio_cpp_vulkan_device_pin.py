@@ -75,11 +75,57 @@ def test_a_discrete_amd_card_wins_over_an_amd_igpu(host):
     assert _launch(host)["device"] == 2
 
 
-@pytest.mark.parametrize("vendors", [{"amd"}, {"nvidia"}, {"intel", "amd"}, set()])
-def test_single_vendor_hosts_launch_as_before(host, vendors):
+@pytest.mark.parametrize("vendors", [{"nvidia"}, set()])
+def test_hosts_without_an_integrated_gpu_are_not_listed(host, vendors):
     host.vendors = vendors
     assert "device" not in _launch(host)
     assert host.listed == 0
+
+
+RYZEN_AND_RADEON = (
+    "available_devices=3\n"
+    'Vulkan:0 "AMD Radeon(TM) Graphics" [IGPU]\n'
+    'Vulkan:1 "AMD Radeon RX 6700 XT" [GPU]\n'
+    'CPU:0 "AMD Ryzen 5 5600G with Radeon Graphics         " [CPU]\n'
+)
+
+
+@pytest.mark.parametrize(
+    "vendors, rows, device",
+    [
+        ({"amd"}, RYZEN_AND_RADEON, 1),
+        (None, RYZEN_AND_RADEON, 1),
+        (
+            {"intel", "amd"},
+            'Vulkan:0 "Intel(R) UHD Graphics 770" [IGPU]\n'
+            'Vulkan:1 "AMD Radeon RX 7900 XTX" [GPU]\n',
+            1,
+        ),
+        (
+            {"intel"},
+            'Vulkan:0 "Intel(R) Arc(TM) Graphics" [IGPU]\n'
+            'Vulkan:1 "Intel(R) Arc(TM) B580 Graphics" [GPU]\n',
+            1,
+        ),
+        (
+            {"nvidia", "amd"},
+            'Vulkan:0 "AMD Radeon(TM) Graphics" [IGPU]\n'
+            'Vulkan:1 "NVIDIA GeForce GTX 1080 Ti" [GPU]\n',
+            1,
+        ),
+        ({"amd"}, 'Vulkan:0 "AMD Radeon(TM) 8060S Graphics" [IGPU]\n', None),
+        (
+            {"amd"},
+            'Vulkan:0 "AMD Radeon RX 9070 XT" [GPU]\nVulkan:1 "AMD Radeon(TM) Graphics" [IGPU]\n',
+            None,
+        ),
+        ({"amd"}, 'Vulkan:0 "AMD Radeon RX 9070 XT" [GPU]\nVulkan:1 "AMD Radeon" [GPU]\n', None),
+        ({"amd"}, "", None),
+    ],
+)
+def test_speech_leaves_the_integrated_gpu_when_there_is_a_card(host, vendors, rows, device):
+    host.vendors, host.rows = vendors, rows
+    assert _launch(host).get("device") == device
 
 
 def test_cuda_launch_on_a_mixed_host_is_unchanged(host):
@@ -156,7 +202,7 @@ INTEL_FIRST = 'Vulkan:0 "Intel(R) Arc(TM) B580 Graphics" [GPU]\n'
     "device, rocm, backend, vendors, rows, off",
     [
         ("CUDA", False, "vulkan", {"nvidia", "amd"}, NVIDIA_FIRST, True),
-        ("CUDA", False, "vulkan", {"nvidia", "amd"}, IGPU_FIRST, True),
+        ("CUDA", False, "vulkan", {"nvidia", "amd"}, IGPU_FIRST, False),
         ("CUDA", False, "vulkan", {"nvidia", "intel"}, INTEL_FIRST, True),
         ("CUDA", False, "hip", {"nvidia", "amd"}, "", True),
         ("CUDA", True, "cuda", {"nvidia", "amd"}, "", True),
@@ -200,7 +246,7 @@ def test_a_broken_driver_is_asked_once_a_minute_but_again_at_a_launch(host, monk
     assert srv.runs_off_torch_gpu() is False
     assert srv.runtime_runs_on_cpu() is False
     assert host.listed == 1
-    srv.vulkan_amd_device(host.binary)
+    srv.vulkan_device(host.binary)
     assert host.listed == 2
     now[0] += srv._FAILED_LIST_SECONDS
     assert srv.runs_off_torch_gpu() is False
@@ -266,3 +312,17 @@ def test_no_runtime_is_not_off_the_torch_gpu(monkeypatch):
     _torch(monkeypatch, "CUDA")
     monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: None)
     assert srv.runs_off_torch_gpu() is False
+
+
+@pytest.mark.parametrize(
+    "backend, rows, picked",
+    [
+        ("vulkan", RYZEN_AND_RADEON, True),
+        ("vulkan", 'Vulkan:0 "AMD Radeon RX 9070 XT" [GPU]\n', False),
+        ("cuda", RYZEN_AND_RADEON, False),
+    ],
+)
+def test_dictation_knows_when_speech_left_the_chip(host, monkeypatch, backend, rows, picked):
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)
+    host.vendors, host.rows, host.backend = {"amd"}, rows, backend
+    assert srv.runs_on_picked_card() is picked

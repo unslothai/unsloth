@@ -27476,8 +27476,12 @@ async def get_api_monitor(
     current_subject: str = Depends(get_current_subject),
     window_seconds: int = 0,
     since: Optional[float] = None,
+    known: Optional[str] = None,
 ):
-    """Return recent OpenAI-compatible API activity for Unsloth."""
+    """Return recent OpenAI-compatible API activity for Unsloth.
+
+    ``known`` is the ``entries_token`` the caller holds; while it matches, ``entries`` is left empty.
+    """
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
@@ -27503,6 +27507,13 @@ async def get_api_monitor(
         operating_status = "ready"
     else:
         operating_status = "idle"
+    entries = api_monitor.snapshot(include_details = False, subject = current_subject)
+    held = {}
+    if known is not None:
+        token = _hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+        held = {"entries_token": token, "entries_unchanged": token == known}
+        if token == known:
+            entries = []
     return {
         "status": operating_status,
         # The browser clock may differ; the monitor dates snapshots against this.
@@ -27513,7 +27524,8 @@ async def get_api_monitor(
         "queue": queue,
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
-        "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        "entries": entries,
+        **held,
         **(
             {"activity": api_monitor.activity(current_subject, window_seconds, since)}
             if window_seconds > 0
@@ -31822,6 +31834,7 @@ def _audio_cpp_runtime_status() -> dict:
 async def stt_status(
     model: Optional[str] = None,
     check_transformers: bool = True,
+    resident_only: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
@@ -31830,6 +31843,7 @@ async def stt_status(
     custom Hugging Face repository beyond the curated defaults.
     ``check_transformers = false`` leaves out the check that imports PyTorch and
     Transformers: Transformers ``available`` is then null, for not checked.
+    ``resident_only`` answers from memory with only what each engine holds.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -31856,6 +31870,24 @@ async def stt_status(
     ggml = stt_ggml_sidecar.get_ggml_stt_sidecar()
     mtmd = stt_mtmd_sidecar.get_mtmd_stt_sidecar()
     audiocpp = stt_audiocpp_sidecar.get_audio_cpp_stt_sidecar()
+    if resident_only:
+        status = {
+            engine: {
+                "loaded_model": holder.loaded_model,
+                "loading": holder.is_loading(),
+                "device": holder.device,
+            }
+            for engine, holder in (
+                ("transformers", sidecar),
+                ("mtmd", mtmd),
+                ("gguf", ggml),
+                ("audiocpp", audiocpp),
+            )
+        }
+        status.update(status["transformers"])
+        if account_access.managed_account():
+            status = await asyncio.to_thread(_account_stt_status, status)
+        return status
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
@@ -61575,6 +61607,8 @@ async def _external_image_generation(
         untrack_current_media_request,
         untrack_current_request,
     )
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     if request is not None:
         untrack_current_request(request.scope)
@@ -61664,6 +61698,7 @@ async def _external_image_generation(
                 detail = f"{hosted.label} takes at most {hosted.max_inputs} input images.",
             )
 
+    await require_gallery_available("images")
     async with provider_config_guard(
         provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
     ):
@@ -61878,7 +61913,7 @@ async def _external_image_generation(
             records = await asyncio.to_thread(_persist, images)
         except Exception as exc:
             logger.error("diffusion.persist_failed: %s", exc)
-            raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+            raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
         return DiffusionGenerateResponse(images = [GalleryImage(**r) for r in records])
 
     def _settled(finishing: asyncio.Task) -> None:
@@ -62530,10 +62565,13 @@ async def _generate_diffusion_image_run(
     )
     from core.inference.diffusion_lora import LoraReloadRequiredError
     from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import save_failure
 
     backend = get_active_diffusion_engine()
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_media_adapters, request)
+    await require_gallery_available("images")
     detailer = (
         await asyncio.to_thread(_detailer_settings, backend, request.detailer)
         if request.detailer is not None
@@ -62985,7 +63023,7 @@ async def _generate_diffusion_image_run(
             records = await asyncio.to_thread(_persist)
     except Exception as exc:
         logger.error("diffusion.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 2 if detailer is not None else 1
 
@@ -66387,7 +66425,13 @@ async def _generate_openai_images(
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
+    from routes.gallery_write import require_gallery_available
+    from utils.paths.relocations import LocationUnavailable, save_failure
 
+    want_b64 = body.response_format == "b64_json"
+    if not want_b64:
+        # A link leads to the gallery. Base64 is answered without it.
+        await require_gallery_available("images")
     # Before the loaded check: auto-switch may bring up the requested model.
     await maybe_auto_switch_media_model(
         body.model,
@@ -66529,7 +66573,6 @@ async def _generate_openai_images(
     _served_repo = str(result.get("repo_id") or "")
     api_monitor.relabel(monitor_id, public_model_id(_served_repo) or _served_repo)
     created = int(time.time())
-    want_b64 = body.response_format == "b64_json"
     recipe = {
         **({"engine": result["engine"]} if result.get("engine") else {}),
         "prompt": body.prompt,
@@ -66586,6 +66629,18 @@ async def _generate_openai_images(
         return saves
 
     def _persist() -> list[ImageGenerationData]:
+        try:
+            return _saved()
+        except LocationUnavailable as exc:
+            if not want_b64:
+                raise
+            logger.error("openai_images.persist_failed: %s", exc)
+            return [
+                ImageGenerationData(b64_json = image_gallery.png_b64(image, meta))
+                for image, meta in _gallery_saves()
+            ]
+
+    def _saved() -> list[ImageGenerationData]:
         items: list[ImageGenerationData] = []
         _yield_to_next_render(backend)
         with image_gallery.keep_written_bytes() as written:
@@ -66657,7 +66712,7 @@ async def _generate_openai_images(
             data = await asyncio.to_thread(_persist)
     except Exception as exc:  # noqa: BLE001
         logger.error("openai_images.persist_failed: %s", exc)
-        raise HTTPException(status_code = 500, detail = "Failed to save the generated image.")
+        raise HTTPException(status_code = 500, detail = save_failure("image", "images", exc))
     finally:
         _diffusion_persist_active -= 1
 
