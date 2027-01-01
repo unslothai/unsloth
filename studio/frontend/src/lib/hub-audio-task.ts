@@ -2,8 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { PipelineType } from "@huggingface/hub";
+import type { AudioCppTool } from "@/features/audio";
 
-// Audio pipeline tasks a picker's Search Hub link can narrow the Audio filter to.
 const HUB_AUDIO_TASKS: readonly PipelineType[] = [
   "text-to-speech",
   "text-to-audio",
@@ -11,7 +11,31 @@ const HUB_AUDIO_TASKS: readonly PipelineType[] = [
   "audio-to-audio",
 ];
 
-/** The `audioTask` search param as the Hub keeps it: known audio tasks, only with the Audio filter. */
+const TOOL_TASKS: Readonly<Record<AudioCppTool, readonly PipelineType[]>> = {
+  speak: ["text-to-speech"],
+  clone: [],
+  design: [],
+  edit: [],
+  convert: [],
+  music: ["text-to-audio"],
+  sounds: [],
+  separate: [],
+  clean: [],
+  transcribe: ["automatic-speech-recognition"],
+};
+
+export const hubTasksForTool = (tool: AudioCppTool): readonly PipelineType[] =>
+  TOOL_TASKS[tool];
+
+export function hubAudioToolSearch(
+  raw: unknown,
+  capability: string | undefined,
+): AudioCppTool | undefined {
+  return capability === "audio" && typeof raw === "string" && Object.hasOwn(TOOL_TASKS, raw)
+    ? (raw as AudioCppTool)
+    : undefined;
+}
+
 export function hubAudioTaskSearch(
   raw: unknown,
   capability: string | undefined,
@@ -24,7 +48,6 @@ export function hubAudioTaskSearch(
   return tasks.length > 0 ? tasks : undefined;
 }
 
-/** Typed searches drop the task server-side, so rows are re-checked here; untagged rows stay. */
 export function matchesHubAudioTask(
   pipelineTag: string | null | undefined,
   tasks: readonly PipelineType[] | null | undefined,

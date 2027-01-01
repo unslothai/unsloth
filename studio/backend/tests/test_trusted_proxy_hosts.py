@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_STUDIO_PROXY_HOSTS: the desktop web UI behind the user's own reverse proxy (#17420)."""
-
 import asyncio
 from types import SimpleNamespace
 
@@ -58,7 +56,7 @@ def test_nothing_is_admitted_without_the_setting(monkeypatch):
             ("cf-connecting-ip", "203.0.113.7"),
             ("x-forwarded-proto", "https"),
         ],
-        # a proxy that keeps the origin Host and names the public one in X-Forwarded-Host
+        # Proxy keeps the origin Host and names the public one in X-Forwarded-Host
         [
             ("host", "127.0.0.1:8888"),
             ("x-forwarded-host", "studio.example.com"),
@@ -76,14 +74,13 @@ def test_a_local_proxy_for_an_allowlisted_name_is_admitted(allow_studio, headers
     "headers",
     [
         [("host", "evil.example")],
-        # DNS rebinding: the page's own name is the Host, a header it sets cannot borrow the allowlist
+        # DNS rebinding: a header the page sets cannot borrow the allowlist
         [("host", "evil.example:8888"), ("x-forwarded-host", "studio.example.com")],
         [("host", "studio.example.com"), ("x-forwarded-host", "evil.example")],
         [("host", "127.0.0.1:8888"), ("x-forwarded-host", "studio.example.com, evil.example")],
         [("host", "studio.example.com.evil.example")],
         [("host", "studio.example.com"), ("host", "studio.example.com")],
         [],
-        # a plain loopback request is the existing direct-browser gate's to judge
         [("host", "127.0.0.1:8888")],
     ],
 )
@@ -157,7 +154,6 @@ def test_the_desktop_web_ui_is_served_through_an_allowlisted_proxy(tmp_path, mon
     monkeypatch.setenv(_ENV, "studio.example.com")
     assert _get(app, path, proxied).status_code == 200
     assert _get(app, path, {**proxied, "host": "evil.example"}).status_code == 404
-    # a direct local browser keeps working either way
     assert _get(app, path, {}).status_code == 200
 
 

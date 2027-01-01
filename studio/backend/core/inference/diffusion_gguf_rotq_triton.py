@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One kernel from packed GGUF super-blocks to rotated INT8 rows (``diffusion_gguf_w8a8``): decodes 256 codes as
-llama.cpp does, applies the ConvRot Hadamard as four radix-4 sums in fp32 instead of a 256 x 256 product, and
-row-quantises like ``NativeWeightOnlyLinear``. No bf16 copy of the weight is written or read. bf16 rows (the
-activations) go through the same kernel."""
+"""Decodes packed GGUF blocks to INT8 rows; the ConvRot Hadamard is four radix-4 sums in fp32."""
 
 from __future__ import annotations
 
@@ -35,6 +32,7 @@ _SCALE_BYTES = {
     "Q6_K": (208,),
     "Q8_0": (0,),
 }
+_MAX_ELEMS = 1 << 31  # the kernel's offsets are 32 bit; wider ones would cost every launch
 _READY: dict = {}  # card index -> the (format name, row width) pairs whose kernel passed there
 
 
@@ -282,9 +280,14 @@ def _launch(raw: Any, fmt: int, nbytes: int, k: int) -> tuple:
         torch.empty((n, k), device = raw.device, dtype = torch.int8),
         torch.empty((n,), device = raw.device, dtype = torch.float32),
     )
-    grid, args, options = _arguments(raw, fmt, nbytes, k, out)
+    step = max(4, _MAX_ELEMS // k // 4 * 4)  # 4 scales are 16 bytes: other alignments recompile
+    whole = (raw, *out)
+    # a split costs about 40 us of host time per launch
+    parts = [whole] if n <= step else zip(*(t.split(step) for t in whole))
     with torch.cuda.device(raw.device):
-        _kernels().gguf_rotq_i8[grid](*args, **options)
+        for rows, *part in parts:
+            grid, args, options = _arguments(rows, fmt, nbytes, k, part)
+            _kernels().gguf_rotq_i8[grid](*args, **options)
     return out
 
 
@@ -388,9 +391,13 @@ def _jobs(linears: list, index: int) -> list:
     return sorted(jobs - _READY.get(index, frozenset()))
 
 
-def start_builds(linears: list, index: int) -> Any:
-    """Compile the kernels ``prepare`` will check, several at a time and outside the GIL, while the caller goes on. No
-    launch: nothing else on the card is disturbed. Returns the pool to hand to ``prepare``, or None."""
+def start_builds(
+    linears: list,
+    index: int,
+    stopped: Any = None,
+    threads: int = 8,
+) -> Any:
+    """Compiles without launching; pass the returned pool (or None) to prepare."""
     from concurrent.futures import ThreadPoolExecutor
 
     import torch
@@ -400,6 +407,8 @@ def start_builds(linears: list, index: int) -> Any:
         return None
 
     def build(job: tuple) -> None:
+        if stopped is not None and stopped():
+            return
         name, k = job
         fmt, nbytes = (_BF16, 2 * _GROUP) if name == "bf16" else _FORMATS[name]
         device = torch.device("cuda", index)
@@ -416,7 +425,7 @@ def start_builds(linears: list, index: int) -> Any:
         except Exception:  # noqa: BLE001 - ``prepare`` launches it and decides
             pass
 
-    workers = max(1, min(8, os.cpu_count() or 1, len(jobs)))
+    workers = max(1, min(threads, os.cpu_count() or 1, len(jobs)))
     pool = ThreadPoolExecutor(max_workers = workers, thread_name_prefix = "unsloth-gguf-rotq")
     for job in jobs:
         pool.submit(build, job)
@@ -428,9 +437,10 @@ def prepare(
     index: int,
     builds: Any = None,
 ) -> tuple:
-    """Check the kernels these ``GGUFLinear`` weights need on card ``index``, once ``builds`` (``start_builds``) is
-    through; the format names that passed at one width or more. A pair that fails is unpacked first, as before."""
+    """Returns the format names that passed at one width or more; a failing (format, width) pair is unpacked first."""
     import torch
+
+    from .diffusion_triton_build import stop_point
 
     if builds is not None:
         builds.shutdown(wait = True)
@@ -439,10 +449,12 @@ def prepare(
     device = torch.device("cuda", index)
     passed = set()
     for job in _jobs(linears, index):
+        stop_point()
         try:
             with torch.inference_mode(False), torch.no_grad(), torch.cuda.device(index):
                 if _matches(*job, device):
                     passed.add(job)
+                    _READY[index] = _READY.get(index, frozenset()) | {job}
         except Exception:  # noqa: BLE001 - no verdict: this load unpacks that format first
             continue
     _READY[index] = ready = _READY.get(index, frozenset()) | passed

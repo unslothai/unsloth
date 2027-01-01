@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Radeon load compiles between two images, not inside its third one. Drives ``DiffusionBackend.generate`` on CPU
-with a real module, a real ``torch.compile`` and a card that only says it is a Radeon."""
-
 from __future__ import annotations
 
 import ast
@@ -83,7 +80,6 @@ def _engine(
     slow_compile = 0.0,
     hold_compile = None,
 ):
-    """An engine whose loaded model defers its compile to the third image, on a card of ``backend_name``."""
     log: list = []
     for name in (bg._ENV, bg.IDLE_ENV, rc.ENV, "UNSLOTH_DIFFUSION_ROCM_BG_COMPILE"):
         monkeypatch.delenv(name, raising = False)
@@ -114,7 +110,6 @@ def _engine(
         return run
 
     def speed_layer(pipe, target, **kwargs):
-        # compile_eligible's question, then the regional compile
         if not ds.rocm_compile_probe_passes(target):
             return {}
         for block in pipe.transformer.transformer_blocks:
@@ -180,7 +175,6 @@ def test_the_third_image_neither_checks_nor_compiles(monkeypatch):
 
 
 def test_a_render_that_meets_the_compile_waits_for_it(monkeypatch):
-    # Back-to-back requests: the fourth image is compiled, and nothing renders beside the compile.
     engine, log = _engine(monkeypatch, slow_compile = 0.3)
     for _ in range(4):
         _render(engine)
@@ -254,7 +248,7 @@ def test_the_idle_check_waits_for_the_render_lock_and_ends_with_its_load(monkeyp
     assert _ask(lock) is True
     assert _wait(lambda: rc.rocm_block_compile_known(0) is True)
     assert not lock.locked() or _wait(lambda: not lock.locked())
-    assert _ask(lock) is False  # known: nothing to run
+    assert _ask(lock) is False
 
 
 def test_an_out_of_memory_answer_leaves_the_check_to_the_third_image(monkeypatch):
@@ -269,7 +263,7 @@ def test_an_out_of_memory_answer_leaves_the_check_to_the_third_image(monkeypatch
 
 
 def test_an_unload_right_after_an_image_frees_the_model(monkeypatch):
-    # The idle check still sleeps then: a pipeline it held would keep its memory reserved past the unload.
+    # The idle check still sleeps then; a pipeline it held would keep its memory past the unload.
     engine, _log = _engine(monkeypatch)
     wake = threading.Event()
     idle = types.SimpleNamespace(sleep = lambda _s: wake.wait(60), perf_counter = time.perf_counter)

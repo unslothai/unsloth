@@ -29,7 +29,7 @@ export function monitorSelection(activeModel: string | null | undefined): {
     : { id: activeModel, ggufVariant: null };
 }
 
-/** The resident's file-picker grant, expired or not, while it is the model the monitor reports. */
+/** The resident's file-picker grant, even if expired, while it is the model the monitor shows. */
 export function useResidentFileGrant(
   activeModel: string | null | undefined,
 ): ResidentRunTarget | null {
@@ -75,7 +75,6 @@ export function useResidentFileGrant(
   ]);
 }
 
-/** The resident as Chat's runtime holds it, or null when that is not the model the monitor reports. */
 export function useResidentRunTarget(
   activeModel: string | null | undefined,
 ): ResidentRunTarget | null {

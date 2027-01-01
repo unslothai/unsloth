@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The inductor divisibility backport against the exact FLUX.1 CantSplit expression (needs a real torch)."""
-
 import pytest
 
 sizevars = pytest.importorskip("torch._inductor.sizevars")
@@ -23,7 +21,7 @@ def test_flux_single_block_split_is_proven(backport):
     backport.install()
     assert backport.proof_available() is True
     allocator = sizevars.SizeVarAllocator()
-    # FluxSingleTransformerBlock: cat([attn, mlp], dim=2) over the merged text+image sequence.
+    # FLUX single block: cat([attn, mlp]) over text+image tokens.
     assert allocator.statically_known_multiple_of(15360 * s31 + 15360 * s87, s31 + s87)
     assert allocator.statically_known_multiple_of(15360 * s87 + 7864320, s87 + 512)
 

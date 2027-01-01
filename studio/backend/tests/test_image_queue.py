@@ -242,3 +242,148 @@ def test_retire_cancels_waiting_jobs_and_stops_the_running_render():
         assert queue.loop is asyncio.get_running_loop()
 
     asyncio.run(scenario())
+
+
+def _run_through(queue, runner, prompts):
+    async def finish():
+        for _ in range(len(prompts)):
+            await _settle()
+            for gate in [runner.gate(p) for p in runner.started]:
+                gate.set()
+        await _settle()
+
+    return finish()
+
+
+def test_one_accounts_long_queue_does_not_hold_back_another_accounts_picture():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        mine = [f"a{i}" for i in range(100)]
+        for prompt in mine:
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        assert runner.started == ["a0"]
+        queue.enqueue(OTHER, _request("b0"))
+        queue.enqueue(OTHER, _request("b1"))
+        await _run_through(queue, runner, [*mine, "b0", "b1"])
+        assert runner.started.index("b0") <= 2 and runner.started.index("b1") <= 4
+        assert [p for p in runner.started if p.startswith("a")] == mine
+        assert [p for p in runner.started if p.startswith("b")] == ["b0", "b1"]
+
+    asyncio.run(scenario())
+
+
+def test_a_reorder_holds_while_accounts_take_turns():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        jobs = {p: queue.enqueue(OWNER, _request(p)) for p in ("a0", "a1", "a2", "a3")}
+        await _settle()
+        queue.enqueue(OTHER, _request("b0"))
+        queue.move("owner", jobs["a3"].id, 0)
+        assert [queue.position(jobs[p]) for p in ("a3", "a1", "a2")] == [0, 1, 2]
+        await _run_through(queue, runner, ["a0", "a1", "a2", "a3", "b0"])
+        assert [p for p in runner.started if p.startswith("a")] == ["a0", "a3", "a1", "a2"]
+        assert runner.started.index("b0") <= 2
+
+    asyncio.run(scenario())
+
+
+def test_an_account_that_comes_back_does_not_pass_one_that_waits():
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        for prompt in ("a0", "a1", "a2"):
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        for prompt in ("b0", "b1", "b2"):
+            queue.enqueue(OTHER, _request(prompt))
+        await _run_through(queue, runner, [""] * 6)
+        # never two pictures of one account in a row while the other one waits
+        turns = [p[0] for p in runner.started[1:]]
+        assert all(x != y for x, y in zip(turns, turns[1:-1])), runner.started
+
+    asyncio.run(scenario())
+
+
+def test_the_switch_restores_one_order_for_all_accounts(monkeypatch):
+    monkeypatch.setenv(image_queue.TURNS_ENV, "0")
+
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        for prompt in ("a0", "a1", "a2"):
+            queue.enqueue(OWNER, _request(prompt))
+        await _settle()
+        queue.enqueue(OTHER, _request("b0"))
+        await _run_through(queue, runner, ["a0", "a1", "a2", "b0"])
+        assert runner.started == ["a0", "a1", "a2", "b0"]
+
+    asyncio.run(scenario())
+
+
+UPLOADS = {
+    "init_image": "canvas",
+    "mask_image": "mask",
+    "source_image": "original",
+    "reference_images": ["other"],
+    "localized_edit": {"mode": "paint", "image": "layer"},
+    "controlnet": {"id": "lines", "image": "map"},
+}
+
+
+@pytest.mark.parametrize("ends", ["done", "failed", "stopped", "never ran"])
+def test_a_finished_job_keeps_its_settings_but_not_the_uploaded_pictures(ends):
+    from models.inference import DiffusionGenerateRequest
+
+    request = DiffusionGenerateRequest(prompt = "p", saved_prompt = "shown", width = 640, **UPLOADS)
+    whole = request.model_copy()
+
+    async def scenario():
+        runner = _GatedRunner()
+        queue = ImageGenerationQueue(runner)
+        if ends == "never ran":
+            queue.enqueue(OWNER, _request("before"))
+        job = queue.enqueue(OWNER, request)
+        await _settle()
+        assert job.request is request
+        if ends == "never ran":
+            queue.cancel("owner", job.id)
+        else:
+            if ends == "failed":
+                runner.outcomes["p"] = RuntimeError("no")
+            if ends == "stopped":
+                runner.outcomes["p"] = JobCancelled()
+            runner.gate("p").set()
+            await _settle()
+        kept = queue.get("owner", job.id)
+        assert kept is job and kept.status in image_queue.FINISHED
+        assert all(getattr(kept.request, name) is None for name in UPLOADS)
+        assert (kept.request.prompt, kept.request.saved_prompt) == ("p", "shown")
+        assert kept.request.width == 640 and "steps" not in kept.request.model_fields_set
+        assert request == whole  # a thread that still draws from it loses nothing
+        queue.clear("owner")
+
+    asyncio.run(scenario())
+
+
+def test_every_field_that_can_hold_a_picture_is_dropped():
+    from models.inference import DiffusionGenerateRequest
+
+    schema = DiffusionGenerateRequest.model_json_schema()
+
+    def holds_a_picture(node) -> bool:
+        if isinstance(node, list):
+            return any(map(holds_a_picture, node))
+        if not isinstance(node, dict):
+            return False
+        if node.get("maxLength", 0) >= 1 << 20 or "base64" in str(node.get("description")).lower():
+            return True
+        ref = node.get("$ref")
+        if ref and holds_a_picture(schema["$defs"][ref.rsplit("/", 1)[1]]):
+            return True
+        return any(holds_a_picture(value) for value in node.values())
+
+    fields = {name for name, node in schema["properties"].items() if holds_a_picture(node)}
+    assert fields == set(image_queue._UPLOADED) == set(UPLOADS)

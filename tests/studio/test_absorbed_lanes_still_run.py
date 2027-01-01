@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lanes absorbed into `Lint CI` must still run, be collected, fail the job, and not block the launch."""
-
 import re
 from pathlib import Path
 
@@ -47,7 +45,6 @@ def test_each_absorbed_lane_is_launched(lane):
 
 @pytest.mark.parametrize("lane", sorted(ABSORBED))
 def test_each_absorbed_lane_is_collected(lane):
-    """A launched-but-uncollected lane is a deleted test that looks like a passing one."""
     run = str(_step("Collect the absorbed").get("run", ""))
     assert lane in run, (
         f"Lint CI launches the {lane} lane but never collects it, so nothing reads its "
@@ -56,7 +53,6 @@ def test_each_absorbed_lane_is_collected(lane):
 
 
 def test_the_collect_step_runs_even_when_a_lint_step_failed():
-    """Without always(), a lint failure hides every lane result behind it."""
     step = _step("Collect the absorbed")
     assert "always()" in str(step.get("if", "")), (
         "the collect step is not if: always(), so a lint failure above it skips the lane "
@@ -73,7 +69,6 @@ def test_a_failing_lane_fails_the_job():
 
 
 def test_a_lane_that_never_finishes_is_a_failure_not_a_pass():
-    """The sharp edge of a sentinel file: absence must not read as success."""
     run = str(_step("Collect the absorbed").get("run", ""))
     assert "::error::" in run and "never finished" in run, (
         "the collect step does not treat a missing exit-status file as a failure. A lane "
@@ -83,7 +78,7 @@ def test_a_lane_that_never_finishes_is_a_failure_not_a_pass():
 
 
 def test_the_launch_detaches_from_the_steps_output():
-    """Background lanes must redirect stdout and stderr, or the launch step blocks until they finish."""
+    """Background lanes must be detached, or the launch step blocks until they finish."""
     run = str(_step("Start the absorbed").get("run", ""))
     assert re.search(r"\)\s*<\s*/dev/null\s*>\s*/dev/null\s*2>&1\s*&", run), (
         "the background lanes are not detached from the step's stdout/stderr, so the "
@@ -93,7 +88,6 @@ def test_the_launch_detaches_from_the_steps_output():
 
 @pytest.mark.parametrize("lane", sorted(ABSORBED))
 def test_the_payload_has_exactly_one_definition(lane):
-    """The standalone workflow must call the same script, not a copy of its commands."""
     script, workflow = ABSORBED[lane]
     assert (SCRIPTS / script).exists(), f"{script} is gone; the lane and the workflow will drift"
     doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding = "utf-8"))
@@ -111,7 +105,6 @@ def test_the_payload_has_exactly_one_definition(lane):
 
 @pytest.mark.parametrize("lane", sorted(ABSORBED))
 def test_the_absorbed_workflow_no_longer_takes_a_slot_per_commit(lane):
-    """Absorbing without removing the original trigger doubles the work instead of moving it."""
     workflow = ABSORBED[lane][1]
     doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding = "utf-8"))
     on = doc.get(True) if True in doc else doc.get("on")
@@ -124,7 +117,7 @@ def test_the_absorbed_workflow_no_longer_takes_a_slot_per_commit(lane):
 
 
 def test_the_nightly_lockfile_audit_survived():
-    """The nightly schedule catches advisories published since commit-time, which no commit run can see."""
+    """The nightly run catches advisories published after the last commit."""
     doc = yaml.safe_load((WORKFLOWS / "lockfile-audit.yml").read_text(encoding = "utf-8"))
     on = doc.get(True) if True in doc else doc.get("on")
     assert on.get("schedule"), (

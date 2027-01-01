@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea 2 on an fp16-only card: components load at stored bf16 via the small-host route, not fp32. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -23,7 +21,7 @@ if str(_BACKEND) not in sys.path:
 import core.inference.diffusion_krea2 as krea2  # noqa: E402
 import core.inference.diffusion_small_host as sh  # noqa: E402
 
-# From unsloth/Krea-2-Turbo safetensors headers: Qwen3-VL encoder (741 MiB token embedding), 12.8B DiT, bf16.
+# From unsloth/Krea-2-Turbo safetensors headers; the DiT is 12.8B parameters.
 KREA2_TURBO = {
     "text_encoder": sh.StoredComponent(
         "text_encoder", 8464, "bfloat16", 0, "transformers", embed_mib = 741
@@ -68,7 +66,6 @@ def test_kaggle_t4_takes_the_route_instead_of_widening(disk):
 
 
 def test_kaggle_t4_with_the_int8_encoder_routes_the_dit():
-    """A pre-built int8 text encoder in pipe_kwargs is not sized; the DiT still takes the route."""
     comps = {k: v for k, v in KREA2_TURBO.items() if k != "text_encoder"}
     d = _decide(comps, *KAGGLE_T4)
     assert d.engaged and d.refuse is None
@@ -196,7 +193,7 @@ def test_loader_reads_routed_components_at_their_stored_dtype(monkeypatch):
     }
 
 
-# unsloth/Krea-2-Turbo Hub tree (2026-11); the loader never reads the root checkpoint or README images.
+# unsloth/Krea-2-Turbo Hub tree; the loader never reads the root checkpoint or README images.
 KREA2_TURBO_FILES = [
     ".gitattributes",
     "README.md",
@@ -229,7 +226,6 @@ def _cold_decision(
     patterns = False,
     **kw,
 ):
-    """Run the backend's small-host decision on a cold Hub cache; returns the snapshot_download calls."""
     import huggingface_hub
 
     import core.inference.diffusion as diffusion

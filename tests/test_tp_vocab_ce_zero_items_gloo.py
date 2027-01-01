@@ -19,15 +19,13 @@ from test_tp_native_oracle import tpn  # noqa: E402
 from test_tp_vocab_parallel_gloo import _assert_grad_close, _build, _head  # noqa: E402
 
 _COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
-# MKL picks its GEMM kernels by CPU, so the reduction order (and the last ulps of each grad) differs between
-# a dev box and a CI runner. COMPATIBLE forces MKL's portable code path: running both makes a tolerance that
-# only holds for one machine's kernels fail here too, not only on the runner.
+# MKL kernels vary by CPU; COMPATIBLE catches machine-specific tolerances.
 _BLAS_MODES = ("", "COMPATIBLE")
 _N_ITEMS = (None, 0, "tensor")
 
 
 def _divisor(n_items, labels):
-    # Mirror the one-process losses (fast_cross_entropy_loss, unsloth_zoo fused CE): divide by 1 for n_items 0.
+    # n_items 0 divides by 1, as one-process losses do.
     if n_items is None:
         n_items = int((labels != -100).sum())
     return 1 if int(n_items) == 0 else n_items
@@ -129,7 +127,7 @@ def _spawn(world, mkl_cbwr = ""):
     port = free_port()
     with tempfile.TemporaryDirectory() as tmp:
         procs = [ctx.Process(target = _worker, args = (r, world, port, tmp)) for r in range(world)]
-        # Spawned ranks read MKL_CBWR when MKL first initialises, so it has to be in the env they start with.
+        # Spawned ranks must start with MKL_CBWR set: MKL reads it at first init.
         previous = os.environ.get("MKL_CBWR")
         if mkl_cbwr:
             os.environ["MKL_CBWR"] = mkl_cbwr
@@ -169,8 +167,7 @@ def test_zero_n_items_matches_one_process(results, compact, labels, n_items):
         torch.testing.assert_close(torch.tensor(loss), torch.tensor(ref_loss), rtol = 1e-5, atol = 1e-6)
         for name, ref in ref_grads.items():
             assert torch.isfinite(grads[name]).all(), name
-            # n_items 0 divides by 1, so these grads are sums over every label: a fixed 1e-6 floor failed on
-            # CI's MKL path for near-zero entries of a lora_A grad peaking at 5.1 (off by 4.4e-5).
+            # n_items 0 leaves grads as sums.
             _assert_grad_close(grads[name], ref, name)
         if labels == "masked":
             assert loss == 0.0 and not any(g.any() for g in grads.values())

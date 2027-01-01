@@ -5,7 +5,6 @@ import type { FC, RefObject } from "react";
 
 import { useDismissingClickGuard } from "@/lib/menu-dismiss";
 
-/** Mount-scoped: exit-animated content can outlive open state, so animated menus need open gating. */
 export const MenuDismissGuard: FC<{
   triggerRef: RefObject<HTMLElement | null>;
 }> = ({ triggerRef }) => {

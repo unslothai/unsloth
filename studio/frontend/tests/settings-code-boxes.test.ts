@@ -39,15 +39,14 @@ test("long API examples are capped and scroll inside a keyboard-reachable region
     highlightedCode,
     /className="max-h-96 [^"]*\bhover-scrollbar overflow-auto\b[^"]*\bfocus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset\b/,
   );
-  // square under the header: a rounded scroller cut its scrollbar's top off; the box clips the ends
+  // A rounded scroller cuts off its scrollbar's top.
   assert.doesNotMatch(highlightedCode, /scroll-rounded|rounded-lg/);
   assert.match(PARTS, /"relative min-w-0 overflow-hidden rounded-xl border/);
-  // redaction must stay on the scroller that holds the snippet text
+  // Redaction must stay on the scroller that holds the snippet.
   assert.match(
     highlightedCode,
     /aria-label=\{label\}[\s\S]*data-reload-snapshot-sensitive=\{redactFromReload \? "" : undefined\}/,
   );
-  // wrapped lines broke mid-token and ran back to the line-number gutter
   const cls =
     highlightedCode.match(/<section[\s\S]*?className="([^"]+)"/)?.[1] ?? "";
   assert.match(cls, /\[html:not\(\[data-code-wrap\]\)_&_pre\]:!whitespace-pre(?!-)/);

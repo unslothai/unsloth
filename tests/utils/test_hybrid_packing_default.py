@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gated-delta hybrid packing on by default: the mode switch, the exactness probe and the
-unsloth-zoo Triton conv acceptance, on small CPU stand-ins for the GatedDeltaNet mixer."""
-
 import functools
 import inspect
 import logging
@@ -67,7 +64,6 @@ def scan_exact(
     cu_seqlens = None,
     **kwargs,
 ):
-    # A decayed running sum that restarts at every cu_seqlens boundary.
     T = x.shape[1]
     starts = set(cu_seqlens.tolist()[:-1]) if cu_seqlens is not None else {0}
     out, state = [], torch.zeros_like(x[:, 0])
@@ -120,7 +116,9 @@ class FakeGatedDeltaNet(torch.nn.Module):
 class FakeHybrid(torch.nn.Module):
     def __init__(self, mixer):
         super().__init__()
-        self.config = SimpleNamespace(layer_types = ["linear_attention", "full_attention"])
+        layers = ["linear_attention", "full_attention"]
+        # PEFT 0.18 reads a config through to_dict.
+        self.config = SimpleNamespace(layer_types = layers, to_dict = lambda: {"layer_types": layers})
         torch.manual_seed(0)
         self.embed = torch.nn.Embedding(32, 8)
         self.linear_attn = mixer
@@ -238,7 +236,7 @@ def test_a_failed_probe_restores_the_modeling_namespace(monkeypatch):
 
 
 class DropoutGatedDeltaNet(FakeGatedDeltaNet):
-    """LoRA-style input dropout: in train mode the packed and per-document passes would differ."""
+    """Input dropout makes the packed and per-document passes differ in train mode."""
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -265,7 +263,7 @@ def test_probe_runs_in_eval_mode_and_keeps_the_rng(monkeypatch):
 
 
 class SideStateLinear(torch.nn.Module):
-    """Int4PackedLinear's contract: train() keeps a cached copy of the mode outside the training flag."""
+    """Mimics Int4PackedLinear: train() caches the mode outside the training flag."""
 
     def __init__(self):
         super().__init__()
@@ -380,7 +378,7 @@ def _hub_wrapped(torch_function, implementation):
 
     @functools.wraps(torch_function)
     def wrapped(*args, **kwargs):
-        if implementation is None:  # transformers references torch_function here too (export path)
+        if implementation is None:
             return torch_function(*args, **kwargs)
         kwargs = {k: v for k, v in kwargs.items() if k in applicable_params}
         return implementation(*args, **kwargs)
@@ -389,7 +387,7 @@ def _hub_wrapped(torch_function, implementation):
 
 
 def _zoo_style_dispatch(torch_function, name_seq_idx = True):
-    # unsloth-zoo gdn_causal_conv1d._make_hub_dispatch: marked, own signature naming seq_idx.
+    # Mimics unsloth-zoo's _make_hub_dispatch: marked, with its own signature.
     if name_seq_idx:
 
         @functools.wraps(torch_function)
@@ -586,7 +584,7 @@ def test_default_on_is_cuda_only(monkeypatch, caplog):
     monkeypatch.undo()  # the real device check
     monkeypatch.delenv(ENV, raising = False)
     mixer = FakeGatedDeltaNet()
-    assert not packing_module._auto_hybrid_device_ok(mixer)  # CPU
+    assert not packing_module._auto_hybrid_device_ok(mixer)
     monkeypatch.setattr(torch.version, "hip", "6.4")
     assert not packing_module._auto_hybrid_device_ok(mixer)
     monkeypatch.setattr(torch.version, "hip", None)
@@ -621,7 +619,7 @@ def test_default_on_device_records_no_opt_in(monkeypatch):
 
 
 def test_default_on_is_cuda_only_for_kwargs_mixers(monkeypatch, caplog):
-    # transformers 5.16+ kwargs-mode Qwen mixers leave gated_delta_modules; the default must still cover them.
+    # transformers 5.16+ kwargs-mode Qwen mixers leave gated_delta_modules; default must cover them.
     monkeypatch.undo()
     monkeypatch.delenv(ENV, raising = False)
     name = "fake_modeling_kwargs_cpu_gdn"
@@ -713,7 +711,7 @@ def test_a_stale_stash_never_reaches_a_call_of_another_length(monkeypatch):
 
 
 def test_boundary_check_holds_after_a_dynamic_recompile():
-    # Traced, `total in (dim, dim)` came out False once the conv layout recompiled with dynamic shapes.
+    # Traced, `total in (dim, dim)` was False after a dynamic-shape recompile.
     seen = []
 
     def check(seq_idx, x):
@@ -724,7 +722,7 @@ def test_boundary_check_holds_after_a_dynamic_recompile():
     torch._dynamo.reset()
     try:
         compiled = torch.compile(check, backend = "eager")
-        compiled(seq_idx, torch.zeros(1, 300, 8))  # (batch, seqlen, ...)
+        compiled(seq_idx, torch.zeros(1, 300, 8))
         compiled(seq_idx, torch.zeros(1, 8, 300))  # causal_conv1d_fn: (batch, dim, seqlen)
     finally:
         torch._dynamo.reset()
@@ -733,9 +731,7 @@ def test_boundary_check_holds_after_a_dynamic_recompile():
 
 @pytest.mark.parametrize("folds", [True, False])
 def test_a_packed_mixer_runs_outside_a_compiled_block(monkeypatch, folds):
-    # Traced, transformers' hub-kernel wrappers run their torch reference where Dynamo folds
-    # torch.compiler.is_exporting() to True (torch 2.10 / 2.11), and it ignores seq_idx / cu_seqlens.
-    # Where it does not, the packed mixer stays in the graph.
+    # On torch 2.10/2.11, traced transformers hub wrappers run a torch reference ignoring seq_idx/cu_seqlens.
     monkeypatch.setattr(packing_module, "_FOLDS_IS_EXPORTING", [folds])
     traced = []
 
@@ -759,7 +755,7 @@ def test_a_packed_mixer_runs_outside_a_compiled_block(monkeypatch, folds):
         block(hidden)
     finally:
         torch._dynamo.reset()
-    assert traced == ([False, True] if folds else [True, True])  # only the packed call leaves it
+    assert traced == ([False, True] if folds else [True, True])
 
 
 def test_is_exporting_fold_probe_matches_this_torch():
@@ -769,8 +765,7 @@ def test_is_exporting_fold_probe_matches_this_torch():
 
 
 def test_probes_and_block_adapters_match_the_namespace_dynamo_reads(monkeypatch):
-    # Unsloth's compiled modules run `from <modeling> import __name__`, so Dynamo resolves their globals
-    # through the modeling module; a kernel bound differently there failed the block's closure guard.
+    # Unsloth's compiled modules import __name__ from the modeling module, so Dynamo reads globals from it.
     from unsloth.models import _block_compile as block
 
     monkeypatch.delenv(ENV, raising = False)
@@ -808,9 +803,7 @@ def test_probes_and_block_adapters_match_the_namespace_dynamo_reads(monkeypatch)
 
 
 def test_a_failed_probe_restores_the_mirrored_alias_namespace(monkeypatch):
-    # A stale compiled module of another model family is walked too (its name says unsloth_compiled), and its
-    # probes are mirrored into the modeling module it imports. A failed exactness probe rolls back both, or
-    # the compiled global and sys.modules[__name__] disagree and the block's closure guard fails again.
+    # A failed probe must roll back both the stale compiled module and the modeling module it mirrors into.
     monkeypatch.delenv(ENV, raising = False)
     names = (
         "fake_modeling_rollback_gdn",
@@ -840,7 +833,6 @@ def test_a_failed_probe_restores_the_mirrored_alias_namespace(monkeypatch):
 
 @pytest.mark.parametrize("varlen", [True, False])
 def test_rocm_default_on_follows_the_varlen_self_check(monkeypatch, varlen):
-    """ROCm GPUs pack hybrids by default exactly when hf_packed_attention's flash varlen self-check passes."""
     from unsloth.utils import hf_packed_attention as hpa
 
     monkeypatch.undo()
@@ -857,8 +849,6 @@ def test_rocm_default_on_follows_the_varlen_self_check(monkeypatch, varlen):
 
 
 class _CheckpointedHybrid(FakeHybrid):
-    """Checkpoints the mixer, so backward replays it after the forward has returned."""
-
     def __init__(self, mixer, reentrant):
         super().__init__(mixer)
         self.proj = torch.nn.Linear(8, 8)
@@ -882,8 +872,7 @@ class _CheckpointedHybrid(FakeHybrid):
 def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
     monkeypatch, no_grad, reentrant
 ):
-    """GRPO verifies a packed grad forward with per-row no-grad forwards before backward; the checkpoint replay
-    must still see the packed boundaries, or the LoRA gradient comes from a forward that spans documents."""
+    """GRPO runs no-grad forwards before backward; checkpoint replay must still see packed boundaries."""
     monkeypatch.delenv(ENV, raising = False)
     model = _CheckpointedHybrid(FakeGatedDeltaNet(), reentrant)
     assert patch_hybrid_linear_attention_varlen(model) is True
@@ -911,6 +900,257 @@ def test_checkpoint_replay_keeps_boundaries_across_a_no_grad_forward(
         got = grads(row_forward)
     assert seen == [[0, 4, 8], None, [0, 4, 8]]
     torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
-    # A grad-enabled forward still owns the stash afterwards, as the replay of its own backward needs.
     model(input_ids = ids[:, :4], use_cache = False)
     assert model.linear_attn._unsloth_varlen is None
+
+
+class ProjectedGatedDeltaNet(FakeGatedDeltaNet):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.in_proj = torch.nn.Linear(8, 8, bias = False)
+        self.out_proj = torch.nn.Linear(8, 8, bias = False)
+
+    def forward(
+        self,
+        hidden_states,
+        cache_params = None,
+        attention_mask = None,
+    ):
+        x = self.in_proj(hidden_states).transpose(1, 2)
+        x = self.causal_conv1d_fn(
+            x = x, weight = self.conv1d.weight.squeeze(1), bias = None, activation = "silu", seq_idx = None
+        )
+        return self.out_proj(self.chunk_gated_delta_rule(x.transpose(1, 2), cu_seqlens = None))
+
+
+def _as_fsdp2_sharded_loading_leaves_it(
+    model,
+    rank = 0,
+    world = 2,
+):
+    from unsloth.models import fsdp2_load
+
+    for module in model.modules():
+        if isinstance(module, torch.nn.Linear):
+            rows = module.weight.shape[0]
+            start, stop = fsdp2_load._chunk_rows(rows, world, rank)
+            weight = torch.nn.Parameter(module.weight.data[start:stop].clone(), requires_grad = False)
+            setattr(
+                weight,
+                fsdp2_load._PRELOAD,
+                {"shape": (rows, 8), "world": world, "rank": rank, "ranks": list(range(world))},
+            )
+            module.weight = weight
+            module.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
+    model.register_forward_pre_hook(fsdp2_load._refuse_unsharded_forward)
+    return model
+
+
+def test_model_from_fsdp2_sharded_loading_packs():
+    model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()))
+    held = [(m, m.weight, m.training) for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    draws = torch.random.get_rng_state()
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    now = [(m, m.weight, m.training) for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    assert all(
+        a[0] is b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(held, now, strict = True)
+    )
+    assert torch.equal(draws, torch.random.get_rng_state())
+
+
+@pytest.mark.parametrize("kernels", [{"conv": conv_leaky}, {"scan": scan_leaky}])
+def test_leaky_kernels_are_still_found_after_fsdp2_sharded_loading(kernels):
+    model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet(**kernels)))
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert type(model.linear_attn.in_proj) is torch.nn.Linear
+    assert model.linear_attn.in_proj.weight.shape[0] == 4
+
+
+def _sharded_model(**kernels):
+    return _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet(**kernels)))
+
+
+def _tree(model):
+    modules = {n: id(m) for n, m in model.named_modules(remove_duplicate = False)}
+    return modules, {n: id(p) for n, p in model.named_parameters(remove_duplicate = False)}
+
+
+def _out_of_memory_at(monkeypatch, call):
+    made, skip_init = [], torch.nn.utils.skip_init
+
+    def limited(*args, **kwargs):
+        made.append(args)
+        if len(made) == call:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return skip_init(*args, **kwargs)
+
+    monkeypatch.setattr(torch.nn.utils, "skip_init", limited)
+    return made
+
+
+@pytest.mark.parametrize("call", [1, 2, 3])
+def test_running_out_of_memory_mid_swap_puts_every_real_layer_back(monkeypatch, call):
+    peft = pytest.importorskip("peft")
+    model = _sharded_model()
+    mixer = model.linear_attn
+    mixer.gate = mixer.in_proj
+    lora = peft.LoraConfig(r = 2, target_modules = ["in_proj", "out_proj"])
+    peft.inject_adapter_in_model(lora, model)
+    mixer.tied = torch.nn.Linear(8, 8, bias = False)
+    mixer.tied.weight = mixer.in_proj.base_layer.weight
+    before = _tree(model)
+    made = _out_of_memory_at(monkeypatch, call)
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert len(made) == call
+    assert _tree(model) == before
+
+
+def test_lora_wrapped_and_shared_layers_pack_and_come_back():
+    peft = pytest.importorskip("peft")
+    model = _sharded_model()
+    model.linear_attn.gate = model.linear_attn.in_proj
+    lora = peft.LoraConfig(r = 2, target_modules = ["in_proj", "out_proj"])
+    peft.inject_adapter_in_model(lora, model)
+    before = _tree(model)
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    assert _tree(model) == before
+
+
+class PackedLinear(torch.nn.Module):
+    def __init__(self, tagged):
+        super().__init__()
+        self.in_features = self.out_features = 8
+        self.weight_packed = torch.nn.Parameter(
+            torch.zeros(4, 8, dtype = torch.uint8), requires_grad = False
+        )
+        tag = {"world": 2, "rank": 0, "ranks": [0, 1], "rows": (0, 4)}
+        if tagged == "parameter":
+            self.weight_packed._unsloth_fsdp2_preload = tag
+        else:
+            self._unsloth_fsdp2_ct_chunk = tag
+
+    def forward(self, x):
+        raise RuntimeError("holds a part of the rows")
+
+
+@pytest.mark.parametrize("tagged", ["parameter", "module"])
+@pytest.mark.parametrize("kernels, packs", [({}, True), ({"scan": scan_leaky}, False)])
+def test_packed_formats_are_probed_with_whole_layers(tagged, kernels, packs):
+    model = FakeHybrid(ProjectedGatedDeltaNet(**kernels))
+    model.linear_attn.in_proj = packed = PackedLinear(tagged)
+    assert patch_hybrid_linear_attention_varlen(model) is packs
+    assert model.linear_attn.in_proj is packed
+
+
+def test_every_rank_probes_with_the_same_weights(monkeypatch):
+    drawn = []
+    swap = packing_module._swap_sharded_linears
+
+    def spy(module, swapped):
+        swap(module, swapped)
+        drawn.append([parent._modules[name].weight.clone() for parent, name, _ in swapped])
+
+    monkeypatch.setattr(packing_module, "_swap_sharded_linears", spy)
+    for rank in range(2):
+        model = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()), rank)
+        torch.manual_seed(rank)
+        assert patch_hybrid_linear_attention_varlen(model) is True
+    assert len(drawn[0]) == 2 and all(torch.equal(a, b) for a, b in zip(*drawn, strict = True))
+
+
+@pytest.fixture
+def ranks(monkeypatch):
+    from unsloth.models import _jit_checkpoint
+
+    state = SimpleNamespace(votes = [], groups = [], other_fails = False, world = 2)
+    dist = SimpleNamespace(
+        get_world_size = lambda: state.world, new_group = lambda ranks, **kwargs: tuple(ranks)
+    )
+
+    def any_rank(dist, flag, group):
+        state.votes.append(flag)
+        state.groups.append(group)
+        return flag or state.other_fails
+
+    monkeypatch.setattr(_jit_checkpoint, "_world", lambda: dist)
+    monkeypatch.setattr(_jit_checkpoint, "_any_rank", any_rank)
+    return state
+
+
+def test_a_rank_that_cannot_pack_makes_every_rank_pad(ranks):
+    ranks.other_fails = True
+    model = _sharded_model()
+    mixer = model.linear_attn
+    conv, scan = mixer.causal_conv1d_fn, mixer.chunk_gated_delta_rule
+    assert patch_hybrid_linear_attention_varlen(model) is False
+    assert ranks.votes == [False]
+    assert _untouched(model, conv, scan)
+
+
+def test_only_the_ranks_that_loaded_the_model_vote(ranks):
+    patch_hybrid_linear_attention_varlen(_sharded_model())
+    ranks.world = 4
+    patch_hybrid_linear_attention_varlen(_sharded_model())
+    assert ranks.groups == [None, (0, 1)]
+
+
+def test_every_path_votes_once(monkeypatch, ranks):
+    model = _sharded_model()
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    assert patch_hybrid_linear_attention_varlen(model) is True
+    assert ranks.votes == [False]
+
+    ranks.votes.clear()
+    assert patch_hybrid_linear_attention_varlen(_sharded_model(scan = scan_leaky)) is False
+    monkeypatch.setenv(ENV, "0")
+    assert patch_hybrid_linear_attention_varlen(_sharded_model()) is False
+    monkeypatch.delenv(ENV)
+    monkeypatch.setattr(packing_module, "_hybrid_varlen_kernels_available", lambda m: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        patch_hybrid_linear_attention_varlen(_sharded_model())
+    assert ranks.votes == [True, True, True]
+
+
+def test_without_sharded_loading_no_rank_votes(ranks):
+    assert patch_hybrid_linear_attention_varlen(FakeHybrid(ProjectedGatedDeltaNet())) is True
+    whole = _as_fsdp2_sharded_loading_leaves_it(FakeHybrid(ProjectedGatedDeltaNet()), world = 1)
+    patch_hybrid_linear_attention_varlen(whole)
+    assert ranks.votes == []
+
+
+def test_layer_tag_goes_only_once_its_parameters_are_tagged():
+    from unsloth.models import fsdp2_load
+
+    layer = torch.nn.Linear(4, 8, bias = False)
+    layer.weight = torch.nn.Parameter(torch.zeros(4, 4), requires_grad = False)
+    layer.register_parameter("lost", torch.nn.Parameter(torch.zeros(3)))
+    chunk = {"rows": (0, 4), "world": 2, "rank": 0, "ranks": [0, 1]}
+    layer.__dict__[fsdp2_load._CT_CHUNK] = chunk
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match = "lost the row tag"):
+            fsdp2_load._tag_decompressed_chunks(layer)
+    del layer.lost
+    fsdp2_load._tag_decompressed_chunks(layer)
+    assert layer.weight._unsloth_fsdp2_preload["shape"] == (8, 4)
+    assert fsdp2_load._CT_CHUNK not in layer.__dict__
+
+
+def test_every_layer_of_a_chain_packs_after_fsdp2_sharded_loading():
+    chain = torch.nn.Sequential(*(ProjectedGatedDeltaNet() for _ in range(6)))
+    model = FakeHybrid(chain)
+    linears = [m for m in model.modules() if isinstance(m, torch.nn.Linear)]
+    whole = [m.weight for m in linears]
+    _as_fsdp2_sharded_loading_leaves_it(model)
+    assert patch_hybrid_linear_attention_varlen(model) is True
+
+    for module in model.modules():  # as shard_model does
+        module._forward_pre_hooks.clear()
+    for linear, weight in zip(linears, whole, strict = True):
+        linear.weight = weight
+    ids = torch.randint(0, 32, (1, 9), generator = torch.Generator().manual_seed(0))
+    positions = torch.tensor([[0, 1, 2, 3, 0, 1, 2, 3, 4]])
+    with torch.no_grad():
+        packed = model(input_ids = ids, position_ids = positions)
+        assert all(m._unsloth_varlen_conv_hit and m._unsloth_varlen_scan_hit for m in chain)
+        alone = [model(input_ids = part) for part in (ids[:, :4], ids[:, 4:])]
+    torch.testing.assert_close(packed, torch.cat(alone, dim = 1))

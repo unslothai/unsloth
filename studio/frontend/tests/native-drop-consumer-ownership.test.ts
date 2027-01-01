@@ -48,33 +48,16 @@ function evaluate<T>(body: string, bindings: Record<string, unknown>): T {
 type Kind = "Image" | "OpenDocument" | "Audio" | "Video";
 type Destination = {
   key: string;
-  draft: string;
-  project: string | null;
   runtimeId: string;
+  epoch?: number;
+  liveEpoch?: number;
+  remoteId?: string;
+  routeId?: string;
 };
 const original: Destination = {
   key: "project:project-a:draft-one",
-  draft: "draft-one",
-  project: "project-a",
   runtimeId: "__LOCALID_shared",
 };
-
-function ownerFor(destination: Destination): string {
-  const declaration = findNode(
-    (node) =>
-      ts.isVariableDeclaration(node) &&
-      node.name.getText(source) === "nativeAttachmentOwner",
-  );
-  return evaluate(
-    `const ${declaration.getText(source)}; return nativeAttachmentOwner;`,
-    {
-      threadListItemId: destination.runtimeId,
-      nativeAttachmentOwnerScope: destination.project
-        ? `project:${destination.project}:${destination.draft}`
-        : null,
-    },
-  );
-}
 
 function attachment(kind: Kind, name?: string): NativeIntent {
   name ??= {
@@ -152,7 +135,7 @@ function harness(
     | "adapter add"
     | "destination refused"
     | "no delay" = "native read",
-  { disabled = false, names = [undefined] as Array<string | undefined> } = {},
+  { disabled = false, temporary = false, names = [undefined] as Array<string | undefined> } = {},
 ) {
   const { useNativeIntentStore: store } = loadWithStubs<
     typeof import("../src/features/native-intents/store.ts")
@@ -179,7 +162,10 @@ function harness(
   const errors: string[] = [];
   const cancelled: string[] = [];
   const cancelledAdds = new WeakSet<File>();
+  let incognito = temporary;
+  let saved = false;
   const aui = {
+    threadListItem: () => ({ getState: () => ({ remoteId: temporary && destination === original ? "thread" : undefined }) }),
     composer: () => ({
       addAttachment: async (file: File) => {
         cancelledAdds.delete(file);
@@ -201,9 +187,7 @@ function harness(
           firstAdd = false;
           blocked();
           await readGate;
-          // The guarded adapter settles without mutating a different owner.
-          // Its own generation checks have separate integration coverage.
-          if (ownerFor(destination) !== owner) {
+          if (ownerFor(destination) !== owner || incognito !== temporary) {
             cancelledAdds.add(file);
             return;
           }
@@ -214,7 +198,7 @@ function harness(
   };
   const intents = names.map((name) => attachment(kind, name));
   const host = hookHost();
-  const { useNativeAttachmentDrain } = loadWithStubs<
+  const { nativeAttachmentOwner, useNativeAttachmentDrain } = loadWithStubs<
     typeof import("../src/components/assistant-ui/use-native-attachment-drain.ts")
   >(
     new URL(
@@ -233,6 +217,10 @@ function harness(
       "@/features/chat/draft-attachment-adapter": {
         wasAttachmentAddCancelled: (file: File) => cancelledAdds.has(file),
       },
+      "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => ({
+        incognito, draftEpoch: destination.liveEpoch ?? destination.epoch ?? 0,
+      }) } },
+      "@/features/chat/utils/chat-history-storage": { isThreadIncognito: () => !saved },
       "@/features/chat/utils/image-input-support": {
         ImageInputUnavailableError,
       },
@@ -259,6 +247,17 @@ function harness(
       },
     },
   );
+  const ownerFor = ({ runtimeId, epoch = 0, remoteId }: Destination) =>
+    nativeAttachmentOwner(runtimeId, epoch, remoteId !== undefined);
+  const { useNativeAttachmentTargetKey } = loadWithStubs<
+    typeof import("../src/features/native-intents/attachment-target.ts")
+  >(
+    new URL("../src/features/native-intents/attachment-target.ts", import.meta.url),
+    { react: {
+      createContext: () => null,
+      useContext: () => ({ key: destination.key, threadId: destination.routeId ?? null }),
+    } },
+  );
   const cancelQueuedSendRef = {
     current: () => void cancelled.push(destination.key),
   };
@@ -271,8 +270,9 @@ function harness(
       useNativeAttachmentDrain(
         kind,
         {
-          targetKey: destination.key,
+          targetKey: useNativeAttachmentTargetKey(destination.runtimeId, destination.remoteId),
           owner: ownerFor(destination),
+          draftEpoch: destination.remoteId ? undefined : destination.epoch ?? 0,
           disabled: gated,
           cancelQueuedSendRef,
         },
@@ -295,6 +295,7 @@ function harness(
   );
   return {
     store,
+    owner: nativeAttachmentOwner,
     intent: intents[0]!,
     attached,
     errors,
@@ -308,6 +309,13 @@ function harness(
       return reads;
     },
     mount,
+    turnTemporaryOff() {
+      incognito = false;
+    },
+    saveToHistory() {
+      saved = true;
+      incognito = false;
+    },
     enable() {
       gated = false;
       render();
@@ -334,13 +342,18 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
         {
           ...original,
           key: "project:project-b:draft-one",
-          project: "project-b",
+          epoch: 1,
         },
         true,
       ],
       [
         "a new draft in the same project",
-        { ...original, key: "project:project-a:draft-two", draft: "draft-two" },
+        { ...original, key: "project:project-a:draft-two", epoch: 1 },
+        false,
+      ],
+      [
+        "the chat after a temporary one",
+        { ...original, key: "single:next", epoch: 1 },
         false,
       ],
     ] as const) {
@@ -391,6 +404,104 @@ for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
     }
   }
 }
+
+for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
+  for (const [label, next, remount] of [
+    ["the first message swaps the message box", original, true],
+    ["New chat is pressed again", { ...original, key: "single:again" }, false],
+  ] as const) {
+    test(`${kind}: Send stays held for a file still being read when ${label}`, async () => {
+      const h = harness(kind);
+      try {
+        await h.suspended;
+        h.mount(next, remount);
+        assert.equal(h.render(), true);
+        await h.finishRead();
+        assert.deepEqual(h.attached.map(({ key }) => key), [next.key]);
+        assert.equal(h.render(), false);
+      } finally {
+        h.cleanup();
+      }
+    });
+  }
+
+  test(`${kind}: a file still being read when another chat opens waits for its own, and holds no Send there`, async () => {
+    const h = harness(kind);
+    try {
+      await h.suspended;
+      h.mount({ ...original, key: "single:saved" });
+      h.mount({ key: "single:saved", runtimeId: "saved" }, true);
+      assert.equal(h.render(), false);
+      await h.finishRead();
+      assert.deepEqual([h.attached, h.pending("single:saved")], [[], []]);
+      assert.deepEqual(h.pending(original.key), [h.intent]);
+    } finally {
+      h.cleanup();
+    }
+  });
+}
+
+test("a render from before the draft switch cannot claim a project's waiting drop", async () => {
+  const h = harness("OpenDocument");
+  try {
+    await h.suspended;
+    h.mount({ key: "single:saved", runtimeId: "saved" });
+    await h.finishRead();
+    assert.equal(h.reads, 1);
+    h.mount({ ...original, key: "single:new", liveEpoch: 1 });
+    h.mount({ ...original, key: "single:new", epoch: 1 });
+    await settle();
+    assert.deepEqual(h.attached, []);
+    assert.deepEqual(h.pending(original.key), [h.intent]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("a saved project's delayed read cannot follow the route ahead of the runtime", async () => {
+  const h = harness("OpenDocument");
+  const saved = { ...original, remoteId: "saved", routeId: "saved" };
+  try {
+    await h.suspended;
+    h.mount(saved);
+    h.mount({ ...original, key: "single:new", remoteId: "saved" });
+    h.store.getState().addOpenDocumentAttachments("single:new", [attachment("OpenDocument", "new.txt")]);
+    await h.finishRead();
+    assert.deepEqual(h.attached, []);
+    h.mount({ key: "single:new", runtimeId: "fresh" });
+    await settle();
+    const fresh = { key: "single:new", name: "new.txt" };
+    assert.deepEqual(h.attached, [fresh]);
+    h.mount(saved);
+    await settle();
+    assert.deepEqual(h.attached, [fresh, { key: original.key, name: h.intent.displayLabel }]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("overlapping reads release the owner's counter only after the last file", async () => {
+  const h = harness("Image");
+  await h.suspended;
+  const { countReading, readingDrops } = h.store.getState();
+  const [key] = Object.keys(readingDrops);
+  assert.ok(key);
+  countReading(key, 1);
+  await h.finishRead();
+  assert.equal(h.render(), true);
+  countReading(key, -1);
+  assert.equal(h.render(), false);
+  assert.deepEqual(h.store.getState().readingDrops, {});
+  h.cleanup();
+});
+
+test("a sent chat keeps the drop owner its draft had, and the next draft on its thread has another", () => {
+  const { owner } = harness("Image", "no delay");
+  const draft = owner("thread", 1, false);
+  assert.equal(owner("thread", 1, true), draft, "sent");
+  assert.equal(owner("thread", 5, true), draft, "opened again after other chats");
+  assert.notEqual(owner("unsent", 1, false), owner("unsent", 2, false), "given up");
+});
 
 for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
   test(`${kind}: a destination that keeps refusing the add is retried once, not looped`, async () => {
@@ -532,3 +643,45 @@ test("OpenDocument: an image the chat cannot take does not lose a later document
     h.cleanup();
   }
 });
+
+for (const kind of ["Image", "OpenDocument", "Audio", "Video"] as const) {
+  test(`${kind} finishes importing when the same temporary chat is saved to history`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      await h.finishRead();
+      assert.deepEqual([h.attached.map(({ key }) => key), h.cancelled], [[original.key], []]);
+    } finally {
+      h.cleanup();
+    }
+  });
+  test(`${kind} dropped on a temporary chat that was saved waits for it while New chat is open`, async () => {
+    const h = harness(kind, "native read", { temporary: true });
+    try {
+      await h.suspended;
+      h.saveToHistory();
+      h.mount({ key: "single:next", runtimeId: "next" });
+      await h.finishRead();
+      assert.deepEqual(h.attached, []);
+      h.mount(original);
+      await settle();
+      assert.deepEqual(h.attached.map(({ key }) => key), [original.key]);
+    } finally {
+      h.cleanup();
+    }
+  });
+  for (const stage of ["native read", "adapter add"] as const)
+    test(`${kind} dropped on a temporary chat does not land in the ordinary one that follows during ${stage}`, async () => {
+      const h = harness(kind, stage, { temporary: true, names: ["first", "second"] });
+      try {
+        await h.suspended;
+        h.turnTemporaryOff();
+        await h.finishRead();
+        assert.deepEqual([h.attached, h.pending(original.key), h.cancelled], [[], [], [original.key]]);
+        assert.equal(h.reads, 1);
+      } finally {
+        h.cleanup();
+      }
+    });
+}

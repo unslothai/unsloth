@@ -27,6 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import lru_cache, partial
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Optio
 
 
 from core import chat_originals
-from storage import sqlite_gate
+from storage import db_repair, sqlite_gate, usage_cap_db
 from utils.account_context import is_owner_context
 from utils.paths import (
     ensure_account_dir,
@@ -52,6 +53,7 @@ from utils.paths.project_folder_identity import (
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
+from utils.valid_unicode import valid_unicode
 
 
 def _extract_project_name_from_config_json(config_json: Optional[str]) -> Optional[str]:
@@ -140,8 +142,6 @@ def _containing_prefix(path: str, prefixes) -> str | None:
 
 
 def is_within_any(path: str, prefixes) -> bool:
-    """True if resolved ``path`` is, or is inside, one of ``prefixes``, compared the way the
-    filesystem holding ``path`` compares names."""
     return _containing_prefix(path, prefixes) is not None
 
 
@@ -164,7 +164,7 @@ _schema_lock = threading.Lock()
 _schema_ready: set[Path] = set()
 
 # Opens and closes serialized process-wide against the SQLite 3.51.0-3.51.1 deadlock (#10022).
-connect_studio_db = sqlite_gate.connect
+connect_studio_db = partial(sqlite_gate.connect, factory = sqlite_gate.TextConnection)
 
 
 _SQLITE_IN_CHUNK_SIZE = 900
@@ -178,13 +178,18 @@ def _project_slug(name: str) -> str:
 
 
 def _create_default_project_workspace(project: dict) -> str:
-    from utils.project_workspace_settings import get_projects_home_status
+    from utils.project_workspace_settings import (
+        PROJECT_FOLDER_NAMES_SETTING_KEY,
+        get_projects_home_status,
+    )
 
     project_id = str(project["id"])
     suffix = re.sub(r"[^A-Za-z0-9_-]+", "-", project_id)[:8].strip("-_") or "project"
-    folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
-    # Resolve the path and its source together. Re-reading settings to validate
-    # the path can miss an unavailable custom folder after a concurrent reset.
+    # A restored project keeps its folder's name, so files copied from the old computer land in it.
+    folder_name = get_app_setting(PROJECT_FOLDER_NAMES_SETTING_KEY, {}).get(project_id, "")
+    if not re.fullmatch(rf"[A-Za-z0-9._-]+-{re.escape(suffix)}", folder_name):
+        folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
+    # Resolve path and source together; rereading settings after a concurrent reset can miss an offline folder.
     status = get_projects_home_status() if is_owner_context() else None
     root = Path(status["projects_home"]) if status else project_workspaces_root()
     return _ensure_project_workspace(
@@ -193,12 +198,6 @@ def _create_default_project_workspace(project: dict) -> str:
 
 
 class ProjectWorkspaceError(OSError):
-    """Raised when a project's workspace folder cannot be created.
-
-    Tagged, and carrying the folder, so a caller can name it: the same upsert also touches the
-    database directory, which is a different path with a different fix.
-    """
-
     def __init__(self, path: str, cause: OSError):
         super().__init__(str(cause))
         self.path = path
@@ -211,6 +210,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkspaceNotCreatedError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"Could not create the project folder {self.path}. Check that the folder is available "
+            "and writable. Change 'Default location for new projects' in Settings > System > "
+            "Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME."
         )
 
 
@@ -234,8 +242,7 @@ def require_project_directory(path: str | Path) -> None:
 
 def _existing_project_workspace(root_path: str) -> str:
     root = Path(root_path).expanduser()
-    # A disconnected drive can leave an empty mount point behind. Require the
-    # workspace and its sandbox without creating either directory.
+    # A disconnected drive can leave an empty mount point; never create directories here.
     for path in (root, *(root / name for name in _PROJECT_WORKSPACE_SUBDIRS)):
         require_project_directory(path)
     return root_path
@@ -247,8 +254,7 @@ def _ensure_project_workspace(root_path: str, *, create_parents: bool = True) ->
         if create_parents:
             ensure_dir(root)
         else:
-            # A saved custom parent may disappear after selection (e.g. a
-            # detached drive). Neither mkdir may recreate that parent.
+            # A saved custom parent may vanish (detached drive); never recreate it.
             root.mkdir(exist_ok = True)
         root_resolved = root.resolve()
         for subdir in _PROJECT_WORKSPACE_SUBDIRS:
@@ -261,27 +267,58 @@ def _ensure_project_workspace(root_path: str, *, create_parents: bool = True) ->
     return str(root_resolved)
 
 
+class _ReferenceScan:
+    """Which of these sandboxes a chat still shows, from one read of the messages."""
+
+    def __init__(self, session_ids: Iterable[str]) -> None:
+        self.waiting = {sid for sid in session_ids if isinstance(sid, str) and sid}
+        self.conn: Optional[sqlite3.Connection] = None
+        self._version: Optional[int] = None
+        self._found: set[str] = set()
+
+    def shows(self, session_id: str) -> bool:
+        # Changes with every write of another connection, so a card saved since the scan counts.
+        version = self.conn.execute("PRAGMA data_version").fetchone()[0]
+        if version != self._version:
+            self._found = _referenced_sessions(self.conn, self.waiting)
+            self._version = version
+        self.waiting.discard(session_id)
+        return session_id in self._found
+
+
+_reference_scans = threading.local()
+
+
+@contextmanager
+def one_reference_scan(session_ids: Iterable[str]) -> Iterator[None]:
+    """In this block, sandbox_is_referenced_elsewhere reads the messages once for all these ids."""
+    scan = _reference_scans.current = _ReferenceScan(session_ids)
+    try:
+        yield
+    finally:
+        _reference_scans.current = None
+        if scan.conn is not None:
+            scan.conn.close()
+
+
 def sandbox_is_referenced_elsewhere(
     session_id: str, exclude_thread_id: "str | None" = None
 ) -> bool:
     """Forks keep the source's session id in copied cards, so a surviving chat still needs its sandbox."""
     if not session_id:
         return False
+    scan = getattr(_reference_scans, "current", None)
+    if scan is not None and exclude_thread_id is None and session_id in scan.waiting:
+        if scan.conn is None:
+            scan.conn = get_connection()
+        try:
+            return scan.shows(session_id)
+        except sqlite3.Error:
+            # Ask on a new connection: opening one on a locked db raises, which ends a bulk delete.
+            pass
     conn = get_connection()
     try:
-        # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        escaped = json.dumps(session_id)[1:-1]
-        rows = conn.execute(
-            """
-            SELECT content_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?) AND content_json LIKE ? ESCAPE '\\'
-            """,
-            (exclude_thread_id, exclude_thread_id, f"%{_like_escape(escaped)}%"),
-        )
-        for row in rows:
-            if _mentions_session(row["content_json"], session_id):
-                return True
-        return False
+        return bool(_referenced_sessions(conn, {session_id}, exclude_thread_id))
     except sqlite3.Error:
         # A locked db is not an answer: callers delete on False, so keep the files.
         logger.warning("Could not check references for sandbox %s; keeping it", session_id)
@@ -290,21 +327,64 @@ def sandbox_is_referenced_elsewhere(
         conn.close()
 
 
-def _mentions_session(content_json: str, session_id: str) -> bool:
+_SESSION_REF_RE = re.compile(r'"sessionId"\s*:\s*"([^"]*)')
+
+
+def _referenced_sessions(
+    conn: sqlite3.Connection,
+    session_ids: set[str],
+    exclude_thread_id: "str | None" = None,
+) -> set[str]:
+    # LIKE only narrows, on the JSON-escaped id if there is one; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
+    text = json.dumps(next(iter(session_ids)))[1:-1] if len(session_ids) == 1 else '"sessionId"'
+    pattern = f"%{_like_escape(text)}%"
+    found: set[str] = set()
+    # Closed, not left to the collector: an open read would hide later writes from this connection.
+    with closing(
+        conn.execute(
+            """
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
+            """,
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
+        )
+    ) as rows:
+        for row in rows:
+            for stored in row:
+                # Most cards name their own chat; parsing them all would cost more than the scan.
+                if stored and any(
+                    "\\" in ref or ref in session_ids or ref.partition("@")[0] in session_ids
+                    for ref in _SESSION_REF_RE.findall(stored)
+                ):
+                    found |= _mentioned_sessions(stored) & session_ids
+            if len(found) == len(session_ids):
+                break
+    return found
+
+
+def split_import_session(session_id: str) -> tuple[str, str]:
+    match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
+    return match.groups() if match else (session_id, "")
+
+
+def _mentioned_sessions(content_json: str) -> set[str]:
+    found: set[str] = set()
     try:
         content = json.loads(content_json)
     except (TypeError, ValueError):
-        return False
+        return found
     stack = [content]
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
-            if node.get("sessionId") == session_id:
-                return True
+            ref = node.get("sessionId")
+            if isinstance(ref, str):
+                found.update((ref, split_import_session(ref)[0]))
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
-    return False
+    return found
 
 
 def _like_escape(value: str) -> str:
@@ -314,9 +394,6 @@ def _like_escape(value: str) -> str:
 
 
 def delete_project_workspace(project: dict) -> None:
-    """Remove a deleted project's workspace directory. Separate from the row delete so the caller can
-    stop the tool calls running in there first: pulling the working directory out from under a live
-    subprocess is how a half-written file ends up outside any project."""
     _delete_project_workspace(project)
 
 
@@ -361,11 +438,6 @@ def _delete_project_workspace(project: dict) -> None:
         )
         return
     shutil.rmtree(root_resolved)
-
-
-def delete_chat_project_workspace(project: dict) -> None:
-    """Backward-compatible name for callers predating sandbox-aware cleanup."""
-    delete_project_workspace(project)
 
 
 _INVENTORY_UPDATE_TRIGGER = "chat_attachment_inventory_dirty_update"
@@ -428,6 +500,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Only takes effect on a new file, and only when set before WAL.
     conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
+    # Before the tables: else an fsync for each.
+    sqlite_gate.apply_wal_synchronous(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS training_runs (
@@ -508,10 +582,37 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             prompt_tokens INTEGER NOT NULL,
             completion_tokens INTEGER NOT NULL,
             total_tokens INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            cached_tokens INTEGER,
+            api_key_id INTEGER,
+            origin TEXT,
+            provider_id TEXT,
+            cache_write_tokens INTEGER,
+            cache_write_hour_tokens INTEGER,
+            largest_prompt_tokens INTEGER,
+            fast INTEGER,
+            provider_model TEXT,
+            provider_name TEXT,
+            provider_type TEXT
         ) WITHOUT ROWID
         """
     )
+    usage_cols = {row[1] for row in conn.execute("PRAGMA table_info(api_usage_events)").fetchall()}
+    for column, kind in (
+        ("cached_tokens", "INTEGER"),
+        ("api_key_id", "INTEGER"),
+        ("origin", "TEXT"),
+        ("provider_id", "TEXT"),
+        ("cache_write_tokens", "INTEGER"),
+        ("cache_write_hour_tokens", "INTEGER"),
+        ("largest_prompt_tokens", "INTEGER"),
+        ("fast", "INTEGER"),
+        ("provider_model", "TEXT"),
+        ("provider_name", "TEXT"),
+        ("provider_type", "TEXT"),
+    ):
+        if column not in usage_cols:
+            conn.execute(f"ALTER TABLE api_usage_events ADD COLUMN {column} {kind}")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_api_usage_events_created_at "
         "ON api_usage_events(created_at)"
@@ -557,6 +658,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN root_path TEXT")
     if "mcp_server_ids" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN mcp_server_ids TEXT")
+    if "instructions_file" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN instructions_file TEXT")
     if "skill_choices" not in chat_project_cols:
         conn.execute("ALTER TABLE chat_projects ADD COLUMN skill_choices TEXT")
     if "folder_skills" not in chat_project_cols:
@@ -575,10 +678,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN sandbox_working_folder INTEGER NOT NULL DEFAULT 0"
         )
+    # Every folder the project has worked in; its files are found by their place in this list.
+    if "working_folders" not in chat_project_cols:
+        conn.execute("ALTER TABLE chat_projects ADD COLUMN working_folders TEXT")
     if "memory_mode" not in chat_project_cols:
         conn.execute(
             "ALTER TABLE chat_projects ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'default'"
         )
+    _record_working_folders(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_chat_projects_archived_updated_at ON chat_projects(archived, updated_at)"
     )
@@ -640,8 +747,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Last rename, move or (un)archive. Null until then.
     if "modified_at" not in chat_thread_cols:
         conn.execute("ALTER TABLE chat_threads ADD COLUMN modified_at INTEGER")
-    # Sleep: hidden from the sidebar until sleep_until (epoch ms) passes, or while sleep_event is set.
-    # A past sleep_until stays until a client has shown the chat as woken.
+    # sleep_until is epoch ms; a past value stays until a client has shown the chat woken.
     if "sleep_until" not in chat_thread_cols:
         conn.execute("ALTER TABLE chat_threads ADD COLUMN sleep_until INTEGER")
     if "sleep_event" not in chat_thread_cols:
@@ -668,6 +774,30 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS chat_thread_tombstones (
             id TEXT NOT NULL PRIMARY KEY,
             deleted_at INTEGER NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_usage_history (
+            usage_id TEXT UNIQUE,
+            thread_id TEXT NOT NULL,
+            pair_id TEXT,
+            role TEXT,
+            created_at INTEGER NOT NULL,
+            usage_json TEXT,
+            attachments INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_chat_usage_history_thread ON chat_usage_history(thread_id, created_at)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_usage_links (
+            message_id TEXT PRIMARY KEY,
+            usage_id TEXT NOT NULL
         ) WITHOUT ROWID
         """
     )
@@ -701,8 +831,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE chat_clear_operations ADD COLUMN deleted_thread_ids_json TEXT NOT NULL DEFAULT '[]'"
         )
-    # Thumbnail reap runs after commit, so these let a replay finish it after a crash.
-    # NULL (older build) is treated as done: a replay must never reap on a guess.
+    # NULL (older build) means the thumbnail reap is done: a replay must never reap on a guess.
     if "reapable_image_ids_json" not in chat_clear_operation_cols:
         conn.execute("ALTER TABLE chat_clear_operations ADD COLUMN reapable_image_ids_json TEXT")
     if "caches_cleared_at" not in chat_clear_operation_cols:
@@ -839,9 +968,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         END
         """
     )
-    # A new user message puts a sleeping chat back in use, whichever writer stores it. Saving a
-    # message that already exists is an update and wakes nothing. A compare sleeps as one row,
-    # so a message in either pane wakes both. Dropped first: a create would keep an older body.
+    # A new user message, not a resave, wakes a chat and its compare pair. Drop first to replace an old trigger.
     conn.execute("DROP TRIGGER IF EXISTS chat_message_wakes_thread")
     conn.execute(
         """
@@ -899,8 +1026,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # The same every-key hold _merge_settings_updates gives an older client's `modified`, for a row
-    # saved before presetEditedKeys existed. Done before any client reads, so a missing map means none.
+    # A modified preset saved before presetEditedKeys existed holds every key; runs before any client reads.
     conn.execute(
         """
         INSERT INTO chat_settings (key, value_json, updated_at)
@@ -925,10 +1051,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             model TEXT,
             manual INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
+            provider_state TEXT,
             PRIMARY KEY (thread_id, covered_digest)
         )
         """
     )
+    summary_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(chat_thread_summaries)").fetchall()
+    }
+    if "provider_state" not in summary_cols:
+        conn.execute("ALTER TABLE chat_thread_summaries ADD COLUMN provider_state TEXT")
     # Sidebar IDs (incl. comparison pair IDs), so no foreign key to one thread row.
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_tombstones (id TEXT NOT NULL PRIMARY KEY)")
     conn.execute("CREATE TABLE IF NOT EXISTS chat_pin_deletions (id TEXT NOT NULL PRIMARY KEY)")
@@ -943,6 +1075,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    from storage.qwen_thinking_defaults import move_qwen_thinking_defaults
+
+    move_qwen_thinking_defaults(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_settings_quarantine (
@@ -989,6 +1124,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_prompt_entries_created_at ON prompt_entries(created_at)"
     )
+    prompt_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(prompt_entries)").fetchall()
+    }
+    for column in ("kind", "item_id"):
+        if column not in prompt_columns:
+            conn.execute(f"ALTER TABLE prompt_entries ADD COLUMN {column} TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS prompt_lists (
@@ -1060,6 +1201,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             allow_model_load INTEGER NOT NULL DEFAULT 0,
             archive_successful INTEGER NOT NULL DEFAULT 0,
             project_id TEXT,
+            use_project_folder INTEGER NOT NULL DEFAULT 0,
             web_search INTEGER NOT NULL DEFAULT 0,
             mcp_server_ids_json TEXT NOT NULL DEFAULT '[]',
             thread_id TEXT,
@@ -1068,7 +1210,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             access TEXT NOT NULL DEFAULT 'sandboxed',
             sandbox_level TEXT NOT NULL DEFAULT 'high',
             max_tool_calls INTEGER NOT NULL DEFAULT 50,
-            max_run_minutes INTEGER NOT NULL DEFAULT 30
+            max_run_minutes INTEGER NOT NULL DEFAULT 30,
+            language TEXT
         )
         """
     )
@@ -1093,6 +1236,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "project_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN project_id TEXT")
+    if "use_project_folder" not in scheduled_task_cols:
+        # Existing schedules keep writing to their reply chat until the user changes project.
+        conn.execute(
+            "ALTER TABLE scheduled_tasks ADD COLUMN use_project_folder INTEGER NOT NULL DEFAULT 0"
+        )
     if "web_search" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0")
     if "mcp_server_ids_json" not in scheduled_task_cols:
@@ -1101,6 +1249,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
+    if "language" not in scheduled_task_cols:
+        conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN language TEXT")
     if "tools_json" not in scheduled_task_cols:
         # One unit: the column marks the migration done, so it can't land without the backfill.
         conn.execute("SAVEPOINT scheduled_task_tools")
@@ -1397,6 +1547,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """UPDATE chat_generation_runs SET worker_token=lower(hex(randomblob(16)))
            WHERE worker_token IS NULL"""
     )
+    # Not a column of the run: every streamed batch updates that row, which rereads all of it.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_generation_requests (
+            run_id TEXT NOT NULL PRIMARY KEY
+                REFERENCES chat_generation_runs(id) ON DELETE CASCADE,
+            request_json TEXT NOT NULL
+        )
+        """
+    )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_generation_events (
@@ -1478,6 +1638,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     _ensure_character_schema(conn)
+    usage_cap_db.ensure_schema(conn)
     inventory_state = conn.execute(
         """
         SELECT inventory_version, dirty
@@ -1539,11 +1700,15 @@ def _ensure_character_schema(conn: sqlite3.Connection) -> None:
             avatar_type TEXT,
             avatar_rev INTEGER NOT NULL DEFAULT 0,
             is_default INTEGER NOT NULL DEFAULT 0,
+            character_id TEXT,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         )
         """
     )
+    # No foreign key: deleting a character leaves personas that still name it.
+    if "character_id" not in {row[1] for row in conn.execute("PRAGMA table_info(personas)")}:
+        conn.execute("ALTER TABLE personas ADD COLUMN character_id TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS chat_cast (
@@ -1586,7 +1751,33 @@ def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
         "text": row["text"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+        "kind": row["kind"],
+        "itemId": row["item_id"],
     }
+
+
+_UPSERT_PROMPT_ENTRY = """
+    INSERT INTO prompt_entries (id, name, text, created_at, updated_at, kind, item_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        text = excluded.text,
+        updated_at = excluded.updated_at,
+        kind = COALESCE(excluded.kind, kind),
+        item_id = COALESCE(excluded.item_id, item_id)
+"""
+
+
+def _prompt_entry_values(entry: dict) -> tuple:
+    return (
+        entry["id"],
+        entry["name"],
+        entry["text"],
+        entry["createdAt"],
+        entry["updatedAt"],
+        entry.get("kind"),
+        entry.get("itemId"),
+    )
 
 
 def list_prompt_entries() -> list[dict]:
@@ -1601,25 +1792,10 @@ def list_prompt_entries() -> list[dict]:
 def upsert_prompt_entry(entry: dict) -> dict:
     conn = get_connection()
     try:
-        conn.execute(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            (
-                entry["id"],
-                entry["name"],
-                entry["text"],
-                entry["createdAt"],
-                entry["updatedAt"],
-            ),
-        )
+        conn.execute(_UPSERT_PROMPT_ENTRY, _prompt_entry_values(entry))
         conn.commit()
-        return entry
+        row = conn.execute("SELECT * FROM prompt_entries WHERE id = ?", (entry["id"],)).fetchone()
+        return _prompt_entry_from_row(row) if row else entry
     finally:
         conn.close()
 
@@ -1638,17 +1814,7 @@ def bulk_upsert_prompt_entries(entries: list[dict]) -> int:
         return 0
     conn = get_connection()
     try:
-        conn.executemany(
-            """
-            INSERT INTO prompt_entries (id, name, text, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                text = excluded.text,
-                updated_at = excluded.updated_at
-            """,
-            [(e["id"], e["name"], e["text"], e["createdAt"], e["updatedAt"]) for e in entries],
-        )
+        conn.executemany(_UPSERT_PROMPT_ENTRY, [_prompt_entry_values(e) for e in entries])
         conn.commit()
         return len(entries)
     finally:
@@ -1659,7 +1825,7 @@ def _prompt_list_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "name": row["name"],
-        "items": json.loads(row["items_json"]),
+        "items": load_json(row["items_json"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -1778,7 +1944,13 @@ def get_connection(
             schema_path = db_path.resolve()
             if schema_path not in _schema_ready:
                 try:
-                    _ensure_schema(conn)
+                    try:
+                        _ensure_schema(conn)
+                    except sqlite3.OperationalError as exc:
+                        if not re.search("duplicate column|already exists", str(exc)):
+                            raise
+                        conn.rollback()
+                        _ensure_schema(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
@@ -2098,8 +2270,6 @@ def _rl_point(step: int, rl_json: Optional[str]) -> Optional[dict]:
 def _merged_rl_json(
     conn: sqlite3.Connection, run_id: str, metrics: list[dict]
 ) -> list[Optional[str]]:
-    """Each row's RL JSON merged over what that step already holds (stored, or earlier in this batch): a GRPO
-    evaluation record logged at a trained step adds its eval_* numbers without dropping the training ones."""
     out: list[Optional[str]] = [_rl_json(m.get("rl_metrics")) for m in metrics]
     steps = sorted({m.get("step") for m, rl in zip(metrics, out) if rl is not None})
     if not steps:
@@ -2600,11 +2770,36 @@ def remove_scan_folder(id: int) -> bool:
         conn.close()
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def json_text(value, **kwargs) -> str:
+    """Readable JSON that SQLite and UTF-8 accept: half an emoji stays escaped, so a page can still join the halves."""
+    text = json.dumps(value, ensure_ascii = False, **kwargs)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = _SURROGATE.sub(lambda half: f"\\u{ord(half[0]):04x}", text)
+    return text
+
+
+def _whole_data(data):
+    plain = json.dumps(data, ensure_ascii = False)
+    whole = valid_unicode(plain)
+    return data if whole is plain else json.loads(whole)
+
+
+def load_json(text: str):
+    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
+    data = json.loads(text)
+    return _whole_data(data) if "\\ud" in text else data
+
+
 def _json_loads(value: str | None, fallback):
     if value is None:
         return fallback
     try:
-        return json.loads(value)
+        return load_json(value)
     except (json.JSONDecodeError, TypeError):
         return fallback
 
@@ -2645,10 +2840,11 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
     root_path = data.get("root_path")
     identity = data.get("working_folder_identity")
     anchor, _, stable_identity = (data.get("working_folder_stable_identity") or "").partition("|")
-    return {
+    project = {
         "id": data["id"],
         "name": data["name"],
         "instructions": data.get("instructions") or "",
+        "instructionsFile": data.get("instructions_file"),
         "mcpServerIds": _json_loads(data.get("mcp_server_ids"), None),
         "skillChoices": _json_loads(data.get("skill_choices"), None) or {},
         "folderSkills": bool(data.get("folder_skills")),
@@ -2663,6 +2859,45 @@ def _chat_project_from_row(row: sqlite3.Row) -> dict:
         "createdAt": data["created_at"],
         "updatedAt": data["updated_at"],
     }
+    known = _json_loads(data.get("working_folders"), None) or []
+    folders, folder = _with_folder(known, project)
+    edited = data["updated_at"] != data["created_at"]
+    if folder == len(known) and (known or project["workingFolder"] or edited):
+        # Chosen before this list was kept, or by an older Studio: a reply without a mark can be from any folder.
+        folders, folder = [{"workingFolder": None, "unsure": True}, *known[1:]], 0
+    unmarked = folder if folders[0].get("unsure") else 0
+    return {**project, "folders": folders, "folder": folder, "unmarkedFolder": unmarked}
+
+
+def _record_working_folders(conn: sqlite3.Connection) -> None:
+    for row in conn.execute("SELECT * FROM chat_projects").fetchall():
+        project = _chat_project_from_row(row)
+        folders, folder = _with_folder(project["folders"], project)
+        if row["working_folders"] is None or folder == len(project["folders"]):
+            conn.execute(
+                "UPDATE chat_projects SET working_folders = ? WHERE id = ? AND working_folders IS ?",
+                (json.dumps(folders), row["id"], row["working_folders"]),
+            )
+
+
+_FOLDER_KEYS = ("workingFolder", "workingFolderIdentity", "workingFolderStableIdentity")
+
+
+def _folder_entry(path: Optional[str], identity: Optional[str], stable: Optional[str]) -> dict:
+    stable = (stable or "").partition("|")[2]
+    return dict(zip(_FOLDER_KEYS, (path or None, identity, stable or None)))
+
+
+def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
+    folder = {key: folder.get(key) for key in _FOLDER_KEYS}
+    path, identity, stable = folder.values()
+    for at, known in enumerate(folders):
+        if known.get("unsure") or known["workingFolder"] != path:
+            continue
+        both = known["workingFolderStableIdentity"], stable
+        if known["workingFolderIdentity"] == identity or all(both) and same_working_folder(*both):
+            return [*folders[:at], folder, *folders[at + 1 :]], at
+    return [*folders, folder], len(folders)
 
 
 def _chat_message_from_row(row: sqlite3.Row) -> dict:
@@ -2686,6 +2921,17 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
 
 class ChatThreadDeletedError(RuntimeError):
     """Raised when a stale writer tries to recreate a deleted thread id."""
+
+
+def chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        _raise_if_chat_thread_deleted(conn, thread_id)
+        return False
+    except ChatThreadDeletedError:
+        return True
+    finally:
+        conn.close()
 
 
 def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> None:
@@ -2733,10 +2979,7 @@ def _coalesce(*values):
 
 
 def chat_thread_upsert_is_noop(thread: dict, stored: dict) -> bool:
-    """True if upsert_chat_thread(thread) would leave ``stored`` (the raw row) exactly as it is.
-
-    Mirrors the ON CONFLICT clause; any doubt answers False, so the caller just writes.
-    """
+    """Mirrors the ON CONFLICT clause; any doubt answers False so the caller writes."""
     new = _chat_thread_upsert_values(thread)
     if not _same_value(new["id"], stored.get("id")):
         return False
@@ -2910,8 +3153,7 @@ def update_chat_thread(
             "fork_title_base = CASE WHEN title = ? THEN fork_title_base ELSE NULL END"
         )
         values.append(patch.get("title"))
-    # Generated title refreshes preserve recency. Moves and (un)archives still stamp it.
-    # The CASE reads the pre-update row.
+    # Generated title refreshes keep recency; the CASE reads the pre-update row.
     edited = [
         (column, value)
         for key, (column, value) in allowed.items()
@@ -3068,6 +3310,26 @@ def get_chat_thread(id: str) -> Optional[dict]:
         conn.close()
 
 
+def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_ids: list[str]) -> bool:
+    """Whether a reply to ``turn_id`` besides ``reply_ids`` exists, deleted ones too.
+    A reply can span messages, each a child of the last."""
+    conn = get_connection()
+    try:
+        found = conn.execute(
+            "WITH RECURSIVE replies(id, parent_id) AS ("
+            " SELECT id, parent_id FROM chat_messages WHERE thread_id = ?1 AND role = 'assistant'"
+            " UNION SELECT message_id, parent_id FROM chat_message_tombstones"
+            " WHERE thread_id = ?1 AND role = 'assistant'),"
+            " answer(id) AS (SELECT id FROM replies WHERE parent_id = ?2"
+            " UNION SELECT replies.id FROM answer JOIN replies ON replies.parent_id = answer.id)"
+            " SELECT 1 FROM answer WHERE id NOT IN (SELECT value FROM json_each(?3)) LIMIT 1",
+            (thread_id, turn_id, json.dumps(reply_ids)),
+        ).fetchone()
+        return found is not None
+    finally:
+        conn.close()
+
+
 def get_chat_thread_with_row(id: str) -> tuple[Optional[dict], Optional[dict]]:
     """get_chat_thread plus the raw stored columns, from one read; (None, None) if absent."""
     conn = get_connection()
@@ -3128,6 +3390,19 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
             END
             """
         )
+    # Either trigger may fire first; a recreated chat counts above its old revisions.
+    conn.execute(
+        f"""
+        CREATE TRIGGER IF NOT EXISTS chat_history_revision_thread_insert_floor
+        AFTER INSERT ON chat_threads
+        BEGIN
+            INSERT INTO chat_history_revisions (scope, revision)
+            SELECT NEW.id, revision FROM chat_history_revisions
+            WHERE scope = '{_CHAT_HISTORY_REVISION_ALL}'
+            ON CONFLICT(scope) DO UPDATE SET revision = max(revision, excluded.revision);
+        END
+        """
+    )
     conn.execute(
         f"""
         CREATE TRIGGER IF NOT EXISTS chat_history_revision_thread_delete
@@ -3144,6 +3419,7 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
         for column in (
             "name",
             "instructions",
+            "instructions_file",
             "mcp_server_ids",
             "skill_choices",
             "folder_skills",
@@ -3176,8 +3452,7 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
         for name, sql in wanted.items()
     ):
         return
-    # Replaced, not created if missing, so an older column list goes; in one transaction like
-    # the inventory trigger, so an interrupted replace keeps the old ones.
+    # Replaced in one transaction, so an interrupted replace keeps the old triggers.
     if conn.in_transaction:
         conn.commit()
     conn.execute("BEGIN IMMEDIATE")
@@ -3293,6 +3568,11 @@ SIDEBAR_ROWS_MAX_LIMIT = 200
 
 _SIDEBAR_ROW_ID_SQL = "COALESCE(NULLIF(pair_id, ''), id)"
 _SIDEBAR_ACTIVITY_SQL = "COALESCE(updated_at, created_at)"
+# Every thread of the row ids in a JSON list, found by index. Takes the list twice.
+_SIDEBAR_ROW_THREADS_SQL = (
+    "(pair_id IN (SELECT value FROM json_each(?))"
+    " OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?))))"
+)
 
 
 class SidebarCursorError(ValueError):
@@ -3337,39 +3617,56 @@ def list_chat_sidebar_rows(
     sleeping: bool = False,
     now_ms: int | None = None,
 ) -> dict:
-    """One page of sidebar rows, grouped (before the limit) and ordered as the frontend's groupThreads
-    does. `updated` pages by keyset; `manual` follows applyManualOrder and pages by offset."""
     position = decode_sidebar_cursor(cursor, sort) if cursor else None
+
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    asleep_sql = "(sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?)"
 
     filters: list[str] = []
     filter_values: list[object] = []
+    # The only rows a listing by id, project or sleep can hold, so it does not group every chat.
+    # Whole rows: a pair takes its title and project from its newest pane.
+    held: list[tuple[str, list[object]]] = []
     if include_ids is not None:
-        # a row id, or any member thread id: a running compare pane names its pair by its own id. Only a
-        # pane on this side of the archive filter counts, as the full list filters panes before matching
-        filters.append(
-            "(rows.row_id IN (SELECT value FROM json_each(?)) OR rows.row_id IN ("
-            f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
-            " AND (COALESCE(archived, 0) <> 0) = ?))"
+        # Matches row or member ids; only panes on this side of the archive filter count.
+        held.append(
+            (
+                "SELECT value AS row_id FROM json_each(?) UNION "
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} FROM chat_threads WHERE id IN (SELECT value FROM json_each(?))"
+                " AND (COALESCE(archived, 0) <> 0) = ?",
+                [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0],
+            )
         )
-        filter_values += [json.dumps(include_ids), json.dumps(include_ids), 1 if archived else 0]
     if exclude_ids:
         filters.append("rows.row_id NOT IN (SELECT value FROM json_each(?))")
         filter_values.append(json.dumps(exclude_ids))
     if project_id is not None:
+        held.append(
+            (
+                f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE project_id = ?",
+                [project_id],
+            )
+        )
         filters.append("rows.project_id = ?")
         filter_values.append(project_id)
     if unfiled_only:
         filters.append("rows.project_id IS NULL")
-    # Asleep is decided here, at read time: nothing has to be running when a chat's time comes.
-    # Archived lists show every archived chat.
+    # Sleep is decided at read time; archived lists show every archived chat.
     if not archived:
+        if sleeping:
+            held.append(
+                (
+                    f"SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id FROM chat_threads WHERE {asleep_sql}",
+                    [now_ms],
+                )
+            )
         filters.append("rows.asleep = ?")
         filter_values.append(1 if sleeping else 0)
-    if now_ms is None:
-        now_ms = int(time.time() * 1000)
 
     # Last occurrence wins, as `new Map(order.map((id, i) => [id, i]))` does.
     ranks_json = json.dumps(manual_order or []) if sort == "manual" else "[]"
+    held_sql = f" AND {_SIDEBAR_ROW_THREADS_SQL}" * len(held)
     base = f"""
         WITH members AS (
             SELECT {_SIDEBAR_ROW_ID_SQL} AS row_id,
@@ -3381,8 +3678,7 @@ def list_chat_sidebar_rows(
                    NULLIF(modified_at, 0) AS modified_at,
                    CASE WHEN COALESCE(forked_from_thread_id, '') <> '' THEN 1 ELSE 0 END AS is_fork,
                    CASE WHEN COALESCE(scheduled_task_id, '') <> '' THEN 1 ELSE 0 END AS is_scheduled,
-                   CASE WHEN sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?
-                        THEN 1 ELSE 0 END AS asleep,
+                   CASE WHEN {asleep_sql} THEN 1 ELSE 0 END AS asleep,
                    sleep_until,
                    sleep_event,
                    rowid AS member_rowid,
@@ -3391,7 +3687,7 @@ def list_chat_sidebar_rows(
                        ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                    ) AS member_rank
             FROM chat_threads
-            WHERE (COALESCE(archived, 0) <> 0) = ?
+            WHERE (COALESCE(archived, 0) <> 0) = ?{held_sql}
         ),
         rows AS (
             SELECT row_id,
@@ -3428,14 +3724,12 @@ def list_chat_sidebar_rows(
             {"WHERE " + " AND ".join(filters) if filters else ""}
         )
     """
-    base_values: list[object] = [now_ms, 1 if archived else 0, ranks_json, *filter_values]
-
-    page_values = list(base_values)
+    page_values: list[object] = []
     if sort == "updated":
         where = ""
         if position is not None:
             where = "WHERE (updated_at, lead_created_at, -lead_rowid) < (?, ?, ?)"
-            page_values += [position["u"], position["c"], -position["r"]]
+            page_values = [position["u"], position["c"], -position["r"]]
         page_sql = (
             f"{base} SELECT * FROM (SELECT *, COUNT(*) OVER () AS total FROM eligible) {where} "
             "ORDER BY updated_at DESC, lead_created_at DESC, lead_rowid ASC LIMIT ?"
@@ -3448,12 +3742,19 @@ def list_chat_sidebar_rows(
             "ORDER BY manual_rank IS NOT NULL, manual_rank ASC, updated_at DESC, lead_created_at DESC, lead_rowid ASC "
             "LIMIT ? OFFSET ?"
         )
-        page_values += [limit + 1, offset]
+        page_values = [limit + 1, offset]
 
     conn = get_connection()
     try:
         conn.execute("BEGIN")
-        page = conn.execute(page_sql, page_values).fetchall()
+        held_values: list[object] = []
+        for sql, values in held:
+            row_ids = json.dumps(
+                [row["row_id"] for row in conn.execute(sql, values) if row["row_id"]]
+            )
+            held_values += [row_ids, row_ids]
+        base_values = [now_ms, 1 if archived else 0, *held_values, ranks_json, *filter_values]
+        page = conn.execute(page_sql, [*base_values, *page_values]).fetchall()
         if page:
             total = page[0]["total"]
         else:
@@ -3467,11 +3768,7 @@ def list_chat_sidebar_rows(
                 f"""
                 SELECT id, {_SIDEBAR_ROW_ID_SQL} AS row_id, NULLIF(model_id, '') AS model_id, title
                 FROM chat_threads
-                WHERE (COALESCE(archived, 0) <> 0) = ?
-                  AND (
-                      pair_id IN (SELECT value FROM json_each(?))
-                      OR (COALESCE(pair_id, '') = '' AND id IN (SELECT value FROM json_each(?)))
-                  )
+                WHERE (COALESCE(archived, 0) <> 0) = ? AND {_SIDEBAR_ROW_THREADS_SQL}
                 ORDER BY {_SIDEBAR_ACTIVITY_SQL} DESC, created_at DESC, rowid ASC
                 """,
                 (1 if archived else 0, row_ids, row_ids),
@@ -3574,17 +3871,47 @@ def build_chat_history_export(
         message_rows = conn.execute(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
+        clones = sources = {}
+        if any(
+            row["forked_from_thread_id"] or row["fork_boundary_message_id"] for row in thread_rows
+        ):
+            from storage.profile_stats_db import _fork_clones, _fork_origin, _restored_source
+            clones, sources = _fork_clones(conn)
+            for mid, raw in conn.execute(
+                """SELECT id, metadata_json FROM chat_messages WHERE instr(metadata_json, '"usageSourceId"') > 0"""
+            ):
+                if mid not in clones and (original := _restored_source(conn, raw, clones)):
+                    sources.setdefault(mid, original)
         conn.commit()
+        messages = [_chat_message_from_row(row) for row in message_rows]
+        if clones or sources:
+            for message in messages:
+                source = message["id"]
+                if source not in clones and source not in sources:
+                    continue
+                source = _fork_origin(source, clones)
+                metadata = message.get("metadata") or {}
+                metadata["usageSourceId"] = sources.get(source, source)
+                message["metadata"] = metadata
         return (
             [_chat_project_from_row(row) for row in project_rows],
             [_chat_thread_from_row(row) for row in thread_rows],
-            [_chat_message_from_row(row) for row in message_rows],
+            messages,
         )
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def _archive_chat_usage(
+    conn: sqlite3.Connection,
+    thread_ids: set[str],
+    pruned: Optional[set[str]] = None,
+) -> None:
+    from storage.profile_stats_db import archive_chat_usage
+    archive_chat_usage(conn, thread_ids, pruned)
 
 
 def _reparent_surviving_forks(conn: sqlite3.Connection, deleted_ids: set[str]) -> None:
@@ -3724,6 +4051,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     thread_ids = set(ids)
     active_research_run_ids = _active_research_run_ids(conn, thread_ids)
     active_chat_run_ids = _active_chat_generation_run_ids(conn, thread_ids)
+    _archive_chat_usage(conn, thread_ids)
     _reparent_surviving_forks(conn, thread_ids)
     # Tombstone even without a row, so a late POST with the same id cannot recreate the thread.
     _tombstone_chat_threads(conn, thread_ids)
@@ -3736,12 +4064,25 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
     return active_research_run_ids, active_chat_run_ids
 
 
-def delete_chat_threads_with_active_runs(ids: list[str]) -> tuple[list[str], list[str]]:
+class ChatNotArchivedError(RuntimeError):
+    """An archived-only delete was refused; nothing was deleted."""
+
+
+def delete_chat_threads_with_active_runs(
+    ids: list[str], *, archived_only: bool = False
+) -> tuple[list[str], list[str]]:
     if not ids:
         return [], []
     conn = get_connection(_CONTENDED_BUSY_TIMEOUT_SECONDS)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        if archived_only and any(
+            conn.execute(
+                "SELECT 1 FROM chat_threads WHERE id = ? AND COALESCE(archived, 0) = 0", (id,)
+            ).fetchone()
+            for id in ids
+        ):
+            raise ChatNotArchivedError("This chat was taken out of the archive, so it was kept.")
         active = delete_chat_threads_in(conn, ids)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         conn.commit()
@@ -3889,6 +4230,7 @@ def clear_chat_history_with_replay_status(
         active_chat_runs = _active_chat_generation_run_ids(conn)
         # Fence pending frontend writes and legacy-only ids in the same transaction as the clear.
         _tombstone_chat_threads(conn, sorted(set(additional_thread_ids) | set(removed)))
+        _archive_chat_usage(conn, set(removed))
         conn.execute("DELETE FROM chat_attachment_tombstones")
         conn.execute("DELETE FROM chat_threads")
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
@@ -3908,6 +4250,7 @@ def clear_chat_history_with_replay_status(
                 ),
             )
         conn.commit()
+        db_repair.remove_damaged_copies(studio_db_path())
         if include_chat_generation_runs:
             return removed, active_runs, active_chat_runs, False
         return removed, active_runs, False
@@ -3932,7 +4275,7 @@ _RECLAIM_ACTIVE_WORK_SQL = """
 """
 
 
-def reclaim_free_space() -> None:
+def reclaim_free_space(max_rewrite_bytes: Optional[int] = None) -> None:
     try:
         conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
         try:
@@ -3951,6 +4294,7 @@ def reclaim_free_space() -> None:
                 # A full rewrite holds the writer lock past a live run's busy timeout.
                 if (
                     free * 4 < pages
+                    or (max_rewrite_bytes is not None and live_bytes > max_rewrite_bytes)
                     or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
                     or conn.execute(_RECLAIM_ACTIVE_WORK_SQL).fetchone()
                 ):
@@ -4009,9 +4353,9 @@ def upsert_chat_project(
 ) -> dict:
     existing = get_chat_project(project["id"])
     root_path = existing.get("rootPath") if existing else None
-    # Reimports update database metadata even when the recorded workspace is offline.
-    # Callers that need its files validate availability with ensure_chat_project_workspace.
+    # Reimports update metadata even if the workspace is offline; file users call ensure_chat_project_workspace.
     root_path = root_path or _create_default_project_workspace(project)
+    path = folder_identity = stable_identity = None
     if working_folder is not None:
         path, identity = working_folder
         folder_identity, stable_identity = _working_folder_identities(path, identity)
@@ -4029,9 +4373,9 @@ def upsert_chat_project(
         conn.execute(
             """
             INSERT INTO chat_projects
-                (id, name, instructions, mcp_server_ids, skill_choices, root_path, memory_mode,
-                 archived, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, name, instructions, instructions_file, mcp_server_ids, skill_choices, root_path, memory_mode,
+                 archived, created_at, updated_at, working_folders)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 instructions = excluded.instructions,
@@ -4044,6 +4388,7 @@ def upsert_chat_project(
                 project["id"],
                 project["name"],
                 project.get("instructions") or "",
+                project.get("instructionsFile") or None,
                 json.dumps(project.get("mcpServerIds")),
                 json.dumps(project.get("skillChoices") or {}),
                 root_path,
@@ -4052,6 +4397,7 @@ def upsert_chat_project(
                 1 if project.get("archived") else 0,
                 int(project["createdAt"]),
                 int(project["updatedAt"]),
+                json.dumps([_folder_entry(path, folder_identity, stable_identity)]),
             ),
         )
         if working_folder is not None:
@@ -4072,6 +4418,7 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     allowed = {
         "name": ("name", patch.get("name")),
         "instructions": ("instructions", patch.get("instructions")),
+        "instructionsFile": ("instructions_file", patch.get("instructionsFile")),
         "mcpServerIds": ("mcp_server_ids", json.dumps(patch.get("mcpServerIds"))),
         # Merged in the database, where null drops a name, so two clients cannot undo each other.
         "skillChoices": ("skill_choices", json.dumps(patch.get("skillChoices") or {})),
@@ -4100,12 +4447,20 @@ def update_chat_project(id: str, patch: dict) -> Optional[dict]:
     if not assignments:
         return get_chat_project(id)
 
+    where = "id = ?"
+    values.append(id)
+    if "instructionsFile" in patch:
+        where += " AND working_folder IS ?"
+        values.append(patch.get("instructionsFileFor"))
     conn = get_connection()
     try:
-        conn.execute(
-            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE id = ?",
-            (*values, id),
+        result = conn.execute(
+            f"UPDATE chat_projects SET {', '.join(assignments)} WHERE {where}", values
         )
+        if not result.rowcount and "instructionsFile" in patch:
+            raise ProjectWorkingFolderConflictError(
+                "The project folder changed. Choose the file again."
+            )
         conn.commit()
         row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
         return _chat_project_from_row(row) if row is not None else None
@@ -4126,17 +4481,30 @@ def set_chat_project_working_folder(
     same_folder = path if project_working_folder_status(get_chat_project(id)) == "ok" else None
     conn = get_connection()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (id,)).fetchone()
+        folders: list[dict] = []
+        if row is not None:
+            left = _chat_project_from_row(row)
+            folders = left["folders"]
+            for folder in (left, _folder_entry(path, folder_identity, stable_identity)):
+                folders, _ = _with_folder(folders, folder)
         conn.execute(
             "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
             "working_folder_stable_identity = ?, updated_at = ?, "
-            "folder_skills = (folder_skills AND working_folder IS ?) "
+            "instructions_file = CASE WHEN working_folder IS ? AND working_folder IS ? "
+            "THEN instructions_file END, "
+            "folder_skills = (folder_skills AND working_folder IS ?), working_folders = ? "
             "WHERE id = ?",
             (
                 path or None,
                 folder_identity,
                 stable_identity,
                 int(time.time() * 1000),
+                path,
                 same_folder,
+                same_folder,
+                json.dumps(folders),
                 id,
             ),
         )
@@ -4258,11 +4626,13 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     if available_project_working_folder(project):
         return project
     root_path = project.get("rootPath")
-    root_path = (
+    if root_path:
         _existing_project_workspace(root_path)
-        if root_path
-        else _create_default_project_workspace(project)
-    )
+    else:
+        try:
+            root_path = _create_default_project_workspace(project)
+        except ProjectWorkspaceError as exc:
+            raise ProjectWorkspaceNotCreatedError(exc.path, exc) from exc
     # A concurrent delete can drop the row before mkdir; recheck. Only delete decides file removal.
     project = get_chat_project(id)
     if project is None:
@@ -4379,6 +4749,7 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
             else []
         )
         active_chat_runs = _active_chat_generation_run_ids(conn, thread_ids)
+        _archive_chat_usage(conn, thread_ids)
         _reparent_surviving_forks(conn, thread_ids)
         # Tombstone this membership so a late writer cannot recreate a member.
         _tombstone_chat_threads(conn, thread_ids)
@@ -4402,13 +4773,6 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
         conn.close()
 
 
-def delete_chat_project_with_active_research_runs(id: str) -> tuple[Optional[dict], list[str]]:
-    project = delete_chat_project(id, delete_files = False)
-    if project is None:
-        return None, []
-    return project, list(project.get("activeResearchRunIds") or [])
-
-
 class ChatMessageConflictError(RuntimeError):
     """Raised when a chat message id already belongs to another thread."""
 
@@ -4427,7 +4791,7 @@ class CorruptSettingsError(RuntimeError):
 
 def _parse_chat_setting_json(key: str, value_json: str) -> tuple[bool, Any]:
     try:
-        return True, json.loads(value_json)
+        return True, load_json(value_json)
     except (json.JSONDecodeError, TypeError) as exc:
         logger.warning(
             "Corrupt chat_settings JSON; quarantining key=%s error=%s",
@@ -4526,8 +4890,7 @@ def _bump_chat_thread_updated_at(
 
 
 def _recompute_chat_thread_updated_at(conn: sqlite3.Connection, thread_id: str) -> None:
-    """Set updated_at from the remaining messages, floored at created_at. Unlike the ratchet-only bump,
-    this can lower updated_at -- needed after pruning, which may delete the thread's newest message."""
+    """Unlike the ratchet-only bump, this can lower updated_at, as pruning needs."""
     conn.execute(
         """
         UPDATE chat_threads
@@ -4681,11 +5044,11 @@ def _research_message_would_change(
 
     # created_at compared too, or a re-upsert could reorder the research prompt/response pair.
     return (
-        canon(message.get("content", [])) != canon(json.loads(row["content_json"] or "[]"))
+        canon(message.get("content", [])) != canon(load_json(row["content_json"] or "[]"))
         or canon(message.get("metadata"))
-        != canon(json.loads(row["metadata_json"]) if row["metadata_json"] else None)
+        != canon(load_json(row["metadata_json"]) if row["metadata_json"] else None)
         or canon(message.get("attachments"))
-        != canon(json.loads(row["attachments_json"]) if row["attachments_json"] else None)
+        != canon(load_json(row["attachments_json"]) if row["attachments_json"] else None)
         or parent_changed
         or str(message.get("role")) != str(row["role"])
         or int(message.get("createdAt", row["created_at"])) != int(row["created_at"])
@@ -4700,7 +5063,7 @@ _GENERATION_STATUS_RANK = {"queued": 0, "running": 1, "cancelling": 2}
 def _equals_stored_json(value, stored_json: str) -> bool:
     # Writers store default json.dumps, so equal strings mean equal values; else compare key-order-blind.
     return json.dumps(value) == stored_json or json.dumps(value, sort_keys = True) == json.dumps(
-        json.loads(stored_json), sort_keys = True
+        load_json(stored_json), sort_keys = True
     )
 
 
@@ -4731,7 +5094,7 @@ def _safe_generation_assistant_update(
         return False
 
     incoming = message.get("metadata")
-    stored = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    stored = load_json(row["metadata_json"]) if row["metadata_json"] else {}
     if not isinstance(incoming, dict) or not isinstance(stored, dict):
         return False
     if incoming.get("serverManaged") is not True:
@@ -4910,8 +5273,7 @@ def _detach_terminal_generation_for_edit(
     run_id = stored_metadata.get("generationRunId") if isinstance(stored_metadata, dict) else None
     if not isinstance(run_id, str):
         return False
-    # Bind by the stamped run id, not createdAt: create_run stamps its own created_at, so a tab's
-    # own Date cannot match (issue 15004); the run row is the authority
+    # Bind by stamped run id: create_run's created_at differs from the tab's (issue 15004).
     row = conn.execute(
         """SELECT id AS run_id, status AS run_status
            FROM chat_generation_runs
@@ -4921,8 +5283,7 @@ def _detach_terminal_generation_for_edit(
     if row is None or str(row["run_status"]) not in _GENERATION_TERMINAL_STATUSES:
         return False
     incoming_metadata = message.get("metadata")
-    # Not generationSettled: a settle whose `incomplete` disagrees with the producer's is refused,
-    # so a finished reply would never become editable (#13938). The run status above decides.
+    # Not generationSettled: it is refused if `incomplete` differs from the producer's (#13938); run status decides.
     if (
         stored_metadata.get("serverManaged") is not True
         or isinstance(incoming_metadata, dict)
@@ -4932,7 +5293,7 @@ def _detach_terminal_generation_for_edit(
     ):
         return False
     stored_attachments = (
-        json.loads(stored["attachments_json"]) if stored["attachments_json"] else None
+        load_json(stored["attachments_json"]) if stored["attachments_json"] else None
     )
     if json.dumps(message.get("attachments"), sort_keys = True) != json.dumps(
         stored_attachments, sort_keys = True
@@ -5156,10 +5517,14 @@ def _chat_attachment_inventory_entries(
     return entries
 
 
-def count_chat_message_attachments(
-    attachments_json: Optional[str], content_json: Optional[str]
-) -> int:
-    return len(_chat_attachment_inventory_entries(attachments_json, content_json))
+def chat_attachment_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Attachments per message id, from the inventory: counting them anew hashes every stored picture."""
+    _ensure_chat_attachment_inventory_current(conn)
+    return dict(
+        conn.execute(
+            "SELECT message_id, COUNT(*) FROM chat_attachment_inventory GROUP BY message_id"
+        ).fetchall()
+    )
 
 
 def _replace_chat_attachment_inventory(
@@ -5320,6 +5685,11 @@ def _ensure_chat_attachment_inventory_current(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _flush_shown_text(messages: Iterable[dict]) -> None:
+    from storage.chat_generation_runs_db import flush_shown_text
+    flush_shown_text(messages)
+
+
 def upsert_chat_message(
     message: dict,
     *,
@@ -5328,6 +5698,8 @@ def upsert_chat_message(
     expected_research_run_id: str | None = None,
     expected_research_attempt: int | None = None,
 ) -> dict | None:
+    _flush_shown_text([message])
+    message = _whole_data(message)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5593,6 +5965,8 @@ def sync_chat_messages(
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
     """The thread's rows after the write, or None with return_rows=False (skips re-reading them)."""
+    _flush_shown_text(messages)
+    messages = _whole_data(messages)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5729,6 +6103,18 @@ def sync_chat_messages(
             if pruned
             else {}
         )
+        # Before the upsert reparents survivors: old forks find their originals by ancestry.
+        if pruned and explicitly_deleted_ids:
+            _archive_chat_usage(conn, {thread_id}, pruned)
+        elif (
+            pruned
+            and conn.execute(
+                "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                (thread_id,),
+            ).fetchone()
+        ):
+            from storage.profile_stats_db import _fork_clones
+            _fork_clones(conn, {thread_id}, pruned)
         conn.executemany(
             """
             INSERT INTO chat_messages
@@ -5821,8 +6207,6 @@ _NO_RESEAT = object()
 
 
 def _fork_boundary_reseat(conn, thread_id: str, pruned: set):
-    """Moves a fork's divider to the last surviving inherited message, or off; _NO_RESEAT leaves it
-    alone."""
     if not pruned:
         return _NO_RESEAT
     row = conn.execute(
@@ -5914,9 +6298,12 @@ def _detach_research_message_json(
             for part in content
         ]
     if isinstance(metadata, dict):
+        stopped = metadata.get("researchStatus") == "cancelled" and not content
         metadata = {
             key: value for key, value in metadata.items() if key not in _SERVER_MANAGED_LINK_KEYS
         }
+        if stopped:
+            metadata["incomplete"] = {"reason": "cancelled"}
         custom = metadata.get("custom")
         if isinstance(custom, dict):
             metadata["custom"] = {
@@ -5989,10 +6376,7 @@ def fork_chat_thread(
     created_at: int,
     id_factory,
 ) -> Optional[dict]:
-    """Clones the thread and ancestor messages in one transaction, resetting both code-exec
-    container ids."""
     from storage.research_runs_db import ACTIVE_STATUSES as active_research_statuses
-
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -6050,8 +6434,7 @@ def fork_chat_thread(
             title, base = _DEFAULT_CHAT_TITLE, None
         else:
             title = _next_fork_title(conn, base)
-        # Divider anchor: last rendered inherited message (system rows don't render); copies get
-        # fresh ids.
+        # Divider anchor is the last rendered inherited message; system rows don't render.
         boundary_row = next(
             (row for row in reversed(ancestry) if row["role"] in _RENDERED_MESSAGE_ROLES), None
         )
@@ -6107,8 +6490,12 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
-        # A character chat's fork keeps its cast and scene, or its hidden turns would reach the
-        # model as plain text with no cards.
+        conn.executemany(
+            """INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id)
+               VALUES (?1, COALESCE((SELECT usage_id FROM chat_usage_links WHERE message_id = ?2), ?2))""",
+            ((copy, original) for original, copy in id_map.items()),
+        )
+        # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(
             "INSERT INTO chat_cast (thread_id, character_id, position, muted)"
             " SELECT ?, character_id, position, muted FROM chat_cast WHERE thread_id = ?",
@@ -6121,8 +6508,9 @@ def fork_chat_thread(
         )
         conn.execute(
             "INSERT INTO chat_thread_summaries "
-            "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at) "
-            "SELECT ?, covered_digest, covered_messages, summary, model, manual, created_at "
+            "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at, "
+            "provider_state) SELECT ?, covered_digest, covered_messages, summary, model, manual, "
+            "created_at, provider_state "
             "FROM chat_thread_summaries WHERE thread_id = ?",
             (new_thread_id, source_thread_id),
         )
@@ -6131,6 +6519,15 @@ def fork_chat_thread(
             "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
             ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
         )
+        # The same remembered facts keep the shared prefix of the fork in the prompt cache.
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'learned_memory_snapshots'"
+        ).fetchone():
+            conn.execute(
+                "INSERT OR REPLACE INTO learned_memory_snapshots (thread_id, snapshot) "
+                "SELECT ?, snapshot FROM learned_memory_snapshots WHERE thread_id = ?",
+                (new_thread_id, source_thread_id),
+            )
         for row in ancestry:
             _replace_chat_attachment_inventory(
                 conn,
@@ -6240,12 +6637,20 @@ def list_chat_thread_summaries(thread_id: str) -> list[dict]:
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT covered_digest, covered_messages, summary, model, manual, created_at "
-            "FROM chat_thread_summaries WHERE thread_id = ? "
+            "SELECT covered_digest, covered_messages, summary, model, manual, created_at, "
+            "provider_state FROM chat_thread_summaries WHERE thread_id = ? "
             "ORDER BY covered_messages DESC, created_at DESC",
             (thread_id,),
         ).fetchall()
-        return [dict(row) for row in rows]
+        return [
+            {
+                **dict(row),
+                "provider_state": json.loads(row["provider_state"])
+                if row["provider_state"]
+                else None,
+            }
+            for row in rows
+        ]
     finally:
         conn.close()
 
@@ -6258,6 +6663,7 @@ def save_chat_thread_summary(
     summary: str,
     model: Optional[str] = None,
     manual: bool = False,
+    provider_state: Optional[dict] = None,
 ) -> bool:
     """False when the thread is not saved (a temporary chat): the caller keeps its in-memory copy."""
     conn = get_connection()
@@ -6265,8 +6671,8 @@ def save_chat_thread_summary(
         try:
             conn.execute(
                 "INSERT OR REPLACE INTO chat_thread_summaries "
-                "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at, "
+                "provider_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread_id,
                     covered_digest,
@@ -6275,6 +6681,7 @@ def save_chat_thread_summary(
                     model,
                     1 if manual else 0,
                     int(time.time() * 1000),
+                    json.dumps(provider_state) if provider_state else None,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -6287,6 +6694,21 @@ def save_chat_thread_summary(
         )
         conn.commit()
         return True
+    finally:
+        conn.close()
+
+
+def clear_chat_thread_provider_state(thread_id: str) -> None:
+    conn = get_connection()
+    try:
+        conn.execute(
+            "DELETE FROM chat_thread_summaries WHERE thread_id = ? AND summary = ''", (thread_id,)
+        )
+        conn.execute(
+            "UPDATE chat_thread_summaries SET provider_state = NULL WHERE thread_id = ?",
+            (thread_id,),
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -6337,6 +6759,141 @@ def list_chat_messages(thread_id: str) -> list[dict]:
         conn.close()
 
 
+_MESSAGE_COLUMNS = (
+    "parent_id",
+    "role",
+    "created_at",
+    "content_json",
+    "attachments_json",
+    "metadata_json",
+)
+
+
+def _message_digest(row: sqlite3.Row) -> str:
+    """Changes with anything _chat_message_from_row returns."""
+    digest = hashlib.blake2b(digest_size = 12)
+    for column in _MESSAGE_COLUMNS:
+        value = row[column]
+        text = b"" if value is None else str(value).encode("utf-8", "surrogatepass")
+        digest.update(b"%d:" % (-1 if value is None else len(text)))
+        digest.update(text)
+    return digest.hexdigest()
+
+
+def _message_bytes(row: sqlite3.Row) -> int:
+    return sum(len(row[column] or "") for column in row.keys() if column.endswith("_json"))
+
+
+def _message_rows_after(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    after: Optional[str],
+    columns: str = "*",
+) -> Iterator[sqlite3.Row]:
+    where, values = "thread_id = ?", [thread_id]
+    if after is not None:
+        last = conn.execute(
+            "SELECT created_at FROM chat_messages WHERE thread_id = ? AND id = ?",
+            (thread_id, after),
+        ).fetchone()
+        if last is None:
+            return
+        where += " AND (created_at, id) > (?, ?)"
+        values += [last[0], after]
+    yield from conn.execute(
+        f"SELECT {columns} FROM chat_messages WHERE {where} ORDER BY created_at ASC, id ASC", values
+    )
+
+
+class ChatMessagesPage(NamedTuple):
+    messages: list[dict]
+    digests: list[str]
+    more: bool
+    revision: int
+    ids: list[str] = []
+
+
+def _chat_revision(conn: sqlite3.Connection, thread_id: str) -> int:
+    row = conn.execute(
+        "SELECT revision FROM chat_history_revisions WHERE scope = ?", (thread_id,)
+    ).fetchone()
+    return row[0] if row else 0
+
+
+class StoredJson(str):
+    """Valid JSON as it is stored: decoding and writing it again costs most of the time of a long chat."""
+
+
+def _chat_message_with_json_content(row: sqlite3.Row) -> dict:
+    text = row["content_json"]
+    # Mostly \u escapes (Chinese): up to twice as long as the text itself.
+    start = text[:20_000]
+    if not row["content_valid"] or start.count("\\u") > len(start) // 20:
+        return _chat_message_from_row(row)
+    message = _chat_message_from_row({**dict(row), "content_json": None})
+    return {**message, "content": StoredJson(text)}
+
+
+def list_chat_messages_page(
+    thread_id: str, after: Optional[str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        # A deleted `after` ends the pages early; the delete also moved the revision.
+        for key in _message_rows_after(conn, thread_id, after, "rowid"):
+            if size >= max_bytes:
+                return ChatMessagesPage(messages, digests, True, revision)
+            # A cursor over whole rows would also load the first one of the next page.
+            row = conn.execute(
+                "SELECT *, json_valid(content_json) AS content_valid FROM chat_messages WHERE rowid = ?",
+                (key[0],),
+            ).fetchone()
+            size += _message_bytes(row)
+            messages.append(_chat_message_with_json_content(row))
+            digests.append(_message_digest(row))
+        return ChatMessagesPage(messages, digests, False, revision)
+    finally:
+        conn.close()
+
+
+def list_chat_messages_changed(
+    thread_id: str, known: Mapping[str, str], max_bytes: int
+) -> ChatMessagesPage:
+    conn = get_connection()
+    try:
+        ids: list[str] = []
+        messages: list[dict] = []
+        digests: list[str] = []
+        size = 0
+        more = False
+        conn.execute("BEGIN")
+        revision = _chat_revision(conn, thread_id)
+        for row in conn.execute(
+            "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at ASC, id ASC",
+            (thread_id,),
+        ):
+            ids.append(row["id"])
+            if more:
+                continue
+            digest = _message_digest(row)
+            if known.get(row["id"]) == digest:
+                continue
+            size += _message_bytes(row)
+            if messages and size > max_bytes:
+                more = True
+                continue
+            messages.append(_chat_message_from_row(row))
+            digests.append(digest)
+        return ChatMessagesPage(messages, digests, more, revision, ids)
+    finally:
+        conn.close()
+
+
 def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
     conn = get_connection()
     try:
@@ -6348,6 +6905,54 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
             (thread_id, message_id),
         ).fetchone()
         return _chat_message_from_row(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> bool:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT 1 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+            WHERE t.project_id = ? AND t.id <> ? AND instr(m.attachments_json, ?) LIMIT 1
+            """,
+            (project_id, thread_id, sha256),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
+def chat_message_thread_id(message_id: str) -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT thread_id FROM chat_messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        return row["thread_id"] if row is not None else None
+    finally:
+        conn.close()
+
+
+def chat_attachment_files(session_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """Session ids are a chat's id or `project-<id>`; None means every chat."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        rows = conn.execute(
+            """
+            WITH sessions AS (SELECT value FROM json_each(?1))
+            SELECT DISTINCT i.original_sha256, i.name
+            FROM chat_attachment_inventory i
+            JOIN chat_messages m ON m.id = i.message_id
+            JOIN chat_threads t ON t.id = m.thread_id
+            WHERE i.original_sha256 IS NOT NULL
+              AND (?1 IS NULL OR t.id IN sessions OR 'project-' || t.project_id IN sessions)
+            """,
+            (None if session_ids is None else json.dumps(list(session_ids)),),
+        ).fetchall()
+        return {(row[0], row[1]) for row in rows}
     finally:
         conn.close()
 
@@ -6482,14 +7087,8 @@ def _content_part_attachments(content_json: Optional[str]) -> list[dict]:
     return out
 
 
-def list_chat_attachments_page(
-    limit: int = 50, offset: int = 0
-) -> tuple[list[dict], Optional[int]]:
-    if not 1 <= limit <= 100:
-        raise ValueError("limit must be between 1 and 100")
-    if offset < 0:
-        raise ValueError("offset must be non-negative")
-
+def list_chat_attachments(limit: int = -1, offset: int = 0) -> list[dict]:
+    """The normalized inventory, newest first; SQLite reads a negative limit as no limit."""
     conn = get_connection()
     try:
         _ensure_chat_attachment_inventory_current(conn)
@@ -6504,15 +7103,13 @@ def list_chat_attachments_page(
             ORDER BY m.created_at DESC, m.id ASC, i.attachment_id ASC
             LIMIT ? OFFSET ?
             """,
-            (limit + 1, offset),
+            (limit, offset),
         ).fetchall()
     finally:
         conn.close()
 
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
     originals = chat_originals.originals_dir()
-    attachments = [
+    return [
         {
             "id": row["attachment_id"],
             "messageId": row["message_id"],
@@ -6529,9 +7126,20 @@ def list_chat_attachments_page(
             and (originals / row["original_sha256"]).is_file(),
             "createdAt": row["created_at"],
         }
-        for row in page_rows
+        for row in rows
     ]
-    return attachments, offset + limit if has_more else None
+
+
+def list_chat_attachments_page(
+    limit: int = 50, offset: int = 0
+) -> tuple[list[dict], Optional[int]]:
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if offset < 0:
+        raise ValueError("offset must be non-negative")
+
+    attachments = list_chat_attachments(limit + 1, offset)
+    return attachments[:limit], offset + limit if len(attachments) > limit else None
 
 
 def referenced_chat_original_hashes() -> set[str]:
@@ -6550,8 +7158,7 @@ def referenced_chat_original_hashes() -> set[str]:
 
 @contextmanager
 def chat_original_unreferenced(sha256: str) -> Iterator[bool]:
-    """Whether no attachment references ``sha256``, with the write lock held until the block
-    ends: a message that would reference it waits, so it cannot do so while the file is removed."""
+    """Holds the write lock until exit, so no message can reference the file during removal."""
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -6566,18 +7173,6 @@ def chat_original_unreferenced(sha256: str) -> Iterator[bool]:
         raise
     finally:
         conn.close()
-
-
-def list_chat_attachments() -> list[dict]:
-    """Compatibility helper returning the full normalized inventory."""
-    attachments: list[dict] = []
-    offset = 0
-    while True:
-        page, next_offset = list_chat_attachments_page(limit = 100, offset = offset)
-        attachments.extend(page)
-        if next_offset is None:
-            return attachments
-        offset = next_offset
 
 
 def get_chat_attachment(message_id: str, attachment_id: str) -> Optional[dict]:
@@ -6633,96 +7228,262 @@ def _record_chat_attachment_tombstone(
     )
 
 
+def _attachment_hashes(attachments_json: Optional[str]) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    attachments = _json_loads(attachments_json, None)
+    for attachment in attachments if isinstance(attachments, list) else []:
+        if isinstance(attachment, dict):
+            content = json.dumps(attachment.get("content"), sort_keys = True)
+            hashes.setdefault(
+                str(attachment.get("id") or ""), hashlib.sha256(content.encode()).hexdigest()
+            )
+    return hashes
+
+
+_COMPARE_SEND_WINDOW_MS = 2000
+
+
+def _same_question_groups(
+    conn: sqlite3.Connection,
+    rows: list,
+    parents: dict[str, dict[str, str | None]],
+    questions: set[str],
+) -> list[list]:
+    for thread_id in {row["thread_id"] for row in rows} - parents.keys():
+        messages = conn.execute(
+            f"SELECT id, parent_id, role FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
+            (thread_id,),
+        ).fetchall()
+        parents[thread_id] = _displayed_parent_ids(messages)
+        questions.update(message["id"] for message in messages if message["role"] == "user")
+
+    versions: dict[tuple, list] = {}
+    for row in rows:
+        parent = parents[row["thread_id"]][row["id"]] or None
+        versions.setdefault((row["thread_id"], parent), []).append(row)
+    if len({thread_id for thread_id, _ in versions}) == 1:
+        return list(versions.values())
+
+    turn_of: dict[str, int] = {}
+
+    def turn(row) -> int:
+        above: list[str] = []
+        message_id = row["id"]
+        while message_id and message_id not in turn_of:
+            turn_of[message_id] = 0
+            above.append(message_id)
+            message_id = parents[row["thread_id"]].get(message_id)
+        count = turn_of.get(message_id, 0)
+        for message_id in reversed(above):
+            count += message_id in questions
+            turn_of[message_id] = count
+        return count
+
+    def sent_together(a, b) -> bool:
+        apart = abs(a["created_at"] - b["created_at"])
+        return a["thread_id"] != b["thread_id"] and apart <= _COMPARE_SEND_WINDOW_MS
+
+    turns: dict[int, list[list]] = {}
+    for group in versions.values():
+        of_turn = turns.setdefault(turn(group[0]), [])
+        same = [held for held in of_turn if any(sent_together(a, b) for a in group for b in held)]
+        of_turn[:] = [held for held in of_turn if held not in same]
+        of_turn.append([*group, *(row for held in same for row in held)])
+    return [group for of_turn in turns.values() for group in of_turn]
+
+
+def _same_content_groups(
+    conn: sqlite3.Connection, rows: list, hashes: dict[str, dict[str, str]]
+) -> list[list]:
+    groups: dict[Optional[str], list] = {}
+    for row in rows:
+        if row["id"] not in hashes:
+            stored = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE id = ?", (row["id"],)
+            ).fetchone()
+            hashes[row["id"]] = _attachment_hashes(stored["attachments_json"])
+        groups.setdefault(hashes[row["id"]].get(row["attachment_id"]), []).append(row)
+    return list(groups.values())
+
+
+def _chat_attachment_version_groups(
+    conn: sqlite3.Connection, of: Optional[tuple[str, str]] = None
+) -> list[list]:
+    in_chat = """
+        WHERE i.attachment_id = ?1 AND m.thread_id IN (
+            SELECT thread_id FROM chat_messages WHERE id = ?2
+            UNION
+            SELECT side.id FROM chat_messages sent
+            JOIN chat_threads own ON own.id = sent.thread_id
+            JOIN chat_threads side ON side.pair_id = own.pair_id
+            WHERE sent.id = ?2 AND own.pair_id != ''
+        )
+    """
+    held: dict[tuple, list] = {}
+    for row in conn.execute(
+        f"""
+        SELECT i.attachment_id, i.name, m.id, m.thread_id, m.created_at,
+               COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
+        FROM chat_attachment_inventory i
+        JOIN chat_messages m ON m.id = i.message_id
+        LEFT JOIN chat_threads t ON t.id = m.thread_id
+        {in_chat if of else ""}
+        """,
+        of or (),
+    ):
+        held.setdefault((row["chat"], row["attachment_id"]), []).append(row)
+    groups: list[list] = []
+    hashes: dict[str, dict[str, str]] = {}
+    parents: dict[str, dict[str, str | None]] = {}
+    questions: set[str] = set()
+    for (_, held_id), rows in held.items():
+        if len(rows) == 1:
+            groups.append(rows)
+            continue
+        # Chats from early 2026 have the file's name as its id, which another file can share.
+        by_name = any(row["name"] == held_id for row in rows)
+        for same in _same_content_groups(conn, rows, hashes) if by_name else [rows]:
+            groups.extend(_same_question_groups(conn, same, parents, questions))
+    return groups
+
+
+def _chat_attachment_versions(
+    conn: sqlite3.Connection, message_id: str, attachment_id: str
+) -> list[str]:
+    for group in _chat_attachment_version_groups(conn, (attachment_id, message_id)):
+        message_ids = [row["id"] for row in group]
+        if message_id in message_ids:
+            return message_ids
+    return []
+
+
+def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return _chat_attachment_versions(conn, message_id, attachment_id)
+    finally:
+        conn.close()
+
+
+def chat_attachment_version_keys() -> dict[tuple[str, str], int]:
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return {
+            (row["id"], row["attachment_id"]): key
+            for key, group in enumerate(_chat_attachment_version_groups(conn))
+            for row in group
+        }
+    finally:
+        conn.close()
+
+
 def delete_chat_attachment(message_id: str, attachment_id: str) -> bool:
-    """Leaves a tombstone while the thread exists, so a recreated message cannot restore the upload;
-    an id colliding with a content-blob id deletes both as one managed item"""
+    """Leaves a tombstone while the thread exists, so a recreated message cannot restore the upload."""
+    return bool(_delete_chat_attachment(message_id, attachment_id, versions = False))
+
+
+def delete_chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    return _delete_chat_attachment(message_id, attachment_id, versions = True)
+
+
+def _delete_chat_attachment(message_id: str, attachment_id: str, *, versions: bool) -> list[str]:
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         _ensure_chat_attachment_inventory_current(conn)
-        row = conn.execute(
-            """
-            SELECT thread_id, attachments_json, content_json, metadata_json
-            FROM chat_messages WHERE id = ?
-            """,
-            (message_id,),
-        ).fetchone()
-        if row is None:
-            conn.rollback()
-            return False
-        protected_message_ids = _server_managed_message_ids(
-            conn, str(row["thread_id"])
-        ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
-        if str(message_id) in protected_message_ids:
-            conn.rollback()
-            raise ChatMessageProtectedError(
-                "Research prompts and responses are server-managed and cannot be edited"
-            )
-
-        attachments = _json_loads(row["attachments_json"], None)
-        updated_attachments_json = row["attachments_json"]
-        deleted_attachment = False
-        if isinstance(attachments, list):
-            remaining_attachments = [
-                attachment
-                for attachment in attachments
-                if not (
-                    isinstance(attachment, dict)
-                    and str(attachment.get("id") or "") == attachment_id
-                )
-            ]
-            deleted_attachment = len(remaining_attachments) != len(attachments)
-            if deleted_attachment:
-                updated_attachments_json = json.dumps(remaining_attachments)
-
-        content = _json_loads(row["content_json"], None)
-        updated_content_json = row["content_json"]
-        deleted_content = False
-        if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
-            remaining_content = [
-                part
-                for part in content
-                if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
-            ]
-            deleted_content = len(remaining_content) != len(content)
-            if deleted_content:
-                updated_content_json = json.dumps(remaining_content)
-
-        if not deleted_attachment and not deleted_content:
-            conn.rollback()
-            return False
-        metadata = _json_loads(row["metadata_json"], {})
-        if not isinstance(metadata, dict):
-            metadata = {}
-        metadata["revision"] = _chat_message_revision(metadata) + 1
-        conn.execute(
-            """
-            UPDATE chat_messages
-            SET attachments_json = ?, content_json = ?, metadata_json = ?
-            WHERE id = ?
-            """,
-            (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+        message_ids = (
+            _chat_attachment_versions(conn, message_id, attachment_id) if versions else [message_id]
         )
-        _record_chat_attachment_tombstone(
-            conn,
-            row["thread_id"],
-            message_id,
-            attachment_id,
-        )
-        _replace_chat_attachment_inventory(
-            conn,
-            message_id,
-            updated_attachments_json,
-            updated_content_json,
-        )
-        _mark_chat_attachment_inventory_clean(conn)
+        removed = [
+            held_by
+            for held_by in message_ids
+            if _remove_chat_attachment(conn, held_by, attachment_id)
+        ]
         conn.commit()
-        return True
+        return removed
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def _remove_chat_attachment(conn: sqlite3.Connection, message_id: str, attachment_id: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT thread_id, attachments_json, content_json, metadata_json
+        FROM chat_messages WHERE id = ?
+        """,
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    protected_message_ids = _server_managed_message_ids(
+        conn, str(row["thread_id"])
+    ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
+    if str(message_id) in protected_message_ids:
+        raise ChatMessageProtectedError(
+            "Research prompts and responses are server-managed and cannot be edited"
+        )
+
+    attachments = _json_loads(row["attachments_json"], None)
+    updated_attachments_json = row["attachments_json"]
+    deleted_attachment = False
+    if isinstance(attachments, list):
+        remaining_attachments = [
+            attachment
+            for attachment in attachments
+            if not (
+                isinstance(attachment, dict) and str(attachment.get("id") or "") == attachment_id
+            )
+        ]
+        deleted_attachment = len(remaining_attachments) != len(attachments)
+        if deleted_attachment:
+            updated_attachments_json = json.dumps(remaining_attachments)
+
+    content = _json_loads(row["content_json"], None)
+    updated_content_json = row["content_json"]
+    deleted_content = False
+    if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
+        remaining_content = [
+            part
+            for part in content
+            if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
+        ]
+        deleted_content = len(remaining_content) != len(content)
+        if deleted_content:
+            updated_content_json = json.dumps(remaining_content)
+
+    if not deleted_attachment and not deleted_content:
+        return False
+    metadata = _json_loads(row["metadata_json"], {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata["revision"] = _chat_message_revision(metadata) + 1
+    conn.execute(
+        """
+        UPDATE chat_messages
+        SET attachments_json = ?, content_json = ?, metadata_json = ?
+        WHERE id = ?
+        """,
+        (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+    )
+    _record_chat_attachment_tombstone(
+        conn,
+        row["thread_id"],
+        message_id,
+        attachment_id,
+    )
+    _replace_chat_attachment_inventory(
+        conn,
+        message_id,
+        updated_attachments_json,
+        updated_content_json,
+    )
+    _mark_chat_attachment_inventory_clean(conn)
+    return True
 
 
 def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:
@@ -6771,37 +7532,192 @@ def list_chat_messages_for_threads(
     """include_metadata=False skips reading and decoding metadata_json (the search view drops it)."""
     if not thread_ids:
         return []
-    columns = (
-        "*"
-        if include_metadata
-        else "id, thread_id, parent_id, role, content_json, attachments_json, created_at"
-    )
-    unique_thread_ids = list(dict.fromkeys(thread_ids))
-    messages: list[dict] = []
     conn = get_connection()
     try:
-        for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
-            chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
-            placeholders = ",".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"""
-                SELECT {columns} FROM chat_messages
-                WHERE thread_id IN ({placeholders})
-                ORDER BY created_at ASC, id ASC
-                """,
-                chunk,
-            ).fetchall()
-            messages.extend(_chat_message_from_row(row) for row in rows)
-        return sorted(
-            messages,
-            key = lambda message: (message["createdAt"], message["id"]),
-        )
+        return _read_messages_for_threads(conn, thread_ids, include_metadata)
     finally:
         conn.close()
 
 
-# One read connection per database for settings: a tool launch reads ~10, and a fresh connection cost
-# 1-3 ms each. Each autocommit SELECT is its own read transaction, so every committed write is seen.
+_COLUMNS_WITHOUT_METADATA = (
+    "id, thread_id, parent_id, role, content_json, attachments_json, created_at"
+)
+
+
+def _read_messages_for_threads(
+    conn: sqlite3.Connection, thread_ids: list[str], include_metadata: bool
+) -> list[dict]:
+    columns = "*" if include_metadata else _COLUMNS_WITHOUT_METADATA
+    unique_thread_ids = list(dict.fromkeys(thread_ids))
+    messages: list[dict] = []
+    for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
+        chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT {columns} FROM chat_messages
+            WHERE thread_id IN ({placeholders})
+            ORDER BY created_at ASC, id ASC
+            """,
+            chunk,
+        ).fetchall()
+        messages.extend(_chat_message_from_row(row) for row in rows)
+    return sorted(
+        messages,
+        key = lambda message: (message["createdAt"], message["id"]),
+    )
+
+
+def _may_hold_a_term(column: str) -> str:
+    return (
+        f"(EXISTS (SELECT 1 FROM json_each(?1) WHERE {column} LIKE value ESCAPE '!')"
+        f" OR length({column}) <> length(CAST({column} AS BLOB)))"
+    )
+
+
+_SEARCH_ATTACHMENT_MATCH = (
+    "(m.attachments_json LIKE ?2 ESCAPE '!' OR m.attachments_json LIKE ?3 ESCAPE '!')"
+)
+_SEARCH_MESSAGES_SQL = f"""
+    SELECT m.thread_id, m.role, m.content_json,
+           CASE WHEN {_SEARCH_ATTACHMENT_MATCH} THEN m.attachments_json END
+               AS attachments_json
+    FROM chat_threads AS t JOIN chat_messages AS m ON m.thread_id = t.id
+    WHERE t.archived = 0
+      AND ({_may_hold_a_term("m.content_json")}
+           OR ({_SEARCH_ATTACHMENT_MATCH}
+               AND {_may_hold_a_term("m.attachments_json")}))
+"""
+_SEARCH_PATTERN_CHARS = 100
+_SEARCH_STOP_CHECK_STEPS = 10_000
+
+
+def _like_pattern(term: str) -> str:
+    # An MCP call is also found by its label, "server · tool", which its JSON spells mcp__server__tool.
+    needle = json.dumps(term)[1:-1][:_SEARCH_PATTERN_CHARS] if term.isascii() else "mcp__"
+    return "%" + re.sub("[!%_]", r"!\g<0>", needle) + "%"
+
+
+def find_terms_in_chats(
+    terms: list[str],
+    searchable_text: Callable[[list, Any], str],
+    attachment_markers: tuple[str, str],
+    stopped: Callable[[], bool],
+    thread_ids: list[str] | None = None,
+) -> list[tuple[list[str], list[str]]]:
+    """Per term: the unarchived chats with it in a user message, and those with it only elsewhere."""
+    user: dict[str, set[str]] = {}
+    other: dict[str, set[str]] = {}
+    conn = get_connection()
+    try:
+        conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
+        # Annotation requests are JSON strings inside the attachment JSON.
+        nested = (json.dumps(t)[1:-1] for t in terms if '"' in t or "\\" in t)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms), *map(_like_pattern, nested)])
+        sql = _SEARCH_MESSAGES_SQL
+        params = [patterns, *map(_like_pattern, attachment_markers)]
+        if thread_ids is not None:
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?4))"
+            params.append(json.dumps(thread_ids))
+        for row in conn.execute(sql, params):
+            if stopped():
+                break
+            thread_id = row["thread_id"]
+            found = user.setdefault(thread_id, set())
+            wanted = [term for term in terms if term not in found]
+            if row["role"] != "user":
+                found = other.setdefault(thread_id, set())
+                wanted = [term for term in wanted if term not in found]
+            if wanted:
+                text = searchable_text(
+                    _json_loads(row["content_json"], []), _json_loads(row["attachments_json"], None)
+                )
+                found.update(term for term in wanted if term in text)
+    finally:
+        conn.close()
+    return [
+        (
+            [thread_id for thread_id, found in user.items() if term in found],
+            [
+                thread_id
+                for thread_id, found in other.items()
+                if term in found and term not in user[thread_id]
+            ],
+        )
+        for term in terms
+    ]
+
+
+# Counters compare only within one database file and one server run; a restored copy counts again.
+_revision_sources: dict[tuple, str] = {}
+
+
+def chat_revision_source() -> str:
+    path = studio_db_path()
+    metadata = os.stat(path)
+    return _revision_sources.setdefault(
+        (str(path), metadata.st_dev, metadata.st_ino), os.urandom(8).hex()
+    )
+
+
+class ChangedMessages(NamedTuple):
+    revisions: dict[str, str]
+    changed: list[str]
+    messages: list[dict]
+    rest: list[str] = []
+    after: Optional[str] = None
+
+
+def list_changed_chat_messages_for_threads(
+    thread_ids: list[str],
+    known: Mapping[str, str],
+    *,
+    include_metadata: bool = True,
+    max_bytes: Optional[int] = None,
+    after: Optional[str] = None,
+) -> ChangedMessages:
+    """One read transaction keeps revisions consistent with messages."""
+    unique_thread_ids = list(dict.fromkeys(thread_ids))
+    revisions: dict[str, str] = {}
+    conn = get_connection()
+    try:
+        source = chat_revision_source()
+        conn.execute("BEGIN")
+        for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
+            chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]
+            for row in conn.execute(
+                "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+                " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+                f" WHERE t.id IN ({','.join('?' for _ in chunk)})",
+                chunk,
+            ):
+                revisions[row[0]] = f"{source}.{row[1]}"
+        changed = [
+            thread_id
+            for thread_id in unique_thread_ids
+            if thread_id not in revisions or known.get(thread_id) != revisions[thread_id]
+        ]
+        if max_bytes is None:
+            messages = _read_messages_for_threads(conn, changed, include_metadata)
+            return ChangedMessages(revisions, changed, messages)
+        messages = []
+        size = 0
+        columns = "*" if include_metadata else _COLUMNS_WITHOUT_METADATA
+        for i, thread_id in enumerate(changed):
+            last = after if thread_id == unique_thread_ids[0] else None
+            for row in _message_rows_after(conn, thread_id, last, columns):
+                size += _message_bytes(row)
+                if messages and size > max_bytes:
+                    begun = changed[: i + (last is not None)]
+                    return ChangedMessages(revisions, begun, messages, changed[i:], last)
+                messages.append(_chat_message_from_row(row))
+                last = row["id"]
+        return ChangedMessages(revisions, changed, messages)
+    finally:
+        conn.close()
+
+
+# One cached read connection per database; autocommit SELECTs still see every committed write.
 class _SettingsReader(NamedTuple):
     identity: tuple[int, int]
     conn: sqlite3.Connection
@@ -6887,6 +7803,44 @@ def _settings_reader(db_path: Path) -> _SettingsReader | None:
     if current is not reader:
         _close_reader(reader)
     return current
+
+
+def usage_home_key():
+    studio = os.getenv("UNSLOTH_STUDIO_HOME") or os.getenv("STUDIO_HOME")
+    return (studio, None, None) if studio else (None, os.getenv("UNSLOTH_HOME"), os.getenv("HOME"))
+
+
+@lru_cache(maxsize = 1)
+def _owner_usage_path(home: tuple) -> Path:
+    return studio_db_path()
+
+
+on_wal_keeper_closed(_owner_usage_path.cache_clear)
+
+
+@contextmanager
+def usage_connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    if is_owner_context():
+        path = _owner_usage_path(usage_home_key())
+    else:
+        path = studio_db_path()
+        ensure_account_dir(path.parent)
+    reader = _settings_reader(path)
+    with _settings_reader_lock:
+        borrowed = (
+            reader and _settings_readers.get(path) is reader and reader.busy.acquire(blocking = False)
+        )
+    if not borrowed:
+        with connection(begin) as conn:
+            yield conn
+        return
+    try:
+        with reader.conn as conn:
+            if begin:
+                conn.execute(begin)
+            yield conn
+    finally:
+        reader.busy.release()
 
 
 def _shared_read_rows(sql: str, params: tuple | list) -> list:
@@ -7142,7 +8096,11 @@ def _load_chat_pins_in_conn(
     ).fetchone()
     if row is None:
         return None, False
-    value = _json_loads(row["value_json"], None)
+    try:
+        # As stored: a damaged id is not repaired but kept for recovery.
+        value = json.loads(row["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        value = None
     normalized = _normalized_chat_pin_ids(value)
     pins = _existing_chat_pin_ids(conn, normalized)
     dirty = value != pins
@@ -7301,16 +8259,14 @@ def _deep_merge_settings(current: dict[str, Any], updates: dict[str, Any]) -> di
     return merged
 
 
-# A command, not a setting: per model id, the remembered keys dropped before the rest of the patch
-# merges, since a deep merge can only add or overwrite (#14068). Keys, not rows, so a concurrent edit
-# to a key the command does not name survives.
+# Per model id, keys dropped before merging, since a deep merge cannot remove them (#14068).
 _FORGET_PARAMS_KEY = "forgetInferenceParamsByModel"
 # Per preset name, its new value or None to delete, so a stale window cannot drop others' presets.
 _EDIT_PRESETS_KEY = "editCustomPresets"
 
 
 def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-    updates = dict(updates)
+    updates = valid_unicode(dict(updates))
     edits = updates.pop(_EDIT_PRESETS_KEY, None) or {}
     if edits:
         saved = [preset for preset in edits.values() if preset is not None]
@@ -7339,8 +8295,7 @@ def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) ->
     merged = _deep_merge_settings(current, updates)
     held = merged.get("presetEditedKeys")
     if merged.get("activePresetSource") != "modified":
-        # Kept keys mean nothing outside `modified`. Cleared here because older clients and legacy
-        # imports change the source without the map, and stale keys would return on the next edit.
+        # Cleared because older clients and legacy imports change the source without this map.
         if isinstance(held, dict) and any(held.values()):
             merged["presetEditedKeys"] = {key: False for key in PRESET_EDITED_KEYS}
     elif "activePresetSource" in updates and "presetEditedKeys" not in updates:
@@ -7583,6 +8538,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
             (source, session_id),
         ).fetchone()
         return None if row is None else (row["turns_imported"], row["revision"])
+    finally:
+        conn.close()
+
+
+def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
+    """Chat revisions and session marks; any write to a chat moves its revision."""
+    conn = get_connection()
+    try:
+        chats = conn.execute(
+            "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+            " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT session_id, turns_imported, revision FROM external_import_sessions"
+            " WHERE source = ?",
+            (source,),
+        ).fetchall()
+        return {row[0]: row[1] for row in chats}, {row[0]: (row[1], row[2]) for row in marks}
     finally:
         conn.close()
 

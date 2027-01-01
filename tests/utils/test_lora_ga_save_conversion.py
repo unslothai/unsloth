@@ -95,7 +95,7 @@ def test_saved_adapter_reloads_on_original_base(trained, tmp_path):
 
 
 def test_embedding_targets_keep_their_rank(tmp_path):
-    # PEFT gives the embedding a default init; doubling only the global r would break its reload.
+    # PEFT default-inits the embedding, so doubling only the global r would break reload.
     model = _lora_ga_model(seed = 3407, extra_targets = ["embed_tokens"])
     _train(model)
     reference = _logits(model)
@@ -134,7 +134,7 @@ def _target_weights(model):
 
 
 def test_native_save_is_the_bug(trained, tmp_path):
-    # Weights, not logits: the tiny model's logits barely move, the merged weights carry the missing s0 * B0 @ A0.
+    # Compare weights, not logits: the tiny model's logits barely move.
     model, _ = trained
     want = _target_weights(model)
     errors = {}
@@ -173,9 +173,7 @@ def test_resume_into_live_model_restores_rank_r(trained, tmp_path, as_path):
 def test_resume_in_fresh_run_rebases_onto_saved_init(trained, tmp_path):
     model, reference = trained
     model.save_pretrained(tmp_path)
-    fresh = _lora_ga_model(
-        seed = 7
-    )  # svd_lowrank draws differ: another B0 @ A0 subtracted from the base
+    fresh = _lora_ga_model(seed = 7)  # svd_lowrank draws differ per seed.
     model_init = next(m for m in model.modules() if hasattr(m, "_unsloth_initial_lora"))
     fresh_init = next(m for m in fresh.modules() if hasattr(m, "_unsloth_initial_lora"))
     assert not torch.equal(
@@ -199,7 +197,7 @@ def test_wrapping_is_idempotent(tmp_path):
 
     model = _lora_ga_model(seed = 3407)
     inner = model.save_pretrained
-    # patch_saving_functions rebinds save_pretrained around the wrapper with types.MethodType.
+    # patch_saving_functions rebinds save_pretrained around the wrapper with MethodType.
     model.save_pretrained = types.MethodType(lambda self, *a, **k: inner(*a, **k), model)
     outer = model.save_pretrained
     snapshot_residual_lora_init(model, "lora_ga")
@@ -237,6 +235,5 @@ def test_trainer_checkpoints_resume_and_reload(tmp_path):
     reference = train(_lora_ga_model(seed = 3407))
     plain = PeftModel.from_pretrained(_base(), tmp_path / "checkpoint-4", torch_device = "cpu")
     torch.testing.assert_close(_logits(plain), reference, atol = 1e-4, rtol = 1e-4)
-    # A fresh run draws another LoRA-GA init, then resumes steps 3-4 from the converted checkpoint.
     resumed = train(_lora_ga_model(seed = 7), resume = str(tmp_path / "checkpoint-2"))
     torch.testing.assert_close(resumed, reference, atol = 1e-3, rtol = 1e-3)

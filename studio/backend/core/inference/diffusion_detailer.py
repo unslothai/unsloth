@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detailer (face fix) post-pass, after ADetailer and ComfyUI-Impact-Pack's FaceDetailer: SAM 3 finds each target,
-its padded crop is enlarged, inpainted at a moderate denoise and pasted back through a feathered mask (pixels outside
-the mask stay bit-identical). Defaults follow FaceDetailer; prompts, [SEP]/[PROMPT] and infotext keys follow ADetailer.
-Departures: the mask is SAM 3's dilated instance mask, not the box, and SAM 3 is parked in host RAM before the first
-inpaint so it never sits on the GPU beside the image model.
-"""
+"""Detailer (face fix) post-pass, after ADetailer and Impact-Pack's FaceDetailer, using SAM 3 masks."""
 
 from __future__ import annotations
 
@@ -29,15 +24,15 @@ logger = get_logger(__name__)
 # Defaults: FaceDetailer, modules/impact/impact_pack.py:743-769; utils.py:454.
 DEFAULT_TARGETS = "face"
 DEFAULT_CONFIDENCE = 0.5  # bbox_threshold
-DEFAULT_DENOISE = 0.5  # denoise
+DEFAULT_DENOISE = 0.5
 DEFAULT_FEATHER = 5  # feather (kernel 2 * feather + 1)
 FEATHER_SIGMA = 10.0  # tensor_gaussian_blur_mask(mask, kernel_size, sigma = 10.0)
 DEFAULT_DILATION = 10  # bbox_dilation
 DEFAULT_CROP_FACTOR = 3.0  # bbox_crop_factor
-DEFAULT_GUIDE_SIZE = 512  # guide_size
+DEFAULT_GUIDE_SIZE = 512
 DEFAULT_GUIDE_SIZE_FOR = "bbox"  # guide_size_for: True = "bbox", False = "crop_region"
-DEFAULT_MAX_SIZE = 1024  # max_size
-DEFAULT_DROP_SIZE = 10  # drop_size
+DEFAULT_MAX_SIZE = 1024
+DEFAULT_DROP_SIZE = 10
 DEFAULT_PER_TARGET = 8
 MAX_PER_TARGET = 20
 MAX_DETECTIONS = 32
@@ -63,7 +58,6 @@ _active_lock = threading.Lock()
 
 
 def cancel_active(account: Optional[str] = None) -> bool:
-    """Stop running passes (all when ``account`` is None); True when one was stopped."""
     with _active_lock:
         hit = [event for event, owner in _active.items() if account is None or owner == account]
         for event in hit:
@@ -356,8 +350,14 @@ def detail_image(
     import numpy as np
     from PIL import Image
 
+    from core.inference.mcp_images import flattened_rgb
+
     started = time.perf_counter()
-    current = np.array(image.convert("RGB"), dtype = np.uint8)
+    # An inpainted cut-out keeps its transparency and colours: only the model sees it flattened.
+    cutout = np.array(image) if image.mode == "RGBA" else None
+    current = np.array(
+        flattened_rgb(image) if cutout is not None else image.convert("RGB"), dtype = np.uint8
+    )
     height, width = current.shape[:2]
     done: list[dict] = []
     # Undersized boxes take no [SEP] prompt, seed or cap slot (Impact-Pack drops them at detection).
@@ -407,7 +407,12 @@ def detail_image(
         rendered = inpaint(crop_up, mask_up, seed, det_prompt, det_negative)
         patch = np.array(rendered.convert("RGB").resize((crop_w, crop_h), Image.LANCZOS))
         alpha = feather_mask(mask, settings.feather)
+        before = current[cy1:cy2, cx1:cx2].astype(np.int16)
         current[cy1:cy2, cx1:cx2] = composite(current[cy1:cy2, cx1:cx2], patch, alpha)
+        if cutout is not None:
+            # Only the change: the flattened colours would apply the transparency twice.
+            part = cutout[cy1:cy2, cx1:cx2, :3]
+            part[:] = (part + (current[cy1:cy2, cx1:cx2] - before)).clip(0, 255)
         entry = {
             "target": det.concept,
             "score": round(float(det.score), 4),
@@ -429,7 +434,7 @@ def detail_image(
         record["skipped"] = skipped
     if len(sized) > MAX_DETECTIONS:
         record["dropped"] = len(sized) - MAX_DETECTIONS
-    return DetailResult(Image.fromarray(current), record)
+    return DetailResult(Image.fromarray(current if cutout is None else cutout), record)
 
 
 def settings_record(settings: DetailerSettings) -> dict:
@@ -462,7 +467,6 @@ def _quote(value: Any) -> str:
 
 
 def infotext_fields(record: Optional[dict], model: Optional[str] = None) -> str:
-    """``, ADetailer model: ...`` for the parameters line, or "" when no detailer ran."""
     if not record or not isinstance(record, dict) or record.get("error"):
         return ""
     pairs: list[tuple[str, Any]] = [
@@ -491,8 +495,8 @@ def infotext_fields(record: Optional[dict], model: Optional[str] = None) -> str:
 
 
 def check_available(status: dict) -> None:
-    """Raise ValueError (400) without an inpaint pipeline (covers sd.cpp) or SAM 3."""
     from core.inference import diffusion_segment
+    from core.inference.torch_free import torch_absent, torch_required_for
 
     if not status.get("loaded"):
         return  # the render itself answers "no model loaded"
@@ -500,7 +504,9 @@ def check_available(status: dict) -> None:
         raise ValueError(DETAILER_UNAVAILABLE_INPAINT)
     if not diffusion_segment.transformers_supports_sam3():
         raise ValueError(
-            "The Detailer finds faces with SAM 3, which needs transformers 5 (Python 3.10 or newer)."
+            torch_required_for("The Detailer")
+            if torch_absent()
+            else "The Detailer finds faces with SAM 3, which needs transformers 5 (Python 3.10 or newer)."
         )
     if diffusion_segment.model_dir() is None:
         variant = diffusion_segment.active_variant()
@@ -521,7 +527,6 @@ def _plane_to_mask(plane: Any, height: int, width: int) -> Any:
 
 
 def _take_generation_slot(stop: Optional[Callable[[], bool]] = None) -> Any:
-    """Acquire the active engine's generation lock (None if it has none); cancellable while waiting."""
     try:
         from core.inference.diffusion_engine_router import get_active_diffusion_engine
         engine = get_active_diffusion_engine()
@@ -544,7 +549,6 @@ def detect(
     settings: DetailerSettings,
     stop: Optional[Callable[[], bool]] = None,
 ) -> tuple[list[list[Detection]], dict]:
-    """SAM 3 on every image, then parked in host RAM; at most MAX_DETECTIONS sized planes per image."""
     from core.inference import diffusion_segment
 
     prompt = segment_prompt(settings.targets)
@@ -613,7 +617,6 @@ BUILD_KEYS = (
 
 
 def same_build(render: dict, inpaint: dict) -> bool:
-    """Keys missing from either result are not compared."""
     # One routed load renders on MLX and inpaints on diffusers; each names its own Auto precision.
     routed = render.get("routed_load")
     one_load = routed is not None and routed == inpaint.get("routed_load")
@@ -647,7 +650,6 @@ def detail_result(
     generate_kwargs: dict,
     account: Optional[str] = None,
 ) -> None:
-    """Detail a finished render in place; failures are recorded per image and the render is kept."""
     images = list(result.get("images") or [])
     if not images:
         return
@@ -738,7 +740,7 @@ def _detail_images(
         def _inpaint(crop, mask, seed, det_prompt, det_negative):
             from core.inference import diffusion_bg_compile
 
-            # Every box is its own size: run eager and uncounted so no crop compiles, captures or feeds the compiler.
+            # Every box has its own size: run eager so no crop compiles or feeds the compiler.
             with diffusion_bg_compile.auxiliary_pass():
                 out = generate(
                     prompt = det_prompt,

@@ -8,7 +8,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 // eslint-disable-next-line no-restricted-imports
-import { useSkillsSwitch } from "@/features/chat/skills-menu-rows";
+import { useSkillsSwitch } from "@/features/chat/skills-composer-button";
 // eslint-disable-next-line no-restricted-imports
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 // eslint-disable-next-line no-restricted-imports

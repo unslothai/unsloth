@@ -173,16 +173,50 @@ def test_final_state_selection_kill_switch(monkeypatch):
     assert te.select_final_hidden_state(object()) is False
 
 
-@pytest.mark.parametrize("text_first", [False, True])
-@pytest.mark.parametrize("host_rows", [False, True])
-def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
+def _fake_card(monkeypatch, uploads):
     import contextlib
+    from types import SimpleNamespace
+
+    from diffusers.hooks import group_offloading as go
+
+    from core.inference import diffusion_memory as memory
+
+    stream = SimpleNamespace(synchronize = lambda: None)
+    backend = SimpleNamespace(
+        Stream = lambda: stream,
+        current_stream = lambda: stream,
+        stream = lambda s: contextlib.nullcontext(),
+    )
+
+    def transfer(group, tensor, source, default_stream):
+        uploads.append(group.onload_leader)
+        tensor.data = source.clone()
+
+    monkeypatch.setattr(go, "TorchDeviceBackend", lambda _: backend)
+    monkeypatch.setattr(go, "send_to_device", lambda x, *a, **k: x)
+    # Install before the stand-in: it also sets _pinned_memory_tensors, whose real one needs an accelerator.
+    memory.install_group_offload_buffer_restore()
+    monkeypatch.setattr(
+        go.ModuleGroup,
+        "_pinned_memory_tensors",
+        lambda g: contextlib.nullcontext(g.cpu_param_dict),
+    )
+    monkeypatch.setattr(go.ModuleGroup, "_transfer_tensor_to_device", transfer)
+
+
+@pytest.mark.parametrize("text_first", [False, True])
+@pytest.mark.parametrize("mode", ["stock", "h3_rows", "host_table", "no_route"])
+def test_streamed_text_rotary_after_edit(monkeypatch, text_first, mode):
     from types import SimpleNamespace
 
     from PIL import Image
     from diffusers.hooks import group_offloading as go
 
     from core.inference import diffusion_memory as memory
+
+    host_rows, host_table = mode == "h3_rows", mode == "host_table"
+    # unrouted: the chain still reaches the picture stem, which waits on the card for the next edit
+    routed = mode in ("stock", "h3_rows")
 
     class WithImage(_Processor):
         def __call__(self, text, **kwargs):
@@ -213,30 +247,12 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(rot, "forward", observe)
-    stream = SimpleNamespace(synchronize = lambda: None)
-    backend = SimpleNamespace(
-        Stream = lambda: stream,
-        current_stream = lambda: stream,
-        stream = lambda s: contextlib.nullcontext(),
-    )
-
-    def transfer(group, tensor, source, default_stream):
-        uploads.append(group.onload_leader)
-        tensor.data = source.clone()
-
-    monkeypatch.setattr(go, "TorchDeviceBackend", lambda _: backend)
-    monkeypatch.setattr(go, "send_to_device", lambda x, *a, **k: x)
-    # Before the stand-in: the install sets this method too, and its real pinning needs an accelerator.
-    memory.install_group_offload_buffer_restore()
-    monkeypatch.setattr(
-        go.ModuleGroup,
-        "_pinned_memory_tensors",
-        lambda g: contextlib.nullcontext(g.cpu_param_dict),
-    )
-    monkeypatch.setattr(go.ModuleGroup, "_transfer_tensor_to_device", transfer)
+    _fake_card(monkeypatch, uploads)
     monkeypatch.setattr(memory, "host_pinning_allowed", lambda *a: True)
     monkeypatch.setattr(memory, "_streamed_pin_plan", lambda *a, **k: (False, False))
     monkeypatch.delenv("UNSLOTH_QWEN3VL_TEXT_PREFETCH", raising = False)
+    if mode == "no_route":
+        monkeypatch.setenv("UNSLOTH_QWEN3VL_TEXT_PREFETCH", "0")
     if host_rows:
         from core.inference import host_pinning, video_minimax_h3_te as h3
 
@@ -253,6 +269,12 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
         assert memory.stream_text_encoders_onto(pipe, "cuda:0") == ["text_encoder"]
         te.skip_text_encoder_kv_cache(pipe)
         origin = encoder.model.language_model.embed_tokens
+        if host_table:
+            from core.inference import video_minimax_h3_te as h3
+
+            monkeypatch.setattr(memory, "TOKEN_TABLE_HOST_MIN_MIB", 0)
+            assert memory._keep_token_table_on_host(encoder) is True
+            origin.__dict__[h3._HOST_ROWS_ATTR] = torch.device("cpu")
     image = [Image.new("RGB", (32, 32))]
 
     def encode(edit):
@@ -267,12 +289,15 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
             live.clear()
             encode(edit)
             assert live == [True], "text rotary buffer was still on its host storage"
-            assert (vision in uploads) == edit
+            if routed:
+                assert (vision in uploads) == edit
             for group in memory._offload_groups(encoder):
+                if not routed and group.onload_leader is vision:
+                    continue
                 for weight, home in group.cpu_param_dict.items():
                     assert weight.data_ptr() == home.data_ptr()
 
-        if not text_first:
+        if not text_first and routed:
             previous = origin._diffusers_hook.get_hook(go._GROUP_OFFLOADING)
             before = previous.next_group
 
@@ -289,3 +314,103 @@ def test_streamed_text_rotary_after_edit(monkeypatch, text_first, host_rows):
             finally:
                 handle.remove()
             assert previous.next_group is before
+
+
+def test_streamed_qwen25_vl_decodes_a_caption(monkeypatch):
+    from diffusers.hooks import apply_group_offloading, group_offloading as go
+    from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+
+    rope = {"rope_type": "default", "mrope_section": [8, 4, 4]}
+    config = Qwen2_5_VLConfig(
+        vision_config = dict(
+            depth = 1, hidden_size = 32, intermediate_size = 64, num_heads = 4, out_hidden_size = 128
+        ),
+        text_config = dict(
+            hidden_size = 128,
+            intermediate_size = 256,
+            num_hidden_layers = 2,
+            num_attention_heads = 4,
+            num_key_value_heads = 2,
+            vocab_size = VOCAB,
+            rope_scaling = rope,
+        ),
+        image_token_id = IMG_PAD,
+    )
+    torch.manual_seed(0)
+    encoder = Qwen2_5_VLForConditionalGeneration(config).eval()
+    ids = torch.arange(20)[None] + 20
+    ids[:, 6] = IMG_PAD
+    inputs = dict(
+        input_ids = ids,
+        attention_mask = torch.ones_like(ids),
+        pixel_values = torch.randn(4, 3 * 2 * 14 * 14),
+        image_grid_thw = torch.tensor([[1, 2, 2]]),
+        mm_token_type_ids = (ids == IMG_PAD).int(),
+    )
+    ask = dict(max_new_tokens = 4, min_new_tokens = 4, do_sample = False)
+    with torch.inference_mode():
+        want = encoder.generate(**inputs, **ask)
+    rot, live = encoder.model.language_model.rotary_emb, []
+    original = rot.forward
+
+    def observe(*args, **kwargs):
+        group = rot._diffusers_hook.get_hook(go._GROUP_OFFLOADING).group
+        live.append(rot.inv_freq.data_ptr() != group.cpu_param_dict[rot.inv_freq].data_ptr())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rot, "forward", observe)
+    _fake_card(monkeypatch, [])
+    apply_group_offloading(
+        encoder,
+        onload_device = torch.device("cuda:0"),
+        offload_type = "leaf_level",
+        use_stream = True,
+        low_cpu_mem_usage = True,
+    )
+    with torch.inference_mode():
+        assert torch.equal(encoder.generate(**inputs, **ask), want)
+    assert live == [True] * 4, "text rotary buffer was still on its host storage"
+
+
+@pytest.mark.parametrize(
+    "buffer_on, params, onload_self, uploads",
+    [
+        ("cpu", 0, False, 1),
+        ("meta", 0, False, 0),
+        ("cpu", 0, True, 0),
+        ("cpu", 1, False, 0),
+    ],
+)
+def test_a_missed_group_of_buffers_is_uploaded_once(
+    monkeypatch, buffer_on, params, onload_self, uploads
+):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_memory as memory
+
+    seen, waits, ran = [], [], []
+
+    class Hook:
+        def pre_forward(self, module, *args, **kwargs):
+            ran.append(module)
+            return args, kwargs
+
+    go = SimpleNamespace(GroupOffloadingHook = Hook)
+    assert memory._install_group_offload_buffer_onload(go) is True
+    assert memory._install_group_offload_buffer_onload(go) is False
+    leader = torch.nn.Identity()
+    hook = Hook()
+    hook.group = SimpleNamespace(
+        modules = [],
+        parameters = [torch.nn.Parameter(torch.ones(2))] * params,
+        buffers = [torch.ones(2, device = buffer_on)],
+        onload_self = onload_self,
+        onload_leader = leader,
+        offload_device = torch.device("cpu"),
+        onload_ = lambda: seen.append(1),
+        stream = SimpleNamespace(synchronize = lambda: waits.append(1)),
+    )
+    assert hook.pre_forward(leader, 3, a = 4) == ((3,), {"a": 4})
+    assert (len(seen), len(waits), ran) == (uploads, uploads, [leader])
+    hook.pre_forward(torch.nn.Identity())
+    assert len(seen) == uploads

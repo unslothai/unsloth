@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# Default CMD of the ROCm Studio image (Dockerfile.studio-rocm): Studio alone, no
-# supervisord. UNSLOTH_STUDIO_PASSWORD only sets the initial admin password, and
-# `unsloth studio` exits 1 when handed one after that, so a `docker restart` with
-# the variable still set (a Compose file) would never come back up. As
-# studio_launch.sh does: the value goes to a root-only file that unsloth-studio-run
-# reads while nothing is stored, and never into Studio's environment.
+# `unsloth studio` exits 1 on a password once one is stored: pass it by root-only file.
 set -euo pipefail
 
 unsloth-studio-home

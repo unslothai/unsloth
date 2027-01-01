@@ -3,7 +3,7 @@
 #
 # Vendored from ROCm/aiter (https://github.com/ROCm/aiter), commit 9e5e03626fa119f2429fa1c1578d5a715a6c2401,
 # aiter/ops/triton/conv/_launch.py; gfx1151 conv3d configs from ROCm/aiter PR #6973 (065f9f99c9d8a412bd63935c2a89b196d3f110d7).
-# Changes: Conv3D NCDHW launches only (Conv2D and NDHWC launches dropped).
+# Changes: Conv3D NCDHW launches only (Conv2D and NDHWC launches dropped); Winograd runs in strips of tile rows.
 # The vendored portions remain under the MIT License below:
 #
 # SPDX-License-Identifier: MIT
@@ -78,6 +78,7 @@ from ._utils import (
     _padding_geometry,
     _validate_padding_mode,
     _winograd_transform_storage_dtype,
+    winograd_strip_rows,
 )
 from ._config import (
     format_prepack_shape_key_3d,
@@ -91,28 +92,21 @@ def _kernel_activation(activation):
 
 
 def _make_mn_grid(M_total, K_out):
-    """Grid for the GEMM-style conv kernels (1x1, 3x3 nhwc/cblocked, general):
-    one program per (BLOCK_M tile of M_total) x (BLOCK_N tile of K_out)."""
-
     def grid(meta):
         return (triton.cdiv(M_total, meta["BLOCK_M"]) * triton.cdiv(K_out, meta["BLOCK_N"]),)
 
     return grid
 
 
-def _make_wino_input_grid(T, C_pad):
-    """Grid for the Winograd F(4,3) input-transform kernels: one program per
-    tile T x (BLOCK_C tile of C_pad)."""
-
+def _make_wino_input_grid(rows, tile_W, C_pad, D):
     def grid(meta):
-        return (T, triton.cdiv(C_pad, meta["BLOCK_C"]))
+        return (rows * triton.cdiv(tile_W, meta["BLOCK_T"]), triton.cdiv(C_pad, meta["BLOCK_C"]), D)
 
     return grid
 
 
 def _make_wino_gemm_grid(T, K_out):
-    """Grid for the Winograd F(4,3) batched GEMM: (BLOCK_M tile of T) x
-    (BLOCK_N tile of K_out) program blocks, batched over the 36 tile elements."""
+    """One program per (BLOCK_M, BLOCK_N) tile, batched over the 36 Winograd tile elements."""
 
     def grid(meta):
         return (
@@ -123,12 +117,13 @@ def _make_wino_gemm_grid(T, K_out):
     return grid
 
 
-def _make_wino_output_grid(T, K_out):
-    """Grid for the Winograd F(4,3) output-transform kernels: one program per
-    tile T x (BLOCK_K tile of K_out)."""
-
+def _make_wino_output_grid(rows, tile_W, K_out, OD):
     def grid(meta):
-        return (T, triton.cdiv(K_out, meta["BLOCK_K"]))
+        return (
+            rows * triton.cdiv(tile_W, meta["BLOCK_T"]),
+            triton.cdiv(K_out, meta["BLOCK_K"]),
+            OD,
+        )
 
     return grid
 
@@ -141,10 +136,7 @@ def _prepare_conv_padding(
     layout: str,
     x_blocked: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, tuple[int, ...]]:
-    """Prepare Conv2D or Conv3D padding before routing and activation packing.
-
-    No-op paths return the input unchanged; callers handle their layout.
-    """
+    """No-op padding returns the input unchanged; callers handle their layout."""
     if layout in ("nchw", "nhwc"):
         rank = 4
     elif layout in ("ncdhw", "ndhwc"):
@@ -444,112 +436,91 @@ def _launch_3x3x3_cblocked(
 
 
 def _launch_winograd_hw_f4x3(
-    x,
-    U,
-    bias_fp32,
-    y,
-    N,
-    C,
-    D,
-    H,
-    W_in,
-    K_out,
-    OD,
-    P,
-    Q,
-    C_pad,
-    padding,
-    activation,
-    block_k = 64,
-    x_blocked = None,
+    x, U, bias_fp32, y, N, C, D, H, W_in, K_out, OD, P, Q, C_pad, padding, activation
 ):
-    """Launch 2.5-D Winograd F(4x4,3x3) over H/W and direct depth."""
+    if N > 1:
+        for n in range(N):
+            item = slice(n, n + 1)
+            _launch_winograd_hw_f4x3(
+                x[item],
+                U,
+                bias_fp32,
+                y[item],
+                1,
+                C,
+                D,
+                H,
+                W_in,
+                K_out,
+                OD,
+                P,
+                Q,
+                C_pad,
+                padding,
+                activation,
+            )
+        return
     pd, ph, pw = padding
+    if pd:
+        raise ValueError("Winograd takes frames that are already padded in time")
     tile_H = (P + 3) // 4
     tile_W = (Q + 3) // 4
-    T_hw = tile_H * tile_W
-    T_v = N * D * T_hw
-    T_out = N * OD * T_hw
+    rows = winograd_strip_rows(C_pad, D, OD, K_out, tile_H, tile_W)
+    T_hw = rows * tile_W
+    T_v = D * T_hw
+    T_out = OD * T_hw
 
-    cblocked = x_blocked is not None
-    x_in = x_blocked if cblocked else x
-    transform_dtype = _winograd_transform_storage_dtype(x_in.dtype)
-    V = torch.empty((36, T_v, C_pad), device = x_in.device, dtype = transform_dtype)
-    M = torch.empty((36, T_out, K_out), device = x_in.device, dtype = torch.float32)
+    transform_dtype = _winograd_transform_storage_dtype(x.dtype)
+    input_config = _get_config_wino_hw_input()
+    gemm_config = _get_config_wino_hw_gemm()
+    spare = gemm_config["BLOCK_M"] * C_pad  # the last program of the GEMM reads past the end
+    V = torch.empty(36 * T_v * C_pad + spare, device = x.device, dtype = transform_dtype)
+    M = torch.empty((36, T_out, K_out), device = x.device, dtype = transform_dtype)
+    output_config = _get_config_wino_hw_output()
 
-    shape_key = format_shape_key_3d(
-        N = N,
-        C = C,
-        D = D,
-        H = H,
-        W = W_in,
-        K = K_out,
-        T = 3,
-        R = 3,
-        S = 3,
-        sd = 1,
-        sh = 1,
-        sw = 1,
-        pd = pd,
-        ph = ph,
-        pw = pw,
-        dd = 1,
-        dh = 1,
-        dw = 1,
-    )
-    input_variant = "cblocked" if cblocked else "ncdhw"
-    input_config = _get_config_wino_hw_input(shape_key = shape_key, M = T_v, variants = (input_variant,))
-    gemm_config = _get_config_wino_hw_gemm(shape_key = shape_key, M = T_out)
-    output_config = _get_config_wino_hw_output(shape_key = shape_key, M = T_out)
-
-    _winograd_hw_f4x3_input_transform_kernel[_make_wino_input_grid(T_v, C_pad)](
-        x_in,
-        V,
-        N,
-        C,
-        C_pad,
-        D,
-        H,
-        W_in,
-        tile_H,
-        tile_W,
-        T_v,
-        ph,
-        pw,
-        Cb = block_k,
-        CBLOCKED = cblocked,
-        **input_config,
-    )
-
-    _winograd_hw_f4x3_batched_gemm_kernel[_make_wino_gemm_grid(T_out, K_out)](
-        V,
-        U,
-        M,
-        N,
-        D,
-        OD,
-        T_hw,
-        T_v,
-        T_out,
-        K_out,
-        C_pad,
-        pd,
-        **gemm_config,
-    )
-
-    _winograd_hw_f4x3_output_transform_kernel[_make_wino_output_grid(T_out, K_out)](
-        M,
-        bias_fp32,
-        y,
-        N,
-        K_out,
-        OD,
-        P,
-        Q,
-        tile_H,
-        tile_W,
-        T_out,
-        HAS_BIAS = bias_fp32 is not None,
-        ACTIVATION = _kernel_activation(activation),
-        **output_config,
-    )
+    for row0 in range(0, tile_H, rows):
+        row0 = min(row0, tile_H - rows)  # the last strip may repeat rows of the one before
+        _winograd_hw_f4x3_input_transform_kernel[_make_wino_input_grid(rows, tile_W, C_pad, D)](
+            x,
+            V,
+            C,
+            C_pad,
+            D,
+            H,
+            W_in,
+            T_hw,
+            tile_W,
+            T_v,
+            row0,
+            ph,
+            pw,
+            **input_config,
+        )
+        _winograd_hw_f4x3_batched_gemm_kernel[_make_wino_gemm_grid(T_out, K_out)](
+            V,
+            U,
+            M,
+            T_hw,
+            T_v,
+            T_out,
+            K_out,
+            C_pad,
+            TAPS = U.shape[0],
+            **gemm_config,
+        )
+        _winograd_hw_f4x3_output_transform_kernel[_make_wino_output_grid(rows, tile_W, K_out, OD)](
+            M,
+            bias_fp32,
+            y,
+            K_out,
+            OD,
+            P,
+            Q,
+            T_hw,
+            tile_W,
+            T_out,
+            row0,
+            HAS_BIAS = bias_fp32 is not None,
+            ACTIVATION = _kernel_activation(activation),
+            **output_config,
+        )

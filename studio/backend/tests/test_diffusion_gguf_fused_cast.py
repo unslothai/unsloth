@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUFLinear's fp16-dequantised types under a bf16 compute dtype: the compiled dequant's weight is cast in its own
-buffer, bit-identical to the stock ``.to``, and every other case keeps the stock forward. Runs on CPU."""
-
 from __future__ import annotations
 
 import pytest
@@ -20,7 +17,7 @@ needs_fused = pytest.mark.skipif(
     not gc._torch_supports_fused_q8_0(torch.__version__),
     reason = "the GGUF forward patch needs torch >= 2.7",
 )
-# byte offsets of each block's fp16 scales (diffusers' split_block_dims layouts): finite, realistic scales
+# Byte offsets of each block's fp16 scales (diffusers' split_block_dims layouts).
 _F16_FIELDS = {
     T.Q4_0: [0],
     T.Q4_1: [0, 2],
@@ -102,7 +99,6 @@ def _bits(t):
 
 
 def _watch(monkeypatch):
-    """Record the dequant's output buffer and the weight F.linear receives, per forward."""
     import weakref
 
     seen = {"dequant": [], "linear": [], "dequant_alive_in_linear": []}
@@ -134,19 +130,15 @@ def _watch(monkeypatch):
 @pytest.mark.parametrize("adversarial", [False, True], ids = ["scaled", "raw_bytes"])
 @pytest.mark.parametrize("qtype", FP16_TYPES, ids = lambda q: q.name)
 def test_an_fp16_dequant_is_cast_in_its_own_buffer_bit_for_bit(qtype, adversarial, monkeypatch):
-    # raw bytes: fp16 overflow, subnormals and NaN scales; 1023 rows: an odd count through the same dynamic graph
     stock_forward = gguf_utils.GGUFLinear.forward_native
     assert gc.install_compiled_dequant() is True
     for rows in (256, 1023):
         lin = _linear(qtype, rows, 512, torch.bfloat16, seed = rows, adversarial = adversarial)
         x = torch.randn(3, 512, generator = torch.Generator().manual_seed(2)).to(torch.bfloat16)
-        expected = stock_forward(
-            lin, x
-        )  # today: the compiled dequant, then .to(bf16) into a second buffer
+        expected = stock_forward(lin, x)
         seen = _watch(monkeypatch)
         got = lin(x)
         assert torch.equal(_bits(got), _bits(expected))
-        # one dense weight: the linear reads the dequant's own buffer, not a copy of it
         assert len(seen["dequant"]) == 1 and seen["linear"] == seen["dequant"]
         monkeypatch.undo()
         monkeypatch.delenv("UNSLOTH_DIFFUSION_GGUF_FUSED_CAST", raising = False)
@@ -163,7 +155,6 @@ def test_an_fp32_dequant_keeps_the_stock_cast(qtype, monkeypatch):
     seen = _watch(monkeypatch)
     assert torch.equal(_bits(lin(x)), _bits(expected))
     assert seen["linear"] != seen["dequant"]  # a 4-byte weight cannot become a 2-byte one in place
-    # and, as in the stock forward, the fp32 dequant is gone before the matmul runs
     assert seen["dequant_alive_in_linear"] == [[False]]
     monkeypatch.undo()
 
@@ -185,7 +176,7 @@ def test_fp16_compute_and_the_kill_switch_take_the_stock_forward(monkeypatch):
     lin = _linear(T.Q4_K, 64, 256, torch.bfloat16)
     seen = _watch(monkeypatch)
     lin(torch.randn(2, 256).to(torch.bfloat16))
-    assert seen["linear"] != seen["dequant"]  # the stock cast into a second buffer
+    assert seen["linear"] != seen["dequant"]
     monkeypatch.undo()
 
 

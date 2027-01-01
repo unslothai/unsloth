@@ -44,7 +44,7 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** `next`, reusing each equal row of `prev` and `prev` itself when none changed, so an unchanged refresh re-renders nothing. */
+/** Reuses equal rows, or all of `prev`, to avoid re-renders. */
 export function shareRows<Rows extends readonly unknown[]>(
   prev: Rows,
   next: Rows,

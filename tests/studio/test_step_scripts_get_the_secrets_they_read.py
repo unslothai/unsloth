@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A step whose script reads a secret from its environment must map it in its env block."""
-
 from __future__ import annotations
 
 import re
@@ -30,7 +28,6 @@ def _strings(node):
 
 
 def _reads(script: str, name: str) -> bool:
-    """Whether a run script reads NAME from env in shell (including indirect expansion) or Python."""
     n = re.escape(name)
     if (
         re.search(rf"os\.environ\[\s*['\"]{n}['\"]\s*\]", script)
@@ -56,8 +53,7 @@ def _env_blocks(doc: dict):
             yield step.get("env") or {}
 
 
-# GitHub expands an unknown `secrets.*` name to an empty string, so the pairs are pinned here.
-# A new secret goes in this table in the same change that adds it.
+# GitHub expands an unknown secrets.* name to empty, so pairs are pinned; add new secrets here.
 _SECRET_FOR = {
     "APPLE_CERTIFICATE": "APPLE_CERTIFICATE",
     "APPLE_CERTIFICATE_PASSWORD": "APPLE_CERTIFICATE_PASSWORD",
@@ -82,11 +78,11 @@ _SECRET_FOR = {
     "VT_API_KEY": "VIRUS_TOTAL_API_TOKEN",
 }
 
-# Kaggle jobs pick an account at run time; each key pins its index expression and secrets.
+# Kaggle picks an account at run time; each key pins its index expression and secrets.
 _INDEXED_FOR = {
     "KAGGLE_API_TOKEN": ("matrix.secret_name", {"KAGGLE_API_TOKEN", "KAGGLE_API_TOKEN_2"}),
 }
-# The Tauri smoke build blanks the signing key on purpose so debug builds are never signed.
+# Tauri CI builds blank the signing key so debug builds are never signed.
 _DELIBERATELY_BLANK = {
     ("studio-tauri-smoke.yml", "TAURI_SIGNING_PRIVATE_KEY"),
     ("studio-tauri-native-ci.yml", "TAURI_SIGNING_PRIVATE_KEY"),
@@ -101,7 +97,7 @@ def _secret_backed_names() -> frozenset[str]:
         names |= allowed[1]
     for path in WORKFLOWS:
         doc = yaml.safe_load(path.read_text(encoding = "utf-8")) or {}
-        # Parsed values, not raw text: a comment mentioning `secrets.A || secrets.B` is not a secret.
+        # Parsed values, not raw text: a secrets.* name in a YAML comment is not a secret.
         for value in _strings(doc):
             for expression in _EXPRESSION.findall(value):
                 names.update(_SECRET.findall(expression))
@@ -118,7 +114,6 @@ SECRET_BACKED = _secret_backed_names()
 
 
 def _supplies_a_secret(value, key: str | None = None) -> bool:
-    """Counts only a secrets.* expression; github.token counts only for GITHUB_TOKEN, not other keys."""
     token_ok = key is not None and _SECRET_FOR.get(key) == "GITHUB_TOKEN"
     return isinstance(value, str) and any(
         _SECRET.search(expression)
@@ -188,7 +183,7 @@ def test_an_aliased_secret_is_tracked_under_the_name_the_script_reads():
 
 
 def test_an_inline_read_of_an_alias_is_caught_in_a_workflow_that_never_maps_it(tmp_path):
-    """Alias names come from any workflow that maps them; scripts a step only invokes are out of scope."""
+    """Scripts that a step only invokes are out of scope."""
     workflow = tmp_path / "w.yml"
     workflow.write_text(
         "on: push\n"
@@ -224,7 +219,6 @@ def test_an_entry_that_supplies_no_secret_does_not_count():
 
 
 def _static_matrix_values(job: dict, field: str):
-    """The values a static matrix gives `field`, or None when the matrix is built at run time."""
     matrix = ((job or {}).get("strategy") or {}).get("matrix")
     if not isinstance(matrix, dict):
         return None
@@ -242,7 +236,6 @@ _WITHHELD_ON_PULL_REQUESTS = "github.event_name != 'pull_request' && {} || ''"
 
 
 def _allowed_shapes(key: str) -> set[str]:
-    """Only the bare secret, or the one conditional withheld on pull_request, may feed a secret key."""
     shapes = set()
     if key in _SECRET_FOR:
         source = f"secrets.{_SECRET_FOR[key]}"
@@ -280,7 +273,6 @@ def _check_source(key, value, job, name, wrong):
     drawn = {n for e in expressions for n in _SECRET.findall(e)}
     indexed = [x for e in expressions for x in _INDEXED.findall(e)]
     if not drawn and not indexed:
-        # `${{ vars.HF_TOKEN }}` or a plain string hands the step nothing for a known secret key.
         known = key in _SECRET_FOR or key in _INDEXED_FOR
         deliberate = value == "" and (name, key) in _DELIBERATELY_BLANK
         if known and not deliberate and not _supplies_a_secret(value, key):

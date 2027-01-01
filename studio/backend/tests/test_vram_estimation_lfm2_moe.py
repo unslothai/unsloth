@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LFM2 / LFM2-MoE parameter counts match the real models.
-
-Expected numbers are each model's parameters as transformers 5.23 builds it on the meta device,
-and the LoRA parameters Unsloth attaches: rank 16 on every nn.Linear whose name is a target, plus
-the fused routed experts when gate_proj / up_proj / down_proj are named."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +20,6 @@ def _layer_types(layers, attention):
     return ["full_attention" if i in attention else "conv" for i in range(layers)]
 
 
-# LiquidAI/LFM2-1.2B, LFM2-8B-A1B and LFM2-24B-A2B config.json (the fields the estimate reads).
 LFM2_1B = dict(
     model_type = "lfm2",
     hidden_size = 2048,
@@ -80,7 +73,7 @@ TARGETS = {
 def test_lfm2_total_params_match_the_model(name):
     config, total, _ = CASES[name]
     arch = extract_arch_config(SimpleNamespace(**config))
-    # Norms, the depthwise conv kernel and the expert bias are not counted (under 0.01%).
+    # Norms, conv kernel and expert bias are not counted.
     assert abs(compute_total_params(arch) - total) / total < 1e-4
 
 

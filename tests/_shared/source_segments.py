@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ast.get_source_segment, memoised on the source text and the node's coordinates.
-
-get_source_segment re-splits the whole source on every call, which for the 14k-line
-unsloth/models/_utils.py is most of what several tests spend. Its result is a pure function of
-(source, lineno, col_offset, end_lineno, end_col_offset), so caching it changes nothing a caller
-sees: callers still parse the current source and exec the returned text afresh, so warnings,
-compile errors and code objects are exactly what they were. If anything has replaced
-ast.get_source_segment (a monkeypatch), the replacement is called with the real node, uncached.
-
-Test files load this by path under one module name, so they collect without tests/conftest.py
-and share one cache.
-"""
+"""Load under one name to share the memo."""
 
 import ast
 from functools import lru_cache
@@ -33,7 +22,6 @@ def _segment_at(source, lineno, col_offset, end_lineno, end_col_offset):
 
 
 def cached_source_segment(source, node):
-    """Same result as ast.get_source_segment(source, node) (padded = False)."""
     if ast.get_source_segment is not _STANDARD:
         return ast.get_source_segment(source, node)
     span = (
@@ -45,3 +33,27 @@ def cached_source_segment(source, node):
     if None in span:
         return _STANDARD(source, node)
     return _segment_at(source, *span)
+
+
+@lru_cache(maxsize = 16)
+def _spans(source):
+    """Only the positions are kept: the tree of a long module takes 100 MB."""
+    spans = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        else:
+            continue
+        spans.append((name, (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)))
+    return spans
+
+
+@lru_cache(maxsize = 1024)
+def _code_at(source, span):
+    return compile(_segment_at(source, *span), "<string>", "exec", dont_inherit = True)
+
+
+def top_level_code(source, names):
+    return [(name, _code_at(source, span)) for name, span in _spans(source) if name in names]

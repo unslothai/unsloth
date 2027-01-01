@@ -12,7 +12,7 @@ export async function alwaysAllowMcpTool(toolName: string, realName?: string): P
   if (!parts) return;
   const tool = realName ?? parts.tool;
   try {
-    // A managed app's tool carries its built-in name, not its row's id.
+    // A managed app's tool may use its built-in name.
     const row = (await listMcpServers()).find((item) => item.id === parts.serverId || item.builtin_id === parts.serverId);
     const server = await updateMcpServer(row?.id ?? parts.serverId, { toolPermissions: { [tool]: "allow" } });
     toast.success(`${server.display_name} · ${tool}: ${translate("settings.connectors.allowAlways")}`, {

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Under 8-bit Adam / AdamW the Trainer registers a GlobalOptimManager {"optim_bits": 32} override on every
-nn.Embedding. When Unsloth's own 8-bit kernel steps the weight, that embedding (and a lm_head tied to it) gets 8-bit
-blockwise state instead; UNSLOTH_OWN_8BIT_EMBEDDING_STATE=0 or UNSLOTH_OWN_8BIT_OPTIM=0 restores 32-bit state, and
-StableEmbedding / per-parameter override_config / paged optimizers keep theirs. CPU: the CUDA check is stubbed, the
-bitsandbytes stand-in runs in a fresh interpreter."""
-
 import importlib.util
 import json
 import os
@@ -22,6 +16,13 @@ torch = pytest.importorskip("torch")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OWN = os.path.join(REPO, "unsloth", "optimizers", "own_8bit.py")
 SHIM_INIT = os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
+
+
+@pytest.fixture(scope = "module", autouse = True)
+def _only_marked_weights():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("UNSLOTH_8BIT_SECOND_MOMENT_FLOOR", "0")
+        yield
 
 
 def _load_own():
@@ -261,7 +262,7 @@ def test_stand_in_embedding_state_dtype(env, expect):
     )
     assert out.returncode == 0, out.stderr[-3000:]
     states = json.loads(out.stdout.strip().splitlines()[-1])
-    # the stand-in's launches floor the second moment of the 8-bit embedding state only
+    # The stand-in floors the second moment of the 8-bit embedding state only.
     floor = [expect == "torch.uint8", False]
     assert states == {"0": expect, "1": "torch.uint8", "floor": floor}
 
@@ -273,14 +274,12 @@ def test_8bit_embedding_state_marks_v_floor(own, monkeypatch):
     assert _bits(own, opt)[:2] == [8, 8]
     assert own.v_floor(model.embed.weight)
     assert not own.v_floor(model.proj.weight) and not own.v_floor(model.lm_head.weight)
-    assert (
-        _bits(own, opt)[0] == 8 and len(own._V_FLOOR) == 1
-    )  # marked once, however often get_config runs
+    assert _bits(own, opt)[0] == 8 and len(own._V_FLOOR) == 1
     weight = model.embed.weight
     key = id(weight)
     del model, opt, weight
     gc.collect()
-    assert key not in own._V_FLOOR  # dropped with the weight
+    assert key not in own._V_FLOOR
 
 
 def test_32bit_embedding_state_is_not_floored(own, monkeypatch):
@@ -298,7 +297,7 @@ def test_per_tensor_route_passes_v_floor(own, monkeypatch):
     class Kernels:
         @staticmethod
         def adam_8bit_blockwise_step(*args):
-            # 15 bitsandbytes-order arguments, then (s2_product_fma None, v_floor True) for the embedding only
+            # 15 bitsandbytes-order args, then (s2_product_fma, v_floor), passed for the embedding only.
             seen.append(args[15:])
 
     monkeypatch.setattr(own, "_kernels_for", lambda p, g, tensors, family = "adam": Kernels)
@@ -313,7 +312,6 @@ def test_per_tensor_route_passes_v_floor(own, monkeypatch):
 
 
 def test_needs_triton_kernels_for_the_weight(own, monkeypatch):
-    """No floored kernel (UNSLOTH_BNB_SHIM_TRITON=0, Triton missing, bfloat16 below sm80): keep 32-bit state."""
     kernels = {"k": object()}
     bf16_ok = {"ok": True}
     stand_in = types.SimpleNamespace(
@@ -333,8 +331,7 @@ def test_needs_triton_kernels_for_the_weight(own, monkeypatch):
 
 
 def test_torch_fallback_floors_second_moment():
-    """The torch route (no Triton, a failed launch) floors v like the kernels: a rare row sharing a block with a
-    frequent one keeps a nonzero code."""
+    """The torch fallback must floor v like the kernels, or a rare row can get a zero code."""
     path = os.path.join(REPO, "unsloth", "bnb_shim", "bitsandbytes", "optim", "_adam_torch.py")
     spec = importlib.util.spec_from_file_location("_unsloth_adam_torch_floor_test", path)
     mod = importlib.util.module_from_spec(spec)

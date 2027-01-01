@@ -3,15 +3,15 @@
 
 """Video quality-vs-cost harness for the Unsloth video backend.
 
-The video analogue of scripts/diffusion_quality.py: hold the prompt, seed and shape fixed, render one clip with a high-fidelity reference configuration (default the family's BF16 artifact), then render the same clip with each candidate configuration (a GGUF quant, a dense torchao quant, a speed profile, a step cache) and measure how far the output drifts from the reference.
+As scripts/diffusion_quality.py for video: renders one clip with a reference configuration (default the family's BF16 artifact), then the same prompt, seed and shape with each candidate (a GGUF quant, a dense torchao quant, a speed profile, a step cache).
 
-Per candidate it reports mean PSNR / SSIM over evenly sampled frames; a temporal-consistency deviation, the relative error between the reference's and the candidate's frame-to-frame motion-energy series, which catches flicker and juddering that per-frame SSIM alone can miss; black-frame and NaN collapse checks, the failure mode quant bugs actually produce (per the image backend's qwen fp8 incident); an audio check for families that generate sound (LTX-2), RMS ratio against the reference plus a silence trip-wire; and wall time per generate with peak VRAM.
+Per candidate: mean PSNR / SSIM over sampled frames; the relative error of frame-to-frame motion energy, which catches flicker; black-frame and NaN checks; for families with sound (LTX-2) the RMS ratio and a silence check; wall time and peak VRAM.
 
-Verdict bands map the standing accuracy budget: mean SSIM at or above 0.75 PASSes (a ~25 percent structural drift is acceptable for a large speed/memory win), 0.50-0.75 WARNs, and below 0.50 or any black/NaN/silence collapse FAILs regardless of speed.
+Verdicts: mean SSIM from 0.75 PASSes, 0.50-0.75 WARNs, below 0.50 or any black/NaN/silence collapse FAILs.
 
-Runtime-budgeted: ONE short clip per candidate (default 33 frames at 480p-class sizes) so a full family sweep stays in minutes. Metrics are pure numpy; torch / diffusers / the backend load lazily so --help and --selftest run on a host without them.
+One short clip per candidate (default 33 frames at 480p-class sizes). torch / diffusers / the backend load lazily, so --help and --selftest run without them.
 
-Examples: `python scripts/video_quality.py --selftest` for a CPU metric sanity check; `--model unsloth/LTX-2.3-GGUF --model-kind gguf --reference "gguf_filename=distilled-1.1/ltx-2.3-22b-distilled-1.1-BF16.gguf" --candidates "gguf_filename=...-Q8_0.gguf" "gguf_filename=...-UD-Q4_K_M.gguf" --steps 8 --guidance 1.0` for GGUF quants against a BF16 GGUF reference; `--model Wan-AI/Wan2.2-TI2V-5B-Diffusers --reference "" --candidates "transformer_quant=int8" "speed_mode=max" --steps 20` for dense int8 and speed profiles against plain bf16.
+Examples: `python scripts/video_quality.py --selftest`; `--model unsloth/LTX-2.3-GGUF --model-kind gguf --reference "gguf_filename=distilled-1.1/ltx-2.3-22b-distilled-1.1-BF16.gguf" --candidates "gguf_filename=...-Q8_0.gguf" "gguf_filename=...-UD-Q4_K_M.gguf" --steps 8 --guidance 1.0`; `--model Wan-AI/Wan2.2-TI2V-5B-Diffusers --reference "" --candidates "transformer_quant=int8" "speed_mode=max" --steps 20`.
 """
 
 from __future__ import annotations
@@ -33,9 +33,7 @@ DEFAULT_PROMPT = (
     "splashing water, cinematic, camera tracking sideways"
 )
 
-# Finite PSNR (dB) cap for an identical clip, matching scripts/diffusion_quality.py.
 _PERFECT_MATCH_PSNR = 100.0
-# ── frame metrics (pure numpy; frames are uint8 HxWx3 arrays) ────────────────
 
 
 def _gray(frame: Any) -> Any:
@@ -74,7 +72,6 @@ def frame_ssim(
     b: Any,
     window: int = 7,
 ) -> float:
-    """Pure numpy box-window SSIM on luminance (Wang et al. constants); identical math to scripts/diffusion_quality.py so image and video budgets compare."""
     ga, gb = _gray(a), _gray(b)
     if ga.shape != gb.shape:
         return 0.0
@@ -91,15 +88,12 @@ def frame_ssim(
 
 
 def motion_energy(frames: Any) -> list[float]:
-    """Mean absolute frame-to-frame luminance difference, one value per frame transition: the temporal signature of the clip, inflated by flicker and deflated by frozen or smeared motion."""
     import numpy as np
-
     grays = [_gray(f) for f in frames]
     return [float(np.abs(grays[i + 1] - grays[i]).mean()) for i in range(len(grays) - 1)]
 
 
 def temporal_deviation(ref_frames: Any, cand_frames: Any) -> float:
-    """Relative L1 error between the two motion-energy series (0 = identical temporal behaviour). Series lengths must match (same frame count)."""
     ref_series = motion_energy(ref_frames)
     cand_series = motion_energy(cand_frames)
     if len(ref_series) != len(cand_series) or not ref_series:
@@ -113,10 +107,8 @@ def clip_metrics(
     cand_frames: Any,
     sample_count: int = 5,
 ) -> dict[str, Any]:
-    """All frame metrics for one candidate clip vs the reference clip."""
     import numpy as np
 
-    # A truncated candidate fails: good early frames would mask the missing tail.
     ref_count, cand_count = len(ref_frames), len(cand_frames)
     frame_count_mismatch = ref_count != cand_count
     n = min(ref_count, cand_count)
@@ -153,7 +145,6 @@ def clip_metrics(
 
 
 def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[str, Any]:
-    """RMS comparison for families with sound. None audio on both sides is fine; losing the track (or emitting silence) when the reference has one is not."""
     import numpy as np
 
     def _rms(a: Any) -> Optional[float]:
@@ -163,7 +154,6 @@ def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[s
         return float(np.sqrt((arr**2).mean())) if arr.size else 0.0
 
     ref_rms, cand_rms = _rms(ref_audio), _rms(cand_audio)
-    # NaN compares False against any threshold, so flag it as a collapse.
     silent_collapse = (
         ref_rms is not None
         and ref_rms >= 1e-3
@@ -173,7 +163,6 @@ def audio_metrics(ref_audio: Optional[Any], cand_audio: Optional[Any]) -> dict[s
 
 
 def verdict(metrics: dict[str, Any], audio: dict[str, Any]) -> str:
-    """PASS / WARN / FAIL per the standing accuracy budget (~25 percent structural drift acceptable, 50 percent or a collapse never)."""
     if (
         metrics["has_nan"]
         or metrics.get("frame_count_mismatch")
@@ -188,9 +177,7 @@ def verdict(metrics: dict[str, Any], audio: dict[str, Any]) -> str:
     return "PASS"
 
 
-# ── mp4 decode (PyAV, same dependency the backend encodes with) ─────────────
 def decode_mp4(mp4_bytes: bytes, workdir: Path, name: str) -> tuple[list[Any], Optional[Any]]:
-    """Frames (uint8 arrays) + mono audio samples (float array or None) from bytes."""
     import av
     import numpy as np
 
@@ -209,11 +196,7 @@ def decode_mp4(mp4_bytes: bytes, workdir: Path, name: str) -> tuple[list[Any], O
     return frames, audio
 
 
-# ── configuration plumbing ───────────────────────────────────────────────────
-
-
 def parse_spec(spec: str) -> dict[str, str]:
-    """'k=v;k=v' (or space-free 'k=v,k=v') -> dict; empty string -> {} (pure base)."""
     out: dict[str, str] = {}
     for part in spec.replace(",", ";").split(";"):
         part = part.strip()
@@ -237,7 +220,6 @@ def spec_label(spec: dict[str, str]) -> str:
 def run_config(
     backend: Any, args: Any, spec: dict[str, str], workdir: Path, name: str
 ) -> dict[str, Any]:
-    """Load per spec, generate the fixed clip, unload. Returns frames/audio/cost."""
     import torch
 
     load_kwargs: dict[str, Any] = {
@@ -248,7 +230,6 @@ def run_config(
         "attention_backend": spec.get("attention_backend"),
         "transformer_cache": spec.get("transformer_cache"),
         "transformer_quant": spec.get("transformer_quant"),
-        # MiniMax-H3 precision is a backend default, so the bfloat16 encoder is a spec value, not absence.
         "text_encoder_quant": spec.get("text_encoder_quant"),
     }
     t0 = time.monotonic()
@@ -357,7 +338,6 @@ def run_gate(args: Any) -> int:
     return 0 if all(r["verdict"] != "FAIL" for r in rows) else 1
 
 
-# ── selftest (CPU-only, synthetic clips, no torch/model) ────────────────────
 def selftest() -> int:
     import numpy as np
 

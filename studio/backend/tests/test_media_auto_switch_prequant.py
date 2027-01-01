@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Fast FP8/INT8 download stages only the base's companions: the chat swap must load it by repo id."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -126,11 +124,11 @@ def test_stands_in_is_false_for_an_unknown_family(probes, monkeypatch):
             "not (identity.load_id == cached_id and _prequant_stands_in(",
         ),
         ("hub/services/models/local_inventory.py", "not (active_cache and _prequant_stands_in("),
-        ("routes/models.py", "not (model_load_id is None and cached_prequant_stands_in("),
+        ("routes/models.py", "not (model_load_id is None and cached_hosted_files_are_the_model("),
     ],
 )
 def test_a_row_loaded_by_snapshot_path_keeps_its_denoiser_less_snapshot_partial(module, guard):
-    """/images/load validates a snapshot path as a local pipeline, so only a load by repo id may use the prequant."""
+    """/images/load treats a snapshot path as a local pipeline, so only repo-id loads use prequant."""
     import ast
     from pathlib import Path
 

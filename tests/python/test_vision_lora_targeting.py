@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 from pathlib import Path
 import re
 
@@ -73,7 +74,7 @@ def test_embedding_redirect_moves_embeddings_when_lora_targets_remain():
 
 
 def test_embedding_redirect_always_moves_lm_head():
-    """LoRA on lm_head never trains, so it is redirected even when listed alone."""
+    """LoRA on lm_head never trains."""
     from unsloth.models._utils import _redirect_embedding_targets
 
     adjusted, modules_to_save, moved = _redirect_embedding_targets(["lm_head"], None)
@@ -196,7 +197,6 @@ def test_ensure_weight_tying_defaults_on_for_a_tied_pair_in_modules_to_save():
 
 
 def test_ensure_weight_tying_covers_callers_that_pass_modules_to_save_themselves():
-    """Unsloth's CPT path routes both names itself, so nothing is 'moved' by the redirect."""
     from unsloth.models._utils import _redirect_embedding_targets, _resolve_ensure_weight_tying
 
     target_modules, modules_to_save, moved = _redirect_embedding_targets(
@@ -214,15 +214,13 @@ def test_ensure_weight_tying_stays_off_without_both_names(modules_to_save):
 
 
 def test_tying_leaves_the_output_module_for_peft_to_reconstruct():
-    """peft 0.18 ties only what modules_to_save does not name, so naming both there ties
-    nothing and trains two copies that diverge."""
+    """peft 0.18 ties only what modules_to_save does not name, so naming both trains two diverging copies."""
     from unsloth.models._utils import _drop_tied_output_module
 
     tied, untied = _Model(tie = True), _Model(tie = False)
     both = ["embed_tokens", "lm_head"]
     assert _drop_tied_output_module(tied, both, True) == ["embed_tokens"]
     assert _drop_tied_output_module(tied, both, False) == both
-    # An untied model has no counterpart for PEFT to rebuild, so lm_head must stay.
     assert _drop_tied_output_module(untied, both, True) == both
     assert _drop_tied_output_module(tied, ["embed_tokens", "score"], True) == [
         "embed_tokens",
@@ -252,7 +250,7 @@ def test_ensure_weight_tying_handles_models_without_a_config():
 
 
 def test_target_parameters_alone_is_a_valid_lora_target():
-    """PEFT accepts target_parameters with no target_modules (lora/model.py _prepare_adapter_config)."""
+    """PEFT accepts target_parameters with no target_modules."""
     from unsloth.models._utils import _raise_if_no_lora_targets_left
     _raise_if_no_lora_targets_left([], ("embed_tokens", "lm_head"), ["experts.gate_up_proj"])
 
@@ -268,14 +266,11 @@ CORE = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_pr
 
 
 class _VllmModel:
-    """A model loaded with fast_inference = True carries a live engine."""
-
     vllm_engine = object()
 
 
 def test_fast_inference_leaves_lm_head_alone():
-    """Redirecting it would newly raise on GRPO scripts that run today: the pre-existing
-    guard refuses any modules_to_save, and LoRA on lm_head never trained here anyway."""
+    """Redirecting would newly raise on GRPO scripts: the existing guard refuses any modules_to_save."""
     from unsloth.models._utils import (
         _redirect_embedding_targets,
         _vllm_unmovable_embedding_modules,
@@ -310,8 +305,6 @@ def test_without_fast_inference_nothing_is_skipped():
 
 
 def test_qualified_embedding_names_are_redirected_too():
-    """PEFT resolves model.embed_tokens to the same module, so it must not be left in
-    target_modules where LoRA on it never trains."""
     from unsloth.models._utils import (
         _drop_tied_output_module,
         _redirect_embedding_targets,
@@ -323,7 +316,7 @@ def test_qualified_embedding_names_are_redirected_too():
         None,
     )
     assert targets == CORE
-    # The caller's spelling is preserved: PEFT matches modules_to_save on the suffix.
+    # PEFT matches modules_to_save on the suffix.
     assert saved == ["model.embed_tokens", "language_model.lm_head"]
     assert moved == ("model.embed_tokens", "language_model.lm_head")
 
@@ -333,7 +326,6 @@ def test_qualified_embedding_names_are_redirected_too():
 
 
 def test_only_embedding_names_are_matched_by_leaf():
-    """layers.0.q_proj is a real target and must never be treated as an embedding."""
     from unsloth.models._utils import _embedding_leaf, _redirect_embedding_targets
 
     assert _embedding_leaf("model.embed_tokens") == "embed_tokens"
@@ -347,8 +339,6 @@ def test_only_embedding_names_are_matched_by_leaf():
 
 
 def test_tying_normalizes_the_saved_embedding_to_its_bare_name():
-    """peft 0.18 ties `tied_weight_keys` minus whole modules_to_save entries, so a
-    qualified model.embed_tokens matches nothing and no output module is rebuilt."""
     from unsloth.models._utils import _drop_tied_output_module
 
     tied = _Model(tie = True)
@@ -371,8 +361,7 @@ def test_tying_normalizes_the_saved_embedding_to_its_bare_name():
 
 
 def test_tying_needs_the_input_embedding_saved():
-    """PEFT rebuilds the output from the input embedding's wrapper, so saving only
-    lm_head cannot tie: peft 0.18 raises AttributeError, later versions tie nothing."""
+    """PEFT rebuilds the output from the input embedding's wrapper, so lm_head alone cannot tie."""
     from unsloth.models._utils import _effective_weight_tying
 
     tied, untied = _Model(tie = True), _Model(tie = False)
@@ -387,8 +376,6 @@ def test_tying_needs_the_input_embedding_saved():
 
 
 class _Composite(torch.nn.Module):
-    """Audio tower and language model both expose an embed_tokens leaf."""
-
     def __init__(self, two_embeddings):
         super().__init__()
         self.language_model = torch.nn.Module()

@@ -84,8 +84,9 @@ import {
 import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { ReloadIcon } from "@/lib/reload-icon";
-import { Settings01Icon, SpeedMeterIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon, SpeedMeterIcon, TrashIcon, UsageIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { openUsage } from "@/features/usage/usage-dialog-store";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -130,6 +131,7 @@ import {
   useResidentFileGrant,
   useResidentRunTarget,
 } from "./use-resident-run-target";
+import { queuedRequests } from "./monitor-snapshot";
 import {
   type MonitorStatusFilter,
   computeStats,
@@ -967,7 +969,7 @@ function RequestDetail({
   );
 }
 
-function QuickStart({
+const QuickStart = memo(function QuickStart({
   baseUrl,
   model,
 }: {
@@ -1061,7 +1063,7 @@ function QuickStart({
       </Button>
     </div>
   );
-}
+});
 
 export function ApiMonitorPage(): ReactElement {
   const signalReady = useAppShellReadySignal();
@@ -1386,7 +1388,7 @@ export function ApiMonitorPage(): ReactElement {
   const serverStatus = SERVER_STATUS[status];
   // older backends omit the field, so only explicit `false` disables recording.
   const loggingDisabled = data?.logging_enabled === false;
-  const queued = data?.queue?.queued ?? 0;
+  const queued = queuedRequests(data);
 
   const ejecting = unloading || ejectingKept;
   const ejectServed = async (model: ServedModel): Promise<void> => {
@@ -1602,7 +1604,7 @@ export function ApiMonitorPage(): ReactElement {
       <div
         data-page-model-header=""
         className={cn(
-          "pointer-events-none sticky top-0 z-40 flex min-h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)]",
+          "pointer-events-none sticky top-0 z-40 flex min-h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)]",
           !isMobileShell &&
             "-mt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-content-top-inset,0px))]",
           isMobileShell
@@ -1634,7 +1636,7 @@ export function ApiMonitorPage(): ReactElement {
           className="pointer-events-none absolute inset-x-0 top-full h-6 bg-gradient-to-b from-background to-transparent"
         />
       </div>
-      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
+      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:page-wide flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
         <GuidedTour {...tour.tourProps} />
         <header className="flex items-start justify-between gap-4 @2xl/page:items-end">
           <div className="flex min-w-0 flex-col gap-1">
@@ -1665,22 +1667,34 @@ export function ApiMonitorPage(): ReactElement {
               each request live.
             </p>
           </div>
-          <ToolbarTooltip label="API settings">
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
-              variant="ghost"
-              size="icon"
-              onClick={openApiSettings}
-              aria-label="API settings"
-              className="size-8 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(14%*var(--contrast-wash-gain,1)),transparent)]"
+              size="sm"
+              variant="outline"
+              onClick={() => openUsage({ source: "api" })}
+              className="rounded-full"
             >
-              <HugeiconsIcon
-                icon={Settings01Icon}
-                strokeWidth={1.75}
-                className="size-[calc(18px*var(--ui-space-scale,1))]"
-              />
+              <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} />
+              Token usage
             </Button>
-          </ToolbarTooltip>
+            <ToolbarTooltip label="API settings">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={openApiSettings}
+                aria-label="API settings"
+                className="size-8 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(14%*var(--contrast-wash-gain,1)),transparent)]"
+              >
+                <HugeiconsIcon
+                  icon={Settings01Icon}
+                  strokeWidth={1.75}
+                  className="size-[calc(18px*var(--ui-space-scale,1))]"
+                />
+              </Button>
+            </ToolbarTooltip>
+          </div>
         </header>
 
         <section

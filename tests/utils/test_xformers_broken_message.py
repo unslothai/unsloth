@@ -1,24 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""unslothai/unsloth#4381: an installed xformers whose CUDA extension cannot load
-(PyPI's cu128 Windows wheel beside a cu130 torch) left only "Xformers = None" in
-the banner. Unsloth must say why and how to fix it, and stay quiet when it loads."""
-
 import importlib.util
 import os
 import subprocess
 import sys
 
 import pytest
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 pytestmark = pytest.mark.skipif(
     not has_real_cuda() or importlib.util.find_spec("xformers") is None,
     reason = "needs a CUDA GPU and an installed xformers",
 )
 
-# Raise xformers' own exception, so the message format Unsloth parses is the installed package's.
+# Raise xformers' own exception so Unsloth parses the installed package's message format.
 _BREAK_XFORMERS = """
 import xformers._cpp_lib as c
 def _register_extensions():
@@ -26,7 +22,7 @@ def _register_extensions():
 c._register_extensions = _register_extensions
 """
 
-# The generic tests must not trip the Blackwell + old-xformers guard, which disables xformers on purpose.
+# Avoids the Blackwell + old-xformers guard.
 _PAST_VERSION_GUARD = """
 import xformers
 xformers.__version__ = "0.0.35"
@@ -57,21 +53,17 @@ def test_broken_xformers_is_reported():
 
     out = _run(_PAST_VERSION_GUARD + _BREAK_XFORMERS + _IMPORT_UNSLOTH)
     assert "XFORMERS_IS_NONE True" in out
-    # One line by default, FlashAttention installed or not (some paths still use xformers);
-    # the fix and the full error sit behind UNSLOTH_ENABLE_LOGGING=1.
     notices = [line for line in out.splitlines() if "xformers" in line.lower()]
     notices = [line for line in notices if not line.startswith("XFORMERS_IS_NONE")]
     assert len(notices) == 1 and "xformers does not load with torch" in notices[0], out
     assert "install-kernels" not in out and "xFormers can't load" not in out
     out = _run(_PAST_VERSION_GUARD + _BREAK_XFORMERS + _IMPORT_UNSLOTH, UNSLOTH_ENABLE_LOGGING = "1")
     assert "xformers is installed but cannot load with torch" in out
-    # No build metadata (xformers already failed its own load here) means no version to name.
     assert ("(it was built for " in out) is (c._build_metadata is not None)
     assert "unsloth install-kernels xformers" in out
 
 
 def test_version_guard_keeps_its_own_fix():
-    # install-kernels maps torch 2.8 back to 0.0.32.post2, so it cannot fix this guard.
     old_blackwell_xformers = (
         "import torch, xformers\n"
         "xformers.__version__ = '0.0.32.post2'\n"

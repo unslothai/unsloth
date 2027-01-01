@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kept-install back-compat over every shipped UNSLOTH_PREBUILT_INFO.json shape, which has no version."""
-
 import importlib.util
 import json
 import os
@@ -23,7 +21,7 @@ SKIP_X_OK = pytest.mark.skipif(
 
 
 def _windows_runnable_stub() -> bytes | None:
-    """Windows rows need a real PE: a pip-style console launcher, as a renamed Microsoft tool trips AV."""
+    """Windows needs a real PE; a renamed Microsoft tool trips AV."""
     from windows_console_stub import console_stub_bytes
 
     stub = console_stub_bytes(0)
@@ -58,13 +56,13 @@ SPEC.loader.exec_module(ILP)
 
 HostInfo = ILP.HostInfo
 
-# ERROR_BAD_EXE_FORMAT, what CreateProcess answers for a file that is not a Windows image.
+# ERROR_BAD_EXE_FORMAT: CreateProcess's answer for a non-Windows image.
 _ERROR_BAD_EXE_FORMAT = 193
 
 
 @pytest.fixture(autouse = True)
 def _windows_non_pe_is_refused_not_started(monkeypatch):
-    """Windows only: a non-PE .exe gets ERROR_BAD_EXE_FORMAT unstarted, avoiding a 16-bit dialog."""
+    """Windows only: refuse a non-PE .exe unstarted, avoiding a 16-bit dialog."""
     if not WINDOWS_HOST:
         return
     real = ILP.run_capture
@@ -130,7 +128,6 @@ _SHARED_PAYLOAD = {
         "libllama-server-impl.so",
         "libllama-quantize-impl.so",
     ],
-    # Written unconditionally: the check is "has", not "has only".
     "windows": [
         "llama.dll",
         "llama-common.dll",
@@ -185,9 +182,7 @@ def build_install(
     cudart = False,
     visual_server = True,
 ):
-    """Write an install tree. ``marker`` is the literal object to serialise: ``"default"``
-    writes a minimal current-shape marker, ``None`` writes no marker file at all (a source
-    build), and a ``str`` is written verbatim (corrupt markers)."""
+    """marker: "default" is minimal, None writes no file, a str is written verbatim."""
     install_dir = tmp_path / "llama.cpp"
     platform = _platform_of(host)
     runtime_dir = (
@@ -209,9 +204,7 @@ def build_install(
             if path.parent != install_dir
             else (runnable if runnable_root is None else runnable_root)
         )
-        # The keep path execs these. The not-ok file has to be a bad image: ENOEXEC on
-        # POSIX, a non-PE on Windows, where an empty file is a valid do-nothing program. The
-        # Windows non-PE is answered by _windows_non_pe_is_refused_not_started, never started.
+        # The bad file must be ENOEXEC on POSIX, non-PE on Windows, where an empty file runs fine.
         if WINDOWS_HOST:
             path.write_bytes(RUNNABLE_STUB if ok else b"not a PE image\n")
         else:
@@ -243,8 +236,6 @@ def build_install(
                 (runtime_dir / name).write_text(_PAYLOAD_BYTES, encoding = "utf-8")
     return install_dir
 
-
-# Shipped marker shapes, oldest first, trimmed to the keys the keep path reads.
 
 S1 = {
     "requested_tag": "b6099",
@@ -328,8 +319,7 @@ ALL_SHAPES = [
 
 @pytest.mark.parametrize(("name", "marker", "backend"), ALL_SHAPES, ids = [s[0] for s in ALL_SHAPES])
 def test_every_shipped_marker_shape_keeps_a_complete_linux_install(tmp_path, name, marker, backend):
-    """Kept whatever release wrote the marker. S1-S8 have no ``backend`` key, so it comes back
-    out of the asset name; S1's upstream CPU asset names none either and must fail open."""
+    """S1's asset name gives no backend, so it must fail open."""
     install_dir = build_install(tmp_path, marker = marker, payload_backend = backend)
     assert ILP._kept_install_payload_is_healthy(install_dir, LINUX) is True
     assert ILP._existing_install_runs(install_dir, LINUX) is True
@@ -339,7 +329,6 @@ def test_every_shipped_marker_shape_keeps_a_complete_linux_install(tmp_path, nam
 def test_no_shipped_marker_shape_is_kept_once_its_backend_payload_is_gutted(
     tmp_path, name, marker, backend
 ):
-    """Deleting the shared payload must be caught for every shape, old or new."""
     install_dir = build_install(tmp_path, marker = marker, payload_backend = backend)
     runtime_dir = install_dir / "build" / "bin"
     for lib in _SHARED_PAYLOAD["linux"]:
@@ -349,8 +338,7 @@ def test_no_shipped_marker_shape_is_kept_once_its_backend_payload_is_gutted(
 
 
 def test_a_pre_runtime_asset_windows_cuda_install_is_not_asked_for_the_cudart_trio(tmp_path):
-    """S11 and older cannot record a pairing, so demanding one would loop forever: every
-    Windows CUDA install today predates ``runtime_asset`` and would be rejected on every run."""
+    """Older markers record no cudart pairing; demanding one would loop forever."""
     install_dir = build_install(
         tmp_path,
         host = WINDOWS,
@@ -362,7 +350,6 @@ def test_a_pre_runtime_asset_windows_cuda_install_is_not_asked_for_the_cudart_tr
 
 
 def test_a_paired_windows_cuda_install_still_owes_its_cudart_trio(tmp_path):
-    """Once the marker names the pairing, the trio becomes required."""
     paired = {**S12, "runtime_asset": "cudart-llama-bin-win-cuda-13.0-x64.zip"}
     gutted = build_install(
         tmp_path / "gutted",
@@ -383,8 +370,6 @@ def test_a_paired_windows_cuda_install_still_owes_its_cudart_trio(tmp_path):
 
 
 def test_a_source_build_is_never_kept_because_it_has_no_marker(tmp_path):
-    """The keep path is for prebuilts only: ``confirm_install_tree`` requires the marker, so a
-    source build never reaches the payload check and falls through to the fallback as before."""
     install_dir = build_install(tmp_path, marker = None, payload_backend = "cuda")
     assert (install_dir / "llama-server").exists()
     assert not (install_dir / "UNSLOTH_PREBUILT_INFO.json").exists()
@@ -408,9 +393,7 @@ def test_a_source_build_is_never_kept_because_it_has_no_marker(tmp_path):
     ],
 )
 def test_a_corrupt_marker_is_still_kept_but_owes_the_whole_platform_payload(tmp_path, corrupt):
-    """An unreadable marker cannot name a backend, so it owes every kind's shared set. Unlike a
-    missing one it still satisfies ``confirm_install_tree``, so the tree stays eligible and is
-    judged on what is on disk."""
+    """A corrupt marker names no backend, so it owes every kind's shared payload."""
     install_dir = build_install(tmp_path, marker = corrupt, payload_backend = "cuda")
     assert ILP._kept_install_payload_is_healthy(install_dir, LINUX) is True
     assert ILP._existing_install_runs(install_dir, LINUX) is True
@@ -421,7 +404,6 @@ def test_a_corrupt_marker_is_still_kept_but_owes_the_whole_platform_payload(tmp_
 
 
 def test_a_marker_from_a_newer_unsloth_is_ignored_key_by_key(tmp_path):
-    """Forwards compatibility: unknown keys must not disturb the decision."""
     future = {**S12, "install_generation": 3, "unknown_future_field": {"a": [1, 2]}}
     install_dir = build_install(tmp_path, marker = future, payload_backend = "cuda")
     assert ILP._kept_install_payload_is_healthy(install_dir, LINUX) is True
@@ -429,10 +411,7 @@ def test_a_marker_from_a_newer_unsloth_is_ignored_key_by_key(tmp_path):
 
 
 def test_a_backend_this_unsloth_does_not_know_falls_back_to_the_asset_name(tmp_path):
-    """An unrecognised ``backend`` is not the end of the derivation: ``marker_backend`` tries
-    the recorded backend, then the install kind, then the asset name. Asserted both ways so the
-    fallback order is pinned."""
-    named = {**S12, "backend": "musa"}  # asset is ...linux-x64-cuda12.tar.gz
+    named = {**S12, "backend": "musa"}
     assert ILP.marker_backend(named) == "cuda"
 
     without_cuda_lib = build_install(tmp_path / "a", marker = named, payload_backend = None)
@@ -443,7 +422,6 @@ def test_a_backend_this_unsloth_does_not_know_falls_back_to_the_asset_name(tmp_p
 
 
 def test_a_backend_no_source_can_name_falls_open_to_the_shared_payload(tmp_path):
-    """When neither the backend nor the asset name resolves, do not reject a good tree."""
     opaque = {**S12, "backend": "musa", "asset": "bundle.tar.gz"}
     assert ILP.marker_backend(opaque) is None
 
@@ -452,8 +430,6 @@ def test_a_backend_no_source_can_name_falls_open_to_the_shared_payload(tmp_path)
 
 
 def test_the_macos_keep_path_requires_the_dylibs(tmp_path):
-    """macOS reaches the same decider and owes its own shared payload. Simulated through
-    ``HostInfo``: this covers the path and the payload table, not dyld."""
     install_dir = build_install(tmp_path / "ok", host = MACOS, marker = S12)
     assert ILP._kept_install_payload_is_healthy(install_dir, MACOS) is True
 
@@ -463,9 +439,6 @@ def test_the_macos_keep_path_requires_the_dylibs(tmp_path):
 
 
 def test_a_legacy_published_vulkan_install_without_the_visual_server_is_refused(tmp_path):
-    """``source`` has been recorded since the first shape, so this reaches old installs: a
-    published Vulkan install predating ``ensure_diffusion_visual_server`` is held to a file it
-    never had. The one case where an old install is rebuilt rather than kept."""
     install_dir = build_install(
         tmp_path,
         marker = S6 | {"source": "published"},
@@ -476,7 +449,6 @@ def test_a_legacy_published_vulkan_install_without_the_visual_server_is_refused(
 
 
 def test_a_binary_that_dies_on_sigsegv_is_not_a_working_install(tmp_path, monkeypatch):
-    """A crashing image must be rejected, not treated as a successful probe."""
     install_dir = build_install(tmp_path, marker = S12, payload_backend = "cuda")
     monkeypatch.setattr(
         ILP,
@@ -487,7 +459,7 @@ def test_a_binary_that_dies_on_sigsegv_is_not_a_working_install(tmp_path, monkey
 
 
 def test_a_binary_that_hangs_is_treated_as_healthy(tmp_path, monkeypatch):
-    """Pins the deliberate fail-open: a timeout must not spend a source build."""
+    """Deliberate fail-open: a timeout must not spend a source build."""
     install_dir = build_install(tmp_path, marker = S12, payload_backend = "cuda")
 
     def hang(*a, **k):
@@ -498,7 +470,7 @@ def test_a_binary_that_hangs_is_treated_as_healthy(tmp_path, monkeypatch):
 
 
 def test_a_windows_loader_failure_is_rejected_even_though_it_exits_zero_ish(tmp_path, monkeypatch):
-    """0xC0000135 is a positive exit code, not a signal. Simulated: no Windows here."""
+    """0xC0000135 is a positive exit code, not a signal."""
     install_dir = build_install(
         tmp_path,
         host = WINDOWS,
@@ -515,7 +487,6 @@ def test_a_windows_loader_failure_is_rejected_even_though_it_exits_zero_ish(tmp_
 
 @SKIP_X_OK
 def test_a_non_executable_tree_fails_the_same_gate_setup_sh_uses(tmp_path):
-    """setup.sh reuses on ``[ -x build/bin/llama-server ]``; the keep path must agree."""
     install_dir = build_install(
         tmp_path,
         marker = S12,
@@ -526,7 +497,6 @@ def test_a_non_executable_tree_fails_the_same_gate_setup_sh_uses(tmp_path):
 
 
 def test_a_rotten_root_entrypoint_is_caught_even_when_build_bin_is_fine(tmp_path):
-    """Inference launches the root copy first, so it cannot be excused by build/bin."""
     install_dir = build_install(
         tmp_path,
         marker = S12,
@@ -550,7 +520,6 @@ def test_a_rotten_root_entrypoint_is_caught_even_when_build_bin_is_fine(tmp_path
     ids = ["s1", "s2", "s5-forced-cpu", "s6-legacy-vulkan", "s9-auto", "s9-pinned", "empty"],
 )
 def test_the_stored_backend_choice_reads_the_same_from_every_shape(tmp_path, marker, expected):
-    """The keep path gates on this, so old shapes must not read as a pinned choice."""
     install_dir = build_install(tmp_path, marker = marker)
     assert ILP.persisted_backend_request(install_dir) == expected
 
@@ -646,7 +615,6 @@ def test_a_complete_install_is_kept_in_every_os_and_accelerator_cell(
 def test_a_gutted_install_is_refused_in_every_os_and_accelerator_cell(
     tmp_path, cell, host, backend, payload_backend
 ):
-    """Every cell must fail closed, or the keep path hands back a broken tree."""
     marker = {**S12, "backend": backend, "asset": f"app-b1-{cell}.tar.gz"}
     install_dir = build_install(
         tmp_path,
@@ -671,8 +639,6 @@ def test_a_gutted_install_is_refused_in_every_os_and_accelerator_cell(
 def test_an_accelerator_install_missing_its_own_backend_library_is_refused(
     tmp_path, cell, host, backend
 ):
-    """The shared payload alone is not enough for CUDA, ROCm or Vulkan trees: with only the
-    accelerator library missing, the binaries start and then fail once a model loads."""
     marker = {**S12, "backend": backend, "asset": f"app-b1-{cell}.tar.gz"}
     install_dir = build_install(
         tmp_path,
@@ -684,8 +650,6 @@ def test_an_accelerator_install_missing_its_own_backend_library_is_refused(
 
 
 def test_wsl_is_treated_exactly_like_linux_by_the_keep_path(tmp_path):
-    """Pin the assumption rather than leaving it implicit: ``HostInfo`` has no WSL flag and the
-    WSL2 ROCDXG handling is upstream of here, so a WSL install is judged by the Linux tables."""
     marker = {**S12, "backend": "rocm", "asset": "app-b1-linux-x64-rocm-gfx1151.tar.gz"}
     for host in (LINUX_ROCM, WSL_ROCM):
         ok = build_install(
@@ -705,9 +669,7 @@ def test_wsl_is_treated_exactly_like_linux_by_the_keep_path(tmp_path):
 
 
 def test_a_marker_naming_another_platforms_backend_falls_open(tmp_path):
-    """A tree carried between machines must not be judged by the wrong table: "metal" on a Linux
-    host filters to no linux kind, so the decider falls back to every kind this platform has
-    rather than refusing a payload that is actually complete."""
+    """A foreign backend falls back to every kind of this platform."""
     marker = {**S12, "backend": "metal", "asset": "app-b1-macos-arm64.tar.gz"}
     install_dir = build_install(tmp_path, host = LINUX, marker = marker, payload_backend = None)
     assert ILP.marker_backend(marker) == "metal"
@@ -715,9 +677,6 @@ def test_a_marker_naming_another_platforms_backend_falls_open(tmp_path):
 
 
 def test_an_install_whose_keys_were_backfilled_onto_an_old_marker_is_kept(tmp_path):
-    """Real markers are not the clean shapes: ``sync_marker_selection`` grafts, so an install
-    made at S2 and reused since carries an S2 base with later keys added, which is where a
-    reader would expect the shapes to disagree."""
     grafted = {
         **S2,
         "backend": "cuda",
@@ -732,7 +691,6 @@ def test_an_install_whose_keys_were_backfilled_onto_an_old_marker_is_kept(tmp_pa
 
 
 def _transient_listing_failure(monkeypatch, host = LINUX):
-    """Make the release listing fail the way a flaky network does."""
     import urllib.error
 
     def boom(*args, **kwargs):
@@ -744,9 +702,6 @@ def _transient_listing_failure(monkeypatch, host = LINUX):
 
 
 def test_a_marker_from_a_newer_unsloth_refuses_rather_than_keeping(tmp_path, monkeypatch):
-    """A backend choice this build cannot read must stop the install, not be kept:
-    ``effective_backend_request`` raises ``UnknownBackendRequest`` and the handler exits
-    ``EXIT_ERROR`` before the keep branch runs. That ordering was unasserted."""
     _transient_listing_failure(monkeypatch)
     install_dir = build_install(
         tmp_path,
@@ -760,7 +715,6 @@ def test_a_marker_from_a_newer_unsloth_refuses_rather_than_keeping(tmp_path, mon
 
 
 def test_a_transient_failure_keeps_each_shipped_shape_and_returns_exit_zero(tmp_path, monkeypatch):
-    """End to end: the exit code setup.sh and setup.ps1 branch on, per shape."""
     _transient_listing_failure(monkeypatch)
     for name, marker, backend in ALL_SHAPES:
         install_dir = build_install(
@@ -774,8 +728,6 @@ def test_a_transient_failure_keeps_each_shipped_shape_and_returns_exit_zero(tmp_
 
 
 def test_a_transient_failure_still_falls_back_when_the_tree_is_not_runnable(tmp_path, monkeypatch):
-    """A broken tree must still reach the source-build fallback: exit 2 tells setup.sh it may build
-    from source, and swallowing it would report a half-deleted install as fine."""
     _transient_listing_failure(monkeypatch)
     install_dir = build_install(tmp_path, marker = S12, payload_backend = None)
     with pytest.raises(SystemExit) as caught:
@@ -784,7 +736,6 @@ def test_a_transient_failure_still_falls_back_when_the_tree_is_not_runnable(tmp_
 
 
 def test_an_explicit_version_request_is_never_answered_with_the_old_install(tmp_path, monkeypatch):
-    """Asking for a specific release and getting the one already there is a lie."""
     _transient_listing_failure(monkeypatch)
     install_dir = build_install(tmp_path, marker = S12, payload_backend = "cuda")
     with pytest.raises(SystemExit) as caught:

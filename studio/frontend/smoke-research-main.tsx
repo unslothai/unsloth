@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_research_freeze.py; real panel and store, no backend.
-
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { ResearchActivityPanel } from "@/features/chat";
 /* eslint-disable no-restricted-imports -- a measurement entry point, not app code: it drives the
@@ -50,7 +48,6 @@ function push(
   runPatch?: Partial<ResearchRun>,
 ): void {
   seq += 1;
-  // Fresh run object each time on purpose; run identity is covered by research-run-identity.test.ts.
   const run: ResearchRun = {
     ...currentRun,
     ...runPatch,
@@ -69,7 +66,6 @@ function push(
 }
 
 function Harness(): ReactElement {
-  // Mounted by seed(): the scroll hook keys on runId and never re-runs from the loading branch.
   const [panelMounted, setPanelMounted] = useState(false);
   const [report, setReport] = useState<string | null>(null);
   const [clicks, setClicks] = useState(0);
@@ -173,7 +169,6 @@ function Harness(): ReactElement {
         ) : null}
       </div>
       <div style={{ flex: 1, overflow: "auto", padding: "12px" }}>
-        {/* A stranded body pointer-events:none stops this counting up. */}
         <button
           type="button"
           data-smoke="click-probe"

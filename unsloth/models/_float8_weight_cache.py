@@ -1,27 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Cast each float8_training weight to fp8 once per optimizer step; the cast is bitwise what torchao computes.
-
-UNSLOTH_FLOAT8_WEIGHT_CACHE: 0 (default) off; auto bounds it by free memory after each step's peak; 1 unbounded.
-Opt-in: Unsloth's compiled decoder layers never reach it, so the default path did not get faster.
-A write through .data bypasses the version counter: call clear_float8_weight_cache(model) after it."""
+"""A write through .data bypasses the version counter: call clear_float8_weight_cache(model) after it."""
 
 import inspect
 import os
 import weakref
 
 import torch
+
+from .._graph_pool import idle_reserved_bytes
+from .._windows_commit import spare_gpu_bytes
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "install_float8_weight_cache",
@@ -117,6 +107,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
             continue
         try:
             free, total = torch.cuda.mem_get_info(index)
+            free = spare_gpu_bytes(free, index)
             stats = torch.cuda.memory_stats(index)
         except Exception:
             _BUDGET[index] = 0
@@ -126,12 +117,13 @@ def _on_optimizer_step(optimizer, args, kwargs):
         peak = stats.get("allocated_bytes.all.peak", 0)
         transient = max(_TRANSIENT.get(index, 0), peak - allocated)
         _TRANSIENT[index] = transient
-        usable = free + max(reserved - allocated, 0)
+        idle = idle_reserved_bytes(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator stops at fraction x total, free or not.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         margin = max(_MARGIN_MIN, int(_MARGIN_FRACTION * total))
         held = _HELD.get(index, 0)
         budget = max(held + usable - int(_TRANSIENT_SLACK * transient) - margin, 0)
@@ -239,7 +231,7 @@ def _cached_weight(module, weight):
         return None
     try:
         weight_fp8_t = _cast_weight_t(module, weight)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         _STATE["disabled"] = True
         clear_float8_weight_cache()
         return None

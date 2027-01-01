@@ -15,7 +15,7 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Fixed, not growing: with no read armed this timer is what wakes an idle loop.
+# With no read armed, this timer is what wakes an idle loop.
 _REBUILD_BACKOFF_SECONDS = 1.0
 _installed = False
 _cpython_loop_self_reading = None
@@ -37,7 +37,7 @@ def _swap_failed(loop, exc) -> bool:
 
 
 def _swap_self_pipe(loop) -> bool:
-    """Replace the loop's self-pipe with a fresh pair. On failure the old pair stays, so close() still works."""
+    """On failure the old pair stays, so close() still works."""
     try:
         ssock, csock = _socketpair()
     except OSError as exc:
@@ -67,7 +67,6 @@ def _swap_self_pipe(loop) -> bool:
 
 
 def install_proactor_self_pipe_guard() -> bool:
-    """Patch BaseProactorEventLoop._loop_self_reading once. Returns whether the guard is active."""
     global _installed, _cpython_loop_self_reading
     if _installed:
         return True

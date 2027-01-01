@@ -28,6 +28,7 @@ import {
   type SidebarItem,
   archiveChatItems,
   compareModelDisplayName,
+  deleteArchivedChatItems,
   deleteChatItems,
   deleteChatProject,
   exportThreads,
@@ -52,8 +53,11 @@ import {
   usePinnedProjectsStore,
   useSidebarOrganizationStore,
   useFileProjectInSection,
+  eachChat,
+  writeEachChat,
 } from "@/features/chat";
 import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
+import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { useTimeZone } from "@/lib/time-format";
 import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -85,6 +89,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useShallow } from "zustand/shallow";
 import { NameDialog } from "../components/library-dialogs";
 import { type HeaderTab, LibraryHeader } from "../components/library-header";
 import type { LibrarySearch } from "../search";
@@ -147,6 +152,8 @@ import {
   sortProjects,
   sortSections,
 } from "./model";
+import { CardSelectionProvider } from "../components/card-selection";
+import { currentDay } from "../format";
 import { useChatContents } from "./contents";
 import { useChatFavoritesStore } from "./favorites-store";
 import { useChatsPrefsStore } from "./prefs-store";
@@ -276,7 +283,8 @@ export function ChatsLibrary({
     loaded,
   } = useChatSidebarItems({ requireMessages: false });
   const { projects, hasLoaded: projectsLoaded } = useChatProjects();
-  const pinnedIds = usePinnedChatsStore((s) => s.pinnedIds);
+  // The pin sync hands over a new array every 30 seconds.
+  const pinnedIds = usePinnedChatsStore(useShallow((s) => s.pinnedIds));
   const togglePinned = usePinnedChatsStore((s) => s.togglePin);
   const setPinned = usePinnedChatsStore((s) => s.setPinned);
   const pinnedProjectIds = usePinnedProjectsStore((s) => s.pinnedIds);
@@ -412,16 +420,6 @@ export function ChatsLibrary({
     () => projectStats(projects, items, archivedItems),
     [projects, items, archivedItems],
   );
-  const { projectChatCounts, sectionChatCounts } = useMemo(() => {
-    const byProject = new Map<string, number>();
-    const bySection = new Map<string, number>();
-    for (const chat of items) {
-      if (chat.projectId) byProject.set(chat.projectId, (byProject.get(chat.projectId) ?? 0) + 1);
-      const sectionId = sectionOf.get(chat.id);
-      if (sectionId) bySection.set(sectionId, (bySection.get(sectionId) ?? 0) + 1);
-    }
-    return { projectChatCounts: byProject, sectionChatCounts: bySection };
-  }, [items, sectionOf]);
   const visibleProjects = useMemo(() => {
     const terms = searchTerms(listQuery);
     const matched = projects.filter(
@@ -487,7 +485,9 @@ export function ChatsLibrary({
   );
   const groupTime = prefs.dateField;
   const zone = useTimeZone();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: zone moves the date buckets.
+  const now = useMinuteClock();
+  const day = currentDay();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: zone and midnight move the date buckets.
   const groupingOptions = useMemo(
     () => ({
       time: groupTime,
@@ -495,7 +495,7 @@ export function ChatsLibrary({
       pinned: pinnedFirst && !ungrouped ? pinned : undefined,
       sectionOf,
     }),
-    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf, zone],
+    [groupTime, prefs.sort, pinnedFirst, ungrouped, pinned, sectionOf, zone, day],
   );
   const groups = useMemo(
     () => groupChats(shownChats, groupBy, groupingOptions),
@@ -641,7 +641,9 @@ export function ChatsLibrary({
     setSelection(new Set());
     void run(
       async () => {
-        await Promise.all(chats.map((chat) => moveChatItemToProject(chat, destination)));
+        await writeEachChat(chats, (chat) =>
+          moveChatItemToProject(chat, destination, { ifDeleted: t("messageActions.toast.chatDeleted") }),
+        );
         notifyChatHistoryUpdated();
       },
       destination
@@ -691,29 +693,20 @@ export function ChatsLibrary({
     else if (destination.kind === "newSection") setMovingIntoNew({ kind: "section", chats: [], project });
   };
 
-  async function eachChat(
+  async function inTurn(
     chats: SidebarItem[],
     act: (chat: SidebarItem) => Promise<unknown>,
     success: (count: number) => string,
     failure: string,
   ) {
-    let done = 0;
-    let error: unknown;
-    for (const chat of chats) {
-      try {
-        await act(chat);
-        done += 1;
-      } catch (err) {
-        error = err;
-      }
-    }
-    if (done > 0) toast.success(success(done));
-    if (done < chats.length) toast.error(failure, { description: errorDescription(error) });
+    const { done, error } = await eachChat(chats, act, 1);
+    if (done.length > 0) toast.success(success(done.length));
+    if (error) toast.error(failure, { description: errorDescription(error) });
   }
 
   const archiveChats = (chats: SidebarItem[]) => {
     setSelection(new Set());
-    void eachChat(
+    void inTurn(
       chats,
       (chat) => archiveChatItems([chat], activeChatId(), () => {}),
       (count) =>
@@ -726,7 +719,7 @@ export function ChatsLibrary({
 
   const unarchiveChats = (chats: SidebarItem[]) => {
     setSelection(new Set());
-    void eachChat(
+    void inTurn(
       chats,
       unarchiveChatItem,
       (count) => t("settings.data.library.restoredChats", { count }),
@@ -782,14 +775,21 @@ export function ChatsLibrary({
     if (target.kind === "chats") {
       await run(
         async () => {
-          await deleteChatItems(target.chats, activeChatId(), () => {}, {
-            deleteFiles: target.deleteFiles,
-          });
-          const ids = target.chats.map((chat) => chat.id);
+          const args = { deleteFiles: target.deleteFiles };
+          let { chats } = target;
+          let error: Error | undefined;
+          if (archived) {
+            ({ done: chats, error } = await deleteArchivedChatItems(chats, activeChatId(), () => {}, args));
+          } else await deleteChatItems(chats, activeChatId(), () => {}, args);
+          const ids = chats.map((chat) => chat.id);
           setFavoriteChats(ids, false);
           setPinned(ids, false);
+          if (ids.length > 0 || !error) {
+            toast.success(t("settings.data.library.deletedChats", { count: ids.length }));
+          }
+          if (error) throw error;
         },
-        t("settings.data.library.deletedChats", { count: target.chats.length }),
+        null,
         t("settings.data.library.deleteFailed"),
       );
       return;
@@ -842,6 +842,22 @@ export function ChatsLibrary({
     prefs.dateField,
   );
 
+  const toggleSelected = (id: string, range = false) => {
+    // Anchor on an id: the list can re-sort between clicks.
+    const anchor = selectionAnchor.current;
+    const ids = range && anchor ? rangeBetween(shownOrder, anchor, id) : [id];
+    const on = !selection.has(id);
+    setSelection((current) => {
+      const next = new Set(current);
+      for (const each of ids) {
+        if (on) next.add(each);
+        else next.delete(each);
+      }
+      return next;
+    });
+    selectionAnchor.current = id;
+  };
+
   const actions: ChatsActions = {
     projects,
     projectNames,
@@ -852,23 +868,6 @@ export function ChatsLibrary({
     favoriteSections,
     favoriteMarks: !embedded,
     selectable: !embedded,
-    models,
-    selection,
-    toggleSelected: (id, range = false) => {
-      // Anchor on an id: the list can re-sort between clicks.
-      const anchor = selectionAnchor.current;
-      const ids = range && anchor ? rangeBetween(shownOrder, anchor, id) : [id];
-      const on = !selection.has(id);
-      setSelection((current) => {
-        const next = new Set(current);
-        for (const each of ids) {
-          if (on) next.add(each);
-          else next.delete(each);
-        }
-        return next;
-      });
-      selectionAnchor.current = id;
-    },
     open: openChat,
     rename: setRenaming,
     regenerateTitle: (chat) => void regenerateChatTitleWithToast(chat),
@@ -901,7 +900,6 @@ export function ChatsLibrary({
     sectionOf,
     projectSectionOf,
     dateField: prefs.dateField,
-    chatContents,
     viewSection: (id) => go({ chatSection: id }),
     newChatInSection: (id) => newChatInSection(id),
     newProjectInSection,
@@ -922,8 +920,6 @@ export function ChatsLibrary({
     newChatIn,
     editProject: (project) => openProjectSettings(project.id),
     togglePinProject,
-    projectChatCounts,
-    sectionChatCounts,
     exportProject: (project, choice) =>
       void exportChats(
         items.filter((chat) => chat.projectId === project.id),
@@ -1036,7 +1032,7 @@ export function ChatsLibrary({
     const collectionLocation =
       shownEntries !== null && visibleProjects.some((project) => projectSectionOf.has(project.id));
     const locationColumn = showProject || showSection || collectionLocation;
-    const layout = { showLocation: locationColumn };
+    const layout = locationColumn ? "location" : "own";
     const total = allEntries?.length ?? visibleChats.length;
     const chatRow = (chat: SidebarItem, bucket?: DateBucket["kind"]) =>
       list ? (
@@ -1047,7 +1043,8 @@ export function ChatsLibrary({
           showProject={showProject}
           showSection={showSection}
           locationColumn={locationColumn}
-          times={{ bucket }}
+          bucket={bucket}
+          contents={chatContents.get(chat.id)}
           showTile={shownEntries !== null}
         />
       ) : (
@@ -1057,7 +1054,7 @@ export function ChatsLibrary({
           archived={archived}
           showProject={showProject}
           showSection={showSection}
-          times={{ bucket }}
+          bucket={bucket}
           // Only All mixes chats with projects and sections; elsewhere the tab names the kind.
           showTile={shownEntries !== null}
         />
@@ -1242,7 +1239,7 @@ export function ChatsLibrary({
   }
 
   const sectionPills = (
-    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5">
+    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5 max-md:-mx-4 max-md:flex-nowrap max-md:gap-x-6 max-md:overflow-x-auto max-md:px-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!">
       {CHATS_SECTIONS.map((entry) => {
         const active = openSectionId ? entry === "sections" : entry === section;
         return (
@@ -1252,7 +1249,7 @@ export function ChatsLibrary({
             aria-current={active ? "page" : undefined}
             onClick={() => go(entry === "all" ? {} : { chatView: entry })}
             className={cn(
-              "flex h-8 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 shrink-0 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               active && "font-medium text-foreground",
             )}
           >
@@ -1285,7 +1282,7 @@ export function ChatsLibrary({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="library-actions-menu w-52">
-              <SectionMenuItems section={currentSection} onPage />
+              <SectionMenuItems section={currentSection} stats={sectionStatsById.get(currentSection.id)} onPage />
             </DropdownMenuContent>
           </DropdownMenu>
         </>
@@ -1439,11 +1436,11 @@ export function ChatsLibrary({
   }
 
   return (
-    <ChatsActionsProvider value={actions}>
+    <ChatsActionsProvider value={actions} clock={`${day} ${Math.floor(now / 60_000)}`}>
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10">
+        <main className="modal-lock-apart relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={
@@ -1467,37 +1464,40 @@ export function ChatsLibrary({
             }
             tabs={tabs ?? null}
           />
-          <div className="flex flex-col gap-5 pl-3 font-sans">
+          <div className="flex flex-col gap-5 pl-3 max-md:pl-0 font-sans">
             {sectionPills}
             {sectionHeader && <div className="mt-3">{sectionHeader}</div>}
           </div>
-          <div className="pl-3 font-sans">
-            {section === "all"
-              ? renderAll()
-              : section === "projects"
-                ? (
-                    <ProjectsPage
-                      embedded
-                      ordered={visibleProjects}
-                      searching={query.trim() !== ""}
-                      orderedDesc={prefs.projectSort.key !== "updated" || prefs.projectSort.desc}
-                      onToggleOrder={() =>
-                        prefs.set({
-                          projectSort: {
-                            key: "updated",
-                            desc: prefs.projectSort.key === "updated" ? !prefs.projectSort.desc : false,
-                          },
-                        })
-                      }
-                    />
-                  )
-                : section === "sections"
-                  ? renderSections()
-                  : renderChats()}
-          </div>
+          <CardSelectionProvider value={{ selection, toggle: toggleSelected }}>
+            <div className="pl-3 max-md:pl-0 font-sans">
+              {section === "all"
+                ? renderAll()
+                : section === "projects"
+                  ? (
+                      <ProjectsPage
+                        embedded
+                        ordered={visibleProjects}
+                        searching={query.trim() !== ""}
+                        orderedDesc={prefs.projectSort.key !== "updated" || prefs.projectSort.desc}
+                        onToggleOrder={() =>
+                          prefs.set({
+                            projectSort: {
+                              key: "updated",
+                              desc: prefs.projectSort.key === "updated" ? !prefs.projectSort.desc : false,
+                            },
+                          })
+                        }
+                      />
+                    )
+                  : section === "sections"
+                    ? renderSections()
+                    : renderChats()}
+            </div>
+          </CardSelectionProvider>
 
           {selectedChats.length > 0 && (
             <div
+              data-bottom-bar=""
               role="toolbar"
               aria-label={t("shell.selection.countSelected", { count: selectedChats.length })}
               className="glass-card fixed bottom-8 left-1/2 z-30 flex font-sans -translate-x-1/2 items-center gap-2 rounded-full bg-sidebar py-2 pl-6 pr-2 text-sidebar-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:shadow-[0_8px_28px_-6px_var(--background)]"

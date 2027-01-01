@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Frozen-prefix skip when the model writes into the hidden states between layers: Qwen3-VL's DeepStack
-(transformers 4.57) adds visual features in place after the first decoder layers. The cut on layer k-1's
-output must stay writable in place (not a leaf that requires grad), and loss and gradients must match the
-skip turned off. CPU, a toy stack on every transformers plus a tiny random Qwen3-VL where it exists."""
+"""DeepStack writes in place between layers, so the cut must stay writable in place."""
 
 import importlib.util
 import inspect

@@ -29,7 +29,11 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Component,
+  type ReactNode,
   type RefObject,
+  createRef,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -55,7 +59,6 @@ const HTML_FRAME_DEFAULT_HEIGHT = 400;
 const HTML_FRAME_MAX_HEIGHT = 900;
 const BLOCKED_HOSTS_SHOWN = 3;
 
-// The wrapper spans the canvas, so only the notice itself takes clicks.
 const NOTICE_WRAP = "pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2";
 const NOTICE =
   "glass-card pointer-events-auto max-w-[calc(460px*var(--ui-space-scale,1))] gap-y-0.5 rounded-lg border-transparent bg-popover py-3 ps-4.5 text-ui-13 leading-normal text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] has-data-[slot=alert-action]:pe-12 dark:bg-card dark:shadow-[0_2px_8px_-2px_var(--background)]";
@@ -66,18 +69,13 @@ const NOTICE_PRIMARY = `${NOTICE_BUTTON} bg-action text-background hover:bg-acti
 const NOTICE_SECONDARY = `${NOTICE_BUTTON} border-transparent bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] text-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)] dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)]`;
 const NOTICE_CLOSE =
   "size-5 rounded-full bg-popover text-popover-foreground hover:bg-muted hover:text-popover-foreground dark:bg-card dark:hover:bg-muted";
-// Per URL, not per host; still far above what a real page trips.
 const BLOCKED_URIS_TRACKED = 100;
-// Bounds both the stored string and the host derived from it.
 const BLOCKED_URI_MAX_CHARS = 2048;
 
-// The only directives the network CSP leaves at 'none'. Kept in step by
-// test_the_grant_widens_everything_but_the_locked_directives.
+// Directives the network CSP leaves at 'none'; a test keeps this in step.
 const GRANT_CANNOT_FIX = new Set(["object-src", "base-uri", "form-action"]);
 
-// A hostless blockedURI is a bare scheme, and the permissive policy widens every one but this:
-// its worker-src is `http: https: blob:` with no data:, so a data: Worker stays blocked
-// after the grant. Kept in step by test_the_permissive_policy_widens_every_hostless_scheme_but_one.
+// worker-src is `http: https: blob:`, so data: Workers stay blocked after the grant.
 const GRANT_CANNOT_FIX_SCHEME: Record<string, string> = { "worker-src": "data" };
 
 type BlockedState = { code: string; uris: string[]; hosts: string[] };
@@ -85,7 +83,6 @@ type BlockedState = { code: string; uris: string[]; hosts: string[] };
 const NOTHING_BLOCKED: BlockedState = { code: "", uris: [], hosts: [] };
 const NO_OUTPUT: CanvasConsoleState = emptyCanvasConsole("");
 
-// Reports from before a swap belong to the old canvas. The cap is checked before the duplicate scan.
 function appendBlocked(
   current: BlockedState,
   code: string,
@@ -103,7 +100,6 @@ function appendBlocked(
   };
 }
 
-// Bare-token violations ("eval", "blob") are fixable too; label them with the token.
 const BLOCKED_KEYWORD = /^[a-z-]+$/;
 
 function blockedHost(uri: string): string | null {
@@ -115,20 +111,85 @@ function blockedHost(uri: string): string | null {
   }
 }
 
-export type ArtifactViewMode = "preview" | "source";
-export const ARTIFACT_VIEW_MODES: readonly ArtifactViewMode[] = [
-  "preview",
-  "source",
-];
-
-export function isArtifactViewMode(value: string): value is ArtifactViewMode {
-  return (ARTIFACT_VIEW_MODES as readonly string[]).includes(value);
-}
 
 export function buildArtifactSrcDoc(code: string): string {
   const resizeScript = `<script>(()=>{const post=()=>parent.postMessage({chatArtifactHeight:document.documentElement.scrollHeight},"*");new ResizeObserver(post).observe(document.documentElement);window.addEventListener("load",post);post();})();</script>`;
   return `${code}\n${resizeScript}`;
 }
+
+let lastEntryId = 0;
+
+/** Keeps the reader's row in place as rows leave above it; native anchoring would follow the row that moves. */
+class ConsoleList extends Component<{ capped: boolean; children: ReactNode }> {
+  private list = createRef<HTMLOListElement>();
+  private anchor = { row: 0, scrollTop: 0 };
+
+  private row(index: number, capped: boolean) {
+    return this.list.current?.children[index + (capped ? 1 : 0)] as HTMLElement | undefined;
+  }
+
+  getSnapshotBeforeUpdate({ capped }: { capped: boolean }): number | null {
+    const list = this.list.current;
+    if (!list?.scrollTop || !CSS.supports("overflow-anchor", "auto")) return null;
+    if (list.scrollTop !== this.anchor.scrollTop) {
+      const top = list.offsetTop + list.scrollTop;
+      let row = 0;
+      for (let next = this.row(0, capped); next && next.offsetTop + next.offsetHeight <= top; next = this.row(row, capped)) row++;
+      this.anchor.row = row;
+    }
+    const before = this.row(this.anchor.row, capped)?.offsetTop ?? null;
+    if (before !== null) list.style.overflowAnchor = "none";
+    return before;
+  }
+
+  componentDidUpdate(_: unknown, __: unknown, before: number | null) {
+    const list = this.list.current;
+    if (!list || before === null) return;
+    const moved = (this.row(this.anchor.row, this.props.capped)?.offsetTop ?? before) - before;
+    if (moved) list.scrollTop += moved;
+    this.anchor.scrollTop = list.scrollTop;
+    list.style.overflowAnchor = "";
+  }
+
+  render() {
+    return (
+      <ol ref={this.list} className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+        {this.props.children}
+      </ol>
+    );
+  }
+}
+
+const ConsoleRow = memo(function ConsoleRow({
+  entry,
+  location,
+}: { entry: CanvasConsoleEntry; location: string }) {
+  const stack = canvasStack(entry);
+  return (
+    <li
+      className={cn(
+        "border-b border-border/40 px-2.5 py-2 leading-relaxed",
+        entry.level === "error" && "text-destructive",
+        entry.level === "warn" && "text-amber-600 dark:text-amber-400",
+      )}
+    >
+      <p className="whitespace-pre-wrap break-words">
+        {entry.kind === "console" && entry.level !== "log" ? (
+          <span className="mr-1.5 uppercase text-muted-foreground">
+            {entry.level}
+          </span>
+        ) : null}
+        {entry.text}
+        {location ? ` (${location})` : ""}
+      </p>
+      {stack ? (
+        <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
+          {stack}
+        </pre>
+      ) : null}
+    </li>
+  );
+});
 
 // No allow-downloads: downloads go through Unsloth's controls outside the sandbox.
 export function ArtifactHtmlFrame({
@@ -143,6 +204,7 @@ export function ArtifactHtmlFrame({
   onOutputCountChange,
   onFixWithModel,
   onFrameReady,
+  onUsedChange,
   kind = "html",
   chatPreview = false,
 }: {
@@ -155,30 +217,27 @@ export function ArtifactHtmlFrame({
   reloadNonce?: number;
   onConsoleOpenChange?: (open: boolean) => void;
   onOutputCountChange?: (counts: { errors: number; total: number }) => void;
-  // Only surfaces that can route the text to a composer pass this; without it there is no Fix button.
   onFixWithModel?: (prompt: string) => void;
-  // A React preview runs compiled code, so its runtime line numbers aren't shown.
+  // A React preview runs compiled code, so runtime line numbers aren't shown.
   kind?: "html" | "react";
   chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
+  onUsedChange?: (used: boolean) => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  // Global off-by-default switch; the standing half of the gate beside the per-canvas grant.
   const networkAccessEnabled = useChatRuntimeStore(
     (state) => state.allowArtifactNetworkAccess,
   );
   const [height, setHeight] = useState(HTML_FRAME_DEFAULT_HEIGHT);
-  // Carries the code it was reported for, so a swapped canvas cannot inherit the old banner.
   const [blocked, setBlocked] = useState<BlockedState>({
     code,
     uris: [],
     hosts: [],
   });
   const blockedForCanvas = blocked.code === code ? blocked : NOTHING_BLOCKED;
-  // Granted only by the banner button for the code on screen; nothing the canvas sends may set it.
-  // Compared during render so new code never reuses allow_network=1.
+  // Only the banner button may set this, never the canvas; compare in render so new code never reuses it.
   const [grantedCode, setGrantedCode] = useState<string | null>(null);
   const grantedForCanvas = grantedCode === code;
   const networkAllowed = networkAccessEnabled || grantedForCanvas;
@@ -238,7 +297,7 @@ export function ArtifactHtmlFrame({
       total: outputForCanvas.entries.length,
     });
   }, [errors.length, outputForCanvas.entries.length, onOutputCountChange]);
-  // Batched reports passed the stamp check under the old load, so a new load drops the queue.
+  // Queued reports passed the old load's stamp check, so a new load drops them.
   const dropPendingEntries = useCallback(() => {
     if (flushHandle.current !== null) {
       window.cancelAnimationFrame(flushHandle.current);
@@ -248,7 +307,7 @@ export function ArtifactHtmlFrame({
     pendingDropped.current = false;
   }, []);
   const artifactHtml = useMemo(() => buildArtifactSrcDoc(code), [code]);
-  // Everything that reruns the document (code, reload counter, network policy) must be in this key.
+  // Whatever reruns the document (code, reload, network policy) must be in this key.
   const codeVersion = useMemo(() => hashArtifactCode(code), [code]);
   const loadVersion = `${codeVersion}${reloadNonce > 0 ? `.${reloadNonce}` : ""}${
     networkAllowed ? ".net" : ""
@@ -275,34 +334,46 @@ export function ArtifactHtmlFrame({
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
   const pendingPostRef = useRef(true);
+  const usagePort = useRef<MessagePort | null>(null);
   useEffect(() => {
     pendingPostRef.current = true;
-  }, [src]);
+    return () => {
+      usagePort.current?.close();
+      usagePort.current = null;
+      onUsedChange?.(false);
+    };
+  }, [src, onUsedChange]);
   const postArtifactHtml = useCallback(() => {
     if (!pendingPostRef.current) return;
     pendingPostRef.current = false;
-    // Sandboxed frame has an opaque origin, so a wildcard target is required.
+    // A pagehide message sent through window can arrive with a null source.
+    const { port1, port2 } = new MessageChannel();
+    usagePort.current = port1;
+    port1.onmessage = ({ data }) => {
+      if (typeof data === "boolean" && usagePort.current === port1) onUsedChange?.(data);
+    };
+    // The sandboxed frame's origin is opaque, so '*' is required.
     iframeRef.current?.contentWindow?.postMessage(
       { type: "unsloth:artifact-html", html: artifactHtml },
       "*",
+      [port2],
     );
-  }, [artifactHtml]);
+  }, [artifactHtml, onUsedChange]);
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
       if (event.origin !== "null") return;
       if (event.data?.type === "unsloth:artifact-blocked") {
-        // event.source survives the swap, so drop reports from the outgoing canvas by version stamp.
+        // event.source survives the swap, so drop the outgoing canvas's reports by version stamp.
         if (event.data.v !== loadVersion) return;
         const uri = event.data.blockedURI;
-        // The canvas can post these directly, so cap size too, not just entry count.
+        // The canvas can post these directly, so cap size too.
         if (typeof uri !== "string" || uri.length > BLOCKED_URI_MAX_CHARS) {
           return;
         }
-        // The grant cannot fix these; prompting would widen policy and hide the banner for nothing.
+        // The network grant cannot fix these blocks, so prompting would widen policy for nothing.
         if (GRANT_CANNOT_FIX.has(event.data.effectiveDirective)) return;
-        // The grant widens worker-src to blob: but not data:, so a data: Worker stays blocked.
         if (GRANT_CANNOT_FIX_SCHEME[event.data.effectiveDirective] === uri) {
           return;
         }
@@ -318,7 +389,7 @@ export function ArtifactHtmlFrame({
         if (event.data.v !== loadVersion) return;
         const entry = parseCanvasReport(event.data);
         if (!entry) return;
-        queueEntry(entry);
+        queueEntry({ ...entry, id: ++lastEntryId });
         return;
       }
       if (typeof event.data?.chatArtifactHeight !== "number") return;
@@ -357,8 +428,6 @@ export function ArtifactHtmlFrame({
         });
   const locationLabel = (entry: CanvasConsoleEntry) => {
     if (entry.line <= 0) return "";
-    // A React preview's runtime positions point into compiled code nobody sees, and differ by
-    // browser; compile errors carry their source position in the message instead.
     if (kind === "react") return "";
     return entry.column > 0
       ? t("settings.chat.artifacts.errorLocation", {
@@ -578,7 +647,7 @@ export function ArtifactHtmlFrame({
               </TooltipContent>
             </Tooltip>
           </div>
-          <ol className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+          <ConsoleList capped={outputForCanvas.capped}>
             {outputForCanvas.capped ? (
               <li className="border-b border-border/40 px-2.5 py-2 text-muted-foreground">
                 {t("settings.chat.artifacts.consoleCapped", {
@@ -591,34 +660,15 @@ export function ArtifactHtmlFrame({
                 {t("settings.chat.artifacts.consoleEmpty")}
               </li>
             ) : (
-              outputForCanvas.entries.map((entry, index) => (
-                <li
-                  key={index}
-                  className={cn(
-                    "border-b border-border/40 px-2.5 py-2 leading-relaxed",
-                    entry.level === "error" && "text-destructive",
-                    entry.level === "warn" &&
-                      "text-amber-600 dark:text-amber-400",
-                  )}
-                >
-                  <p className="whitespace-pre-wrap break-words">
-                    {entry.kind === "console" && entry.level !== "log" ? (
-                      <span className="mr-1.5 uppercase text-muted-foreground">
-                        {entry.level}
-                      </span>
-                    ) : null}
-                    {entry.text}
-                    {locationLabel(entry) ? ` (${locationLabel(entry)})` : ""}
-                  </p>
-                  {canvasStack(entry) ? (
-                    <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
-                      {canvasStack(entry)}
-                    </pre>
-                  ) : null}
-                </li>
+              outputForCanvas.entries.map((entry) => (
+                <ConsoleRow
+                  key={entry.id}
+                  entry={entry}
+                  location={locationLabel(entry)}
+                />
               ))
             )}
-          </ol>
+          </ConsoleList>
         </section>
       ) : null}
     </div>

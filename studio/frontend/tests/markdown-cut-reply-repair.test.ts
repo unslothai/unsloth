@@ -109,6 +109,8 @@ test("finished replies render as written; cut replies are still repaired", async
     finishedThinkingLessThan,
     stoppedTag,
     stoppedLessThan,
+    finishedJapanese,
+    cutJapanese,
   ] = await render([
     message(
       [text("Fields marked with an asterisk (*) are required.")],
@@ -160,6 +162,8 @@ test("finished replies render as written; cut replies are still repaired", async
       { type: "incomplete", reason: "cancelled" },
       "cancelled",
     ),
+    message([text("睡眠には**「休息」**が大切です。")], COMPLETE),
+    message([text("睡眠には**「休")], COMPLETE, "length"),
   ]);
 
   assert.match(finished, /asterisk \(\*\) are required\./);
@@ -191,4 +195,6 @@ test("finished replies render as written; cut replies are still repaired", async
   assert.doesNotMatch(stoppedTag, /&lt;div/);
   assert.match(stoppedLessThan, /it follows that a&lt;c\./);
   assert.match(stoppedLessThan, /Therefore the answer/);
+  assert.match(finishedJapanese, /data-streamdown="strong"[^>]*>「休息」<\/span>が大切です。/);
+  assert.match(cutJapanese, /data-streamdown="strong"[^>]*>「休</);
 });

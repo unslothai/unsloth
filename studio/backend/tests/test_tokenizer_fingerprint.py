@@ -27,7 +27,7 @@ def _tokenizer(extra_vocab = 0, keep_init_state = True):
     )
     tok = transformers.PreTrainedTokenizerFast(tokenizer_object = backend, unk_token = "<unk>")
     if keep_init_state:
-        # As transformers 5 model tokenizers keep the vocab and merges they were built from.
+        # transformers 5 model tokenizers keep the vocab and merges they were built from.
         tok._vocab = dict(vocab)
         tok._merges = [("a", "b")]
     return tok
@@ -126,7 +126,7 @@ def test_missing_reducer_is_a_no_op(monkeypatch, restore_reducer):
 def test_init_state_kept_without_a_rust_tokenizer_to_stand_for_it(monkeypatch, restore_reducer):
     tok = _tokenizer()
     before = _hash(tok)
-    # Seen from the reducer, this tokenizer's backend is no longer a Rust tokenizer.
+    # Make the reducer see a non-Rust backend.
     monkeypatch.setattr(tokenizer_fingerprint, "_is_rust_tokenizer", lambda value: False)
     tokenizer_fingerprint.install_tokenizer_fingerprint()
     assert _hash(tok) == before
@@ -144,12 +144,12 @@ def _spy_on_datasets_reducer(
         return original(pickler, obj)
 
     datasets_dill._save_transformersPreTrainedTokenizerBase = spy
-    # Registered per class on first sight: forget any registration so the spy is looked up.
+    # Registration happens on first sight, so drop it to get the spy looked up.
     datasets_dill.Pickler.dispatch.pop(transformers.PreTrainedTokenizerFast, None)
 
 
 def test_hashing_still_goes_through_datasets_own_reducer(restore_reducer):
-    # datasets' reducer keeps runtime state (4.7+ truncation / padding) out of the hash, so delegate to it.
+    # datasets' reducer keeps runtime state (4.7+ truncation/padding) out of the hash.
     seen: list = []
     _spy_on_datasets_reducer(restore_reducer, seen)
     tokenizer_fingerprint.install_tokenizer_fingerprint()
@@ -214,7 +214,7 @@ def test_fingerprint_equals_datasets_hash_without_init_state(restore_reducer):
 
 
 class _VocabLookupTokenizer(transformers.PreTrainedTokenizerFast):
-    """A custom subclass that reads its Python vocab while encoding."""
+    """Reads its Python vocab while encoding."""
 
     def _convert_token_to_id_with_added_voc(self, token):
         return self._vocab.get(token, 0)

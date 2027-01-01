@@ -24,7 +24,7 @@ Q8_K_XL, IQ3_XXS, GLM_Q4_K_XL = 283.4, 216.8, 185.4
 
 @pytest.fixture(autouse = True)
 def _env(monkeypatch):
-    for k in ("UNSLOTH_METAL_RAM_GUARD", "LLAMA_ARG_REPACK"):
+    for k in ("UNSLOTH_METAL_RAM_GUARD", "UNSLOTH_METAL_SPILL_NO_REPACK", "LLAMA_ARG_REPACK"):
         monkeypatch.delenv(k, raising = False)
 
 
@@ -109,6 +109,7 @@ def test_the_default_wired_limit_needs_no_repack_too(tmp_path, monkeypatch):
 @pytest.mark.parametrize("weights", [IQ3_XXS, GLM_Q4_K_XL])
 @pytest.mark.parametrize("limit", [245, 192])
 def test_a_model_that_fits_in_ram_is_launched_as_before(tmp_path, monkeypatch, weights, limit):
+    monkeypatch.setenv("UNSLOTH_METAL_SPILL_NO_REPACK", "0")
     cmd, backend = _mac(tmp_path, monkeypatch, weights, limit_gib = limit)
     assert "--no-repack" not in cmd, cmd
     assert "this Mac has" not in (backend.last_load_warning or "")
@@ -189,3 +190,79 @@ def test_unreadable_ram_changes_nothing(monkeypatch):
     backend._total_system_memory_mib = lambda: None
     backend._available_system_memory_mib = lambda: None
     assert backend._metal_ram_guard(299 * 1024) is None
+
+
+@pytest.mark.parametrize(
+    "limit, flag, want",
+    [(245, None, False), (192, None, True), (192, "0", False)],
+    ids = ["all-on-metal", "part-on-the-cpu", "kill-switch"],
+)
+def test_a_part_on_the_cpu_is_not_repacked_so_metal_reads_the_prompts(
+    tmp_path, monkeypatch, limit, flag, want
+):
+    if flag is not None:
+        monkeypatch.setenv("UNSLOTH_METAL_SPILL_NO_REPACK", flag)
+    cmd, backend = _mac(tmp_path, monkeypatch, IQ3_XXS, limit_gib = limit)
+    assert ("--no-repack" in cmd) is want, cmd
+    assert not backend.last_load_warning
+
+
+@pytest.mark.parametrize(
+    "launch, want",
+    [
+        ({"gpu_memory_mode": "manual", "gpu_layers": 3}, True),
+        ({"extra_args": ["--n-cpu-moe", "4"]}, True),
+        ({"extra_args": ["-ot", "exps=CPU"]}, True),
+        ({"extra_args": ["-ngl", "3"]}, True),
+        ({"extra_args": ["--device", "none"]}, False),
+        ({}, False),
+    ],
+)
+def test_a_placement_the_user_chose_follows_the_same_rule(tmp_path, monkeypatch, launch, want):
+    cmd, _ = _mac(tmp_path, monkeypatch, 20, n_ctx = 8192, **launch)
+    assert ("--no-repack" in cmd) is want, cmd
+
+
+@pytest.mark.parametrize(
+    "experts, want",
+    [
+        ({39}, True),  # MXFP4: gpt-oss, DeepSeek-V4 Q4
+        ({39, 18}, True),  # with IQ3_XXS, which is never repacked
+        ({12, 13, 14}, False),  # Q4_K, Q5_K, Q6_K: two chats write slower
+        ({39, 14}, False),
+        ({18}, False),  # nothing would be repacked
+    ],
+)
+def test_only_measured_expert_types_are_kept_unpacked_when_ram_is_ample(
+    tmp_path, monkeypatch, experts, want
+):
+    import core.inference.llama_cpp as L
+
+    monkeypatch.setattr(L, "_gguf_weight_types", lambda _path: (frozenset(experts), frozenset()))
+    cmd, _ = _mac(tmp_path, monkeypatch, IQ3_XXS, limit_gib = 192)
+    assert ("--no-repack" in cmd) is want, cmd
+    # Larger than RAM: the copies must go whatever the type.
+    cmd, _ = _mac(tmp_path, monkeypatch, Q8_K_XL)
+    assert "--no-repack" in cmd, cmd
+
+
+@pytest.mark.parametrize(
+    "experts, launch, want",
+    [
+        ({39}, {"n_parallel": 4, "n_parallel_from_default": True}, True),
+        ({39}, {"n_parallel": 1}, True),
+        ({39}, {"n_parallel": 4}, False),
+        ({39}, {"extra_args": ["-np", "2"]}, False),
+        (set(), {"n_parallel": 4}, True),  # no experts: two chats write only 5 % slower
+    ],
+)
+def test_mxfp4_experts_stay_repacked_when_the_user_asked_for_several_slots(
+    tmp_path, monkeypatch, experts, launch, want
+):
+    import core.inference.llama_cpp as L
+
+    monkeypatch.setattr(L, "_gguf_weight_types", lambda _path: (frozenset(experts), frozenset()))
+    cmd, _ = _mac(tmp_path, monkeypatch, IQ3_XXS, limit_gib = 192, **launch)
+    assert ("--no-repack" in cmd) is want, cmd
+    cmd, _ = _mac(tmp_path, monkeypatch, Q8_K_XL, **launch)
+    assert "--no-repack" in cmd, cmd

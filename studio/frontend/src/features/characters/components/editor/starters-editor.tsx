@@ -14,7 +14,7 @@ export function StartersEditor({ starters, onChange }: { starters: string[]; onC
   return (
     <div className="flex flex-col gap-2" data-testid="starters-editor">
       {starters.map((starter, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id, and a text key would remount the input per keystroke
+        // biome-ignore lint/suspicious/noArrayIndexKey: a text key would remount the input per keystroke
         <div key={index} className="flex items-center gap-2">
           <Input
             value={starter}

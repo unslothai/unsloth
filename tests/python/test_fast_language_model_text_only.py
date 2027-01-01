@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Text-only FastLanguageModel routing for vision-capable configs."""
 
 import ast
@@ -80,8 +81,6 @@ def _param_default(method, name):
 
 
 def _function_segments(source):
-    """Top-level function sources of a file; only the slicing is memoised (cached_source_segment),
-    the parse and the caller's exec run every time."""
     return {
         node.name: cached_source_segment(source, node)
         for node in ast.parse(source).body

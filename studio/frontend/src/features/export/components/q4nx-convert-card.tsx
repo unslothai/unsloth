@@ -46,7 +46,7 @@ import {
   Download01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { modelInfo } from "@huggingface/hub";
+import { modelInfo } from "@/lib/hf-hub-client";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { convertGgufToQ4nx } from "../api/export-api";
@@ -287,8 +287,7 @@ export function Q4nxConvertCard({
     };
   }, [source]);
 
-  // The Hub's "Base" chip reads base_model from the card tags; a typed repo is looked up.
-  // The picked repo's search row, kept once a new query no longer returns it.
+  // Keeps the picked repo's row once a new query drops it.
   const [pickedHub, setPickedHub] = useState<HfModelResult | null>(null);
   const hubResult =
     hubResults.find((r) => r.id === repoId) ??

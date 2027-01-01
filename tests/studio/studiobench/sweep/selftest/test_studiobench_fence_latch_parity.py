@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Fence latched by viewport position is not a UI change; each clearing test has a real-change twin."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ def _captures(rows: list[dict]):
 
 
 def annotate(*payloads: list[dict]) -> None:
-    """Adds fence readings in place, over all payloads of a run, so one digest maps to one latch set."""
+    """One digest must map to one latch set, so annotate all payloads of a run together."""
     seen: dict[int, list[str]] = {i: [] for i in LATCHING}
     for rows in payloads:
         for _row, cap in _captures(rows):
@@ -75,7 +74,6 @@ def annotate(*payloads: list[dict]) -> None:
 
 
 def _run(tmp_path, capsys, result, null) -> tuple[int, str]:
-    """The workflow's verdict step, flag for flag: (exit code, what it printed)."""
     rdir = _write(result, tmp_path / "parity-result")
     ndir = _write(null, tmp_path / "parity-null-control")
     rc = U.main(["--min-reps", "2", "--min-compared", "16", "--null", str(ndir), str(rdir)])
@@ -83,7 +81,6 @@ def _run(tmp_path, capsys, result, null) -> tuple[int, str]:
 
 
 def _stable_section(out: str) -> str:
-    """The lines under the heading the exit code is taken from."""
     head = "UI PARITY DIFFERENCES ON STABLE ACTIONS"
     if head not in out:
         return ""
@@ -113,7 +110,6 @@ def _recorded(tag: str) -> tuple[list[dict], list[dict]]:
 
 @pytest.mark.parametrize("tag,flagged", _runs())
 def test_the_recorded_run_reproduces_the_false_alarm(tmp_path, capsys, tag, flagged):
-    """As recorded, without fence readings, the verdict fails exactly as CI did."""
     result, null = _recorded(tag)
     rc, out = _run(tmp_path, capsys, result, null)
     assert rc == 1, out
@@ -127,13 +123,12 @@ def test_the_recorded_run_reproduces_the_false_alarm(tmp_path, capsys, tag, flag
 
 @pytest.mark.parametrize("tag,flagged", _runs())
 def test_fence_readings_clear_the_false_alarm(tmp_path, capsys, tag, flagged):
-    """With the latch recorded, every one of those differences is a latch and the run passes."""
     result, null = _recorded(tag)
     annotate(result, null)
     rc, out = _run(tmp_path, capsys, result, null)
     assert rc == 0, out
     assert _stable_section(out) == ""
-    # A latch-only pair is a comparison, so the --min-compared floor did not turn this green.
+    # A latch-only pair counts as a comparison, so --min-compared did not turn this green.
     assert "of which fence-latch only" in out
 
 
@@ -170,7 +165,6 @@ def _msg(cap: dict, i: int) -> dict:
 
 @pytest.mark.parametrize("tag,flagged", _runs())
 def test_a_real_message_change_on_a_stable_action_still_fails(tmp_path, capsys, tag, flagged):
-    """A message with no fences, rendered differently by head in both repetitions of `settings`."""
     result, null = _recorded(tag)
     annotate(result, null)
     hit = 0
@@ -189,7 +183,6 @@ def test_a_real_message_change_on_a_stable_action_still_fails(tmp_path, capsys, 
 def test_a_change_outside_the_fences_of_a_latched_message_still_fails(
     tmp_path, capsys, tag, flagged
 ):
-    """msg15 differs by latch AND by something outside its fences: the latch cannot excuse it."""
     result, null = _recorded(tag)
     annotate(result, null)
     for _row, cap in _treatment_rows(result, "settings"):
@@ -219,7 +212,7 @@ def test_a_highlighting_change_on_a_fence_both_arms_latched_still_fails(
 
 @pytest.mark.parametrize("tag,flagged", _runs())
 def test_a_build_whose_fences_never_upgrade_is_not_excused(tmp_path, capsys, tag, flagged):
-    """Every fence a shell on head: the one regression the text comparison alone would swallow."""
+    """A fence left as a shell on head is a regression that text comparison alone would miss."""
     result, null = _recorded(tag)
     annotate(result, null)
     for row, cap in _captures(result):
@@ -320,7 +313,6 @@ def test_a_payload_recorded_before_the_fence_readings_is_scored_as_before():
 
 
 def test_the_derived_null_counts_a_latch_only_pair_as_stable():
-    """`derive_unstable` reads `compare`, so a latch-only null pair is an observation of stability."""
     base = _cap([_f(True), _f(False)], digest = "a")
     treat = _cap([_f(True), _f(True)], digest = "b")
     row = P.derive_unstable([("settings", P.compare(base, treat))] * 2)["settings"]
@@ -362,7 +354,7 @@ CODE = "def f(x):\n    return x + 1\n\nprint(f(2))"
 
 
 def _shell(code: str) -> dict:
-    """What `code-fence-defer.tsx`'s FenceShell renders for a fence nobody has reached."""
+    """Mirrors FenceShell in `code-fence-defer.tsx` for a fence nobody has reached."""
     return {
         "attrs": {
             "data-streamdown": "code-block",
@@ -384,7 +376,7 @@ def _shell(code: str) -> dict:
 
 
 def _highlighted(code: str, lang: str = "python") -> dict:
-    """streamdown's highlighted fence: one span per line, NO newline between lines, a span per token."""
+    """streamdown's highlighted fence has one span per line with NO newline between lines."""
     lines = []
     for line in code.split("\n"):
         tokens = [t for t in line.replace(" ", "\0 \0").split("\0") if t] or ["\n"]
@@ -495,7 +487,6 @@ def test_the_capture_keeps_spacing_indentation_and_language_in_a_fence(tmp_path)
 
 
 def test_the_capture_keeps_where_a_fence_breaks_its_lines(tmp_path):
-    """Lines, not a run of characters: a line break moved within the code is a different fence."""
     lit, moved, merged, trailing, blank_lit, blank_shell = _node_readings(
         tmp_path,
         [
@@ -515,7 +506,7 @@ def test_the_capture_keeps_where_a_fence_breaks_its_lines(tmp_path):
 
 
 def test_the_capture_keeps_literals_that_look_volatile_in_prose(tmp_path):
-    """The time and id placeholders are for UI prose; inside code a literal is the content."""
+    """Time and id placeholders are for UI prose; inside code a literal is the content."""
     lit, duration, clock = _node_readings(
         tmp_path,
         [

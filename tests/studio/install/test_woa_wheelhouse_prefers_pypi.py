@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Skip staging when PyPI has the same project at or above our version; a lower one keeps ours."""
-
 from __future__ import annotations
 
 import pathlib
@@ -25,14 +23,12 @@ def source() -> str:
 
 
 def _function_body(source: str, name: str) -> str:
-    """One nested `    function Name {` block, to its closing `    }`."""
     match = re.search(r"(?ms)^    function " + re.escape(name) + r"\b.*?^    \}$", source)
     assert match, f"install.ps1 no longer defines {name}"
     return match.group(0)
 
 
 def _staging_loop(source: str) -> str:
-    """The generic wheelhouse mirror: the block that copies everything but pyarrow."""
     match = re.search(
         r"(?ms)^        \$WoaExtraStaged = 0$.*?^        if \(\$WoaExtraStaged -gt 0\)", source
     )
@@ -49,7 +45,6 @@ def test_the_pypi_probe_is_pypi_only(source):
 
 
 def test_both_staging_branches_skip_what_pypi_publishes(source):
-    """Both staging branches mirror the wheelhouse, so the redundancy guard must cover both."""
     loop = _staging_loop(source)
     calls = re.findall(r"Test-WoaWheelhouseWheelIsRedundant", loop)
     assert (
@@ -58,7 +53,7 @@ def test_both_staging_branches_skip_what_pypi_publishes(source):
 
 
 def test_the_guard_is_version_aware(source):
-    """Floor PyPI at the staged version; if it lags, dropping ours would downgrade the install."""
+    """If PyPI lags, dropping our wheel would downgrade the install."""
     body = _function_body(source, "Test-WoaWheelhouseWheelIsRedundant")
     assert "-Floor $fields[1]" in body, "the guard must floor PyPI at the staged version"
     probe = _function_body(source, "Test-WoaPyPIWheel")
@@ -66,21 +61,17 @@ def test_the_guard_is_version_aware(source):
 
 
 def test_the_guard_only_judges_wheels_this_venv_could_use(source):
-    """A cp312 wheel in the wheelhouse is not made redundant by a cp313 wheel on PyPI."""
     body = _function_body(source, "Test-WoaWheelhouseWheelIsRedundant")
     assert "Test-WoaWheelTagsUsable" in body
 
 
 def test_interpreter_agnostic_wheels_still_count(source):
-    """abi3/none wheels (hf_transfer, sqlite_vec) are usable; exact-tag tests would miss them."""
     body = _function_body(source, "Test-WoaWheelTagsUsable")
     assert '"abi3"' in body and '"none"' in body
     assert '$AbiTag -like "*t"' in body
 
 
 def test_pyarrow_keeps_its_own_pypi_first_path(source):
-    """Get-WoaPyarrowSource already asks PyPI first and the generic loop skips pyarrow for
-    that reason. Both halves have to stay, or pyarrow is staged twice or never probed."""
     body = _function_body(source, "Get-WoaPyarrowSource")
     assert 'return "pypi"' in body
     loop = _staging_loop(source)
@@ -89,7 +80,6 @@ def test_pyarrow_keeps_its_own_pypi_first_path(source):
     ), "the generic loop must leave pyarrow to Get-WoaPyarrowSource"
 
 
-# Only source of the pyarrow gating the native WoA path; a wrong host means a wrong download.
 DEFAULT_WHEELHOUSE = "https://github.com/unslothai/unsloth/releases/download/Windows-ARM64"
 
 PWSH = shutil.which("pwsh")
@@ -97,7 +87,6 @@ requires_pwsh = pytest.mark.skipif(PWSH is None, reason = "pwsh not available")
 
 
 def _wheelhouse_assignment(source: str) -> str:
-    """The `$script:WoaWheelhouse = if (...) {...} else {...}` block, lifted verbatim."""
     match = re.search(r"(?ms)^    \$script:WoaWheelhouse = if .*?^    \}$", source)
     assert match, "install.ps1 no longer assigns $script:WoaWheelhouse in one block"
     return match.group(0)
@@ -108,14 +97,14 @@ def test_the_default_wheelhouse_url_is_exactly_this(source):
 
 
 def test_the_default_is_a_release_download_url_on_this_repo(source):
-    """Default wheelhouse must be a releases/download URL on this repo; releases/tag serves HTML."""
+    """releases/tag serves the HTML page, not the asset."""
     assert DEFAULT_WHEELHOUSE.startswith("https://github.com/unslothai/unsloth/releases/download/")
     assert "/releases/tag/" not in DEFAULT_WHEELHOUSE, "that URL is the HTML page, not the asset"
     assert not DEFAULT_WHEELHOUSE.endswith("/"), "Join-UrlPath adds the slash"
 
 
 def test_the_release_tag_is_the_one_the_workflow_publishes(source):
-    """Workflow and installer each name the tag; a rename 404s and reads as no wheelhouse."""
+    """A renamed release tag 404s and reads as no wheelhouse."""
     workflow = (REPO_ROOT / ".github" / "workflows" / "woa-wheelhouse.yml").read_text(
         encoding = "utf-8"
     )
@@ -160,7 +149,6 @@ def test_the_wheelhouse_override_is_normalised(source, configured, expected, why
         + _wheelhouse_assignment(source).strip()
         + '; Write-Output "<<<$script:WoaWheelhouse>>>"'
     )
-    # run_pwsh: a shared powershell startup cache across xdist workers kills ~1 start in 500.
     done = run_pwsh(
         [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output = True,

@@ -5,7 +5,7 @@ import { lazy, Suspense, type ComponentProps } from "react";
 import type { BrowserAgentPill as Pill } from "./composer-toggle";
 import { useBrowserAgentStore } from "./agent-store";
 
-// Off the startup bundle: the item loads with the + menu, the pill only once browser use is on.
+// Lazy to keep it off the startup bundle.
 const MenuItem = lazy(() =>
   import("./composer-toggle").then((module) => ({ default: module.BrowserAgentMenuItem })),
 );

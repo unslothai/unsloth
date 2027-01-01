@@ -22,6 +22,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import { refreshContextUsage, useChatRuntimeStore } from "@/features/chat";
 import { listChatProjects } from "@/features/chat/api/chat-api";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
@@ -351,7 +352,9 @@ function MemoryEditor({
               variant="ghost"
               size="sm"
               disabled={busy}
-              onClick={() => void deleteMemories(entryKey)}
+              onClick={onceOnDoubleClick(
+                () => void deleteMemories(entryKey),
+              )}
             >
               Delete
             </Button>

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Default decode CUDA graphs skip a packed GGUF MoE below sm80 (Triton 3.3+); forced graphs and sm80+ unchanged."""
 
 import pytest
 import torch
@@ -95,7 +94,7 @@ def test_every_expert_device_counts_and_placement_is_reread(cuda_cap, monkeypatc
     monkeypatch.setattr(
         torch.cuda,
         "get_device_capability",
-        # Plain ints too: torch.device(0) raises on CPU-only wheels (no accelerator).
+        # torch.device(0) raises on CPU-only wheels, so plain ints are handled too.
         lambda device = None: caps[device if isinstance(device, int) else torch.device(device).index],
     )
     model = torch.nn.Module()
@@ -137,7 +136,7 @@ def test_triton_version_parse(monkeypatch):
     "value, covered", [("1", True), ("on", True), ("0", False), ("off", False)]
 )
 def test_forced_fused_grouped_kernel_keeps_graphs(cuda_cap, monkeypatch, value, covered):
-    # Eager decode takes the same fused grouped kernel then: nothing to gain from declining graphs.
+    # Eager decode takes the same fused grouped kernel then, so declining graphs gains nothing.
     cuda_cap((7, 5))
     monkeypatch.setenv("UNSLOTH_GGUF_PRE_SM80_FUSED", value)
     assert G.default_covers(_model()) is covered

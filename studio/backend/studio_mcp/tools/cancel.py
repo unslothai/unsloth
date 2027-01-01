@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``cancel``: stop Unsloth Studio work by kind."""
-
 from __future__ import annotations
 
 from typing import Literal, Optional
@@ -34,20 +32,7 @@ async def cancel(
     id: Optional[str] = None,
     save: bool = True,
 ) -> CancelResult:
-    """Stop Unsloth Studio work.
-    "training" stops the LLM training run ``id`` (or the current one) at its next safe point, saving a checkpoint unless ``save`` is false.
-    "training_start" withdraws a start request that has not begun.
-    "diffusion_training" stops image LoRA training, saving the partial adapter unless ``save`` is false.
-    "export" stops the running export and unloads its checkpoint; with ``id`` (an export_model job) only that job's own step, never someone else's export.
-    "recipe" stops recipe job ``id``.
-    "image" stops the generation in progress; "video" stops the render in progress, or with ``id`` only that video, refusing if it is not the one rendering.
-    "chat" stops the reply with cancel_id ``id``.
-    "audio" stops the generate_audio run whose cancel_id is ``id``; takes it already finished stay in Audio history.
-    "dataset_download" stops downloading the dataset ``id`` (its repo id).
-    "model_download" stops the model download ``id`` that download_model returned; a speech-to-text download can't be stopped here.
-    "load" stops the load_model call whose ``job_id`` is ``id``.
-    ``cancelled`` says whether this call stopped something.
-    """
+    """Stop work, such as kind "image" or "training": ``id``, or the current one."""
     return await jobs.cancel(current_caller(), kind, id, save)
 
 

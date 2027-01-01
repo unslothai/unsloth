@@ -5,13 +5,20 @@ import json
 
 import pytest
 from fastmcp.exceptions import ToolError
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from studio_mcp import inputs, media
-from studio_mcp.inputs import ImageInput
+from studio_mcp.inputs import AudioInput, ImageInput, OptionalAudioInput, OptionalImageInput
 from studio_mcp.outputs import ToolOutput
 
-from .mcp_harness import PNG, file_spy, make_caller  # noqa: F401  (file_spy is a fixture)
+from .mcp_harness import (
+    PNG,
+    PNG_URL,
+    bodies,
+    file_spy,  # noqa: F401  (fixture)
+    make_caller,
+    run_tool,
+)
 
 LAN = {"public_base": "http://192.168.1.20:8888"}
 TUNNEL = "https://abc-def.trycloudflare.com"
@@ -104,3 +111,93 @@ def test_oversized_inline_data_is_refused_before_decoding(monkeypatch):
     with pytest.raises(ToolError, match = "larger than"):
         inputs.decode_base64("A" * 2000, 1024, "data_url")
     assert decoded == []
+
+
+def test_blank_image_fields_count_as_not_given():
+    image = ImageInput(path = "/a.png", data_url = "", gallery_id = "  ", video_id = "")
+    assert image.model_dump(exclude_none = True) == {"path": "/a.png"}
+
+
+BLANK_IMAGE = {"path": "", "data_url": "", "gallery_id": "", "video_id": ""}
+
+
+BLANK_AUDIO = {
+    key: ""
+    for key in ("path", "data_base64", "filename", "input_id", "clip_id", "voice_id", "video_id")
+}
+OPTIONAL = [(OptionalImageInput, BLANK_IMAGE), (OptionalAudioInput, BLANK_AUDIO)]
+
+
+@pytest.mark.parametrize("kind,blank", OPTIONAL)
+def test_an_all_blank_optional_input_counts_as_omitted(kind, blank):
+    detail = {"frame": "first"} if blank is BLANK_IMAGE else {"start_s": 0, "end_s": 0}
+    for value in (None, "", {}, blank, dict.fromkeys(blank), {**blank, **detail}):
+        assert TypeAdapter(kind).validate_python(value) is None
+
+
+@pytest.mark.parametrize("kind,blank", OPTIONAL)
+def test_an_optional_input_with_a_source_is_still_checked(kind, blank):
+    adapter = TypeAdapter(kind)
+    assert adapter.validate_python({**blank, "video_id": "abc"}).video_id == "abc"
+    for wrong in (
+        {"path": "/a", "video_id": "abc"},
+        {"url": "https://example.com/a"},
+        {**blank, "url": "https://example.com/a"},
+        {"url": ""},
+    ):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(wrong)
+
+
+@pytest.mark.parametrize(
+    "kind,blank,detail",
+    [
+        (OptionalImageInput, BLANK_IMAGE, {"frame": "last"}),
+        (OptionalImageInput, BLANK_IMAGE, {"frame": 3}),
+        (OptionalAudioInput, BLANK_AUDIO, {"start_s": 4, "end_s": 8}),
+    ],
+)
+def test_a_chosen_frame_or_cut_without_its_clip_is_refused(kind, blank, detail):
+    """Dropped, the request to continue a clip would draw an unrelated one."""
+    for value in ({**blank, **detail}, detail):
+        with pytest.raises(ValidationError):
+            TypeAdapter(kind).validate_python(value)
+
+
+def test_a_filled_in_default_detail_goes_with_any_source():
+    image = ImageInput(**{**BLANK_IMAGE, "gallery_id": "abc", "frame": "first"})
+    assert image.model_dump(exclude_none = True) == {"gallery_id": "abc"}
+    audio = AudioInput(**{**BLANK_AUDIO, "clip_id": "abc", "start_s": 0, "end_s": 0})
+    assert audio.model_dump(exclude_none = True) == {"clip_id": "abc"}
+
+
+GENERATE = "/api/inference/images/generate"
+IMAGE_LISTS = [
+    ("generate_image", {"prompt": "x", "init_image": PNG_URL}, "reference_images", GENERATE),
+    ("generate_video", {"prompt": "x"}, "reference_images", "/v1/videos"),
+    ("system_one", {"state": "x", "questions": {"q": {"type": "noul"}}}, "images", "/v1/systemone"),
+]
+
+
+@pytest.mark.parametrize("tool,args,field,route", IMAGE_LISTS)
+def test_blank_entries_of_an_image_list_are_dropped(monkeypatch, tool, args, field, route):
+    for images, kept in (([BLANK_IMAGE, {}], None), ([{**BLANK_IMAGE, **PNG_URL}, BLANK_IMAGE], 1)):
+        sent = {**args, field: images}
+        _result, studio = run_tool(monkeypatch, {}, tool, sent, fallback = {"id": "a"})
+        (body,) = bodies(studio, route)
+        assert len(body.get(field) or []) == (kept or 0)
+
+
+@pytest.mark.parametrize("audio", [{}, {"clip_id": ""}, BLANK_AUDIO])
+def test_a_required_audio_input_still_needs_a_source(monkeypatch, audio):
+    result, studio = run_tool(monkeypatch, {}, "transcribe", {"audio": audio}, fallback = {})
+    assert result["isError"] is True and studio.state.calls == []
+    assert "Give exactly one of path" in result["content"][0]["text"]
+
+
+def test_blank_audio_inputs_of_a_speak_call_are_left_out(monkeypatch):
+    inputs = dict.fromkeys(("reference", "source", "emotion", "target"), BLANK_AUDIO)
+    args = {"workflow": "speak", "text": "Hi", "mode": "", "cancel_id": "", **inputs}
+    _result, studio = run_tool(monkeypatch, {}, "generate_audio", args, fallback = {})
+    (body,) = bodies(studio, "/v1/audio/run")
+    assert body["inputs"] == {} and "mode" not in body

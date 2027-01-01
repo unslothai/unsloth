@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A CPU-detected Apple Silicon host still runs GGUFs on Metal; /api/system must list the pool."""
-
 import builtins
 import sys
 from types import SimpleNamespace
@@ -283,7 +281,6 @@ def test_polled_paravirtual_check_prefers_the_loaders_full_answer(
     monkeypatch.setattr(
         llama_cpp.subprocess, "run", lambda cmd, *a, **k: SimpleNamespace(stdout = outputs[cmd[0]])
     )
-    # Blocked, not dropped: re-importing an already loaded mlx.core aborts the process.
     with patch.dict(sys.modules, {"mlx": None, "mlx.core": None}):
         assert llama_cpp._metal_offload_forced_off_for_polling() is False
         assert llama_cpp._metal_device_is_paravirtual() is True

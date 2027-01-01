@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# UNSLOTH_STUDIO_FULL_DEPS is read inside install_python_stack.py, which the fast path never
-# starts, so the escape lives in _fast_path_escapes (also called by the UV_OFFLINE branch).
+# The fast path skips install_python_stack.py, which reads UNSLOTH_STUDIO_FULL_DEPS.
 
 set -euo pipefail
 
@@ -15,7 +14,6 @@ BLK="$WORK/fastpath_blk.sh"
 OFFLINE_BLK="$WORK/offline_blk.sh"
 HELPERS="$WORK/helpers.sh"
 
-# Slice assumptions report as drift: a block that never sourced leaves the false default.
 drift() {
     echo "FATAL: the fast-path extraction no longer matches $SETUP_SH -- $1" >&2
     echo "       Fix the extraction in $0 (or the block in setup.sh), do not silence it." >&2
@@ -25,7 +23,6 @@ drift() {
 FASTPATH_COND='[ -n "$INSTALLED_VER" ] && [ -n "$LATEST_VER" ] && [ "$INSTALLED_VER" = "$LATEST_VER" ]; then'
 OFFLINE_COND='[ -z "$LATEST_VER" ]; then'
 
-# $1 condition literal, $2 end-anchor regex, $3 keep|drop the anchor line, $4 destination.
 extract_branch() {
     _extract_status=0
     awk -v COND="$1" -v ENDRE="$2" -v KEEP="$3" '
@@ -77,7 +74,7 @@ for _fn in _setup_install_is_verified _uv_offline_requested _fast_path_escapes; 
         || drift "$_fn is no longer a top-level function in setup.sh"
 done
 
-# Sliced to a FILE, never `awk ... | grep -q`: under pipefail grep's early exit SIGPIPEs awk.
+# Slice to a file: under pipefail, grep -q's early exit SIGPIPEs awk.
 FPE="$WORK/fast_path_escapes.sh"
 awk '/^_fast_path_escapes\(\) \{/ { grab = 1 } grab { print } grab && /^}/ { grab = 0 }' \
     "$SETUP_SH" > "$FPE"
@@ -96,7 +93,6 @@ for _blk in "$BLK" "$OFFLINE_BLK" "$HELPERS"; do
     fi
 done
 
-# This region is POSIX sh: dash parses it or this fails.
 if command -v dash >/dev/null 2>&1; then
     if ! _dash_err=$(dash -n "$FPE" 2>&1); then
         echo "$_dash_err" >&2
@@ -128,14 +124,12 @@ printf 'def verify_install(**kwargs):\n    return {"ok": True}\n' > "$WORK/insta
 _common_env() {
     _PKG_NAME="unsloth"
     SCRIPT_DIR="$WORK"
-    # An ambient torch pin or desktop floor would fire another arm.
     UNSLOTH_TORCH_INDEX_URL=""
     UNSLOTH_TORCH_INDEX_FAMILY=""
     UNSLOTH_DESKTOP_BACKEND_VERSION=""
     _SKIP_PYTHON_DEPS=false
 }
 
-# $1 is the env value, or the literal <unset> to remove it.
 eval_fastpath() {
     (
         INSTALLED_VER="2026.8.15"
@@ -154,7 +148,6 @@ eval_fastpath() {
     )
 }
 
-# The offline branch prints no `step`, so its substeps show it ran.
 eval_offline() {
     (
         INSTALLED_VER="2026.8.15"
@@ -203,7 +196,7 @@ echo "Testing UNSLOTH_STUDIO_FULL_DEPS against setup.sh's up-to-date fast path:"
 
 check "unset leaves the fast path alone" "$(eval_fastpath '<unset>')" "true"
 
-# Same truthy set as install_python_stack.py's _full_deps_requested.
+# Matches _full_deps_requested in install_python_stack.py.
 for truthy in 1 true TRUE True yes YES on ON " 1 " "  on  " "	true	"; do
     check "UNSLOTH_STUDIO_FULL_DEPS=[$truthy] forces the dependency pass" \
         "$(eval_fastpath "$truthy")" "false"

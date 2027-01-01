@@ -115,7 +115,7 @@ test("a fence in the thinking box is coloured off the main thread, while it grow
   assert.match(live, /<FenceBody\s*isIncomplete=\{!settled\}/);
   assert.equal(/useFenceTokens|code\.highlight|noteStreamingFence/.test(live), false, "no main-thread tokenizer for a growing thinking fence");
   assert.match(live, /result === null \? \(\s*<PlainFenceShell language=\{languageToken\} source=\{source\} \/>/, "plain until the worker answers");
-  assert.match(MARKDOWN_TEXT, /const STREAMDOWN_PLAIN_CODE_PLUGINS = \{ math, mermaid \}/);
+  assert.match(MARKDOWN_TEXT, /const STREAMDOWN_PLAIN_CODE_PLUGINS = \{ cjk, math, mermaid \}/);
   assert.match(MARKDOWN_TEXT, /plugins=\{\s*highlightCode \? STREAMDOWN_PLUGINS : STREAMDOWN_PLAIN_CODE_PLUGINS\s*\}/, "a fence nested in a list or a quote is plain too");
   const start = MARKDOWN_TEXT.indexOf("function PlainFenceBlock(");
   const plain = MARKDOWN_TEXT.slice(start, MARKDOWN_TEXT.indexOf("\n}\n", start));
@@ -401,7 +401,7 @@ test("chat code blocks cap their height and scroll inside, except on paper", () 
   const css = readSrc("index.css");
   const at = css.indexOf('.aui-thread-root [data-streamdown="code-block-body"] {');
   const rule = css.slice(at, css.indexOf("}", at));
-  assert.match(rule, /max-height: var\(--unsloth-code-block-max-height, min\(30rem, 55vh\)\);/);
+  assert.match(rule, /max-height: var\(--unsloth-code-block-max-height, min\(36rem, 64vh\)\);/);
   assert.match(rule, /overflow-y: auto;/);
   assert.match(css, /@media print \{\s+\.aui-thread-root \[data-streamdown="code-block-body"\] \{\s+max-height: none;/);
 });

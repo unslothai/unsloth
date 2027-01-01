@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Host lengths ride the packed batch device move (meta stand-in raises on any read); loss-only eval skips empty_cache."""
+import inspect
 
 import pytest
 
@@ -51,6 +51,25 @@ def test_packed_lengths_reach_device_without_a_device_read():
     assert packing._host_segment_lengths(lengths) == (3, 2, 4)
     packing._PACKED_INFO_CACHE.clear()
     packing._PACKED_HOST_LENGTHS_CACHE.clear()
+
+
+@pytest.mark.parametrize(
+    "enable", [packing.enable_padding_free_metadata, packing.enable_sample_packing]
+)
+def test_document_starts_take_the_index_of_the_smoother(enable):
+    from types import SimpleNamespace
+
+    collator = _padding_free_collator()
+    examples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
+    trainers = [type("Trainer", (), {})() for _ in range(2)]
+    for trainer in trainers:
+        trainer.data_collator, trainer.args = collator, SimpleNamespace()
+        enable(torch.nn.Module(), trainer)
+    assert collator(examples)["labels"].tolist() == [[-100, 2, 3, -100, 5]]
+    trainers[1].label_smoother = SimpleNamespace(ignore_index = 60)
+    assert collator(examples)["labels"].tolist() == [[60, 2, 3, 60, 5]]
+    trainers[1].compute_loss_func = lambda outputs, labels, num_items_in_batch = None: None
+    assert collator(examples)["labels"].tolist() == [[-100, 2, 3, -100, 5]]
 
 
 def test_carry_leaves_other_moves_alone():
@@ -117,9 +136,8 @@ def _eval_flushes(
 
 
 def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
-    original = getattr(
-        transformers.Trainer.evaluation_loop, "__wrapped__", transformers.Trainer.evaluation_loop
-    )
+    # The batch thread may add another of our wrappers.
+    original = inspect.unwrap(transformers.Trainer.evaluation_loop)
     base = type("BaseTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     head = type("HeadTrainer", (transformers.Trainer,), {"evaluation_loop": original})
     rl_module._patch_loss_only_eval_flush(head)
@@ -131,7 +149,6 @@ def test_loss_only_eval_skips_the_flush(monkeypatch, tmp_path):
     assert head_flushes == 0
     assert head_loss == pytest.approx(base_loss, rel = 0, abs = 0)
 
-    # Kept logits (compute_metrics) still offload and flush as before.
     metric = lambda prediction: {"n": float(len(prediction.predictions))}
     kept_flushes, _ = _eval_flushes(head, monkeypatch, tmp_path, compute_metrics = metric)
     assert kept_flushes == 6

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows of Hugging Face blocks (Gemma 3 on flex, sliding window) take block CUDA graphs once bucketed,
-CPU only: static varlen layout, BlockMask check, graph gating, kill switches, and setup checks that never
-decide the graph policy."""
-
 import importlib.util
 import os
 import sys
@@ -153,7 +149,7 @@ def test_hf_packed_graphs_kill_switch(monkeypatch):
     assert bc._hf_static_varlen(_Layer(), hidden, plain) is plain
 
 
-def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
+def test_hf_varlen_inputs_replace_the_flash_kwargs(monkeypatch):
     _, varlen = _static_varlen()
     calls = []
     stub = types.SimpleNamespace(
@@ -179,24 +175,26 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
     # Flash-only kwargs leave a static sdpa / flex row: they would otherwise refuse its graphs.
     assert not set(flash) & set(out)
     assert bc._packed_graphable(out) if bc._PACKED_MODULE in sys.modules else True
-    # A hybrid layer (its linear attention reads the flash kwargs) and non-static rows keep every kwarg; the
-    # prepared inputs join once, as _run would add them.
+    stub.result = exact = (torch.zeros(3, dtype = torch.int32), varlen[1])
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert not set(flash) & set(out) and out[bc._HF_VARLEN_KWARG] is exact
+    assert not bc._packed_graphable(out)
+    stub.result = varlen
     hybrid = _Layer()
     hybrid.linear_attn = torch.nn.Identity()
     out = bc._hf_static_varlen(hybrid, hidden, {**kwargs, **flash})
     assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is varlen
-    for other in ("leave", (torch.zeros(3, dtype = torch.int32), varlen[1])):
-        stub.result = other
-        out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
-        assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is other
-        assert not bc._packed_graphable(out)
+    stub.result = "leave"
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] == "leave"
+    assert not bc._packed_graphable(out)
     stub.result = None
     assert bc._hf_static_varlen(_Layer(), hidden, kwargs) is kwargs
 
 
 @pytest.mark.parametrize("mode, joins", [("auto", False), ("on", True)])
 def test_rocm_joins_varlen_inputs_only_for_forced_graphs(monkeypatch, mode, joins):
-    # Auto mode records no graphs on ROCm, and the inputs joined before the trial raised the first step's peak memory.
+    # Auto mode records no graphs on ROCm, and joining inputs before the trial raised peak memory.
     monkeypatch.setattr(bc, "is_rocm_torch", lambda _torch: True)
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
     varlen = object()
@@ -281,7 +279,7 @@ def test_static_row_ok_off_on_rocm(monkeypatch):
     )
 
 
-# Setup checks (the trainer's packed-row self-check runs 44 tokens, no bucket) never decide block graphs.
+# Setup checks (the 44-token packed-row self-check) never decide block graphs.
 
 
 def _harness(monkeypatch, forced = False):
@@ -533,7 +531,7 @@ def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
         bc._WRAPPED_CLASSES.discard(layer)
 
 
-# Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
+# A static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
 def _doc_mask_mod(
@@ -577,7 +575,6 @@ def test_block_mask_check(monkeypatch, window, mod_window, cross, expected):
     cu = torch.tensor([0, 20, 50, 64, 128], dtype = torch.int32)
     mask = _block_mask(_doc_mask_mod(lengths, mod_window, cross), total)
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
-    # Cached per BlockMask: the second call reads no mask.
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
 
 
@@ -618,8 +615,7 @@ def test_static_flex_row_is_not_refused_for_flex(monkeypatch):
     )
 
 
-# A flex row's BlockMask and document count stay out of the compiled block when flash varlen serves it: once auto
-# mode turns CUDA graphs off, rows lose their pad document and must still reuse the graphs of the first step.
+# When flash varlen serves a flex row, its BlockMask and doc count stay out of the compiled block.
 
 
 class _FlexAttention(_Attention):
@@ -644,7 +640,6 @@ class _FlexAttention(_Attention):
 
 
 def _flex_blocks(monkeypatch, takes_varlen = True):
-    """A compiled flex decoder block on CPU (eager backend), its graphs counted; masks the flex path got."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     if "flex_attention" not in ALL_ATTENTION_FUNCTIONS:
@@ -705,11 +700,13 @@ def _flex_row(
     layer,
     lengths,
     mask_mod = None,
+    **collated,
 ):
     total = sum(lengths)
     mask = _block_mask(mask_mod or _doc_mask_mod(lengths), total)
     h = torch.randn(1, total, 8, requires_grad = True)
-    out = layer(h, attention_mask = mask, packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32))
+    lengths = torch.tensor(lengths, dtype = torch.int32)
+    out = layer(h, attention_mask = mask, packed_seq_lengths = lengths, **collated)
     out.sum().backward()
     return mask
 
@@ -722,6 +719,26 @@ def test_one_document_row_reuses_the_graphs_of_a_padded_row(monkeypatch):
     # One document: transformers builds its mask from other functions.
     _flex_row(layer, [100], mask_mod = lambda b, h, q, kv: kv <= q)
     _flex_row(layer, [50, 30])
+    assert len(graphs) == first and not masks
+
+
+def _trl_flash_kwargs(lengths):
+    cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
+    longest = max(lengths)
+    return dict(cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest)
+
+
+@pytest.mark.parametrize("first_static", [True, False])
+def test_collator_flash_kwargs_do_not_compile_a_row_again(monkeypatch, first_static):
+    layer, graphs, masks = _flex_blocks(monkeypatch)
+    static = [first_static]
+    monkeypatch.setattr(hpa, "block_varlen_static", lambda varlen: static[0])
+    _flex_row(layer, [60, 40, 28], **_trl_flash_kwargs([60, 40, 28]))
+    first = len(graphs)
+    assert first
+    static[0] = False
+    for lengths in ([50, 30], [70, 20, 6], [100]):
+        _flex_row(layer, lengths, **_trl_flash_kwargs(lengths))
     assert len(graphs) == first and not masks
 
 

@@ -704,8 +704,8 @@ def test_a_queued_job_for_another_downloaded_model_reports_that_models_size_and_
     monkeypatch.setattr(auto_switch_settings, "get_media_auto_switch_enabled", lambda: True)
     monkeypatch.setattr(media_auto_switch, "resident_answers_media_request", lambda *a, **k: False)
     monkeypatch.setattr(
-        media_model_index,
-        "resolve_local_media_model",
+        media_auto_switch,
+        "_resolve_pick",
         lambda *a, **k: SimpleNamespace(model_path = wan, gguf_filename = None),
     )
     monkeypatch.setattr(media_model_index, "expected_partition", lambda pick: None)

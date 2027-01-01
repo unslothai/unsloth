@@ -21,6 +21,7 @@ from .os_sandbox import (
     _OS_ISOLATION_SAFEGUARDS,
     _SOFTWARE_SAFEGUARDS,
     _record,
+    lost_promised_sandbox,
     with_session_packages,
 )
 
@@ -111,6 +112,11 @@ def capability_snapshot(
             "Set tool isolation to auto to run Terminal commands with software safeguards, or use "
             "the Python tool, which is sandboxed separately."
         )
+    elif reason == mxc_probe.NO_DESKTOP_REASON:
+        remediation = (
+            "Start Unsloth in a signed-in Windows session. Installing the MXC runtime again does not "
+            "change this."
+        )
     elif not mxc_runtime.selected_pin().has_host_prep:
         remediation = (
             "Install the pinned Microsoft WXC runtime (Settings > Sandbox) and enable BaseContainer/PSEC. "
@@ -134,6 +140,17 @@ def capability_snapshot(
             "launches stay fast; turn that off in the same place (or set "
             f"{mxc_read_grants.PERSISTENT_GRANTS_ENV}=0) to keep every entry temporary."
         )
+    if reason == mxc_probe.NO_BUILTIN_CONTAINER_REASON:
+        from .sandbox_setup_plan import windows_builtin_container_update
+        update = windows_builtin_container_update()
+        if update:
+            remediation = (
+                f"A Windows update brings the sandbox: it needs Windows build {update[1]} or newer, and "
+                f"this PC runs {update[0]}. Open Settings > Windows Update in Windows, install the "
+                "updates and restart. If you cannot update now, turn on Settings > Sandbox > Use the "
+                f"fallback sandbox in Unsloth (or set {mxc_policy.DACL_FALLBACK_ENV}=1), which needs a "
+                "one-time administrator step plus one per reboot."
+            )
     # Only in DACL mode: a bare --probe allows the fallback, so it warns on hosts Studio never uses it on.
     host_prep = (
         mxc_probe.host_prep_remediation()
@@ -247,6 +264,15 @@ def prepare(plan, capability):
             cancelled = isinstance(exc, mxc_adapter.MxcLaunchCancelled)
             refused = getattr(exc, "stage", None) in {"policy", "engine"}
             if plan.requested_mode == "auto" and not (may_have_started or cancelled or refused):
+                if not plan.host_fallback:
+                    prepared.execution_record = replace(
+                        prepared.execution_record,
+                        execution_status = "not_started",
+                        completion_status = "not_started",
+                        cleanup_status = "complete",
+                    )
+                    mxc_probe.invalidate_cache()
+                    raise lost_promised_sandbox(plan.execution_kind, str(exc)) from exc
                 # The same environment as any other unisolated launch, session packages included.
                 kwargs = {
                     **kwargs,

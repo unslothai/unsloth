@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // The sidebar's activeProjectId lags thread switches; the destination must come from the thread.
-// thread.tsx cannot be loaded by node, so read the source.
 
 import assert from "node:assert/strict";
 import test from "node:test";

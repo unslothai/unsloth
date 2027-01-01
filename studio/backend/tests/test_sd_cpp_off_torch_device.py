@@ -386,8 +386,7 @@ def test_diffusion_training_keeps_an_off_torch_images_model(monkeypatch):
 def test_a_leftover_build_of_another_accelerator_is_not_treated_as_off_torch(
     monkeypatch, installed
 ):
-    """Offline, installs off or no CUDA asset: the ensure returns the tree's build, which reads
-    CUDA_VISIBLE_DEVICES as HIP's mask (ROCm) or ignores it, landing on torch's card unguarded."""
+    """The tree's build may misread or ignore CUDA_VISIBLE_DEVICES."""
     monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_DEVICE", "nvidia")
     _record_cli_requests(monkeypatch)
     monkeypatch.setattr(sd_cpp_backend, "_installed_accelerator_of", lambda _b: installed)

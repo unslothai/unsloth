@@ -7,8 +7,6 @@ import type { AudioSourceSelection, ConvertMode } from "../audio-run-request";
 
 export const AUDIO_CONVERT_STORAGE_KEY = "unsloth_audio_convert_v1";
 
-type ConvertCompareSide = "source" | "converted";
-
 // Tool panel values live in useAudioCloneStore.toolValues, keyed by toolValueKey(model, "convert", id).
 interface AudioConvertState {
   source: AudioSourceSelection | null;
@@ -18,7 +16,6 @@ interface AudioConvertState {
   pitchAuto: boolean;
   pitch: number;
   sourceText: string;
-  compareSide: ConvertCompareSide;
   setSource: (source: AudioSourceSelection | null) => void;
   setTarget: (target: AudioSourceSelection | null) => void;
   setBuiltinVoice: (builtinVoice: string) => void;
@@ -26,7 +23,6 @@ interface AudioConvertState {
   setPitchAuto: (pitchAuto: boolean) => void;
   setPitch: (pitch: number) => void;
   setSourceText: (sourceText: string) => void;
-  setCompareSide: (compareSide: ConvertCompareSide) => void;
 }
 
 const clampPitch = (pitch: number) =>
@@ -42,7 +38,6 @@ export const useAudioConvertStore = create<AudioConvertState>()(
       pitchAuto: true,
       pitch: 0,
       sourceText: "",
-      compareSide: "converted",
       setSource: (source) =>
         set((state) =>
           state.source?.kind === source?.kind && state.source?.id === source?.id
@@ -55,7 +50,6 @@ export const useAudioConvertStore = create<AudioConvertState>()(
       setPitchAuto: (pitchAuto) => set({ pitchAuto }),
       setPitch: (pitch) => set({ pitch: clampPitch(pitch) }),
       setSourceText: (sourceText) => set({ sourceText }),
-      setCompareSide: (compareSide) => set({ compareSide }),
     }),
     {
       name: AUDIO_CONVERT_STORAGE_KEY,
@@ -68,7 +62,6 @@ export const useAudioConvertStore = create<AudioConvertState>()(
         pitchAuto: state.pitchAuto,
         pitch: state.pitch,
         sourceText: state.sourceText,
-        compareSide: state.compareSide,
       }),
     },
   ),

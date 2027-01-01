@@ -219,8 +219,7 @@ def _dtensor_class():
 
 
 def _from_local_keep_device(local, mesh, placements, shape, stride):
-    """DTensor.from_local, except a local shard off the mesh's device type (FSDP2 CPUOffloadPolicy keeps
-    shards on the host under a GPU mesh) stays where it is; from_local would move it to the mesh device."""
+    """from_local would move a CPU-offloaded shard to the mesh device."""
     DTensor = _dtensor_class()
     if local.device.type == mesh.device_type:
         return DTensor.from_local(
@@ -316,8 +315,7 @@ def _ddp_wrapped(model):
 def prepare_bf16_training(model):
     params = [p for p in model.parameters() if p.requires_grad]
     if _ddp_wrapped(model) and any(p.dtype != torch.bfloat16 for p in params):
-        # The dtype swap resets each parameter's AccumulateGrad node, so DDP's all-reduce hooks
-        # never fire again and every rank silently steps on its own gradients.
+        # The dtype swap resets AccumulateGrad nodes, so DDP's all-reduce hooks never fire again.
         raise ValueError(
             "Unsloth: call prepare_bf16_training before wrapping the model in DistributedDataParallel"
         )
@@ -621,9 +619,7 @@ class AdamWBF16(torch.optim.Optimizer):
     def load_state_dict(self, state_dict):
         saved = state_dict
         live_seeds = [g.get("seed", self.defaults["seed"]) for g in self.param_groups]
-        # torch casts every floating state tensor to its parameter's dtype (BF16 here) on its device. The FP32
-        # moments are rebuilt below from the saved values, so torch gets the state without them: no discarded
-        # BF16 copy of every moment (4 bytes per parameter at once, the resume's peak on a full-state load).
+        # torch would cast the FP32 moments to BF16; they are rebuilt below.
         light = dict(state_dict)
         light["state"] = {
             key: (
@@ -646,8 +642,7 @@ class AdamWBF16(torch.optim.Optimizer):
                     index += 1
                     continue
                 state = self.state[p]
-                # The CUDA kernel indexes moments by the parameter's element count and reads step / seed as scalars,
-                # so a mismatched checkpoint must fail here, not read and write out of bounds on the next step.
+                # On a mismatch the CUDA kernel would read and write out of bounds.
                 for name in ("exp_avg", "exp_avg_sq"):
                     if tuple(original[name].shape) != tuple(p.shape):
                         raise ValueError(

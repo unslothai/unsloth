@@ -1,9 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The NVIDIA inventory's ctypes rung serves hosts that cannot emit a type (CLM, WDAC).
-# Guards drift between the two shared copies, nvidia_probe.py, and the budget/retry shape.
-# Run: pwsh -NoProfile -File tests/studio/test_nvidia_python_probe_parity.ps1
+# The ctypes rung serves hosts that cannot emit a type (CLM, WDAC).
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -39,7 +37,6 @@ $installPs1 = Join-Path $root "install.ps1"
 $setupPs1 = Join-Path $root "studio\setup.ps1"
 $probePy = Join-Path $root "studio\nvidia_probe.py"
 
-# Both files carry other here-strings, so anchor on the function and the name.
 function Get-EmbeddedProbe($path) {
     $text = [System.IO.File]::ReadAllText($path)
     $at = $text.IndexOf("function Read-NvidiaLibraryRawViaPython")
@@ -73,7 +70,7 @@ for ($k = 0; $k -lt $blockNames.Count; $k++) {
 
 $installProbe = Get-EmbeddedProbe $installPs1
 $setupProbe = Get-EmbeddedProbe $setupPs1
-# Leading whitespace IS the Python syntax, so the copies must match byte for byte.
+# Leading whitespace is Python syntax, so the copies must match byte for byte.
 Check "the embedded Python is byte-identical in both files" ($installProbe -ceq $setupProbe)
 Check "the embedded Python sits at column 0, so its indentation survives both files" `
     (($installProbe -split "`n" | Where-Object { $_ -match '^import ctypes' }).Count -eq 1)
@@ -194,7 +191,7 @@ try {
     $VenvPython = $null
     Check "an unset variable falls through rather than returning empty" ((Get-NvidiaProbePythonExe) -eq "/early/python3")
 
-    # Only a New-StudioShortcuts parameter; under `irm | iex` a caller's variable would leak in.
+    # New-StudioShortcuts parameter only; under `irm | iex` a caller's variable leaks in.
     $ManagedPythonPath = $fakeVenv
     Check "a stray `$ManagedPythonPath is not a candidate" ((Get-NvidiaProbePythonExe) -eq "/early/python3")
     Remove-Variable -Name ManagedPythonPath -ErrorAction SilentlyContinue
@@ -275,7 +272,7 @@ foreach ($file in @($installPs1, $setupPs1)) {
             $dirFn -match 'Get-ChildItem -LiteralPath \$dir -Force' -and $dirFn -match '\$planted')),
         @("refuses an unlabelled directory when it is elevated", (
             $dirFn -match 'Test-StudioChildScriptDirectoryElevated' -and $dirFn -match 'Remove-Item[^\r\n]*\$dir')),
-        # whoami, not WindowsPrincipal: the managed identity types are unreachable under CLM.
+        # whoami, not WindowsPrincipal: managed identity types are unreachable under CLM.
         @("asks the token for its own label with an in-box tool", ($elevCode -match 'whoami' -and $elevCode -match 'S-1-16-')),
         @("does not use the managed principal types for it", ($elevCode -notmatch 'WindowsPrincipal')),
         @("treats an unreadable token as elevated", (
@@ -288,7 +285,7 @@ foreach ($file in @($installPs1, $setupPs1)) {
             $probePick -notmatch 'Test-StudioChildScriptDirectoryElevated' -and $probePick -notmatch 'Test-StudioPathUnderAdminRoot')),
         @("only answers no for a label it actually read", ($elevCode -match 'S-1-16-\\d\+.*return \$false')),
         @("comment stripper kept the code (bites)", ($elevCode -match 'return')),
-        # The shared root may hold the ANSWER when the private directory declines, never the program.
+        # The shared temp root may hold the answer, never the program.
         @("writes no child program straight into the shared temp root", (
             ($whole -notmatch '\$stem = Join-Path \$tempRoot') -or
             ($whole -match 'if \(-not \$inline\) \{ Set-Content -LiteralPath \$scriptFile' -and
@@ -327,7 +324,6 @@ try {
     Restore-Env $savedEnv
 }
 
-# With whoami absent the answer must be "elevated"; it is looked up only in System32.
 try {
     function Get-StudioSystem32Tool { param([string]$Name) return "" }
     Check "an unreadable token reads as elevated" ((Test-StudioChildScriptDirectoryElevated) -eq $true)
@@ -363,7 +359,7 @@ if (-not $python) {
     } else {
         Check "the answer names a source the inventory understands" ($answer -match '^(nvml|cuda);')
         Check "the answer carries a version and at least one capability" ($answer -match '^(nvml|cuda);\d+;\d+;\d+\.\d+(,\d+\.\d+)*$')
-        # Every row is guarded on a non-null inventory: $null -eq $null would pass them all.
+        # Guard each row on a non-null inventory: $null -eq $null would pass them all.
         $inventory = Get-NvidiaLibraryInventory -TimeoutSec 30
         Check "the inventory parses the answer with nothing emitted" ($null -ne $inventory)
         Check "the inventory recovered the compute capabilities" `
@@ -421,11 +417,10 @@ foreach ($row in @(
     $got = Invoke-RawWithStub $row[1]
     Check $row[0] ($script:StubCalls.Count -eq $row[2] -and $got -eq $row[3])
 }
-# Shared deadline 2 x 1500 ms; the first child burns 1200 ms of it.
+# Shared deadline is 2 x 1500 ms.
 $got = Invoke-RawWithStub @("TIMEOUT", "cuda;12;8;8.9") -TimeoutMs 1500 -TimeoutSleepMs 1200
 Check "stub: no CUDA-only child when under 3 s of the shared budget remain" ($script:StubCalls.Count -eq 1 -and $got -eq "")
-# Each bound leaves 2 s to reap, so the CUDA child gets ~2800 ms. Not 3000: an early
-# Start-Sleep wake on Windows gave 3001.
+# Not 3000: an early Start-Sleep wake on Windows gave 3001.
 $got = Invoke-RawWithStub @("TIMEOUT", "cuda;12;8;8.9") -TimeoutMs 4000 -TimeoutSleepMs 3200
 $secondMs = if ($script:StubCalls.Count -ge 2) { $script:StubCalls[1].TimeoutMs } else { "none" }
 Check "stub: every child's bound leaves 2 s of the shared deadline to reap it (second bound: $secondMs ms)" (
@@ -531,8 +526,7 @@ if ($IsWindows -or $env:OS -eq "Windows_NT") {
     }
 }
 
-# CLM refuses ProcessStartInfo, so the system-tool wrapper has a job branch. A trusted
-# wrapper starts the job and constrains its body, as an enforced policy would.
+# CLM refuses ProcessStartInfo; a trusted wrapper starts the job and constrains its body.
 if ($IsWindows -or $env:OS -eq "Windows_NT") {
     Write-Host "  SKIP  the constrained system-tool rows need a POSIX shell"
 } else {

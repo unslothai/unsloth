@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO context parallelism (cp = 2, CPU gloo, compiled UnslothGRPOTrainer) with a reward that differs per rank.
-
-Both peers must train on the same advantages, and the rollout statistics must count each row once: one copy
-of the rewards in the batch std, one count of the tokens seen, and one data parallel replica in the total
-train batch size. per_device_train_batch_size 2 is one generation group (the root generates for its peer);
-4 is two groups (each peer generates its own share)."""
-
 import json
 import os
 import statistics
@@ -21,7 +14,6 @@ WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_grpo_roll
 
 
 def _trl_has_split_generate():
-    # The same probe unsloth/context_parallel.py uses to refuse GRPO context parallelism below TRL 0.24.
     from trl import GRPOTrainer
     return hasattr(GRPOTrainer, "_generate")
 
@@ -36,6 +28,7 @@ def _run_worker(
     per_device,
     *extra,
     env_extra = None,
+    world = 2,
 ):
     env = dict(
         os.environ,
@@ -66,7 +59,7 @@ def _run_worker(
             "-m",
             "torch.distributed.run",
             "--nproc-per-node",
-            "2",
+            str(world),
             "--master-port",
             str(_free_port()),
             WORKER,
@@ -91,8 +84,7 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
     full_output = proc.stdout + proc.stderr
     output = full_output[-6000:]
     if not _trl_has_split_generate():
-        # Below TRL 0.24 (the floor pin is 0.22.2) GRPOTrainer has no `_generate`, so context parallelism
-        # refuses up front instead of training on rollouts it cannot share. Hold it to that refusal.
+        # TRL below 0.24 (floor pin 0.22.2) has no `_generate`, so CP must refuse.
         assert proc.returncode != 0, output
         assert "GRPO context parallelism needs TRL >= 0.24" in full_output, output
         return
@@ -102,7 +94,6 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         for rank in range(2)
     )
     assert len(a["steps"]) == len(b["steps"]) == 2 and len(a["trained"]) == 2, (a, b)
-    # The judge really differs per peer, so a peer scoring its own copy would get other advantages.
     assert a["draws"][0]["scores"] != b["draws"][0]["scores"]
     failures = []
     if [s["adv"] for s in a["trained"]] != [s["adv"] for s in b["trained"]]:
@@ -114,27 +105,53 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
     seen = 0
     for step, (draw, sa, sb) in enumerate(zip(a["draws"], a["steps"], b["steps"])):
         assert len(draw["scores"]) == per_device
-        want_std = statistics.stdev(draw["scores"])  # the group root's rewards, once
+        want_std = statistics.stdev(draw["scores"])
         for peer, got in (("rank 0", sa), ("rank 1", sb)):
             if got["reward_func_std"] != pytest.approx(want_std, rel = 1e-5):
                 failures.append(
                     ("rewards/reward/std", step, peer, got["reward_func_std"], want_std)
                 )
+        for peer, got in (("rank 0", sa), ("rank 1", sb)):
+            # The completion table holds each answer of this step once, with the reward it was given.
+            if got["table"][0] != sa["asked"] or len(got["table"][1]) != per_device:
+                failures.append(("completion table", step, peer, got["table"], sa["asked"]))
+            if got["table_rewards"] != pytest.approx(draw["scores"], rel = 1e-5):
+                failures.append(("table rewards", step, peer, got["table_rewards"], draw["scores"]))
         seen += sum(draw["tokens"])
         for peer, got in (("rank 0", sa), ("rank 1", sb)):
             if got["tokens_seen"] != seen:
                 failures.append(("num_input_tokens_seen", step, peer, got["tokens_seen"], seen))
     for peer, got in (("rank 0", a), ("rank 1", b)):
-        # One data parallel replica: per device batch x accumulation 1 x dp 1.
         if got["total_batch"] != per_device:
             failures.append(("get_total_train_batch_size", peer, got["total_batch"], per_device))
     assert not failures, failures
 
 
+def test_cp_grpo_completion_table_keeps_every_replica_once(tmp_path):
+    for name in ("trl", "datasets", "torch"):
+        pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+    if not _trl_has_split_generate():
+        pytest.skip("GRPO context parallelism needs TRL >= 0.24")
+    proc = _run_worker(tmp_path, 2, world = 4)
+    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
+    ranks = [
+        json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
+        for rank in range(4)
+    ]
+    first, second = ranks[0], ranks[2]
+    for step in range(2):
+        asked = [run["steps"][step]["asked"] for run in ranks]
+        assert asked[0] == asked[1] != asked[2] == asked[3], asked
+        scores = first["draws"][step]["scores"] + second["draws"][step]["scores"]
+        for run in ranks:
+            got = run["steps"][step]
+            assert got["table"][0] == asked[0] + asked[2], (step, got["table"], asked)
+            assert len(got["table"][1]) == len(scores)
+            assert got["table_rewards"] == pytest.approx(scores, rel = 1e-5)
+
+
 def test_cp_grpo_num_iterations_keeps_the_stored_old_logps(tmp_path):
-    """num_iterations = 2 reuses the first pass's logprobs as pi_old. The peers' batch is the root's broadcast
-    copy, so the stored logprobs (and their EOS layout flags, pad == eos here) must land in TRL's buffered batch,
-    else the second pass finds them gone. Same losses as scoring pi_old separately."""
+    """The stored logprobs and EOS layout flags must reach TRL's buffered batch for pass two."""
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
     if not _trl_has_split_generate():

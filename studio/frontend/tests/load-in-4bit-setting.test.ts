@@ -128,10 +128,9 @@ test("every default-engine load path sends the choice, vLLM and SGLang never 4-b
     /load_in_4bit: paneEngine === "auto" && ownConfig\.loadIn4bit !== false,/,
   );
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  assert.equal(
-    (adapter.match(/load_in_4bit: config\.loadIn4bit !== false,/g) ?? [])
-      .length,
-    1,
+  assert.match(
+    adapter,
+    /load_in_4bit: engine === "auto" && config\.loadIn4bit !== false,/,
   );
 });
 

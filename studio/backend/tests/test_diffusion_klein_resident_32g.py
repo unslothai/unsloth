@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.2 klein 4B bf16 stays all-resident on a 32 GB card instead of streaming its text encoder per prompt."""
-
 from __future__ import annotations
 
 import types
@@ -20,7 +18,7 @@ from core.inference.diffusion_memory import (
     plan_diffusion_memory,
 )
 
-# Studio's own load line on the RTX 5090 (Windows 11, torch 2.13, unsloth 237883355f), FLUX.2 klein 4B bf16.
+# Studio's load line on an RTX 5090 for FLUX.2 klein 4B bf16.
 KLEIN4B_BF16 = dict(
     model_dense_mib = 15_258,
     companion_dense_mib = 7_820,
@@ -28,7 +26,7 @@ KLEIN4B_BF16 = dict(
     runtime_headroom_mib = 8_192,
     base_overhead_mib = 2_048,
 )
-# free / total giving the 5090's recorded safe budget (28,943 MiB) under the planner's reserve.
+# free/total giving the 5090's safe budget of 28,943 MiB under the planner's reserve.
 RTX5090 = (30_991, 32_607)
 
 
@@ -86,17 +84,17 @@ def test_5090_klein_bf16_stays_all_resident_with_the_measured_table():
 @pytest.mark.parametrize(
     "free,total",
     [
-        (14_000, 16_384),  # 16 GB
-        (18_000, 20_480),  # 20 GB
-        (22_500, 24_564),  # 24 GB (4090 / L4 class)
+        (14_000, 16_384),
+        (18_000, 20_480),
+        (22_500, 24_564),
         (
             25_000,
             32_607,
-        ),  # 32 GB card with 7.6 GB held by another app: flat no longer fits the budget
-        (39_500, 40_960),  # A100-40
-        (46_000, 49_140),  # 48 GB
-        (80_000, 81_920),  # A100-80 / H100
-        (97_000, 97_887),  # RTX PRO 6000 (G4)
+        ),  # 32 GB with 7.6 GB held by another app: flat no longer fits the budget
+        (39_500, 40_960),
+        (46_000, 49_140),
+        (80_000, 81_920),
+        (97_000, 97_887),
     ],
 )
 def test_every_other_card_keeps_its_plan(free, total):
@@ -111,7 +109,7 @@ def test_every_other_card_keeps_its_plan(free, total):
 
 
 def test_measured_table_too_big_for_the_slack_keeps_the_flat_pick():
-    # a 9B-class denoiser: flat fits the budget, measured need over 85% of it
+    # Flat fits the budget, but measured need is over 85% of it.
     plan = _plan(*RTX5090, model_dense_mib = 21_000, runtime_headroom_mib = 2_000)
     flat = _plan(*RTX5090, activation = False, model_dense_mib = 21_000, runtime_headroom_mib = 2_000)
     assert plan.offload_policy == flat.offload_policy
@@ -136,7 +134,6 @@ def test_legacy_cpu_offload_keeps_its_plan():
         before.stream_transformer,
     )
     assert after.offload_policy == OFFLOAD_GROUP and after.stream_transformer is False
-    # a resident pick still becomes whole-module offload under the flag
     assert _plan(80_000, 81_920, explicit = True).offload_policy == OFFLOAD_MODEL
 
 
@@ -156,11 +153,9 @@ def test_loader_activation_only_for_unpriced_reference_families(monkeypatch):
     assert d._references_unpriced(klein)
     assert d._calibrated_activation(klein, nvidia) is None
     assert d._unpriced_reference_activation(klein, nvidia) is not None
-    # priced families keep the ordinary calibrated path, never this one
     flux3 = detect_family("black-forest-labs/flux-3-image-klein")
     assert not d._references_unpriced(flux3)
     assert d._unpriced_reference_activation(flux3, nvidia) is None
-    # only where the table was measured
     rocm = types.SimpleNamespace(backend = "cuda", vendor = "amd")
     assert d._unpriced_reference_activation(klein, rocm) is None
     monkeypatch.setattr(d, "sdpa_subquadratic_confirmed", lambda target: False)
