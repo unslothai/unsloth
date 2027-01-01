@@ -1298,6 +1298,12 @@ function readSavedFields(doc: Document): void {
     if (hiddenInForm(input)) continue;
     input.replaceWith(` ${input.value} `);
   }
+  for (const select of doc.querySelectorAll("select")) {
+    if (hiddenInForm(select)) continue;
+    for (const option of select.options) {
+      if (option.label) option.textContent = ` ${option.selected ? "☒" : "☐"} ${option.label} `;
+    }
+  }
 }
 
 function hiddenInForm(node: HTMLElement | null): boolean {

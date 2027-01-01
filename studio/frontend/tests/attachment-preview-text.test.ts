@@ -356,6 +356,26 @@ test("saved HTML attachments retain the values of visible fields only", async ()
   assert.equal(await withStubDom(form, () => extractHtmlAttachmentText("<html/>")), "RoomGuests");
 });
 
+test("saved HTML attachments show which drop-down entry was chosen", async () => {
+  const list = (chosen: string, extra: object = {}) => {
+    const options = ["North Gate", "East Door"].map((label) => ({
+      ...element("option", textNode(label)),
+      label,
+      selected: label === chosen,
+      set textContent(text: string) {
+        this.childNodes = [textNode(text)];
+      },
+    }));
+    return { ...element("select", ...options), options, ...extra };
+  };
+  const text = (chosen: string) => withStubDom(
+    () => element("body", element("p", textNode("Pickup"), list(chosen)), element("p", list(chosen, { hidden: true }))),
+    () => extractHtmlAttachmentText("<html/>", { includeFormValues: true }),
+  );
+  assert.equal(await text("East Door"), "Pickup ☐ North Gate ☒ East Door\n\nNorth GateEast Door");
+  assert.equal(await text("North Gate"), "Pickup ☒ North Gate ☐ East Door\n\nNorth GateEast Door");
+});
+
 test("extractHtmlAttachmentText keeps superscript exponents", async () => {
   const sup = (text: string, attrs: Record<string, string> = {}) => ({
     ...element("sup", textNode(text)),
