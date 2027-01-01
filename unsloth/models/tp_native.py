@@ -2234,8 +2234,6 @@ def _set_head_rows(base, rows):
 
 def follow_swapped_shards(layer):
     """Call after offload_layers took over `layer`; returns the stand-ins, which read the shard it swaps."""
-    from ..kernels.fp8_lora import detach_fp8_lora_base
-
     out = []
     for base in layer.modules():
         if isinstance(base.__dict__.get("_unsloth_tp_head_rows"), tuple):  # picked rows are a copy
@@ -2243,6 +2241,8 @@ def follow_swapped_shards(layer):
         held = base.__dict__.get(_LOCAL_BASE)
         if held is None:
             continue
+        from ..kernels.fp8_lora import detach_fp8_lora_base  # needs Triton
+
         local, _, build = held
         detach_fp8_lora_base(local)
         if "_unsloth_tp_kv_replicated" not in base.__dict__:  # else its own copy of one head's rows
