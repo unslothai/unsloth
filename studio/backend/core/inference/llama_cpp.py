@@ -6822,6 +6822,14 @@ _GPU_OOM_REPLAN = threading.local()
 class _OomReservePlan(Exception):
     """Plan again with one more reserve step: this restart keeps too little more free than the crashed launch."""
 
+    def __init__(self, full_kv: bool = False):
+        super().__init__(full_kv)
+        self.full_kv = full_kv
+
+
+def _full_kv(argv, env) -> bool:
+    return all(_kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(argv, env))
+
 
 def _plan_again_after_gpu_oom(load: Callable):
     @functools.wraps(load)
@@ -6835,9 +6843,7 @@ def _plan_again_after_gpu_oom(load: Callable):
         with self._serial_load_lock:
             try:
                 crashed = getattr(self, "_gpu_oom_crashed_launch", None)
-                full_kv = crashed is not None and all(
-                    _kv_bytes_per_elem(t) >= 2 for t in _effective_main_cache_types(*crashed)
-                )
+                full_kv = crashed is not None and _full_kv(*crashed)
                 # The last plan is the one without more reserve, and it starts as it is.
                 for step in (*range(_GPU_OOM_REPLANS + 1), None):
                     self._gpu_oom_extra_steps = step or 0
@@ -6846,7 +6852,8 @@ def _plan_again_after_gpu_oom(load: Callable):
                     _GPU_OOM_REPLAN.keeps_full_kv = bool(step and full_kv)
                     try:
                         return load(self, intent, load_cancel_event = load_cancel_event)
-                    except _OomReservePlan:
+                    except _OomReservePlan as plan:
+                        full_kv = full_kv or plan.full_kv
                         if self._cancel_event.is_set() or (
                             load_cancel_event is not None and load_cancel_event.is_set()
                         ):
@@ -57155,6 +57162,7 @@ class LlamaCppBackend:
 
                     _oom_headroom_mib = self._gpu_oom_headroom_mib(intent)
                     if _oom_headroom_mib:
+                        self._gpu_oom_plan_free_mib = gpus[0][1] if len(gpus) == 1 else None
                         _min_delta = _VRAM_FLOOR_RESERVE_MIB - (
                             _VRAM_FLOOR_RESERVE_MIB
                             if gpu_memory_mode == "manual" and gpu_layers < 0
@@ -57319,6 +57327,14 @@ class LlamaCppBackend:
                     def _gpu_usable(g, frac = _vram_frac):
                         # Rank by ACTIVE fraction the fit tests, else mixed totals mis-order.
                         return _gpu_free_usable(g, frac)[-1] - _oom_headroom_mib
+
+                    def _less_oom_reserve(cards: list) -> list:
+                        # These placements count the whole card after a crash too; a plan made again must not.
+                        if not getattr(self, "_gpu_oom_extra_steps", 0) or _user_sized_fit(
+                            extra_args
+                        ):
+                            return cards
+                        return [(_idx, _free - _oom_headroom_mib) for _idx, _free in cards]
 
                     if (
                         gpus
@@ -61458,7 +61474,7 @@ class LlamaCppBackend:
                             )
                             return self._select_gpus_split_aware(
                                 requested_total,
-                                gpus,
+                                _less_oom_reserve(gpus),
                                 usable_fraction = _pin_fraction,
                                 total_by_idx = total_by_idx,
                                 per_device_overhead_bytes = _pipeline_overhead_bytes
@@ -63271,7 +63287,8 @@ class LlamaCppBackend:
                         _reduce_ctx = (
                             effective_ctx if explicit_ctx else min(effective_ctx, _FIT_MIN_CTX)
                         )
-                        _slot_gpus = [_row_in_ram(g) for g in gpus]
+                        _all_slot_gpus = _less_oom_reserve(gpus)
+                        _slot_gpus = _less_oom_reserve([_row_in_ram(g) for g in gpus])
                         _base_footprint = model_size_fit - _compute_buffer_pipeline
 
                         def _slot_fit(kv_type: Optional[str], **only) -> tuple:
@@ -63303,10 +63320,10 @@ class LlamaCppBackend:
                             )
 
                         _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
-                        _past_ram = _uf_slots and _slot_gpus != gpus
+                        _past_ram = _uf_slots and _slot_gpus != _all_slot_gpus
                         if _past_ram:
                             # GPU fits it, free RAM does not: less RAM must not add chats or context.
-                            _slot_gpus = gpus
+                            _slot_gpus = _all_slot_gpus
                             _gi_slots, _uf_slots, _slots = _slot_fit(cache_type_kv)
                         # A trial plan may carry Studio's own slots as not default, so ask the intent too.
                         if (
@@ -75409,7 +75426,7 @@ class LlamaCppBackend:
                         ):
                             self._drop_attempt_files()
                             _say_held_lines(drop = True)
-                            raise _OomReservePlan
+                            raise _OomReservePlan(_full_kv(_spawn_argv, _attempt_env))
                         _say_held_lines()
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(_spawn_argv))}"
@@ -83419,7 +83436,9 @@ class LlamaCppBackend:
                 return None
             used = [self._fixed_launch_mib(argv, env) for argv, env in (crashed, launch)]
             return None if None in used else used[0] - used[1]
-        if fixed[1] or fit_target_margin_in(user_args or (), os.environ) is not None:
+        if fixed[1]:
+            return self._whole_model_mib_kept_more(crashed[0], launch)
+        if fit_target_margin_in(user_args or (), os.environ) is not None:
             return None
         kept = [
             _fit_target_entries(_last_flag_value(argv, _FIT_TARGET_FLAGS) or "", 1)
@@ -83438,6 +83457,20 @@ class LlamaCppBackend:
         more = [now - before for before, now in zip(*kept)]
         # Where the crash named its card, only that card keeps more.
         return max(more) if getattr(self, "_gpu_oom_recovery", None) else min(more)
+
+    def _whole_model_mib_kept_more(self, crashed_argv, launch) -> Optional[float]:
+        """The same for a whole model on one card after a launch that kept its ``--fit-target``."""
+        free = getattr(self, "_gpu_oom_plan_free_mib", None)
+        ngl, *parts, cpu_moe, _cards = _weights_placement(*launch)
+        model = _last_flag_value(launch[0], frozenset({"-m", "--model"}))
+        if free is None or ngl != "-1" or any(parts) or cpu_moe or not model:
+            return None
+        used = self._fixed_launch_mib(*launch)
+        target = _fit_target_entries(_last_flag_value(crashed_argv, _FIT_TARGET_FLAGS) or "", 1)
+        if used is None:
+            return None
+        weights = self._get_gguf_size_bytes(model) / 1024**2
+        return free - weights - used - (target or [_LLAMA_FIT_TARGET_DEFAULT_MIB])[0]
 
     def _fixed_launch_mib(self, argv, env) -> Optional[float]:
         """Estimated GPU MiB beside the model's own weights; None if the K/V cache cannot be sized."""
