@@ -48,13 +48,23 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
   useEffect(() => {
     if (paused) return;
     const controller = new AbortController();
-    const read = () =>
-      getChatModelStatus(controller.signal)
-        .then(async (next) => {
-          await adoptLoadedModel(next);
-          if (!controller.signal.aborted) setStatus(next);
-        })
-        .catch(() => undefined);
+    let sent = 0;
+    let received = 0;
+    const read = async () => {
+      const request = ++sent;
+      const current = () => !controller.signal.aborted && request === received;
+      try {
+        const next = await getChatModelStatus(controller.signal);
+        // Polls can overlap on a slow server. Keep the most recent response,
+        // even if a newer request is still in flight.
+        if (controller.signal.aborted || request < received) return;
+        received = request;
+        await adoptLoadedModel(next, current);
+        if (current()) setStatus(next);
+      } catch {
+        // Keep the last status until the next poll.
+      }
+    };
     void read();
     const timer = window.setInterval(read, 5000);
     return () => {

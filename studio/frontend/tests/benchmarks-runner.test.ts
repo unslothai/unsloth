@@ -10,6 +10,8 @@ import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
 import * as transition from "../src/lib/account-transition.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { open, react } from "./helpers/component-view.ts";
+import { loose } from "./helpers/loose-stubs.ts";
 
 type Body = Record<string, unknown>;
 type Call = { path: string; body: Body; headers: Record<string, string>; keepalive: boolean };
@@ -769,3 +771,57 @@ test("an account switch during a retry blocks the old request before resend", as
   assert.match(outcomes[0].reason ?? "", /benchmark account changed/);
   assert.equal(loads().length, 1);
 });
+
+for (const delayed of ["status", "hydration", "unmount"]) {
+  test("a stale model poll cannot overwrite Chat after delayed " + delayed, async () => {
+    let tick!: () => void;
+    let resolve!: () => void;
+    const barrier = new Promise<void>((done) => { resolve = done; });
+    const original = chatState.hydratePersistedSettings;
+    let first = true;
+    chatState.hydratePersistedSettings = async () => {
+      if (first && delayed !== "status") {
+        first = false;
+        await barrier;
+      }
+    };
+    Object.assign(page, { setInterval: (fn: () => void) => { tick = fn; }, clearInterval() {} });
+    let reads = 0;
+    const { BenchmarksPage } = loadWithStubs<typeof import("../src/features/benchmarks/benchmarks-page.tsx")>(
+      new URL("../src/features/benchmarks/benchmarks-page.tsx", import.meta.url),
+      loose({
+        react,
+        "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
+        "./lib/bench-math": math,
+        "./stores/benchmarks-store": {
+          useBenchmarksStore: (select: (s: Body) => unknown) =>
+            select({ config: { sweep: "spec" }, runsLoaded: true, loaded: {}, runs: [] }),
+        },
+        "./api/chat-base": {
+          ...chatBase,
+          getChatModelStatus: async () => {
+            const index = ++reads;
+            if (index === 1 && delayed === "status") await barrier;
+            return { ...status, active_model: index === 1 ? "older" : "newer" };
+          },
+        },
+      }),
+    );
+    const view = open(BenchmarksPage);
+    try {
+      await view.settle();
+      if (delayed === "unmount") view.close();
+      else {
+        tick();
+        await view.settle();
+        assert.equal(chatState.params.checkpoint, "newer");
+      }
+      resolve();
+      await new Promise((done) => setImmediate(done));
+      assert.equal(chatState.params.checkpoint, delayed === "unmount" ? MODEL : "newer");
+    } finally {
+      view.close();
+      chatState.hydratePersistedSettings = original;
+    }
+  });
+}

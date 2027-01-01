@@ -275,9 +275,13 @@ export function loadedModelKey(path: string, variant: string | null | undefined)
  * Chat's sheet takes the loaded model's settings when Chat reads the status. Benchmarks does the
  * same, for a tab opened here and for a model reloaded elsewhere. Unsaved edits stay.
  */
-export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
+export async function adoptLoadedModel(
+  status: InferenceStatusResponse,
+  current: () => boolean = () => true,
+): Promise<void> {
   // Saved settings first, or hydrating them later would overwrite the model's.
   await useChatRuntimeStore.getState().hydratePersistedSettings();
+  if (!current()) return;
   requireBenchmarkAccount();
   const s = useChatRuntimeStore.getState();
   const checkpoint = s.params.checkpoint;
