@@ -1131,7 +1131,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             rdna_auto_w8a8 = _ZIMAGE_RDNA_AUTO_W8A8,
             preview_factors = "zimage",
         ),
-        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151"),
+        filter_reduction_configs_archs = _REDUCTION_RACE_ARCHS + ((10, 0), "gfx1151", "gfx1200"),
         cudnn_benchmark = False,
         comfy_flow_shift = 3.0,
         pipeline_class = "ZImagePipeline",
