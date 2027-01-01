@@ -1037,7 +1037,6 @@ def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
 
 @pytest.mark.parametrize("case", ["second turn", "third turn", "marker in the system turn"])
 def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, case):
-    """The first answer is empty and the next one is cut off: the row has nothing to train on."""
     from datasets import Dataset
 
     monkeypatch.setitem(_loaded, "tokenizer", _bytes_and())
@@ -1054,7 +1053,7 @@ def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, c
     lost = range(200, ROWS, 9)
     for i in lost:
         texts[i] = empty + more
-    texts[150] = f"{question}a{answer}{question}b{answer}c"  # here the second answer fits
+    texts[150] = f"{question}a{answer}{question}b{answer}c"
     ours, theirs = _both(
         monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
     )
@@ -1073,7 +1072,6 @@ def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, c
             "\n### Answer:\n",
             ["a", "", "What is the next question on this file?"],
         ),
-        # The marker of the third question is only partly seen with the first answer.
         ("\nUser:", "\nAssistant:", ["a", "What is the next one on this list?", "And which one?"]),
     ],
     ids = ["empty question", "two empty answers"],
