@@ -1057,12 +1057,14 @@ export const PROMPT_SETS: PromptSet[] = [
 
 export const CUSTOM_PROMPT_ID = "custom";
 
-
+// Keep empty editor slots and typed line endings until the runner trims them.
+export function splitCustomPrompts(value: string): string[] {
+  return value.split(/\r?\n[ \t]*---+[ \t]*\r?\n/);
+}
 
 export function promptsFor(setId: string, custom: string): string[] {
   if (setId === CUSTOM_PROMPT_ID) {
-    const lines = custom
-      .split(/\n\s*---+\s*\n/)
+    const lines = splitCustomPrompts(custom)
       .map((p) => p.trim())
       .filter(Boolean);
     return lines.length ? lines : [];

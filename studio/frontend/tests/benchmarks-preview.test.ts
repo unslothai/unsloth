@@ -61,3 +61,42 @@ test("Chat preview reacts to setting and clearing a fixed sampling seed", async 
     globalThis.window = oldWindow;
   }
 });
+
+test("the custom prompt editor and runner agree on longer separator lines", async () => {
+  const customPrompt = "first\r\n  ---- \r\nsecond\n";
+  const { SetupPanel } = loadWithStubs<typeof import("../src/features/benchmarks/components/setup-panel.tsx")>(
+    new URL("../src/features/benchmarks/components/setup-panel.tsx", import.meta.url),
+    {
+      react,
+      "react/jsx-runtime": jsxRuntime,
+      "@/components/segmented-tabs": {},
+      "@/components/ui/select": {},
+      "@/components/ui/tabs": { Tabs: "Tabs" },
+      "@/components/ui/textarea": { Textarea: "Textarea" },
+      "@/features/chat": {},
+      "@/lib/chevron-icons": {},
+      "@/lib/tick-icon": {},
+      "@/lib/utils": { cn: () => "" },
+      "@hugeicons/core-free-icons": {},
+      "@hugeicons/react": {},
+      "./bench-model-picker": {},
+      "./bench-parts": { SetupCard: "SetupCard", Field: "Field" },
+      "./family-colors": { useFamilyColors: () => ({}) },
+      "../lib/bench-math": math,
+      "../stores/benchmarks-store": {
+        useBenchmarksStore: (select: (s: unknown) => unknown) => select({
+          config: { variants: [], sweep: "spec", promptSet: math.CUSTOM_PROMPT_ID, customPrompt }, disabled: [],
+        }),
+      },
+    },
+  );
+  const view = open(() => SetupPanel({ maxContext: null, shape: null, summary: null, footer: null }));
+  try {
+    await view.settle();
+    const editor = view.find("Textarea").map((node) => node.props.value as string);
+    assert.deepEqual(editor, ["first", "second\n"]);
+    assert.deepEqual(editor.map((p) => p.trim()), math.promptsFor(math.CUSTOM_PROMPT_ID, customPrompt));
+  } finally {
+    view.close();
+  }
+});

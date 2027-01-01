@@ -44,6 +44,7 @@ import {
   type SweepKind,
   type Variant,
   familyOf,
+  splitCustomPrompts,
 } from "../lib/bench-math";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
@@ -206,8 +207,7 @@ function PromptListEditor({
   value: string;
   onChange: (v: string) => void;
 }): ReactElement {
-  // [ \t] not \s: a newline typed at the end of a prompt must stay part of it.
-  const list = value.split(/\r?\n[ \t]*---[ \t]*\r?\n/);
+  const list = splitCustomPrompts(value);
   const items = list.length ? list : [""];
   const write = (next: string[]) => onChange(next.join(PROMPT_SEP));
   return (
