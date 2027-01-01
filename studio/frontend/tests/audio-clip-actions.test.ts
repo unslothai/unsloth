@@ -163,6 +163,8 @@ async function card(
     },
     "@/features/library/audio-playback": {
       SKIP_S: 10,
+      playbackSeconds: () => 0,
+      stopLibraryAudioOf: (ids: string[]) => calls.push(["stop", ids]),
       usePlayback: () => ({ playing: false }), usePlaybackOf: () => "off",
     },
     "@/features/library/favorites-store": {
@@ -173,11 +175,18 @@ async function card(
     "@/lib/utils": { cn: () => "" },
     "../components/waveform-peaks": { formatSeconds: String },
     "../records/record-download": { useRecordDownloads: () => [] },
-    "../records/record-name": { isLyrics: () => false },
-    "../records/record-page": {
-      useBefore: () => null,
-      useFullText: ({ media }: LibraryItem) => media?.prompt ?? "",
-    },
+    "../records/record-name": { songRecipe: () => ({}) },
+    "../records/record-page": load("audio/records/record-page.ts", {
+      "@/features/library/audio-playback": {
+        libraryTrack: () => ({}),
+        usePlayback: () => ({}),
+      },
+      "./record-sound": {
+        useItemSound: (one: LibraryItem | null) =>
+          one && { id: one.id, seconds: one.audio?.durationS },
+        useBlobSound: (path: string | null) => path && { id: "file", seconds: 8 },
+      },
+    }),
     "../records/record-sound": {
       useItemOutline: () => null,
       useItemSound: () => null,
@@ -188,10 +197,31 @@ async function card(
         split: false,
         members: runOf(items, one).length > 0 ? runOf(items, one) : [one],
         title: one.name,
+        sound: { id: one.id },
+        length: one.audio?.durationS,
         track: { id: one.id },
         toggle: () => undefined,
       }),
     },
+    "../records/range-panel": load("audio/records/range-panel.tsx", {
+      "../components/waveform-peaks": { formatSeconds: String },
+      "@/features/library/store": { useLibraryStore: store({ refresh: () => undefined }) },
+      "@/features/library/audio-playback": {
+        getPlayback: () => ({}),
+        stopLibraryAudio: () => undefined,
+        playTrack: () => undefined,
+      },
+      "./sound-tools-api": {
+        previewSound: (id: string, range: object) => {
+          calls.push(["preview", id, range]);
+          return new Blob();
+        },
+        changeSound: (id: string, range: object) => {
+          calls.push(["save", id, range]);
+          return { id: "new" };
+        },
+      },
+    }),
     "./use-keeps-focus": { useKeepsFocus: () => undefined },
   });
   const drawn = open(ClipDetails, () => ({
@@ -251,4 +281,80 @@ test("a cut clip no longer claims the words that were cut away", async () => {
     clipReference({ ...clip, settings: { cut: true } }).transcript,
     null,
   );
+});
+
+for (const tool of ["sound", "redo"]) {
+  test(`${tool} edits the After waveform and time range even when comparing Before`, async () => {
+    const workflow = tool === "sound" ? "speak" : "music";
+    const original = item("original", { audio: { workflow, durationS: 8 } });
+    const edited = item("edit", { audio: { workflow, durationS: 4 } });
+    const clip = {
+      id: "edit",
+      settings: { process: {} },
+      ...(tool === "sound" ? { source_clip_id: "original" } : { source_saved: true }),
+    };
+    const redo: unknown[] = [];
+    const page = {
+      steps: () => [{ id: tool, label: tool }],
+      onRedo: (...args: unknown[]) => redo.push(...args),
+    };
+    const { find, settle, calls } = await card([original, edited], edited, { clip, page });
+    const wave = () => find("Wave")[0].props;
+    const slider = () => find("Slider", { "aria-label": "Part of the clip" })[0].props;
+    const click = async (label: string) => {
+      find("button", { children: label })[0].props.onClick();
+      await settle();
+    };
+    const enter = async () => {
+      find("button").find(({ key }) => key === tool)!.props.onClick();
+      await settle();
+    };
+
+    // Before can still be playing after the card was closed and opened again.
+    const stopped = ["stop", ["before:audio:edit"]];
+    await enter();
+    assert.deepEqual(calls.splice(0), [stopped]);
+    slider().onValueChange([0, 2]);
+    await settle();
+    await click("Cancel");
+    assert.equal(find("Pick", { children: "After" })[0].props.on, true);
+
+    find("Pick", { children: "Before" })[0].props.onClick();
+    await settle();
+    assert.equal(wave().sound.id, tool === "sound" ? original.id : "file");
+    assert.equal(wave().length, 8);
+    await enter();
+    assert.equal(wave().sound.id, edited.id);
+    assert.equal(wave().length, 4);
+    assert.equal(slider().max, 4);
+    assert.equal(find("p", { children: "Editing the After clip" }).length, 1);
+    assert.deepEqual(calls, [stopped]);
+
+    assert.deepEqual(slider().value, tool === "sound" ? [0, 4] : [1.2, 1.8]);
+    wave().onPick([0, 0.5]);
+    await settle();
+    const range = { start_s: 0, end_s: 2 };
+    if (tool === "redo") {
+      await click("Redo this part");
+      assert.deepEqual(redo, [clip, range]);
+    } else {
+      await click("Listen");
+      await click("Save as a new clip");
+      assert.deepEqual(calls.slice(1), [
+        ["preview", "edit", range],
+        ["save", "edit", range],
+        ["open", "audio:new"],
+      ]);
+    }
+  });
+}
+
+test("opening a tool stops a Before whose original was deleted while it played", async () => {
+  const edited = item("edit", { audio: { workflow: "speak", durationS: 4 } });
+  const clip = { id: "edit", settings: { process: {} }, source_clip_id: "gone" };
+  const { find, settle, calls } = await card([edited], edited, { clip });
+  assert.equal(find("Pick").length, 0);
+  find("button").find(({ key }) => key === "sound")!.props.onClick();
+  await settle();
+  assert.deepEqual(calls, [["stop", ["before:audio:edit"]]]);
 });
