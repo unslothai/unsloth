@@ -30,7 +30,7 @@ def test_apple_silicon_installs_vllm_with_the_metal_plugin(mac, monkeypatch):
     assert chosen["precisions"] == ("auto", "bf16", "fp16") and not chosen["bitsandbytes"]
     assert pins["torch"][0] == chosen["torch"]
     assert "vllm @ https://" in lock and "vllm-metal @ https://" in lock
-    assert pins["vllm"][0] == "0.34.0+cpu" and pins["vllm-metal"][0] == "0.34.0"
+    assert pins["vllm"][0] == "0.36.0+cpu" and pins["vllm-metal"][0] == "0.36.0.post1"
     # Its own environment with a uv-managed CPython 3.12, never Studio's packages.
     plan = install.install_plan("vllm")
     assert not plan["shared"]

@@ -1,4 +1,2 @@
-# vllm-metal 0.34.0 pins mlx-lm and mlx-vlm to git commits, which have no wheels; these releases serve it
-# (mlx-vlm 0.7.12 contains its commit) and are the versions unsloth-zoo pins for MLX training.
+# vllm-metal 0.36.0.post1 pins mlx-lm to a git commit, which has no wheel; this release serves it.
 mlx-lm==0.32.2
-mlx-vlm==0.7.12
