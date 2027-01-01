@@ -7226,10 +7226,12 @@ export function ImagesPage({
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
   const toolOnOtherEngine = otherEngineTools.includes(workflow);
   const toolProblem = missingToolNotice(workflow, supported, toolOnOtherEngine);
+  const engineSetting = useRef<HTMLDivElement>(null);
   const openEngineSetting = () => {
     const view = useCreateView.getState();
     view.setPanelOpen(true);
     view.setAdvancedOpen(true);
+    requestAnimationFrame(() => engineSetting.current?.scrollIntoView({ block: "center" }));
   };
   const gateInput = {
     busy,
@@ -7671,22 +7673,24 @@ export function ImagesPage({
       badge={<ResolvedBadge status={status} controlKey="family_override" />}
     />
       {!external && engineSelectVisible(status) && (
-        <PanelSelect
-          label="Engine"
-          hint={
-            status?.gguf_diffusers_allowed === false
-              ? needsPyTorch
-                ? ENGINE_HINT_NO_PYTORCH
-                : ENGINE_HINT_CPU_ONLY
-              : status?.engine_forced
-                ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
-                : ENGINE_HINT
-          }
-          badge={<ResolvedBadge status={status} controlKey="engine" />}
-          value={hostEngineChoice(engineChoice, status) ?? "auto"}
-          onChange={(v) => setEngineChoice(v as EngineChoice)}
-          options={engineOptionsFor(status)}
-        />
+        <div ref={engineSetting} className="min-w-0">
+          <PanelSelect
+            label="Engine"
+            hint={
+              status?.gguf_diffusers_allowed === false
+                ? needsPyTorch
+                  ? ENGINE_HINT_NO_PYTORCH
+                  : ENGINE_HINT_CPU_ONLY
+                : status?.engine_forced
+                  ? `${ENGINE_HINT} The server pins UNSLOTH_DIFFUSION_ENGINE=${status.engine_forced}, which wins over this choice.`
+                  : ENGINE_HINT
+            }
+            badge={<ResolvedBadge status={status} controlKey="engine" />}
+            value={hostEngineChoice(engineChoice, status) ?? "auto"}
+            onChange={(v) => setEngineChoice(v as EngineChoice)}
+            options={engineOptionsFor(status)}
+          />
+        </div>
       )}
       <PanelSelect
         label="When you pick a model"
