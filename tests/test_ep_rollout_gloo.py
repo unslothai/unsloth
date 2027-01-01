@@ -491,6 +491,19 @@ def test_an_evaluation_and_the_end_of_training_free_the_kept_experts():
         assert r["left"] == [True, False, True, False] and r["same"], r
 
 
+def test_the_modules_of_other_models_are_not_walked():
+    import types
+
+    from unsloth.models import _gc_train_scope, ep_rollout  # noqa: F401
+
+    class Plain(torch.nn.Module):
+        def modules(self):
+            raise AssertionError("an evaluation step walked the modules")
+
+    for model in (Plain(), types.SimpleNamespace()):
+        _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = model))
+
+
 def test_trained_4bit_experts_are_never_used_again():
     import types
 

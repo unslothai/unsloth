@@ -123,7 +123,7 @@ def drop_whole_weights(trainer):
     if replica is not None and model is not None:
         replica.drop_kept(model)
     rollout = sys.modules.get("unsloth.models.ep_rollout")
-    if rollout is not None and model is not None:
+    if rollout is not None and model is not None and rollout.epn.is_expert_parallel(model):
         rollout.drop_kept(model, forget = True)
 
 
