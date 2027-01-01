@@ -10644,9 +10644,17 @@ class VideoBackend:
                     f"{h3_task}. Pick the matching checkpoint."
                 )
         if h3_single_file and not h3_loads:
+            here = _cached_checkpoint_file(repo_id, gguf_filename or "")
+            from .diffusion_content import PAGE_VIDEO, TELA_FILE, TELA_HINT, refusal_for
+
+            foreign = refusal_for(str(here), PAGE_VIDEO) if here is not None else None
+            if here is None and str(repo_id).lower().startswith("sfumato-ai/"):
+                foreign = f"'{Path(str(gguf_filename)).name}' is {TELA_FILE}, which Unsloth cannot load. {TELA_HINT}"
+            if foreign:
+                raise ValueError(foreign)
             not_read = (
                 " This file is not on this PC yet, so only its name was checked. Download it, then load it again."
-                if _cached_checkpoint_file(repo_id, gguf_filename or "") is None
+                if here is None
                 else ""
             )
             gguf_hint = (

@@ -61,6 +61,11 @@ class CheckpointInfo:
     variant: Optional[str] = None  # flux.1-schnell vs flux.1-dev
     # denoiser + text encoder(s) + VAE in one file (an SDXL checkpoint, or its stable-diffusion.cpp GGUF)
     whole_pipeline: bool = False
+    hint: str = ""  # what to pick instead, a sentence after the refusal
+
+
+TELA_FILE = "a model file made for the program tela, in a format of its own"
+TELA_HINT = "Pick an INT8, FP8, W4A8 or W4A4 ConvRot file of this model instead."
 
 
 def family_page(family: Optional[str]) -> Optional[str]:
@@ -502,6 +507,12 @@ _TE_GGUF_ARCHS = frozenset(
 def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) -> CheckpointInfo:
     if not shapes:
         return CheckpointInfo(ROLE_UNKNOWN, what = "an empty or unreadable checkpoint")
+    if str((meta or {}).get("format") or "").startswith("tela_"):
+        # Each layer carries a low-rank correction, which would make the file a LoRA below.
+        info = classify_tensors({k: v for k, v in shapes.items() if not _LORA_RE.search(k)})
+        if info.role in NON_DIT_ROLES:
+            return info
+        return CheckpointInfo(ROLE_DIT, what = TELA_FILE, hint = TELA_HINT)
     keys = list(shapes)
     if any(_LORA_RE.search(k) for k in keys):
         return CheckpointInfo(ROLE_LORA, what = "a LoRA adapter")
@@ -664,7 +675,7 @@ def refusal_for(path: str, page: str) -> Optional[str]:
             f"(diffusion_models/, unet/ or checkpoints/) instead."
         )
     if info.role == ROLE_DIT and not info.family:
-        return f"'{name}' is {info.what}, which Unsloth cannot load."
+        return f"'{name}' is {info.what}, which Unsloth cannot load. {info.hint}".rstrip()
     if info.role == ROLE_DIT and info.family and info.page and info.page != page:
         other = "Video" if info.page == PAGE_VIDEO else "Image"
         return f"'{name}' is {info.what} ({info.family}); load it from the {other} page."

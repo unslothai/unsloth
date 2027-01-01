@@ -224,6 +224,40 @@ def test_the_refusal_of_an_h3_file_says_when_only_its_name_was_checked(tmp_path,
     assert "only its name was checked" not in refusal(here)
 
 
+def test_a_file_in_the_format_of_another_program_says_what_to_pick(tmp_path, monkeypatch):
+    from core.inference import diffusion_content as dc
+    from hub.services.models.catalog_classification import _unsupported_media_reason
+    from hub.utils import comfy_models
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    name = "minimax-h3-fl2va-int4.safetensors"
+    layers = {f"model.diffusion_model.{k}": v for k, v in _H3_LAYERS.items()}
+    layers["blocks.0.attn.out_proj.q_weight"] = torch.zeros(DIM, DIM // 2, dtype = torch.uint8)
+    layers["blocks.0.attn.out_proj.lora_down"] = torch.zeros(32, DIM)
+    path = tmp_path / name
+    _save(path, layers, {"format": "tela_w4a4_v1"})
+    assert not h3c.is_h3_comfy_file(str(path))
+    assert comfy_models.loose_diffusion_checkpoints(tmp_path) == []
+    assert dc.TELA_HINT in _unsupported_media_reason(path, None)
+
+    def refusal(repo, cached):
+        monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: cached)
+        with pytest.raises(ValueError, match = "made for the program tela") as refused:
+            vid.VideoBackend().validate_load_request(
+                repo, gguf_filename = name, model_kind = "single_file"
+            )
+        return str(refused.value)
+
+    told = {
+        refusal("sfumato-ai/MiniMax-H3-INT4", None),
+        refusal("sfumato-ai/MiniMax-H3-INT4", str(path)),
+        refusal("someone/MiniMax-H3-copy", str(path)),
+        refusal(str(tmp_path), None),
+    }
+    assert len(told) == 1 and told.pop().endswith(dc.TELA_HINT)
+
+
 def test_a_folder_list_reads_an_h3_file_once(tmp_path, monkeypatch):
     from hub.utils import comfy_models
 
