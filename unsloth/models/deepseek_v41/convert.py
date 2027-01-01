@@ -55,8 +55,9 @@ _RENAMES = [
 ]
 _DROPPED = re.compile(r"^(mtp\.|vision\.|aligner\.|image_(start|end|newline)$)")
 _EXPERT = re.compile(r"^layers\.(\d+)\.ffn\.experts\.(\d+)\.(w[123])\.(weight|scale)$")
-# FP8 exports: the experts are joined here, so transformers finds no layer to scale later.
-_EXPERT_WEIGHT_SCALE = re.compile(r"^layers\.\d+\.ffn\.experts\.\d+\.w[123]\.weight_scale$")
+_EXPERT_WEIGHT_SCALE = re.compile(
+    r"^layers\.\d+\.ffn\.experts\.\d+\.w[123]\.weight_(scale|zero_point)$"
+)
 _FP4 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0)
 
 
@@ -441,7 +442,7 @@ def _convert_into(src, tmp, dst):
                 if (
                     scaled_fp8
                     and _EXPERT_WEIGHT_SCALE.match(name)
-                    and name[: -len("_scale")] in weight_map
+                    and re.sub("_(scale|zero_point)$", "", name) in weight_map
                 ):
                     continue
                 em = _EXPERT.match(name)
@@ -458,7 +459,13 @@ def _convert_into(src, tmp, dst):
                         w = _dequant_fp4(w, get(scale_name))
                     elif w.dtype == torch.float8_e4m3fn and scale_name in weight_map:
                         w = _dequant_fp8(w, get(scale_name))
-                    elif w.dtype == torch.float8_e4m3fn and name + "_scale" in weight_map:
+                    elif (
+                        w.dtype in (torch.float8_e4m3fn, torch.int8)
+                        and name + "_scale" in weight_map
+                    ):
+                        if name + "_zero_point" in weight_map:
+                            zero = get(name + "_zero_point").float()
+                            w = w.float() - (zero if zero.dim() == 2 else zero.reshape(-1, 1))
                         w = _dequant_fp8(w, _export_scale(get(name + "_scale")))
                     experts.setdefault(layer, {})[(e, which)] = w
                     continue
@@ -512,7 +519,9 @@ def _convert_into(src, tmp, dst):
         json.dump({"metadata": {}, "weight_map": new_map}, f)
     with open(os.path.join(src, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
-    if (config.get("quantization_config") or {}).get("quant_method") != "bitsandbytes":
+    # Only the experts of an export are decoded above.
+    kept = ("bitsandbytes", "compressed-tensors")
+    if (config.get("quantization_config") or {}).get("quant_method") not in kept:
         config.pop("quantization_config", None)
     if packed_experts:
         config["unsloth_experts_format"] = "mxfp4"
