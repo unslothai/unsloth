@@ -399,5 +399,7 @@ def test_every_qwen4_file_keeps_memory_free(monkeypatch, quant, draft, ubatch, r
     assert got() == got(20470, 20070) == room
     assert got(target = "1500") is got(16380) is got(32607) is got(free = 12000) is None
     assert got(GGML_CUDA_GRAPH_RESERVE_MIB = "224") is None
-    monkeypatch.setenv("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288")
-    assert got() is None
+    for name in ("POOL", "GROW_FLOOR"):
+        with monkeypatch.context() as typed:
+            typed.setenv(f"LLAMA_MOE_LAYER_MAJOR_{name}_MIB", "304")
+            assert got() is None

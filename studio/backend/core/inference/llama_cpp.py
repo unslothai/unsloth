@@ -19560,7 +19560,9 @@ def _card24_shared_room(
         or len(free_mib or ()) != 1
         or not low < free_mib[0] <= high
         or env.get(_CUDA_GRAPH_RESERVE_ENV)
-        or any(name in os.environ for name in (_LM_POOL_ENV, _LM_LEND_RETRY_ENV))
+        or any(
+            name in os.environ for name in (_LM_POOL_ENV, _LM_GROW_FLOOR_ENV, _LM_LEND_RETRY_ENV)
+        )
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
     ):
