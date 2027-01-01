@@ -474,6 +474,10 @@ def request_key(
     ) + (("first_frame",) if first_frame else ())
 
 
+class ClipDoesNotFit(RuntimeError):
+    """Refused before the render: the free graphics memory is too small for this clip."""
+
+
 class BatchDoesNotFit(RuntimeError):
     """The batch's denoise would not fit beside the load's weights, so its clips render one by one."""
 

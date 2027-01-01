@@ -144,6 +144,11 @@ def run_without_native_path_secret(
     except Exception:
         pass
     try:
+        from utils.security.postscript import install as pictures_without_ghostscript
+        pictures_without_ghostscript()
+    except Exception:
+        pass
+    try:
         from utils.windows_power import full_speed_without_window
         full_speed_without_window()
     except Exception:

@@ -155,19 +155,25 @@ def _cast_mib(path: Any, dtype: Any) -> int:
     return count * dtype.itemsize >> 20
 
 
-def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
+def refuse_cast_without_ram(
+    path: Any,
+    dtype: Any,
+    partner: Any = None,
+) -> None:
     """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit.
 
+    ``partner``: the second file of a model of two halves, counted with the first.
     No reserve: a load that got through before is never refused."""
     from .diffusion_memory import linux_host_room_mib
 
     try:
         room = linux_host_room_mib() if gguf_mmap_enabled() else None
         # bf16 and fp16 weights double when they become float32
-        most = os.path.getsize(path) * max(1, dtype.itemsize // 2)
+        files = [path] if partner is None else [path, partner]
+        most = sum(map(os.path.getsize, files)) * max(1, dtype.itemsize // 2)
         if room is None or sum(room) >= most >> 20:
             return
-        need = _cast_mib(path, dtype)
+        need = sum(_cast_mib(file, dtype) for file in files)
         better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"
     except Exception:  # noqa: BLE001 - uncounted: the load goes on and reports what is wrong
         return
@@ -176,7 +182,7 @@ def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
     from .diffusion_batched import HostMemoryLoadError
 
     raise HostMemoryLoadError(
-        f"{os.path.basename(str(path))} needs {need / 1024:.1f} GB of free system memory, because its weights are "
+        f"{' with '.join(os.path.basename(str(file)) for file in files)} needs {need / 1024:.1f} GB of free system memory, because its weights are "
         f"converted while it loads, and {sum(room) / 1024:.1f} GB are free with swap. {better} is not converted and needs less."
     )
 

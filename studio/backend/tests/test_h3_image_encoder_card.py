@@ -616,6 +616,7 @@ def test_mapped_encoder_after_dit_demotion(release, monkeypatch, tmp_path, keep)
         assert len(built) == (1 if keep else 2)
         if keep:
             assert fill.release_host_copies()
+            assert fill.release_host_copies()
             assert layers[2].self_attn.q_proj.weight.data_ptr() == original[0]
             assert torch.equal(want, _latents(pipe, "a red bicycle"))
             assert fill.wait() and fill._file_slots

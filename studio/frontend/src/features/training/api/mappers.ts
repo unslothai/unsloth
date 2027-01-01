@@ -454,7 +454,9 @@ export function buildTrainingStartPayload(
     train_split: hfDataset ? config.datasetSplit : null,
     eval_split: hfDataset && !isPreference ? config.datasetEvalSplit : null,
     dataset_streaming:
-      hfDataset && !isDecision ? config.datasetStreaming : false,
+      (hfDataset || localDatasets.length > 0) && !isDecision
+        ? config.datasetStreaming
+        : false,
     dataset_slice_start: parseSliceValue(config.datasetSliceStart),
     dataset_slice_end: parseSliceValue(config.datasetSliceEnd),
     local_datasets: localDatasets,
