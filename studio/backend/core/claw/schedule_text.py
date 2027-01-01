@@ -240,6 +240,11 @@ def _parse_cron(fields: list[str]) -> dict:
                 return {"kind": "weekly", "time": clock, "days": sorted(days)}
         day = number(dom, 1, 31)
         if day is not None and dow == "*":
+            if day > 28:
+                raise ScheduleTextError(
+                    f"Cron '{' '.join(fields)}' skips the months without a day {day}, which a job cannot. "
+                    f"'monthly {day} {clock}' runs on the last day of those months instead"
+                )
             return {"kind": "monthly", "time": clock, "day": day}
     raise ScheduleTextError(f"Cron '{' '.join(fields)}' has no matching schedule")
 
