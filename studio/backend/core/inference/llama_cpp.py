@@ -6834,6 +6834,8 @@ class _OomTry:
     on_card: Optional[bool] = None
     drafter: bool = False
     full_kv: bool = False
+    # The picture encoder runs from RAM: pictures take longer, text does not.
+    mmproj_in_ram: bool = False
     least_ctx: int = 0
     checked: bool = True
 
@@ -6852,6 +6854,7 @@ class _OomReservePlan(Exception):
         self.drafter = any(t.startswith("draft-") for t in _accumulated_spec_types(argv, env))
         self.on_card = _fit_is_off(argv, env)
         self.full_kv = _full_kv(argv, env)
+        self.mmproj_on_gpu = "--mmproj" in argv and "--no-mmproj-offload" not in argv
 
     def passes(self, wanted: _OomTry) -> bool:
         return (
@@ -6869,7 +6872,7 @@ def _full_kv(argv, env) -> bool:
 def _oom_tries(
     today: _OomReservePlan, moe: bool, auto_slots: bool, crashed_full_kv: bool
 ) -> Iterable[_OomTry]:
-    """What the restart keeps, in turn: context goes first, then experts to RAM, one chat at a time, the drafter."""
+    """Context goes first, then to RAM the picture encoder and experts, then one chat at a time, then the drafter."""
     least = max(min(_GPU_OOM_LEAST_CTX, today.ctx), math.ceil(today.ctx * _GPU_OOM_LEAST_CTX_SHARE))
     places = [True] * today.on_card + [False] * (moe or not today.on_card)
     # 8 bits are less exact: only after a launch that had them, and where 16 leave too little context.
@@ -6878,7 +6881,8 @@ def _oom_tries(
         for slots in range(today.slots, 0, -1) if auto_slots else (0,):
             for on_card in places:
                 for full_kv in kv_types:
-                    yield _OomTry(0, None, slots, on_card, drafter, full_kv, least)
+                    for in_ram in (False, True)[: 1 + today.mmproj_on_gpu]:
+                        yield _OomTry(0, None, slots, on_card, drafter, full_kv, in_ram, least)
     if auto_slots:
         yield _OomTry(full_kv = kv_types[0], least_ctx = least)
 
@@ -59005,7 +59009,8 @@ class LlamaCppBackend:
                             if (_visit_tokens or 0) > _IMAGE_DETAIL_VISIT_FREE_TOKENS:
                                 model_size += _IMAGE_DETAIL_VISIT_ROOM_BYTES
                                 _visit_room = True
-                        elif _mm_needs_fit:
+                        elif _mm_needs_fit or (_oom_try.mmproj_in_ram and not tensor_parallel):
+                            _mm_needs_fit = True
                             if tensor_parallel:
                                 # Held, not applied: layer-split numbers would misprice a tensor load; the tensor downgrade needs this.
                                 _mm_pin_deferred = True

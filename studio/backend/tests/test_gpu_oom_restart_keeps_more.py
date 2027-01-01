@@ -255,6 +255,22 @@ def test_what_the_restart_gives_up_in_turn(today, moe, auto_slots, tries):
     assert {(t.least_ctx, t.full_kv) for t in found} == {(60_000, True)}
 
 
+def test_the_picture_encoder_goes_to_ram_before_8_bit_kv_and_before_a_chat():
+    today = _plan(100_000, 2)
+    today.mmproj_on_gpu = True
+    found = [
+        (t.slots, t.full_kv, t.mmproj_in_ram)
+        for t in llama_cpp._oom_tries(today, False, True, False)
+    ]
+    assert found[:5] == [
+        (2, True, False),
+        (2, True, True),
+        (2, False, False),
+        (2, False, True),
+        (1, True, False),
+    ]
+
+
 @pytest.mark.parametrize(
     "crashed_full_kv, kv, kept",
     [
@@ -422,3 +438,18 @@ def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again
     targets = [int(H.flag(a, "--fit-target").split(",")[0]) for a in (row["argv"], again)]
     assert targets[1] >= targets[0] + 256
     assert "LLAMA_KV_LEND" not in env
+
+
+def test_muse_keeps_16_bit_kv_and_its_context_with_the_picture_encoder_in_ram(tmp_path):
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
+    profiles = {"20350": {**card, "free_mib": 20_350, "gpu_oom_restarts": 2}}
+    cell = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|20350"
+    (rows,) = H.plan_variants(
+        tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    row = rows[cell][0]
+    assert row["error"] is None
+    (crashed, _), (again, _) = row["restarts"]
+    assert H.flag(crashed, "--cache-type-k") == "q8_0"
+    assert H.flag(again, "--cache-type-k") is None
+    assert int(H.flag(again, "-c")) >= 138_000
