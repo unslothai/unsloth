@@ -73,6 +73,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     *("LLAMA_PROMPT_ONE_PASS_MIN",) * 3,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
