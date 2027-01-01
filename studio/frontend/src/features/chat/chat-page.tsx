@@ -1596,6 +1596,8 @@ const LoraCompareContent = memo(function LoraCompareContent({
   const [pairLoraModelId, setPairLoraModelId] = useState<string>();
   const [threadsSettled, setThreadsSettled] = useState(false);
   const [listedPairId, setListedPairId] = useState<string>();
+  // A new pair's LoRA until a listing names it, so a reply started meanwhile cannot use another one.
+  const runLoraRef = useRef<string | undefined>(undefined);
   const [pairSaved, setPairSaved] = useState<boolean>();
   const [submittedPairId, setSubmittedPairId] = useState<string | null>(null);
   const markInitialHistoryReady = useCompareReloadReadiness(pairId);
@@ -1636,6 +1638,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
       })
       .finally(() => {
         if (!isActive) return;
+        runLoraRef.current = undefined;
         setThreadsSettled(true);
         setListedPairId(pairId);
       });
@@ -1672,8 +1675,9 @@ const LoraCompareContent = memo(function LoraCompareContent({
         if (listedPairId !== pairId) throw new Error(translate("chatCompare.loadingHistory"));
         const store = useChatRuntimeStore.getState();
         const current = store.params.checkpoint;
+        const pairLora = pairLoraModelId ?? runLoraRef.current;
         if (
-          (pairLoraModelId && !modelIdsMatch(pairLoraModelId, current)) ||
+          (pairLora && !modelIdsMatch(pairLora, current)) ||
           checkpointCompareClass({
             checkpoint: current,
             isExternal: isExternalModelId(current),
@@ -1685,6 +1689,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
         ) {
           throw new Error(translate("chatCompare.loadLoraBeforeRunning"));
         }
+        runLoraRef.current = current;
       }, true),
     [pairId, pairLoraModelId, listedPairId],
   );
