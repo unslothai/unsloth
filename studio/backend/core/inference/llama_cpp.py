@@ -15485,6 +15485,16 @@ _VULKAN_APU_GPU_MEMORY_ENV = "GGML_VK_UMA_DEVICE_LOCAL"
 _VULKAN_APU_GPU_MEMORY_SWITCH_ENV = "UNSLOTH_VULKAN_APU_GPU_MEMORY"
 # Measured at 96 GiB of fixed graphics memory; smaller sizes are untested.
 _VULKAN_APU_GPU_MEMORY_MIN_MIB = 16 * 1024
+# ggml-vulkan copies the cache rows of every chat in a prompt batch, each padded to the longest chat. A build that
+# reads this variable runs the chats in groups, so the copy holds one cache ("0" turns the groups off).
+_VULKAN_ROWS_CAP_ENV = "GGML_VK_FA_ROWS_CAP"
+# Room for at most this many rows; a longer chat that sends a prompt beside others is read in place, which is slower.
+_VULKAN_ROWS_ROOM_ENV = "GGML_VK_FA_ROWS_ROOM"
+_VULKAN_ROWS_ROOM_SHARE = 0.5
+_VULKAN_ROWS_ROOM_MIN = 16384
+_VULKAN_ROW_COPY_PLAN_ENV = "UNSLOTH_VULKAN_ROW_COPY_PLAN"
+# The keys and the values are one storage buffer each, and a card binds 4 GiB at most; longer ones are read in place.
+_VULKAN_ROW_COPY_MAX_BYTES = 8 * 1024**3
 
 
 # Without a kept shader file, llama.cpp translates the Vulkan shaders again in each start and first answer.
@@ -38658,6 +38668,7 @@ class LlamaCppBackend:
                             flash_attn = _flash_attn_enabled_from_args(argv, env = _env),
                             n_parallel = n_parallel,
                             swa_full = _swa_full_from_args_or_env(argv, _env),
+                            kv_unified = _kv_unified_from_args(argv, env = _env),
                         )
                         or 0
                     )
@@ -45289,9 +45300,12 @@ class LlamaCppBackend:
         per_tok = mask_rate + self._qsa_compute_bytes_per_cell(
             ub, flash_attn = flash_attn, n_parallel = n_parallel
         )
+        row_copies = self._vulkan_row_copy_bytes(n_ctx, n_parallel, kv_unified, flash_attn)
         if _kv_bytes_per_elem(cache_type_kv) < 2.0:
             # Quantized cache: the f16 K/V copy, independent of the micro-batch.
-            per_tok += self._attention_dequant_width() * 2
+            dequant = self._attention_dequant_width() * 2
+            per_tok += dequant
+            row_copies = max(0, row_copies - dequant * n_ctx)
         if not flash_attn:
             n_head = getattr(self, "_n_heads", None) or max(1, n_embd // 64)
             per_tok += ub * n_head * 4
@@ -45306,7 +45320,55 @@ class LlamaCppBackend:
             if sliding_window > 0:
                 swa_cells = _pad_kv_cells(sliding_window * self._swa_window_slots(n_parallel) + ub)
                 split_fixed += (self._CTX_COMPUTE_SPLIT_MULT - 1) * swa_cells * mask_rate
-        return int((per_tok + split_extra) * n_ctx + split_fixed)
+        return int((per_tok + split_extra) * n_ctx + split_fixed + row_copies)
+
+    def _vulkan_row_copies_per_prompt(self, binary: Optional[str]) -> Optional[float]:
+        """Caches ggml-vulkan copies at most for a prompt batch of several chats; None: one per chat, 0: off Vulkan."""
+        try:
+            if _moe_switch(_VULKAN_ROW_COPY_PLAN_ENV) == "off" or not self._is_vulkan_backend(binary):
+                return 0
+            lib_dir = _llama_lib_dir(binary)
+            if os.environ.get(_VULKAN_ROWS_CAP_ENV, "1").strip() == "0" or not _lib_reads_env(
+                lib_dir, _GGML_VULKAN_LIB_GLOBS, _VULKAN_ROWS_CAP_ENV
+            ):
+                return None
+            limits_room = _VULKAN_ROWS_ROOM_ENV not in os.environ and _lib_reads_env(
+                lib_dir, _GGML_VULKAN_LIB_GLOBS, _VULKAN_ROWS_ROOM_ENV
+            )
+            return _VULKAN_ROWS_ROOM_SHARE if limits_room else 1
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Vulkan row copies: could not read the build: %s", e)
+            return 0
+
+    def _vulkan_rows_room(self, n_ctx: int) -> int:
+        """Rows the copy may hold, for the launch and for its price."""
+        return max(
+            min(n_ctx, _VULKAN_ROWS_ROOM_MIN), math.ceil(n_ctx * self._vulkan_row_copies)
+        )
+
+    def _vulkan_rows_room_for(self, cmd: Sequence[str], env: Mapping[str, str]) -> int:
+        """The room this launch was priced with, 0 if the copy is not limited."""
+        if getattr(self, "_vulkan_row_copies", 0) != _VULKAN_ROWS_ROOM_SHARE:
+            return 0
+        try:
+            n_ctx = int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
+            slots = int(_last_flag_value(cmd, frozenset({"-np", "--parallel"})) or 1)
+        except ValueError:
+            return 0
+        if n_ctx <= 0 or slots < 2 or not _kv_unified_from_args(cmd, env = env):
+            return 0
+        return self._vulkan_rows_room(n_ctx)
+
+    def _vulkan_row_copy_bytes(
+        self, n_ctx: int, n_parallel: int, kv_unified: Optional[bool], flash_attn: bool
+    ) -> int:
+        """Copy of the cache rows for prompts of several chats; allocated at the first such batch and then kept."""
+        slots = max(1, int(n_parallel or 1))
+        copies = getattr(self, "_vulkan_row_copies", 0)
+        if copies == 0 or slots < 2 or kv_unified is False or not flash_attn or n_ctx <= 0:
+            return 0
+        rows = slots * n_ctx if copies is None else self._vulkan_rows_room(n_ctx)
+        return min(rows * self._attention_dequant_width() * 2, _VULKAN_ROW_COPY_MAX_BYTES)
 
     def _slots_that_fit_on_gpu(
         self,
@@ -49783,6 +49845,7 @@ class LlamaCppBackend:
                 flash_attn = flash_attn,
                 n_parallel = n_parallel,
                 swa_full = swa_full,
+                kv_unified = kv_unified,
             )
 
         def _fit_ctx(ctx: int) -> int:
@@ -49923,6 +49986,7 @@ class LlamaCppBackend:
             flash_attn = flash_attn,
             n_parallel = n_parallel,
             swa_full = swa_full,
+            kv_unified = kv_unified,
         )
         total_bytes = model_size + kv_bytes + mtp_bytes + max(0, soft_overhead_bytes)
 
@@ -54007,6 +54071,7 @@ class LlamaCppBackend:
                 )
             except Exception:
                 self._qsa_kv_rows_ids = frozenset()
+            self._vulkan_row_copies = self._vulkan_row_copies_per_prompt(binary)
             try:
                 self._qsa_compact = bool(
                     self._architecture == "qwen4exp"
@@ -58743,6 +58808,7 @@ class LlamaCppBackend:
                                     flash_attn = planned_flash_attn,
                                     n_parallel = n_parallel,
                                     swa_full = swa_full,
+                                    kv_unified = planned_kv_unified,
                                 )
                                 + max(0, _mtp_bytes(effective_ctx) - _tp_mtp_floor)
                             )
@@ -61865,6 +61931,7 @@ class LlamaCppBackend:
                                 flash_attn = planned_flash_attn,
                                 n_parallel = n_parallel,
                                 swa_full = swa_full,
+                                kv_unified = planned_kv_unified,
                             )
 
                         # Unpriced placement: the raise's extra compute buffer must fit a slice of the smallest card.
@@ -71012,6 +71079,17 @@ class LlamaCppBackend:
                         "idle model in graphics memory while the screen is off (%s=off to skip).",
                         _VULKAN_APU_GPU_MEMORY_ENV,
                         _VULKAN_APU_GPU_MEMORY_SWITCH_ENV,
+                    )
+
+                _rows_room = self._vulkan_rows_room_for(cmd, env) if is_vulkan_backend else 0
+                if _rows_room:
+                    env[_VULKAN_ROWS_ROOM_ENV] = str(_rows_room)
+                    logger.info(
+                        "Vulkan: launching with %s=%d, so prompts of several chats at once copy at most that many "
+                        "cache rows, as the context was planned (%s=off to skip).",
+                        _VULKAN_ROWS_ROOM_ENV,
+                        _rows_room,
+                        _VULKAN_ROW_COPY_PLAN_ENV,
                     )
 
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
