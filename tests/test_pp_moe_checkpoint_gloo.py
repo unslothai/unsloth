@@ -444,7 +444,8 @@ def test_what_no_run_covers_stays_refused():
         {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
         {"family": "glm4_moe"},
-        {"mode": "full"},
+        {"mode": "full", "pp": 4},
+        {"mode": "full", "family": "mixtral"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
     ):
@@ -500,6 +501,58 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
     assert "without torch.compile" in capsys.readouterr().out.replace("\n", " ")
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), sft, model, None))
+
+
+def _start_context_parallel(monkeypatch, size, world, fsdp2, model):
+    """What SFTTrainer, DPOTrainer and GRPOTrainer call first."""
+    from unsloth import context_parallel, fsdp2_launch
+
+    caps, _ = _query()
+    for name in ("UNSLOTH_TP_SIZE", "UNSLOTH_PP_SIZE", "UNSLOTH_EP_SIZE"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("WORLD_SIZE", str(world))
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setattr(fsdp2_launch, "unsloth_fsdp2_native_requested", lambda: fsdp2)
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    context_parallel._refuse_model_parallel_cp(size, model, object, None, backend = "ulysses")
+    return caps._compile_mode(model)
+
+
+@pytest.mark.parametrize("size, world, fsdp2", [(4, 4, False), (2, 4, True)])
+def test_context_parallel_runs_eager_where_only_eager_is_proven(
+    size, world, fsdp2, monkeypatch, capsys
+):
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
+    model = _compiled_model("qwen3_moe")
+    with pytest.raises(NotImplementedError, match = "runs with UNSLOTH_COMPILE_DISABLE=1"):
+        _start_context_parallel(monkeypatch, size, world, fsdp2, model)
+    assert not any("_unsloth_block_disabled" in m.__dict__ for m in model.modules())
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE")
+    for _ in range(2):
+        assert _start_context_parallel(monkeypatch, size, world, fsdp2, model) == "eager"
+    assert capsys.readouterr().out.count("context parallel runs the 2 decoder layers") == 1
+
+
+@pytest.mark.parametrize("world", [2, 4])
+def test_context_parallel_keeps_the_layers_compiled_where_that_is_proven(
+    world, monkeypatch, capsys
+):
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    model = _compiled_model("qwen3_moe")
+    assert _start_context_parallel(monkeypatch, 2, world, False, model) == "block"
+    assert "without torch.compile" not in capsys.readouterr().out
+
+
+def test_cp4_trainer_with_default_compile_matches_one_process(tmp_path):
+    from tests._cp_tp_rl_runs import close, needs_transformers, run_worker
+
+    needs_transformers("Qwen3Moe")
+    pytest.importorskip("trl")
+    [one] = run_worker(tmp_path, "sft", 4, "Qwen3Moe", 1, None)
+    for res in run_worker(tmp_path, "sft", 4, "Qwen3Moe", 4, "cp=4", compile = True):
+        assert res["cp_group"] == [0, 1, 2, 3] and res["ran"]["compile"] == "eager"
+        close(res, one, "cp=4")
 
 
 def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
@@ -611,23 +664,24 @@ def _begin(
 
 
 @pytest.mark.parametrize(
-    "kind,layout,least",
+    "kind,layout,saved",
     [
-        ("dpo", {}, 150),
-        ("kto", {}, 150),
-        ("orpo", {}, 150),
-        ("grpo", {}, 500),
-        ("other_rl", {}, 500),
-        ("sft", {"pp": 4}, 150),
-        ("sft", {"dp": 2}, 150),
-        ("sft", {"family": "gemma4", "dp": 2, "fsdp2": True}, 150),
-        ("sft", {"family": "gemma4", "tp": 2}, 150),
-        ("sft", {"dp": 2, "ep": 2}, 150),
-        ("grpo", {"family": "gemma4", "tp": 2}, 500),
-        ("grpo", {"dp": 2, "ep": 2}, 500),
+        ("dpo", {}, 10000),
+        ("kto", {}, 10000),
+        ("orpo", {}, 10000),
+        ("grpo", {}, 15000),
+        ("other_rl", {}, 15000),
+        ("sft", {"pp": 4}, 5000),
+        ("sft", {"dp": 2}, 5000),
+        ("sft", {"family": "gemma4", "dp": 2, "fsdp2": True}, 5000),
+        ("sft", {"family": "gemma4", "tp": 2}, 5000),
+        ("sft", {"dp": 2, "ep": 2}, 5000),
+        ("grpo", {"family": "gemma4", "tp": 2}, 15000),
+        ("grpo", {"dp": 2, "ep": 2}, 15000),
     ],
 )
-def test_only_runs_with_enough_steps_ahead_compile(kind, layout, least, monkeypatch, capsys):
+def test_only_runs_with_enough_steps_ahead_compile(kind, layout, saved, monkeypatch, capsys):
+    least = saved // 2  # the model has two layers
     # (max_steps, steps of the checkpoint it resumes from, compiles)
     for steps, done, compiles in (
         (60, 0, False),
@@ -646,6 +700,13 @@ def test_only_runs_with_enough_steps_ahead_compile(kind, layout, least, monkeypa
     assert not _begin(monkeypatch, trainer, model, 10**6, others = 0), "another rank stays eager"
 
 
+def test_models_with_more_layers_compile_from_fewer_steps():
+    from unsloth.parallel_capabilities import compile_from_steps
+    table = {"sft": (1250, 417, 105), "dpo": (2500, 834, 209), "grpo": (3750, 1250, 313)}
+    for kind, steps in table.items():
+        assert tuple(compile_from_steps(kind, layers) for layers in (4, 12, 48)) == steps, kind
+
+
 def test_the_switches_and_padded_sft_do_not_count_steps(monkeypatch):
     for kind in ("sft", "dpo", "grpo"):
         trainer, model = _settled(monkeypatch, kind, "1")
@@ -659,7 +720,7 @@ def test_the_switches_and_padded_sft_do_not_count_steps(monkeypatch):
 def test_a_later_run_decides_for_itself(monkeypatch):
     trainer, model = _settled(monkeypatch, "dpo")
     assert not _begin(monkeypatch, trainer, model, 60)
-    assert _begin(monkeypatch, trainer, model, 150)
+    assert _begin(monkeypatch, trainer, model, 5000)
     assert _begin(monkeypatch, trainer, model, 60), "compiled already: nothing left to pay"
 
 

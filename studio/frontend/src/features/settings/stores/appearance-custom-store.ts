@@ -534,7 +534,19 @@ export function migrateAppearanceMenuDefault(
 }
 
 export function isDefaultCustomization(c: AppearanceCustomization): boolean {
-  return JSON.stringify(c) === JSON.stringify(DEFAULT_CUSTOMIZATION);
+  return (
+    c.importedFonts.length === 0 &&
+    JSON.stringify(c) === JSON.stringify(DEFAULT_CUSTOMIZATION)
+  );
+}
+
+function withPatch(
+  c: AppearanceCustomization,
+  partial: Partial<AppearanceCustomization>,
+): AppearanceCustomization {
+  const clean = sanitizeCustomization({ ...c, importedFonts: [], ...partial });
+  const kept = Object.entries(c).filter(([key]) => !(key in partial));
+  return { ...clean, ...Object.fromEntries(kept) };
 }
 
 interface AppearanceCustomState {
@@ -571,15 +583,11 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
         })),
       patch: (partial) =>
         set((state) => ({
-          customization: sanitizeCustomization({
-            ...state.customization,
-            ...partial,
-          }),
+          customization: withPatch(state.customization, partial),
         })),
       addImportedFont: (font) =>
         set((state) => ({
-          customization: sanitizeCustomization({
-            ...state.customization,
+          customization: withPatch(state.customization, {
             importedFonts: [
               ...state.customization.importedFonts.filter(
                 (f) => f.name !== font.name,
@@ -592,8 +600,7 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
         set((state) => {
           const c = state.customization;
           return {
-            customization: sanitizeCustomization({
-              ...c,
+            customization: withPatch(c, {
               importedFonts: c.importedFonts.filter((f) => f.name !== name),
               uiFont: c.uiFont === name ? null : c.uiFont,
               headingFont: c.headingFont === name ? null : c.headingFont,

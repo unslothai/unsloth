@@ -333,12 +333,20 @@ def _load_quantized_transformer(
 def _load_pipe_without_transformer(pipe_cls, cfg, device):
     import torch
 
-    pipe = pipe_cls.from_pretrained(
-        cfg.base_model,
-        transformer = None,
-        torch_dtype = torch.bfloat16,
-        token = cfg.hf_token,
-    )
+    options = {"transformer": None, "torch_dtype": torch.bfloat16, "token": cfg.hf_token}
+    try:
+        pipe = pipe_cls.from_pretrained(cfg.base_model, **options)
+    except OSError:
+        # Offline, diffusers also asks for parts a Video download leaves out.
+        from core.inference.diffusion_offline_source import (
+            loads_only_by_folder,
+            offline_base_snapshot,
+        )
+
+        folder = offline_base_snapshot((cfg.base_model,), denoisers = ("transformer",))
+        if not folder or not loads_only_by_folder(folder):
+            raise
+        pipe = pipe_cls.from_pretrained(folder, **options)
     # Stays on host until the text encoders are freed.
     pipe.vae.to(dtype = torch.float32)
     return pipe, pipe.vae
