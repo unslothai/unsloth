@@ -1530,7 +1530,10 @@ def test_active_sweep_survives_a_peer_delete_then_can_finish_and_be_deleted(monk
     assert client.get(path).status_code == 200
     final = {**_run(), "finishedAt": 1_700_000_010_000}
     assert client.put(path, json = final, headers = headers).status_code == 200
-    assert client.delete("/api/benchmarks/lease", params = {"holder": lease["holder"]}).status_code == 204
+    assert (
+        client.delete("/api/benchmarks/lease", params = {"holder": lease["holder"]}).status_code
+        == 204
+    )
     assert client.get(path).json()["finishedAt"] == final["finishedAt"]
     assert client.delete(path).status_code == 204
     assert client.get(path).status_code == 404
