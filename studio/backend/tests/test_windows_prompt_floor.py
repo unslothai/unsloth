@@ -72,11 +72,11 @@ def test_a_typed_fit_target_that_equals_autos_keeps_autos_launch(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_nemochonk_gets_the_floor_on_a_24gb_card_that_auto_sizes_alone(tmp_path):
+def test_nemochonk_gets_the_floor_on_a_24gb_card(tmp_path):
     import _launch_plan_harness as harness
 
     nemo = "nemochonk_95b_a7b_q4kxl"
-    cards = {**CARDS, "v24typed": {**CARDS["v24"], "extra_args": ["-ub", "1024"]}}
+    cards = {**CARDS, "v24typed": {**CARDS["v24"], "extra_args": ["--fit-target", "2048"]}}
     cards["v32"] = {**CARDS["v24"], "total_mib": 32607}
     cells = [_cell(nemo, card) for card in ("v24", "v16", "v24typed", "v32")]
     off = {**CUDA, lc._WINDOWS_PROMPT_FLOOR_ENV: "0"}
