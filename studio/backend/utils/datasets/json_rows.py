@@ -9,6 +9,7 @@ import os
 import re
 import time
 import uuid
+from contextlib import suppress
 
 _CHUNK_ROWS = 10_000
 _CHUNK_BYTES = 16 << 20
@@ -64,28 +65,35 @@ def text_beside_parts(chunks):
                         value = turn.get(key)
                         if isinstance(value, str):
                             kinds.setdefault((column, key), set()).add(str)
-                        elif isinstance(value, list):
+                        elif isinstance(value, list) and any(
+                            isinstance(part, dict) and isinstance(part.get("type"), str)
+                            for part in value
+                        ):
                             kinds.setdefault((column, key), set()).add(list)
-                            if len({type(part) for part in value} & {str, dict}) == 2:
+                            if any(isinstance(part, str) for part in value):
                                 kinds[column, key].add(str)
     return tuple(sorted(place for place, kind in kinds.items() if len(kind) == 2))
 
 
-def file_text_beside_parts(files):
+def file_text_beside_parts(files, strict = False):
+    """strict: a line that is not JSON raises."""
     try:
         return text_beside_parts(rows for path in files for rows in _row_chunks(path))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as error:
+        if strict and isinstance(error, json.JSONDecodeError):
+            raise
         return ()
 
 
 def parses_text(features):
-    """A chat column with the datasets Json type, which decodes every string it holds."""
-    if isinstance(features, dict):
-        return any(map(parses_text, features.values()))
-    inner = features if isinstance(features, list) else [getattr(features, "feature", None)]
-    return type(features).__name__ == "Json" or any(
-        parses_text(feature) for feature in inner if feature is not None
-    )
+    """A turn text with the datasets Json type reads the text "1" as a number; whole turns as Json do not."""
+    for column in features.values():
+        turn = column[0] if isinstance(column, list) else getattr(column, "feature", None)
+        if isinstance(turn, dict) and any(
+            type(turn.get(key)).__name__ == "Json" for key in _TURN_TEXT_KEYS
+        ):
+            return True
+    return False
 
 
 def start_mixed(files):
@@ -93,17 +101,15 @@ def start_mixed(files):
     heads = []
     try:
         for path in files:
-            rows, left = [], _PEEK_BYTES
-            with open(path, encoding = "utf-8-sig") as file:
-                if file.read(1) != "{":
-                    return False
-                file.seek(0)
-                while left > 0 and (line := file.readline()):
-                    left -= len(line)
-                    if line.strip():
-                        rows.append(json.loads(line))
-            heads.append(rows)
-    except (OSError, ValueError):
+            with open(path, "rb") as file:
+                head = file.read(_PEEK_BYTES).removeprefix(b"\xef\xbb\xbf")
+                lines = head.split(b"\n")
+                if file.read(1):
+                    lines.pop()
+            if not head.startswith(b"{"):
+                return False
+            heads.append([json.loads(line) for line in lines if line.strip()])
+    except (OSError, ValueError, RecursionError):
         return False
     return bool(text_beside_parts(heads))
 
@@ -133,15 +139,21 @@ def write_text_as_parts(path):
     rows = [row for rows in _row_chunks(path) for row in text_as_parts(rows, places)]
     with open(path, encoding = "utf-8-sig") as file:
         array = file.read(1 << 16).lstrip()[:1] == "["
-    with open(path, "w", encoding = "utf-8") as file:
-        if array:
-            json.dump(rows, file)
-        else:
-            file.writelines(json.dumps(row) + "\n" for row in rows)
+    part = f"{path}.part"
+    try:
+        with open(part, "w", encoding = "utf-8") as file:
+            if array:
+                json.dump(rows, file)
+            else:
+                file.writelines(json.dumps(row) + "\n" for row in rows)
+        os.replace(part, path)
+    finally:
+        with suppress(OSError):
+            os.unlink(part)
 
 
 def json_rows_features(files, places = ()):
-    """One schema fitting every row (missing keys become nulls), or None."""
+    """One schema fitting every row (missing keys become nulls), or None. Raises at a line that is not JSON."""
     import pyarrow as pa
     from datasets import Features
 
@@ -159,6 +171,8 @@ def json_rows_features(files, places = ()):
                     if schema is None
                     else pa.unify_schemas([schema, chunk], promote_options = "permissive")
                 )
+    except json.JSONDecodeError:
+        raise
     except (OSError, ValueError, TypeError, OverflowError, pa.ArrowException):
         return None
     return None if schema is None else Features.from_arrow_schema(schema)
@@ -242,7 +256,7 @@ def _features_and_places(files):
     features = json_rows_features(files)
     if features is not None:
         return features, ()
-    places = file_text_beside_parts(files)
+    places = file_text_beside_parts(files, strict = True)
     return (json_rows_features(files, places) if places else None), places
 
 

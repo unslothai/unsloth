@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import logging
 import os
 
@@ -87,12 +88,13 @@ def _load_dataset(*args, **kwargs):
     quiet_third_party_progress_bars()
 
     files = _local_json_files(args, kwargs)
+    tried = None
     if files is not None:
         from utils.datasets.json_rows import start_mixed
         if start_mixed(files):
-            rebuilt = _json_rows_rebuild(files, kwargs)
-            if rebuilt is not None:
-                return rebuilt
+            tried = _try_rebuild(files, kwargs)
+            if tried[0] is not None:
+                return tried[0]
     try:
         dataset = _load_with_cache_retries(load_dataset, args, kwargs)
     except Exception as error:
@@ -102,10 +104,10 @@ def _load_dataset(*args, **kwargs):
 
         if not isinstance(error, DatasetGenerationError):
             raise
-        rebuilt = _json_rows_rebuild(files, kwargs)
+        rebuilt, bad_line = tried or _try_rebuild(files, kwargs)
         if rebuilt is None:
             from utils.datasets.json_rows import invalid_json_line
-            if line := invalid_json_line(files):
+            if bad_line and (line := invalid_json_line(files)):
                 raise DatasetGenerationError(line) from error
             raise
         logger.warning(
@@ -121,12 +123,10 @@ def _load_dataset(*args, **kwargs):
 
     # Newer datasets versions open text beside parts, but read the answer '{"a": 1}' or "null" as JSON.
     if parses_text(features):
-        return (
-            _json_rows_rebuild(files, kwargs) if file_text_beside_parts(files) else None
-        ) or dataset
-    if not has_timestamp(features.arrow_schema):
-        return dataset
-    return _json_rows_rebuild(files, kwargs) or dataset
+        reread = not tried and file_text_beside_parts(files)
+    else:
+        reread = has_timestamp(features.arrow_schema)
+    return (_try_rebuild(files, kwargs)[0] if reread else None) or dataset
 
 
 def _local_json_files(args, kwargs):
@@ -143,6 +143,14 @@ def _local_json_files(args, kwargs):
     if not all(isinstance(path, (str, os.PathLike)) and os.path.isfile(path) for path in files):
         return None
     return files
+
+
+def _try_rebuild(files, kwargs):
+    """The dataset or None, and whether a line is not JSON."""
+    try:
+        return _json_rows_rebuild(files, kwargs), False
+    except json.JSONDecodeError:
+        return None, True
 
 
 def _json_rows_rebuild(files, kwargs):

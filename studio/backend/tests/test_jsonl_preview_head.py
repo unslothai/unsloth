@@ -275,3 +275,17 @@ def test_mixed_chats_preview_in_the_shape_training_loads(tmp_path, name):
     assert preview.to_list() == trained.select(range(5)).to_list()
     assert preview[1]["messages"][1]["content"] == [{"type": "text", "text": '{"a": 1}'}]
     assert total == 12
+
+
+def test_a_plain_text_in_quotes_does_not_read_the_whole_file(tmp_path, monkeypatch):
+    import utils.datasets.json_rows as json_rows
+
+    monkeypatch.setattr(
+        json_rows, "file_text_beside_parts", lambda *args: pytest.fail("read the whole file")
+    )
+    rows = [{"messages": [{"role": "user", "content": f'"Hi" {i}'}]} for i in range(20)]
+    path = tmp_path / "chat.json"
+    path.write_text("\n".join(map(json.dumps, rows)), encoding = "utf-8")
+
+    dataset, _ = local._stream_file_preview_slice(path, 5)
+    assert dataset.to_list() == rows[:5]

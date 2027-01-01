@@ -296,10 +296,17 @@ def _jsonl_rows_dataset(
             raise error from None
 
 
-def _holds_json_text(rows) -> bool:
+def _holds_json_text(rows, path: Path) -> bool:
     """Newer datasets versions stream text beside parts as JSON text."""
-    from utils.datasets.json_rows import turn_texts
-    return any(text[:1] in ('"', "[") for row in rows for text in turn_texts(row))
+    from utils.datasets.json_rows import head_rows, turn_texts
+
+    texts = [text for row in rows for text in turn_texts(row)]
+    if not any(text[:1] in ('"', "[") for text in texts):
+        return False
+    try:
+        return texts != [text for row in head_rows(path, len(rows)) for text in turn_texts(row)]
+    except (OSError, ValueError):
+        return False
 
 
 def _text_as_parts_preview(path: Path, preview_size: int):
@@ -368,7 +375,7 @@ def _stream_file_preview_slice(
         return preview, None
     if not rows:
         return None
-    if loader == "json" and _holds_json_text(rows):
+    if loader == "json" and _holds_json_text(rows, path):
         written = _text_as_parts_preview(path, preview_size)
         if written is not None:
             return written, None

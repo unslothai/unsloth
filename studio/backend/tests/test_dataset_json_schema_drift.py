@@ -342,6 +342,80 @@ def test_text_beside_lists_that_are_no_chat_text_is_not_touched(tmp_path):
     assert not file_text_beside_parts([_write_jsonl(tmp_path / "calls.jsonl", rows)])
 
 
+@pytest.mark.parametrize("value", [["p", "q"], [{"x": 1}]], ids = ["strings", "objects"])
+def test_lists_that_are_no_message_parts_are_not_touched(tmp_path, value):
+    from utils.datasets.json_rows import file_text_beside_parts
+    rows = [{"facts": [{"key": "a", "value": "1"}, {"key": "b", "value": value}]}]
+
+    assert not file_text_beside_parts([_write_jsonl(tmp_path / "facts.jsonl", rows)])
+
+
+def test_the_first_look_is_bounded(tmp_path, monkeypatch):
+    import utils.datasets.json_rows as json_rows
+
+    path = _write_jsonl(tmp_path / "chat.jsonl", [_mixed_chat(i) for i in range(50)])
+    assert json_rows.start_mixed([path])
+    monkeypatch.setattr(json_rows, "_PEEK_BYTES", 1000)
+    assert json_rows.start_mixed([path])
+    monkeypatch.setattr(json_rows, "_PEEK_BYTES", 100)
+    assert not json_rows.start_mixed([path])
+    assert _load(path, tmp_path)[0]["messages"][0]["content"] == _part("be brief")
+
+
+def test_mixed_tool_arguments_do_not_reread_the_file(tmp_path, monkeypatch):
+    import utils.datasets.cache_safe as cache_safe
+    import utils.datasets.json_rows as json_rows
+
+    calls = [{**_CALL, "function": {"name": "add", "arguments": a}} for a in ('{"a": 1}', {"a": 1})]
+    rows = [_chat(i, tool_calls = [calls[i % 2]]) for i in range(6)]
+    path = _write_jsonl(tmp_path / "calls.jsonl", rows)
+    try:
+        dataset = _load(path, tmp_path)
+    except DatasetGenerationError:
+        pytest.skip("this datasets version has no Json type")
+    monkeypatch.setattr(json_rows, "_row_chunks", lambda *args: pytest.fail("reread"))
+    monkeypatch.setattr(cache_safe, "_json_rows_rebuild", lambda *args: pytest.fail("rebuilt"))
+
+    assert _load(path, tmp_path)._fingerprint == dataset._fingerprint
+
+
+def test_a_failed_load_rebuilds_once(tmp_path, monkeypatch):
+    import utils.datasets.cache_safe as cache_safe
+
+    monkeypatch.setattr(cache_safe, "_load_with_cache_retries", _raise_generation_error)
+    tries = []
+    monkeypatch.setattr(cache_safe, "_json_rows_rebuild", lambda *args: tries.append(args))
+    path = _write_jsonl(tmp_path / "chat.jsonl", [_mixed_chat(0)])
+
+    with pytest.raises(DatasetGenerationError):
+        _load(path, tmp_path)
+    assert len(tries) == 1
+
+
+def _raise_generation_error(*args):
+    raise DatasetGenerationError("no")
+
+
+def test_a_failed_rewrite_keeps_the_file(tmp_path, monkeypatch):
+    import utils.datasets.json_rows as json_rows
+
+    path = Path(_write_jsonl(tmp_path / "seed.jsonl", [_mixed_chat(0)]))
+    before = path.read_bytes()
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json_rows.os, "replace", full)
+        with pytest.raises(OSError):
+            json_rows.write_text_as_parts(path)
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
+    json_rows.write_text_as_parts(path)
+    assert json.loads(path.read_text())["messages"][0]["content"] == _part("be brief")
+    assert list(tmp_path.iterdir()) == [path]
+
+
 @pytest.mark.parametrize("row", [_chat(1), _mixed_chat(1)], ids = ["text", "mixed"])
 @pytest.mark.parametrize("array", [False, True], ids = ["lines", "array"])
 def test_invalid_json_names_its_line(tmp_path, row, array):
