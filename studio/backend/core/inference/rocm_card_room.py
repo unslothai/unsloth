@@ -231,7 +231,6 @@ def card_room(
 
 
 def kernels_fit(state: Any) -> bool:
-    """False while other programs leave less than the kernel room: early work there could end the process."""
     try:
         index = _state_card(state)
         if index is None:
@@ -245,7 +244,7 @@ def kernels_fit(state: Any) -> bool:
         torch.cuda.empty_cache()
         _outside(index, _GIVEN_BACK_S)
         return int(trusted_mem_get_info(index)[0]) >= room
-    except Exception:  # noqa: BLE001 - unreadable: as before
+    except Exception:  # noqa: BLE001
         return True
 
 

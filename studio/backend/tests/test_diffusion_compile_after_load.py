@@ -1034,8 +1034,8 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     "engaged, facts, mode",
     [
         ("int8", {}, "compile"),
-        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),  # 16 GB cards
-        ("int8", {"resident": False}, None),  # a streamed denoiser was not measured
+        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),
+        ("int8", {"resident": False}, None),
         ("fp8", {}, None),
         (None, {}, None),
         ("int8", {"compiled": False}, None),

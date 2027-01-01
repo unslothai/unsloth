@@ -2383,9 +2383,7 @@ RADEON_TRACE_AFTER_LOAD_ARCHS = frozenset({"gfx1200"})
 
 
 def radeon_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
-    """RX 9060 XT: an INT8 denoiser on the card, also while the text encoder streams from RAM."""
     from .diffusion_transformer_quant import TQ_INT8, _rocm_cuda
-
     if engaged != TQ_INT8 or not _rocm_cuda(target):
         return False
     try:
@@ -2395,7 +2393,7 @@ def radeon_traces_after_load(target: Any, engaged: Optional[str]) -> bool:
 
         arch = _device_gfx_arch(torch, getattr(target, "ordinal", None))
         return arch in RADEON_TRACE_AFTER_LOAD_ARCHS
-    except Exception:  # noqa: BLE001 - the first image does it, as before
+    except Exception:  # noqa: BLE001
         return False
 
 
