@@ -281,8 +281,6 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.calibrate = True
         # "first" / "all": under FSDP2 accumulation, keep the first / every step's gradients until optimizer.step().
         self.defer = None
-        # The trainer answers and scores inside the step: model calls without gradients are no use of the weights.
-        # Elsewhere they can be: GradCache repeats them with gradients, one backward each.
         self.generates = False
         self._measuring = False
         self._known_sq = None  # this step's exact squared norm, from a measuring pass
@@ -561,7 +559,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return holds
 
         walk(model, ())
-        # Grad mode is read at the root only: reentrant checkpointing runs its blocks without gradients.
+        # Read grad mode at the root only: reentrant checkpointing runs blocks without gradients.
         self._root, self._no_grad = weakref.ref(model), False
         self._handles.append(model.register_forward_hook(leave, always_call = True))
         self._owners = {k: (tuple(v), tuple(within[k])) for k, v in owners.items()}

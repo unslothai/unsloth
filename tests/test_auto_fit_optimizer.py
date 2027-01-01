@@ -1200,8 +1200,8 @@ def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
         model(input_ids = ids, labels = ids).loss.backward()
         held = [n for n, p in model.named_parameters() if p.grad is not None]
     wrapper.step()
-    assert held == ["model.embed_tokens.weight"], held  # tied to the output layer: two gradients
-    with wrapper.armed():  # two forwards with gradients are still one step, at the end
+    assert held == ["model.embed_tokens.weight"], held
+    with wrapper.armed():
         loss = sum(model(input_ids = ids, labels = ids).loss for _ in range(2))
         loss.backward()
         assert all(p.grad is not None for p in model.parameters())

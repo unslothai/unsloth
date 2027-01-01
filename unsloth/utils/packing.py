@@ -930,9 +930,7 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
 
 @contextlib.contextmanager
 def hooks_that_step_wait(params):
-    """In a check, layerwise and in-backward optimizers' step hooks only free the gradient.
-
-    Around the forward too, an in-backward optimizer does not count it as a use of the weights."""
+    """Step hooks only free gradients; armed in-backward optimizers do not count the forward."""
 
     def free(p):
         p.grad = None
