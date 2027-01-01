@@ -783,7 +783,7 @@ def test_the_last_draft_can_fit_without_the_report_it_was_based_on(tools):
 
     request = "Draft an invitation based on the report."
     path = (
-        '[report.txt: its text is below, so answer from it. For calculations, the python tool '
+        "[report.txt: its text is below, so answer from it. For calculations, the python tool "
         'has the file at path = ".unsloth_attachments/0123456789ab/report.txt"]\n'
         if tools
         else ""
@@ -832,7 +832,10 @@ def test_the_last_draft_can_fit_without_the_report_it_was_based_on(tools):
             "<attachment name=may.txt>\n{0}\n</attachment>\n<attachment name=june.txt>\n{0}\n</attachment>",
             ["may.txt", "june.txt"],
         ),
-        ("[PDF: may.pdf]\n{0}\n<attachment name=june.txt>\n{0}\n</attachment>", ["may.pdf", "june.txt"]),
+        (
+            "[PDF: may.pdf]\n{0}\n<attachment name=june.txt>\n{0}\n</attachment>",
+            ["may.pdf", "june.txt"],
+        ),
     ],
 )
 def test_the_last_draft_stays_when_its_pdf_word_file_or_files_leave(files, names):
@@ -846,7 +849,10 @@ def test_the_last_draft_stays_when_its_pdf_word_file_or_files_leave(files, names
         + "Come along! " * 120
         + "\n</attachment>",
     }
-    report = {"role": "user", "content": request + "\n" + files.format("Attendance figures. " * 170)}
+    report = {
+        "role": "user",
+        "content": request + "\n" + files.format("Attendance figures. " * 170),
+    }
     messages = [_thread()[0], report, draft, followup]
     fitted, info = _fit(messages)
     assert info["fits"] and fitted[-2:] == [draft, followup]
@@ -870,7 +876,7 @@ def test_the_last_draft_stays_when_its_pdf_word_file_or_files_leave(files, names
         "<attachment name=report.txt>\nMissing end",
         "<attachment name=report.txt>\nReport\n</attachment>\nAnother instruction.",
         "<attachment name=report.txt>\nA\n</attachment>\n<pasted_text name=b>\nB\n</pasted_text>",
-        "[PDF: report.pdf]\nA\n<document_annotations file=\"report.pdf\">\nB\n</document_annotations>",
+        '[PDF: report.pdf]\nA\n<document_annotations file="report.pdf">\nB\n</document_annotations>',
         "<attachment name=annotations.txt>\nNotes\n</attachment>",
         "<pasted_text name=task>\nMy instructions\n</pasted_text>",
     ],

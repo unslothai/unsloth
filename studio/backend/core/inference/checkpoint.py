@@ -687,11 +687,17 @@ def _without_report(text: str) -> Optional[str]:
     question = text[: mark.start()].strip() if mark else ""
     files = text[mark.start() :].rstrip() if question else ""
     if not (files.endswith("\n</attachment>") or _OFFICE_FILE.search(files)) or re.search(
-        r"^<(?:pasted_text name=|attachment name=annotations\.txt>|document_annotations )", files, re.MULTILINE
+        r"^<(?:pasted_text name=|attachment name=annotations\.txt>|document_annotations )",
+        files,
+        re.MULTILINE,
     ):
         return None
     names = [_shortened(name) for name in dict.fromkeys(_attached_names(files))][:_MAX_FILES]
-    return f"{question}\n[Earlier attachment omitted during compaction: {', '.join(names)}]" if names else None
+    return (
+        f"{question}\n[Earlier attachment omitted during compaction: {', '.join(names)}]"
+        if names
+        else None
+    )
 
 
 def _recap_forms(messages: list[dict], span: tuple[int, ...]) -> Iterator[_Recap]:
