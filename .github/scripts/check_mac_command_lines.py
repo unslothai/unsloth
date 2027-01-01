@@ -71,7 +71,7 @@ def shown(command: str, url: str) -> str:
     """The words around an address: paths before it can be longer than what is printed."""
     words = command.split()
     at = next(n for n, word in enumerate(words) if url in addresses(word))
-    return " ".join(words[max(0, at - 6) : at + 3])[:400]
+    return " ".join(words[max(0, at - 8) : at + 3])[:400]
 
 
 def look_up(tool: Path, urls: Iterable[str]) -> dict:
@@ -204,10 +204,10 @@ def main(argv = None) -> int:
         commands += shell_commands(path.read_text(encoding = "utf-8"))
     says = look_up(tool, sorted({url for command in commands for url in addresses(command)}))
     says.update(look_up(tool, [url for url, answer in says.items() if answer == "no answer"]))
-    print("::group::Looked up, with the first command line of each")
-    first = {url: command for command in reversed(commands) for url in addresses(command)}
-    for url in sorted(first):
-        print(f"{says[url]}  {url}  {shown(first[url], url)}")
+    print("::group::Looked up, with the last command line of each")
+    last = {url: command for command in commands for url in addresses(command)}
+    for url in sorted(last):
+        print(f"{says[url]}  {url}  {shown(last[url], url)}")
     print("::endgroup::")
     text, stopped = report(commands, says)
     print(text)
