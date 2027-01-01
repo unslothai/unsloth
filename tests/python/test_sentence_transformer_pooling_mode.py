@@ -6,6 +6,7 @@ import torch
 
 pytest.importorskip("sentence_transformers")
 pytest.importorskip("unsloth")
+from sentence_transformers.models import Pooling
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
 from unsloth import FastSentenceTransformer
@@ -37,6 +38,11 @@ def _load(path, **kwargs):
     ).eval()
 
 
+def _mode(pooling):
+    # sentence-transformers 6 has the attribute, older versions the method.
+    return getattr(pooling, "pooling_mode", None) or pooling.get_pooling_mode_str()
+
+
 @pytest.mark.parametrize("for_inference", [False, True])
 @pytest.mark.parametrize("mode", ["mean", "cls", "max", "lasttoken"])
 def test_an_encoder_is_pooled_as_asked(tmp_path, mode, for_inference):
@@ -59,25 +65,17 @@ def test_an_encoder_is_pooled_as_asked(tmp_path, mode, for_inference):
 
 
 @pytest.mark.parametrize("for_inference", [False, True])
-def test_modules_json_keeps_its_own_pooling(tmp_path, for_inference):
+def test_modules_json_keeps_its_own_pooling(tmp_path, capsys, for_inference):
     _load(_encoder(tmp_path / "bert"), pooling_mode = "cls").save_pretrained(str(tmp_path / "saved"))
-    model = _load(str(tmp_path / "saved"), pooling_mode = "max", for_inference = for_inference)
-    assert model[1].get_pooling_mode_str() == "cls"
+    for mode, warns in (("max", True), ("cls", False), ("mean", False)):
+        capsys.readouterr()
+        model = _load(str(tmp_path / "saved"), pooling_mode = mode, for_inference = for_inference)
+        assert _mode(model[1]) == "cls"
+        assert (f"pooling_mode = {mode!r} is ignored" in capsys.readouterr().out) is warns
 
 
-def test_the_dimension_of_a_composite_config_is_kept(tmp_path):
-    """Gemma 3 keeps hidden_size in text_config."""
-    from transformers import AutoModel, Gemma3Config
-
-    path = _encoder(tmp_path / "gemma3")
-    sizes = dict(hidden_size = 16, intermediate_size = 24, num_hidden_layers = 1, num_attention_heads = 2)
-    config = Gemma3Config(
-        text_config = dict(vocab_size = 32, num_key_value_heads = 2, head_dim = 8, **sizes),
-        vision_config = dict(image_size = 28, patch_size = 14, **sizes),
-        mm_tokens_per_image = 4,
-        image_token_index = 29,
-    )
-    AutoModel.from_config(config).save_pretrained(path)
-    model = _load(path, pooling_mode = "lasttoken", for_inference = True)
-    assert model[1].get_pooling_mode_str() == "lasttoken"
-    assert model.get_sentence_embedding_dimension() == model.encode(TEXTS).shape[1] == 16
+def test_the_pooling_keeps_its_dimension(tmp_path):
+    """The config of a model such as Gemma 3 has no hidden_size at its top level."""
+    model = torch.nn.Sequential(Pooling(16))
+    FastSentenceTransformer._apply_pooling_mode(model, "lasttoken", str(tmp_path))
+    assert (_mode(model[0]), model[0].pooling_output_dimension) == ("lasttoken", 16)

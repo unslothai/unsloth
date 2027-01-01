@@ -1740,13 +1740,24 @@ class FastSentenceTransformer(FastModel):
     @staticmethod
     def _apply_pooling_mode(st_model, pooling_mode, model_name, **hub_kwargs):
         """SentenceTransformer pools a model without modules.json by mean, whatever was asked."""
-        if pooling_mode == "mean" or FastSentenceTransformer._module_path(model_name, **hub_kwargs):
+        if pooling_mode == "mean":
             return
         from sentence_transformers.models import Pooling
 
+        own = FastSentenceTransformer._module_path(model_name, **hub_kwargs)
         for i, module in enumerate(st_model):
-            if isinstance(module, Pooling):
-                st_model[i] = Pooling(module.word_embedding_dimension, pooling_mode = pooling_mode)
+            if not isinstance(module, Pooling):
+                continue
+            # sentence-transformers 6 renamed word_embedding_dimension and get_pooling_mode_str.
+            if not own:
+                st_model[i] = Pooling(module.pooling_output_dimension, pooling_mode = pooling_mode)
+            elif pooling_mode != (
+                getattr(module, "pooling_mode", None) or module.get_pooling_mode_str()
+            ):
+                print(
+                    f"Unsloth: pooling_mode = {pooling_mode!r} is ignored, {model_name} sets its own "
+                    "pooling in modules.json."
+                )
 
     @staticmethod
     def _create_transformer_module(
@@ -3484,6 +3495,16 @@ class FastSentenceTransformer(FastModel):
 
         st_model = SentenceTransformer(modules = modules, device = st_device)
         st_model.no_modules = no_modules
+        FastSentenceTransformer._apply_pooling_mode(
+            st_model,
+            pooling_mode,
+            model_name,
+            token = token,
+            cache_dir = kwargs.get("cache_dir")
+            or kwargs.get("cache_folder")
+            or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
+            revision = revision,
+        )
 
         from sentence_transformers.util import load_file_path
 
