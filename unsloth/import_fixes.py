@@ -7993,6 +7993,16 @@ def patch_bitsandbytes_paged_optimizer_resume():
     _unsloth_load_state_dict._unsloth_repage = True
     Optimizer8bit.load_state_dict = _unsloth_load_state_dict
 
+    set_state = Optimizer8bit.__setstate__
+
+    @functools.wraps(set_state)
+    def _unsloth_set_state(self, state):
+        # Every load ends here. The launch plans would keep the replaced moments until the next step rebuilds them.
+        self.__dict__.pop("_unsloth_multi_tensor_plans", None)
+        return set_state(self, state)
+
+    Optimizer8bit.__setstate__ = _unsloth_set_state
+
 
 def patch_bitsandbytes_optimizer_step_sync():
     """Paged state needs sync_gpu to order prefetch (bnb 41a9c708); non-paged state on the default stream does not."""
