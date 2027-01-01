@@ -15,9 +15,10 @@ const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair, takesOnlyNewReasoningBudget } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
-const { residentModelMatchesPick } = await import(
+const { pickIsLoaded, residentModelMatchesPick } = await import(
   "../src/features/chat/lib/resident-model-match.ts"
 );
+const { servedCheckpoint } = await import("../src/features/hub/lib/model-identity.ts");
 const { DEFAULT_PER_MODEL_CONFIG, resolveInitialConfig } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
@@ -40,6 +41,12 @@ const from = runtimeHook.indexOf("const reopensNativeFile =");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
 const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}return budgetOnly;};`);
+const keepsFrom = runtimeHook.indexOf("const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =");
+const keepsTo = runtimeHook.indexOf("try {", keepsFrom);
+assert.ok(keepsFrom !== -1 && keepsTo > keepsFrom, "the keep-or-replace block moved; follow it here");
+const keepBlock = stripTypeScriptTypes(
+  `const run = async () => {${runtimeHook.slice(from, to)}${runtimeHook.slice(keepsFrom, keepsTo)}return { keepsOthers, touchesOnlySelected, switchingNote };};`,
+);
 const accessFrom = runtimeHook.indexOf("const fileAccessByLoad =");
 const accessTo = runtimeHook.indexOf("type PendingReplacementRollback", accessFrom);
 assert.ok(accessFrom !== -1 && accessTo > accessFrom, "the file access map moved; follow it here");
@@ -249,4 +256,108 @@ test("a status refresh keeps a selected native slot distinct from its namesake",
   for (const serving_checkpoints of [[status.active_model, "my-model.gguf"], [status.active_model]]) {
     assert.equal(resolveInferenceCheckpointId({ ...status, serving_checkpoints }), status.active_model);
   }
+});
+
+type Resident = { id: string; quant?: string | null; checkpoint?: string };
+type KeepCase = {
+  pick: { id: string; quant?: string; path?: string; token?: string };
+  loaded: Resident[];
+  forceReload?: boolean;
+  keep?: boolean;
+  status?: "none" | Record<string, unknown>;
+  selectedToken?: string;
+};
+
+async function keeps({ pick, loaded, forceReload = true, keep = true, status, selectedToken }: KeepCase) {
+  const primary = loaded[0];
+  const live = {
+    params: { checkpoint: primary?.checkpoint ?? primary?.id ?? null, engine: "auto" },
+    activeGgufVariant: primary?.quant ?? null,
+    activeNativePathToken: selectedToken ?? null,
+    keepModelsLoaded: keep,
+    loadedModels: loaded,
+  };
+  const scope = {
+    adoptOnly: false,
+    modelId: pick.id,
+    loadPath: pick.path ?? pick.id,
+    ggufVariant: pick.quant,
+    forceReload,
+    nativePathToken: pick.token ?? null,
+    keepSpeculative: false,
+    selectedCheckpoint: live.params.checkpoint,
+    pendingConfig: DEFAULT_PER_MODEL_CONFIG,
+    DEFAULT_PER_MODEL_CONFIG,
+    useChatRuntimeStore: { getState: () => live },
+    usePlatformStore: { getState: () => ({}) },
+    servedCheckpoint,
+    getInferenceStatus: async (_signal: unknown, model: string) => {
+      if (status === "none") throw new Error("offline");
+      const named = loaded.find((m) => (m.checkpoint ?? m.id) === model) ?? primary;
+      return { active_model: named?.id ?? null, gguf_variant: named?.quant ?? null, loading: [], ...status };
+    },
+    ensureGpuDeviceCache: async () => {},
+    loadManagedLlamaFlags: async () => null,
+    loadPathForEngine: (_engine: unknown, _id: string, path: string) => path,
+    residentModelMatchesPick,
+    pickIsLoaded,
+    residentRuntimeMatchesConfig: () => false,
+    residentSpeculativeNeedsRepair: () => false,
+    takesOnlyNewReasoningBudget: () => false,
+    normalizeSpeculativeType: () => "auto",
+    readPersistedSpeculativeType: () => "auto",
+    currentRuntimePerModelConfig: () => DEFAULT_PER_MODEL_CONFIG,
+    readServerWideReloadHints: async () => false,
+    isExternalModelId: () => false,
+  };
+  return new Function(...Object.keys(scope), `${keepBlock}\nreturn run();`)(...Object.values(scope)) as Promise<{
+    keepsOthers: boolean;
+    touchesOnlySelected: boolean;
+    switchingNote: string;
+  }>;
+}
+
+const CHAT = { id: "unsloth/gemma-4-E4B-it-GGUF", quant: "UD-Q4_K_XL" };
+const EMBEDDING = { id: "unsloth/embeddinggemma-2-GGUF", quant: "UD-Q4_K_XL" };
+
+test("Load in Run settings keeps the loaded models when the model is not loaded yet (#22358)", async () => {
+  for (const pick of [
+    EMBEDDING,
+    { id: "gpustack/bge-reranker-v2-m3-GGUF", quant: "Q4_0" },
+    { id: "unsloth/orpheus-3b-0.1-ft-GGUF", quant: "Q4_K_M" },
+    { id: "unsloth/Qwen3-8B" },
+    { ...CHAT, quant: "Q8_0" },
+    { ...EMBEDDING, path: "/hub/models--unsloth--embeddinggemma-2-GGUF/snapshots/abc" },
+    { id: "my-model.gguf", token: "dropped-file" },
+  ]) {
+    for (const loaded of [[CHAT], [CHAT, { id: "unsloth/Qwen3-4B-GGUF", quant: "Q4_K_M" }]]) {
+      for (const forceReload of [true, false]) {
+        const found = await keeps({ pick, loaded, forceReload });
+        assert.deepEqual(
+          [found.keepsOthers, found.touchesOnlySelected, found.switchingNote],
+          [true, false, "Keeping the loaded models."],
+          JSON.stringify({ pick, forceReload, loaded: loaded.length }),
+        );
+      }
+    }
+  }
+});
+
+test("new settings for a loaded model still replace that model", async () => {
+  const path = "/hub/models--unsloth--gemma-4-E4B-it-GGUF/snapshots/abc";
+  const one = { keepsOthers: false, touchesOnlySelected: false, switchingNote: "Switching models." };
+  assert.deepEqual(await keeps({ pick: CHAT, loaded: [CHAT] }), one);
+  assert.deepEqual(await keeps({ pick: { ...CHAT, path }, loaded: [CHAT] }), one);
+  assert.deepEqual(await keeps({ pick: { ...CHAT, path }, loaded: [{ ...CHAT, checkpoint: path }] }), one);
+  assert.deepEqual(await keeps({ pick: CHAT, loaded: [{ id: CHAT.id }], status: { active_model: null } }), one);
+  const file = { id: "my-model.gguf", quant: null };
+  assert.deepEqual(await keeps({ pick: { id: file.id, token: "new" }, loaded: [file] }), one);
+  assert.deepEqual(await keeps({ pick: { id: file.id, token: "t" }, loaded: [file], selectedToken: "t" }), one);
+  const both = await keeps({ pick: EMBEDDING, loaded: [CHAT, EMBEDDING] });
+  assert.deepEqual([both.keepsOthers, both.touchesOnlySelected], [false, true]);
+});
+
+test("without an answer from the server, or with the setting off, a load replaces as before", async () => {
+  assert.equal((await keeps({ pick: EMBEDDING, loaded: [CHAT], status: "none" })).keepsOthers, false);
+  assert.equal((await keeps({ pick: EMBEDDING, loaded: [CHAT], keep: false })).keepsOthers, false);
 });

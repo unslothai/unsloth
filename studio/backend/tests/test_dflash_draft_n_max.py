@@ -620,3 +620,26 @@ def test_a_real_metal_load_launches_the_metal_dflash_depth(tmp_path, monkeypatch
     )["cmd"]
     assert "draft-dflash" in cmd
     assert _depth(cmd) == expected
+
+
+def test_a_spark_launches_muse_with_seven_only_where_there_is_room(monkeypatch, tmp_path):
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "muse-glimmer"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "unified")
+    monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: False)
+    monkeypatch.setattr(backend, "_cuda_compute_caps", lambda: {0: 121})
+    monkeypatch.setattr(lc, "_arm64_windows_or_linux", lambda: True)
+    drafter = _dflash_gguf(tmp_path / "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", 16)
+    for room, depth in ((True, 7), (False, 5)):
+        flags = backend._build_speculative_flags(
+            speculative_type = "dflash",
+            spec_draft_n_max = None,
+            extra_args = None,
+            model_identifier = "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+            model_path = "/m/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+            gpus = True,
+            binary = "/fake/llama-server",
+            dflash_draft_path = drafter,
+            room_for_deeper_drafts = room,
+        )
+        assert _depth(flags) == depth
