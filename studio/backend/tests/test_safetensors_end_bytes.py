@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Published .safetensors files with a short mark after the last tensor: the library refuses them, Studio reads them."""
-
 import json
 import struct
 import types
@@ -234,7 +232,7 @@ def test_the_other_readers_of_a_single_file(tmp_path):
     with open_tensors(marked) as handle:
         assert handle.metadata() == {"who": "me"} and sorted(handle.keys()) == sorted(tensors)
     with pytest.raises(ValueError, match = "does not match its header"):
-        _mapped_tensors(marked)  # hosted checkpoints stay strict
+        _mapped_tensors(marked)
 
 
 def test_a_marked_text_encoder_loads(tmp_path):

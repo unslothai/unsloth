@@ -38,7 +38,6 @@ def _size(count: int) -> str:
 
 
 def _safetensors_spans(path: str) -> tuple[int, list]:
-    """Where the tensors begin, and (start, end) of each one after that."""
     with open(path, "rb") as f:
         head = f.read(8)
         if len(head) < 8:
@@ -160,7 +159,6 @@ def damaged_file_reason(path: Optional[str]) -> Optional[str]:
 
 
 def has_end_bytes(path: str) -> bool:
-    """A whole .safetensors file, no gap between its tensors, with a few bytes after the last one."""
     try:
         start, spans = _safetensors_spans(str(path))
         at = 0
@@ -174,7 +172,6 @@ def has_end_bytes(path: str) -> bool:
 
 
 def damaged_denoiser_reason(path: Optional[str]) -> Optional[str]:
-    """``damaged_file_reason``, without the end bytes of a quantized file: Studio's own loader reads those."""
     reason = damaged_file_reason(path)
     if reason and has_end_bytes(str(path)):
         from .diffusion_comfy_quant import scan_comfy_quant
@@ -203,7 +200,7 @@ def _model_files(place: str) -> Iterable[str]:
 
 
 def damaged_load_message(exc: BaseException, *places: Optional[str]) -> Optional[str]:
-    marked = None  # Studio reads many of these, so end bytes are named only when nothing else explains a refusal
+    marked = None  # Studio reads many of these, so name end bytes only as a last resort.
     for place in places:
         if place and os.path.isfile(str(place)) and (reason := damaged_file_reason(str(place))):
             if not has_end_bytes(str(place)):

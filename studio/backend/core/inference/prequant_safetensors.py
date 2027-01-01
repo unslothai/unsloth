@@ -488,8 +488,6 @@ def _mapped_tensors(path: str, *, end_bytes: int = 0) -> tuple:
 
 
 class _MappedFile:
-    """The part of ``safe_open`` the loaders use, over ``_mapped_tensors``."""
-
     def __init__(self, path: str, end_bytes: int) -> None:
         self._metadata, self._tensors = _mapped_tensors(path, end_bytes = end_bytes)
         from .damaged_files import _safetensors_bytes
@@ -516,11 +514,10 @@ class _MappedFile:
 
 
 def open_tensors(path: str) -> Any:
-    """``safe_open`` on the CPU; a file it refuses only for a few bytes after the last tensor opens without them."""
     from safetensors import safe_open
     try:
         return safe_open(path, framework = "pt", device = "cpu")
-    except Exception:  # noqa: BLE001 - raised again unless the end bytes explain it
+    except Exception:  # noqa: BLE001
         from .damaged_files import MAX_END_BYTES, has_end_bytes
 
         if not has_end_bytes(path):
@@ -537,12 +534,10 @@ def open_tensors(path: str) -> Any:
 
 
 def load_tensors(path: str) -> dict:
-    """``load_file`` on the CPU, with the same exception."""
     from safetensors.torch import load_file
-
     try:
         return load_file(path)
-    except Exception:  # noqa: BLE001 - raised again unless the end bytes explain it
+    except Exception:  # noqa: BLE001
         from .damaged_files import has_end_bytes
         if not has_end_bytes(path):
             raise
