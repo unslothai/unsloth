@@ -420,22 +420,23 @@ def test_a_whole_model_does_not_start_again_as_it_crashed(tmp_path):
     assert H.flag(row["restarts"][0][0], "--parallel") == "3"
 
 
-def test_the_projector_goes_to_ram_before_layers_of_a_dense_model(tmp_path):
+def test_muse_keeps_16_bit_kv_and_its_context_with_the_picture_encoder_in_ram(tmp_path):
     card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
-    profiles = {"20050": {**card, "free_mib": 20_050, "gpu_oom_restarts": 2}}
-    cell = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|20050"
+    profiles = {str(f): {**card, "free_mib": f, "gpu_oom_restarts": 2} for f in (20_050, 20_350)}
+    cells = ["cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|" + p for p in profiles]
     (rows,) = H.plan_variants(
-        tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+        tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
     )
-    row = rows[cell][0]
-    assert row["error"] is None
-    (crashed, _), (again, _) = row["restarts"]
-    # The same chats with 8 bits crashed with the projector on the card.
-    assert "--no-mmproj-offload" not in crashed
-    assert "--no-mmproj-offload" in again
-    assert (H.flag(again, "-ngl"), H.flag(again, "--fit")) == ("-1", "off")
-    assert int(H.flag(again, "-c")) > 100_000
-    assert H.flag(again, "--cache-type-k") is None
+    for cell, (row, _summary, _argv) in rows.items():
+        assert row["error"] is None, cell
+        (crashed, _), (again, _) = row["restarts"]
+        # The second crash had 8 bits and the encoder on the card.
+        assert H.flag(crashed, "--cache-type-k") == "q8_0", cell
+        assert "--no-mmproj-offload" not in crashed, cell
+        assert H.flag(again, "--cache-type-k") is None, cell
+        assert "--no-mmproj-offload" in again, cell
+        assert (H.flag(again, "-ngl"), H.flag(again, "--fit")) == ("-1", "off"), cell
+        assert H.flag(again, "-c") == H.flag(crashed, "-c"), cell
 
 
 def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again(tmp_path):
@@ -453,18 +454,3 @@ def test_a_launch_that_lends_chat_memory_does_not_write_its_own_fit_target_again
     targets = [int(H.flag(a, "--fit-target").split(",")[0]) for a in (row["argv"], again)]
     assert targets[1] >= targets[0] + 256
     assert "LLAMA_KV_LEND" not in env
-
-
-def test_muse_keeps_16_bit_kv_and_its_context_with_the_picture_encoder_in_ram(tmp_path):
-    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
-    profiles = {"20350": {**card, "free_mib": 20_350, "gpu_oom_restarts": 2}}
-    cell = "cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|20350"
-    (rows,) = H.plan_variants(
-        tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
-    )
-    row = rows[cell][0]
-    assert row["error"] is None
-    (crashed, _), (again, _) = row["restarts"]
-    assert H.flag(crashed, "--cache-type-k") == "q8_0"
-    assert H.flag(again, "--cache-type-k") is None
-    assert int(H.flag(again, "-c")) >= 138_000
