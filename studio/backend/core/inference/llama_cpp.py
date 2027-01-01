@@ -18089,6 +18089,7 @@ _MOE_CPU_MISS_PROMOTE = "4"
 _MOE_CPU_MISS_MIN_CORES = 8
 _MOE_CPU_POOL_FREE_CORES = 3
 _MOE_CPU_POOL_MAX_WORKERS = 8
+_MOE_MISS_WORKER_MIN_CORES = 12
 
 
 # Opt-in because ROCm CPU misses (unslothai/llama.cpp#799) decode slower on an RX 9060 XT.
@@ -18156,6 +18157,14 @@ def _moe_cpu_pool_workers() -> Optional[int]:
     # The workers share each expert in equal parts, so none may run on a slower core.
     fast = _moe_cpu_miss_physical_cores() or cores
     return max(1, min(cores - _MOE_CPU_POOL_FREE_CORES, fast, _MOE_CPU_POOL_MAX_WORKERS))
+
+
+def _moe_miss_worker_host() -> bool:
+    return (
+        _cpu_free_for_moe_misses(_MOE_MISS_WORKER_MIN_CORES)
+        and not _halved_p_cores()
+        and not _is_wsl()
+    )
 
 
 def _argv_moe_cache_auto(cmd: Sequence[str]) -> bool:
@@ -22939,6 +22948,11 @@ def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> b
     )
 
 
+def _cpu_misses_beside_pinned_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """With it llama.cpp leaves the experts of a mapped model file unpinned, so every upload to the card gets slower."""
+    return _argv_loads_pinned(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
+
+
 def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_slow_link_launch(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
 
@@ -23089,6 +23103,18 @@ def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     sets = dict(sets, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
     return all(env.get(k) == v for k, v in sets.items()) and can_lend(
         cmd, {k: v for k, v in env.items() if k not in sets}
+    )
+
+
+def _qwen4_lends_with_workers(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    # Timed with the lent chat memory only.
+    return (
+        _qwen4_16gb_lends(cmd, env)
+        and not _threads_set_by_user(cmd)
+        and not _extra_args_set_any_flag(cmd, _GENERATION_CPU_AFFINITY_FLAGS)
+        and "LLAMA_ARG_THREADS" not in env
+        and _LLAMA_MOE_CPU_POOL_ENV not in env
+        and _LLAMA_MOE_CPU_POOL_THREADS_ENV not in env
     )
 
 
@@ -28006,6 +28032,23 @@ _PIN_OPT_INS = (
             (frozenset({89}), _QWEN4_16GB_LEND_LINK_GBPS[1], _MOE_CPU_MISS_MID_LINK_CORES),
         )
     ),
+    # Writing 1.06x to 1.08x with 16 equal cores, 1.03x with 8; level where some cores are slower.
+    # Without a number the pool takes every core and writing stops: 140 instead of 9 ms a step on 20 cores.
+    _PinOptIn(
+        _LLAMA_MOE_CPU_POOL_ENV,
+        _MOE_CPU_POOL_ENV,
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        requires = (_LLAMA_MOE_CPU_MISS_ENV,),
+        when = _qwen4_lends_with_workers,
+        host = _moe_miss_worker_host,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = ((_LLAMA_MOE_CPU_POOL_THREADS_ENV, str(_MOE_CPU_POOL_MAX_WORKERS)),),
+        markers = (_LLAMA_MOE_CPU_POOL_THREADS_ENV.encode(),),
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        measured_card_only = True,
+    ),
     # Timed on an RTX 3060 behind PCIe 3 x16 with 6 real cores, on top of the switches it requires.
     _PinOptIn(
         _LLAMA_MOE_CPU_MISS_ENV,
@@ -28013,7 +28056,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN_LAYER", _CUDA_CACHE_ASSIGN_QUICK_ENV),
-        when = _cpu_misses_not_set_by_user,
+        when = _cpu_misses_beside_pinned_experts,
         host = lambda: _cpu_free_for_moe_misses(_QWEN4_12GB_MISS_MIN_CORES),
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
