@@ -48,6 +48,12 @@ class Calculator:
         return a + b
 
 
+def _partial(function, **options):
+    partial = functools.partial(function, **options)
+    partial.__name__ = function.__name__  # TRL before 1.9 stops without one
+    return partial
+
+
 def _sequence_bias(tokenizer, turns):
     bias = []
     for prefix, answer in turns:
@@ -135,7 +141,7 @@ def test_rewards_read_the_turns_of_a_trainer_with_tools(tmp_path, route, calls):
     if calls:
         turns = [(ASKED, f"<tool_call>\n{CALL}\n</tool_call>"), (RESULT, "Answer: 5")]
     with_tools = {"tools": [add]} if route == "tools" else {"environment_factory": Calculator}
-    _train(tmp_path, [last_role, functools.partial(last_role)], turns, **with_tools)
+    _train(tmp_path, [last_role, _partial(last_role)], turns, **with_tools)
     assert seen
     for answer in seen:
         want = ["assistant", "tool", "assistant"] if calls else ["assistant"]
@@ -155,12 +161,10 @@ def test_a_configured_trl_reward_reads_messages_and_a_user_reward_text(tmp_path)
         seen.extend(completions)
         return [float(len(answer)) for answer in completions]
 
-    trl_reward = functools.partial(
-        rewards.reasoning_accuracy_reward, reasoning_delimiters = ["Answer:"]
-    )
+    trl_reward = _partial(rewards.reasoning_accuracy_reward, reasoning_delimiters = ["Answer:"])
     _train(
         tmp_path,
-        [trl_reward, text_reward, functools.partial(text_reward)],
+        [trl_reward, text_reward, _partial(text_reward)],
         [(ASKED, "Answer: $5$")],
     )
     assert set(seen) == {"Answer: $5$"}
