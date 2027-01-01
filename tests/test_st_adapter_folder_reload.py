@@ -9,6 +9,7 @@ import torch
 pytest.importorskip("sentence_transformers")
 pytest.importorskip("peft")
 
+import peft  # noqa: E402
 import transformers  # noqa: E402
 from packaging.version import Version  # noqa: E402
 from sentence_transformers import SentenceTransformer  # noqa: E402
@@ -334,7 +335,8 @@ def test_a_trained_new_token_loads_again(base_dir, tmp_path, monkeypatch, dtype,
     want = again.encode(text)
     again.save_pretrained(str(tmp_path / "second"))
     assert abs(load(str(tmp_path / "second")).encode(text) - want).max() < 1e-3
-    if spare_rows:  # sentence-transformers does not add rows to the base
+    # Plain loads add no rows to the base, and Transformers 5 loses modules_to_save with PEFT < 0.20.
+    if spare_rows and (TRANSFORMERS.major < 5 or Version(peft.__version__) >= Version("0.20.0")):
         plain = SentenceTransformer(
             str(tmp_path / "second"), device = "cpu", model_kwargs = {"torch_dtype": dtype}
         )
