@@ -73,6 +73,7 @@ def _backend(
     if env is not None:
         monkeypatch.setenv(ENV, env)
     backend, _gguf = _matrix.cell_backend(tmp_path, monkeypatch, _MAC, accelerator)
+    monkeypatch.setattr(L, "_metal_capable_host", lambda: True)
     # The cell clears the device mask, which would show the test host's own cards.
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     for name in (

@@ -437,6 +437,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
+import { planRefusal, refusalTitle } from "@/lib/plan-refusal";
 import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
@@ -5450,7 +5451,11 @@ export function ImagesPage({
           return true;
         }
         if (downloadOnly) {
-          toast.error("Could not plan the download", {
+          const refusal = planRefusal(error);
+          const title = isPrecisionRefusal(failureMessage(error))
+            ? PRECISION_REFUSAL_TITLE
+            : refusal ? refusalTitle(refusal, opts.filename !== undefined) : "Could not plan the download";
+          toast.error(title, {
             description: error instanceof Error ? error.message : "Try selecting the model again.",
           });
           dropRefusedLoras(error);

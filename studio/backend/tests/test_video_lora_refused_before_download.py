@@ -85,7 +85,11 @@ def pick(monkeypatch, tmp_path):
     return out
 
 
-def _load_refuses(pick, monkeypatch):
+def _load_refuses(
+    pick,
+    monkeypatch,
+    ltx = None,
+):
     """What the load says once the file is on disk."""
     monkeypatch.setattr(
         diffusion_lora,
@@ -95,7 +99,7 @@ def _load_refuses(pick, monkeypatch):
         ],
     )
     try:
-        video_lora.resolve([("some/repo", 1.0)], family = pick.fam.name, hf_token = None)
+        video_lora.resolve([("some/repo", 1.0)], family = pick.fam.name, hf_token = None, ltx = ltx)
     except diffusion_lora.LoraSelectionError:
         return True
     return False
@@ -282,7 +286,7 @@ def test_other_layers_and_shapes_are_left_to_the_load():
 
 @pytest.mark.parametrize("offline", [False, True])
 def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
-    monkeypatch, tmp_path, offline
+    monkeypatch, tmp_path, offline, healthy_diffusers
 ):
     class _TakenDown(Exception):
         pass
@@ -315,3 +319,116 @@ def test_the_loaded_wan_model_stays_when_the_lora_is_of_another_size(
     save_file({k: torch.zeros(v) for k, v in _wan_file(3072).items()}, str(path))
     with pytest.raises(_TakenDown):
         backend.load_pipeline("unsloth/Wan2.2-TI2V-5B-GGUF", **ask)
+
+
+LTXS = {"Lightricks/LTX-2": "19B", LTX: "22B", "Lightricks/LTX-2.5-Diffusers": "22B"}
+GATE, PROMPT = "transformer_blocks.0.attn2.to_gate_logits", "prompt_adaln_single.linear"
+CONNECTOR = "video_embeddings_connector.transformer_1d_blocks.1.attn1.to_q"
+LTX_LAYERS = [
+    (GATE, 4096, 32, "22B"),
+    ("lora_unet_transformer_blocks_0_audio_attn1_to_gate_logits", 2048, 32, "22B"),
+    (PROMPT, 4096, 8192, "22B"),
+    ("text_embedding_projection.video_aggregate_embed", 188160, 4096, "22B"),
+    ("text_embedding_projection.aggregate_embed", 188160, 3840, "19B"),
+    (CONNECTOR, 4096, 4096, "22B"),
+    (CONNECTOR, 3840, 3840, "19B"),
+    ("adaln_single.linear", 4096, 36864, "22B"),
+    ("adaln_single.linear", 4096, 24576, "19B"),
+    ("audio_adaln_single.linear", 2048, 18432, "22B"),
+    ("audio_adaln_single.linear", 2048, 12288, "19B"),
+    ("caption_projection.linear_1", 3840, 4096, "19B"),
+    ("audio_caption_projection.linear_1", 3840, 2048, "19B"),
+    ("transformer_blocks.0.attn1.to_q", 4096, 4096, "both"),
+    ("transformer_blocks.0.audio_attn1.to_q", 2048, 2048, "both"),
+]
+
+
+def _ltx_file(*layers):
+    keys = {}
+    for layer, columns, rows in layers:
+        kohya = layer.startswith("lora_unet_")
+        down, up = ("lora_down", "lora_up") if kohya else ("lora_A", "lora_B")
+        name = layer if kohya else f"diffusion_model.{layer}"
+        keys |= {f"{name}.{down}.weight": [1, columns], f"{name}.{up}.weight": [rows, 1]}
+    return keys
+
+
+SHARED = ("transformer_blocks.0.attn1.to_k", 4096, 4096)
+
+
+@pytest.mark.parametrize("layer, columns, rows, made_for", LTX_LAYERS)
+@pytest.mark.parametrize("repo", list(LTXS))
+def test_a_lora_of_another_ltx_size_ends_the_plan(
+    pick, monkeypatch, repo, layer, columns, rows, made_for
+):
+    fits = made_for in (LTXS[repo], "both")
+    pick.use(repo, _ltx_file(SHARED, (layer, columns, rows)))
+    says = rf"was made for LTX-2.*\({made_for}\), not for LTX-2.*\({LTXS[repo]}\)"
+    with pytest.raises(_Planned if fits else ValueError, match = None if fits else says):
+        pick.plan(repo)
+    ltx = video_lora.ltx_size(pick.fam, repo)
+    assert _load_refuses(pick, monkeypatch, ltx) is not fits
+
+
+@pytest.mark.parametrize("repo", list(LTXS))
+@pytest.mark.parametrize(
+    "layers",
+    [
+        [("transformer_blocks.0.attn1.to_k", 2048, 2048)],
+        # LTX-Video 13B has LTX-2's width and the 19B time embedding.
+        [SHARED, ("adaln_single.linear", 4096, 24576), ("caption_projection.linear_1", 4096, 4096)],
+    ],
+)
+def test_a_lora_of_the_model_before_ltx2_ends_the_plan(pick, repo, layers):
+    pick.use(repo, _ltx_file(*layers))
+    with pytest.raises(ValueError, match = "was made for LTX-Video, the model before LTX-2, not for"):
+        pick.plan(repo)
+
+
+@pytest.mark.parametrize(
+    "names, size",
+    [
+        (("unsloth/LTX-2.3-GGUF", "ltx-2.3-22b-dev-Q4_K_M.gguf"), video_lora.LTX_22B),
+        (("unsloth/LTX-2-GGUF", "ltx-2-19b-dev-Q4_K_M.gguf"), video_lora.LTX_19B),
+        (("someone/LTX-2-GGUF", "ltx2-22b-Q4_K_M.gguf"), None),
+        (("someone/my-clips", "model.gguf"), None),
+    ],
+)
+def test_an_ltx_model_whose_name_does_not_tell_is_left_to_the_load(names, size):
+    fam = detect_video_family(LTX)
+    assert video_lora.ltx_size(fam, *names) == size
+    for layer, columns, rows, made_for in LTX_LAYERS:
+        said = video_lora._other_ltx_size("x", _ltx_file((layer, columns, rows)), fam.name, size)
+        assert bool(said) is (size is not None and made_for != "both" and made_for not in size)
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_the_loaded_ltx_model_stays_when_the_lora_is_of_another_size(
+    monkeypatch, tmp_path, offline
+):
+    class _TakenDown(Exception):
+        pass
+
+    path = tmp_path / "crane.safetensors"
+    monkeypatch.setattr(
+        diffusion_lora,
+        "resolve_specs",
+        lambda *_a, **_k: [
+            diffusion_lora.ResolvedLora("some/repo", "crane", str(path), "safetensors", 1.0)
+        ],
+    )
+
+    def taken_down(_self):
+        raise _TakenDown
+
+    monkeypatch.setattr(video_mod.VideoBackend, "_teardown_state_locked", taken_down)
+    monkeypatch.setattr(video_mod, "_assert_diffusers_has", lambda *_a: None)
+    ask = {
+        "gguf_filename": "ltx-2-19b-dev-Q4_K_M.gguf",
+        "loras": [{"id": "some/repo", "weight": 1.0}],
+        "local_files_only": offline,
+    }
+    for layer, error in ((GATE, diffusion_lora.LoraSelectionError), (SHARED[0], _TakenDown)):
+        save_file({k: torch.zeros(v) for k, v in _ltx_file((layer, 4096, 32)).items()}, str(path))
+        with pytest.raises(error):
+            video_mod.VideoBackend().load_pipeline("unsloth/LTX-2-GGUF", **ask)
