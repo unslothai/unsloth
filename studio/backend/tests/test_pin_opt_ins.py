@@ -3221,20 +3221,23 @@ def test_qwen4_q4_k_m_lends_with_its_prompt_room_on_a_16gb_rx_9060_xt_only(tmp_p
 HIP_FA_512 = "GGML_HIP_FA_512_GROUP"
 
 
-def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
+def test_hip_fa_512_every_whole_gemma4_on_one_gfx1201_card(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.delenv("UNSLOTH_HIP_PROMPT_KERNELS", raising = False)
     binary = _build(tmp_path, {"libggml-hip.so": (HIP_FA_512,)})
     moe = _gguf(tmp_path / "moe.gguf", _experts(Q4_K, Q4_K, Q5_K))
+    small = _gguf(tmp_path / "small.gguf", _experts(IQ3_XXS, IQ3_XXS, Q6_K))
     dense = _gguf(tmp_path / "dense.gguf", (("blk.0.ffn_up.weight", Q4_K),))
     whole = ["--parallel", "4", "--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
     g4 = {"arch": "gemma4", "backend": "rocm", "hip_arch": "gfx1201"}
     on, off = ([HIP_FA_512], {HIP_FA_512: "1"}), ([], {})
     assert _run(binary, [*whole, "-m", moe], **g4) == on
     assert _run(binary, [*whole, *MTP, "-m", moe], **g4) == on
-    assert _run(binary, [*whole, "-m", dense], **g4) == off
+    assert _run(binary, [*whole, "-m", small], **g4) == on
+    assert _run(binary, [*whole, *MTP, "-m", dense], **g4) == on
     for extra in (["--fit", "on"], CACHE, ["--flash-attn", "off"], ["--cache-type-k", "q8_0"]):
-        assert _run(binary, [*whole, *extra, "-m", moe], **g4) == off
+        for model in (moe, dense):
+            assert _run(binary, [*whole, *extra, "-m", model], **g4) == off
     for change in (
         {"hip_arch": "gfx1200"},
         {"hip_arch": "gfx1151"},

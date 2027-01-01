@@ -27279,7 +27279,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         value = "32",
     ),
-    # The expert types keep out the dense Gemma 4 sizes, which were not measured.
+    # Every Gemma 4 size has the full-attention layers of head size 512 that this kernel reads.
     _PinOptIn(
         "GGML_HIP_FA_512_GROUP",
         "UNSLOTH_HIP_FA_512_GROUP",
@@ -27288,7 +27288,6 @@ _PIN_OPT_INS = (
         backends = frozenset({"rocm"}),
         when = _hip_prompt_kernels_f16_kv,
         gpu_only = True,
-        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
     ),
     # Window layers read only their own window, not every slot's cells.
