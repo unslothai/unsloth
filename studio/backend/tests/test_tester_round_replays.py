@@ -784,6 +784,10 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
 
 # Every per-arch CUDA table is listed with its measurement; a new table or changed card fails.
 CAPABILITY_TABLES = {
+    "diffusion_grouped_int8.py:_INT8_ALWAYS": (
+        [(12, 0)],
+        "packed 4 and 6 bit layers, INT8 against dense on an RTX 5090, 42 cases of 10 layer sizes at 512, 1024 and 8192 rows, 8 starts: INT8 1.3 to 6 times faster in all 42, card busy and idle, while the race changed its pick in 6; other cards not measured with a busy card, so they race",
+    ),
     "diffusion_convrot_hosted.py:_DEFAULT_CAPABILITIES": (
         [(12, 1)],
         "Krea-2-Turbo hosted INT8, 12 prompts, 1024 px, LPIPS to bf16 and s per picture, as published / rotated: RTX Spark 0.188 / 0.074 and 20.8 / 9.5 s; RTX 3090 stays off with 0.162 / 0.099, 6.23 / 6.44 s and 8 s more load; RTX 40 and 50 not measured",
