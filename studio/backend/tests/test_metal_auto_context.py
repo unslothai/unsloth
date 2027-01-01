@@ -171,11 +171,11 @@ def choose(**overrides):
 
 
 def test_selection_order_and_reserves():
-    assert choose(budget = 13000, host = 25000) == (32768, 4, False, 2, 8192, False)
+    assert choose(budget = 13000, host = 25000) == (32768, 4, False, 3, 8192, False)
     assert choose(budget = 12300, host = 25000).slots == 2
     assert choose(budget = 12200, host = 25000).slots == 1
     two = choose(budget = 12300, host = 20600)
-    assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7952)
+    assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7752)
     assert choose(budget = 12200, host = 20600).slots == 1
     one = choose(budget = 12200, host = 13000)
     assert (one.ctx, one.slots, one.q8) == (32768, 1, False)
@@ -183,7 +183,7 @@ def test_selection_order_and_reserves():
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
     assert plan.cache >= 256 and plan.checkpoints < 2
     assert 11424 + plan.cache + plan.checkpoints * 400 <= 12000
-    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
+    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 276, 3), (12000, 576, 0)):
         plan = choose(host = host)
         assert (plan.cache, plan.checkpoints) == (cache, copies), host
     small = lambda n, q: (lambda c: 10000 + 100 * n + c / (32 if q else 16), 24, 25)
