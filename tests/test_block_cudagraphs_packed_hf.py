@@ -860,7 +860,7 @@ def _is_padded(model):
         (["sdpa"], True, True),
         (["flex_attention"], False, True),
         (["flex_attention", "sdpa"], False, False),
-        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: linear attention has no static layout
+        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: None = linear attention, no static layout
         (["unsloth"], False, True),
     ],
 )
