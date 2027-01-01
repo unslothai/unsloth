@@ -104,6 +104,8 @@ def float32_if_it_fits(run: Any, fall_back: bool) -> Any:
 
 
 class _Float32Attention(torch.autograd.Function):
+    """Computes each part again in backward, so no float32 copy waits for it."""
+
     @staticmethod
     def forward(ctx, attend, parts, dim, mask, query, key, value):
         # Saved, the mask cannot be changed in place unnoticed. Autograd refuses one made in inference mode.
@@ -241,6 +243,7 @@ def wrap(stock: Any) -> Any:
 
         def attend(q, k, v, mask, part):
             few = mask[..., part, :, :] if per_head else mask
+            # Cast here, or every layer keeps a float32 copy until its backward.
             return stock(q, k, v, **{**kwargs, "attn_mask": _mask_as(few, q.dtype)})
 
         same = query.dim() == key.dim() == value.dim() == 4
