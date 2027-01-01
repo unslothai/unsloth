@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """transformers 5 mis-scales NVFP4 and fails on MXFP8 when fusing experts, so fill packed stacks after loading."""
 
+import contextlib
 import functools
 import inspect
 import math
@@ -24,6 +25,7 @@ _PLAN_ATTR = "_unsloth_packed_expert_plan"
 _PLACEHOLDER = "unsloth_packed_"
 # unsloth_zoo may leave the stacks of layers that load into host RAM on meta.
 FILLS_HOST_LAYERS = True
+_COPY_THREADS = 4
 
 _EXPERT_KEY = re.compile(
     r"^(?P<prefix>.+)\.experts\.(?P<idx>\d+)\.(?P<proj>[A-Za-z0-9_]+)\."
@@ -705,6 +707,20 @@ def _drop_idle_decompress_hook(model):
         pass
 
 
+@contextlib.contextmanager
+def _few_copy_threads():
+    """torch takes a thread per core it sees: under a container's CPU limit they wait for each other at every expert."""
+    threads = torch.get_num_threads()
+    if threads <= _COPY_THREADS:
+        yield
+        return
+    torch.set_num_threads(_COPY_THREADS)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+
+
 def finalize_packed_experts(model) -> int:
     plan = model.__dict__.pop(_PLAN_ATTR, None)
     if not plan:
@@ -722,10 +738,11 @@ def finalize_packed_experts(model) -> int:
     with torch.no_grad():
         for item in plan:
             to_host = loads_to_host is not None and loads_to_host(model, item["name"])
-            _fill(item, shards, to_host, card)
-            if to_host:
-                swap.packed_experts_filled(model, item["name"])
-                hosted = True
+            with _few_copy_threads() if to_host else contextlib.nullcontext():
+                _fill(item, shards, to_host, card)
+                if to_host:
+                    swap.packed_experts_filled(model, item["name"])
+                    hosted = True
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
     if hosted or any(p.device.type == "cuda" for i in plan for p in i["module"].parameters()):

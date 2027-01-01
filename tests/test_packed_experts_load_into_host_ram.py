@@ -80,6 +80,28 @@ def test_each_layer_is_filled_and_leaves_before_the_next(
                 assert torch.equal(getattr(a, part), getattr(b, part)), (name, part)
 
 
+def test_copies_into_ram_use_few_threads(tmp_path, monkeypatch):
+    """One thread per core stalls in a container that may use only a few cores."""
+    _write_checkpoint(str(tmp_path), "nvfp4")
+    used, fill, before = {}, pel._fill, torch.get_num_threads()
+
+    def watch_filling(item, *args, **kwargs):
+        used[int(item["name"].split(".")[2])] = torch.get_num_threads()
+        fill(item, *args, **kwargs)
+
+    monkeypatch.setattr(pel, "_fill", watch_filling)
+    try:
+        torch.set_num_threads(6)
+        _, state = _load(str(tmp_path), [1])
+        assert set(state.indices) == {1} and used.pop(1) == 4 and set(used.values()) == {6}
+        assert torch.get_num_threads() == 6
+        torch.set_num_threads(2)
+        _load(str(tmp_path), [1])
+        assert set(used.values()) == {2} and torch.get_num_threads() == 2
+    finally:
+        torch.set_num_threads(before)
+
+
 def test_without_a_host_load_nothing_changes(tmp_path):
     _write_checkpoint(str(tmp_path), "nvfp4")
     get_device = mu.get_device
