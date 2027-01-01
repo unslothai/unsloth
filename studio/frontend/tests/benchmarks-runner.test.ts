@@ -500,12 +500,15 @@ test("a row that fails on a tool approval closes its open stream before the next
 });
 
 test("a slots sweep judges its one-slot row on wall time, as it does the others", async () => {
-  // 8 tokens at a 4000 tok/s decode rate behind a 50 ms prompt.
+  // Wall time is similar. The two-slot decode rate alone would fall
+  // below a fifth of the first row, even after accounting for both streams.
+  let first = true;
   onChat = () => {
     const chunk = {
       choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
-      timings: { predicted_per_second: 4000, predicted_n: 8 },
+      timings: { predicted_per_second: first ? 4000 : 200, predicted_n: 8 },
     };
+    first = false;
     return new Response(
       new ReadableStream({
         start: (c) =>
