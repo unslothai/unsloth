@@ -184,9 +184,8 @@ def _same_size_rewrite(path: Path, data: bytes) -> None:
     with open(path, "r+b") as f:
         f.write(data)
     os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
-    while (
-        path.stat().st_ctime_ns == before.st_ctime_ns
-    ):  # the kernel's file clock moves every 1 to 10 ms
+    # The kernel's file clock moves every 1 to 10 ms. On Windows st_ctime is the creation time and never moves.
+    while sys.platform != "win32" and path.stat().st_ctime_ns == before.st_ctime_ns:
         time.sleep(0.001)
         os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
 
