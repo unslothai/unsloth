@@ -975,13 +975,17 @@ def _bytes_and(*merges):
     )
 
 
-@pytest.mark.parametrize("space", ["", " ", "\n"])
-def test_a_marker_in_one_token_with_the_first_word(monkeypatch, tmp_path, space):
+@pytest.mark.parametrize(
+    "space, past_the_word", [("", False), (" ", False), ("\n", False), ("", True)]
+)
+def test_a_marker_in_one_token_with_the_first_word(monkeypatch, tmp_path, space, past_the_word):
     """As in "### Response:YES" with Llama 3: no token begins with ":Y", so one letter of the answer tells nothing."""
     from datasets import Dataset
 
     marker = {"": ":", " ": "\u0120", "\n": "\u010a"}[space]
     merges = [("Y", "E"), ("YE", "S"), (marker, "YES")]
+    if past_the_word:  # as SuperBPE does
+        merges[2:] = [("YES", "\u0120"), (marker, "YES\u0120")]
     monkeypatch.setitem(_loaded, "tokenizer", _bytes_and(*merges))
     monkeypatch.setitem(PARTS, "response_part", "\n### Answer:" + space)
     lost = range(200, ROWS, 9)

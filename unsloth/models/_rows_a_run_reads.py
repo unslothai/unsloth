@@ -45,6 +45,7 @@ _NORMALIZERS = (
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
 _SPACES_IN_BYTES = "\u0120\u010a\u0109\u010d"  # as a byte level vocabulary writes them
+_SPACES_IN_TOKENS = {*_SPACES_IN_BYTES, *"\u2581 \n\t\r"}
 _ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
 _BYTES_TO_COUNT = 40_000_000  # about 5 s on two cores, once
 _DATA_METHODS = (
@@ -515,9 +516,10 @@ class _SureAnswers:
         return text if splits else None
 
     def _joins_the_word(self, space):
-        """If a token can hold the end of the marker and two letters of the answer: "YES" then hides the marker, "Y" not."""
+        """If a token can hold the end of the marker and two letters of the answer: "YES" then hides the marker, "Y" not.
+        2 if such a token can reach past the first word, else 1 or 0."""
         if not space and self._token_at_the_end(self.answer):
-            return False
+            return 0
         if space not in self.joins:
             marker = self.answer + space
             in_bytes = ByteLevel(add_prefix_space = False, use_regex = False).pre_tokenize_str(marker)
@@ -530,18 +532,21 @@ class _SureAnswers:
             ends = tuple({spelling[i:] for spelling in spellings for i in range(len(spelling))})
 
             def joins(token):
-                if not token.startswith(ends):
-                    return any(spelling in token for spelling in spellings)
-                words = (token[len(end) :] for end in ends if token.startswith(end))
-                return any(
-                    len(w) > 1 and w[0].isalnum() and w[0] not in _SPACES_IN_BYTES for w in words
-                )
+                words = [token[len(end) :] for end in ends if token.startswith(end)]
+                if words:
+                    words = [
+                        w
+                        for w in words
+                        if len(w) > 1 and w[0].isalnum() and w[0] not in _SPACES_IN_BYTES
+                    ]
+                else:
+                    words = [token.split(s, 1)[1] for s in spellings if s in token]
+                return max((1 if _SPACES_IN_TOKENS.isdisjoint(w) else 2 for w in words), default = 0)
 
-            lasts = {
-                spelling[-1] for spelling in spellings
-            }  # a quick look first: most tokens have none of them
+            # A quick look first: most tokens have none of them.
+            lasts = {spelling[-1] for spelling in spellings}
             tokens = (token for token in self.tokenizer.get_vocab() if not lasts.isdisjoint(token))
-            self.joins[space] = not self.known or any(map(joins, tokens))
+            self.joins[space] = max(map(joins, tokens), default = 0) if self.known else 1
         return self.joins[space]
 
     def _most_tokens(self, text):
@@ -587,8 +592,9 @@ class _SureAnswers:
         answer = after.lstrip()
         if self.short and answer[:1].isalnum():
             space = after[: len(after) - len(answer)]
-            letters = len(answer.split(None, 1)[0]) if self._joins_the_word(space) else 1
-            after = space + answer[:letters]
+            joins = self._joins_the_word(space)
+            if joins < 2:
+                after = space + answer[: len(answer.split(None, 1)[0]) if joins else 1]
         return before + self.answer + after
 
     def __call__(self, batch):
