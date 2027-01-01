@@ -383,8 +383,19 @@ def pytest_make_collect_report(collector):
     )
 
 
+def skip_on_request_runs(config, items):
+    """CI passes an -m of its own, which replaces the `not slow` of pyproject.toml."""
+    expression = config.getoption("markexpr")
+    if "slow" in expression or "on_request" in expression:
+        return
+    for item in items:
+        if item.get_closest_marker("on_request"):
+            item.add_marker(pytest.mark.skip(reason = "on request: -m 'slow or not slow'"))
+
+
 @pytest.hookimpl(trylast = True)
 def pytest_collection_modifyitems(config, items):
+    skip_on_request_runs(config, items)
     from shard_split import select
     from xdist_group_check import check
 
