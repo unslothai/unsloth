@@ -13,7 +13,7 @@ import {
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { Fragment, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useContext, useEffect, useId, useMemo, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,6 +28,7 @@ import { useBrowserAgentStore } from "./agent/agent-store";
 import { useBrowserAgentDisabled } from "./agent/composer-toggle";
 import { type HistoryItem, useBrowserHistoryStore } from "./history-store";
 import { CONTEXT_MENU, LinkContextMenu, MenuRow, useLinkActions } from "./link-context-menu";
+import { prepareBlocklists } from "./blocklists";
 import { useNativeBrowser } from "./native-support";
 import { usePanelPrefs } from "./panel-prefs";
 import { useBrowserPrefsStore } from "./prefs-store";
@@ -390,6 +391,7 @@ export function NewTabPage({ tabId, web = false }: { tabId: string; web?: boolea
   const showRecents = useBrowserPrefsStore((state) => state.showRecentPages);
   // Cloudflare blocks the Unsloth home page in the proxied view, so only native views suggest it.
   const native = useNativeBrowser((state) => state.enabled);
+  useEffect(prepareBlocklists, []);
   const sites = useMemo(
     () => suggestedSites(history, hidden, native ? KNOWN_SITES : PROXIED_SITES),
     [history, hidden, native],

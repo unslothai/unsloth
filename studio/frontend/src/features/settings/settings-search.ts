@@ -260,6 +260,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "browser.capture.microphone",
     "browser.capture.sites",
     "browser.browsingDataTitle",
+    "browser.blockAdsSetting",
+    "browser.blockHarmfulSetting",
     "browser.saveHistorySetting",
     "browser.historyRetentionSetting",
     "browser.importHistorySetting",
@@ -543,8 +545,6 @@ export function createSettingsSearchIndex({
     ),
     browser: [
       ...SETTINGS_SEARCH_INDEX.browser,
-      "browser.blockAdsSetting",
-      "browser.blockHarmfulSetting",
       "browser.downloadLocationSetting",
     ],
     about: SETTINGS_SEARCH_INDEX.about.filter(

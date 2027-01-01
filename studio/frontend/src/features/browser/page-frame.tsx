@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { browserFrameUrl, type PageResponse, requestForPage } from "./api";
 import { type AnnotateEvent, type FrameMessage, type WebAnchor, parseFrameMessage, userActionGate } from "./frame-message";
+import type { PageBlock } from "./blocklists";
 import { pageRequests } from "./page-requests";
 import { type ScrollPosition, useBrowserStore } from "./store";
 import {
@@ -157,6 +158,7 @@ export function PageFrame({
   ownBase = false,
   anyOrigin = false,
   siteCookies = false,
+  block,
   refresh,
   title,
   tabId,
@@ -175,6 +177,7 @@ export function PageFrame({
   ownBase?: boolean;
   anyOrigin?: boolean;
   siteCookies?: boolean;
+  block?: PageBlock | null;
   refresh?: { delay: number; url: string } | null;
   title: string;
   onMessage: (message: FrameMessage) => void;
@@ -341,6 +344,7 @@ export function PageFrame({
             ownBase,
             anyOrigin,
             siteCookies,
+            block: block ?? null,
             refresh: refresh ?? null,
             zoom: zoomRef.current,
             muted: mutedRef.current,
