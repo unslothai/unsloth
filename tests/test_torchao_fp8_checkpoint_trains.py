@@ -193,3 +193,98 @@ def test_a_hooked_layer_converted_to_16bit_leaves_the_fp8_forward(no_hardware_ch
     assert layer._old_forward.__func__ is torch.nn.Linear.forward
     x = torch.randn(3, 256, dtype = torch.bfloat16)
     torch.testing.assert_close(layer(x), x @ dense[0].t())
+
+
+@MODES
+def test_a_float16_model_gets_float16_weights(tmp_path, no_hardware_check, fresh_allow_list, mode):
+    from transformers import Qwen3ForCausalLM
+
+    checkpoint = _checkpoint(tmp_path, mode)
+    loader_utils._allow_perblock_checkpoint(
+        types.SimpleNamespace(quantization_config = {"quant_method": "torchao"})
+    )
+    ids = torch.arange(1, 17)[None]
+    answers = []
+    for dtype in (torch.bfloat16, torch.float16):
+        model = Qwen3ForCausalLM.from_pretrained(checkpoint, dtype = dtype)
+        loader_utils._enable_float8_tensor_backward(model)
+        layer = model.model.layers[0].self_attn.q_proj
+        assert isinstance(layer.weight.data, U.Float8Tensor)
+        layer.weight.requires_grad_(False)
+        assert layer.weight.dtype == layer.weight.dequantize().dtype == dtype
+        x = torch.ones(3, 128, dtype = dtype, requires_grad = True)
+        layer(x).sum().backward()
+        assert x.grad.dtype == dtype
+        with torch.no_grad():
+            answers.append(model(input_ids = ids).logits.float())
+    torch.testing.assert_close(*answers, rtol = 0.05, atol = 0.05)
+
+
+def _float16_model(mode):
+    """The FP8 layer comes first: its bf16 must not hide that the model is in float16."""
+    from torchao.quantization import quantize_
+
+    torch.manual_seed(0)
+    layers = [torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(3)]
+    model = torch.nn.Sequential(*layers, torch.nn.LayerNorm(256, dtype = torch.float16))
+    model.requires_grad_(False)
+    quantize_(model, loader_utils._get_torchao_fp8_config(mode))
+    model[2].weight = model[0].weight
+    return model
+
+
+@MODES
+def test_a_shared_float16_weight_stays_one(no_hardware_check, mode):
+    model = _float16_model(mode)
+    norm, number = model[3].weight, len(list(model.parameters()))
+    loader_utils._enable_float8_tensor_backward(model)
+    assert model[0].weight is model[2].weight and model[0].weight.dtype == torch.float16
+    assert model[3].weight is norm and len(list(model.parameters())) == number
+
+
+@MODES
+def test_a_float16_model_saves_what_it_loaded(no_hardware_check, mode):
+    import copy
+
+    model = _float16_model(mode)
+    before = model.state_dict()
+    loader_utils._enable_float8_tensor_backward(model)
+    for one in (model, copy.deepcopy(model)):
+        after = one.state_dict()
+        assert list(after) == list(before)
+        for name, weight in before.items():
+            assert type(after[name]) is type(weight) and after[name].dtype == weight.dtype
+            if isinstance(weight, U.Float8Tensor):
+                assert torch.equal(after[name].qdata.float(), weight.qdata.float())
+                assert torch.equal(after[name].scale, weight.scale)
+        one.load_state_dict(before)
+        one.load_state_dict(after)
+        assert one[0].weight.dtype == torch.float16
+
+
+@MODES
+def test_a_bf16_model_keeps_its_weights(no_hardware_check, mode):
+    model = _float16_model(mode)
+    model[3].to(torch.bfloat16)
+    weights = list(model.parameters())
+    loader_utils._enable_float8_tensor_backward(model)
+    assert all(new is old for new, old in zip(model.parameters(), weights, strict = True))
+    assert not model[0]._state_dict_hooks and not model[0]._load_state_dict_pre_hooks
+
+
+@MODES
+@pytest.mark.parametrize("offload", [False, True], ids = ["split", "offloaded"])
+def test_float16_layers_behind_an_accelerate_hook(monkeypatch, no_hardware_check, mode, offload):
+    model, _ = _hooked_layers(mode, offload)
+    model.append(torch.nn.LayerNorm(256, dtype = torch.float16))
+    loader_utils._enable_float8_tensor_backward(model)
+    used, run = [], loader_utils._float8_tensor_linear
+    monkeypatch.setattr(
+        loader_utils, "_float8_tensor_linear", lambda X, W, b: used.append(W.dtype) or run(X, W, b)
+    )
+    x = torch.randn(3, 256, dtype = torch.float16, requires_grad = True)
+    for _ in range(2):
+        out = model(x)
+    out.sum().backward()
+    assert used == [torch.float16] * 8
+    assert out.dtype == x.grad.dtype == torch.float16
