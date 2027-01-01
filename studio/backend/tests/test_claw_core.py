@@ -682,3 +682,34 @@ def test_a_state_that_cannot_be_saved_leaves_the_one_that_is_there(ws, monkeypat
     finally:
         tools.deactivate(token)
     assert workspace.read_job_state("news") == "first" and context.job_done["message"] == "Done."
+
+
+@pytest.mark.parametrize("late", ["before", "after"])
+def test_a_deleted_job_leaves_no_state_to_the_next_one_of_its_name(late):
+    args = {"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "x"}
+    jobs.manage(args, "UTC")
+    old = store.get_job("news")
+    workspace.write_job_state("news", "old state")
+    jobs.manage({"action": "delete", "name": "news"}, "UTC")
+    if late == "before":
+        jobs.save_state(old, "late state")
+        jobs.log_run(old, "late line")
+        assert not (workspace.home() / "jobs" / "news").exists()
+        # Left by a crash, or by a version that still wrote it.
+        workspace.write_job_state("news", "left state")
+    jobs.manage(args, "UTC")
+    if late == "after":
+        jobs.save_state(old, "late state")
+    assert workspace.read_job_state("news") == "" and workspace.read_job_goal("news")[0] == "x"
+    jobs.save_state(store.get_job("news"), "new state")
+    assert workspace.read_job_state("news") == "new state"
+
+
+def test_the_files_a_job_makes_are_listed(ws):
+    made = ("jobs/digest/report.csv", "jobs/digest/plots/STATE.md", "out/a.png", "notes.md")
+    hidden = ("jobs/digest/GOAL.md", "jobs/digest/STATE.md", "jobs/digest/run.log", "inbox/a.png")
+    for name in (*made, *hidden, "MEMORY.md"):
+        (ws / name).parent.mkdir(parents = True, exist_ok = True)
+        (ws / name).write_text("x")
+    listed = [name for name in (*made, *hidden, "MEMORY.md") if workspace.made_by_agent(name)]
+    assert listed == list(made)

@@ -120,11 +120,17 @@ def seed_templates() -> list[str]:
     return created
 
 
+# What a run is shown in its working folder (show_job_file).
+JOB_COPIES = ("GOAL.md", "STATE.md")
+
+
 def made_by_agent(relative: str) -> bool:
     folder, _, rest = relative.partition("/")
     if not rest:
         return relative not in TEMPLATES
-    return folder not in ("inbox", "jobs") and "__pycache__" not in relative.split("/")
+    if folder == "jobs" and (rest.endswith(".log") or rest.partition("/")[2] in JOB_COPIES):
+        return False
+    return folder != "inbox" and "__pycache__" not in relative.split("/")
 
 
 def note_zone(text: str) -> Optional[str]:
@@ -709,7 +715,8 @@ def remove_job_files(slug: str) -> None:
         return
     trash = home() / "jobs" / ".trash"
     trash.mkdir(exist_ok = True)
-    target = trash / f"{slug}-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    target = trash / f"{slug}-{stamp}-{uuid.uuid4().hex[:6]}"
     try:
         os.replace(directory, target)
     except OSError:

@@ -282,9 +282,11 @@ _folders = threading.RLock()
 
 
 def _owns_folder(job: dict) -> bool:
-    """A deleted job's run can still be going when a new job of the same name has the folder."""
+    """A deleted job's run can still be going, and a new job of the same name can have the folder."""
+    if job["id"] is None:
+        return True
     now = store.get_job(job["slug"])
-    return now is None or job["id"] in (None, now["id"])
+    return now is not None and now["id"] == job["id"]
 
 
 def save_state(job: dict, state: str) -> None:
@@ -301,7 +303,7 @@ def log_run(job: dict, line: str) -> None:
 
 def remove_files(job: dict) -> None:
     with _folders:
-        if _owns_folder(job):
+        if store.get_job(job["slug"]) is None:
             workspace.remove_job_files(job["slug"])
 
 
@@ -335,6 +337,8 @@ def create(
             >= MAX_JOBS
         ):
             raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
+        # What an earlier job of this name left is not this one's.
+        workspace.remove_job_files(slug)
         workspace.write_job_goal(slug, goal_text, focus)
         return store.create_job(
             slug,
