@@ -3,7 +3,7 @@
 
 """Intel's OpenMP, which PyTorch for Windows uses, lets every CPU thread spin for 200 ms after shared work. Preparing
 pictures is such work: once a batch is enough to keep all cores busy through a GPU training, which then launches its
-kernels later. AdamW steps in RAM need their threads awake (10% slower otherwise), so only batches get a short wait."""
+kernels later. Only batches get the short wait, and only where the steps themselves compute nothing in RAM."""
 
 import contextlib
 import ctypes
@@ -11,6 +11,7 @@ import functools
 import os
 import sys
 
+STATS = {"switches": 0}
 WAIT_MS = 1  # not 0: shared work in quick succession finds its threads awake
 
 
@@ -39,6 +40,7 @@ def short_openmp_wait():
         if openmp is not None:
             before = openmp.kmp_get_blocktime()
             openmp.kmp_set_blocktime(WAIT_MS)
+            STATS["switches"] += 1
     except (OSError, AttributeError):
         pass
     try:
