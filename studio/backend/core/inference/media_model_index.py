@@ -37,7 +37,22 @@ class MediaModelPick:
 
     @property
     def reads_from(self) -> Optional[Path]:
-        return None if Path(self.model_path).is_absolute() else self.hub_cache
+        # A pipeline folder brings its own parts. A lone checkpoint's encoder and VAE load by repo id.
+        path = Path(self.model_path)
+        if (
+            self.hub_cache
+            and self.gguf_filename is None
+            and path.is_absolute()
+            and _is_pipeline(path)
+        ):
+            return None
+        return self.hub_cache
+
+
+def _is_pipeline(load_dir: Path) -> bool:
+    return any(
+        (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
+    )
 
 
 # A name two different models answer to; resolution treats it as no match.
@@ -173,9 +188,9 @@ def _add_gguf_picks(
             if _loader_can_open(load_path, variant.filename)
         }
 
-    hub_cache = None
+    hub_cache = _other_hub_cache(info) if by_name is not None else None
     openable = readable(load_path)
-    if not openable and by_name is not None and (hub_cache := _other_hub_cache(info)):
+    if not openable and hub_cache is not None:
         index, load_path = by_name, info.model_id
         with media_hub_cache(hub_cache):
             openable = readable(load_path)
@@ -267,9 +282,7 @@ def _loadable_directory(load_dir: Path) -> bool:
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     try:
-        if any(
-            (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
-        ):
+        if _is_pipeline(load_dir):
             return True
     except OSError:
         return False

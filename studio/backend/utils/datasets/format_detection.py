@@ -11,6 +11,7 @@ from .cells import (
     typed_csv_columns,
     wrapped_messages,
 )
+from .raw_text import resolve_column_names
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -146,6 +147,22 @@ def has_message_prompt_completion(dataset) -> bool:
     return bool(rows) and _has_message_prompt_completion(
         rows, _get_dataset_column_names(dataset, rows[0]), unwrap = True
     )
+
+
+def without_columns_read_before_text(dataset, answers_only):
+    """Drop the prompt/completion pair that SFT trainers read before "text", unless masking and every prompt is
+    a chat (which tells the answer from the history). `messages` always stays, or TRL adds a second BOS."""
+    if dataset is None:
+        return dataset
+    columns = resolve_column_names(dataset)
+    if "text" not in columns or "input_ids" in columns:
+        return dataset
+    if answers_only and {"prompt", "completion"} <= set(columns):
+        prompts = [row.get("prompt") for row in _sample_dataset_rows(dataset)]
+        if prompts and all(isinstance(p, list) and p and isinstance(p[0], dict) for p in prompts):
+            return dataset
+    unused = [c for c in ("prompt", "completion", "chosen", "rejected") if c in columns]
+    return dataset.remove_columns(unused) if unused else dataset
 
 
 def _detect_conversation_column(

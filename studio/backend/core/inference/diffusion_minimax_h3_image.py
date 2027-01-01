@@ -2134,6 +2134,24 @@ def plan_placement(
         candidates = [
             c + (_keep(c[0], c[2]),) for c in candidates if layout is None or c[0] == layout
         ]
+
+        def _on_host(layout: str, resident: int) -> float:
+            parked = 0.0 if layout == LAYOUT_TODAY else DIT_REFINER_GB
+            return (
+                block_gb * (num_blocks - resident)
+                + parked
+                + (vae_gb if layout == LAYOUT_PARKED_VAE else 0.0)
+            )
+
+        if host_gb is not None and park is None:
+            te_least = TE_MAPPED_HOST_GB if te_mapped else te_gb
+            on_card = [c for c in candidates if c[1] >= 0]
+            in_ram = [c for c in on_card if _on_host(c[0], c[2]) + te_least + 1.0 <= host_gb]
+            if in_ram and len(in_ram) < len(on_card):
+                reasons.append(
+                    f"only {' and '.join(c[0] for c in in_ram)} fits {host_gb:.1f} GB of RAM"
+                )
+                candidates = in_ram
         priced = None
         if h2d_gib_s and block_tops:
             priced = dict(
@@ -2179,15 +2197,10 @@ def plan_placement(
         )
         reasons.append(why)
     if host_gb is not None:
-        dit_host = {
-            PLACE_RESIDENT: 0.0,
-            PLACE_DIT_RESIDENT: 0.0,
-            PLACE_SEQUENTIAL: dit_gb + vae_gb,
-            PLACE_STREAM: block_gb * (num_blocks - int(plan.dit_resident_blocks or 0))
-            # the encoder's parked pieces are already in te_gb
-            + (DIT_REFINER_GB if plan.parked else 0.0)
-            + (vae_gb if plan.vae_parked else 0.0),
-        }[choice]
+        if choice == PLACE_STREAM:
+            dit_host = _on_host(plan.layout, int(plan.dit_resident_blocks or 0))
+        else:
+            dit_host = dit_gb + vae_gb if choice == PLACE_SEQUENTIAL else 0.0
         need = dit_host + te_gb + 4.0
         plan.host_need_gb = need
         # A second card's encoder must load deferred: the eager path places it on this card.
@@ -2229,22 +2242,27 @@ def ram_refusal(
     transformer_quant: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
     local_encoder: bool = False,
+    reclaimable_host_mib: Optional[int] = None,
 ) -> Optional[str]:
-    """Why no layout of the load fits this computer, even with all its RAM and the whole card free."""
     import torch
 
     from .diffusion_memory import snapshot_device_memory
     from .diffusion_small_host import host_ram_mib
+    from utils.host_memory import ram_for_a_load_mib
 
     dev = torch.device(target.device)
     if dev.type != "cuda":
         return None
     card = snapshot_device_memory(target)
-    total_mib = host_ram_mib()[0]
+    total_mib, free_mib = host_ram_mib()
+    if reclaimable_host_mib is None:
+        room_mib = ram_for_a_load_mib(total_mib)
+    else:
+        room_mib = ram_for_a_load_mib(total_mib, (free_mib or 0) + reclaimable_host_mib)
     if card.is_unified or not card.total_mib or not total_mib:
         return None
     vram = float(os.environ.get(VRAM_BUDGET_ENV) or card.total_mib * 2**20 / 1e9)
-    host = float(os.environ.get(HOST_BUDGET_ENV) or total_mib * 2**20 / 1e9)
+    host = float(os.environ.get(HOST_BUDGET_ENV) or room_mib * 2**20 / 1e9)
 
     def least_gb(dit: Optional[str], te: Optional[str]) -> Optional[float]:
         """None when a layout fits, or when the card is what is too small."""
@@ -2286,9 +2304,14 @@ def ram_refusal(
         if asked and least_gb(None, None) is None
         else "Choose the GGUF instead"
     )
+    left = (
+        f", of which the system and other programs leave {room_mib / 1024:.1f} GB"
+        if need * 1e9 / 2**20 <= total_mib
+        else ""
+    )
     return (
         f"Not enough system RAM to load this model: MiniMax-H3-Image needs at least {need * 1e9 / 2**30:.1f} GB "
-        f"with this graphics card, and this computer has {total_mib / 1024:.1f} GB. {advice}."
+        f"with this graphics card, and this computer has {total_mib / 1024:.1f} GB{left}. {advice}."
     )
 
 
