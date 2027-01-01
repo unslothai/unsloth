@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import multiprocessing.process
 import os
 import signal
@@ -1062,3 +1063,17 @@ def test_an_embedder_on_the_gpu_keeps_no_fork_waiting():
     model.device = type("Device", (), {"type": "cuda"})()
     embeddings._let_forks_wait(model)
     assert "forward" not in vars(model)
+
+
+@pytest.mark.parametrize("name", ["audio_cpp_server", "stt_ggml_sidecar", "stt_mtmd_sidecar"])
+def test_the_audio_servers_start_on_the_lasting_thread(name):
+    """Forked anywhere else, a loaded server ends with the thread that served the load."""
+    tree = ast.parse((_BACKEND / "core" / "inference" / f"{name}.py").read_text(encoding = "utf-8"))
+    starts = {}
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        if "child_popen_kwargs()" in [ast.unparse(k.value) for k in call.keywords]:
+            starts[id(call)] = False
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+        if ast.unparse(call.func) == "spawn_on_lifetime_thread":
+            starts.update({id(n): True for n in ast.walk(call) if id(n) in starts})
+    assert starts and all(starts.values())
