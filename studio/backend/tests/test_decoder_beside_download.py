@@ -180,7 +180,11 @@ def test_a_finished_child_is_not_repeated_after_the_load(card, monkeypatch):
     assert len(card.jobs) == 1
 
 
-def _backend_start(monkeypatch, **kwargs):
+def _backend_start(
+    monkeypatch,
+    device = "cuda",
+    **kwargs,
+):
     from core.inference import diffusion_int8_attention, diffusion_int8_attention_dispatch
     from utils import torch_warmup
 
@@ -201,7 +205,7 @@ def _backend_start(monkeypatch, **kwargs):
     )
     D.DiffusionBackend()._kernels_beside_download(
         types.SimpleNamespace(transformer_class = "ZImageTransformer2DModel"),
-        types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.bfloat16),
+        types.SimpleNamespace(device = device, ordinal = 0, dtype = torch.bfloat16),
         lambda: True,
         (REPO,),
         **kwargs,
@@ -213,6 +217,40 @@ def test_both_kinds_of_kernels_start_with_the_download(monkeypatch):
     assert [name for name, _ in _backend_start(monkeypatch)] == ["attention", "decoder"]
     assert [name for name, _ in _backend_start(monkeypatch, int8 = False)] == ["decoder"]
     assert _backend_start(monkeypatch, speed_mode = "off") == []
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps", "xpu"])
+def test_without_an_nvidia_card_nothing_starts(monkeypatch, device):
+    assert _backend_start(monkeypatch, device = device) == []
+
+
+@pytest.mark.parametrize("gone", ["cancelled", "another load"])
+def test_cancel_or_another_model_ends_the_page_downloads_child(monkeypatch, gone):
+    """The closure that the page's download hands to the helpers."""
+    from core.inference import page_read_ahead, rocm_bf16
+
+    monkeypatch.setattr(page_read_ahead, "_busy", lambda: "")
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(D, "_engage_imports", lambda speed: None)
+    monkeypatch.setattr(D, "_kick_early_probe_prewarm", lambda fam, target: None)
+    running, held = [True], []
+    monkeypatch.setattr(D, "_picture_downloads", lambda repos: running[0])
+    backend = D.DiffusionBackend()
+    monkeypatch.setattr(backend, "_target_for_ordinal", lambda fam, ordinal: None)
+    monkeypatch.setattr(
+        backend,
+        "_kernels_beside_download",
+        lambda fam, target, downloading, *a: held.append(downloading),
+    )
+    backend.prepare_beside_download(None, int8 = True, repos = (REPO,))
+    (downloading,) = held
+    assert downloading() is True
+    if gone == "cancelled":
+        running[0] = False
+    else:
+        backend._loading = D._LoadingState(repo_id = "other/model", base_repo = "other/model")
+    assert downloading() is False
+    backend._loading = None
 
 
 def test_a_loaded_chat_model_keeps_the_card(monkeypatch):
