@@ -380,9 +380,13 @@ def test_the_delta_from_factor_slices_is_the_slice_of_the_whole_delta(
         assert M._delta_shape(w, "default") == tuple(whole.shape)
         E = whole.shape[0]
         for start, stop in ((0, E), (0, 1), (1, 3), (E - 1, E)):
-            assert torch.equal(M._delta_slice(w, "default", start, stop), whole[start:stop]), (
-                name,
-                start,
+            # One matrix product over all experts and one over some may round the last bit differently.
+            torch.testing.assert_close(
+                M._delta_slice(w, "default", start, stop).detach(),
+                whole[start:stop],
+                rtol = 0,
+                atol = 1e-6 * whole.abs().max().item(),
+                msg = lambda text: f"{name} from {start}: {text}",
             )
 
 
