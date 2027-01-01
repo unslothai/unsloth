@@ -794,7 +794,6 @@ def _forget_a_stopped_run(model):
 
 
 def _clean_up_after_a_stop(error):
-    """What the TRL trainers do when train() raises (prepare_for_training_mode in rl.py), for a plain Trainer."""
     import os
     import sys
 
@@ -802,9 +801,8 @@ def _clean_up_after_a_stop(error):
     if int(os.environ.get("WORLD_SIZE", "1") or 1) != 1 or _inside_training_step():
         return
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-    for _ in range(3):  # a second Ctrl-C starts it again
+    for _ in range(3):
         try:
-            # Other errors keep their variables for a debugger until the next train().
             if isinstance(error, KeyboardInterrupt) or is_out_of_memory(error):
                 from .loader_utils import _release_traceback_locals
                 _release_traceback_locals(error)

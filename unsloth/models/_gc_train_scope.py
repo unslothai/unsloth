@@ -150,7 +150,6 @@ def patch_trainer_train_gc_scope(trainer_class):
 
     @functools.wraps(original_train)
     def train(self, *args, **kwargs):
-        # A run inside another one leaves the outer run's step alone.
         outermost = _depth == 0
         if outermost:
             _forget_a_stopped_run(self)

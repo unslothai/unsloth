@@ -360,7 +360,6 @@ def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reent
 def test_a_stop_in_a_compiled_block_frees_the_layers_before_it(
     monkeypatch, checkpointed, verdict, held, error
 ):
-    """While a GPU run still times its first steps, each call of a block goes through functions of our own."""
     from unsloth.models import _block_compile as blocks
 
     monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
@@ -549,7 +548,6 @@ def _tiny_model(kind):
 
 @pytest.fixture
 def plain(monkeypatch, tmp_path):
-    """A plain transformers Trainer, and a kernel that keeps the last error."""
     import transformers
 
     monkeypatch.delenv("WORLD_SIZE", raising = False)
@@ -632,7 +630,6 @@ def test_a_plain_trainer_frees_a_stopped_step(plain, kind, error, held):
     run = plain(kind)
     trainer = run.trainer()
     assert run.stop(trainer, error) is held
-    # The stopped trainer stays usable.
     assert trainer.evaluate()["eval_loss"] > 0
     assert len(trainer.predict(run.rows[:2]).label_ids) == 2
     stopped = run.seen[-1]

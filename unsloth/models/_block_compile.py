@@ -7680,7 +7680,6 @@ def _wrap(
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
                     if verdict == "measure":
-                        # What the run uses without graphs: nothing extra compiles for the timing.
                         region = fast(self, kwargs) if _quiet_probe() else compiled
                         # Not a lambda: its closure would outlive a stopped step, with the input's graph.
                         call = functools.partial(region, self, hidden_states, *args, **kwargs)

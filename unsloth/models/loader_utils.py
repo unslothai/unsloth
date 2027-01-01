@@ -8586,7 +8586,6 @@ def _release_traceback_locals(error):
 
 
 def _compiler_leftovers(frame):
-    """The closure cells and `locals` copy through which a stopped torch.compile, or a function of ours, still holds the layer's input; the tensor itself stays."""
     module = str(frame.f_globals.get("__name__", ""))
     ours = module.startswith(("unsloth.", "unsloth_zoo."))
     if not ours and not module.startswith("torch._dynamo."):
@@ -8597,7 +8596,6 @@ def _compiler_leftovers(frame):
         c for c in gc.get_referents(frame) if type(c) is types.CellType and id(c) not in values
     ]
     copy = held.get("locals") if code.co_name == "_compile" else None
-    # The enclosing functions' cells come last, and torch may call those again.
     cells = cells[: len(code.co_cellvars)]
     if ours:
         cells = [c for c in cells if _holds_a_graph(c)]
