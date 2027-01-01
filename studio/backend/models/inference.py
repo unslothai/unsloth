@@ -5426,6 +5426,18 @@ class MediaUnloadOutcome(BaseModel):
 class DiffusionLoadRequest(BaseModel):
     """Request to load a local diffusion (text-to-image) checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6050,6 +6062,22 @@ class DraftSpec(BaseModel):
     steps: int = Field(..., ge = 1, le = 100)
 
 
+class ExtendCanvas(BaseModel):
+    """How Images built the padded input. A recipe, not an instruction to pad it again."""
+
+    percent: int = Field(..., ge = 10, le = 100, multiple_of = 5)
+    top: bool
+    bottom: bool
+    left: bool
+    right: bool
+
+    @model_validator(mode = "after")
+    def _at_least_one_side(self) -> "ExtendCanvas":
+        if not (self.top or self.bottom or self.left or self.right):
+            raise ValueError("Choose at least one side to extend.")
+        return self
+
+
 class DiffusionGenerateRequest(BaseModel):
     """Request to generate one image from the loaded diffusion model."""
 
@@ -6225,6 +6253,11 @@ class DiffusionGenerateRequest(BaseModel):
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10), as does a connected model; more is refused, "
         "never truncated.",
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None,
+        description = "How the padded init_image of an Extend was built. Only saved with the picture, "
+        "so that Restore can set it again.",
     )
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = Field(
         None,
@@ -6455,6 +6488,19 @@ class DiffusionGenerateRequest(BaseModel):
             )
         return self
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _the_picture_sets_the_size(cls, data: Any) -> Any:
+        # Inpaint, Extend and Upscale ignore the size sent, so a saved picture's own can be sent back.
+        if not isinstance(data, dict) or data.get("provider_id") or not data.get("init_image"):
+            return data
+        factor = data.get("upscale")
+        if not (data.get("mask_image") or (isinstance(factor, (int, float)) and factor > 1)):
+            return data
+        sizes = {k: data[k] for k in ("width", "height") if type(data.get(k)) is int}
+        fits = {k: min(max(round(v / 16) * 16, 256), MAX_REQUEST_SIDE) for k, v in sizes.items()}
+        return {**data, **fits}
+
     @field_validator("width", "height")
     @classmethod
     def _multiple_of_16(cls, value: int) -> int:
@@ -6462,6 +6508,15 @@ class DiffusionGenerateRequest(BaseModel):
         if value % 16 != 0:
             raise ValueError("must be a multiple of 16")
         return value
+
+    @model_validator(mode = "after")
+    def _outpaint_has_its_pictures(self) -> "DiffusionGenerateRequest":
+        if self.workflow == "outpaint" and not (self.init_image and self.mask_image):
+            raise ValueError(
+                "workflow outpaint needs init_image, the picture with its padded border, and mask_image, "
+                "white where the border is"
+            )
+        return self
 
     @model_validator(mode = "after")
     def _local_image_count(self) -> "DiffusionGenerateRequest":
@@ -6733,6 +6788,9 @@ class GalleryImage(BaseModel):
     )
     embeddings: Optional[list[str]] = Field(
         None, description = "Textual-inversion embeddings the prompts used (filename stems)"
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None, description = "Sides and percentage of an Extend; null = not recorded"
     )
     mask_blur: Optional[int] = Field(
         None, description = "Inpaint mask blur radius (px) applied; null = none"
@@ -7109,8 +7167,10 @@ class DiffusionDownloadPlanEntry(BaseModel):
         "also pull the packaged root single, transformer/ shards and fp16 twins the loader "
         "never opens (tens of GB on a FLUX repo).",
     )
-    bytes: int = Field(
-        0, description = "Declared size of the files still missing from cache, 0 when unknown"
+    bytes: int = Field(0, description = "Size of the files still to download, 0 when unknown")
+    shared_bytes: int = Field(
+        0,
+        description = "Size of the files that another model on this PC has; not in bytes, because they are linked",
     )
     gguf_filename: Optional[str] = Field(
         None, description = "Set when this entry is the single-file GGUF checkpoint"
@@ -7125,6 +7185,9 @@ class DiffusionDownloadPlanEntry(BaseModel):
         False,
         description = "This checkpoint entry holds a hosted denoiser replacing the pipeline's "
         "dense weights, which a pinned snapshot of that pipeline does not contain.",
+    )
+    download_dir: Optional[str] = Field(
+        None, description = "Folder to download these files to; null for the Models folder."
     )
 
 
@@ -7172,6 +7235,13 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
         None, description = "Engine the files are planned for; null when no family was resolved."
+    )
+    download_dir: Optional[str] = Field(
+        None,
+        description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
+    )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -7774,6 +7844,10 @@ class DiffusionStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,
@@ -8868,6 +8942,18 @@ class VideoJobDeleteResponse(BaseModel):
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
@@ -9619,6 +9705,7 @@ class ConnectedVideoModelsResponse(BaseModel):
 class VideoFileSettings(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     source: Optional[Literal["unsloth", "comfyui"]] = None
+    notes: List[str] = Field(default_factory = list)
 
 
 class VideoLoadProgressResponse(BaseModel):
@@ -10004,6 +10091,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,

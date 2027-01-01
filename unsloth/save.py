@@ -1708,6 +1708,45 @@ def _has_expert_lora(model):
     return False
 
 
+def _outside_the_text_decoder(model):
+    """Whether a layer is of a vision / audio tower, asked of the model: Granite Speech calls its one `encoder`."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    text = []
+    try:
+        # A tower is a sub-config besides text_config (Gemma 4's assistant has none); T5's encoder is text.
+        config, text_config = base.config, base.config.get_text_config()
+        has_tower = text_config is not config and any(
+            hasattr(part, "model_type") and part is not text_config
+            for part in vars(config).values()
+        )
+        if has_tower and not getattr(config, "is_encoder_decoder", False):
+            names = {id(module): name for name, module in base.named_modules()}
+            decoder = names.get(id(base.get_decoder()))
+            table, head = (
+                names.get(id(base.get_input_embeddings())),
+                names.get(id(base.get_output_embeddings())),
+            )
+            if not decoder and table:
+                # Transformers 4 answers with the whole model here: take what holds both the token table and the head.
+                parts = [name.split(".")[:-1] for name in (table, head) if name]
+                decoder = head = ".".join(os.path.commonprefix(parts))
+            if decoder:
+                text = [decoder, head or decoder]
+    except Exception:
+        pass
+
+    def outside(name):
+        name = name.removeprefix("base_model.model.")
+        if text and not any(name == part or name.startswith(part + ".") for part in text):
+            return True
+        return bool(
+            re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+            and not re.search(r"language_model|text_model", name)
+        )
+
+    return outside
+
+
 def _trains_only_projector_parts(model):
     """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
     if not isinstance(model, PeftModel) or any(
@@ -1725,11 +1764,7 @@ def _trains_only_projector_parts(model):
             )
         )
     ]
-    return bool(trained) and all(
-        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
-        and not re.search(r"language_model|text_model", name)
-        for name in trained
-    )
+    return bool(trained) and all(map(_outside_the_text_decoder(model), trained))
 
 
 def _gpt_oss_mxfp4_method(
@@ -5212,29 +5247,54 @@ def _push_lfm3_audio_release_config(
     return True
 
 
-def _stamp_saved_config_float32(save_directory):
-    # The saved config names the model's 16-bit dtype, so dtype = "auto" would cast float32 tensors down on load.
+def _stamp_saved_config_dtype(save_directory, dtype):
+    # Make the config name the cast dtype, so dtype = "auto" loads the cast tensors in it.
     path = os.path.join(save_directory, "config.json")
     if not os.path.exists(path):
         return
     with open(path, "r", encoding = "utf-8") as f:
         data = json.load(f)
+    dtype = str(dtype).removeprefix("torch.")
+    wrong = ("bfloat16", "float16") if dtype == "float32" else ("float32",)
+    changed = False
 
     def _walk(obj):
+        nonlocal changed
         if isinstance(obj, dict):
             for key in ("torch_dtype", "dtype"):
-                if obj.get(key) in ("bfloat16", "float16"):
-                    obj[key] = "float32"
-            for value in obj.values():
-                _walk(value)
+                if obj.get(key) in wrong:
+                    obj[key] = dtype
+                    changed = True
+            for key, value in obj.items():
+                if key not in ("quantization_config", "compression_config"):
+                    _walk(value)
         elif isinstance(obj, list):
             for value in obj:
                 _walk(value)
 
     _walk(data)
+    if not changed:
+        return
     with open(path, "w", encoding = "utf-8") as f:
         json.dump(data, f, indent = 2, sort_keys = True)
         f.write("\n")
+
+
+def _dtype_to_load_a_save_in(model, state_dict, dtype):
+    if dtype == torch.float16 and (
+        getattr(model, "_unsloth_forced_float32", False)
+        or getattr(model, "_unsloth_user_float32", False)
+    ):
+        return None  # it may overflow in float16
+    # Transformers keeps these in float32 itself; 4.57 reads only the outer model's lists.
+    names = set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if dtype == torch.float16:
+        names.update(getattr(model, "_keep_in_fp32_modules", None) or ())
+    kept = re.compile("|".join(rf"(^|\.){re.escape(n)}($|\.)" for n in sorted(names)) or "$^")
+    planned = _planned_save_dtypes(model, state_dict, dtype)
+    if all(written == dtype or kept.search(key) for key, written in planned.items()):
+        return dtype
+    return None
 
 
 def _preflight_merge_disk(
@@ -8857,6 +8917,13 @@ def _unsloth_save_lora_gguf(
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
+            outside = _outside_the_text_decoder(model)
+            env["UNSLOTH_LORA_GGUF_TOWERS"] = os.path.join(scratch_root, "towers.json")
+            with open(env["UNSLOTH_LORA_GGUF_TOWERS"], "w", encoding = "utf-8") as f:
+                names = [
+                    name.removeprefix("base_model.model.") for name, _ in model.named_modules()
+                ]
+                json.dump([name for name in names if name and outside(name)], f)
 
             print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
             output_tail = collections.deque(maxlen = 40)
@@ -10247,6 +10314,13 @@ def unsloth_generic_save(
                 if _model_dtype in (torch.float16, torch.bfloat16)
                 else (torch.bfloat16 if _device_supports_bf16() else torch.float16)
             )
+            _config_dtype = (
+                _target_dtype
+                if _requests_float32(dtype)
+                else None
+                if _model_dtype == _target_dtype
+                else _dtype_to_load_a_save_in(model, state_dict, _target_dtype)
+            )
             if (
                 os.environ.get("UNSLOTH_SAVE_EAGER_CAST", "0") != "1"
                 and (safe_serialization is not False or not _honours_safe_serialization(_real_save))
@@ -10300,8 +10374,8 @@ def unsloth_generic_save(
                 _restamp_index_total_size(save_directory, variant)
         _uncast_state_dict = None
         _release_layout_for_merged_save(model, save_directory, save_method)
-        if "16bit" in save_method and _requests_float32(dtype):
-            _stamp_saved_config_float32(save_directory)
+        if "16bit" in save_method and _config_dtype is not None:
+            _stamp_saved_config_dtype(save_directory, _config_dtype)
         if (
             _stitch_mtp_head(model, save_directory) is not None
             and _written_tensor_names is not None

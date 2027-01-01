@@ -223,8 +223,8 @@ def test_the_family_decides_the_conversion_too(tmp_path):
     tensors = {
         "single_transformer_blocks.0.attn.to_q.lora_A.weight": np.ones((1, 8), np.float32),
         "single_transformer_blocks.0.attn.to_q.lora_B.weight": np.ones((8, 1), np.float32),
-        f"{KEY}.lora_A.weight": np.ones((2, 8), np.float32),
-        f"{KEY}.lora_B.weight": np.ones((8, 2), np.float32),
+        "single_transformer_blocks.1.attn.to_k.lora_A.weight": np.ones((2, 8), np.float32),
+        "single_transformer_blocks.1.attn.to_k.lora_B.weight": np.ones((8, 2), np.float32),
     }
     _write_safetensors(path, tensors)
     lora = dl.ResolvedLora("o/a", "a", str(path), "safetensors", 1.0)

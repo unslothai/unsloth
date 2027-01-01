@@ -274,6 +274,12 @@ def host_with_enough_ram(monkeypatch):
     monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a, **_k: 1 << 20)
 
 
+@pytest.fixture(autouse = True)
+def _ample_cpu_host_ram(monkeypatch):
+    """Other test files import this fixture: importing it switches it on for the whole file."""
+    host_with_enough_ram(monkeypatch)
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     backend = _FakeBackend()
@@ -290,7 +296,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(
         devmod, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cpu")
     )
-    host_with_enough_ram(monkeypatch)
 
     monkeypatch.setattr(gallery_module, "gallery_dir", lambda: tmp_path)
 
@@ -1378,7 +1383,7 @@ def test_video_download_plan_of_a_gated_repo_uses_a_managed_accounts_token(clien
     )
     hf_tokens.reset_repo_access_cache()
     monkeypatch.setattr(
-        video_module.get_video_backend(),
+        _shared_setup_2(monkeypatch),
         "download_plan",
         lambda *a, **k: {"entries": [], "total_bytes": 0},
         raising = False,
@@ -1785,6 +1790,42 @@ def test_video_download_plan_forwards_the_h3_partition(client, monkeypatch):
 
     assert resp.status_code == 200, resp.json()
     assert seen["h3_task"] == "ref2va"
+
+
+def test_video_download_plan_reads_a_local_folder_off_the_event_loop(client, monkeypatch):
+    import asyncio
+    from core.inference import diffusion_own_weights
+
+    on_loop: list = []
+
+    def _keeps(*_args, **_kwargs):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return False
+
+    monkeypatch.setattr(diffusion_own_weights, "keeps_own_weights", _keeps)
+    monkeypatch.setattr(
+        _shared_setup_2(monkeypatch),
+        "download_plan",
+        lambda *_a, **_k: {"entries": [], "total_bytes": 0},
+        raising = False,
+    )
+    monkeypatch.setattr(
+        video_module, "assert_video_precision_available", lambda fam, **kw: None, raising = False
+    )
+    resp = client.post(
+        "/api/inference/video/download-plan",
+        json = {
+            "model_path": "MiniMaxAI/MiniMax-H3",
+            "model_kind": "pipeline",
+            "family_override": "minimax-h3",
+        },
+    )
+    assert resp.status_code == 200, resp.json()
+    assert on_loop and not any(on_loop)
 
 
 def test_video_download_plan_judges_a_quantized_reference_pick_per_partition(client, monkeypatch):

@@ -245,7 +245,7 @@ class StoredComponent:
     name: str
     mib: int
     dtype: str
-    # Stored MiB of _keep_in_fp32_modules tensors, converted to fp32 on the host even on the route.
+    # Stored MiB of _keep_in_fp32_modules tensors.
     kept_fp32_mib: int = 0
     library: str = ""
     # largest embedding (text encoders), converted on the host
@@ -578,11 +578,11 @@ def decide_small_host(
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
-    # Encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32.
+    # Encoders stay memory-mapped, T5's fp32 layers too, except a token embedding widened to float32.
     route = sum(
         c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
-        else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
+        else _widened_embed_mib(c, compute)
         if n.startswith("text_encoder")
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES
@@ -1193,7 +1193,6 @@ def prepare_streamed_encoder_(
     compute_dtype: Any,
     keep_mapping: bool = True,
     stored_dtype: Any = None,
-    map_kept: bool = False,
 ) -> int:
     """The first float parameter's owner converts now: ``module.dtype`` sets the prompt-embedding dtype."""
     import torch
@@ -1257,8 +1256,7 @@ def prepare_streamed_encoder_(
         for mname, sub in module.named_modules():
             want = _want(mname)
             if (
-                map_kept
-                and keep_mapping
+                keep_mapping
                 and type(sub) is torch.nn.Linear
                 and _kept(mname)
                 and mname != first_owner
@@ -1498,7 +1496,8 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
             fresh = torch.empty_like(t, memory_format = torch.contiguous_format)
             fresh.copy_(t)
             if kind == "p":
-                getattr(sub, name).data = fresh
+                # not getattr: a float32 layer kept in its file shows a float32 stand-in there
+                sub._parameters[name].data = fresh
             else:
                 sub._buffers[name] = fresh
             copied += int(t.numel()) * int(t.element_size())

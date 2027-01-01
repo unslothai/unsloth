@@ -5659,6 +5659,11 @@ def _ensure_chat_attachment_inventory_current(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _flush_shown_text(messages: Iterable[dict]) -> None:
+    from storage.chat_generation_runs_db import flush_shown_text
+    flush_shown_text(messages)
+
+
 def upsert_chat_message(
     message: dict,
     *,
@@ -5667,6 +5672,7 @@ def upsert_chat_message(
     expected_research_run_id: str | None = None,
     expected_research_attempt: int | None = None,
 ) -> dict | None:
+    _flush_shown_text([message])
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5932,6 +5938,7 @@ def sync_chat_messages(
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
     """The thread's rows after the write, or None with return_rows=False (skips re-reading them)."""
+    _flush_shown_text(messages)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")

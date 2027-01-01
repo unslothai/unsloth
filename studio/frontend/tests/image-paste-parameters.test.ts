@@ -361,7 +361,7 @@ test("LoRAs past the request's adapter limit are named as not applied", () => {
   );
   assert.deepEqual(lorasOverLimit({ prompt: "p" }), []);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /const settings = recipeSettings\(merged, \{ width, height, steps, guidance \}\);/);
+  assert.match(page, /recipeSettings\(merged, \{ width, height, steps, guidance \}\),/);
   assert.match(
     page,
     /\.\.\.lorasOverLimit\(merged\)\.map\(\(id\) => `LoRA \$\{id\} \(over the \$\{MAX_LORAS\} adapter limit\)`\),/,

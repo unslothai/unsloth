@@ -3341,6 +3341,67 @@ def test_base_download_files_ltx23_keeps_only_shared_components():
     )
 
 
+@pytest.mark.parametrize("kind", ["pipeline", "gguf"])
+@pytest.mark.parametrize("network", ["offline", "lost"])
+def test_ltx2_leaves_out_the_upsampler_and_still_loads_without_the_hub(
+    tmp_path, monkeypatch, kind, network
+):
+    import huggingface_hub
+    from core.inference import diffusion
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.media_locality import _pipeline_components_present
+
+    index = {
+        "_class_name": "LTX2Pipeline",
+        "transformer": ["diffusers", "LTX2VideoTransformer3DModel"],
+        "vae": ["diffusers", "AutoencoderKLLTX2Video"],
+        "connectors": ["ltx2", "LTX2TextConnectors"],
+        "vocoder": ["ltx2", "LTX2Vocoder"],
+    }
+    names = [f"{part}/config.json" for part in index if part != "_class_name"]
+    names += [n.replace("config.json", "diffusion_pytorch_model.safetensors") for n in names]
+    unused = [
+        "latent_upsampler/config.json",
+        "latent_upsampler/diffusion_pytorch_model.safetensors",
+    ]
+    info = types.SimpleNamespace(
+        siblings = [_sibling(n, 1) for n in ("model_index.json", *names, *unused)]
+    )
+    planned = [n for n, _ in VideoBackend._base_download_files(info, kind)]
+    weights = {"transformer/diffusion_pytorch_model.safetensors"} if kind == "gguf" else set()
+    assert set(planned) == {"model_index.json", *names} - weights
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    repo = prefer_ungated_mirror("Lightricks/LTX-2", None)
+    folder = tmp_path / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / ("a" * 40)
+    for name in planned:
+        (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+        (snapshot / name).write_text(json.dumps(index if name == "model_index.json" else {}))
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text("a" * 40)
+
+    def _no_route(*_args, **_kwargs):
+        raise ConnectionError("no route to the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_route)
+
+    def _found():
+        return VideoBackend()._predownload_base(
+            "Lightricks/LTX-2", None, kind, local_files_only = network == "offline"
+        )
+
+    assert _found() == str(snapshot)
+    assert _pipeline_components_present(snapshot) == (kind == "pipeline")
+    for part in ("connectors", "vocoder"):
+        weights = snapshot / part / "diffusion_pytorch_model.safetensors"
+        weights.rename(tmp_path / "held")
+        assert _found() is None
+        assert not _pipeline_components_present(snapshot)
+        (tmp_path / "held").rename(weights)
+
+
 def test_hv15_720p_repo_gets_720p_family_defaults():
     from core.inference.video_families import detect_video_family
 
