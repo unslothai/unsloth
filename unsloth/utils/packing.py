@@ -930,13 +930,18 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
 
 @contextlib.contextmanager
 def hooks_that_step_wait(params):
-    """In a check's backward, layerwise and in-backward optimizers' step hooks only free the gradient."""
+    """Step hooks only free gradients; armed in-backward optimizers do not count the forward."""
 
     def free(p):
         p.grad = None
 
+    params = list(params)
+    active = getattr(sys.modules.get("unsloth.optimizers.auto_fit"), "_ACTIVE", {})
+    armed = {id(opt): opt for opt in (active.get(id(p)) for p in params) if opt and opt._armed}
     waiting, handles = [], []
     try:
+        for opt in armed.values():
+            opt._armed = False
         for p in params:
             for name, stand_in in (
                 ("_post_accumulate_grad_hooks", free),
@@ -951,6 +956,8 @@ def hooks_that_step_wait(params):
                             handles.append(p.register_post_accumulate_grad_hook(free))
         yield
     finally:
+        for opt in armed.values():
+            opt._armed = True
         for handle in handles:
             handle.remove()
         for hooks, key, hook in waiting:
@@ -987,7 +994,11 @@ def packed_texts_stay_apart(
     devices = [device] if device.type == "cuda" else []
     handle = model.get_input_embeddings().register_forward_hook(start_here)
     try:
-        with torch.random.fork_rng(devices = devices), torch.enable_grad():
+        with (
+            torch.random.fork_rng(devices = devices),
+            torch.enable_grad(),
+            hooks_that_step_wait(p for p, _ in trained),
+        ):
             with autocast if autocast is not None else contextlib.nullcontext():
                 states = model(
                     input_ids = input_ids,
@@ -997,8 +1008,7 @@ def packed_texts_stay_apart(
                 ).logits[0]
             generator = torch.Generator(device = states.device).manual_seed(3407)
             direction = torch.randn(states.shape[-1], device = states.device, generator = generator)
-            with hooks_that_step_wait(p for p, _ in trained):
-                (states.float() @ direction)[scored[text]].sum().backward()
+            (states.float() @ direction)[scored[text]].sum().backward()
             grad = embedded[0].grad
         if grad is None or not bool(grad.isfinite().all()):
             return False
