@@ -54,7 +54,30 @@ def test_the_last_save_is_the_one_that_loads(tmp_path, monkeypatch, first, secon
     assert all((parameter == 0.5).all() for parameter in loaded.parameters())
 
 
-def test_a_failed_save_removes_nothing(tmp_path):
+def test_a_file_of_the_user_is_moved_and_not_deleted(tmp_path, capsys):
+    for run in ("weights_before_this_save", "weights_before_this_save_2"):
+        (tmp_path / "model.safetensors").write_bytes(b"the user's")
+        save.unsloth_generic_save(
+            _model(0.5), None, str(tmp_path), save_method = "merged_16bit", **SEVERAL
+        )
+        assert not (tmp_path / "model.safetensors").exists()
+        assert (tmp_path / run / "model.safetensors").read_bytes() == b"the user's"
+        assert str(tmp_path / run) in capsys.readouterr().out
+
+
+def test_a_file_that_cannot_be_moved_is_named(tmp_path, monkeypatch, caplog):
+    def refuse(*args):
+        raise PermissionError("in use")
+
+    (tmp_path / "model.safetensors").write_bytes(b"old")
+    monkeypatch.setattr(save.os, "replace", refuse)
+    with caplog.at_level("WARNING"), save._replaces_the_other_layout(str(tmp_path)):
+        (tmp_path / "model.safetensors.index.json").write_text("{}")
+    assert (tmp_path / "model.safetensors").exists()
+    assert str(tmp_path / "model.safetensors") in caplog.text
+
+
+def test_a_failed_save_moves_nothing(tmp_path):
     (tmp_path / "model.safetensors").write_bytes(b"old")
     with pytest.raises(OSError):
         with save._replaces_the_other_layout(str(tmp_path)):

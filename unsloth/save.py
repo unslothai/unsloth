@@ -10020,30 +10020,45 @@ def _restamp_index_total_size(save_directory, variant = None):
 
 @contextmanager
 def _replaces_the_other_layout(save_directory, variant = None):
-    """One file and several files are read through different names, and a loader takes the single file first. What an
-    earlier save left under the other name would be loaded instead of this save, so it goes when this save is written."""
-    infix = f".{variant}" if variant else ""
-    single = os.path.join(save_directory, f"model{infix}.safetensors")
-    index = os.path.join(save_directory, f"model.safetensors.index{infix}.json")
+    """One file and several files are read through different names, and a loader takes the single file first. What lies
+    under the other name would be loaded instead of this save, so it is moved aside, never deleted: it can be the user's."""
+    directory, infix = os.fspath(save_directory), f".{variant}" if variant else ""
+    single, index = f"model{infix}.safetensors", f"model.safetensors.index{infix}.json"
 
-    def stamp(path):
-        try:
-            stat = os.stat(path)
-        except OSError:
-            return None
-        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+    def stamps():
+        found = {}
+        for name in (single, index):
+            try:
+                stat = os.stat(os.path.join(directory, name))
+            except OSError:
+                continue
+            found[name] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        return found
 
-    before = {path: stamp(path) for path in (single, index)}
+    before = stamps()
     yield
-    after = {path: stamp(path) for path in (single, index)}
-    written = [path for path in before if after[path] not in (None, before[path])]
-    if len(written) == 1:
-        other = index if written[0] == single else single
-        if after[other] is not None:
-            os.remove(other)
-            print(
-                f"Unsloth: Removed {os.path.basename(other)}, which an earlier save left in {save_directory}."
-            )
+    after = stamps()
+    written = [name for name in after if after[name] != before.get(name)]
+    if len(written) != 1 or len(after) != 2:
+        return
+    other = index if written[0] == single else single
+    target, suffix = os.path.join(directory, "weights_before_this_save"), 1
+    while os.path.lexists(target):
+        suffix += 1
+        target = os.path.join(directory, f"weights_before_this_save_{suffix}")
+    try:
+        os.makedirs(target)
+        os.replace(os.path.join(directory, other), os.path.join(target, other))
+    except OSError as error:
+        logger.warning(
+            f"Unsloth: {os.path.join(directory, other)} from before this save could not be moved ({error}). Delete "
+            "it, or Transformers may load it instead of this save."
+        )
+        return
+    print(
+        f"Unsloth: {directory} held {other} from before this save, which a loader could take instead of it. Moved it "
+        f"to {target}. Delete that folder if you do not need it."
+    )
 
 
 @contextmanager
