@@ -59,7 +59,7 @@ async function readSttStatus(
   signal?: AbortSignal,
 ): Promise<SttStatusResponse | null> {
   const response = await authFetch(
-    "/api/inference/audio/stt/status?check_transformers=false",
+    "/api/inference/audio/stt/status?check_transformers=false&resident_only=true",
     { signal },
   );
   if (!response.ok) return null;
