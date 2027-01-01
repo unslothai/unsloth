@@ -13,6 +13,7 @@ RTX_6000 = {"cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"), "total_mib":
 CARDS = {
     "5090": {**RTX_5090, "free_mib": 31800},
     "5090edge": {**RTX_5090, "free_mib": 29850},  # 134,400 tokens: stops at 131,072, same launch
+    "5090pad": {**RTX_5090, "free_mib": 27400},  # 303,360 tokens: stays above 300,000, same kernels
     "4090": {**RTX_4090, "free_mib": 24000},
     "5090desk": {**RTX_5090, "free_mib": 28700},  # q8_0 there, 575 MiB stay free
     "6000": {**RTX_6000, "free_mib": 48500},  # 3% of 48 GB is more than the room
@@ -25,6 +26,7 @@ CASES = {
     ("cuda-linux", "q4kxl", "v32", "5090edge"): 13,
     ("cuda-win", "q4kxl", "v32", "5090edge"): 6,
     ("cuda-linux", "iq3xxs", "v32", "5090"): 28,
+    ("cuda-linux", "iq3xxs", "v32", "5090pad"): 13,
     ("cuda-linux", "iq3xxs", "v24", "4090"): 28,
     ("cuda-win", "iq3xxs", "v24", "4090"): 22,
     ("cuda-linux", "q4kxl", "v32", "5090desk"): 0,
@@ -32,11 +34,11 @@ CASES = {
     ("cuda-linux", "q4kxl", "v48", "6000"): 0,
 }
 
-# Without pictures Auto keeps its context.
+# Without pictures only 24 GB on Linux had less than 256 MiB left.
 NO_PICTURES = {
     ("cuda-linux", "q4kxl", "v32", "5090"): 0,
     ("cuda-win", "q4kxl", "v32", "5090"): 0,
-    ("cuda-linux", "iq3xxs", "v24", "4090"): 0,
+    ("cuda-linux", "iq3xxs", "v24", "4090"): 10,
     ("cuda-win", "iq3xxs", "v24", "4090"): 0,
 }
 
@@ -63,12 +65,14 @@ def test_qwen4_whole_on_the_card_leaves_room_for_other_programs(tmp_path):
         tmp_path, [(ids, {}, {"LAUNCH_PLAN_RELEASE": "1"})], {**H.PROFILES, **arms}
     )[0]
     argv = {i: plans[i][0]["argv"] for i in ids}
+    env = {i: {**plans[i][0]["env_added"], SWITCH: ""} for i in ids}
     cases = [(*k, "", steps) for k, steps in CASES.items()]
     cases += [(*k, "_text", steps) for k, steps in NO_PICTURES.items()]
     for g, m, v, c, kind, steps in cases:
         new, off = (argv[CELL(g, m, v, c + kind + tail)] for tail in ("", "_off"))
         ctx = int(H.flag(off, "-c")) - steps * 256
         assert int(H.flag(new, "-c")) == ctx, (g, m, c, H.flag(off, "-c"))
+        assert env[CELL(g, m, v, c + kind)] == env[CELL(g, m, v, c + kind + "_off")], (g, m, c)
         # Nothing else of the launch moves; the room for saved chats follows the context.
         moves = ("-c", "--cache-ram")
         new, off = (
@@ -85,10 +89,12 @@ def test_qwen4_whole_on_the_card_leaves_room_for_other_programs(tmp_path):
 def test_a_second_card_does_not_cost_the_launch_of_the_best_one(tmp_path):
     """Studio plans for both cards and for the best one, which the room makes shorter."""
     pairs = ("rtx4090+gtx1660", "rtx4090+rtx3090")
-    ids = [CELL("cuda-linux", "iq3xxs", "v24", p) for p in pairs]
+    profiles = dict(H.PROFILES)
+    profiles.update((p + "_text", {**H.PROFILES[p], "disable_vision": True}) for p in pairs)
+    ids = [CELL("cuda-linux", "iq3xxs", "v24", p + kind) for p in pairs for kind in ("", "_text")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     runs = [(ids, {SWITCH: value}, release) for value in ("1", "0")]
-    on, off = H.plan_variants(tmp_path, runs, H.PROFILES)
+    on, off = H.plan_variants(tmp_path, runs, profiles)
     for i in ids:
         new, old = on[i][0], off[i][0]
         assert int(H.flag(new["argv"], "-c")) < int(H.flag(old["argv"], "-c")), i
