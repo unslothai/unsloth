@@ -531,7 +531,9 @@ def test_qwen_gguf_requested_dimensions(qwen_gguf_proxy, encoding_format, dimens
         np.testing.assert_allclose(result, expected / np.linalg.norm(expected))
 
 
-@pytest.mark.parametrize("stored_in", ["repo", "shared", "outside", "loose", "other cache"])
+@pytest.mark.parametrize(
+    "stored_in", ["repo", "shared", "moved", "outside", "loose", "other cache"]
+)
 def test_qwen_gguf_loaded_from_cache_supports_shortening(
     qwen_gguf_proxy, studio_embedder, tmp_path, stored_in
 ):
@@ -549,10 +551,15 @@ def test_qwen_gguf_loaded_from_cache_supports_shortening(
         digest = "7e" * 32
         stored = {
             "shared": cache / "blobs" / "7e" / digest,
+            "moved": cache / "blobs" / "7e" / digest,
             "outside": tmp_path / "another-model.gguf",
             "loose": cache / "another-model.gguf",
             "other cache": tmp_path / "hub2" / "blobs" / "7e" / digest,
         }[stored_in]
+        if stored_in == "moved":
+            # The user keeps the shared folder on another disk.
+            (tmp_path / "disk").mkdir()
+            (cache / "blobs").symlink_to(tmp_path / "disk", target_is_directory = True)
         stored.parent.mkdir(parents = True, exist_ok = True)
         stored.touch()
         blob.symlink_to(stored)
@@ -565,7 +572,7 @@ def test_qwen_gguf_loaded_from_cache_supports_shortening(
     backend.hf_repo = None
     backend.model_identifier = backend.gguf_path = str(snapshot)
 
-    if stored_in not in ("repo", "shared"):
+    if stored_in not in ("repo", "shared", "moved"):
         # Nothing shows that this file is the Qwen model.
         assert _http_error({"input": "alpha", "dimensions": 128}).status_code == 400
         return

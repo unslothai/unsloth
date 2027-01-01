@@ -374,7 +374,7 @@ _CACHE_REPO_TYPES = ("model", "dataset", "space")
 
 
 def _links_to_file(path: Path) -> list[Path]:
-    """Every symlink from path to its file, the closest to the file first."""
+    """The file links that lead from path to its file, the closest to the file first."""
     links: list[Path] = []
     hop = path
     while len(links) < 40 and hop.name not in ("", ".."):
@@ -386,13 +386,25 @@ def _links_to_file(path: Path) -> list[Path]:
     return links[::-1]
 
 
+def _repo_blobs_of_stored_file(file: Path) -> list[Path]:
+    """Hub >= 1.32 lists the repo blobs that <cache>/blobs/<xx>/<hash> was stored for in <hash>.refs."""
+    store = file.parent.parent
+    if store.name.lower() != "blobs":
+        return []
+    try:
+        lines = file.with_name(f"{file.name}.refs").read_text(encoding = "utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return []
+    return [store.parent / line for line in lines]
+
+
 def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     """None means not the operator's cache (fail-open); candidates walk outward, not deepest-first."""
     try:
         given = Path(path).expanduser()
         resolved = given.resolve(strict = True)
-        # Hub >= 1.32 keeps files in <cache>/blobs, so only the links to them name the repo.
-        locations = (resolved, *_links_to_file(given))
+        # Hub >= 1.32 keeps files in <cache>/blobs: the links to one name its repo, else its .refs.
+        locations = (resolved, *_links_to_file(given), *_repo_blobs_of_stored_file(resolved))
     except (OSError, RuntimeError, ValueError):
         return None
     scan_errors: list = []
@@ -429,13 +441,11 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
 def _is_shared_blob_of_same_cache(path: Path, file: Path) -> bool:
     """Hub >= 1.32: <cache>/models--org--repo/blobs/<etag> links to <cache>/blobs/<xx>/<hash>."""
     links = _links_to_file(path)
-    store = file.parent.parent
     return (
         bool(links)
-        and store.name == "blobs"
         and re.fullmatch(r"[0-9a-f]{64}", file.name) is not None
         and file.parent.name == file.name[:2]
-        and same_existing_path(links[0].parent.parent.parent, store.parent)
+        and same_existing_path(links[0].parent.parent.parent / "blobs", file.parent.parent)
     )
 
 
@@ -447,9 +457,7 @@ def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optio
     try:
         given = Path(path).expanduser()
         file = given.resolve(strict = True)
-        if cached_repo_ref_for_path(file) is None and not _is_shared_blob_of_same_cache(
-            given, file
-        ):
+        if cached_repo_ref_for_path(file) != ref and not _is_shared_blob_of_same_cache(given, file):
             return None
     except (OSError, RuntimeError, ValueError):
         return None

@@ -1174,7 +1174,7 @@ def _reject_untrainable_model_request(
         from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
         # Any repo type counts: dataset or space snapshots can hold config.json plus weights.
-        # Not the resolved path: a file in the cache's shared blobs folder no longer names its repo.
+        # Not the resolved path: several repos can share a file in the cache's blobs folder.
         cached_ref = cached_repo_ref_for_path(given_path)
         if cached_ref is not None and cached_read_refused(
             hf_token,
