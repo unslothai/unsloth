@@ -22451,7 +22451,9 @@ def _inkling2_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     groups = _inkling2_reads_in_groups(cmd, env) or (
         _moe_switch("UNSLOTH_MOE_PROMPT_ONE_PASS") == "on" and _inkling2_prompt_groups(cmd, env)
     )
-    return sys.platform.startswith("linux") and not groups and _kv_lend_carry_launch(cmd, env)
+    # Not measured on Windows and WSL2.
+    linux = sys.platform.startswith("linux") and not _is_wsl()
+    return linux and not groups and _kv_lend_carry_launch(cmd, env)
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
