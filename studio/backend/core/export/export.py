@@ -1599,7 +1599,7 @@ class ExportBackend:
                 base_model = None
 
             from utils.audio_tokens import (
-                _reset_english_only_whisper_prefix,
+                keep_or_default_whisper_prefix,
                 whisper_tokenizer_folder,
             )
 
@@ -1787,8 +1787,6 @@ class ExportBackend:
                         dtype = None,
                         load_in_4bit = False,
                         auto_model = WhisperForConditionalGeneration,
-                        whisper_language = "English",
-                        whisper_task = "transcribe",
                         trust_remote_code = trust_remote_code,
                         token = token,
                         local_files_only = local_files_only,
@@ -1796,7 +1794,7 @@ class ExportBackend:
                         **_device_map_kw,
                         **_offload_kw,
                     )
-                _reset_english_only_whisper_prefix(tokenizer)
+                keep_or_default_whisper_prefix(tokenizer)
 
             elif self._audio_type == "snac":
                 logger.info("Loading as SNAC (Orpheus) audio model...")

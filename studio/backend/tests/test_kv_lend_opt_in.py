@@ -576,7 +576,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
     assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
-    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "40960"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
     assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
