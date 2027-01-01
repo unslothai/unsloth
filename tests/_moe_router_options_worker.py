@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
+sys.path[:0] = [
+    str(Path(__file__).resolve().parent / name) for name in ("version_compat", "_shared")
+]
+from real_accelerator import has_real_cuda
+
+has_real_cuda()  # keeps the answer from before the spoof
 import test_trl_fake_train_cpu as fake
 
 fake._fake_cpu_gpu(pytest.MonkeyPatch())
@@ -69,7 +74,7 @@ for name in ("qwen3_moe", "qwen3_5_moe"):
         except TypeError as error:
             result[f"{name}-{coef}"] = str(error)
         except RuntimeError as error:
-            if "Triton Error" not in str(error) or torch.cuda.is_available():
+            if "Triton Error" not in str(error) or has_real_cuda():
                 raise
             result[f"{name}-{coef}"] = "no card: this transformers runs the model's Triton kernel"
 result["refused"] = refused()
