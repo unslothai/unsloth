@@ -1746,3 +1746,75 @@ def test_two_graph_exports_do_not_share_a_theme():
         ]
         assert all(r.result().startswith(b"\x89PNG") for r in renders)
     assert seen == {"ggplot": "#E5E5E5", "classic": "w"}
+
+
+def test_delete_eval_retains_history_for_retry_after_output_failure(monkeypatch, tmp_path):
+    import asyncio
+    import shutil
+
+    from fastapi import HTTPException
+    from storage import studio_db
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    results = folder / "results.json"
+    results.write_text('{"samples": []}', encoding = "utf-8")
+    deleted = []
+    monkeypatch.setattr(studio_db, "get_benchmark_run", lambda run_id: {"output_path": str(folder)})
+    monkeypatch.setattr(studio_db, "delete_benchmark_run", deleted.append)
+
+    def locked(path):
+        assert path == str(folder)
+        raise PermissionError("file in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", locked)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(benchmark_routes.delete_benchmark_run("run"))
+        assert exc.value.status_code == 500
+        assert deleted == []
+        assert results.exists()
+
+    response = asyncio.run(benchmark_routes.delete_benchmark_run("run"))
+    assert response.success
+    assert deleted == ["run"]
+    assert not folder.exists()
+
+
+def test_delete_eval_with_already_removed_output(monkeypatch, tmp_path):
+    import asyncio
+
+    from storage import studio_db
+
+    deleted = []
+    monkeypatch.setattr(
+        studio_db, "get_benchmark_run", lambda run_id: {"output_path": str(tmp_path / "missing")}
+    )
+    monkeypatch.setattr(studio_db, "delete_benchmark_run", deleted.append)
+    response = asyncio.run(benchmark_routes.delete_benchmark_run("run"))
+    assert response.success
+    assert deleted == ["run"]
+
+
+def test_task_cache_retries_after_discovery_failure(monkeypatch):
+    import asyncio
+
+    attempts = 0
+
+    def get_manager():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("task index temporarily unavailable")
+        return SimpleNamespace(all_tasks = ["extra_task", "tag"], all_tags = ["tag"])
+
+    monkeypatch.setattr(benchmark_routes, "_lm_eval_available", True)
+    monkeypatch.setattr(benchmark_routes, "_get_task_manager", get_manager)
+    monkeypatch.setattr(benchmark_routes, "_task_cache", None)
+    first = asyncio.run(benchmark_routes.list_benchmark_tasks())
+    assert [t.id for t in first.tasks] == [t.id for t in benchmark_routes._CURATED_TASKS]
+    second = asyncio.run(benchmark_routes.list_benchmark_tasks())
+    assert "extra_task" in [t.id for t in second.tasks]
+    assert benchmark_routes._is_registered_task("extra_task")
+    assert not benchmark_routes._is_registered_task("tag")
+    assert attempts == 2

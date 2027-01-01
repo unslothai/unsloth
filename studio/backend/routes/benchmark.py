@@ -158,18 +158,14 @@ _task_cache_lock = threading.Lock()
 
 def _build_task_cache() -> list[BenchmarkTaskInfo]:
     curated_map = {t.id: t for t in _CURATED_TASKS}
-    try:
-        if _lm_eval_available:
-            manager = _get_task_manager()
-            # A tag only selects tasks and has no score of its own to store.
-            tags = set(manager.all_tags)
-            all_names = [n for n in manager.all_tasks if n not in tags]
-            logger.debug("Loaded %d tasks from lm_eval", len(all_names))
-        else:
-            logger.warning("lm_eval not available, using curated tasks only")
-            all_names = list(curated_map.keys())
-    except Exception as e:
-        logger.warning(f"Failed to load lm_eval tasks: {e}")
+    if _lm_eval_available:
+        manager = _get_task_manager()
+        # A tag only selects tasks and has no score of its own to store.
+        tags = set(manager.all_tags)
+        all_names = [n for n in manager.all_tasks if n not in tags]
+        logger.debug("Loaded %d tasks from lm_eval", len(all_names))
+    else:
+        logger.warning("lm_eval not available, using curated tasks only")
         all_names = list(curated_map.keys())
 
     seen: set[str] = set()
@@ -205,7 +201,8 @@ def _get_task_cache() -> list[BenchmarkTaskInfo]:
                 logger.debug("Task cache built: %d tasks", len(_task_cache))
             except Exception as e:
                 logger.error(f"Task cache build failed: {e}", exc_info = True)
-                _task_cache = [t for t in _CURATED_TASKS]
+                # Serve the fallback once, then let the next request retry discovery.
+                return list(_CURATED_TASKS)
         return _task_cache
 
 
@@ -890,11 +887,13 @@ async def delete_benchmark_run(run_id: str, current_subject: str = Depends(get_c
             raise HTTPException(status_code = 404, detail = "Benchmark run not found")
 
         output_path = run.get("output_path")
-        if output_path and os.path.isdir(output_path):
+        if output_path:
+            # Keep History retryable until the saved samples are gone.
             try:
                 shutil.rmtree(output_path)
-            except Exception as e:
-                logger.warning(f"Failed to delete output directory {output_path}: {e}")
+            except FileNotFoundError as exc:
+                if exc.filename != output_path:
+                    raise
 
         db_delete_run(run_id)
         return BenchmarkOperationResponse(
