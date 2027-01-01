@@ -1925,6 +1925,12 @@ def refuse_oversized_image(w: int, h: int, max_side: int, max_pixels: Optional[i
         raise ValueError(f"Image is too large ({w}x{h}); maximum is {max_pixels:,} source pixels.")
 
 
+def refuse_postscript(image: Any) -> None:
+    if image.format == "EPS":
+        # Pillow would run the program inside it through Ghostscript.
+        raise ValueError("EPS pictures are not supported. Send a PNG, JPEG or WebP.")
+
+
 def decode_b64_image_sized(
     data: str,
     *,
@@ -1950,6 +1956,7 @@ def decode_b64_image_sized(
         # Reject from the header before img.load() so a huge-dimension file cannot spike memory
         w, h = img.size
         refuse_oversized_image(w, h, max_side, max_pixels)
+        refuse_postscript(img)
         img.load()
         # Must stay below the size guard: the transpose reads the pixels.
         img = exif_upright(img)
@@ -6553,8 +6560,16 @@ def _first_decode_builds(state: Any) -> bool:
 
 def _first_picture_size(state: Any) -> int:
     """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
-    name = str(getattr(getattr(state, "family", None), "name", "") or "")
-    small = name.startswith("qwen-image-2.1") and getattr(state, "transformer_quant", None)
+    repo = getattr(state, "base_repo", None)
+    repo = getattr(state, "repo_id", None) if repo is None else repo
+    scheme = (_reported_transformer_quant(state) or "").lower().replace("-", "_")
+    picked = (getattr(state, "resolved", None) or {}).get("transformer_quant") or {}
+    small = (
+        "qwen-image-2.1" in model_identity(repo).lower()
+        and scheme in ("fp8", "fp8_dynamic", "int8", "nvfp4")
+        and (getattr(state, "picked_kind", None) or getattr(state, "kind", None)) != "gguf"
+        and picked.get("source") != "auto"
+    )
     return 512 if small else 1024
 
 
@@ -25968,7 +25983,7 @@ class DiffusionBackend:
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
-        side = _first_picture_size(state) if decodes else 1024
+        side = _first_picture_size(state)
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:

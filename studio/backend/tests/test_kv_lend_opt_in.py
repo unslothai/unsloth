@@ -532,6 +532,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
@@ -542,17 +543,22 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (17408, 22528)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
     flashnext = rows.pop(10)
     assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
     assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
     assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
     assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
-    rtx5090 = rows.pop(10)
-    assert rtx5090 == dataclasses.replace(
-        flashnext, free_mib = rtx5090.free_mib, cuda_sms = frozenset({120})
+    for _ in range(2):
+        rtx50 = rows.pop(10)
+        assert rtx50 == dataclasses.replace(
+            flashnext, free_mib = rtx50.free_mib, cuda_sms = frozenset({120})
+        )
+    nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
+    assert nemochonk_32gb == dataclasses.replace(
+        nemochonk_16gb, when = lc._nemochonk_lends_32gb, free_mib = (24576, 30720)
     )
-    nemochonk_16gb = rows.pop()
     assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
     assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
     assert nemochonk_16gb.when is lc._nemochonk_lends_16gb
