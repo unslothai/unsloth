@@ -1989,7 +1989,7 @@ const CSV_COLS: (keyof RunResult)[] = [
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return "";
   const s = String(v);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
 const CSV_SERVED_COLS = [

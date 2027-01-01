@@ -1368,3 +1368,9 @@ test("a row that sits in RAM on purpose isn't said to have spilled out of VRAM",
   for (const load of [manual(999), {}])
     assert.match(tooSlowReason(1.8, load), /usually means it spilled out of VRAM/);
 });
+
+test("CSV quotes a saved field with a bare carriage return", () => {
+  const row = { ...result(MTP3.label, 1, 35), tools: "first\rsecond" };
+  const csv = toCsv({ results: [row], outcomes: [] } as unknown as BenchRun);
+  assert.ok(csv.includes(',"first\rsecond",'));
+});
