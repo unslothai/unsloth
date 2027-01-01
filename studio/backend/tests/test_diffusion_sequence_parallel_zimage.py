@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import contextlib
 import sys
 import threading
 
@@ -426,3 +427,23 @@ def test_a_replica_build_oom_keeps_one_card():
     assert torch.equal(out, ref)
     assert router.stats["sequence_splits"] == 0 and router.replica is None
     assert "replica unavailable" in (router.disabled_reason or "")
+
+
+@pytest.mark.parametrize("split_first", [False, True])
+def test_a_split_does_not_compile_the_other_graphs_again(split_first):
+    from core.inference import diffusion_native_quant as nq
+
+    graphs = []
+
+    class Layer(torch.nn.Module):
+        def forward(self, x):
+            short = nq.short_token_half(x)
+            return x[:, :short] if short else x * 2
+
+    compiled = torch.compile(Layer(), backend = lambda gm, _x: graphs.append(1) or gm)
+    x = torch.ones(1, 16, 64)
+    for split in (split_first, not split_first, split_first):
+        with nq.token_halves() if split else contextlib.nullcontext():
+            nq.short_token_half(x)
+            compiled(x)
+    assert len(graphs) == 1

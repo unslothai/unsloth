@@ -52,8 +52,8 @@ def token_halves():
 def short_token_half(x: Any) -> int:
     """Tokens to pad a half run too short for the int8 GEMM but not its whole run; unpadded, the picture changes."""
     if (
-        getattr(_TOKEN_HALVES, "on", False)
-        and not _thread_compiling()
+        not _thread_compiling()  # first: a graph guarded on the flag would be compiled again after a split
+        and getattr(_TOKEN_HALVES, "on", False)
         and x.dim() == 3
         and x.shape[0] == 1
         and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
