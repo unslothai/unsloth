@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -357,11 +358,9 @@ def parse_schedule_text(
         minutes = _duration_minutes(relative.group(1))
         if minutes is None or minutes <= 0:
             raise ScheduleTextError(f"'{raw}' is not a delay like 'in 30m' or 'in 2 hours'")
-        target = datetime.fromtimestamp(now_ms / 1000 + minutes * 60, tz = timezone.utc).astimezone(
-            zone
-        )
-        if target.second or target.microsecond:
-            target = target.replace(second = 0, microsecond = 0) + timedelta(minutes = 1)
+        # Up to the next whole minute, in UTC: local arithmetic forgets which pass of a repeated hour it is in.
+        due = math.ceil((now_ms + minutes * 60_000) / 60_000)
+        target = datetime.fromtimestamp(due * 60, tz = timezone.utc).astimezone(zone)
         clock = target.strftime("%H:%M")
         if _local_ms(zone, target.date(), clock) != int(target.timestamp() * 1000):
             raise ScheduleTextError(
