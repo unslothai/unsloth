@@ -1328,11 +1328,19 @@ def test_both_wan_experts_get_the_sampler_on_the_command_line(served, monkeypatc
     assert names == ["unipc", "unipc"]
 
 
-def test_an_engine_without_unipc_keeps_euler(served, monkeypatch):
+@pytest.mark.parametrize("pick", [WAN5B, WAN_MOE])
+def test_an_engine_without_unipc_keeps_euler(served, monkeypatch, tmp_path, caplog, pick):
     _samplers(monkeypatch, "euler,lms", "euler,lms")
-    served.load(WAN5B)
-    # A clip restored on an older engine still renders.
-    assert _clip(served, sampler = "unipc")["sampler"] == "euler"
+    served.load(pick)
+    # A clip restored on an older engine still renders, and on its server.
+    clips = [_clip(served), _clip(served, sampler = "unipc")]
+    assert [c["sampler"] for c in clips] == ["euler", "euler"]
+    jobs = [job[1] for job in served.seen("job")]
+    assert len(jobs) == 2 and not (tmp_path / "argv.jsonl").exists()
+    for job in jobs:
+        for part in {"sample_params", "high_noise_sample_params"} & set(job):
+            assert job[part]["sample_method"] == "euler"
+    assert "unipc" not in caplog.text and "native_server_unsupported" not in caplog.text
     assert served.seen("job")[0][1]["sample_params"]["sample_method"] == "euler"
 
 
