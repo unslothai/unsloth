@@ -168,6 +168,7 @@ def predicted_engine(
     fam: Any,
     *,
     with_loras: bool = False,
+    engine: Optional[str] = None,
 ) -> str:
     from core.inference.diffusion import resolve_model_kind
     from core.inference.diffusion_engine_router import predict_engine
@@ -183,6 +184,7 @@ def predicted_engine(
         model_kind = kind,
         gguf_filename = pick.gguf_filename,
         **loras,
+        **({"engine": engine} if engine else {}),
         **({"outgrows_torch": True} if outgrows_torch else {}),
     )
 

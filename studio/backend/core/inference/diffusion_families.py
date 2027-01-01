@@ -3624,9 +3624,9 @@ def _checkpoint_tensor_names(path) -> Optional[list[str]]:
         if name.lower().endswith(".gguf"):
             from gguf import GGUFReader
             return [t.name for t in GGUFReader(name, "r").tensors]
-        from safetensors import safe_open
+        from .prequant_safetensors import open_tensors
 
-        with safe_open(name, "pt") as handle:
+        with open_tensors(name) as handle:
             return list(handle.keys())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return None
@@ -3644,8 +3644,8 @@ def _checkpoint_comfy_declared(path) -> bool:
     if not name.lower().endswith(".safetensors"):
         return False
     try:
-        from safetensors import safe_open
-        with safe_open(name, "pt") as handle:
+        from .prequant_safetensors import open_tensors
+        with open_tensors(name) as handle:
             return flux3_comfy_declared(list(handle.keys()), handle.metadata())
     except Exception:  # noqa: BLE001 -- fail open: the loader reports its own error
         return False

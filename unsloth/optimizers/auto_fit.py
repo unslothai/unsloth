@@ -281,6 +281,8 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.calibrate = True
         # "first" / "all": under FSDP2 accumulation, keep the first / every step's gradients until optimizer.step().
         self.defer = None
+        # Model calls without gradients are no use of the weights here; elsewhere GradCache repeats them with gradients.
+        self.generates = False
         self._measuring = False
         self._known_sq = None  # this step's exact squared norm, from a measuring pass
         self._prev_sq = {}  # id(param) -> its squared norm in the previous step
@@ -526,8 +528,20 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             if _compiling():
                 return
             opt = ref()
-            if opt is not None and opt._armed and not _in_backward_pass() and not _in_block_trial():
-                opt._calls[id(module)] = opt._calls.get(id(module), 0) + 1
+            if opt is None or not opt._armed or _in_backward_pass() or _in_block_trial():
+                return
+            if module is opt._root():
+                opt._no_grad = not torch.is_grad_enabled()
+            if opt.generates and (opt._no_grad or torch.is_inference_mode_enabled()):
+                return
+            opt._calls[id(module)] = opt._calls.get(id(module), 0) + 1
+
+        def leave(module, args, output):
+            if _compiling():
+                return
+            opt = ref()
+            if opt is not None:
+                opt._no_grad = False
 
         owners, within = {}, {}
 
@@ -546,6 +560,9 @@ class InBackwardOptimizer(torch.optim.Optimizer):
             return holds
 
         walk(model, ())
+        # Read grad mode at the root only: reentrant checkpointing runs blocks without gradients.
+        self._root, self._no_grad = weakref.ref(model), False
+        self._handles.append(model.register_forward_hook(leave, always_call = True))
         self._owners = {k: (tuple(v), tuple(within[k])) for k, v in owners.items()}
 
     def _reused(self, p):
@@ -1974,6 +1991,12 @@ _GENERATING = (
 )
 
 
+def _generates_in_step(trainer):
+    if hasattr(trainer, "_generate_and_score_completions"):
+        return True
+    return any(any(k in klass.__name__ for k in _GENERATING) for klass in type(trainer).__mro__)
+
+
 def _can_repeat_step(trainer):
     """False when the step generates its own inputs (GRPO / RLOO, online trainers): a repeat would differ."""
     try:
@@ -1983,9 +2006,7 @@ def _can_repeat_step(trainer):
     cls = type(trainer)
     if getattr(cls, "_prepare_inputs", None) is not getattr(Trainer, "_prepare_inputs", None):
         return False
-    if hasattr(trainer, "_generate_and_score_completions"):
-        return False
-    return not any(any(k in klass.__name__ for k in _GENERATING) for klass in cls.__mro__)
+    return not _generates_in_step(trainer)
 
 
 _BUFFER_COPY_BYTES = 256 << 20
@@ -2115,6 +2136,7 @@ def _arm_training_step(trainer, wrapper):
     wrapper_ref = weakref.ref(wrapper)
     trainer_ref = weakref.ref(trainer)
     repeatable = _can_repeat_step(trainer)
+    wrapper.generates = _generates_in_step(trainer)
     accumulates = (
         int(getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1) or 1) > 1
     )

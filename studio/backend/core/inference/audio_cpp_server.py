@@ -35,6 +35,7 @@ from utils.process_lifetime import (
     child_popen_kwargs,
     forget_pid,
     is_process_shutting_down,
+    spawn_on_lifetime_thread,
 )
 from utils.windows_power import full_speed_without_window
 
@@ -788,14 +789,16 @@ class AudioCppServer:
         reservation.close()
         try:
             with open(log_path, "wb") as log:
-                process = subprocess.Popen(
-                    command,
-                    stdout = log,
-                    stderr = subprocess.STDOUT,
-                    stdin = subprocess.DEVNULL,
-                    env = env,
-                    cwd = str(config_dir),
-                    **child_popen_kwargs(),
+                process = spawn_on_lifetime_thread(
+                    lambda: subprocess.Popen(
+                        command,
+                        stdout = log,
+                        stderr = subprocess.STDOUT,
+                        stdin = subprocess.DEVNULL,
+                        env = env,
+                        cwd = str(config_dir),
+                        **child_popen_kwargs(),
+                    )
                 )
         except OSError as exc:
             shutil.rmtree(config_dir, ignore_errors = True)
