@@ -541,8 +541,6 @@ function record(
 }
 
 test("the selection fallback hands the caret back to the field", async () => {
-  // On WebKit and Blink the caret goes with the selection, so the field stays active
-  // but swallows every keystroke.
   const fallback = FIND_DOM.slice(
     FIND_DOM.indexOf("export function selectRangeFallback"),
   );
@@ -1460,8 +1458,7 @@ test("dark mode sits above the cards it floats over", async () => {
 });
 
 test("the bar stays out of a backgrounded scope, and off the document origin", async () => {
-  // Read from the backdrop: Radix never sets aria-hidden on the searched region, which holds
-  // live regions (see find-backgrounded.ts).
+  // Radix never sets aria-hidden on the searched region.
   assert.match(FIND_BAR, /if \(isFindScopeBackgrounded\(\)\) return;/);
   const backgrounded = await readSrcAsync(
     "features/find-in-page/lib/find-backgrounded.ts",
@@ -1470,7 +1467,7 @@ test("the bar stays out of a backgrounded scope, and off the document origin", a
     assert.ok(backgrounded.includes(`"${slot}"`), `${slot} is not read as a modal`);
   }
   assert.match(backgrounded, /:not\(\[data-state="closed"\]\)/);
-  assert.ok(backgrounded.includes(`'[aria-modal="true"]'`));
+  assert.ok(backgrounded.includes(`'[aria-modal="true"]:not([data-find-host])'`));
   assert.ok(backgrounded.includes('"[data-blocking-screen]"'));
   assert.match(
     await readSrcAsync("features/tour/components/guided-tour.tsx"),
@@ -1954,21 +1951,49 @@ test("a long run of regional indicators keeps its parity", () => {
 });
 
 test("a capped search does not pay twice for the same segmentation", () => {
-  const body = "\uac00\ub098\ub2e4".repeat(20_000);
-  const index = buildTextIndex(el("DIV", [el("P", [text(body)])]));
-  const anchor = () => index.text.length - 10;
-  const first = Date.now();
-  assert.equal(
-    findMatches(index, "\uac00", MAX_MATCHES + 1, anchor).length,
-    MAX_MATCHES + 1,
+  const probe = `
+    let scans = 0;
+    let seeks = 0;
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
+    const Real = Intl.Segmenter;
+    Intl.Segmenter = class {
+      constructor(...args) { this.inner = new Real(...args); }
+      segment(input) {
+        const segments = this.inner.segment(input);
+        return {
+          containing: (at) => { seeks += 1; clock += 0.01; return segments.containing(at); },
+          [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
+        };
+      }
+    };
+    const { buildTextIndex, findMatches, MAX_MATCHES } = await import(${JSON.stringify(
+      new URL(
+        "../src/features/find-in-page/lib/find-text-index.ts",
+        import.meta.url,
+      ).href,
+    )});
+    const el = (tagName, childNodes) => ({
+      nodeType: 1, tagName, childNodes, getAttribute: () => null,
+    });
+    const body = "\uac00\ub098\ub2e4".repeat(20000);
+    const index = buildTextIndex(el("DIV", [el("P", [{ nodeType: 3, data: body }])]));
+    const search = () => findMatches(index, "\uac00", MAX_MATCHES + 1, () => index.text.length - 10);
+    const found = search().length;
+    if (found !== MAX_MATCHES + 1) throw new Error("expected a capped search, got " + found);
+    if (scans !== 1) throw new Error("expected one boundary scan, got " + scans);
+    const before = seeks;
+    search();
+    if (scans !== 1 || seeks !== before) {
+      throw new Error("the second search paid " + (scans - 1) + " scans and " + (seeks - before) + " seeks");
+    }
+  `;
+  const run = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--input-type=module", "--eval", probe],
+    { encoding: "utf8" },
   );
-  const cost = Date.now() - first;
-  const second = Date.now();
-  findMatches(index, "\uac00", MAX_MATCHES + 1, anchor);
-  assert.ok(
-    Date.now() - second <= cost + 50,
-    `second search took ${Date.now() - second}ms against ${cost}ms`,
-  );
+  assert.equal(run.status, 0, run.stderr);
 });
 
 test("a cluster is offered its longest spelling first", () => {
@@ -2032,14 +2057,17 @@ test("the time between two searches is not charged to either", () => {
 test("what a seek is allowed to cost is time, not a number of them", () => {
   const probe = `
     let seeks = 0;
+    let scans = 0;
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
     const Real = Intl.Segmenter;
     Intl.Segmenter = class {
       constructor(...args) { this.inner = new Real(...args); }
       segment(input) {
         const segments = this.inner.segment(input);
         return {
-          containing: (at) => { seeks += 1; return segments.containing(at); },
-          [Symbol.iterator]: () => segments[Symbol.iterator](),
+          containing: (at) => { seeks += 1; clock += 1; return segments.containing(at); },
+          [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
         };
       }
     };
@@ -2058,12 +2086,11 @@ test("what a seek is allowed to cost is time, not a number of them", () => {
     const nodes = [];
     for (let at = 0; at < 13; at += 1) nodes.push({ nodeType: 3, data: run });
     const index = buildTextIndex(el("DIV", [el("P", nodes)]));
-    const started = Date.now();
     // A pair that straddles two flags, so every candidate is rejected and every one asks.
     findMatches(index, flag(1) + flag(2), MAX_MATCHES);
-    const took = Date.now() - started;
-    // A count-based cap spends about 20,000 of these; a budget stops inside a few blocks of them.
-    if (seeks > 2000) throw new Error("seeks: " + seeks + " in " + took + "ms");
+    // One scan would cost about 41 ms and a seek costs 1, so two blocks of them are enough.
+    if (scans !== 1) throw new Error("expected one boundary scan, got " + scans);
+    if (seeks > 100) throw new Error("seeks: " + seeks);
   `;
   const run = spawnSync(
     process.execPath,
@@ -2077,13 +2104,16 @@ test("a capped search does not segment the whole index to answer its first pass"
   const probe = `
     let scans = 0;
     let seeks = 0;
+    // The budget is time. A real clock also counts a pause of the machine, which buys a scan.
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
     const Real = Intl.Segmenter;
     Intl.Segmenter = class {
       constructor(...args) { this.inner = new Real(...args); }
       segment(input) {
         const segments = this.inner.segment(input);
         return {
-          containing: (at) => { seeks += 1; return segments.containing(at); },
+          containing: (at) => { seeks += 1; clock += 0.005; return segments.containing(at); },
           [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
         };
       }
@@ -2102,29 +2132,12 @@ test("a capped search does not segment the whole index to answer its first pass"
       nodes.push({ nodeType: 3, data: "\uac00".repeat(MAX_NODE_CHARS) });
     }
     const index = buildTextIndex(el("DIV", [el("P", nodes)]));
-    // What a seek costs on THIS machine, since that is what the budget is spent in and it varies
-    // by orders of magnitude between engines and hosts. Measured through the same wrapper, then
-    // discounted so the count it feeds is not itself the thing under test.
-    const sample = new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(index.text);
-    sample.containing(0);
-    const startedSample = performance.now();
-    for (let at = 0; at < 200; at += 1) sample.containing((at * 9871) % index.text.length);
-    const perSeek = (performance.now() - startedSample) / 200;
-    seeks = 0;
     // Anchored at the top, so the cap stops the search after one bounded pass.
     const found = findMatches(index, "\uac00", MAX_MATCHES, 0);
     if (found.length !== MAX_MATCHES) throw new Error("expected a capped search, got " + found.length);
     if (seeks > 4 * MAX_MATCHES) throw new Error("seeks: " + seeks);
-    // The budget is what one scan of this index would cost, so a bounded pass reaches it only
-    // where seeking is expensive enough that the scan is the better buy anyway. Assert the waste
-    // this guards against, which is scanning while the seeks were still the cheaper option.
-    const budgetMs = index.text.length / 16000;
-    if (scans !== 0 && seeks * perSeek < budgetMs / 2) {
-      throw new Error(
-        "scanned after " + seeks + " seeks costing " + (seeks * perSeek).toFixed(1) +
-        "ms, well inside a budget of " + budgetMs.toFixed(0) + "ms"
-      );
-    }
+    // One scan of this index would cost 125 ms, and these seeks cost about 14.
+    if (scans !== 0) throw new Error("scanned after " + seeks + " cheap seeks");
   `;
   const run = spawnSync(
     process.execPath,
@@ -2300,7 +2313,7 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
     FIND_DOM,
     /export function rangeTop\(range: Range\): number \| null/,
   );
-  assert.match(USE_FIND_IN_PAGE, /const top = rangeTop\(range\);/);
+  assert.match(FIND_DOM, /const top = rangeTop\(range\);/);
   assert.equal(
     /range\.getBoundingClientRect\(\)/.test(USE_FIND_IN_PAGE),
     false,
@@ -2308,8 +2321,8 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
 });
 
 test("a fresh query starts from the scroll container's top, not the window's", async () => {
-  assert.match(USE_FIND_IN_PAGE, /top >= scrollViewportTop\(range\)/);
-  assert.equal(/top >= 0/.test(USE_FIND_IN_PAGE), false);
+  assert.match(FIND_DOM, /top >= scrollViewportTop\(range\)/);
+  assert.equal(/top >= 0/.test(FIND_DOM), false);
 });
 
 test("a pending query clears the previous highlight before the next paint", async () => {
@@ -2467,8 +2480,7 @@ test("the rows progressive completion adds are re-anchored, not renumbered", asy
 });
 
 test("Escape closes the bar from the walk buttons, not just the field", async () => {
-  // Window capture phase: a bar-local handler misses presses that started elsewhere, and an
-  // unprevented Escape would reach `declineToolRequest`.
+  // Window capture: an unprevented Escape would reach `declineToolRequest`.
   const effect = FIND_BAR.slice(FIND_BAR.indexOf("const onEscape ="));
   const body = effect.slice(0, effect.indexOf("window.addEventListener"));
   assert.match(body, /event\.key !== "Escape"/);
@@ -2901,7 +2913,7 @@ test("the cap flag is what the bar renders, not the count", async () => {
   );
   assert.match(USE_FIND_IN_PAGE, /let anchoredAt: number \| null = null;/);
   assert.match(USE_FIND_IN_PAGE, /anchoredAt = viewportOffset\(index\);/);
-  assert.match(FIND_BAR, /\$\{capped \? "\+" : ""\}/);
+  assert.match(FIND_BAR, /\$\{capped \|\| \(target && truncated\) \? "\+" : ""\}/);
   assert.equal(FIND_BAR.includes("count >= MAX_MATCHES"), false);
 });
 
@@ -3006,11 +3018,13 @@ test("nothing of the engine is mounted while the bar is closed", async () => {
   assert.equal((FIND_BAR.match(/useFindInPage\(/g) ?? []).length, 1);
 });
 
-test("the find bar hides under the Browser overlay from its first frame", () => {
+test("the chat's find hides under the Browser overlay from its first frame", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const start = page.indexOf("function BrowserOverlay(");
   const overlay = page.slice(start, page.indexOf("\n}\n", start));
-  assert.match(overlay, /useDocumentFlag\("data-browser-overlay-open", true\);/, "the inline modal tells CSS it is up, which nothing else notices until its lazy panel loads");
-  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\] \{\s*display: none;\s*\}/);
+  assert.match(overlay, /useBrowserModal\(dialogRef, true\);/);
+  assert.match(page, /useDocumentFlag\("data-browser-overlay-open", open\);/, "the inline modal tells CSS it is up, which nothing else notices until its lazy panel loads");
+  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\]:not\(\[data-find-target\]\) \{\s*display: none;\s*\}/);
+  assert.match(overlay, /data-find-host=""/, "a file open in the overlay can be searched");
   assert.equal(/html\[data-browser-overlay-open\][^{]*\.interface-zoom-position/.test(INDEX), false, "the zoom popup stays, as upstream keeps it under any dialog");
 });

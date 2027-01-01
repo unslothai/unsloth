@@ -21,7 +21,7 @@ interface SystemGpuPayload extends VramReportingGpu {
   })[];
 }
 
-// Windows ROCm host: LUID VRAM counters are not keyed to torch ordinals, so per-device is Unknown.
+// Windows ROCm LUID VRAM counters are not keyed to torch ordinals.
 function reporterGpu(
   overrides: Partial<SystemGpuPayload> = {},
 ): SystemGpuPayload {
@@ -52,7 +52,7 @@ test("per-device usage wins over the aggregate when every device reports", () =>
       },
       { index: 1, memory_total_gb: 7.98, vram_used_gb: 0.5 },
     ],
-    // Not the per-device sum, so the test pins which source wins.
+    // Not the per-device sum, to pin which source wins.
     vram_used_gb_aggregate: 99.0,
   });
   assert.equal(gpuVramUsedIsPerDevice(gpu.devices ?? []), true);

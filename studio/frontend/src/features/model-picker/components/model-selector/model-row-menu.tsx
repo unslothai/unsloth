@@ -3,6 +3,7 @@
 
 // Condensed row actions so pin, update and delete do not grow into an icon strip.
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -14,12 +15,21 @@ import { revealCachedModel } from "@/features/chat";
 import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
+  ForeignFilesNote,
+  LocalDeletePlanSummary,
   UpdateConfirmDialog,
+  deleteConfirmGate,
+  listedDependents,
+  localKeptLine,
+  type CachedCopyInfo,
+  type LocalDeleteResult,
   ggufVariantsMatch,
   subscribeJobListeners,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "@/features/hub";
 import { useRevealLabel } from "@/features/library";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RefreshGlyph } from "@/lib/refresh-icon";
@@ -78,9 +88,13 @@ interface ModelRowMenuDelete {
   description: ReactNode;
   /** Lets the delete dialog state what it reclaims and what shared assets remain. */
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
+  /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
+  local?: { path: string; id?: string };
+  trainedPath?: string;
   successMessage: string;
   disabled?: boolean;
-  onConfirm: () => Promise<void> | void;
+  /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
+  onConfirm: (together: CachedCopyInfo[]) => Promise<LocalDeleteResult | void> | void;
   onDeleted?: () => void;
 }
 
@@ -117,6 +131,7 @@ export function ModelRowMenu({
   update?: ModelRowMenuUpdate;
   del?: ModelRowMenuDelete;
 }) {
+  const t = useT();
   const destructiveItems = items?.filter((item) => item.destructive) ?? [];
   // Null unless the owner is on the backend's own machine with a file manager.
   const revealLabel = useRevealLabel();
@@ -128,7 +143,12 @@ export function ModelRowMenu({
     del?.impact?.variant,
     del?.impact?.cachePath,
   );
+  const localPlan = useLocalDeletePlan(deleteOpen, del?.local?.path, del?.local?.id);
   const [updateOpen, setUpdateOpen] = useState(false);
+  const [asked, setAsked] = useState({ del: false, update: false });
+  if ((deleteOpen && !asked.del) || (updateOpen && !asked.update)) {
+    setAsked({ del: asked.del || deleteOpen, update: asked.update || updateOpen });
+  }
 
   const onUpdatedRef = useRef(update?.onUpdated);
   useEffect(() => {
@@ -155,18 +175,20 @@ export function ModelRowMenu({
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
-      await onDeleteConfirm();
-      if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
+      const result = await onDeleteConfirm(listedDependents(deleteImpact));
+      if (deleteSuccessMessage) {
+        toast.success(deleteSuccessMessage, { description: localKeptLine(result ?? {}) });
+      }
       onDeleted?.();
       setDeleteOpen(false);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to delete model",
+        err instanceof Error ? err.message : t("composerModelPicker.rowMenu.deleteFailed"),
       );
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage]);
+  }, [deleteImpact, onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -175,11 +197,11 @@ export function ModelRowMenu({
       .then(onUpdateConfirm)
       .catch((err) => {
         toast.error(
-          err instanceof Error ? err.message : "Failed to start update",
+          err instanceof Error ? err.message : t("composerModelPicker.rowMenu.updateFailed"),
         );
       });
     setUpdateOpen(false);
-  }, [onUpdateConfirm]);
+  }, [onUpdateConfirm, t]);
 
   const cachePathRepoId = cachePath?.repoId;
   const cachePathVariant = cachePath?.variant;
@@ -192,31 +214,31 @@ export function ModelRowMenu({
         : null;
     reveal?.catch((err) => {
       toast.error(
-        err instanceof Error ? err.message : "Failed to open file manager",
+        err instanceof Error ? err.message : t("composerModelPicker.rowMenu.revealFailed"),
       );
     });
-  }, [onReveal, cachePathRepoId, cachePathVariant, cachePathPath]);
+  }, [onReveal, cachePathRepoId, cachePathVariant, cachePathPath, t]);
 
   const hasSavedRunSettings = useHasRememberedRunSettings(runSettings ?? null);
   const handleResetRunSettings = useCallback(() => {
     if (!runSettings) return;
     const undo = forgetRunSettings(runSettings);
     if (!undo) {
-      toast.error("Could not reset run settings");
+      toast.error(t("composerModelPicker.rowMenu.resetFailed"));
       return;
     }
-    toast.success(`Run settings reset for ${runSettings.displayName}`, {
-      description: "Takes effect the next time it loads.",
+    toast.success(t("composerModelPicker.rowMenu.resetDone", { name: runSettings.displayName }), {
+      description: t("composerModelPicker.rowMenu.resetDoneHint"),
       // Longer than a status toast: this one carries the only way back.
       duration: 10000,
       action: {
-        label: "Undo",
+        label: t("composerModelPicker.rowMenu.undo"),
         onClick: () => {
-          if (!undo()) toast.error("Could not restore run settings");
+          if (!undo()) toast.error(t("composerModelPicker.rowMenu.restoreFailed"));
         },
       },
     });
-  }, [runSettings]);
+  }, [runSettings, t]);
 
   const canReveal = Boolean(revealLabel && (cachePath || onReveal));
   if (
@@ -307,7 +329,7 @@ export function ModelRowMenu({
                 strokeWidth={1.75}
                 className="size-icon"
               />
-              <span>Reset run settings</span>
+              <span>{t("composerModelPicker.rowMenu.resetRunSettings")}</span>
             </DropdownMenuItem>
           )}
           {canReveal && (
@@ -334,7 +356,7 @@ export function ModelRowMenu({
               }}
             >
               <RefreshGlyph className="size-icon" />
-              <span>Update</span>
+              <span>{t("composerModelPicker.rowMenu.update")}</span>
             </DropdownMenuItem>
           )}
           {(del || destructiveItems.length > 0) &&
@@ -358,7 +380,7 @@ export function ModelRowMenu({
                   strokeWidth={1.75}
                   className="size-icon"
                 />
-                <span>Delete</span>
+                <span>{t("common.delete")}</span>
               </DropdownMenuItem>
             </>
           )}
@@ -379,7 +401,7 @@ export function ModelRowMenu({
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {del && (
+      {del && asked.del && (
         <DeleteConfirmDialog
           open={deleteOpen}
           onOpenChange={(nextOpen) => {
@@ -391,15 +413,18 @@ export function ModelRowMenu({
             <>
               {del.description}
               <DeleteImpactSummary impact={deleteImpact} />
+              <LocalDeletePlanSummary {...localPlan} />
+              <ForeignFilesNote path={deleteOpen ? del.trainedPath : null} />
             </>
           }
           deleting={deleting}
-          blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+          {...deleteConfirmGate(deleteImpact)}
+          {...(localPlan.blocked ? { blocked: true } : {})}
           onConfirm={() => void handleDeleteConfirm()}
         />
       )}
 
-      {update && (
+      {update && asked.update && (
         <UpdateConfirmDialog
           open={updateOpen}
           onOpenChange={setUpdateOpen}

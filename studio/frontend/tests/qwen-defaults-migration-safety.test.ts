@@ -12,6 +12,7 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
+const { migrateLegacyQwenDefaults } = await import("../src/features/chat/utils/qwen-defaults-migration.ts");
 const {
   awaitPendingQwenDefaultsMigration,
   noteLoadedModelReasoningMode,
@@ -43,6 +44,7 @@ function resetHttp(settings: Record<string, unknown>): void {
   settingsHttp.gate = null;
   settingsHttp.release = null;
   settingsHttp.putGate = null;
+  settingsHttp.savedSampling = null;
 }
 
 function seedActiveQwen(overrides: Record<string, unknown> = {}): void {
@@ -63,13 +65,19 @@ function seedActiveQwen(overrides: Record<string, unknown> = {}): void {
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The migration loads a module on demand, which can outlast any fixed wait on a busy machine. */
+async function migrationSettled(): Promise<void> {
+  await sleep(50);
+  await awaitPendingQwenDefaultsMigration();
+}
+
 async function adoptQwenDefaults(): Promise<void> {
   const active = useChatRuntimeStore.getState();
   active.setParams(
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(50);
+  await migrationSettled();
 }
 
 function serverRow(key = QWEN38): Record<string, unknown> {
@@ -91,6 +99,15 @@ const LEGACY_SETTINGS = {
   inferenceParamsByModel: { [QWEN38]: LEGACY_SNAPSHOT },
 };
 
+test("Qwen4 does not use the Qwen3 legacy snapshot migration", () => {
+  const model = "unsloth/Qwen4-35B-A3B-GGUF";
+  const result = migrateLegacyQwenDefaults({
+    ...BUILTIN_DEFAULT, inferenceParams: LEGACY_SNAPSHOT,
+    inferenceParamsByModel: { [model]: LEGACY_SNAPSHOT },
+  }, model, true, true, true);
+  assert.equal(result.patch, null);
+});
+
 test("a rejected retry leaves local sampling on the value the server kept", async () => {
   resetHttp({ ...LEGACY_SETTINGS });
   settingsHttp.beforeConditionalApply = () => {
@@ -109,9 +126,14 @@ test("a rejected retry leaves local sampling on the value the server kept", asyn
   assert.equal(serverRow().presencePenalty, 0.4);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
   assert.notEqual(
     (after.paramsByModel[QWEN38] as Record<string, unknown>).presencePenalty,
     1.5,
+  );
+  assert.notEqual(
+    (after.paramsByModel[QWEN38] as Record<string, unknown>).temperature,
+    1,
   );
 });
 
@@ -122,10 +144,10 @@ test("an accepted retry still applies the migration locally", async () => {
   await adoptQwenDefaults();
 
   assert.equal(settingsHttp.puts.length, 1);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   assert.equal(serverRow().minP, 0);
   const after = useChatRuntimeStore.getState();
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -142,6 +164,7 @@ test("a backend without the conditional route persists nothing and shows nothing
   assert.equal(serverRow().minP, 0.01);
   const after = useChatRuntimeStore.getState();
   assert.notEqual(after.params.presencePenalty, 1.5);
+  assert.notEqual(after.params.temperature, 1);
 });
 
 test("the browser build's 405 is treated the same as an absent route", async () => {
@@ -153,7 +176,9 @@ test("the browser build's 405 is treated the same as an absent route", async () 
 
   assert.equal(settingsHttp.puts.length, 0);
   assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
   assert.notEqual(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.notEqual(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("a preset modified during hydration is not migrated on a stale read", async () => {
@@ -219,11 +244,10 @@ test("a model id containing slashes stays one absence-fence path segment", async
 
   await adoptQwenDefaults();
 
-  assert.equal(serverRow(QWEN38).presencePenalty, 1.5);
+  assert.equal(serverRow(QWEN38).temperature, 1);
 });
 
 test("the loaded model's reasoning mode survives hydration", async () => {
-  // A small Qwen defaults to non-thinking while storage still says thinking.
   resetHttp({
     ...BUILTIN_DEFAULT,
     reasoningEnabled: true,
@@ -306,7 +330,7 @@ test("a model without reasoning support is migrated as non-thinking", async () =
 });
 
 test("an empty stored model map is declined, since it cannot be fenced", async () => {
-  // An empty map matches any populated one by recursive subset, so this declines to write unfenced.
+  // An empty map matches any populated one by recursive subset, so it cannot be fenced.
   resetHttp({
     ...BUILTIN_DEFAULT,
     inferenceParams: {
@@ -331,8 +355,6 @@ test("an empty stored model map is declined, since it cannot be fenced", async (
 });
 
 test("case-distinct POSIX paths keep separate reasoning-mode records", async () => {
-  // Two different files on a case-sensitive filesystem. The mode recorded for
-  // one must not gate hydration or pick the migration table for the other.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -377,7 +399,7 @@ test("a checkpoint switch during the conditional write is not migrated", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const after = useChatRuntimeStore.getState();
   const otherRow = after.paramsByModel[other] as Record<string, number>;
@@ -386,7 +408,6 @@ test("a checkpoint switch during the conditional write is not migrated", async (
 });
 
 test("case-distinct POSIX ownership claims still conflict", async () => {
-  // Different files, so competing ownership claims must cancel rather than the later one win.
   const upper = "/home/u/Models/qwen3.8-27b";
   const lower = "/home/u/models/qwen3.8-27b";
   resetHttp({
@@ -419,7 +440,7 @@ test("case-distinct POSIX ownership claims still conflict", async () => {
     { ...second.params, checkpoint: lower },
     { fromModelDefaults: true, migrateOwnedGlobalQwenDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const global = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -450,12 +471,12 @@ test("selecting an external Qwen migrates its dormant row", async () => {
   }));
 
   useChatRuntimeStore.getState().setCheckpoint(external, null);
-  await sleep(60);
+  await migrationSettled();
 
   const row = serverRow(external);
-  assert.equal(row.presencePenalty, 1.5);
+  assert.equal(row.temperature, 1);
   assert.equal(row.minP, 0);
-  assert.equal(useChatRuntimeStore.getState().params.presencePenalty, 1.5);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 1);
 });
 
 test("the send barrier waits for a migration a model pick just scheduled", async () => {
@@ -478,7 +499,6 @@ test("the send barrier waits for a migration a model pick just scheduled", async
   }));
 
   useChatRuntimeStore.getState().setCheckpoint(external, null);
-  // Raced against a deadline so a regression fails instead of hanging CI.
   const settled = await Promise.race([
     awaitPendingQwenDefaultsMigration().then(() => "settled"),
     new Promise((resolve) => setTimeout(() => resolve("timeout"), 5000)),
@@ -501,12 +521,12 @@ test("an edit racing the conditional write does not strand local on legacy", asy
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
   const after = useChatRuntimeStore.getState();
   assert.equal(after.activePresetSource, "modified");
-  assert.equal(after.params.presencePenalty, 1.5);
+  assert.equal(after.params.temperature, 1);
   assert.equal(after.params.minP, 0);
 });
 
@@ -520,7 +540,7 @@ test("a decision field that sanitizes away blocks the write", async () => {
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   // Check the row, not the queue: an earlier case's debounced PUT can land here.
   assert.equal(serverRow().presencePenalty, 0);
@@ -562,7 +582,7 @@ test("a case-distinct external switch during the write is not migrated", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   const lowerRow = useChatRuntimeStore.getState().paramsByModel[lower] as Record<
     string,
@@ -618,7 +638,6 @@ test("an earlier retry settling does not clear a later retry's barrier", async (
   await sleep(30);
   setTimeout(releaseSecond, 40);
 
-  // The deadline keeps a wrongly cleared barrier a failure rather than a hang.
   await Promise.race([
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
@@ -697,7 +716,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
   );
   // Past the 2000 ms flush timeout with the ordinary write still outstanding.
   await sleep(2600);
-  assert.equal(serverRow().presencePenalty, 0);
+  assert.equal(serverRow().temperature, 0.6);
 
   releasePut();
   settingsHttp.putGate = null;
@@ -706,7 +725,7 @@ test("a write outlasting the flush timeout rearms the migration", async () => {
     awaitPendingQwenDefaultsMigration(),
     new Promise((resolve) => setTimeout(resolve, 5000)),
   ]);
-  assert.equal(serverRow().presencePenalty, 1.5);
+  assert.equal(serverRow().temperature, 1);
 });
 
 test("a status-only reasoning marker does not pick the migration table", async () => {
@@ -727,7 +746,7 @@ test("a status-only reasoning marker does not pick the migration table", async (
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   assert.equal(serverRow().temperature, 0.7);
   assert.equal(serverRow().topP, 0.8);
@@ -748,7 +767,7 @@ test("a null model map is fenced rather than treated as empty", async () => {
   });
 
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(80);
+  await migrationSettled();
 
   const globals = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -774,7 +793,7 @@ test("per-model memory enabled during the read cancels the global migration", as
   });
 
   useChatRuntimeStore.getState().setActivePresetSource("builtin-default");
-  await sleep(80);
+  await migrationSettled();
 
   const globals = settingsHttp.settings.inferenceParams as Record<
     string,
@@ -842,13 +861,13 @@ test("adopting the startup model clears the unowned pre-hydration mark", async (
 
   settingsHttp.release?.();
   await hydrating;
-  await sleep(60);
+  await migrationSettled();
 
   const global = settingsHttp.settings.inferenceParams as Record<
     string,
     number
   >;
-  assert.equal(global.presencePenalty, 1.5);
+  assert.equal(global.temperature, 1);
 });
 
 test("a thread pin survives the race recovery path", async () => {
@@ -868,7 +887,7 @@ test("a thread pin survives the race recovery path", async () => {
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(80);
+  await migrationSettled();
 
   assert.equal(
     useChatRuntimeStore.getState().params.presencePenalty,
@@ -930,7 +949,7 @@ test("a model switch during hydration still gets its own row migrated", async ()
   }));
   releaseConfirm();
   await hydrating;
-  await sleep(80);
+  await migrationSettled();
 
   const row = (
     settingsHttp.settings.inferenceParamsByModel as Record<
@@ -957,15 +976,13 @@ test("a custom preset chosen mid-write keeps its own legacy-valued fields", asyn
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(80);
+  await migrationSettled();
 
   const after = useChatRuntimeStore.getState().params;
   assert.equal(after.presencePenalty, 0);
   assert.equal(after.minP, 0.01);
 });
 
-// #10671: a remembered "Max" is a marker, never a live cap; adopting a migrated
-// row that carries it must leave the load's window on screen.
 test("adopting a migrated row never puts the Max marker on screen", async () => {
   const { REMEMBERED_MAX_TOKENS_MAX } = await import(
     "../src/features/chat/lib/per-model-params.ts"
@@ -988,10 +1005,47 @@ test("adopting a migrated row never puts the Max marker on screen", async () => 
     { ...active.params, minP: 0, presencePenalty: 1.5 },
     { fromModelDefaults: true },
   );
-  await sleep(60);
+  await migrationSettled();
 
   assert.notEqual(
     useChatRuntimeStore.getState().params.maxTokens,
     REMEMBERED_MAX_TOKENS_MAX,
   );
+});
+
+test("0.6 beside current values is the user's own and stays", async () => {
+  const qwen35 = "unsloth/Qwen3.5-9B-GGUF";
+  const row = { ...LEGACY_SNAPSHOT, minP: 0, presencePenalty: 1.5 };
+  resetHttp({ ...BUILTIN_DEFAULT, inferenceParamsByModel: { [qwen35]: row } });
+  seedActiveQwen({
+    params: { ...useChatRuntimeStore.getState().params, ...row, checkpoint: qwen35 },
+    paramsByModel: { [qwen35]: row },
+  });
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow(qwen35).temperature, 0.6);
+  assert.equal(useChatRuntimeStore.getState().params.temperature, 0.6);
+});
+
+test("an unreadable saved default leaves the row alone", async () => {
+  resetHttp({ ...LEGACY_SETTINGS });
+  settingsHttp.savedSampling = "unavailable";
+  seedActiveQwen();
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow().temperature, 0.6);
+  assert.equal(serverRow().minP, 0.01);
+});
+
+test("a saved field is kept while the rest of the old defaults migrate", async () => {
+  resetHttp({ ...LEGACY_SETTINGS });
+  settingsHttp.savedSampling = { temperature: 0.6 };
+  seedActiveQwen();
+
+  await adoptQwenDefaults();
+
+  assert.equal(serverRow().temperature, 0.6);
+  assert.equal(serverRow().minP, 0);
 });

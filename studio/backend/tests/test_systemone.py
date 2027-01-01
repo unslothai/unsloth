@@ -1294,7 +1294,11 @@ def test_runtime_reason_names_what_the_install_lacks(monkeypatch):
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name, *a: None if name == "torch" else real(name, *a)
     )
-    expected = "Python 3.10" if sys.version_info < (3, 10) else "PyTorch"
+    expected = (
+        "Python 3.10"
+        if sys.version_info < (3, 10)
+        else "The Decision API needs PyTorch, which this install does not have. Upgrade to the full install"
+    )
     assert expected in _REAL_UNAVAILABLE_REASON()
 
 
@@ -1873,11 +1877,11 @@ def test_fallback_build_releases_the_speculative_encoder(tmp_path, monkeypatch):
     # An input embedding that is not a plain nn.Embedding sends the build back to laya's own builder.
     monkeypatch.setattr(ModernBertModel, "get_input_embeddings", lambda self: torch.nn.Identity())
     gc.collect()
-    before = sum(isinstance(o, ModernBertModel) for o in gc.get_objects())
+    before = sum(issubclass(type(o), ModernBertModel) for o in gc.get_objects())
     during = []
 
     def original(cfg, encoder_dir = None):
-        during.append(sum(isinstance(o, ModernBertModel) for o in gc.get_objects()))
+        during.append(sum(issubclass(type(o), ModernBertModel) for o in gc.get_objects()))
         return "laya"
 
     assert laya_runtime._build_model(cfg, encoder_dir, original) == "laya"

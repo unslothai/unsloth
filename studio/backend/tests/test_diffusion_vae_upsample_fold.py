@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Strip decode upsample fold (diffusion_vae_strips): nearest 2x + conv3x3(p1) as one ConvTranspose2d(k4, s2, p1).
-CPU: the fold equals the 2x chain to fp32-summed-weight rounding (fp64 here: ~1e-15), whole map and strip by strip with
-the one-row halo; the gate keeps unmeasured devices on the 2x path; the folded kernel follows in-place weight edits."""
-
 from __future__ import annotations
 
 import sys
@@ -18,15 +14,15 @@ if str(_BACKEND) not in sys.path:
 
 torch = pytest.importorskip("torch")
 F = torch.nn.functional
-from core.inference import diffusion_vae_strips as st  # noqa: E402
+from core.inference import diffusion_vae_strips as st
 
 
 @pytest.fixture(autouse = True)
 def _clean(monkeypatch):
     monkeypatch.delenv(st.UPSAMPLE_FOLD_ENV, raising = False)
-    st._FOLD_CACHE.clear()  # noqa: SLF001
+    st._FOLD_CACHE.clear()
     yield
-    st._FOLD_CACHE.clear()  # noqa: SLF001
+    st._FOLD_CACHE.clear()
 
 
 def _chain(
@@ -58,22 +54,18 @@ def _case(
 @pytest.mark.parametrize("bias", [True, False])
 def test_whole_map_fold_matches_the_2x_chain(bias):
     conv, x = _case()
-    y = st._fold_upsample(conv, x, conv.bias if bias else None)  # noqa: SLF001
+    y = st._fold_upsample(conv, x, conv.bias if bias else None)
     ref = _chain(conv, x, bias)
     assert y.shape == ref.shape and y.is_contiguous(memory_format = torch.channels_last)
-    assert (y - ref).abs().max().item() < 1e-6  # fp32-summed taps, fp64 data
+    assert (y - ref).abs().max().item() < 1e-6
 
 
 @pytest.mark.parametrize("h", [1, 2, 5, 13])
 def test_strip_fold_matches_the_whole_map(monkeypatch, h):
-    """Strips with the one-row halo, including the first / last strip and single-row maps."""
     conv, x = _case(h = h)
-    monkeypatch.setattr(
-        st, "STRIP_ELEMS", conv.out_channels * 4 * 2 * x.shape[-1]
-    )  # 2 input rows per strip
-    whole = st._fold_upsample(conv, x, conv.bias)  # noqa: SLF001
-    strips = st._fold_upsample(conv, x, conv.bias, full_max = 0)  # noqa: SLF001
-    # CPU conv may sum taps in another order (fp64, ~1e-16 gap); a seam or halo bug is O(1).
+    monkeypatch.setattr(st, "STRIP_ELEMS", conv.out_channels * 4 * 2 * x.shape[-1])
+    whole = st._fold_upsample(conv, x, conv.bias)
+    strips = st._fold_upsample(conv, x, conv.bias, full_max = 0)
     assert (whole - strips).abs().max().item() < 1e-10
     assert (strips - _chain(conv, x)).abs().max().item() < 1e-6
 
@@ -81,9 +73,9 @@ def test_strip_fold_matches_the_whole_map(monkeypatch, h):
 def test_folded_taps_follow_in_place_weight_edits():
     conv, x = _case()
     a = st.folded_upsample_weight(conv)
-    assert st.folded_upsample_weight(conv) is a  # cached
+    assert st.folded_upsample_weight(conv) is a
     with torch.no_grad():
-        conv.weight.mul_(2)  # e.g. a merged LoRA
+        conv.weight.mul_(2)
     b = st.folded_upsample_weight(conv)
     assert b is not a and torch.allclose(b, 2 * a)
 
@@ -91,21 +83,21 @@ def test_folded_taps_follow_in_place_weight_edits():
 def test_gate_keeps_unmeasured_devices_on_the_2x_path(monkeypatch):
     conv, x = _case(dtype = torch.float32)
     up = type("Upsample2D", (), {"conv": conv})()
-    calls = st._FOLD_CALLS[0]  # noqa: SLF001
-    out, pend = st._upsample(up, x, False)  # noqa: SLF001 - CPU, auto: the 2x path
-    assert st._FOLD_CALLS[0] == calls and pend is None  # noqa: SLF001
+    calls = st._FOLD_CALLS[0]
+    out, pend = st._upsample(up, x, False)  # CPU, auto: the 2x path
+    assert st._FOLD_CALLS[0] == calls and pend is None
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
-    out2, pend2 = st._upsample(up, x, True)  # noqa: SLF001 - forced: folded, bias deferred
-    assert st._FOLD_CALLS[0] == calls + 1 and pend2 is conv.bias  # noqa: SLF001
+    out2, pend2 = st._upsample(up, x, True)  # forced: folded, bias deferred
+    assert st._FOLD_CALLS[0] == calls + 1 and pend2 is conv.bias
     assert (out2 + conv.bias.view(1, -1, 1, 1) - out).abs().max().item() < 1e-5
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "0")
-    st._upsample(up, x, False)  # noqa: SLF001
-    assert st._FOLD_CALLS[0] == calls + 1  # noqa: SLF001
+    st._upsample(up, x, False)
+    assert st._FOLD_CALLS[0] == calls + 1
 
 
 def test_auto_arms_only_the_measured_cuda_cards(monkeypatch):
     x = torch.empty(1)
-    assert not st._fold_on(x)  # noqa: SLF001 - CPU
+    assert not st._fold_on(x)  # CPU
     fake = type("T", (), {"is_cuda": True, "device": "cuda:0"})()
     monkeypatch.setattr(torch.version, "hip", None)
     for cap, want in (
@@ -118,7 +110,7 @@ def test_auto_arms_only_the_measured_cuda_cards(monkeypatch):
         ((8, 6), False),
     ):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d, c = cap: c)
-        assert st._fold_on(fake) is want, cap  # noqa: SLF001
+        assert st._fold_on(fake) is want, cap
     monkeypatch.setattr(torch.version, "hip", "6.4")
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d: (8, 0))
     for arch, want in (
@@ -130,68 +122,62 @@ def test_auto_arms_only_the_measured_cuda_cards(monkeypatch):
     ):
         props = type("P", (), {"gcnArchName": arch})()
         monkeypatch.setattr(torch.cuda, "get_device_properties", lambda d, p = props: p)
-        assert st._fold_on(fake) is want, arch  # noqa: SLF001 - ROCm: only the measured MIOpen arch
+        assert st._fold_on(fake) is want, arch  # ROCm: only the measured MIOpen arch
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "0")
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda d: type("P", (), {"gcnArchName": "gfx1151"})()
     )
-    assert not st._fold_on(fake)  # noqa: SLF001 - the kill switch still wins
+    assert not st._fold_on(fake)  # the kill switch still wins
 
 
 def test_non_3x3_or_dtype_mismatch_keeps_the_2x_path(monkeypatch):
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     conv, x = _case(dtype = torch.float32)
-    assert st._fold_ok(conv, x)  # noqa: SLF001
-    assert not st._fold_ok(conv, x.double())  # noqa: SLF001
+    assert st._fold_ok(conv, x)
+    assert not st._fold_ok(conv, x.double())
     c5 = torch.nn.Conv2d(6, 5, 5, padding = 2)
-    assert not st._fold_ok(c5, x)  # noqa: SLF001
+    assert not st._fold_ok(c5, x)
 
 
 def test_fold_follows_a_data_swap_like_the_fp32_retry(monkeypatch):
-    """Studio's fp32 decode retry (diffusion_vae_upcast) swaps ``.data`` under the same Parameter: version unchanged."""
     from core.inference import diffusion_vae_upcast as upcast
 
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     conv, x = _case(dtype = torch.bfloat16)
     up = type("Upsample2D", (), {"conv": conv})()
-    st._upsample(up, x, False)  # noqa: SLF001 - folds and caches the bf16 taps
+    st._upsample(up, x, False)  # folds and caches the bf16 taps
     token = upcast.upcast_keeping_storage(conv)
     try:
-        y, _ = st._upsample(up, x.float(), False)  # noqa: SLF001
+        y, _ = st._upsample(up, x.float(), False)
         assert y.dtype == torch.float32
         assert (y - _chain(conv, x.float())).abs().max().item() < 1e-5
     finally:
         upcast.restore_storage(token)
-    assert st._upsample(up, x, False)[0].dtype == torch.bfloat16  # noqa: SLF001
+    assert st._upsample(up, x, False)[0].dtype == torch.bfloat16
 
 
 def test_rocm_folds_in_strips_and_cuda_keeps_the_whole_map(monkeypatch):
-    """ROCm: MIOpen's whole-map transposed conv doubled the 1024 px decode peak on gfx1151, so the fold runs per strip
-    there (the 2048 px shape, peak unchanged). CUDA and CPU keep the whole-map limit."""
     fake = type("T", (), {"is_cuda": True, "device": torch.device("cuda", 1)})()
     monkeypatch.setattr(st, "STRIP_ELEMS", 1 << 20)
     monkeypatch.setattr(st, "is_rocm_torch", lambda _torch: True)
-    assert st._fold_full_max(fake) == 1 << 20  # noqa: SLF001
-    assert st._fold_full_max(torch.empty(1)) is None  # noqa: SLF001 - CPU tensor
+    assert st._fold_full_max(fake) == 1 << 20
+    assert st._fold_full_max(torch.empty(1)) is None  # CPU tensor
     monkeypatch.setattr(st, "is_rocm_torch", lambda _torch: False)
-    assert st._fold_full_max(fake) is None  # noqa: SLF001 - CUDA: FOLD_FULL_MAX_ELEMS
+    assert st._fold_full_max(fake) is None  # CUDA: FOLD_FULL_MAX_ELEMS
 
     def boom(_torch):
         raise RuntimeError("no torch answer")
 
     monkeypatch.setattr(st, "is_rocm_torch", boom)
-    assert st._fold_full_max(fake) == 0  # noqa: SLF001 - unanswerable: strips, the bounded peak
+    assert st._fold_full_max(fake) == 0  # unanswerable: strips, the bounded peak
 
 
 @pytest.mark.parametrize("full_max, calls", [(None, 1), (0, 5)])
 def test_upsample_passes_the_fold_limit(monkeypatch, full_max, calls):
-    """``_upsample`` hands ``_fold_full_max`` to the fold: a strip limit runs one transposed conv per strip, same map."""
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     conv, x = _case(h = 10)
     up = type("Upsample2D", (), {"conv": conv})()
-    monkeypatch.setattr(
-        st, "STRIP_ELEMS", conv.out_channels * 4 * 2 * x.shape[-1]
-    )  # 2 input rows per strip
+    monkeypatch.setattr(st, "STRIP_ELEMS", conv.out_channels * 4 * 2 * x.shape[-1])
     monkeypatch.setattr(st, "_fold_full_max", lambda _x: full_max)
     real, seen = F.conv_transpose2d, []
 
@@ -200,29 +186,26 @@ def test_upsample_passes_the_fold_limit(monkeypatch, full_max, calls):
         return real(*a, **k)
 
     monkeypatch.setattr(F, "conv_transpose2d", counted)
-    out, _ = st._upsample(up, x, False)  # noqa: SLF001
+    out, _ = st._upsample(up, x, False)
     assert len(seen) == calls
     assert (out - _chain(conv, x)).abs().max().item() < 1e-6
 
 
 def test_portable_decode_keeps_the_fold_and_the_failed_retry_drops_it(monkeypatch):
-    """ROCm and no-Triton hosts run every strip decode portable (torch ops), and the fold stays on there. Only the
-    retry of a decoder whose strip decode failed runs without it, so a failing fold is not run twice."""
     monkeypatch.setenv(st.UPSAMPLE_FOLD_ENV, "1")
     conv, x = _case(dtype = torch.float32)
     up = type("Upsample2D", (), {"conv": conv})()
-    calls = st._FOLD_CALLS[0]  # noqa: SLF001
-    monkeypatch.setattr(st._LOCAL, "portable", True, raising = False)  # noqa: SLF001
-    st._upsample(up, x, False)  # noqa: SLF001
-    assert st._FOLD_CALLS[0] == calls + 1  # noqa: SLF001 - portable: still folded
-    monkeypatch.setattr(st._LOCAL, "fold", False, raising = False)  # noqa: SLF001
-    out, pend = st._upsample(up, x, False)  # noqa: SLF001
-    assert st._FOLD_CALLS[0] == calls + 1 and pend is None  # noqa: SLF001 - the failed retry: 2x path
+    calls = st._FOLD_CALLS[0]
+    monkeypatch.setattr(st._LOCAL, "portable", True, raising = False)
+    st._upsample(up, x, False)
+    assert st._FOLD_CALLS[0] == calls + 1  # portable: still folded
+    monkeypatch.setattr(st._LOCAL, "fold", False, raising = False)
+    out, pend = st._upsample(up, x, False)
+    assert st._FOLD_CALLS[0] == calls + 1 and pend is None  # the failed retry: 2x path
     assert (out - _chain(conv, x)).abs().max().item() < 1e-5
 
 
 def test_full_map_retry_runs_without_the_fold(monkeypatch):
-    """A failed kernel run marks the decoder; retries and later decodes drop the fold."""
     seen: list = []
 
     def run(
@@ -244,11 +227,11 @@ def test_full_map_retry_runs_without_the_fold(monkeypatch):
     monkeypatch.setattr(st, "_full_map_run", run)
     monkeypatch.setattr(st, "_kernels_ok", lambda d, zz: False)
     st.full_map_decode(vae, z)
-    assert seen == [(True, True)]  # portable host: the fold stays
+    assert seen == [(True, True)]
     seen.clear()
     monkeypatch.setattr(st, "_kernels_ok", lambda d, zz: True)
     st.full_map_decode(vae, z)
-    assert seen == [(False, True), (True, False)]  # kernels failed: the retry drops the fold
+    assert seen == [(False, True), (True, False)]
     seen.clear()
     st.full_map_decode(vae, z)
-    assert seen == [(True, False)]  # that decoder stays on the torch ops without the fold
+    assert seen == [(True, False)]

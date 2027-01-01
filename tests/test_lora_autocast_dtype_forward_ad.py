@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""fast_linear_forward on a PEFT LoRA projection with the input in one 16-bit dtype and an autocast to the other:
-decode under forward-mode AD (the dense route) and prefill return the input dtype, as the decode path does, with a
-correct tangent, eager and compiled."""
 
 import pytest
 import torch
@@ -57,7 +54,7 @@ def test_forward_ad_under_another_autocast_keeps_the_input_dtype(dtype, autocast
 
 @pytest.mark.parametrize("dtype, autocast_dtype", MIXES)
 def test_matmul_lora_under_another_autocast(dtype, autocast_dtype):
-    # bf16 with fused = True takes lora-first (the fused accumulate); fp16 and fused = False take base-then-LoRA.
+    # bf16 with fused=True takes lora-first; fp16 and fused=False take base-then-LoRA.
     proj = _lora(dtype)
     W, A, B, s = (
         proj.base_layer.weight,
@@ -76,7 +73,6 @@ def test_matmul_lora_under_another_autocast(dtype, autocast_dtype):
 
 
 def test_plain_linear_keeps_the_autocast_under_forward_ad():
-    # No adapter: the base GEMM follows the autocast, as torch does.
     base = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
     x, dx = torch.randn(2, 1, 64, dtype = torch.bfloat16), torch.randn(2, 1, 64, dtype = torch.bfloat16)
     with torch.no_grad(), torch.autocast("cpu", dtype = torch.float16), forward_ad.dual_level():
@@ -87,7 +83,6 @@ def test_plain_linear_keeps_the_autocast_under_forward_ad():
 
 @pytest.mark.parametrize("q_len", [1, 3])
 def test_fp32_input_under_a_16bit_autocast_keeps_autocast(q_len):
-    # Standard mixed precision (fp32 activations, 16-bit weights): forward AD keeps the autocast (no dtype swap).
     base = torch.nn.Linear(64, 64, bias = False, dtype = torch.bfloat16).requires_grad_(False)
     x, dx = torch.randn(2, q_len, 64), torch.randn(2, q_len, 64)
     with torch.no_grad(), torch.autocast("cpu", dtype = torch.bfloat16), forward_ad.dual_level():
@@ -112,7 +107,7 @@ def test_vmap_lora_first_keeps_the_input_dtype(dtype, autocast_dtype):
 
 @pytest.mark.parametrize("autocast_dtype", [None, torch.float16])
 def test_compiled_forward_ad_keeps_the_lora_tangent(autocast_dtype):
-    # The opaque in-place addmm op has no forward-mode rule: under forward AD the LoRA update's tangent must stay.
+    # The opaque in-place addmm op has no forward-mode rule.
     dtype = torch.bfloat16
     proj = _lora(dtype)
     W = _effective_weight(proj)
@@ -136,8 +131,7 @@ def test_compiled_forward_ad_keeps_the_lora_tangent(autocast_dtype):
 
 
 def test_fp16_input_under_bf16_autocast_accumulates_before_narrowing():
-    # Base product 65536 (past fp16's range) and a LoRA term of -65024: PEFT adds them in the autocast dtype and gets
-    # 512, which fp16 holds. Narrowing the base product to fp16 first would give inf.
+    # 65536 overflows fp16, so the base product must not be narrowed before adding the LoRA term.
     X = torch.tensor([[2.0]], dtype = torch.float16)
     W = torch.tensor([[32768.0]], dtype = torch.float16)
     A = torch.tensor([[1.0]], dtype = torch.float16)
@@ -151,7 +145,6 @@ def test_fp16_input_under_bf16_autocast_accumulates_before_narrowing():
 @pytest.mark.parametrize("dtype, autocast_dtype", MIXES)
 @pytest.mark.parametrize("fused", [True, False])
 def test_direct_matmul_lora_forward_ad_keeps_the_input_dtype(dtype, autocast_dtype, fused):
-    # Callers of matmul_lora outside fast_linear_forward get the same tangent dtype.
     proj = _lora(dtype)
     W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
     x, dx = torch.randn(5, 64, dtype = dtype), torch.randn(5, 64, dtype = dtype)
@@ -165,7 +158,7 @@ def test_direct_matmul_lora_forward_ad_keeps_the_input_dtype(dtype, autocast_dty
 
 
 def test_meta_lora_under_forward_ad():
-    # Meta has no autocast: is_autocast_enabled("meta") raises, so the dtype check must not ask.
+    # is_autocast_enabled("meta") raises, so the dtype check must not ask.
     proj = _lora(torch.bfloat16).to("meta")
     x = torch.empty(2, 3, 64, dtype = torch.bfloat16, device = "meta")
     with torch.no_grad(), forward_ad.dual_level():
@@ -174,7 +167,6 @@ def test_meta_lora_under_forward_ad():
 
 
 def test_compiled_dense_projection_has_no_forward_ad_guard():
-    # A dense projection's graph must not recompile when the same call runs inside a dual_level().
     from torch._dynamo.testing import CompileCounter
 
     W = torch.randn(64, 64, dtype = torch.bfloat16)
@@ -191,7 +183,7 @@ def test_compiled_dense_projection_has_no_forward_ad_guard():
 
 
 def _scalar_lora(dtype, w, b):
-    # out = x * w + x * b (A = 1, scale 1) on a 1 x 1 PEFT projection
+    # out = x * w + x * b, because A = 1 and the scale is 1.
     base = torch.nn.Linear(1, 1, bias = False, dtype = dtype)
     proj = PeftLinear(base, "default", config = LoraConfig(r = 1, lora_alpha = 1), r = 1, lora_alpha = 1)
     proj = proj.to(dtype).eval()
@@ -203,8 +195,6 @@ def _scalar_lora(dtype, w, b):
 
 
 def test_eager_forward_ad_fp16_under_bf16_keeps_the_autocast_range():
-    # 2 * 32768 = 65536 is past fp16's range; the LoRA term brings the sum back to 512. The bf16 autocast holds the
-    # base product, so forward AD must not narrow it to fp16 first.
     proj = _scalar_lora(torch.float16, 32768.0, -32512.0)
     x = torch.full((1, 3, 1), 2.0, dtype = torch.float16)
     dx = torch.full((1, 3, 1), 1.0, dtype = torch.float16)
@@ -216,7 +206,6 @@ def test_eager_forward_ad_fp16_under_bf16_keeps_the_autocast_range():
 
 
 def test_compiled_forward_ad_bf16_under_fp16_computes_in_bf16():
-    # 65536 + 512 in bf16; an fp16 base product would overflow.
     proj = _scalar_lora(torch.bfloat16, 32768.0, 256.0)
     x = torch.full((1, 3, 1), 2.0, dtype = torch.bfloat16)
     dx = torch.full((1, 3, 1), 1.0, dtype = torch.bfloat16)
@@ -235,7 +224,6 @@ def test_compiled_forward_ad_bf16_under_fp16_computes_in_bf16():
 
 
 def test_compiled_decode_forward_ad_keeps_the_input_dtype():
-    # One-row decode with the caller's scratch: compiled forward AD takes the dense route, as eager does.
     dtype = torch.bfloat16
     proj = _lora(dtype)
     x, dx = torch.randn(1, 1, 64, dtype = dtype), torch.randn(1, 1, 64, dtype = dtype)
@@ -256,7 +244,6 @@ def test_compiled_decode_forward_ad_keeps_the_input_dtype():
 
 
 def test_compiled_meta_matmul_lora():
-    # Compiled too, is_autocast_enabled("meta") raises: the availability check must stay on the traced path.
     proj = _lora(torch.bfloat16).to("meta")
     W, A, B = proj.base_layer.weight, proj.lora_A["default"].weight, proj.lora_B["default"].weight
     x = torch.empty(5, 64, dtype = torch.bfloat16, device = "meta")
@@ -269,7 +256,7 @@ def test_compiled_meta_matmul_lora():
 
 
 def test_autocast_availability_is_a_trace_time_constant():
-    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available; a break fails fullgraph matmul_lora.
+    # torch < 2.12 Dynamo cannot trace torch._C._is_autocast_available.
     from unsloth.kernels import utils as U
 
     torch._dynamo.reset()

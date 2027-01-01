@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { type KeyboardEvent, useEffect, useState } from "react";
 import {
   AUTO_SWITCH_UPDATED_EVENT,
@@ -13,6 +14,7 @@ import {
   loadOpenAIAutoSwitchSettings,
   updateOpenAIAutoSwitchSettings,
 } from "../api/openai-auto-switch";
+import { useServerSetting } from "../hooks/use-server-setting";
 import { SettingsRow } from "./settings-row";
 import { SettingsSection } from "./settings-section";
 
@@ -39,7 +41,35 @@ const saveOnEnter =
     }
   };
 
-export function MediaIdleUnloadRow({
+const IDLE_UNLOAD = {
+  chat: {
+    label: "settings.general.modelAutoSwitch.idleUnload",
+    description: "settings.general.modelAutoSwitch.idleUnloadDescription",
+    ariaLabel: "settings.general.modelAutoSwitch.idleSecondsAriaLabel",
+    seconds: "autoUnloadIdleSeconds",
+    active: "idleUnloadActive",
+  },
+  media: {
+    label: "settings.general.modelAutoSwitch.mediaIdleUnload",
+    description: "settings.resources.modelMemory.mediaIdleUnloadDescription",
+    ariaLabel: "settings.general.modelAutoSwitch.mediaIdleSecondsAriaLabel",
+    seconds: "mediaAutoUnloadIdleSeconds",
+    active: "mediaIdleUnloadActive",
+  },
+} as const;
+
+type IdleUnloadKind = keyof typeof IDLE_UNLOAD;
+
+const idleUnloadPaused = (
+  settings: OpenAIAutoSwitchSettings | null,
+  kind: IdleUnloadKind,
+): boolean =>
+  settings !== null &&
+  settings[IDLE_UNLOAD[kind].seconds] > 0 &&
+  !settings[IDLE_UNLOAD[kind].active];
+
+export function IdleUnloadRow({
+  kind,
   draftSeconds,
   onDraftChange,
   onSave,
@@ -47,6 +77,7 @@ export function MediaIdleUnloadRow({
   isSaving,
   error,
 }: {
+  kind: IdleUnloadKind;
   draftSeconds: string;
   onDraftChange: (value: string) => void;
   onSave: () => void;
@@ -56,20 +87,16 @@ export function MediaIdleUnloadRow({
 }) {
   const t = useT();
   const disabled = !settings || isSaving;
-  const paused =
-    settings !== null &&
-    settings.mediaAutoUnloadIdleSeconds > 0 &&
-    !settings.mediaIdleUnloadActive;
   return (
     <SettingsRow
-      label={t("settings.general.modelAutoSwitch.mediaIdleUnload")}
-      description={t("settings.resources.modelMemory.mediaIdleUnloadDescription")}
+      label={t(IDLE_UNLOAD[kind].label)}
+      description={t(IDLE_UNLOAD[kind].description)}
       below={
         error ? (
           <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
             {error}
           </span>
-        ) : paused ? (
+        ) : idleUnloadPaused(settings, kind) ? (
           <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
             {t("settings.general.modelAutoSwitch.mediaIdlePaused")}
           </span>
@@ -83,9 +110,7 @@ export function MediaIdleUnloadRow({
             min={0}
             step={1}
             value={draftSeconds}
-            aria-label={t(
-              "settings.general.modelAutoSwitch.mediaIdleSecondsAriaLabel",
-            )}
+            aria-label={t(IDLE_UNLOAD[kind].ariaLabel)}
             disabled={disabled}
             onChange={(event) => onDraftChange(event.target.value)}
             onKeyDown={saveOnEnter(onSave, disabled)}
@@ -106,72 +131,42 @@ export function MediaIdleUnloadRow({
   );
 }
 
-export function MediaIdleUnloadSetting({
+export function IdleUnloadSetting({
+  kind,
   residencyKey,
-}: { residencyKey?: unknown }) {
+}: { kind: IdleUnloadKind; residencyKey?: unknown }) {
   const t = useT();
-  const [settings, setSettings] = useState<OpenAIAutoSwitchSettings | null>(
-    null,
-  );
-  const [draft, setDraft] = useState("0");
-  const [error, setError] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: residencyKey only triggers the re-read
-  useEffect(() => {
-    let cancelled = false;
-    void loadOpenAIAutoSwitchSettings()
-      .then((loaded) => {
-        if (cancelled) return;
-        setSettings(loaded);
-        setDraft(String(loaded.mediaAutoUnloadIdleSeconds));
-        setError(null);
-      })
-      .catch((loadError) => {
-        if (cancelled) return;
-        setError(
-          loadError instanceof Error
-            ? loadError.message
-            : t("settings.general.modelAutoSwitch.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, residencyKey]);
+  const { settings, error, setError, saving, save } = useServerSetting({
+    reloadKey: residencyKey,
+    load: loadOpenAIAutoSwitchSettings,
+    loadError: t("settings.general.modelAutoSwitch.loadError"),
+    saveError: t("settings.general.modelAutoSwitch.saveError"),
+  });
+  const [edit, setEdit] = useState<string | null>(null);
+  const draft = edit ?? String(settings?.[IDLE_UNLOAD[kind].seconds] ?? 0);
 
   const handleSave = async () => {
-    const mediaAutoUnloadIdleSeconds = parseIdleSeconds(draft);
-    if (mediaAutoUnloadIdleSeconds === null) {
+    const seconds = parseIdleSeconds(draft);
+    if (seconds === null) {
       setError(t("settings.general.modelAutoSwitch.idleError"));
       return;
     }
-    setIsSaving(true);
-    setError(null);
-    try {
-      const saved = await updateOpenAIAutoSwitchSettings({
-        mediaAutoUnloadIdleSeconds,
-      });
-      setSettings(saved);
-      setDraft(String(saved.mediaAutoUnloadIdleSeconds));
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : t("settings.general.modelAutoSwitch.saveError"),
-      );
-    } finally {
-      setIsSaving(false);
-    }
+    const saved = await save(() =>
+      updateOpenAIAutoSwitchSettings({ [IDLE_UNLOAD[kind].seconds]: seconds }),
+    );
+    if (!saved) return;
+    setEdit(null);
+    window.dispatchEvent(new Event(AUTO_SWITCH_UPDATED_EVENT));
   };
 
   return (
-    <MediaIdleUnloadRow
+    <IdleUnloadRow
+      kind={kind}
       draftSeconds={draft}
-      onDraftChange={setDraft}
+      onDraftChange={setEdit}
       onSave={() => void handleSave()}
       settings={settings}
-      isSaving={isSaving}
+      isSaving={saving}
       error={error}
     />
   );
@@ -313,32 +308,13 @@ export function ModelAutoSwitchSection({
     }
   };
 
-  const handleToggle = (enabled: boolean) => {
-    const savedIdleSeconds = settings?.autoUnloadIdleSeconds ?? 0;
-    if (!enabled) {
-      void persist({ enabled: false, autoUnloadIdleSeconds: savedIdleSeconds });
-      return;
-    }
-    void persist(
-      {
-        enabled: true,
-        autoUnloadIdleSeconds:
-          parseIdleSeconds(draftIdleSeconds) ?? savedIdleSeconds,
-      },
-      { syncDraft: true },
-    );
-  };
-
   const handleSaveIdle = () => {
     const idleSeconds = parseIdleSeconds(draftIdleSeconds);
     if (idleSeconds === null) {
       setError(t("settings.general.modelAutoSwitch.idleError"));
       return;
     }
-    void persist(
-      { enabled: true, autoUnloadIdleSeconds: idleSeconds },
-      { syncDraft: true },
-    );
+    void persist({ autoUnloadIdleSeconds: idleSeconds }, { syncDraft: true });
   };
 
   const handleKeepKvToggle = (keepKv: boolean) => {
@@ -367,7 +343,9 @@ export function ModelAutoSwitchSection({
     void persist({ enabled: settings.enabled, autoUnloadApiOnly: apiOnly });
   };
 
-  const idleDisabled = !settings?.enabled || isSaving;
+  const idleDisabled = !settings || isSaving;
+  const idleDirty =
+    settings !== null && parseIdleSeconds(draftIdleSeconds) !== settings.autoUnloadIdleSeconds;
 
   return (
     <SettingsSection
@@ -381,7 +359,7 @@ export function ModelAutoSwitchSection({
         <Switch
           checked={settings?.enabled ?? false}
           disabled={!settings || isSaving}
-          onCheckedChange={handleToggle}
+          onCheckedChange={(enabled) => void persist({ enabled })}
         />
       </SettingsRow>
       <SettingsRow
@@ -406,26 +384,19 @@ export function ModelAutoSwitchSection({
             <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
               {error}
             </span>
-          ) : settings && !settings.enabled && settings.idleUnloadActive ? (
-            <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
-              {t("settings.general.modelAutoSwitch.idleActiveViaEnv")}
-            </span>
-          ) : settings && !settings.enabled ? (
-            <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
-              {t("settings.general.modelAutoSwitch.idleNeedsEnable")}
-            </span>
-          ) : settings &&
-            !isSaving &&
-            parseIdleSeconds(draftIdleSeconds) !==
-              settings.autoUnloadIdleSeconds ? (
+          ) : idleDirty && !isSaving ? (
             <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
               {t("settings.general.modelAutoSwitch.idleUnsaved")}
+            </span>
+          ) : idleUnloadPaused(settings, "chat") ? (
+            <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
+              {t("settings.general.modelAutoSwitch.mediaIdlePaused")}
             </span>
           ) : null
         }
       >
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className={cn("flex items-center gap-1.5", compact && "relative")}>
             <Input
               type="number"
               min={0}
@@ -440,18 +411,27 @@ export function ModelAutoSwitchSection({
                 setIdleEdit(value === String(settings?.autoUnloadIdleSeconds) ? null : value);
               }}
               onKeyDown={saveOnEnter(handleSaveIdle, idleDisabled)}
-              className="h-control w-24"
+              className={cn("h-control w-24", compact && "pr-7")}
             />
-            <span className="text-xs font-medium text-muted-foreground">s</span>
+            <span
+              className={cn(
+                "text-xs font-medium text-muted-foreground",
+                compact && "pointer-events-none absolute right-3",
+              )}
+            >
+              s
+            </span>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={idleDisabled}
-            onClick={handleSaveIdle}
-          >
-            {isSaving ? t("common.saving") : t("common.save")}
-          </Button>
+          {!compact || idleDirty || isSaving ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={idleDisabled}
+              onClick={handleSaveIdle}
+            >
+              {isSaving ? t("common.saving") : t("common.save")}
+            </Button>
+          ) : null}
         </div>
       </SettingsRow>
       <SettingsRow

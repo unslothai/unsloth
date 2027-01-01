@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A pinned page's sidebar row: icon, name, unpin and the tab's menu. Clicking shows its tab,
-// opening one if needed. The sidebar places and drags it like a chat (`rowProps`).
-
 import {
   ContextMenu,
   ContextMenuContent,
@@ -12,9 +9,11 @@ import {
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { MoreHorizontalIcon, PinOffIcon } from "@hugeicons/core-free-icons";
+import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { type HTMLAttributes, useRef, useState } from "react";
@@ -34,11 +33,9 @@ import {
 
 const SURFACE = "unsloth-plus-menu sidebar-row-menu sidebar-menu";
 const MENU = `${SURFACE} w-60`;
-// As a chat row's: the pin and the kebab show on hover, and while the menu is open.
 const ACTION =
   "sidebar-row-action sidebar-touch-reveal group-hover/recent-item:opacity-100 group-hover/recent-item:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto [&:has(~.sidebar-row-action[data-state=open])]:opacity-100 [&:has(~.sidebar-row-action[data-state=open])]:pointer-events-auto";
 
-/** Every pinned page, in pin order. */
 export function usePinnedPages(): PinnedPage[] {
   return usePinnedPagesStore((state) => state.pages);
 }
@@ -50,7 +47,6 @@ export function PinnedPageRow({
 }: {
   page: PinnedPage;
   className?: string;
-  /** Sidebar drag and drop props, as on a chat row. */
   rowProps?: HTMLAttributes<HTMLLIElement> & Record<`data-${string}`, string>;
 }) {
   const t = useT();
@@ -59,7 +55,7 @@ export function PinnedPageRow({
   const tab = usePinnedTab(page.id);
   const active = useBrowserStore((state) => state.open && tab !== undefined && state.activeTabId === tab.id);
   const [renaming, setRenaming] = useState(false);
-  // Rename moves focus to the field; the closing menu mustn't take it back to its trigger.
+  // Rename focuses the field; the closing menu mustn't take focus back to its trigger.
   const keepFocus = useRef(false);
   const title = tab?.customTitle || page.title || page.url;
 
@@ -136,7 +132,7 @@ export function PinnedPageRow({
             className={cn(ACTION, "is-unpin-action")}
           >
             <span className="sidebar-row-action-glyph">
-              <HugeiconsIcon icon={PinOffIcon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon icon={PinSolidIcon} strokeWidth={1.75} className="size-icon" />
             </span>
           </button>
           <NonModalDropdownMenu
@@ -163,7 +159,7 @@ export function PinnedPageRow({
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
-      <ContextMenuContent className={MENU} onCloseAutoFocus={keepMenuFocus}>
+      <ContextMenuContent className={MENU} data-pill-menu="" onCloseAutoFocus={keepMenuFocus}>
         <TabMenuItems P={CONTEXT_TAB_MENU} tab={tab} pinned={page} subClassName={SURFACE} onRename={startRename} />
       </ContextMenuContent>
     </ContextMenu>
@@ -198,6 +194,7 @@ function RenameField({
       onFocus={(event) => event.currentTarget.select()}
       onBlur={(event) => finish(event.currentTarget.value)}
       onKeyDown={(event) => {
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") finish(event.currentTarget.value);
         else if (event.key === "Escape") finish(null);
       }}

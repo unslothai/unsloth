@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Unsloth's rotary caches must be built only on the device that reads them.
-
-llama.py needs an accelerator to import, so the classes are `ast`-extracted and run against a
-CPU-pinned prelude in which device index i is cpu:i.
-"""
+"""llama.py needs an accelerator to import, so classes are ast-extracted; device index i is cpu:i."""
 
 from __future__ import annotations
 
@@ -19,6 +15,7 @@ from real_accelerator import has_real_cuda
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 LLAMA = REPO_ROOT / "unsloth" / "models" / "llama.py"
+ROPE_SCALING = REPO_ROOT / "unsloth" / "models" / "_rope_scaling.py"
 GEMMA = REPO_ROOT / "unsloth" / "models" / "gemma.py"
 
 DEVICES = 4
@@ -27,8 +24,6 @@ BASE = 10000
 
 
 class _CPUTorch:
-    """`torch`, with a bare-int device pinned to CPU so the test runs anywhere."""
-
     def __getattr__(self, name):
         return getattr(torch, name)
 
@@ -55,6 +50,8 @@ def _load(
     extra_ns = None,
 ):
     tree = ast.parse(path.read_text(encoding = "utf-8"))
+    if path == LLAMA:
+        tree.body += ast.parse(ROPE_SCALING.read_text(encoding = "utf-8")).body
     nodes = []
     for name in names:
         node = next(
@@ -101,7 +98,6 @@ def _built(cache):
 
 
 def _x(device_index, dtype = torch.float32):
-    # extend_rope_embedding / forward only read .device and .dtype.
     return types.SimpleNamespace(device = torch.device("cpu", device_index), dtype = dtype)
 
 
@@ -134,16 +130,14 @@ def test_get_cached_builds_only_the_requested_device():
 
 
 def test_model_forward_extend_builds_needed_rows_on_one_device():
-    # LlamaModel_fast_forward: extend to max_position_embeddings, materialise this batch's rows.
     max_position = 1 << 20
     rope = _llama(max_position)
     x = _x(1, torch.float16)
     rope.extend_rope_embedding(x, max_position, materialize_len = 40000)
-    # Size and dtype move exactly as the eager extend left them.
     assert rope.current_rope_size == max_position
     assert _built(rope.multi_gpu_cos_cached) == [1]
     cos, sin = rope.get_cached(40000, 1)
-    # 40000 rounded up to the 8192 growth step, not 1M rows.
+    # 40000 rounds up to the 8192 growth step.
     assert cos.shape[0] == 40960
     assert cos.dtype == torch.float16
     ref_cos, ref_sin = _reference(40960, torch.float16)
@@ -158,7 +152,6 @@ def test_extend_grows_used_device_and_stale_peers_rebuild_lazily():
     assert rope.current_rope_size == 57344
     assert rope.multi_gpu_cos_cached[3].shape[0] == 57344
     assert rope.multi_gpu_cos_cached[3].dtype == torch.float16
-    # Device 0 is untouched until it is read, then matches what the eager rebuild produced.
     assert rope.multi_gpu_cos_cached[0].shape[0] == 4 * 8192
     cos, sin = rope.get_cached(50000, 0)
     ref_cos, ref_sin = _reference(57344, torch.float16)
@@ -167,8 +160,7 @@ def test_extend_grows_used_device_and_stale_peers_rebuild_lazily():
 
 
 def test_get_cached_materialises_the_length_it_is_asked_for():
-    # Gemma2 / Cohere decode steps read get_cached(kv_seq_len) with no extend first, past the rows
-    # the model forward built for max_seq_length.
+    # Gemma2 / Cohere decode steps call get_cached(kv_seq_len) with no extend first.
     rope = _llama(1 << 17)
     rope.extend_rope_embedding(_x(0), 1 << 17, materialize_len = 2048)
     assert rope.multi_gpu_cos_cached[0].shape[0] == 4 * 8192
@@ -224,8 +216,7 @@ def test_gemma_builds_only_the_requested_device():
 
 
 def test_granite_decode_reads_rows_past_max_seq_length():
-    # GraniteModel_fast_forward_inference indexes the cache it fetches once per step at the decode
-    # position, which runs past max_seq_length; the eager cache held max_position_embeddings rows.
+    # Granite decode indexes its once-per-step cache past max_seq_length.
     tree = ast.parse((REPO_ROOT / "unsloth" / "models" / "granite.py").read_text(encoding = "utf-8"))
     fn = next(
         n
@@ -251,7 +242,6 @@ def test_granite_decode_reads_rows_past_max_seq_length():
         },
     )
     rope = _llama(1 << 17)
-    # Prefill of a 32760 token prompt through LlamaModel_fast_forward.
     rope.extend_rope_embedding(_x(0), 1 << 17, materialize_len = max(32760, max_seq_length))
     cos, sin = rope.get_cached(rows, 0)
     assert cos.shape[0] > seq_len
@@ -263,7 +253,7 @@ def test_covered_reads_still_rebuild_a_device_left_stale_by_growth():
     rope = _llama(1 << 17)
     rope.get_cached(10, 1)
     rope.extend_rope_embedding(_x(0, torch.float16), 50000)
-    # Device 1 already holds 32768 rows covering 10, but growth changed the dtype.
+    # Growth changed the dtype, so rows that cover the read are still stale.
     cos, _ = rope.get_cached(10, 1)
     assert cos.dtype == torch.float16 and cos.shape[0] == 57344
     ref_cos, _ = _reference(57344, torch.float16)
@@ -279,7 +269,6 @@ def _model_forward_rope(
     max_position,
     max_seq_length = 2048,
 ):
-    # Runs the rotary block of LlamaModel_fast_forward as written in llama.py.
     tree = ast.parse(LLAMA.read_text(encoding = "utf-8"))
     fn = next(
         n
@@ -316,7 +305,6 @@ def _model_forward_rope(
 
 
 def test_model_forward_covers_explicit_offset_position_ids():
-    # Valid positions past the batch length (offsets, generate, packing) must index real rows.
     max_position = 1 << 17
     position_ids = torch.tensor([[40000, 40001]])
     cos, sin = _model_forward_rope(_llama(max_position), 2, position_ids, max_position)
@@ -327,7 +315,6 @@ def test_model_forward_covers_explicit_offset_position_ids():
 
 
 def test_model_forward_without_position_ids_stays_short():
-    # Implicit positions are 0..seq_length_with_past-1, so the short cache is enough.
     max_position = 1 << 20
     rope = _llama(max_position)
     cos, _ = _model_forward_rope(rope, 2, None, max_position)
@@ -336,8 +323,7 @@ def test_model_forward_without_position_ids_stays_short():
 
 
 def test_starting_cache_is_computed_on_cpu():
-    # The eager __init__ computed the starting cache on CPU even when loading later moved inv_freq to
-    # an accelerator; computing it there instead raises the first forward's peak memory.
+    # The starting cache is computed on CPU: an accelerator build raises first-forward peak memory.
     rope = _llama(4096)
     rope.inv_freq = rope.inv_freq.to("meta")
     cos, sin = rope.get_cached(10, 0)
@@ -346,7 +332,6 @@ def test_starting_cache_is_computed_on_cpu():
 
 
 def test_model_forward_position_ids_keep_longrope_short_factors():
-    # Building every row for explicit positions must not switch a short input to the long factors.
     rope = _llama_ns()["LongRopeRotaryEmbedding"](
         dim = DIM,
         max_position_embeddings = 128,
@@ -370,8 +355,7 @@ def _longrope(max_position, original_max_position):
 
 
 def test_model_forward_longrope_offset_positions_match_transformers():
-    # transformers picks LongRoPE's factors from max(position_ids) + 1, so 4 tokens at 40000 with a 4096
-    # pretrained window use the long factors; the short cache has no row 40000.
+    # transformers picks LongRoPE's factors from max(position_ids) + 1.
     from transformers import Phi3Config
     from transformers.models.phi3.modeling_phi3 import Phi3RotaryEmbedding
 
@@ -400,7 +384,6 @@ def test_model_forward_longrope_offset_positions_match_transformers():
 
 @pytest.mark.parametrize("start", [0, 40000])
 def test_model_forward_longrope_under_compile_matches_eager(monkeypatch, start):
-    # While tracing, the choice still follows max(position_ids) + 1, so compiled runs match eager.
     position_ids = torch.arange(start, start + 4)[None]
     eager_cos, eager_sin = _model_forward_rope(_longrope(1 << 17, 4096), 4, position_ids, 1 << 17)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
@@ -410,8 +393,7 @@ def test_model_forward_longrope_under_compile_matches_eager(monkeypatch, start):
 
 
 def test_first_grown_cache_is_computed_on_inv_freq_device():
-    # The lazy build must run on inv_freq's device, as the eager code did, since a CPU build rounds
-    # cos/sin differently from every earlier release.
+    # The lazy build runs on inv_freq's device: CPU rounds cos/sin differently from earlier releases.
     rope = _llama(1 << 17)
     rope.inv_freq = rope.inv_freq.to("meta")
     with pytest.raises(NotImplementedError):
@@ -421,7 +403,6 @@ def test_first_grown_cache_is_computed_on_inv_freq_device():
 @pytest.mark.parametrize("rows", [40, 64])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_cache_built_in_chunks_matches_one_shot(rows, dtype):
-    # Building row chunks into the output must keep every row bit-identical to the one-shot build.
     rope = _llama(rows)
     rope._rope_build_chunk_rows = 16
     cos, sin = rope._set_cos_sin_cache(rows, torch.device("cpu", 0), dtype)
@@ -500,8 +481,7 @@ def test_cache_build_keeps_grad_mode():
 
 @pytest.mark.parametrize("kind", ["llama", "gemma", "longrope"])
 def test_cold_build_under_compile_never_asks_for_inference_mode(kind, monkeypatch):
-    # A compiled block that builds a device's cache first (a device_map split) must not reach
-    # torch.is_inference_mode_enabled: Dynamo cannot trace it (graph break; fullgraph error).
+    # Dynamo cannot trace torch.is_inference_mode_enabled, so a compiled cold build must not reach it.
     if kind == "longrope":
         rope = _llama_ns()["LongRopeRotaryEmbedding"](
             dim = DIM,
@@ -542,8 +522,7 @@ def _rope_cos_sin(rope, kind, device_index):
 
 @pytest.mark.parametrize("kind", ["llama", "gemma", "longrope"])
 def test_compiled_inference_build_rebuilds_for_training(kind, monkeypatch):
-    # A compiled block under inference_mode cannot leave it inside the graph, so its cold build
-    # holds inference tensors; the next grad-enabled read must rebuild instead of serving them.
+    # A compiled cold build holds inference tensors; the next grad-enabled read must rebuild.
     rope = _rope_kind(kind)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     with torch.inference_mode():
@@ -552,7 +531,6 @@ def test_compiled_inference_build_rebuilds_for_training(kind, monkeypatch):
         rope.extend_rope_embedding(_x(1), 16)
         cos, sin = rope.get_cached(16, 1)
         assert cos.is_inference() and _rope_cos_sin(rope, kind, 1)[0].is_inference()
-        # Inference reads keep the cache.
         assert rope.get_cached(16, 1)[0] is cos
     monkeypatch.undo()
     for compiling in (True, False):
@@ -572,8 +550,6 @@ def test_compiled_inference_build_rebuilds_for_training(kind, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["llama", "gemma", "longrope"])
 def test_compiled_inference_build_then_training_under_dynamo(kind):
-    # Compiled generation (inference_mode) builds the cache cold, then a compiled training block
-    # and an eager one run backward through it; fullgraph with no graph break throughout.
     from torch._dynamo.utils import counters
 
     rope = _rope_kind(kind)
@@ -600,8 +576,7 @@ def test_compiled_inference_build_then_training_under_dynamo(kind):
 
 
 def test_longrope_long_rebuild_keeps_short_marked_for_training(monkeypatch):
-    # Compiled inference builds only the short cache (inference tensors); an eager inference request
-    # then grows the long one. Rebuilding long must not clear the short cache's grad-rebuild mark.
+    # Rebuilding the long cache must not clear the short cache's grad-rebuild mark.
     rope = _longrope(128, 8)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     with torch.inference_mode():
@@ -794,8 +769,7 @@ def test_compiled_gemma_stock_cuda_preserves_cpu_timescale(kind, dtype):
     "key", ["type", "rope_type", None], ids = ["loader", "rope_type", "unscaled"]
 )
 def test_gemma_rotary_applies_config_linear_scaling(family, key):
-    # Since transformers 4.48 GemmaModel builds this rotary from the config, so patch_linear_scaling
-    # never installs the scaled class: the loader's linear extension must be read from the config.
+    # Since transformers 4.48 GemmaModel builds this rotary from config, so linear scaling is read there.
     from transformers import Gemma2Config, GemmaConfig
     from transformers.models.gemma.modeling_gemma import GemmaRotaryEmbedding
     from transformers.models.gemma2.modeling_gemma2 import Gemma2RotaryEmbedding
@@ -813,17 +787,14 @@ def test_gemma_rotary_applies_config_linear_scaling(family, key):
     config = Config(head_dim = DIM, max_position_embeddings = 1024)
     if key is not None:
         scaling = {"rope_type": "linear", "factor": factor, "rope_theta": float(BASE)}
-        # What the loader's from_pretrained(rope_scaling = ...) leaves on the config.
         config.rope_scaling = {key: "linear", "factor": factor, "rope_theta": float(BASE)}
     stock = Stock(Config(head_dim = DIM, max_position_embeddings = 1024, rope_scaling = scaling))
     rope = ns["GemmaFixedRotaryEmbedding"](config)
-    # The explicitly scaled class is the bit-exact reference; factor 1.0 is the unscaled table.
     explicit = ns["GemmaFixedLinearScalingRotaryEmbedding"](
         dim = DIM, max_position_embeddings = 1024, base = BASE, scaling_factor = factor
     )
     x, positions = torch.zeros(1), torch.arange(1024)[None]
     want = [t[0] for t in stock(x, positions)]
-    # The per-device table the fast forward and decode loops read, then the compiled path.
     for got, exact in (
         (rope.get_cached(1024, 0), explicit.get_cached(1024, 0)),
         (
@@ -848,8 +819,7 @@ def test_gemma_rotary_applies_config_linear_scaling(family, key):
     ids = ["none", "default", "dynamic", "linear_type", "linear_rope_type"],
 )
 def test_gemma_rotary_scaling_factor_marks_applied_linear_only(scaling):
-    # unsloth_zoo's merged export keys on this class name and on scaling_factor being present only
-    # when linear scaling was really applied: it then writes that scaling into the exported config.
+    # unsloth_zoo's merged export keys on this class name and on scaling_factor only when scaling applied.
     from transformers import GemmaConfig
 
     helpers = _load(LLAMA, list(_HELPERS) + ["_get_rope_theta", "_rope_scaling_as_dict"])

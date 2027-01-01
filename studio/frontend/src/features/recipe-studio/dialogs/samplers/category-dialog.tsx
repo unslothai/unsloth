@@ -12,10 +12,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { type ReactElement, useState } from "react";
 import type { SamplerConfig } from "../../types";
-import { ChipInput } from "../../components/chip-input";
+import { ChipInput } from "@/components/chip-input";
 import { CollapsibleSectionTriggerButton } from "../shared/collapsible-section-trigger";
 import { FieldLabel } from "../shared/field-label";
 import { NameField } from "../shared/name-field";
+import { isImeKey } from "@/lib/ime-key";
 
 type CategoryDialogProps = {
   config: SamplerConfig;
@@ -183,7 +184,7 @@ export function CategoryDialog({
                 value={conditionDraft}
                 onChange={(event) => setConditionDraft(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter") {
+                  if (event.key === "Enter" && !isImeKey(event.nativeEvent)) {
                     event.preventDefault();
                     handleAddCondition();
                   }

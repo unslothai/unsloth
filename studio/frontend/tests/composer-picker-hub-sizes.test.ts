@@ -5,6 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as pickerModel from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
+import {
+  keepSize,
+  keptSizes,
+  sizeStamp,
+} from "../src/components/assistant-ui/composer-model-picker/hub-size-store.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const hit = (id: string, isGguf = false) => ({ id, isGguf });
@@ -154,5 +159,99 @@ test("a Chat only host lists local checkpoints beyond GGUF only where it serves 
   assert.match(
     loop.slice(0, loop.indexOf("device.push")),
     /lora\.source === "local" &&\s*!lora\.audioType &&\s*hidesCheckpoints &&\s*format !== "gguf"\s*\)/,
+  );
+});
+
+const PUBLIC = {
+  id: "mlx-community/Chat-8B-4bit",
+  private: false,
+  gated: false as const,
+  updatedAt: "2026-01-02T03:04:05.000Z",
+};
+
+function memoryStorage(initial?: string) {
+  let value: string | null = initial ?? null;
+  return {
+    getItem: () => value,
+    setItem: (_key: string, next: string) => {
+      value = next;
+    },
+  };
+}
+
+test("a listed size outlives the page until the repo changes", () => {
+  const storage = memoryStorage();
+  const key = "https://huggingface.co::mlx-community/chat-8b-4bit";
+  const stamp = sizeStamp(PUBLIC);
+  keepSize(key, stamp, 4_500_000_000, storage);
+  keepSize("empty", stamp, 0, storage);
+  assert.deepEqual(
+    [...keptSizes(new Map([[key, stamp], ["empty", stamp]]), storage)],
+    [
+      [key, 4_500_000_000],
+      ["empty", 0],
+    ],
+  );
+  const changed = sizeStamp({ ...PUBLIC, updatedAt: "2026-01-03T00:00:00.000Z" });
+  assert.equal(keptSizes(new Map([[key, changed]]), storage).size, 0);
+  const mirror = "https://hf-mirror.com::mlx-community/chat-8b-4bit";
+  assert.equal(keptSizes(new Map([[mirror, stamp]]), storage).size, 0);
+});
+
+test("the browser keeps no size of a private, gated or undated repo", () => {
+  for (const repo of [
+    { ...PUBLIC, private: true },
+    { ...PUBLIC, private: undefined },
+    { ...PUBLIC, gated: "auto" as const },
+    { ...PUBLIC, gated: "manual" as const },
+    { ...PUBLIC, gated: undefined },
+    { ...PUBLIC, updatedAt: undefined },
+  ]) {
+    assert.equal(sizeStamp(repo), "", JSON.stringify(repo));
+  }
+  const storage = memoryStorage();
+  keepSize("key", "", 5, storage);
+  assert.equal(storage.getItem(), null);
+  assert.equal(keptSizes(new Map([["key", ""]]), storage).size, 0);
+});
+
+test("kept sizes stay bounded and survive damaged or blocked storage", () => {
+  const storage = memoryStorage();
+  for (let i = 0; i < 450; i++) {
+    keepSize(`repo-${i}`, "v1", i + 1, storage);
+  }
+  assert.equal(Object.keys(JSON.parse(storage.getItem() ?? "{}")).length, 400);
+  assert.equal(keptSizes(new Map([["repo-0", "v1"]]), storage).size, 0);
+  assert.equal(keptSizes(new Map([["repo-449", "v1"]]), storage).get("repo-449"), 450);
+  for (const bad of ["{", "null", "[]", '{"key":["v1","5"]}', '{"key":["v1",-5]}', '{"key":7}']) {
+    assert.equal(keptSizes(new Map([["key", "v1"]]), memoryStorage(bad)).size, 0, bad);
+  }
+  const blocked = {
+    getItem: (): string | null => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  keepSize("key", "v1", 5, blocked);
+  assert.equal(keptSizes(new Map([["key", "v1"]]), blocked).size, 0);
+});
+
+test("the picker passes its listing, and only an answered size is kept", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /open && viewed === RECOMMENDED_TAB,\s+hubResults,\s+\);/,
+  );
+  const src = readSrc(
+    "components/assistant-ui/composer-model-picker/hub-repo-size.ts",
+  );
+  assert.equal(src.match(/keepSize\(/g)?.length, 1);
+  assert.match(
+    src,
+    /\.then\(\(bytes\) => \{\s+sizes\.set\(key, bytes\);\s+keepSize\(key, stamp, bytes \?\? 0\);/,
   );
 });

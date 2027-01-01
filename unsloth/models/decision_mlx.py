@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# FastDecisionModel and DecisionTrainer on Apple Silicon, over unsloth-zoo's MLX decision models.
 # Loaded by path as unsloth._decision_mlx, because importing unsloth.models needs torch.
 
 __all__ = [
@@ -15,6 +14,7 @@ import functools
 import inspect
 import importlib.util
 import json
+import os
 import random
 import sys
 import tempfile
@@ -37,9 +37,11 @@ from unsloth._decision_common import (
     QUESTION_TYPES,
     TRAIN_MAX_LEN,
     _ADAPTER_CONFIG,
+    _MemoTokenizer,
     _calibrate_clef,
     _checkpoint_folder,
     _clef_question,
+    _count_unused,
     _fit_temperatures,
     _internal,
     _is_plain_lm,
@@ -58,6 +60,7 @@ from unsloth._decision_common import (
     _served_temperatures,
     _target,
     _target_for,
+    _tell_unused,
     is_clef_checkpoint,
 )
 
@@ -99,8 +102,7 @@ def _decision_clef_items(
     skip,
     d1 = False,
 ) -> list:
-    # One item per row. `options(question)` names a question's options in the head's order and
-    # `encode(state, questions, images, audio)` returns the backend's tokenized fields, raising when they do not fit.
+    # `encode` returns the backend's tokenized fields and raises when they do not fit.
     items, read, json_text = [], 0, 0
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
@@ -122,7 +124,12 @@ def _decision_clef_items(
                     validate(name, question)
                 clef_question = _clef_question(question)
                 keys = options(clef_question)
-                target, label = _target_for(clef_question["type"], keys, _parsed(gold[name]))
+                target, label = _target_for(
+                    clef_question["type"],
+                    keys,
+                    _parsed(gold[name]),
+                    _count_unused(report, index, name),
+                )
             except (TypeError, ValueError, KeyError) as exc:
                 skip(index, str(exc) or "is not a valid question", name)
                 continue
@@ -175,6 +182,7 @@ def _decision_dataset(
         name = None,
     ):
         report["skipped"] += 1
+        report.get("unused", {}).pop((index, str(name)), None)
         where = f"row {index + 1}" if name is None else f'row {index + 1}: "{name}"'
         skips.setdefault(reason, [0, f"{where} {reason}"])[0] += 1
 
@@ -182,7 +190,7 @@ def _decision_dataset(
         items = clef(rows, tokenizer, max_len, validate, report, skip)
         rows = ()
     else:
-        common = _laya().common
+        common, tokenizer = _laya().common, _MemoTokenizer(tokenizer)
     for index, row in enumerate(rows):
         row = row if isinstance(row, dict) else {}
         state = _parsed(row.get("state"))
@@ -201,7 +209,9 @@ def _decision_dataset(
                 if validate is not None:
                     validate(name, question)
                 internal = _internal(question, name)
-                target, label = _target(internal, _parsed(gold[name]))
+                target, label = _target(
+                    internal, _parsed(gold[name]), _count_unused(report, index, name)
+                )
                 ids, markers = common.build_sequence(
                     tokenizer, state, internal, max_len, head_max_len
                 )
@@ -225,6 +235,7 @@ def _decision_dataset(
         # The most common reason, shown with the first decision it applied to.
         count, example = max(skips.values(), key = lambda skipped: skipped[0])
         report["reason"] = example if count == 1 else f"{example} (and {count - 1:,} more like it)"
+    _tell_unused(report)
     # Over max_seq_length the end of the state is cut, never questions or options.
     report["truncated"] = sum(len(item["input_ids"]) >= max_len for item in items)
     if report["truncated"]:
@@ -437,6 +448,8 @@ def _decision_save_gguf(
     **kwargs,
 ) -> dict:
     """GGUF for llama.cpp's decision server in <save_directory>/gguf, from a temporary merged save."""
+    from unsloth.disk_utils import gguf_folder_name
+
     gguf = _decision_gguf()
     # Fail before the merge when llama.cpp cannot convert.
     gguf._converter_dir(print_output)
@@ -446,8 +459,10 @@ def _decision_save_gguf(
     prefix = gguf._temp_prefix(".unsloth-merged-")
     with (
         gguf._exit_on_sigterm(),
-        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as merged,
+        tempfile.TemporaryDirectory(prefix = prefix, dir = output) as temp,
     ):
+        merged = os.path.join(temp, gguf_folder_name(output.resolve().name))
+        os.mkdir(merged)
         self.save_pretrained_merged(merged, tokenizer)
         return gguf.export_decision_gguf(
             merged,
@@ -924,7 +939,7 @@ class FastDecisionModel:
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = "unsloth",
-        random_state = 3407,
+        random_state = 3407,  # unsloth_zoo's MLX LoRA needs an int seed
         max_seq_length = None,
         use_rslora = False,
         use_dora = False,
@@ -1029,9 +1044,7 @@ class FastDecisionModel:
         images = None,
         audio = None,
     ) -> dict:
-        """Answers a Decision API request at calibrated temperatures; images (PIL, data URLs, bytes
-        or path dicts) need a vision tower, audio (data URLs, bytes, path dicts or decoded 16 kHz
-        mono clips) an audio tower; each answer adds answer and probabilities"""
+        """Answers a Decision API request; images need a vision tower, audio an audio tower."""
         import torch
 
         from unsloth._vendor.clef.joint_schema_model import systemone_answer
@@ -1053,7 +1066,7 @@ class FastDecisionModel:
             if images or audio:
                 raise DecisionDataError("Laya reads text only; images and audio need a Clef model.")
             common, max_len = _laya().common, int(config.get("max_len", 512))
-            tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+            tokenizer = _MemoTokenizer(getattr(tokenizer, "tokenizer", tokenizer))
             state, items, keys = _parsed(state), [], []
             for name, question in questions.items():
                 internal = _internal(question, name)
@@ -1160,12 +1173,6 @@ def _decision_arguments(args):
 
 
 class DecisionTrainer:
-    """The MLX decision trainer behind the torch DecisionTrainer's arguments.
-
-    Everything else, such as `train(resume_from_checkpoint = ...)`, `evaluate` and `predict`,
-    is the MLX trainer's own.
-    """
-
     def __init__(
         self,
         model = None,

@@ -24,6 +24,12 @@ const { parseYamlConfig, serializeConfigToYaml } = await import(
 const { mapBackendModelConfigToTrainingPatch } = await import(
   "../src/features/training/lib/model-defaults.ts"
 );
+const { evalStepsFromField } = await import(
+  "../src/features/training/lib/eval-steps-field.ts"
+);
+const { mergeTrainingConfig, partializeTrainingConfig } = await import(
+  "../src/features/training/stores/training-config-persistence.ts"
+);
 
 const TUNED_MODEL_CONFIG = new URL(
   "../../backend/assets/configs/model_defaults/llama/unsloth_Llama-3.2-1B-Instruct.yaml",
@@ -322,6 +328,32 @@ test("saving and reloading a config keeps the LoRA base precision and QAT scheme
   assert.equal(useTrainingConfigStore.getState().fullFinetuningPrecision, "default");
 });
 
+test("saving and reloading a config keeps the QAT distillation weight", () => {
+  seedTunedModelDefaults();
+  useTrainingConfigStore.setState({ loraBasePrecision: "default", qatScheme: "int4", qatDistill: 0 });
+  let saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  assert.match(saved, /qat_distill: 0\n/);
+  // A plain-QAT file loaded over a form with distillation on turns it back off.
+  useTrainingConfigStore.setState({ qatDistill: 0.5 });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+  useTrainingConfigStore.getState().setQatDistill(0.35);
+  saved = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+  assert.match(saved, /qat_distill: 0\.35/);
+  useTrainingConfigStore.setState({ qatDistill: 0 });
+  importConfig(saved);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0.35);
+  importConfig("training:\n  qat_distill: 2\n");
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0.35);
+  importConfig("training:\n  qat_distill: null\n");
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+  const store = useTrainingConfigStore.getState();
+  store.setQatDistill(3);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 1);
+  store.setQatDistill(-1);
+  assert.equal(useTrainingConfigStore.getState().qatDistill, 0);
+});
+
 test("a low-bit base and QAT turn each other off", () => {
   const store = useTrainingConfigStore.getState();
   store.setQatScheme("fp8-int4");
@@ -349,4 +381,25 @@ test("saving and reloading a config keeps optimizer state offload and background
   importConfig("training:\n  offload_optimizer_state: false\n  async_checkpoint: false\n");
   assert.equal(useTrainingConfigStore.getState().offloadOptimizerState, false);
   assert.equal(useTrainingConfigStore.getState().asyncCheckpoint, false);
+});
+
+test("a recipe and a saved draft keep Eval Steps 1 from the field apart from an older 1", () => {
+  const store = useTrainingConfigStore.getState();
+  for (const stored of [evalStepsFromField(1), 1]) {
+    store.setEvalSteps(stored);
+    const recipe = serializeConfigToYaml(useTrainingConfigStore.getState(), false);
+    const draft = JSON.stringify(
+      partializeTrainingConfig(useTrainingConfigStore.getState()),
+    );
+
+    store.setEvalSteps(0);
+    const reloaded = mergeTrainingConfig(
+      JSON.parse(draft),
+      useTrainingConfigStore.getState(),
+    );
+    assert.equal(reloaded.evalSteps, stored);
+
+    importConfig(recipe);
+    assert.equal(useTrainingConfigStore.getState().evalSteps, stored);
+  }
 });

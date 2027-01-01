@@ -8,7 +8,7 @@ import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { readIncompleteInfo, restoredAssistantStatus } = await import(
+const { isInterruptedGeneration, readIncompleteInfo, restoredAssistantStatus } = await import(
   "../src/features/chat/utils/continuation.ts"
 );
 const {
@@ -22,6 +22,7 @@ const {
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
+  usageRateDetails,
 } = await import("../src/features/chat/utils/chat-generation-recovery.ts");
 
 const MARKERS = { messageCount: 2, revision: 0, estimatedTokens: 5 };
@@ -51,10 +52,12 @@ test("first-token recovery ignores role and control chunks", () => {
       { choices: [{ delta: { role: "assistant" } }] },
       { context_truncated: { checkpoint: true } },
       { choices: [], quote_cut: true },
+      { choices: [], repeating: true },
+      { token_limit: true },
       { choices: [], usage: { completion_tokens: 1 } },
       { choices: [{ delta: { content: "token" } }] },
     ].map(generationChunkCountsTowardTiming),
-    [true, false, false, false, true],
+    [true, false, false, false, false, false, true],
   );
   assert.equal(
     generationChunkHasSubstantiveDelta({
@@ -166,6 +169,24 @@ test("terminal recovery reads cache writes from either provider's usage shape", 
   assert.equal(
     writesFor({ cache_creation_input_tokens: 7, prompt_tokens_details: { cache_write_tokens: 5 } }),
     7,
+  );
+});
+
+test("a reply keeps what is billed at a higher rate, and only then", () => {
+  assert.deepEqual(
+    usageRateDetails({
+      speed: "fast",
+      cache_creation: { ephemeral_1h_input_tokens: 9 },
+      largest_prompt_tokens: 7,
+    }),
+    { cacheWriteHourTokens: 9, largestPromptTokens: 7, speed: "fast" },
+  );
+  assert.deepEqual(
+    usageRateDetails({
+      speed: "standard",
+      cache_creation: { ephemeral_1h_input_tokens: 0 },
+    }),
+    {},
   );
 });
 
@@ -301,6 +322,51 @@ test("terminal recovery restores final local usage and timing metadata", () => {
   });
 });
 
+test("recovery distinguishes interrupted runs from generic failures without hiding explicit errors", () => {
+  const recover = (finishReason: string | null) => {
+    const current = generationRecoveryMetadata({
+      current: {},
+      runId: "run-1",
+      status: "failed",
+      cursor: 4,
+      lastEventSeq: 4,
+      lengthLimited: false,
+    });
+    const custom = recoveredGenerationFinalMetadata({
+      current,
+      run: {
+        id: "run-1",
+        requestPayload: { model: "local/model" },
+        createdAt: 100,
+        startedAt: 120,
+        completedAt: 1120,
+        finishReason,
+      },
+      totalChunks: 2,
+      markers: MARKERS,
+    });
+    return { custom };
+  };
+  const restart = recover("interrupted");
+  const status = restoredAssistantStatus(restart);
+  assert.equal(isInterruptedGeneration(restart, status), true);
+  assert.equal(isInterruptedGeneration(restart, { type: "running" }), false);
+  // The tab that watched the cut keeps the error it threw.
+  assert.equal(
+    isInterruptedGeneration(restart, {
+      type: "incomplete",
+      reason: "error",
+      error: "Unsloth restarted during generation",
+    }),
+    true,
+  );
+
+  // Both cases carry the same incomplete reason. Only the run distinguishes them.
+  const failure = recover(null);
+  assert.deepEqual(failure.custom.incomplete, restart.custom.incomplete);
+  assert.equal(isInterruptedGeneration(failure, restoredAssistantStatus(failure)), false);
+});
+
 test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => {
   const apply = (
     status: "running" | "completed" | "failed" | "cancelled",
@@ -341,7 +407,12 @@ test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => 
     ],
   );
 
-  const recovered = (lengthLimited: boolean, quoteCut: boolean) =>
+  const recovered = (
+    lengthLimited: boolean,
+    quoteCut: boolean,
+    repeating = false,
+    tokenLimit = false,
+  ) =>
     generationRecoveryMetadata({
       current: { generationRunId: "run-1" },
       runId: "run-1",
@@ -350,9 +421,13 @@ test("reload, wake, and stale-tab recovery stays monotonic and truthful", () => 
       lastEventSeq: 4,
       lengthLimited,
       quoteCut,
+      repeating,
+      tokenLimit,
     }).incomplete;
   assert.deepEqual(recovered(false, true), { reason: "quote_cut" });
   assert.deepEqual(recovered(true, true), { reason: "length" });
+  assert.deepEqual(recovered(true, false, true), { reason: "repeating" });
+  assert.deepEqual(recovered(true, false, false, true), { reason: "token_limit" });
   assert.equal(recovered(false, false), undefined);
 
   const windowTarget = new EventTarget();
@@ -491,4 +566,12 @@ test("a recovered connection reply names its connection, a local one stays local
   const local = detailsFor({ model: "unsloth/Qwen3-0.6B-GGUF" });
   assert.equal(local.providerName, "Local model");
   assert.equal(local.providerType, "local");
+});
+
+test("earlier GGUF prompts are kept separately from active context", () => {
+  assert.deepEqual(
+    usageRateDetails({ prior_tool_prompts: { input: 100, cached: 50 } }),
+    { priorToolInput: 100, priorToolCache: 50 },
+  );
+  assert.deepEqual(usageRateDetails({ context_tokens: 150 }), {});
 });

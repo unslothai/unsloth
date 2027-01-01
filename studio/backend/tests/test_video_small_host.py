@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Video small-host staging: routing, kill switch, bit-identical staged entry."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +23,7 @@ from core.inference import diffusion_prequant_cache as C  # noqa: E402
 from core.inference import video_small_host as VS  # noqa: E402
 
 FP16_DEFAULT = {"vae": torch.float32, "default": torch.float16}
-# Wan2.1-T2V-1.3B on a Colab T4: UMT5 13.4 GB loaded (wo kept fp32), DiT 2.8 GB; 12.7 GB host, ~9.9 GB available
+# Wan2.1-T2V-1.3B on a Colab T4, sizes in MiB.
 WAN13 = {"text_encoder": 12748, "transformer": 2709}
 
 
@@ -51,7 +49,7 @@ def test_big_host_is_unchanged():
 def test_small_t4_host_stages_the_encoder_only():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 14600)
     assert plan.engaged
-    # the DiT's dense conversion (2.7 GB) fits once the encoder is off the host
+    # The DiT's dense conversion fits once the encoder is off the host.
     assert plan.stage == ("text_encoder",)
     assert plan.dense_mib == sum(WAN13.values())
 
@@ -64,14 +62,14 @@ def test_stages_largest_first_until_the_rest_fits():
 
 def test_card_too_small_for_the_encoder_stages_it_split():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 11000)
-    # The card takes what fits of the encoder, host RAM the 2.5 GB rest; the DiT converts densely.
+    # The card takes what fits of the encoder, host RAM the rest; the DiT converts densely.
     assert plan.stage == ("text_encoder",)
     assert plan.split == {"text_encoder": 11000 - VS._DEVICE_MARGIN_MIB}
 
 
 def test_a_split_whose_host_share_does_not_fit_keeps_the_dense_load():
     plan = VS.plan_stage(WAN13, available_mib = 10100, reserve_mib = 3072, device_free_mib = 4000)
-    # 9.5 GB of the encoder would stay in host RAM beside the DiT: no split; the DiT alone is staged, logged
+    # Too much of the encoder would stay in host RAM, so only the DiT is staged.
     assert "text_encoder" in plan.skipped
     assert plan.stage == ("transformer",) and plan.split == {}
 
@@ -188,7 +186,7 @@ def test_loaded_mib_keeps_wo_wide(pipe_dir):
     assert cand.parts["keep_in_fp32"] == ["wo"]
     dense = _dense(cand)
     want = sum(t.numel() * t.element_size() for t in dense.state_dict().values())
-    # tied embed_tokens is stored once; the estimate counts stored tensors at their loaded width
+    # Tied embed_tokens is stored once; the estimate counts stored tensors at loaded width.
     got_bytes = 0
     for shard in cand.shards:
         for name, e in CC._shard_header(shard).items():
@@ -276,14 +274,14 @@ def test_non_cuda_device_never_stages(pipe_dir, monkeypatch):
     assert calls == []
 
 
-# HunyuanVideo-1.5 on a T4: pricing the DiT alone let fp16 casts overrun host RAM (rc -9).
+# Pricing the DiT alone let fp16 casts overrun host RAM on a T4.
 HV15_T4 = {"transformer": 18827}
 HV15_TE_MIB = 15600
 
 
 def test_the_encoder_converted_beside_the_dit_is_priced():
     old = VS.plan_stage(HV15_T4, available_mib = 29238, reserve_mib = 3174, device_free_mib = 14600)
-    assert not old.engaged  # the DiT alone "fits"
+    assert not old.engaged
     plan = VS.plan_stage(
         HV15_T4,
         available_mib = 29238,
@@ -292,7 +290,7 @@ def test_the_encoder_converted_beside_the_dit_is_priced():
         others_mib = HV15_TE_MIB,
     )
     assert plan.engaged and plan.stage == ("transformer",)
-    # 15 GB card: split, 13.8 GB on the card and 4.9 GB in host RAM beside the encoder's 15.6
+    # A 15 GB card splits the DiT; its host share sits beside the encoder.
     assert plan.split == {"transformer": 14600 - VS._DEVICE_MARGIN_MIB}
     assert plan.others_mib == HV15_TE_MIB and "other converted components" in plan.reason
 
@@ -345,8 +343,6 @@ def test_device_load_kwargs_put_the_whole_component_on_the_card():
 
 
 def test_a_dit_neither_the_card_nor_a_split_takes_is_cast_from_its_shards(pipe_dir, monkeypatch):
-    """The HunyuanVideo-1.5 T4 case: the fp16 DiT is bigger than the card and its host share does not fit, so its cast
-    is written from the source shards one tensor at a time and the load maps it (no dense conversion in host RAM)."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 20000}
@@ -381,8 +377,7 @@ def test_source_cast_respects_the_kill_switch(pipe_dir, monkeypatch):
 
 
 def test_a_split_plan_casts_from_the_source_shards_instead(pipe_dir, monkeypatch):
-    """A DiT a little over the card is split via accelerate cpu offload; it is cast from source
-    shards without touching the card, since the dense load ran out of Kaggle T4 host RAM."""
+    """The split DiT is cast from source shards: the dense load ran out of T4 host RAM."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 16000}
@@ -402,9 +397,7 @@ def test_a_split_plan_casts_from_the_source_shards_instead(pipe_dir, monkeypatch
 
 
 def test_a_split_plan_whose_source_cast_fails_is_left_to_the_normal_load(pipe_dir, monkeypatch):
-    """No accelerate card / host split as a fallback (its host share comes back as meta tensors): a split-planned
-    component whose source cast fails is not staged at all. Its dense conversion is re-priced: over host RAM it
-    refuses before the load; with the host RAM check off the pipeline loads it as on main."""
+    """No card/host split fallback: its host share comes back as meta tensors."""
     from core.inference import diffusion_small_host as SH
     from core.inference import video as V
 
@@ -423,8 +416,6 @@ def test_a_split_plan_whose_source_cast_fails_is_left_to_the_normal_load(pipe_di
 
 
 def test_a_lone_dit_too_big_for_the_card_is_still_cast_from_its_shards(pipe_dir, monkeypatch):
-    """Nothing else staged: the plan is not engaged, but a skipped component too big for the card and the host still
-    takes the source cast, so the load maps it instead of converting it densely."""
     from core.inference import video as V
 
     sizes = {"text_encoder": 100, "transformer": 20000}
@@ -444,8 +435,7 @@ def test_a_lone_dit_too_big_for_the_card_is_still_cast_from_its_shards(pipe_dir,
 
 
 def test_a_transformers_encoder_over_the_card_is_not_split_planned():
-    """Its cast cannot be written from the source shards (diffusers components only), so it is skipped and the
-    planner goes on to stage the DiT, as before the split path existed."""
+    """Source-shard casts cover diffusers components only, so this encoder is skipped."""
     plan = VS.plan_stage(
         WAN13,
         available_mib = 16000,
@@ -457,7 +447,7 @@ def test_a_transformers_encoder_over_the_card_is_not_split_planned():
     assert plan.stage == ("transformer",)
 
 
-# Wan2.2-TI2V-5B on a Colab T4 (measured on main 43c450c9ee): its bf16 UMT5 converted 10836 MiB in host RAM; OOM-killed.
+# Wan2.2-TI2V-5B on a Colab T4: converting bf16 UMT5 in host RAM OOM-killed it.
 WAN5B_T4 = {"transformer": 9558}
 WAN5B_TE_MIB = 10836
 WAN5B_TE_LOADED_MIB = 11414
@@ -589,7 +579,11 @@ def test_narrow_cast_reads_bit_identical_to_the_dense_load(bf16_te_dir):
 def _wan5b_sizes(monkeypatch):
     sizes = {"transformer": 9558, "text_encoder": WAN5B_TE_LOADED_MIB}
     monkeypatch.setattr(VS, "loaded_mib", lambda cand: sizes[cand.component])
-    monkeypatch.setattr(VS, "converted_others_mib", lambda *a, **k: WAN5B_TE_MIB)
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: 0 if "text_encoder" in skip else WAN5B_TE_MIB,
+    )
 
 
 def test_wan5b_t4_reader_stages_the_dit_and_maps_the_encoder(bf16_te_dir, monkeypatch):
@@ -676,3 +670,239 @@ def test_wan5b_big_host_maps_nothing(bf16_te_dir, monkeypatch):
         pipe_kwargs, source = str(bf16_te_dir), revision = None, base = None, device = "cuda"
     )
     assert calls == [] and "text_encoder" not in pipe_kwargs and "transformer" not in pipe_kwargs
+
+
+# A warm load priced "fits" and converted the bf16 encoder densely, causing an OOM kill.
+W6800_COLD = dict(available = 13602, total = 15360)
+W6800_WARM = dict(available = 14200, total = 15360)
+
+
+class _Log:
+    def __init__(self):
+        self.lines = []
+
+    def _add(self, msg, *args, **kw):
+        self.lines.append(msg % args if args else msg)
+
+    info = warning = error = debug = _add
+
+
+def _read(V, src):
+    pipe_kwargs = {"torch_dtype": dict(FP16_DEFAULT), "cache_dir": None, "local_files_only": True}
+    V._read_cast_cache(pipe_kwargs, source = str(src), revision = None, base = None, device = "cuda")
+    return pipe_kwargs
+
+
+def test_wan5b_second_load_maps_the_cached_encoder_even_when_the_plan_fits(
+    bf16_te_dir, monkeypatch
+):
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    calls = _wire(monkeypatch, **W6800_COLD)
+    first = _read(V, bf16_te_dir)
+    assert calls == [("transformer", "cuda")] and {"transformer", "text_encoder"} <= set(first)
+    log = _Log()
+    monkeypatch.setattr(V, "logger", log)
+    calls.clear()
+    _wire(monkeypatch, **W6800_WARM)
+    second = _read(V, bf16_te_dir)
+    assert "text_encoder" in second
+    _identical(second["text_encoder"], first["text_encoder"])
+    _identical(second["text_encoder"], _dense_te(bf16_te_dir))
+    assert any(
+        "video.small_host: mapping cached float16 casts of ['text_encoder']" in line
+        for line in log.lines
+    ), log.lines
+
+
+@pytest.mark.parametrize("env", [(VS.FIT_ENV, "0"), (VS.SMALL_HOST_ENV, "0")])
+def test_cached_encoder_kill_switch_keeps_the_dense_conversion(bf16_te_dir, monkeypatch, env):
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    assert "text_encoder" in _read(V, bf16_te_dir)
+    monkeypatch.setenv(*env)
+    _wire(monkeypatch, **W6800_WARM)
+    assert "text_encoder" not in _read(V, bf16_te_dir)
+
+
+def test_cached_encoder_mapping_drops_it_from_the_host_price(bf16_te_dir, monkeypatch):
+    # The cached encoder is mapped, not priced as a host conversion.
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    _read(V, bf16_te_dir)
+    _wire(monkeypatch, available = 9000, total = 15360)
+    assert {"transformer", "text_encoder"} <= set(_read(V, bf16_te_dir))
+
+
+def test_cached_encoder_leaves_the_other_conversions_priced(bf16_te_dir, monkeypatch):
+    # Subtracting the cached encoder's loaded size from others under-priced them.
+    from core.inference import video as V
+
+    _wan5b_sizes(monkeypatch)
+    _wire(monkeypatch, **W6800_COLD)
+    _read(V, bf16_te_dir)
+    expert = 20000
+    monkeypatch.setattr(
+        VS,
+        "converted_others_mib",
+        lambda *a, skip = (), **k: expert + (0 if "text_encoder" in skip else WAN5B_TE_MIB),
+    )
+    seen = []
+    real = VS.plan_stage
+    monkeypatch.setattr(
+        VS, "plan_stage", lambda *a, **k: seen.append(k["others_mib"]) or real(*a, **k)
+    )
+    _wire(monkeypatch, **W6800_WARM)
+    assert "text_encoder" in _read(V, bf16_te_dir)
+    assert seen == [expert]
+
+
+def _real_encoder_sizes(monkeypatch, **encoders):
+    from core.inference import diffusion_small_host as SH
+
+    # Wan 2.2 5B / A14B as stored: UMT5-XXL in bf16, 1920 MiB of it kept in float32 once loaded.
+    encoders = encoders or {"text_encoder": (10835, 1920)}
+    stored = {
+        name: SH.StoredComponent(name, mib, "bfloat16", kept, "transformers")
+        for name, (mib, kept) in encoders.items()
+    }
+    stored["transformer"] = SH.StoredComponent("transformer", 9558, "bfloat16", 0, "diffusers")
+    monkeypatch.setattr(SH, "stored_components", lambda snapshot: stored)
+    monkeypatch.setattr(SH, "host_commit_mib", lambda: None)
+
+
+def _decide(
+    source,
+    dtype = torch.float16,
+    **kwargs,
+):
+    return VS.mapped_encoder_decision(
+        str(source), dtype, label = "Wan 2.2 5B", **{"device": "cuda", **kwargs}
+    )
+
+
+@pytest.mark.parametrize(
+    "available, kept_in_file",
+    [(4000, True), (10859, True), (13500, True), (15400, True), (20000, False)],
+)
+def test_a_gguf_keeps_the_encoder_in_its_file_until_the_copy_and_the_reserve_fit(
+    bf16_te_dir, monkeypatch, available, kept_in_file
+):
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = available, total = 16000)
+    decision = _decide(bf16_te_dir)
+    assert (decision is not None) is kept_in_file
+    if kept_in_file:
+        # The denoiser comes from the GGUF: the dense one beside it is never priced or loaded.
+        assert decision.storage_dtypes == {"text_encoder": "bfloat16"}
+
+
+def test_a_gguf_on_a_pc_too_small_even_so_ends_with_a_sentence(bf16_te_dir, monkeypatch):
+    from core.inference import diffusion_small_host as SH
+
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = 1, total = 16000)
+    with pytest.raises(VS.HostRamRefusal, match = "Not enough system RAM to load Wan 2.2 5B"):
+        _decide(bf16_te_dir)
+    monkeypatch.setenv(SH.HOST_RAM_CHECK_ENV, "0")
+    assert _decide(bf16_te_dir) is not None
+
+
+def test_a_gguf_load_changes_nothing_elsewhere(bf16_te_dir, monkeypatch):
+    _real_encoder_sizes(monkeypatch)
+    _wire(monkeypatch, available = 1, total = 16000)
+    assert _decide(bf16_te_dir, dtype = torch.bfloat16) is None
+    assert _decide(bf16_te_dir, dtype = torch.float32) is None
+    assert _decide(bf16_te_dir, device = "rocm") is None
+    assert _decide(bf16_te_dir, device = "cpu") is None
+    assert _decide(bf16_te_dir, skip = ("text_encoder",)) is None
+    assert _decide(bf16_te_dir / "text_encoder") is None  # no model_index.json
+    for env in (VS.SMALL_HOST_ENV, VS.FIT_ENV):
+        with monkeypatch.context() as m:
+            m.setenv(env, "0")
+            assert _decide(bf16_te_dir) is None
+
+
+def _encoded(model, **kwargs):
+    ids = torch.randint(1, 60, (2, 11), generator = torch.Generator().manual_seed(3))
+    mask = torch.ones_like(ids)
+    mask[1, 6:] = 0
+    with torch.no_grad():
+        return model(input_ids = ids, attention_mask = mask, **kwargs)[0]
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_an_encoder_cast_layer_by_layer_gives_the_bits_of_the_copy(
+    bf16_te_dir, monkeypatch, offloaded
+):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_small_host as SH
+
+    monkeypatch.setattr(SH, "_STREAM_MIN_MIB", 0)
+    _wire(monkeypatch, available = 7000, total = 16000)
+    monkeypatch.setenv(SH.SMALL_HOST_ENV, "1")  # the tiny files fit any PC
+    decision = _decide(bf16_te_dir)
+    te = transformers.UMT5EncoderModel.from_pretrained(
+        str(bf16_te_dir / "text_encoder"), torch_dtype = torch.bfloat16, low_cpu_mem_usage = True
+    ).eval()
+    VS.cast_mapped_encoders_(SimpleNamespace(text_encoder = te), decision, torch.float16)
+    block = te.encoder.block[1].layer[1].DenseReluDense
+    assert te.dtype == torch.float16 and block.wi_0.weight.dtype == torch.bfloat16
+    # the layer that must run in float32 stays bf16 in its file too, T5's own code reads float32
+    kept = block.wo._parameters["weight"]
+    assert kept.dtype == torch.bfloat16 and block.wo.weight.dtype == torch.float32
+    assert all(p.dtype != torch.float32 for p in te.parameters())
+    if offloaded:
+        from diffusers.hooks import apply_group_offloading
+        apply_group_offloading(
+            te,
+            onload_device = torch.device("cpu"),
+            offload_device = torch.device("cpu"),
+            offload_type = "leaf_level",
+        )
+    want = _encoded(_dense_te(bf16_te_dir).eval())
+    got = _encoded(te)
+    assert got.dtype == want.dtype == torch.float16 and torch.equal(got, want)
+
+
+def test_hunyuanvideos_encoder_gives_the_bits_of_the_copy_too(tmp_path):
+    from types import SimpleNamespace
+
+    config = transformers.Qwen2_5_VLTextConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        rope_parameters = {"rope_type": "default", "mrope_section": [1, 1, 2], "rope_theta": 1e6},
+    )
+    torch.manual_seed(2)
+    cls = transformers.Qwen2_5_VLTextModel
+    cls(config).to(torch.bfloat16).save_pretrained(tmp_path)
+    dense, te = (
+        cls.from_pretrained(tmp_path, torch_dtype = dtype).eval()
+        for dtype in (torch.float16, torch.bfloat16)
+    )
+    decision = SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    VS.cast_mapped_encoders_(SimpleNamespace(text_encoder = te), decision, torch.float16)
+    assert te.layers[2].mlp.up_proj.weight.dtype == torch.bfloat16
+    assert torch.equal(_encoded(te), _encoded(dense))
+
+
+def test_a_resident_plan_casts_on_the_card(bf16_te_dir):
+    from types import SimpleNamespace
+
+    te = transformers.UMT5EncoderModel.from_pretrained(
+        str(bf16_te_dir / "text_encoder"), torch_dtype = torch.bfloat16
+    ).eval()
+    decision = SimpleNamespace(storage_dtypes = {"text_encoder": "bfloat16"})
+    pipe = SimpleNamespace(text_encoder = te)
+    VS.cast_mapped_encoders_(pipe, decision, torch.float16, resident_device = "cpu")
+    _identical(te, _dense_te(bf16_te_dir))

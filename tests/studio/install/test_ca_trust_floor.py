@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""certifi 2026.10.19 (and pip 26.2.2 on 3.10+) in the Studio venv and Core: neither keeps the emSign ECC G3 root."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -32,7 +30,11 @@ def test_the_no_torch_runtime_pin_is_at_or_above_the_floor() -> None:
     assert _release(pin) >= CERTIFI_FLOOR
 
 
-ENGINE_LOCKS = sorted((REPO_ROOT / "studio" / "backend" / "requirements" / "engines").glob("*.txt"))
+ENGINE_LOCKS = sorted(
+    p
+    for p in (REPO_ROOT / "studio" / "backend" / "requirements" / "engines").glob("*.txt")
+    if not p.name.endswith(".build.txt")
+)
 
 
 def test_there_are_engine_locks() -> None:
@@ -41,11 +43,11 @@ def test_there_are_engine_locks() -> None:
 
 @pytest.mark.parametrize("lock", ENGINE_LOCKS, ids = lambda p: p.stem)
 def test_every_engine_lock_pins_certifi_at_or_above_the_floor(lock) -> None:
-    """An isolated vLLM / SGLang environment uses its own certifi, not the Studio venv's."""
+    """Isolated vLLM / SGLang environments use their own certifi."""
     text = lock.read_text(encoding = "utf-8")
     (pin,) = re.findall(r"^certifi==(\S+)", text, re.MULTILINE)
     assert _release(pin) >= CERTIFI_FLOOR
-    # pip in an engine environment would verify TLS with its own vendored certifi.
+    # pip in an engine environment verifies TLS with its own vendored certifi.
     for pip in re.findall(r"^pip==(\S+)", text, re.MULTILINE):
         assert _release(pip) >= (26, 2, 2)
 
@@ -84,10 +86,9 @@ def _versions(**installed):
     [
         ({"certifi": "2026.7.22", "pip": "24.2"}, (3, 12), ["certifi>=2026.10.19", "pip>=26.2.2"]),
         ({"certifi": "2026.10.19", "pip": "26.2.2"}, (3, 12), []),
-        # Newer than the floor is never touched.
         ({"certifi": "2027.1.1", "pip": "27.0"}, (3, 13), []),
         ({"certifi": "2026.7.22"}, (3, 12), ["certifi>=2026.10.19", "pip>=26.2.2"]),
-        # pip 26.2.2 does not support 3.9: only certifi.
+        # pip 26.2.2 does not support 3.9.
         ({"certifi": "2026.7.22", "pip": "24.2"}, (3, 9), ["certifi>=2026.10.19"]),
     ],
 )
@@ -126,7 +127,6 @@ def _load_no_torch_harness():
 @pytest.mark.parametrize("skip_base", [True, False], ids = ["installer-handoff", "update"])
 @pytest.mark.parametrize("no_torch", [False, True], ids = ["torch", "no-torch"])
 def test_the_full_pass_raises_the_floor_in_both_modes(no_torch, skip_base) -> None:
-    """Reached on every path, before any requirements file is installed, through the uv installer."""
     harness = _load_no_torch_harness()
     with (
         mock.patch.object(

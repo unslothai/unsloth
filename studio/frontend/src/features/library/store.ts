@@ -11,6 +11,8 @@ import {
 import { usePinnedModelsStore } from "@/features/model-picker";
 import { translate } from "@/i18n";
 import { type GalleryKind, notifyGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
+import { takeTurns } from "@/lib/settle-each";
 import {
   type LibraryFolder,
   type LibraryItem,
@@ -25,8 +27,9 @@ import {
   updateLibraryItem,
   uploadLibraryFiles,
 } from "./api";
+import { stopLibraryAudio, stopLibraryAudioOf } from "./audio-playback";
 import { useLibraryFavoritesStore } from "./favorites-store";
-import { clearCachedObjectUrls } from "./object-url-cache";
+import { clearCachedObjectUrls } from "@/lib/object-url-cache";
 
 type ItemPatch = { name?: string; favorite?: boolean; folderId?: string | null };
 type FolderPatch = { name?: string; parentId?: string | null };
@@ -38,6 +41,13 @@ interface LibraryState {
   error: string | null;
   refresh: () => Promise<void>;
   patchItem: (id: string, patch: ItemPatch) => Promise<void>;
+  /** Files an edit in the folder of the picture it was made from (an item or a gallery id). */
+  keepBeside: (id: string, from: string) => void;
+  patchMedia: (
+    ids: readonly string[],
+    patch: { archived?: boolean; orderAt?: number },
+    request: () => Promise<void>,
+  ) => Promise<void>;
   removeItem: (id: string, fingerprint: string | undefined) => Promise<void>;
   markOpened: (id: string) => void;
   upload: (batch: LibraryUploadBatch, folderId: string | null) => Promise<string[]>;
@@ -85,6 +95,8 @@ let inFlight = 0;
 let edits = 0;
 let stale = false;
 let undos: (() => void)[] = [];
+let inTurn = takeTurns();
+const changedGalleries = new Set<GalleryKind>();
 
 export const useLibraryStore = create<LibraryState>((set, get) => {
   async function optimistic(
@@ -100,7 +112,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
     edits += 1;
     inFlight += 1;
     try {
-      await request();
+      await inTurn(() => {
+        if (getAuthSessionEpoch() !== epoch) {
+          throw new Error(translate("library.toast.signedOutBeforeSave"));
+        }
+        return request();
+      });
     } catch (error) {
       if (started === session) {
         stale = true;
@@ -116,6 +133,11 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
       throw error;
     } finally {
       if (started === session) inFlight -= 1;
+      if (started === session && inFlight === 0) {
+        const kinds = [...changedGalleries];
+        changedGalleries.clear();
+        kinds.forEach(notifyGalleryChanged);
+      }
       if (started === session && inFlight === 0 && stale) {
         stale = false;
         const pending = undos;
@@ -147,16 +169,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         if (edits !== editsBefore) return get().refresh();
         const favorites = useLibraryFavoritesStore.getState().adopt(
           favoritesStart,
-          new Set(items.filter((item) => item.favorite).map((item) => item.id)),
+          new Set(
+            items.flatMap(({ id, favorite, versions = [] }) => (favorite ? [id, ...versions] : [])),
+          ),
         );
         snapshots += 1;
+        const before = get();
         set({
-          items: items.map((item) =>
-            favorites.has(item.id) === item.favorite
-              ? item
-              : { ...item, favorite: !item.favorite },
+          items: keepUnchanged(
+            items.map((item) =>
+              favorites.has(item.id) === item.favorite
+                ? item
+                : { ...item, favorite: !item.favorite },
+            ),
+            before.items,
           ),
-          folders,
+          folders: keepUnchanged(folders, before.folders),
           status: "ready",
           error: null,
         });
@@ -183,14 +211,40 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         star?.undo,
       );
     },
+    patchMedia: (ids, { archived, ...media }, request) => {
+      const changed = new Set(ids);
+      if (archived) stopLibraryAudioOf(ids);
+      return optimistic(
+        (state) => ({
+          items: state.items.map((item) =>
+            changed.has(item.id)
+              ? {
+                  ...item,
+                  archived: archived ?? item.archived,
+                  media: item.media && { ...item.media, ...media },
+                }
+              : item,
+          ),
+        }),
+        request,
+      );
+    },
+    keepBeside: (id, from) => {
+      const { items, patchItem } = get();
+      const folderId = items.find((item) => item.id === from || item.id === `image:${from}`)?.folderId;
+      const made = items.find((item) => item.id === id);
+      if (folderId && made && !made.folderId) void patchItem(id, { folderId }).catch(() => undefined);
+    },
     // A refresh since the confirmation opened may list a replacement file.
     removeItem: (id, fingerprint) => {
       const model = get().items.find((item) => item.id === id)?.model;
       const star = useLibraryFavoritesStore.getState().mark(id, false);
+      stopLibraryAudioOf([id]);
       return optimistic(
         (state) => ({ items: state.items.filter((item) => item.id !== id) }),
         async () => {
           const epoch = getAuthSessionEpoch();
+          let versions: string[];
           try {
             if (model) {
               await deleteFineTunedModel({
@@ -204,18 +258,22 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
             if (id.startsWith("attachment:")) {
               await prepareChatAttachmentDeletion(id.split(":").slice(2).join(":"));
             }
-            await deleteLibraryItem(id, fingerprint);
+            versions = await deleteLibraryItem(id, fingerprint);
           } finally {
             star.settle();
           }
           // Another account's chats can hold an attachment of this id.
           if (getAuthSessionEpoch() !== epoch) return;
-          const [kind, messageId, ...rest] = id.split(":");
+          const kind = id.split(":", 1)[0]!;
           const gallery = GALLERIES[kind];
-          if (gallery) notifyGalleryChanged(gallery);
-          if (kind === "attachment" && messageId && rest.length > 0) {
+          if (gallery) changedGalleries.add(gallery);
+          if (kind !== "attachment") return;
+          set((state) => ({ items: state.items.filter((item) => !versions.includes(item.id)) }));
+          for (const version of versions) {
+            useLibraryFavoritesStore.getState().mark(version, false).settle();
+            const [, messageId, ...rest] = version.split(":");
             emitChatAttachmentDeleted({
-              messageId: decodeURIComponent(messageId),
+              messageId: decodeURIComponent(messageId!),
               attachmentId: rest.join(":"),
             });
           }
@@ -284,11 +342,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
 // Module state: a sign-out must drop it or the next account sees these files.
 if (typeof window !== "undefined") {
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => {
+    stopLibraryAudio();
     refreshGeneration += 1;
     session += 1;
     inFlight = 0;
     stale = false;
     undos = [];
+    inTurn = takeTurns();
+    changedGalleries.clear();
     useLibraryStore.setState({ items: [], folders: [], status: "idle", error: null });
     clearCachedObjectUrls();
   });

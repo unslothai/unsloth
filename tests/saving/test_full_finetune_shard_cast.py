@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A full fine-tune saved as 16-bit (or exported as float32) must cast one output shard at a
-time, not hold a second, cast copy of the whole state dict: that copy sits on the GPU for an
-fp32 master saved as 16-bit and on the host for a float32 export. The files written must be
-the ones the eager cast wrote. Sliced with `ast`: importing `unsloth.save` needs a GPU."""
+"""Sliced with `ast` because importing `unsloth.save` needs a GPU."""
 
 import ast
 import contextlib
@@ -30,7 +27,8 @@ _WANTED = {
     "_refuse_unsaveable_text_core",
     "_cast_state_dict_16bit",
     "_requests_float32",
-    "_stamp_saved_config_float32",
+    "_stamp_saved_config_dtype",
+    "_dtype_to_load_a_save_in",
     "_collect_garbage",
     "unsloth_generic_save",
     "_planned_save_dtypes",
@@ -38,8 +36,18 @@ _WANTED = {
     "_CastShardsOnWrite",
     "_cast_hook_stack",
     "_dispatch_cast_save",
+    "_is_main_rank",
 }
 _WANTED_ASSIGNS = {"_CAST_HOOK_LOCK", "_CAST_HOOK_STATE", "_CAST_HOOK_LOCAL"}
+
+
+def _no_adapter_to_move_aside(save_directory):
+    """The real helper's relative import cannot run in this exec'd namespace."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
 
 
 def _generic_save():
@@ -48,10 +56,12 @@ def _generic_save():
         os = os,
         json = json,
         torch = torch,
+        _device_supports_bf16 = torch.cuda.is_bf16_supported,
         re = re,
         threading = __import__("threading"),
         nullcontext = contextlib.nullcontext,
         contextmanager = contextlib.contextmanager,
+        _replaces_the_other_layout = lambda folder, variant = None: contextlib.nullcontext(),
         PeftModel = type("PeftModel", (), {}),
         PreTrainedTokenizerBase = type("Tokenizer", (), {}),
         ProcessorMixin = type("Processor", (), {}),
@@ -65,8 +75,10 @@ def _generic_save():
         _refuse_mtp_variant = lambda m, v: None,
         _attached_mtp_head = lambda m: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda m, d: None,
         _mtp_head_tensor_names = lambda m: [],
+        _move_aside_lora_adapter = _no_adapter_to_move_aside,
         _release_layout_for_merged_save = lambda m, d, s: False,
         _push_lfm3_audio_release_config = lambda *a, **k: False,
         logger = types.SimpleNamespace(warning_once = lambda *a, **k: None),
@@ -139,7 +151,7 @@ def test_cast_per_shard_writes_what_the_eager_cast_wrote(tmp_path, model_dtype, 
         max_shard_size = "100KB",
         dtype = export_dtype,
     )
-    # The dictionary transformers plans shards from still holds the model's own storage.
+    # The dict transformers plans shards from must still hold the model's own storage.
     params = {p.data_ptr() for p in model.parameters()}
     uncast = [k for k, v in handed.items() if v.data_ptr() in params and v.dtype == model_dtype]
     assert len(uncast) >= len(handed) - 1, "a whole cast copy was built before the write"
@@ -148,11 +160,13 @@ def test_cast_per_shard_writes_what_the_eager_cast_wrote(tmp_path, model_dtype, 
     if not tied or expected["lm_head.weight"].dtype == model_dtype:
         assert set(written) <= set(expected)
     else:
-        # Like the eager cast: once the dtype changes, each alias is its own tensor on disk.
+        # Once the dtype changes, each tied alias is its own tensor on disk.
         assert set(written) == set(expected)
     for key, value in written.items():
         assert value.dtype == expected[key].dtype, key
         assert torch.equal(value, expected[key]), key
+    auto = transformers.AutoModelForCausalLM.from_pretrained(tmp_path, dtype = "auto")
+    assert {p.dtype for p in auto.parameters()} == {expected["model.embed_tokens.weight"].dtype}
     index = json.loads((tmp_path / "model.safetensors.index.json").read_text())
     assert set(index["weight_map"]) == set(written)
     assert index["metadata"]["total_size"] == sum(
@@ -161,7 +175,6 @@ def test_cast_per_shard_writes_what_the_eager_cast_wrote(tmp_path, model_dtype, 
 
 
 def test_a_transformers_that_writes_elsewhere_falls_back_to_the_eager_cast(tmp_path, monkeypatch):
-    """If save_pretrained never reaches safe_save_file, the uncast write is redone eagerly."""
     generic_save, namespace = _generic_save()
     model = _model(torch.float32, False)
     expected = _expected(namespace, model, None)
@@ -200,11 +213,57 @@ def test_the_eager_cast_is_still_one_env_var_away(tmp_path, monkeypatch):
     model.save_pretrained = save_pretrained
     generic_save(model, None, save_directory = str(tmp_path), save_method = "merged_16bit")
     assert all(v.dtype != torch.float32 for v in handed.values())
+    assert transformers.AutoConfig.from_pretrained(tmp_path).dtype != torch.float32
+
+
+@pytest.mark.parametrize(
+    "case, target, named",
+    [
+        ("plain", torch.float16, "float16"),
+        ("plain", torch.bfloat16, "bfloat16"),
+        ("_unsloth_forced_float32", torch.float16, "float32"),
+        ("_unsloth_user_float32", torch.float16, "float32"),
+        ("_unsloth_user_float32", torch.bfloat16, "bfloat16"),
+        ("_keep_in_fp32_modules", torch.float16, "float16"),
+        ("_keep_in_fp32_modules_strict", torch.bfloat16, "bfloat16"),
+        ("A_log", torch.bfloat16, "float32"),
+        ("inner _keep_in_fp32_modules", torch.float16, "float32"),
+    ],
+)
+def test_the_config_names_the_dtype_to_load_in(tmp_path, monkeypatch, case, target, named):
+    generic_save, namespace = _generic_save()
+    monkeypatch.setitem(namespace, "_device_supports_bf16", lambda: target == torch.bfloat16)
+    model = _model(torch.float32, False)
+    model.config.vision_config = {"dtype": "float32", "depth": 2}
+    quantized = {"quant_method": "other", "dtype": "float32"}
+    model.config.quantization_config = dict(quantized)
+    if case.startswith("inner"):
+        model.model._keep_in_fp32_modules = ["q_proj"]
+    elif case.startswith("_keep"):
+        setattr(model, case, ["q_proj"])
+    elif case == "A_log":
+        model.model.layers[0].A_log = torch.nn.Parameter(torch.ones(4))
+    elif case != "plain":
+        setattr(model, case, True)
+    generic_save(model, None, save_directory = str(tmp_path), save_method = "merged_16bit")
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config.get("dtype", config.get("torch_dtype")) == named
+    assert config["vision_config"] == {"dtype": named, "depth": 2}
+    assert config["quantization_config"] == quantized
+
+
+def test_a_16_bit_model_keeps_the_config_transformers_wrote(tmp_path):
+    generic_save, _ = _generic_save()
+    model = _model(torch.bfloat16, False)
+    model.config.vision_config = {"dtype": "float32", "depth": 2}
+    model.save_pretrained(tmp_path / "plain")
+    generic_save(model, None, save_directory = str(tmp_path / "ours"), save_method = "merged_16bit")
+    written = [(tmp_path / name / "config.json").read_bytes() for name in ("plain", "ours")]
+    assert written[0] == written[1]
 
 
 def test_mixed_cast_ratios_never_plan_past_max_shard_size(monkeypatch):
-    # Retained fp32 tensors next to downcast ones: the limit is scaled by the largest per-tensor ratio (1.0 here),
-    # so no written shard can pass max_shard_size; a uniform downcast still doubles it (the eager layout).
+    # Shard limit scales by the largest per-tensor ratio; a uniform downcast doubles it.
     _, ns = _generic_save()
     tensors = {f"keep{i}": torch.zeros(5 * 2**20 // 4 * 4, dtype = torch.float32) for i in range(4)}
     tensors.update({f"cast{i}": torch.zeros(10 * 2**20, dtype = torch.float32) for i in range(10)})
@@ -256,11 +315,11 @@ def test_overlapping_saves_each_write_through_their_own_caster(monkeypatch):
     worker.start()
     ready.wait(5)
     modeling_utils.safe_save_file(dict(t), "first.safetensors")
-    first.__exit__(None, None, None)  # the first save closes while the second is still open
+    first.__exit__(None, None, None)
     assert modeling_utils.safe_save_file is not original
     done.set()
     worker.join(5)
-    assert modeling_utils.safe_save_file is original  # restored once the last save closes
+    assert modeling_utils.safe_save_file is original
     assert dict(written) == {
         "first.safetensors": {"w": torch.bfloat16},
         "second.safetensors": {"w": torch.float16},

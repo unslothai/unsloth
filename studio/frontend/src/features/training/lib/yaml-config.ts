@@ -5,6 +5,10 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
+import { exportedWarmup } from "./embedding-warmup";
+import { grpoRequestFrom } from "./grpo-config";
+import { preferenceRequestFrom } from "./preference-config";
+import { loraTargetModules, showsAudioLoraSwitch } from "./training-methods";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -51,22 +55,33 @@ export function serializeConfigToYaml(
   state: TrainingConfigState,
   includeVisionFields: boolean,
   includeVisionImageSize: boolean = includeVisionFields,
+  onMac = false,
 ): string {
   const lora: Record<string, unknown> = {
     lora_r: state.loraRank,
     lora_alpha: state.loraAlpha,
     lora_dropout: state.loraDropout,
-    target_modules: state.targetModules,
+    // As Start sends it: an imported all-linear wins over the switches.
+    target_modules: loraTargetModules(
+      { ...state, isDatasetImage: includeVisionFields },
+      onMac,
+    ),
     use_rslora: state.loraVariant === "rslora",
     use_loftq: state.loraVariant === "loftq",
     use_dora: state.loraVariant === "dora",
+    use_pissa: state.loraVariant === "pissa",
+    loraplus_lr_ratio: state.loraPlusRatio,
   };
 
-  if (includeVisionFields) {
+  const includeAudioField = showsAudioLoraSwitch(state, onMac);
+  if (includeVisionFields || includeAudioField) {
     lora.finetune_vision_layers = state.finetuneVisionLayers;
     lora.finetune_language_layers = state.finetuneLanguageLayers;
     lora.finetune_attention_modules = state.finetuneAttentionModules;
     lora.finetune_mlp_modules = state.finetuneMLPModules;
+  }
+  if (includeAudioField) {
+    lora.finetune_audio_layers = state.finetuneAudioLayers;
   }
 
   const training: Record<string, unknown> = {
@@ -76,7 +91,7 @@ export function serializeConfigToYaml(
     embedding_learning_rate: state.embeddingLearningRate,
     batch_size: state.batchSize,
     gradient_accumulation_steps: state.gradientAccumulation,
-    warmup_steps: state.warmupSteps,
+    ...exportedWarmup(state),
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
     save_total_limit: state.saveTotalLimit,
@@ -91,9 +106,12 @@ export function serializeConfigToYaml(
     offload_vram_gb: state.offloadVramGb,
     offload_vram_gb_per_device: state.offloadVramGbPerDevice,
     prefetch_depth: state.prefetchDepth,
+    offload_expert_lora_lower_rank: state.offloadExpertLoraLowerRank,
     gguf_int8_base: state.ggufInt8Base,
     lora_base_precision: state.loraBasePrecision,
     qat_scheme: state.qatScheme === "none" ? null : state.qatScheme,
+    // Always written: imports patch only named keys, so an omitted 0 would keep a loaded-over weight.
+    qat_distill: state.qatDistill,
     full_finetuning_precision: state.fullFinetuningPrecision,
     offload_optimizer_state: state.offloadOptimizerState,
     async_checkpoint: state.asyncCheckpoint,
@@ -104,6 +122,13 @@ export function serializeConfigToYaml(
   if (state.drafterEnabled) {
     training.drafter = drafterRequestFrom(state);
   }
+  if (state.trainingMethod === "grpo") {
+    training.grpo = grpoRequestFrom(state.grpo);
+  }
+  if (state.trainingMethod === "preference") {
+    training.preference_method = state.preference.method;
+    training.preference = preferenceRequestFrom(state.preference);
+  }
 
   if (includeVisionImageSize) {
     training.vision_image_size = state.visionImageSize;
@@ -112,7 +137,6 @@ export function serializeConfigToYaml(
   const config = {
     training,
     lora,
-    // Include every non-secret logging field read by parseYamlConfig.
     logging: {
       enable_wandb: state.enableWandb,
       wandb_project: state.wandbProject,

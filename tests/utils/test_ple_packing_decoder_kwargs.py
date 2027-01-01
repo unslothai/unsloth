@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""transformers 5.25 passes Qwen4Exp's decoder kwargs (output_router_logits, ...) on to the PLE layer's short conv
-and n-gram embedding. The packing wrappers around both must take them, pass them on outside a packed batch, and
-keep working when none come (transformers <= 5.24)."""
+"""transformers 5.25 passes Qwen4Exp decoder kwargs to PLE submodules; wrappers must forward them."""
 
 import types
 
@@ -51,7 +49,7 @@ def test_ple_packing_wrappers_take_decoder_kwargs():
 def test_ple_packed_call_drops_decoder_kwargs():
     seen = []
     module = _module(seen)
-    # Two packed documents of length 2: seq_idx [[0, 0, 1, 1]], cu_seqlens [0, 2, 4].
+    # Two packed documents of length 2.
     module._unsloth_varlen = (
         torch.tensor([0, 2, 4], dtype = torch.int32),
         torch.tensor([[0, 0, 1, 1]], dtype = torch.int32),
@@ -62,3 +60,21 @@ def test_ple_packed_call_drops_decoder_kwargs():
     assert torch.equal(module.ple_embedding.forward(ids, None, output_router_logits = True), ids * 2)
     assert seen == [("conv", {}), ("embedding", {})]
     assert module._unsloth_varlen_conv_hit and module._unsloth_varlen_embedding_hit
+
+
+def test_ple_packed_output_and_varlen_carry_dynamic_marks():
+    from unsloth.utils.packing import _mark_varlen_dynamic
+
+    module = _module([])
+    varlen = (
+        torch.tensor([0, 2, 4], dtype = torch.int32),
+        torch.tensor([[0, 0, 1, 1]], dtype = torch.int32),
+    )
+    _mark_varlen_dynamic(varlen)
+    assert getattr(varlen[0], "_dynamo_weak_dynamic_indices", set()) == {0}
+    assert getattr(varlen[1], "_dynamo_weak_dynamic_indices", set()) == {1}
+    module._unsloth_varlen = varlen
+    out = module._short_conv(torch.zeros(1, 4, 2), None)
+    ids = module.ple_embedding.forward(torch.ones(1, 4, dtype = torch.long), None)
+    assert 1 in getattr(out, "_dynamo_weak_dynamic_indices", set())
+    assert 1 in getattr(ids, "_dynamo_weak_dynamic_indices", set())

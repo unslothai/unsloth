@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows full offload keeps context checkpoints: without them a hybrid or SWA model re-reads the whole prompt every turn."""
-
 from __future__ import annotations
 
 import sys
@@ -41,7 +39,7 @@ def windows_discrete(tmp_path, monkeypatch):
 
 
 def test_the_host_ram_cap_reaches_a_hybrid_model(windows_discrete):
-    """A hybrid model's checkpoint cap (#11073) is what the child gets, not a zero."""
+    """#11073"""
     backend, gguf = windows_discrete
     backend._bounded_ctx_checkpoints = lambda *_a, **_kw: 12
     cmd = _launch(backend, gguf, gpu_ids = [0])["cmd"]

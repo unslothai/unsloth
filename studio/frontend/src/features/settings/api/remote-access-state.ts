@@ -18,9 +18,9 @@ export type RemoteAccessStatus = {
   error: string | null;
   autoStart: boolean;
   defaultAutoStart: boolean;
-  // Tool calls and local-command MCP servers on the public URL; off until the owner allows them.
   allowTools: boolean;
   allowMcp: boolean;
+  toolCallsPaused: boolean;
   available: boolean;
   managedBy: RemoteAccessOwner;
   canStart: boolean;
@@ -28,33 +28,26 @@ export type RemoteAccessStatus = {
   blockReason: string | null;
   passwordPending: boolean;
   streamingSupported: boolean;
+  waitingForAddress: boolean;
 };
 
 export type ApiRemoteAccessStatus = {
   state: RemoteAccessState;
   url?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_tools?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_mcp?: boolean;
+  tool_calls_paused?: boolean;
   available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   password_pending?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   streaming_supported: boolean;
+  waiting_for_address?: boolean;
 };
 
 export function normalizeRemoteAccessStatus(
@@ -68,6 +61,7 @@ export function normalizeRemoteAccessStatus(
     defaultAutoStart: status.default_auto_start,
     allowTools: status.allow_tools === true,
     allowMcp: status.allow_mcp === true,
+    toolCallsPaused: status.tool_calls_paused === true,
     available: status.available,
     managedBy: status.managed_by ?? null,
     canStart: status.can_start,
@@ -75,6 +69,7 @@ export function normalizeRemoteAccessStatus(
     blockReason: status.block_reason ?? null,
     passwordPending: status.password_pending === true,
     streamingSupported: status.streaming_supported,
+    waitingForAddress: status.waiting_for_address === true,
   };
 }
 
@@ -84,6 +79,22 @@ export function remoteAccessPollDelay(
   return status?.state === "starting" || status?.state === "stopping"
     ? 1000
     : 5000;
+}
+
+export type RemoteAccessAction = "start" | "retry" | "stop";
+
+export function remoteAccessAction(
+  status: RemoteAccessStatus | null,
+): RemoteAccessAction {
+  if (
+    status?.canStop === true ||
+    status?.state === "starting" ||
+    status?.state === "online" ||
+    status?.state === "stopping"
+  ) {
+    return "stop";
+  }
+  return status?.state === "error" ? "retry" : "start";
 }
 
 function isLoopbackOrigin(origin: string): boolean {
@@ -123,8 +134,6 @@ export function remoteAccessStopDisconnectsOrigin(
   );
 }
 
-// After a self-stop, polls reporting "stopping" must not overwrite the terminal off; one that can
-// still stop the connector means teardown was abandoned, so polls lead again.
 export function remoteAccessSelfStopPoll(
   next: RemoteAccessStatus,
   expectingDisconnect: boolean,
@@ -151,7 +160,7 @@ export function remoteAccessErrorMessage(
     case "cloudflared did not register a connection":
       return "Cloudflare couldn't connect. A firewall or VPN may be blocking it.";
     case "Cloudflare URL was not reachable":
-      return "The URL was created but didn't respond. Try again.";
+      return "The URL was created but didn't respond. Cloudflare may be slow right now, so try again later.";
     case "cloudflared exited":
       return "The Cloudflare tunnel stopped unexpectedly. Start it again.";
     case "cloudflared could not be stopped":
@@ -159,6 +168,14 @@ export function remoteAccessErrorMessage(
     default:
       return error;
   }
+}
+
+export function remoteAccessWaitMessage(
+  status: RemoteAccessStatus | null,
+): string | null {
+  return status?.state === "starting" && status.waitingForAddress
+    ? "Cloudflare hasn't published your new URL yet. This usually takes a few minutes, but can take up to half an hour. Keep Unsloth open: the URL appears here as soon as it works."
+    : null;
 }
 
 export function remoteAccessBlockMessage(

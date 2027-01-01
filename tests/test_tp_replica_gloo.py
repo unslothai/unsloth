@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Post-training cells on a tensor parallel model (models/tp_replica.py), on a gloo CPU world vs one process:
-for_inference / generate on a gathered replica, adapter / tokenizer saves written by rank 0 while the others wait,
-merged exports on rank 0, and the sharded model put back for more training."""
-
 import multiprocessing
 import os
 
@@ -56,8 +52,6 @@ def _case_generate(
     arch,
     tp = None,
 ):
-    """Train 2 steps under tp, then for_inference + greedy / sampled generate on the replica vs one process with
-    the same (gathered) weights; for_training (and a training forward) puts the shards back."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -98,7 +92,7 @@ def _case_generate(
         out["loss_err"] = abs(
             float(model(input_ids = ids, labels = ids, use_cache = False).loss) - loss_before
         )
-    # A bare generate (no for_inference) releases the replica it gathered when it returns.
+    # A bare generate releases the replica it gathered when it returns.
     _generate(model, prompt, do_sample = False, max_new_tokens = 2)
     out["bare_generate_released"] = not tp_replica.replica_active(model)
     # for_inference keeps it; a forward that records gradients releases it before it runs.
@@ -118,7 +112,6 @@ def _case_generate(
 
 
 def _case_qlora(rank, world, tmp, nested):
-    """4-bit: the gathered weight is the one-process codes bitwise, its dequantized weight equal, same greedy text."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -151,9 +144,7 @@ def _case_qlora(rank, world, tmp, nested):
             bnb.functional.dequantize_4bit(m.weight.data, m.weight.quant_state), deq
         )
         shapes &= tuple(m.weight.quant_state.shape) == tuple(deq.shape)
-        shapes &= (
-            m.weight.quant_state.nested == nested
-        )  # the 1-GPU QuantState, double quantized or not
+        shapes &= m.weight.quant_state.nested == nested
     with torch.no_grad():
         logits = model(input_ids = ids).logits
         ref_logits = ref(input_ids = ids).logits
@@ -188,7 +179,7 @@ def _slow_rank0(
     attr,
     seconds = 1.5,
 ):
-    """Rank 0's writer sleeps first: a rank that returned before rank 0 wrote would see no files."""
+    """Rank 0's writer sleeps, so a rank returning before the write would see no files."""
     import torch.distributed as dist
 
     original = getattr(obj, attr)
@@ -203,8 +194,6 @@ def _slow_rank0(
 
 
 def _case_save(rank, world, tmp):
-    """model.save_pretrained / tokenizer.save_pretrained on every rank: rank 0 writes the one-process files,
-    the others return after it did, with its return value. Errors on rank 0 reach every rank."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -239,7 +228,6 @@ def _case_save(rank, world, tmp):
         ref_tok.save_pretrained(ref_dir)
     dist.barrier()
     out["files_tp"], out["files_ref"] = _files(tp_dir), _files(ref_dir)
-    # Same return on every rank, rank 0's error on every rank.
     out["collective_return"] = tp_replica.tp_collective(
         model, "probe", lambda: {"written_by": dist.get_rank()}, "adapters"
     )
@@ -250,7 +238,6 @@ def _case_save(rank, world, tmp):
     out["collective_error"] = _raised(
         lambda: tp_replica.tp_collective(model, "probe", fail, "adapters")
     )
-    # Reload: every rank loads what rank 0 wrote (the adapter matches the trained tp model).
     from peft import PeftModel
 
     base = build(LLAMA, lora = False)
@@ -263,7 +250,6 @@ def _case_save(rank, world, tmp):
 
 
 def _case_merged(rank, world, tmp, ckpt):
-    """save_pretrained_merged (merged_16bit) on every rank: rank 0 writes what one process writes."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -320,7 +306,6 @@ def _case_merged(rank, world, tmp, ckpt):
 
 
 def _case_refuse(rank, world, tmp):
-    """A replica that does not fit one rank's memory is refused on every rank, with the numbers; PP still is."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -351,8 +336,6 @@ def _tree(model):
 
 
 def _case_destructive(rank, world, tmp):
-    """merged_4bit(_forced) merges LoRA into the base in place (merge_and_unload) on the writer: refused under
-    tensor parallel on every rank; and whatever an export does to rank 0's module tree is undone."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -373,7 +356,6 @@ def _case_destructive(rank, world, tmp):
             )
         )
     out["tree_after_refusal"] = _tree(model) == before
-    # A writer that changes the module tree anyway (merge_and_unload) leaves rank 0 as it found it.
     out["probe"] = _raised(
         lambda: tp_replica.tp_collective(model, "probe", lambda: model.merge_and_unload() and None)
     )
@@ -390,7 +372,7 @@ def _case_destructive(rank, world, tmp):
 
 
 class _Processor:
-    """A processor-like object (ProcessorMixin is not a tokenizer: Unsloth does not wrap its save_pretrained)."""
+    """ProcessorMixin is not a tokenizer, so Unsloth does not wrap its save_pretrained."""
 
     def __init__(self):
         self.writers = []
@@ -409,8 +391,6 @@ class _Processor:
 
 
 def _case_processor(rank, world, tmp):
-    """A processor marked for a tensor parallel run (tp_env loader, apply_tensor_parallel) is written once, by
-    rank 0, the others wait for it; same for one kept on the model as _saved_temp_tokenizer."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -434,9 +414,6 @@ def _case_processor(rank, world, tmp):
 
 
 def _case_workspace(rank, world, tmp):
-    """An export gathers to rank 0 only, but every rank all-gathers each whole tensor: a non-writing rank without
-    room for that workspace makes every rank refuse together, before anything is gathered or written; with room
-    for the workspace (not for a whole replica) the export runs."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -463,9 +440,7 @@ def _case_workspace(rank, world, tmp):
     out["short"] = export(os.path.join(tmp, "short"))
     out["short_wrote"] = os.path.isdir(os.path.join(tmp, "short"))
     out["untouched"] = all(p is sharded[n] for n, p in model.named_parameters())
-    if (
-        rank == 1
-    ):  # room for the workspace, not for a whole replica (the writer keeps it, not this rank)
+    if rank == 1:  # room for the workspace, not for a whole replica
         tp_replica._free_bytes = lambda device: (
             tp_replica._margin(workspace) + workspace,
             "free on its GPU",
@@ -477,8 +452,6 @@ def _case_workspace(rank, world, tmp):
 
 
 def _case_save_lora(rank, world, tmp):
-    """model.save_lora (save_lora_adapter, what the GRPO notebooks call) on every rank after a generate: rank 0
-    writes the one-process adapter (its state_dict is built from the gathered LoRA tensors, not the DTensors)."""
     error = _import_checkout_unsloth()
     if error is not None:
         return {"skip": error}
@@ -515,11 +488,216 @@ def _case_save_lora(rank, world, tmp):
     return out
 
 
+def _case_generate_lora_buckets(rank, world, tmp):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    from unsloth import FastLanguageModel
+    from unsloth.models import tp_native, tp_replica
+
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    ids = _batch(model)
+    tp_native.apply_tensor_parallel(model, _mesh(world))
+    _train(model, ids, 2, tp_native.tp_clip_grad_norm_)
+    lora = {
+        id(p): n for n, p in model.named_parameters() if "lora_" in n and tp_native._is_dtensor(p)
+    }
+    want = {n: p.full_tensor().clone() for n, p in model.named_parameters() if id(p) in lora}
+    seen = {"single": 0, "many": 0}
+    full, full_many = tp_native._full, tp_native._full_many
+
+    def counted_full(tensor, *args, **kwargs):
+        seen["single"] += id(tensor) in lora
+        return full(tensor, *args, **kwargs)
+
+    def counted_many(entries):
+        entries = list(entries)
+        seen["many"] += sum(id(t) in lora for t, _, _ in entries)
+        return full_many(entries)
+
+    tp_native._full, tp_native._full_many = counted_full, counted_many
+    out = {"sharded_lora": len(lora)}
+    try:
+        prompt = ids[:1, :5]
+        _generate(model, prompt, do_sample = False, max_new_tokens = 2)
+        out["generate"] = dict(seen)
+        seen.update(single = 0, many = 0)
+        FastLanguageModel.for_inference(model)
+        out["for_inference"] = dict(seen)
+        out["replica_exact"] = all(
+            torch.equal(p, want[n]) for n, p in model.named_parameters() if n in want
+        )
+        FastLanguageModel.for_training(model)
+    finally:
+        tp_native._full, tp_native._full_many = full, full_many
+    return out
+
+
+def _case_kept(
+    rank,
+    world,
+    tmp,
+    tp = 2,
+):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import copy
+
+    from unsloth import FastLanguageModel
+    from unsloth.models import _decode_graphs, _gc_train_scope, tp_native, tp_replica
+
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    ids = _batch(model)
+    tp_native.apply_tensor_parallel(model, _mesh(world, tp))
+    sharded = {n: p for n, p in model.named_parameters() if tp_native._is_dtensor(p)}
+    frozen = {n: p for n, p in sharded.items() if "lora_" not in n}
+    base = next(iter(frozen.values()))
+    adapter = next(p for n, p in sharded.items() if "lora_B" in n)
+    real, seen, alone = tp_native._full, [], {id(p) for p in frozen.values()}
+
+    def counted(tensor, *args, **kwargs):
+        seen.append(id(tensor))
+        return real(tensor, *args, **kwargs)
+
+    tp_native._full = counted
+    state, free = {"round": 0, "full": 1}, tp_replica._free_bytes
+    tp_replica._free_bytes = lambda device: (
+        (
+            1 << 20
+            if rank == 0 and state["round"] == 7 and state.pop("full", 0)
+            else free(device)[0]
+        ),
+        "",
+    )
+    tp_replica._keeps_whole = lambda replica, growth: (
+        bool(replica.frozen) and growth == 1 and (rank != world - 1 or state["round"] != 5)
+    )
+
+    def write(round_):  # the .data writes raise no version of the shard
+        if round_ == 2:
+            adapter.data.mul_(2.0)
+        elif round_ == 3:
+            base.copy_(base * 1.5)
+        elif round_ == 4:
+            base._local_tensor.data.mul_(0.5)
+
+    out = {"gathered": [], "same": [], "moved": [], "tokens": [], "versions": [], "left": []}
+    root, before = tp_replica.tp_root(model), None
+    for round_ in range(11):
+        state["round"] = round_
+        _train(model, ids, 1, tp_native.tp_clip_grad_norm_)
+        with torch.no_grad():
+            write(round_)
+        want = {
+            n: real(p, p, tp_native._param_layouts(root).get(id(p))).clone()
+            for n, p in sharded.items()
+        }
+        adapter.requires_grad_(round_ != 2)
+        seen.clear()
+        FastLanguageModel.for_inference(model)
+        with _decode_graphs.rl_generation():
+            out["tokens"].append(
+                _generate(
+                    model,
+                    ids[:1, :5],
+                    do_sample = False,
+                    max_new_tokens = 8 if round_ > 8 else 4,
+                    min_new_tokens = 8 if round_ > 8 else 4,
+                )
+            )
+        out["gathered"].append(any(i in alone for i in seen))
+        whole = dict(model.named_parameters())
+        out["same"].append(all(torch.equal(w, whole[n]) for n, w in want.items()))
+        addresses = [p.data_ptr() for p in whole.values()]
+        out["versions"].append(next(p._version for n, p in whole.items() if "lora_B" in n))
+        out["moved"].append(addresses != before)
+        before = addresses
+        FastLanguageModel.for_training(model)
+        adapter.requires_grad_(True)
+        out["left"].append(bool(root.__dict__[tp_replica._SEEN].whole))
+    out["copied"] = len(copy.deepcopy(root.__dict__[tp_replica._SEEN]).whole)
+    with torch.no_grad():
+        fresh = _generate(model, ids[:1, :5], do_sample = False, max_new_tokens = 8, min_new_tokens = 8)
+    out["fresh"] = fresh == out["tokens"][-1]
+    out["dropped"] = not root.__dict__[tp_replica._SEEN].whole
+
+    class Trainer:
+        def train(self):
+            FastLanguageModel.for_inference(self.model)
+            with _decode_graphs.rl_generation():
+                _generate(self.model, ids[:1, :5], do_sample = False, max_new_tokens = 8)
+            FastLanguageModel.for_training(self.model)
+            return bool(root.__dict__[tp_replica._SEEN].whole)
+
+    _gc_train_scope.patch_trainer_train_gc_scope(Trainer)
+    trainer = Trainer()
+    trainer.model = model
+    out["ended"] = trainer.train(), tp_replica._SEEN not in root.__dict__
+    return out
+
+
+def _case_kept_quantized(rank, world, tmp, kind):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    if kind == "nf4":
+        from unsloth.models import tp_native as tpn
+        model = _qlora_model(False)
+    elif kind == "fp8":
+        from test_tp_fp8_export_gloo import _fp8_llama, _peft, _unsloth
+        tpn, model = _unsloth(), _peft(_fp8_llama((64, 64)))
+    else:
+        from test_tp_packed4_gloo import _packed_llama, _peft, _unsloth
+        tpn, model = _unsloth(), _peft(_packed_llama(kind))
+    from unsloth.models import tp_replica
+
+    ids = torch.arange(8).view(1, 8)
+    tpn.apply_tensor_parallel(model, _mesh(world))
+    tp_replica._keeps_whole = lambda replica, growth: True
+    step = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))])
+    out, before = {"reused": [], "same": [], "frozen": 0}, {}
+    for round_ in range(4):
+        step.step()
+        if round_ == 3:
+            for module in model.modules():
+                weight = module._parameters.get("weight")
+                state = getattr(weight, "quant_state", None)
+                scale = next((p for n, p in module._parameters.items() if "scale" in n), None)
+                if state is not None or scale is not None:
+                    (state.absmax if state is not None else tpn._local(scale)).data.add_(1)
+                    break
+        replica = tp_replica.gather_replica(model)
+        whole = {k: new for k, (param, new) in replica.whole.items() if not param.requires_grad}
+        out["reused"].append(all(before.get(k) is new for k, new in whole.items()))
+        out["frozen"], before = len(whole), whole
+        with torch.no_grad():
+            kept = model(input_ids = ids).logits.clone()
+        replica.rollout, replica.size = True, (1, 8)
+        tp_replica.release_replica(model)
+        out["cached"] = [
+            n for n, m in model.named_modules() if "_unsloth_packed_state" in m.__dict__
+        ]
+        root = tp_replica.tp_root(model)
+        seen = root.__dict__.pop(tp_replica._SEEN)
+        tp_replica.gather_replica(model)
+        with torch.no_grad():
+            out["same"].append(torch.equal(kept, model(input_ids = ids).logits))
+        tp_replica.release_replica(model)
+        root.__dict__[tp_replica._SEEN] = seen
+    return out
+
+
 CASES = {
+    "kept": _case_kept,
+    "kept_quantized": _case_kept_quantized,
     "workspace": _case_workspace,
     "destructive": _case_destructive,
     "processor": _case_processor,
     "generate": _case_generate,
+    "generate_lora_buckets": _case_generate_lora_buckets,
     "qlora": _case_qlora,
     "save": _case_save,
     "save_lora": _case_save_lora,
@@ -589,7 +767,6 @@ def test_tp2_generate_on_replica_equals_one_process(arch):
         assert res["logits_err"] == 0.0, (rank, res["logits_err"])
         assert res["greedy_tp"] == res["greedy_ref"], (rank, res["greedy_tp"], res["greedy_ref"])
         assert res["greedy_batch_tp"] == res["greedy_batch_ref"], rank
-        # tp rank 0's RNG state on every tp rank: the sampled text is rank 0's, which is one process's.
         assert res["sample_tp"] == res["sample_ref"], (rank, res["sample_tp"], res["sample_ref"])
         assert res["restored"] and res["is_tp"] and res["loss_err"] == 0.0, res
         assert res["bare_generate_released"], res
@@ -599,8 +776,114 @@ def test_tp2_generate_on_replica_equals_one_process(arch):
         assert res["loss_err_2"] == 0.0 and res["dtensor_grads"], res
 
 
+def test_tp2_generate_gathers_lora_shards_in_buckets():
+    for rank, res in enumerate(_spawn("generate_lora_buckets", 2)):
+        n = res["sharded_lora"]
+        assert n > 0, res
+        for key in ("generate", "for_inference"):
+            assert res[key] == {"single": 0, "many": n}, (rank, key, res)
+        assert res["replica_exact"], (rank, res)
+
+
+@pytest.mark.parametrize("world", [2, 4])
+def test_rollouts_keep_the_whole_weights(world):
+    for rank, res in enumerate(_spawn("kept", world, tp = 2)):
+        # 0: no step yet; 3, 4: weight changed; last rank lets go in 5; rank 0 full in 7; 9: rows longer than trained.
+        gathers = {0, 1, 3, 4, 6, 7, 10}
+        assert res["gathered"] == [r in gathers for r in range(11)], (rank, res)
+        lets_go = {0, 9} | ({5} if rank == world - 1 else set())
+        assert res["left"] == [r not in lets_go for r in range(11)], (rank, res)
+        assert res["same"] == [True] * 11, (rank, res)
+        assert [r for r in range(11) if not res["moved"][r]] == [2, 5, 8, 9], (rank, res)
+        assert all(res["versions"][r] > res["versions"][r - 1] for r in (2, 5, 8, 9)), (rank, res)
+        assert res["fresh"] and res["dropped"] and not res["copied"], (rank, res)
+        assert res["ended"] == (True, True), (rank, res)
+
+
+@pytest.mark.parametrize("kind", ["nf4", "fp8", "mxfp4"])
+def test_kept_quantized_weights_equal_a_fresh_gather(kind):
+    if kind == "nf4":
+        pytest.importorskip("bitsandbytes")
+    for rank, res in enumerate(_spawn("kept_quantized", 2, kind = kind)):
+        assert res["frozen"] and res["reused"] == [False, False, True, False], (rank, res)
+        assert res["same"] == [True] * 4 and not res["cached"], (rank, res)
+
+
+def test_a_refilled_adapter_renews_its_cast_without_an_optimizer_step():
+    tp_replica = pytest.importorskip("unsloth.models.tp_replica")
+    kernels = pytest.importorskip("unsloth.kernels.utils")
+    A, B = (torch.nn.Parameter(torch.randn(4, 4)) for _ in range(2))
+    steps, address = kernels._OPTIMIZER_STEPS, A.data_ptr()
+    with torch.no_grad():
+        kernels._fast_lora_weights(A, B, torch.bfloat16)
+        for mode in (torch.no_grad, torch.inference_mode):
+            wanted = torch.randn(4, 4)
+            with mode():
+                assert tp_replica._refill(A, wanted) is A
+                cast = kernels._fast_lora_weights(A, B, torch.bfloat16)[0]
+            assert torch.equal(cast, wanted.to(torch.bfloat16))
+    assert kernels._OPTIMIZER_STEPS == steps
+    assert A.requires_grad and A.is_leaf and A.data_ptr() == address
+    with torch.inference_mode():
+        frozen = torch.zeros(4, 4)
+    assert tp_replica._refill(frozen, wanted) is None
+
+
+def _spoofed_card(monkeypatch, tp_replica, total, peak, used):
+    from types import SimpleNamespace
+
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (total - used, total))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: used)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: peak)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: total - used)
+    monkeypatch.setattr(tp_replica, "_bytes", lambda param: 4 << 30)
+    monkeypatch.setattr(tp_replica, "_prints", lambda params, device: [0])
+    param = torch.nn.Parameter(torch.zeros(1), requires_grad = False)
+
+    def rollout(root, size):
+        replica = tp_replica._Replica("all", torch.device("cuda", 0))
+        replica.size, replica.whole, replica.frozen = size, {id(param): (param, param)}, [param]
+        return tp_replica._keep(root, replica)
+
+    return rollout
+
+
+def test_longer_rows_than_any_trained_need_their_own_room(monkeypatch):
+    tp_replica = pytest.importorskip("unsloth.models.tp_replica")
+    kernels = type(sys)("unsloth.kernels.utils")
+    kernels._OPTIMIZER_STEPS = 0
+    monkeypatch.setitem(sys.modules, "unsloth.kernels.utils", kernels)
+    GiB = 1 << 30
+
+    def run(total, sizes):
+        rollout = _spoofed_card(monkeypatch, tp_replica, total * GiB, 10 * GiB, 5 * GiB)
+        root, kept = torch.nn.Module(), []
+        for size in sizes:
+            kept.append(rollout(root, size))
+            kernels._OPTIMIZER_STEPS += 1
+        return kept
+
+    # Peak 10, whole weights 4, margin 2.4: 24 GiB have room for the same rows, not for twice their length or number.
+    same, longer, more = (4, 100), (4, 200), (8, 100)
+    assert run(24, [same, same, (4, 90), same]) == [False, True, True, True]
+    assert run(24, [same, same, longer, longer]) == [False, True, False, True]
+    assert run(24, [same, same, more, more]) == [False, True, False, True]
+    # Neither of the two sizes trained on had both: their maxima must not count as one batch.
+    assert run(24, [(8, 100), (4, 200), (8, 200), (8, 200)]) == [False, False, False, True]
+    assert run(24, [same, same, (4, 110)]) == [False, True, True]
+    assert run(80, [same, same, longer]) == [False, True, True]
+    assert run(15, [same, same, same]) == [False, False, False]
+    rollout = _spoofed_card(monkeypatch, tp_replica, 24 * GiB, 10 * GiB, 5 * GiB)
+    root = torch.nn.Module()
+    kept = [rollout(root, same)]
+    kernels._OPTIMIZER_STEPS += 1
+    kept += [rollout(root, longer), rollout(root, longer)]
+    assert kept == [False, False, False]
+
+
 def test_tp2_x_dp2_generate_per_tp_group():
-    """dp 2 x tp 2 (DDP-style dp): each tp group gathers its replica and copies its own tp rank 0's RNG."""
     results = _spawn("generate", 4, arch = "llama", tp = 2)
     for rank, res in enumerate(results):
         assert res["logits_err"] == 0.0 and res["greedy_tp"] == res["greedy_ref"], rank
@@ -611,10 +894,9 @@ def test_tp2_x_dp2_generate_per_tp_group():
 
 
 def test_env_reload_of_an_adapter_directory_loads_in_full(tmp_path):
-    """tp_env: a reload cell (adapter directory) is not sharded-loaded; a base checkpoint still is."""
     import importlib.util
 
-    # By path, next to the tp_native the oracle loaded: no `import unsloth` in the pytest process.
+    # Loaded by path to avoid `import unsloth` in the pytest process.
     path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "unsloth",
@@ -732,7 +1014,7 @@ def test_tp2_destructive_merges_are_refused_and_rank0_tree_is_kept():
 def test_tp2_processor_saves_atomically_on_every_rank():
     for rank, res in enumerate(_spawn("processor", 2)):
         for label in ("env", "kept"):
-            # Every rank writes its own private copy (moved in with os.replace), no rank waits for another.
+            # Every rank writes its own private copy, and no rank waits for another.
             assert res[f"{label}_writers"] == [rank], (rank, label, res)
             assert res[f"{label}_written_on_return"], (rank, label)
             assert res[f"{label}_return"] and res[f"{label}_return"][0].endswith(

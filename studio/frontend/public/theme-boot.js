@@ -28,9 +28,19 @@ try {
     "honey", "licorice", "macaron", "matcha", "mint", "neon-cyberpunk",
     "oat-milk", "peach", "pina-paraiso", "plum", "tangerine", "taro",
     "wasabi", "yuzu", "trick-or-treat",
+    "evergreen", "candy-cane", "gingerbread",
+    "frost-night", "fireside",
   ];
   if (palettes.indexOf(palette) !== -1) {
     root.setAttribute("data-palette", palette);
+  }
+} catch (e) {}
+
+// Firefox for Android colors an installed app's system bars from the manifest, not the theme-color meta.
+try {
+  if (/Android.*Firefox\//.test(navigator.userAgent)) {
+    document.querySelector('link[rel="manifest"]').href =
+      "/manifest-" + (dark ? "dark" : "light") + ".webmanifest";
   }
 } catch (e) {}
 

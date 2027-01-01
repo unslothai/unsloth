@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image streamed int8 text stream (``int8_text_stream_scope``). CPU-only."""
-
 from __future__ import annotations
 
 import pytest
@@ -74,20 +72,49 @@ def test_streamed_scope_does_not_leak_into_other_threads():
     assert seen == [()]
 
 
+def _scoped_calls(tree):
+    """Also matches `with` blocks that enter other context managers too (#22360)."""
+    import ast
+
+    def is_scope(item):
+        call = item.context_expr
+        return (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "int8_text_stream_scope"
+            and len(call.args) == 1
+            and ast.unparse(call.args[0]) == "not keeps_resident"
+        )
+
+    scopes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.With) and any(is_scope(item) for item in node.items)
+    ]
+    names = set()
+    for scope in scopes:
+        for node in ast.walk(scope):
+            if isinstance(node, ast.Call):
+                names.add(ast.unparse(node.func))
+    return scopes, names
+
+
 def test_load_wraps_lookup_build_and_write_in_the_placement_scope():
+    import ast
     import inspect
+    import textwrap
 
     from core.inference import diffusion
 
-    src = inspect.getsource(diffusion.DiffusionBackend)
-    assert src.count("with int8_text_stream_scope(not keeps_resident):") == 3
+    tree = ast.parse(textwrap.dedent(inspect.getsource(diffusion.DiffusionBackend)))
+    scopes, names = _scoped_calls(tree)
+    assert len(scopes) == 3, f"expected the lookup, build and write scopes, found {len(scopes)}"
     for call in (
-        "self._pipeline_quant_from_cache(",
-        "quantize_transformer(",
-        "self._save_pipeline_quant_to_cache(",
+        "self._pipeline_quant_from_cache",
+        "quantize_transformer",
+        "self._save_pipeline_quant_to_cache",
     ):
-        i = src.index(call, src.index("with int8_text_stream_scope(not keeps_resident):"))
-        assert "with int8_text_stream_scope(not keeps_resident):" in src[max(0, i - 400) : i], call
+        assert call in names, f"{call} runs outside int8_text_stream_scope(not keeps_resident)"
 
 
 def test_hosted_seed_load_runs_in_the_placement_scope():
@@ -135,7 +162,7 @@ def test_kill_switch_restores_the_dense_text_stream(monkeypatch, value):
     "family", ["qwen-image-edit", "qwen-image-layered", "qwen-image-2.1", "z-image", None]
 )
 def test_other_families_are_untouched(family):
-    # only qwen-image t2i was measured; the edit / layered siblings share the DiT but not the evidence
+    # Only qwen-image t2i has evidence; edit / layered siblings share the DiT.
     assert tq.runtime_quant_tokens_for_scheme(TQ_INT8, family) == ()
     assert exclude_tokens_for_scheme(TQ_INT8, family) == exclude_tokens_for_scheme(
         TQ_INT8, family, baked = True
@@ -148,8 +175,7 @@ def test_other_schemes_are_untouched():
 
 
 def test_runtime_tokens_are_a_subset_of_the_baked_tokens():
-    # _validate_checkpoint accepts an artifact whose exclusions cover the runtime list: a hosted artifact built under
-    # the baked list must keep validating, so a runtime token can only ever REMOVE a baked one
+    # Hosted artifacts built under the baked list must validate: runtime tokens may only remove.
     for family, runtime in tq._INT8_FAMILY_RUNTIME_QUANT_TOKENS.items():
         baked = tq._INT8_FAMILY_EXCLUDE_NAME_TOKENS.get(family, ())
         assert set(runtime) <= set(baked), family
@@ -287,9 +313,64 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
     with tq.int8_text_stream_scope(False):
         resident, resident_tokens = key()
     monkeypatch.setenv(tq.INT8_TEXT_STREAM_ENV, "0")
-    # The streamed weight-only modulations key separately (test_diffusion_qwenimage_mod_int8.py).
+    # The streamed weight-only modulations key separately.
     monkeypatch.setenv(tq.INT8_MODULATION_ENV, "0")
     off, off_tokens = key()
     assert on != off
     assert "add_q_proj" in off_tokens and "add_q_proj" not in on_tokens
     assert resident != on and resident == off and resident_tokens == off_tokens
+
+
+def _ram_check(
+    model,
+    monkeypatch,
+    ram,
+    swap = 0,
+):
+    import core.inference.diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "linux_host_room_mib", lambda: None if ram is None else (ram, swap))
+    baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
+    return tq.modulation_stays_in_file(model, TQ_INT8, "qwen-image", baked)
+
+
+def test_short_ram_keeps_the_modulation_in_the_file_and_then_ends_the_load(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(tq, "_RUNTIME_QUANT_RESERVE_MIB", 100)
+    monkeypatch.setattr(tq, "_RUNTIME_QUANT_LAST_MIB", 10)
+    model = _tiny_qwen_like(torch)
+    was = {n: module.weight for n, module in model.named_modules() if hasattr(module, "weight")}
+    baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
+    text, modulation = tq._runtime_quant_copies_mib(model, TQ_INT8, "qwen-image", baked)
+    assert text >= 3 and modulation >= 3
+    both = text + modulation
+    assert _ram_check(model, monkeypatch, None) is False
+    assert _ram_check(model, monkeypatch, 100 + both) is False
+    assert _ram_check(model, monkeypatch, 100 + both - 1) is True
+    assert _ram_check(model, monkeypatch, 100 + text) is True
+    assert _ram_check(model, monkeypatch, 60, swap = 40 + text) is True
+    with pytest.raises(MemoryError, match = "GB of free system memory and .* GGUF"):
+        _ram_check(model, monkeypatch, 60, swap = 40 + text - 1)
+    # Blocks spread over two cards take the modulation along.
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    assert _ram_check(model, monkeypatch, 5, swap = 5 + both) is False
+    assert _ram_check(model, monkeypatch, 5, swap = 95 + text) is (100 + text < 10 + both)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    # Without the table of modulation rows these layers would be read in every step: copied as before.
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE", "0")
+    assert _ram_check(model, monkeypatch, 5, swap = 5 + both) is False
+    with pytest.raises(MemoryError):
+        _ram_check(model, monkeypatch, 5, swap = 4 + both)
+    assert all(model.get_submodule(name).weight is weight for name, weight in was.items())
+
+
+def test_the_ram_check_counts_what_stays_in_ram_only(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    on_card = _tiny_qwen_like(torch).to("meta")  # stands for layers on the card
+    assert _ram_check(on_card, monkeypatch, 1) is False
+    with tq.int8_text_stream_scope(False):
+        assert (
+            _ram_check(_tiny_qwen_like(torch), monkeypatch, 1) is False
+        )  # stay 16 bit, in the file

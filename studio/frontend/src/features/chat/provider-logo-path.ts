@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { PROVIDER_LOGOS } from "../hub/lib/provider-logos";
+import { REMOTE_UNSLOTH_PROVIDER_TYPE } from "./provider-types.ts";
 
 const HUB_PROVIDER_IDS = new Map([
   ["openai", "openai"],
@@ -25,11 +26,13 @@ const HUB_LOGO_PATHS = new Map(
 const CONNECTION_LOGO_PATHS = new Map([
   ["gemini", "/provider-logos/gemini.svg"],
   ["anthropic", "/provider-logos/claude.svg"],
+  ["claude_agent", "/provider-logos/claude.svg"],
   ["openrouter", "/provider-logos/openrouter-mark.svg"],
   ["vllm", "/provider-logos/vllm.svg"],
   ["sglang", "/provider-logos/sglang.png"],
   ["ollama", "/provider-logos/ollama.svg"],
   ["llama_cpp", "/provider-logos/llama_cpp.svg"],
+  [REMOTE_UNSLOTH_PROVIDER_TYPE, "/circle-logo-small.png"],
   ["liquid", "/provider-logos/liquid.svg"],
   ["typesafe", "/provider-logos/typesafe.svg"],
   ["opencode", "/provider-logos/opencode.svg"],

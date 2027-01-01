@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""use_gradient_checkpointing = False must survive TRL's SFTConfig(gradient_checkpointing = True) default.
-
-The end to end test trains a tiny Qwen3 LoRA on CPU through the real Unsloth-patched SFTTrainer and counts
-torch checkpoint calls and decoder-layer forwards during train(), so it proves what ran, not only a flag.
-"""
-
 from __future__ import annotations
 
 import importlib.util
@@ -142,6 +136,24 @@ def test_explicit_activation_checkpointing_is_kept():
     assert default.activation_checkpointing is False
 
 
+@pytest.mark.parametrize("name", ["gradient_checkpointing", "activation_checkpointing"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_later_assignment_reaches_both_names(name, value):
+    module = _load_module()
+    Config = _renamed_config_class()
+    module.track_explicit_gradient_checkpointing(Config)
+    args = Config(gradient_checkpointing = not value)
+    setattr(args, name, value)
+    assert args.gradient_checkpointing is value
+    assert args.activation_checkpointing is value
+
+    old = _config_class()
+    module.track_explicit_gradient_checkpointing(old)
+    args = old()
+    args.gradient_checkpointing = value
+    assert not hasattr(args, "activation_checkpointing")
+
+
 def test_assignment_after_construction_is_explicit():
     import dataclasses
 
@@ -174,7 +186,7 @@ def test_assignment_after_construction_is_explicit():
 
 _E2E = textwrap.dedent(
     r"""
-    import json, os, sys, types
+    import inspect, json, os, sys, types
     import unsloth  # noqa: F401
     # UNSLOTH_ALLOW_CPU=1 skips the TRL trainer rewrite; run it so SFTTrainer is Unsloth's, as on a GPU host.
     os.environ["UNSLOTH_ALLOW_CPU"] = "0"
@@ -209,8 +221,10 @@ _E2E = textwrap.dedent(
         model._unsloth_gradient_checkpointing = recorded
         model.enable_input_require_grads()
         layers = [m for m in model.modules() if type(m).__name__.endswith("DecoderLayer")]
+        # Hook the attention call, not the layer: transformers 5.23+ checkpoints the layer's `forward`, not `__call__`,
+        # so a layer hook misses the backward recompute while submodule hooks see both passes on every version.
         for layer in layers:
-            layer.register_forward_pre_hook(lambda m, i: calls.__setitem__("fwd", calls["fwd"] + 1))
+            layer.self_attn.register_forward_pre_hook(lambda m, i: calls.__setitem__("fwd", calls["fwd"] + 1))
         dataset = Dataset.from_dict({"text": [f"hello world this is sentence number {i}" for i in range(8)]})
         assign_gc = config_kwargs.pop("_assign_gc", None)
         kwargs = dict(output_dir = os.environ["E2E_OUT"], per_device_train_batch_size = 2, max_steps = 2,
@@ -222,7 +236,7 @@ _E2E = textwrap.dedent(
             args = SFTConfig(max_seq_length = 64, **kwargs)
         if assign_gc is not None:
             args.gradient_checkpointing = assign_gc
-        key = "processing_class" if "processing_class" in SFTTrainer.__init__.__code__.co_varnames else "tokenizer"
+        key = "processing_class" if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters else "tokenizer"
         trainer = SFTTrainer(model = model, args = args, train_dataset = dataset, **{key: tokenizer})
         assert type(trainer).__name__.startswith("Unsloth"), type(trainer)
         # TRL >= 1.x computes the SFT loss with a Triton fused LM head (no CPU driver); GC is decided elsewhere.
@@ -236,12 +250,16 @@ _E2E = textwrap.dedent(
         "off_default": run(False, {}),
         "off_explicit_on": run(False, {"gradient_checkpointing": True}),
         "off_assigned_on": run(False, {"_assign_gc": True}),
+        "off_assigned_off": run(False, {"_assign_gc": False}),
         "unsloth_default": run("unsloth", {}),
         "on_default": run(True, {}),
     }
     print("E2E_RESULT " + json.dumps(results))
     """
 )
+
+
+pytestmark = pytest.mark.xdist_group("test_gradient_checkpointing_off_honoured")
 
 
 @pytest.fixture(scope = "module")
@@ -296,6 +314,12 @@ def test_config_true_assigned_after_construction_still_checkpoints(e2e_results):
     assigned = results["off_assigned_on"]
     assert assigned["args_gc"] is True
     assert assigned["ckpt"] > 0
+
+
+def test_config_false_assigned_after_construction_trains_without_checkpointing(e2e_results):
+    results, _ = e2e_results
+    assert results["off_assigned_off"]["args_gc"] is False
+    assert results["off_assigned_off"]["ckpt"] == 0
 
 
 @pytest.mark.parametrize("case", ["unsloth_default", "on_default"])

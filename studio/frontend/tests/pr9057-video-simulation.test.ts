@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   MAX_VIDEO_SIZE,
@@ -332,19 +332,143 @@ test("recounts decline historical audio only when the selected model replays it"
   assert.equal(uncountable([audio]), true);
 });
 
+function videoHelpers(state: unknown) {
+  const videoGuard = [
+    "const modelVisibleMessage = (message) => message;",
+    "const useChatRuntimeStore = { getState: () => state };",
+    "const isServedByLlamaCpp = ({ loadedIsGguf }) => loadedIsGguf;",
+    "const isAbandonedAssistantTurn = (message) => message.id === 'abandoned';",
+    "const isExternalModelId = (id) => id.startsWith('external:');",
+    "const resolveExternalRouting = () => ({ kind: 'external', provider: state.provider });",
+    "const providerCompactionConnectionKey = (id, url) => id + url;",
+    "const isAnthropicRefusalMessage = () => false;",
+    ...[
+      "pruneOutboundHistory",
+      "extractVideoPartBase64",
+      "findLatestUserVideoBase64",
+      "previousVideoTurn",
+      "hasUncountableChatVideo",
+    ].map((name) => lift(name, `function ${name}(`)),
+    "return { previousVideoTurn, hasUncountableChatVideo };",
+  ].join("\n");
+  const source = ts.transpileModule(videoGuard, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function("state", source)(state);
+}
+
+test("connected follow-ups replay only the latest clip accepted by this model and connection", () => {
+  const provider = { id: "one", baseUrl: "/original", providerType: "vllm", apiType: "chat_completions" };
+  const state = { provider, params: { checkpoint: "external:one:clip" } };
+  const { previousVideoTurn, hasUncountableChatVideo } = videoHelpers(state);
+  const clip = { id: "clip", ...userVideo("QUJD") };
+  const modelStamp = { modelId: state.params.checkpoint, videoConnectionKey: "one/original" };
+  const answer = { id: "answer", role: "assistant", metadata: { custom: { modelStamp } } };
+  const followUp = { id: "ask", role: "user", content: [{ type: "text", text: "What color?" }] };
+  const history = [clip, answer, followUp];
+  const replay = (messages: unknown[] = history) => previousVideoTurn(messages, { ...state.params, provider });
+  assert.equal(hasUncountableChatVideo(history), true);
+  assert.deepEqual(replay(JSON.parse(JSON.stringify(history))), {
+    id: "clip",
+    url: "data:video/mp4;base64,QUJD",
+  });
+  const replacement = { id: "new", ...userVideo("NEW") };
+  assert.equal(replay([clip, answer, replacement]), undefined);
+  assert.equal(replay([clip, answer, replacement, answer, followUp]).id, "new");
+  assert.equal(replay([clip, followUp]), undefined);
+  assert.equal(hasUncountableChatVideo([clip, { ...answer, id: "abandoned" }, followUp]), false);
+  assert.equal(replay([clip, { ...answer, metadata: undefined }, followUp]), undefined);
+  for (const checkpoint of ["external:one:other", "external:two:clip"]) {
+    state.params.checkpoint = checkpoint;
+    assert.equal(replay(), undefined);
+    assert.equal(hasUncountableChatVideo(history), false);
+  }
+  state.params.checkpoint = modelStamp.modelId;
+  provider.baseUrl = "/edited";
+  assert.equal(replay(), undefined);
+  provider.baseUrl = "/original";
+  provider.providerType = "openai";
+  assert.equal(replay(), undefined);
+  provider.providerType = "custom";
+  provider.apiType = "responses";
+  assert.equal(replay(), undefined);
+});
+
+test("an earlier clip is not sent again once the connection's saved address has changed", async () => {
+  const provider = { id: "one", baseUrl: "http://a.test/v1", apiType: "chat_completions" };
+  const row = { id: "one", base_url: provider.baseUrl, api_type: "chat_completions" };
+  let list = async (): Promise<unknown[]> => [row];
+  const source = ts.transpileModule(
+    lift("unlessConnectionMoved", "async function unlessConnectionMoved<"),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const unlessConnectionMoved = new Function(
+    "listProviderConfigs",
+    "savedConnectionFields",
+    "providerCompactionConnectionKey",
+    `${source}\nreturn unlessConnectionMoved;`,
+  )(
+    () => list(),
+    (saved: typeof row) => ({ baseUrl: saved.base_url, apiType: saved.api_type }),
+    (...parts: unknown[]) => JSON.stringify(parts),
+  );
+  const clip = { id: "clip" };
+  assert.equal(await unlessConnectionMoved(clip, provider), clip);
+  assert.equal(await unlessConnectionMoved(undefined, provider), undefined);
+  row.base_url = "http://b.test/v1";
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  list = async () => [];
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  list = async () => {
+    throw new Error("offline");
+  };
+  assert.equal(await unlessConnectionMoved(clip, provider), undefined);
+  assert.match(adapterSource, /const replayVideo = externalProvider\s+\? await unlessConnectionMoved\(/);
+});
+
+test("a text follow-up replays the earlier clip on its original turn for a video GGUF", () => {
+  const state = {
+    params: { checkpoint: "model.gguf" },
+    loadedIsGguf: true,
+    models: [{ id: "model.gguf", hasVideoInput: true }],
+  };
+  const { previousVideoTurn, hasUncountableChatVideo } = videoHelpers(state);
+  const clip = { id: "clip", ...userVideo("QUJD", "video/webm") };
+  const answer = { id: "answer", role: "assistant", content: [{ type: "text", text: "OK" }] };
+  const followUp = { id: "follow-up", role: "user", content: [{ type: "text", text: "Color?" }] };
+  assert.deepEqual(previousVideoTurn([clip, answer, followUp]), {
+    id: "clip",
+    url: "data:video/webm;base64,QUJD",
+  });
+  assert.equal(previousVideoTurn([clip]), undefined);
+  assert.equal(previousVideoTurn([clip, answer, { id: "new", ...userVideo("NEW") }]), undefined);
+  assert.equal(previousVideoTurn([followUp, answer, followUp]), undefined);
+  assert.equal(hasUncountableChatVideo([clip, answer, followUp]), true);
+  state.models[0].hasVideoInput = false;
+  assert.equal(hasUncountableChatVideo([clip, answer, followUp]), false);
+
+  const outbound = adapterSource.slice(
+    adapterSource.indexOf("const replayVideo ="),
+    adapterSource.indexOf("return isExternalRequest"),
+  );
+  assert.match(outbound, /isGgufForCompaction && activeModel\?\.hasVideoInput/);
+  assert.match(outbound, /message\.id === replayVideo\.id/);
+  assert.match(outbound, /type: "video_url" as const, video_url: \{ url: replayVideo\.url \}/);
+});
+
 test("the recount declines a video turn, as it already declines image and audio", () => {
   // toOpenAIMessages has no video branch and count_tokens 503s on video, so the recount bails.
   assert.ok(recountSource.includes("messagesContainImage(runMessages)"));
   assert.ok(recountSource.includes("hasUncountableChatAudio(runMessages)"));
   assert.ok(
-    recountSource.includes("findLatestUserVideoBase64(runMessages)"),
+    recountSource.includes("hasUncountableChatVideo(runMessages)"),
     "refresh-context-usage.ts must decline a turn carrying a video",
   );
 });
 
 test("the video bail is paid before the branch signature hashes the base64", () => {
   // branchSignature stringifies every part on the UI thread; a 256 MB clip is ~341 MB of base64.
-  const bail = recountSource.indexOf("findLatestUserVideoBase64(runMessages)");
+  const bail = recountSource.indexOf("hasUncountableChatVideo(runMessages)");
   const hash = recountSource.indexOf("countedBranch = branchSignature(");
   assert.ok(bail >= 0 && hash >= 0);
   assert.ok(bail < hash, "the video bail must run before branchSignature");

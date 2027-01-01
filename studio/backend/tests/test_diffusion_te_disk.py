@@ -420,6 +420,20 @@ def test_the_bf16_encoder_is_not_kept_when_its_download_does_not_fit(
         assert "17.5 GB download" in note and f"{free_gb:.1f} GB is free" in note
 
 
+def test_the_encoder_check_also_works_before_the_folder_exists(monkeypatch, tmp_path):
+    import shutil
+
+    _te_listing(monkeypatch, 17_534_340_584)
+    monkeypatch.setattr(dmod, "hub_cache_dir", lambda: str(tmp_path / "new" / "hub"))
+
+    def usage(path):
+        assert str(path) == str(tmp_path)
+        return types.SimpleNamespace(total = 10**13, used = 0, free = 10**10)
+
+    monkeypatch.setattr(shutil, "disk_usage", usage)
+    assert dmod._te_bf16_auto_disk_shortfall("Qwen/Qwen-Image-2.1-Turbo", None) is not None
+
+
 def test_a_cached_dense_encoder_or_twin_needs_no_disk(monkeypatch, tiny, _hub_cache):
     _snapshot(_hub_cache, "o/Base", tiny.base_files)
     _snapshot(_hub_cache, "o/Turbo", {"model_index.json": tiny.turbo_files["model_index.json"]})
@@ -495,6 +509,86 @@ def test_an_hf_xet_writer_error_while_too_little_is_free_counts_as_a_full_disk(m
     assert note is not None and "9.3 GB" in note and "4.0 GB is free" in note
     monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 50_000_000_000))
     assert tpq.disk_full_detail(text, src, downloading = True) is None
+
+
+class _CountingApi:
+    calls = []
+
+    def __init__(self, *a, **k):
+        pass
+
+    def get_paths_info(self, repo, paths, **k):
+        _CountingApi.calls.append((repo, tuple(paths)))
+        return [types.SimpleNamespace(size = 9_349_769_248)]
+
+
+@pytest.mark.parametrize("how", ["argument", "scope", "hub_offline"])
+def test_a_cache_only_disk_diagnostic_never_asks_the_hub(monkeypatch, how):
+    import shutil
+
+    import huggingface_hub
+    import huggingface_hub.constants as hc
+
+    from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+
+    monkeypatch.setattr(_CountingApi, "calls", [])
+    monkeypatch.setattr(huggingface_hub, "HfApi", _CountingApi)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: types.SimpleNamespace(free = 4_000_000_000))
+    src = types.SimpleNamespace(
+        kind = "repo", location = "unsloth/Qwen-Image-2.1-FP8", filename = "f.safetensors"
+    )
+    text = "[Errno 28] No space left on device"
+    if how == "argument":
+        note = tpq.disk_full_detail(text, src, downloading = True, local_files_only = True)
+    elif how == "scope":
+        token = _LOCAL_FILES_ONLY.set(True)
+        try:
+            note = tpq.disk_full_detail(text, src, downloading = True)
+        finally:
+            _LOCAL_FILES_ONLY.reset(token)
+    else:
+        monkeypatch.setattr(hc, "HF_HUB_OFFLINE", True)
+        note = tpq.disk_full_detail(text, src, downloading = True)
+    assert _CountingApi.calls == []
+    assert note is not None and "4.0 GB is free" in note and "needs" not in note
+    monkeypatch.setattr(hc, "HF_HUB_OFFLINE", False)
+    note = tpq.disk_full_detail(text, src, downloading = True, local_files_only = False)
+    assert len(_CountingApi.calls) == 1 and "9.3 GB" in note
+
+
+def test_a_cache_only_te_load_with_the_file_missing_makes_no_hub_metadata_call(
+    monkeypatch, _hub_cache
+):
+    import huggingface_hub
+    import huggingface_hub.constants as hc
+
+    monkeypatch.setattr(_CountingApi, "calls", [])
+    monkeypatch.setattr(huggingface_hub, "HfApi", _CountingApi)
+    monkeypatch.setattr(hc, "HF_HUB_OFFLINE", False)
+    seen = []
+    real = huggingface_hub.hf_hub_download
+
+    def _download(*a, **k):
+        seen.append(k.get("local_files_only"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _download)
+    fam = next(f for f in _FAMILIES if f.name == "qwen-image-2.1")
+    with tpq.auto_te_request(True):
+        try:
+            tpq.te_prequant_pipe_kwargs(
+                fam,
+                fam.base_repo,
+                te_quant_mode = "int8",
+                target = CUDA_BF16,
+                dtype = None,
+                dense_source = str(_hub_cache),
+                local_files_only = True,
+            )
+        except Exception:  # noqa: BLE001
+            pass  # the checkpoint is not cached: refusing is expected
+    assert seen and all(seen), seen
+    assert _CountingApi.calls == []
 
 
 def test_huggingface_hub_1x_xet_named_blobs_are_verified(tiny, _hub_cache):

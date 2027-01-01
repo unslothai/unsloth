@@ -17,7 +17,7 @@ from unittest.mock import MagicMock  # noqa: E402
 
 import jinja2  # noqa: E402
 import pytest  # noqa: E402
-from datasets import Dataset  # noqa: E402
+from datasets import Dataset, IterableDataset  # noqa: E402
 
 
 _STUBBED: list[str] = []
@@ -48,6 +48,7 @@ _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
 from utils.datasets import format_and_template_dataset  # noqa: E402
+from utils.datasets.format_detection import without_columns_read_before_text  # noqa: E402
 
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
@@ -103,8 +104,13 @@ def _train_with(
     tmp_path,
     monkeypatch,
     own_template = None,
+    captured = None,
+    format_type = "auto",
+    with_eval = False,
+    train_on_completions = False,
+    is_cpt = False,
 ):
-    captured = {}
+    captured = {} if captured is None else captured
     monkeypatch.setattr(tmod, "SFTConfig", lambda **kwargs: kwargs, raising = False)
     monkeypatch.setattr(tmod, "SFTTrainer", lambda **kwargs: captured.update(kwargs), raising = False)
     monkeypatch.setattr(tmod, "resolve_output_dir", lambda p: tmp_path, raising = True)
@@ -114,6 +120,7 @@ def _train_with(
         dataset,
         model_name = trainer.model_name,
         tokenizer = trainer.tokenizer,
+        format_type = format_type,
         num_proc = 1,
     )
     assert dataset_info["success"], dataset_info["errors"]
@@ -130,6 +137,9 @@ def _train_with(
             gradient_accumulation_steps = 1,
             max_steps = 1,
             output_dir = str(tmp_path),
+            eval_dataset = dataset_info["dataset"] if with_eval else None,
+            train_on_completions = train_on_completions,
+            is_cpt = is_cpt,
         )
     assert captured, "SFTTrainer was never built, so this asserts nothing"
     assert captured["tokenizer"] is trainer.tokenizer
@@ -176,3 +186,141 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
 
     assert trainer.tokenizer.chat_template == "own-template"
     assert trainer.tokenizer.eos_token == BASE_EOS
+
+
+@pytest.mark.parametrize("masks", [False, True])
+@pytest.mark.parametrize(
+    "rows, format_type, dropped",
+    [
+        (
+            {"prompt": ["Hi"], "prompt_id": ["a1"], "messages": CONVERSATION["messages"]},
+            "auto",
+            ["prompt"],
+        ),
+        ({"text": ["A plain document."], "prompt": ["web"]}, "raw", ["prompt"]),
+        (
+            {
+                "prompt": ["Hi"],
+                "chosen": CONVERSATION["messages"],
+                "rejected": CONVERSATION["messages"],
+                "messages": CONVERSATION["messages"],
+            },
+            "auto",
+            ["prompt", "chosen", "rejected"],
+        ),
+        (CONVERSATION.to_dict(), "auto", []),
+        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", ["prompt", "completion"]),
+        (
+            {**CONVERSATION.to_dict(), "prompt": ["Hi"], "completion": ["Hello!"]},
+            "auto",
+            ["prompt", "completion"],
+        ),
+        (
+            {"text": ["A plain document."], "prompt": ["web"], "completion": ["page"]},
+            "raw",
+            ["prompt", "completion"],
+        ),
+        (
+            {
+                "text": ["A plain document."],
+                "prompt": [[{"role": "user", "content": "Hi"}]],
+                "completion": [[{"role": "assistant", "content": "Hello!"}]],
+            },
+            "raw",
+            ["prompt", "completion"],
+        ),
+        ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),
+        ({"text": ["A plain document."], "source": ["web"]}, "raw", []),
+    ],
+)
+def test_sft_trainer_gets_no_column_it_reads_before_text(
+    rows, format_type, dropped, masks, trainer, tmp_path, monkeypatch
+):
+    captured = {}
+    dataset_info = _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        format_type = format_type,
+        with_eval = True,
+        train_on_completions = masks,
+    )
+
+    kept = [c for c in dataset_info["dataset"].column_names if c not in dropped]
+    assert captured["train_dataset"].column_names == kept
+    assert captured["eval_dataset"].column_names == kept
+
+
+@pytest.mark.parametrize("masks", [False, True])
+def test_a_pair_of_messages_reaches_the_sft_trainer_only_to_mask_its_history(
+    masks, trainer, tmp_path, monkeypatch
+):
+    history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]
+    rows = {
+        "prompt": [[*history, {"role": "user", "content": "Sky?"}]],
+        "completion": [[{"role": "assistant", "content": "Blue"}]],
+    }
+    captured = {}
+    _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        with_eval = True,
+        train_on_completions = masks,
+    )
+
+    for split in ("train_dataset", "eval_dataset"):
+        assert "assistant\nBlue" in captured[split]["text"][0]
+        assert ({"prompt", "completion"} <= set(captured[split].column_names)) is masks
+
+
+def test_continued_pretraining_trains_the_text_beside_a_pair(trainer, tmp_path, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        sys.modules["unsloth"], "UnslothTrainer", lambda **kw: captured.update(kw), raising = False
+    )
+    monkeypatch.setattr(
+        sys.modules["unsloth"], "UnslothTrainingArguments", lambda **kw: kw, raising = False
+    )
+    rows = {"text": ["A plain document."], "prompt": ["web"], "completion": ["page"]}
+    _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        format_type = "raw",
+        with_eval = True,
+        is_cpt = True,
+    )
+    assert captured["train_dataset"].column_names == ["text"]
+    assert captured["eval_dataset"].column_names == ["text"]
+
+
+_CHAT_PROMPT = [{"role": "user", "content": "Hi"}]
+_CHAT_ANSWER = [{"role": "assistant", "content": "Hello!"}]
+
+
+@pytest.mark.parametrize(
+    "pairs, kept",
+    [
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), (_CHAT_PROMPT, "Hello!")], True),
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), ("Hi", "Hello!")], False),
+        ([("Hi", "Hello!"), ("Hi", _CHAT_ANSWER)], False),
+        ([(_CHAT_PROMPT, _CHAT_ANSWER), ([], _CHAT_ANSWER)], False),
+        ([("Hi", None), (None, "Hello!")], False),
+    ],
+)
+def test_masking_keeps_a_pair_only_if_every_prompt_is_a_chat(pairs, kept):
+    def rows():
+        for prompt, completion in pairs:
+            yield {"text": "shown", "prompt": prompt, "completion": completion}
+
+    stream = IterableDataset.from_generator(rows)
+    columns = set(next(iter(without_columns_read_before_text(stream, True))))
+    assert columns == ({"text", "prompt", "completion"} if kept else {"text"})
+    assert set(next(iter(without_columns_read_before_text(stream, False)))) == {"text"}

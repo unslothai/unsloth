@@ -65,6 +65,7 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -76,6 +77,7 @@ export function LiveTrainingView(): ReactElement {
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       modelType: state.modelType,
+      isEmbeddingModel: state.isEmbeddingModel,
     })),
   );
 
@@ -100,7 +102,7 @@ export function LiveTrainingView(): ReactElement {
     const attempts = fetchAttempt?.jobId === jobId ? fetchAttempt.count : 0;
     const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    getTrainingRun(jobId, controller.signal)
+    getTrainingRun(jobId, controller.signal, { metrics: false })
       .then((detail) => {
         setFetchedRunConfig({
           jobId,
@@ -158,6 +160,9 @@ export function LiveTrainingView(): ReactElement {
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",
     isDecision:
       runConfigOverride?.isDecision ?? config.modelType === "decision",
+    isEmbedding:
+      runConfigOverride?.isEmbedding ??
+      (config.isEmbeddingModel || config.modelType === "embeddings"),
     lossHistory: runtime.lossHistory,
     lrHistory: runtime.lrHistory,
     gradNormHistory: runtime.gradNormHistory,
@@ -197,14 +202,13 @@ export function LiveTrainingView(): ReactElement {
         </div>
         <OffloadPanel isTrainingRunning={viewData.isTrainingRunning} />
         <ChartsSection
-          currentStep={viewData.currentStep}
-          totalSteps={viewData.totalSteps}
           isTraining={viewData.isTrainingRunning}
           evalEnabled={viewData.evalEnabled}
           lossHistory={viewData.lossHistory}
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
       </div>
       {showOverlay ? (

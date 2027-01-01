@@ -135,15 +135,28 @@ def test_chat_menu_time_and_spellcheck_preferences_follow_the_account(client):
         "showReplyTimes": True,
         "pastedTextMinChars": 8000,
         "generationStatsUpdates": "realtime",
+        "followUpQuestions": False,
     }
-    plus_menu = {"pins": {"mcp": True}, "order": ["mcp", "skills"], "pinnedPromptIds": ["p1"]}
+    plus_menu = {
+        "pins": {"mcp": True},
+        "order": ["heading:tools", "mcp", "skills"],
+        "headingLabels": {"heading:tools": "Agents"},
+        "pinnedPromptIds": ["p1"],
+        "layout": 2,
+        "showDescriptions": False,
+        "widthPercent": 60,
+    }
     client.put("/api/settings/client-preferences", json = {"chat": chat, "plusMenu": plus_menu})
     client.put("/api/settings/client-preferences", json = {"timeFormat": "24h", "spellcheck": False})
     body = client.get("/api/settings/client-preferences").json()
     assert {k: body["chat"][k] for k in chat} == chat
     assert body["plusMenu"]["pins"] == {"mcp": True}
-    assert body["plusMenu"]["order"] == ["mcp", "skills"]
+    assert body["plusMenu"]["order"] == ["heading:tools", "mcp", "skills"]
+    assert body["plusMenu"]["headingLabels"] == {"heading:tools": "Agents"}
     assert body["plusMenu"]["pinnedPromptIds"] == ["p1"]
+    assert body["plusMenu"]["layout"] == 2
+    assert body["plusMenu"]["showDescriptions"] is False
+    assert body["plusMenu"]["widthPercent"] == 60
     assert body["timeFormat"] == "24h"
     assert body["spellcheck"] is False
 
@@ -159,6 +172,13 @@ def test_the_global_system_prompt_follows_the_account(client):
     )
     saved = client.get("/api/settings/client-preferences").json()["globalSystemPrompt"]
     assert saved == {"systemPrompt": "Answer briefly.", "systemVariables": '{"a": 1}'}
+
+
+def test_the_example_dialogue_choice_follows_the_account(client):
+    choice = {"exampleDialogue": "never"}
+    client.put("/api/settings/client-preferences", json = {"characters": choice})
+    client.put("/api/settings/client-preferences", json = {"timeFormat": "24h"})
+    assert client.get("/api/settings/client-preferences").json()["characters"] == choice
 
 
 def test_an_api_key_cannot_set_the_global_system_prompt(client):
@@ -385,7 +405,12 @@ def test_translate_history_is_shared_newest_first_and_replaces_removed_entries(c
     _add(client, "a", 1, model = "Hy-MT2")
     _add(client, "b", 2, source = "Hi")
     body = _add(client, "c", 3, source = "Hi there", removes = ["b"]).json()["entries"]
-    assert body[1] == {**_translation("a", 1, model = "Hy-MT2"), "from": None, "settings": None}
+    assert body[1] == {
+        **_translation("a", 1, model = "Hy-MT2"),
+        "from": None,
+        "settings": None,
+        "clipped": None,
+    }
     assert _ids(client.get(_HISTORY)) == ["c", "a"]
 
 
@@ -399,6 +424,13 @@ def test_translate_history_import_merges_by_id_and_deletes_stay_deleted(client):
     gone = client.delete(f"{_HISTORY}/phone")
     assert _ids(gone) == _ids(client.get(_HISTORY)) == ["pc", "tablet"]
     assert _ids(client.delete(_HISTORY)) == _ids(client.get(_HISTORY)) == []
+
+
+def test_translate_history_clear_keeps_what_another_window_added(client):
+    _add(client, "seen", 1)
+    _add(client, "new", 2)
+    kept = client.request("DELETE", _HISTORY, json = {"ids": ["seen", "gone"]})
+    assert _ids(kept) == _ids(client.get(_HISTORY)) == ["new"]
 
 
 def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
@@ -448,3 +480,107 @@ def test_translate_history_keeps_the_settings_key_and_counts_it_in_the_cap(clien
     _add(client, "older", 2, source = "x" * (quarter - 100))
     _add(client, "newer", 3, source = "y", settings = "z" * (2 * quarter + 1000))
     assert _ids(client.get(_HISTORY)) == ["newer"], "settings count toward the size cap"
+
+
+def test_translate_history_keeps_whether_the_source_was_cut(client):
+    _add(client, "cut", 1, clipped = True)
+    _add(client, "old", 2)
+    entries = {entry["id"]: entry for entry in client.get(_HISTORY).json()["entries"]}
+    assert entries["cut"]["clipped"] is True
+    assert entries["old"]["clipped"] is None
+
+
+def test_the_plus_menu_width_keeps_its_40_percent_floor(client):
+    response = client.put(
+        "/api/settings/client-preferences", json = {"plusMenu": {"widthPercent": 20}}
+    )
+    assert response.status_code == 422
+
+
+def test_a_plus_menu_heading_name_is_capped(client):
+    long_name = {"plusMenu": {"headingLabels": {"heading:add": "x" * 41}}}
+    assert client.put("/api/settings/client-preferences", json = long_name).status_code == 422
+
+
+def test_stale_global_prompt_save_keeps_the_other_edit(client):
+    url = "/api/settings/client-preferences"
+    newer = {"systemPrompt": "Newer", "systemVariables": "{}"}
+    client.put(url, json = {"globalSystemPrompt": newer})
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).status_code == 409
+    assert client.get(url).json()["globalSystemPrompt"] == newer
+    patch["baseGlobalSystemPrompt"] = {"systemPrompt": "Newer", "systemVariables": ""}
+    for _ in range(2):
+        response = client.put(url, json = patch)
+        assert response.status_code == 200
+        assert response.json()["globalSystemPrompt"] == {**newer, "systemPrompt": "Mine"}
+    assert "baseGlobalSystemPrompt" not in sync.get_client_preferences()
+
+
+def test_prompt_migration_only_fills_missing_fields(client):
+    url = "/api/settings/client-preferences"
+    client.put(url, json = {"globalSystemPrompt": {"systemPrompt": "Newer"}})
+    patch = {
+        "globalSystemPrompt": {},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Old", "systemVariables": "{}"},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"] == {
+        "systemPrompt": "Newer",
+        "systemVariables": "{}",
+    }
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_first_partial_prompt_save_keeps_local_text_unless_restored(client, restored):
+    if restored:
+        sync.update_client_preferences({"restoreId": "restored"})
+    patch = {
+        "globalSystemPrompt": {"systemVariables": "{}"},
+        "baseGlobalSystemPrompt": {"systemPrompt": "Local only"},
+    }
+    response = client.put("/api/settings/client-preferences", json = patch)
+    assert response.status_code == 200
+    prompt = response.json()["globalSystemPrompt"]
+    assert prompt["systemPrompt"] == (None if restored else "Local only")
+    assert prompt["systemVariables"] == "{}"
+
+
+@pytest.mark.parametrize(
+    "damaged, kept",
+    [
+        ({"interfaceScale": "huge", "spellcheck": False}, {"spellcheck": False}),
+        (
+            {"chat": {"showReplyTimes": True, "followUpBehavior": "?"}},
+            {"chat": {"showReplyTimes": True}},
+        ),
+        ({"globalSystemPrompt": ["x"]}, {}),
+        (
+            {"material": {"menus": False, "strength": {"light": 101, "dark": 101}}},
+            {"material": {"menus": False}},
+        ),
+        ({"globalSystemPrompt": {"systemPrompt": 5}}, {"globalSystemPrompt": {}}),
+        ({"translate": {"modelId": 5}, "timeFormat": "24h"}, {"timeFormat": "24h"}),
+    ],
+)
+def test_damaged_preferences_read_as_unset_and_keep_the_rest(client, damaged, kept):
+    url = "/api/settings/client-preferences"
+    sync.update_client_preferences({**damaged, "restoreId": "restored"})
+    shown = client.get(url)
+    assert shown.status_code == 200
+    values = _without_none(shown.json())
+    assert values.pop("restoreId") == "restored" and values.pop("saved") and values.pop("updatedAt")
+    assert values == kept
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).json()["globalSystemPrompt"]["systemPrompt"] == "Mine"
+
+
+def _without_none(value):
+    if not isinstance(value, dict):
+        return value
+    return {k: _without_none(v) for k, v in value.items() if v is not None}

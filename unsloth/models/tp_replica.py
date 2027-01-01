@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Post-training calls on a TP model, every rank must make them; saves gather to rank 0 while other
-ranks wait (no collective timeout); generate copies tp rank 0 RNG."""
+"""Post-training calls on a tensor parallel model (save, generate, inference): every rank must make them."""
 
 from __future__ import annotations
 
 import datetime
 import gc
 import os
+import sys
 import types
 
 import torch
@@ -32,6 +32,8 @@ __all__ = [
 ]
 
 _REPLICA = "_unsloth_tp_replica"
+_ROLLOUTS = ("generate", "for_inference")
+_SEEN = "_unsloth_tp_rollouts"
 _ACTIVE = []  # rank 0 inside a collective save: nested saves write directly
 _GENERATE_DEPTH = [0]
 _COUNTERS = {}
@@ -49,7 +51,6 @@ def _rank():
 
 
 def tp_root(model):
-    """The module apply_tensor_parallel was called on (any wrapper level of it resolves there)."""
     for level in tpn._tp_chain(model):
         root = level.__dict__.get("_unsloth_tp_root")
         if root is not None:
@@ -62,8 +63,7 @@ def replica_active(model):
 
 
 def _device(root):
-    # Not a host-served input embedding (tp_native._serve_embedding_from_host): it is often the first
-    # parameter, and its CPU device would send NCCL collectives CPU tensors.
+    # A host-served input embedding is often the first parameter; its CPU device would break NCCL collectives.
     return tpn._compute_device(root, torch.device("cpu"))
 
 
@@ -86,15 +86,42 @@ def _fsdp2_units(model):
     return [m for m in model.modules() if isinstance(m, FSDPModule)]
 
 
+def _native_level(root):
+    """The wrapper level native FSDP2 sharded, or None (torch's own FSDP2, or nothing sharded)."""
+    from .fsdp2_native import is_native_fsdp2
+    return next((level for level in tpn._tp_chain(root) if is_native_fsdp2(level)), None)
+
+
+def _whole_over_dp(root, what):
+    """Collective: gather what native FSDP2 split over dp. Returns the call that splits it again, or None."""
+    level = _native_level(root)
+    if level is None:
+        return None
+    from .fsdp2_native import _unit_gathered_bytes, native_fsdp2_unsharded
+
+    sizes = [_unit_gathered_bytes(unit) for unit in _fsdp2_units(level)]
+    device = _device(root)
+    room = _room(sum(sizes) + max(sizes, default = 0), _free_bytes(device)[0], device)
+    short = _short(room)
+    if short is not None:
+        need, free = room[short]
+        raise RuntimeError(
+            f"Unsloth: tensor parallel `{what}` gathers the weights native FSDP2 split over the data parallel GPUs "
+            f"first, but rank {short} needs {_gib(need)} for it and has {_gib(free)} free. Free memory, or use DDP "
+            "for the data parallel GPUs (UNSLOTH_FSDP2=0, or no fsdp=1 in UNSLOTH_PARALLEL)."
+        )
+    whole = native_fsdp2_unsharded(level)
+    whole.__enter__()
+    return lambda: whole.__exit__(None, None, None)
+
+
 def _refusal(root, what):
     """None when `what` can run on this model, else why not."""
     if _marked(root, "_unsloth_pp"):
         from .pp_native import pipeline_stage_of
 
         stage = pipeline_stage_of(root)
-        if (
-            stage is not None and stage._kept is not None
-        ):  # UNSLOTH_PP_SIZE (pp_env): why the replica cannot
+        if stage is not None and stage._kept is not None:
             from .pp_env import replica_refusal
             refusal = replica_refusal(stage, what)
             if refusal is not None:
@@ -104,22 +131,42 @@ def _refusal(root, what):
             "the adapter (PipelineParallel.save_adapter) and run it on one GPU."
         )
     if _fsdp2_units(root):
+        if what in _ROLLOUTS and _native_level(root) is not None:
+            return None  # _whole_over_dp makes 1-D shards of them first
         return (
             f"Unsloth: `{what}` is not supported on a tensor parallel x native FSDP2 model yet; save the adapter "
             "(model.save_pretrained or save_tp_adapter, on every rank) and run it on one GPU."
         )
+    if what not in ("generate", "for_inference"):
+        from .ep_native import is_expert_parallel
+        if is_expert_parallel(
+            root
+        ):  # the experts stay split: ep_native gathers an adapter save itself
+            return (
+                f"Unsloth: `{what}` is not supported under expert parallel with tensor parallel; save the adapter "
+                "(model.save_pretrained on every rank) and run it on one GPU."
+            )
     if any(tpn._is_dtensor(p) and p.device_mesh.ndim != 1 for p in root.parameters()):
         return f"Unsloth: `{what}` supports 1-D tensor parallel meshes only."
     return None
 
 
 def collective_applies(model):
-    """True when the save / generate of `model` goes through this module (tensor parallel, tp x DDP)."""
-    return _marked(model, tpn._TP_FLAG) and _refusal(tp_root(model), "save") is None
+    """FSDP2 saves its own shards, so a whole model that for_inference left in their place is released first."""
+    if not _marked(model, tpn._TP_FLAG):
+        return False
+    split_for_save(model)
+    return _refusal(tp_root(model), "save") is None
+
+
+def split_for_save(model):
+    replica = tp_root(model).__dict__.get(_REPLICA)
+    if replica is not None and replica.split_over_dp is not None:
+        release_replica(model)
 
 
 def _items(root, select):
-    """(module, name, param) of the sharded parameters a replica replaces, in the same order on every rank."""
+    """Sharded parameters a replica replaces, in the same order on every rank."""
     owners, order, seen = {}, [], set()
     for module in root.modules():
         for name, param in module._parameters.items():
@@ -169,10 +216,11 @@ def _merge_workspace(items):
 
 
 def _free_bytes(device):
-    if device.type == "cuda":
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
         gc.collect()
-        torch.cuda.empty_cache()
-        free, _ = torch.cuda.mem_get_info(device)
+        backend.empty_cache()
+        free, _ = backend.mem_get_info(device)
         return free, "free on its GPU"
     return _host_free(), "of available host RAM"
 
@@ -201,15 +249,14 @@ def _comm_device(group, device):
 def _gather_cat(local, dim, group, tp):
     import torch.distributed as dist
 
-    local = local.contiguous()
+    local = tpn._on_wire(local.contiguous(), group)
     pieces = [torch.empty_like(local) for _ in range(tp)]
     dist.all_gather(pieces, local, group = group)
     return torch.cat(pieces, dim = dim)
 
 
 def _full_params4bit(weight, base, group, device, keep):
-    """The whole 4-bit weight: the shards' packed codes concatenated back in the 1-GPU order (bitwise the 1-GPU
-    codes) with the 1-GPU QuantState apply_tensor_parallel kept on the CPU (double quantized absmax included)."""
+    """Concatenates the shards' packed codes back in the 1-GPU order, bitwise the 1-GPU codes."""
     import bitsandbytes as bnb
 
     style, parts, rank, tp = weight._unsloth_tp_layout
@@ -225,11 +272,21 @@ def _full_params4bit(weight, base, group, device, keep):
     codes = _gather_cat(codes, dim, group, tp)
     full_state = getattr(weight, "_unsloth_tp_quant_state", None)
     absmax = None
-    if full_state is None:  # no 1-GPU state kept: the shards' float32 absmax, gathered the same way
+    if full_state is None:  # no 1-GPU state kept: gather the shards' float32 absmax
         absmax = _gather_cat(
             state.absmax.float().view(out_local, in_local // blocksize), dim, group, tp
         )
-    if kv:
+    head_rows = getattr(weight, "_unsloth_tp_head_rows", None)
+    if head_rows is not None:  # a head held by several ranks: any copy
+        rows = torch.cat(head_rows).to(codes.device)
+
+        def whole(t):
+            return t.new_empty((sum(parts),) + tuple(t.shape[1:])).index_copy_(0, rows, t)
+
+        codes = whole(codes)
+        absmax = None if absmax is None else whole(absmax)
+        tp = 1
+    elif kv:
         # Replicated key / value heads: tp / num_key_value_heads consecutive ranks hold the same head's rows.
         step = tp // (sum(parts) // out_local)
         codes = torch.cat(codes.split(out_local)[::step])
@@ -274,7 +331,7 @@ def _full_params4bit(weight, base, group, device, keep):
 
 
 def _full_expert_params4bit(weight, base, group, device, keep, tp):
-    """The whole 4-bit expert stack: every rank's experts (packed bytes and float32 absmax) in expert order."""
+    """Packed bytes and float32 absmax of every rank's experts, in expert order."""
     import bitsandbytes as bnb
 
     state = weight.quant_state
@@ -308,6 +365,13 @@ class _Replica:
         self.swaps = []  # (module, name, sharded parameter)
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
+        self.streamed = None
+        self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
+        self.rollout = False
+        self.held = None
+        self.size = None
+        self.whole = {}
+        self.frozen = []
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -319,10 +383,10 @@ class _Replica:
 
 
 def _room(need, free, device):
-    """Every rank's (need, free) in bytes, rank order (all ranks run the gather or none does)."""
+    """Every rank's (need, free) in bytes, in rank order; all ranks must call it."""
     dist = _dist()
     mine = torch.tensor(
-        [float(need), float(free)], dtype = torch.float64, device = _comm_device(None, device)
+        [int(need), int(free)], dtype = torch.int64, device = _comm_device(None, device)
     )
     if dist is None:
         return [(need, free)]
@@ -332,25 +396,154 @@ def _room(need, free, device):
 
 
 def _short(room):
-    """The first rank without room, or None."""
     return next(
         (r for r, (need, free) in enumerate(room) if need and need + _margin(need) > free), None
     )
 
 
-def _plan(root, select, keep, what, allow_cpu):
-    """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
+class _Rollouts:
+    def __init__(self):
+        self.whole, self.prints = {}, None
+        self.last = self.steps = None
+        self.trained = []  # sizes, not one maximum: (8, 100) and (4, 200) do not cover (8, 200)
+
+    def __reduce__(self):  # a copy of the model gathers its own
+        return _Rollouts, ()
+
+
+def drop_kept(model):
+    return tp_root(model).__dict__.pop(_SEEN, None) is not None
+
+
+@torch.no_grad()
+def _prints(params, device):
+    """A checksum of each shard: writes through .data, load_state_dict and foreach kernels raise no version of it."""
+    sums = []
+    for param in params:
+        state = getattr(param, "quant_state", None)
+        for t in (getattr(param, "_local_tensor", param), getattr(state, "absmax", None)):
+            if t is None:
+                continue
+            t = t.data.contiguous().reshape(-1).view(torch.uint8)
+            if t.numel() % 8 == 0 and t.storage_offset() % 8 == 0:
+                t = t.view(torch.int64)
+            sums.append(t.sum(dtype = torch.int64).to(device))
+    return torch.stack(sums).tolist() if sums else []
+
+
+def _larger(a, b):
+    return b if a is None else a if b is None else tuple(map(max, a, b))
+
+
+def _keeps_whole(replica, growth):
+    from ._utils import usable_cuda_bytes
+
+    device = replica.device
+    if (
+        replica.streamed is not None
+        or replica.split_over_dp is not None
+        or device.type != "cuda"
+        or not replica.frozen
+    ):
+        return False
+    total = torch.cuda.mem_get_info(device)[1]
+    room = usable_cuda_bytes(device) + torch.cuda.memory_allocated(device)
+    held = replica.held
+    if held is None:
+        held = sum(_bytes(param) for param, _ in replica.whole.values())
+    peak = growth * torch.cuda.max_memory_allocated(device)
+    return room - peak >= held + max(2 << 30, total // 10)
+
+
+def _keep(root, replica):
+    seen = root.__dict__.setdefault(_SEEN, _Rollouts())
+    steps = getattr(sys.modules.get("unsloth.kernels.utils"), "_OPTIMIZER_STEPS", None)
+    if seen.last is not None and (steps is None or steps != seen.steps):
+        rows, tokens = seen.last
+        if not any(rows <= r and tokens <= t for r, t in seen.trained):
+            seen.trained = [(r, t) for r, t in seen.trained if r > rows or t > tokens]
+            seen.trained.append(seen.last)
+    seen.last, seen.steps = replica.size, steps
+    if not seen.trained or replica.size is None:
+        return False
+    rows, tokens = replica.size
+    growth = min(max(1.0, rows / max(r, 1)) * max(1.0, tokens / max(t, 1)) for r, t in seen.trained)
+    if not _keeps_whole(replica, growth):
+        return False
+    seen.whole = replica.whole
+    if seen.prints is None:
+        seen.prints = _prints(replica.frozen, replica.device)
+    return True
+
+
+def _kept_weights(root, items, frozen, lora, streamed, device):
+    """Collective over all ranks, not one tp group: a rank that skips _plan leaves the others waiting in it."""
+    dist, seen = _dist(), root.__dict__.get(_SEEN)
+    if dist is None:
+        return {}
+    kept, prints = ({}, None) if seen is None else (seen.whole, seen.prints)
+    if seen is not None:
+        seen.whole, seen.prints = {}, None
+
+    def holds(param):
+        old, new = kept.get(id(param), (None, None))
+        return old is param and new.device == device
+
+    same = streamed is None and bool(frozen) and all(holds(param) for param in frozen)
+    if same:
+        # The rest gathers beside them: a rank short of room must not find out alone.
+        ids = {id(param) for param in frozen}
+        others = [item for item in items if id(item[0]) not in ids]
+        rest = sum(_bytes(param) for param, _ in others)
+        need = rest + min(2 * rest, coalesced_gather._bucket_bytes())
+        need += _workspace([item for item in others if id(item[0]) not in lora])
+        need += _margin(need)
+        fits = device.type == "cuda" and need <= torch.cuda.mem_get_info(device)[0]
+        same = (fits or need <= _free_bytes(device)[0]) and prints == _prints(frozen, device)
+    vote = torch.tensor([int(same)], device = _comm_device(None, device))
+    dist.all_reduce(vote, op = dist.ReduceOp.MIN)
+    if not vote.item():
+        return {}
+    seen.prints = prints
+    return {key: new for key, (_, new) in kept.items()}
+
+
+def _refill(new, full):
+    """Fills the whole weight in place (decode graphs hold its address); .data would leave a cached LoRA cast stale."""
+    if (
+        new is None
+        or new.is_inference()
+        or (new.shape, new.dtype, new.device) != (full.shape, full.dtype, full.device)
+    ):
+        return None
+    new.copy_(full)
+    return new
+
+
+def _plan(
+    root,
+    select,
+    keep,
+    what,
+    allow_cpu,
+    generation_lora = (),
+    streamed = None,
+):
+    """Collective: every rank agrees that the gather fits, or all raise."""
     items = _items(root, select)
-    kept = sum(_bytes(p) for p, _ in items) if keep else 0
+    kept = sum(_bytes(p) for p, _ in items if streamed is None or p not in streamed) if keep else 0
+    if streamed is not None:
+        kept += streamed.slot_bytes()
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
-    if (
-        select == "adapters"
-    ):  # not gated on the local kill switch: _full_many settles it across ranks
-        # A coalesced gather holds every adapter whole at once, on ranks that keep nothing too, plus one
-        # bucket's send + receive buffers (the bucket cap); without room for that, gather per tensor.
-        sharded = sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+    if select == "adapters" or generation_lora:
+        # A coalesced gather holds every adapter whole at once, even on ranks that keep nothing.
+        sharded = (
+            sum(_bytes(p) for p in generation_lora)
+            if generation_lora
+            else sum(_bytes(p) for p, _ in items if tpn._is_dtensor(p))
+        )
         need = (kept if keep else sharded) + min(2 * sharded, coalesced_gather._bucket_bytes())
         if _short(_room(need + workspace, free, device)) is None:
             return items, device, True
@@ -389,8 +582,7 @@ def gather_replica(
     what = "generate",
     allow_cpu = False,
 ):
-    """Collective: replace the sharded parameters by whole tensors. select "all" or "adapters"; keep = False
-    joins the gather without keeping anything. Idempotent; release_replica undoes it."""
+    """Collective: every rank must call it, also with keep = False; release_replica undoes it."""
     root = tp_root(model)
     current = root.__dict__.get(_REPLICA)
     if current is not None and (current.select == "all" or current.select == select):
@@ -404,26 +596,75 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    items, device, coalesce = _plan(root, select, keep, what, allow_cpu)
+    replica = _Replica(select, None)
+    if select == "all":
+        from . import tp_streamed_replica
+        from .layout_offload import bring_back
+
+        if keep and what in _ROLLOUTS:
+            replica.streamed = tp_streamed_replica.start(root, group)
+        if replica.streamed is None:
+            bring_back(root, group, what)
+    try:
+        if what in _ROLLOUTS:
+            replica.split_over_dp = _whole_over_dp(root, what)
+        return _gather(root, replica, group, tp, keep, what, allow_cpu)
+    except BaseException:
+        # No room for the replica: the shards return, and offload_layers takes its layers off the GPU again.
+        root.__dict__[_REPLICA] = replica
+        release_replica(root)
+        raise
+
+
+def _gather(root, replica, group, tp, keep, what, allow_cpu):
+    select, streamed = replica.select, replica.streamed
+    generation_lora = []
+    if select == "all" and not allow_cpu and what in _ROLLOUTS:
+        generation_lora = [
+            p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
+        ]
+    kept = {}
+    lora = {id(param) for param in generation_lora}
+    if keep and select == "all" and not allow_cpu and what in _ROLLOUTS:
+        items, device, coalesce = _items(root, select), _device(root), bool(generation_lora)
+        # A frozen adapter is written between rollouts too (a reference that follows the policy).
+        replica.frozen = [p for p, _ in items if not p.requires_grad and id(p) not in lora]
+        kept = _kept_weights(root, items, replica.frozen, lora, streamed, device)
+    elif select == "all":
+        drop_kept(root)
+    if not kept:
+        items, device, coalesce = _plan(
+            root, select, keep, what, allow_cpu, generation_lora, streamed
+        )
+    reused = {id(param) for param in replica.frozen} if kept else ()
     layouts = tpn._param_layouts(root)
-    replica = _Replica(select, device) if keep else None
+    replica.device = device
     with torch.no_grad():
         pre = {}
-        if coalesce:  # adapters: one all_gather for all of them instead of one per tensor
-            sharded = [param for param, _ in items if tpn._is_dtensor(param)]
+        if coalesce:
+            sharded = generation_lora or [param for param, _ in items if tpn._is_dtensor(param)]
             fulls = tpn._full_many((p, p, layouts.get(id(p))) for p in sharded)
             pre = {id(p): full for p, full in zip(sharded, fulls)}
             del fulls
         for param, owners in items:
             module = owners[0][0]
-            if tpn._is_dtensor(param):
+            if id(param) in reused:
+                new = kept[id(param)]
+                if not tpn._is_dtensor(param) and "quant_state" in module.__dict__:
+                    replica.set(module, "quant_state", new.quant_state)
+            elif streamed is not None and param in streamed:
+                new = streamed.gather(param, layouts.get(id(param)), device)
+            elif tpn._is_dtensor(param):
                 full = pre.pop(id(param), None)
                 if full is None:
                     full = tpn._full(param, param, layouts.get(id(param)))
                 if not keep:
                     del full
                     continue
-                new = nn.Parameter(full.detach().to(device), requires_grad = param.requires_grad)
+                full = full.detach().to(device)
+                new = _refill(kept.get(id(param)), full)
+                if new is None:
+                    new = nn.Parameter(full, requires_grad = param.requires_grad)
                 for owner, name in owners:
                     tpn._tag_fp8_gathered(owner, name, new)
             else:
@@ -432,10 +673,10 @@ def gather_replica(
                     continue
                 if "quant_state" in module.__dict__:
                     replica.set(module, "quant_state", new.quant_state)
+            replica.whole[id(param)] = (param, new)
             for owner, name in owners:
                 if name == "weight_packed":
-                    # Mxfp4PackedLinear caches a quant state over its codes: the replica's whole codes must not
-                    # stay resident in it once the shards are back.
+                    # Mxfp4PackedLinear caches a quant state over its codes: the replica's must not outlive it.
                     replica.set(owner, "_unsloth_packed_state", tpn._MISSING)
                 replica.swaps.append((owner, name, param))
                 owner._parameters[name] = new
@@ -444,11 +685,12 @@ def gather_replica(
     if select == "all":
         _switch_to_one_gpu(root, replica)
     root.__dict__[_REPLICA] = replica
+    if streamed is not None:
+        streamed.attach(replica)
     return replica
 
 
 def _switch_to_one_gpu(root, replica):
-    """The module state apply_tensor_parallel changed, back to the one-GPU model while the replica is in."""
     plan = root.__dict__.get("_unsloth_tp_plan")
     for region in plan.regions if plan is not None else ():
         module = region.module
@@ -456,7 +698,6 @@ def _switch_to_one_gpu(root, replica):
         owners = [module] + [o for o, *_ in getattr(region, "child_params", ())]
         owners += [o for o, _ in getattr(region, "local_attrs", ())]
         for owner in {id(o): o for o in owners}.values():
-            # The region module's head counts, and its sharded children's sizes (Gated DeltaNet conv1d channels).
             saved = owner.__dict__.get("_unsloth_tp_saved_attrs")
             if saved is not None:
                 for key, value in saved.items():
@@ -470,11 +711,14 @@ def _switch_to_one_gpu(root, replica):
                 replica.set(p, "forward", p.__dict__["_unsloth_tp_prior_forward"])
             if "_unsloth_tp_local" in p.__dict__:
                 replica.set(p, "_unsloth_tp_local", tpn._MISSING)
+    left = {id(b) for b in plan.moe_expert_parallel} if plan is not None else ()
     for block in plan.moe_blocks if plan is not None else ():
+        if id(block) in left:
+            continue  # expert parallel keeps routing to every rank's experts
         replica.set(block, "_unsloth_tp_gathered", True)  # replicated MoE: no tp average
         shard = block.__dict__.get("_unsloth_tp_expert_shard")
         for module, key, value in shard.full_attrs if shard is not None else ():
-            replica.set(module, key, value)  # sharded experts: the whole expert count is back
+            replica.set(module, key, value)
     for level in tpn._tp_chain(root):
         forward = level.__dict__.get("forward")
         original = getattr(forward, "__wrapped__", None)
@@ -483,7 +727,11 @@ def _switch_to_one_gpu(root, replica):
         bound_class = getattr(original, "__func__", None) is getattr(type(level), "forward", None)
         same = getattr(original, "__self__", None) is level
         replica.set(level, "forward", tpn._MISSING if bound_class and same else original)
-    replica.hooks.append(root.register_forward_pre_hook(_release_before_training))
+    # Before FSDP2's own hook, which must find the parameters split over dp again.
+    for module in {id(m): m for m in (root, _native_level(root)) if m is not None}.values():
+        replica.hooks.append(
+            module.register_forward_pre_hook(_release_before_training, prepend = True)
+        )
 
 
 def _release_before_training(module, args):
@@ -493,11 +741,14 @@ def _release_before_training(module, args):
 
 
 def release_replica(model):
-    """Put the sharded parameters back (local, no collective). True when a replica was in."""
+    """Local, no collective. True when a replica was in."""
     root = tp_root(model)
     replica = root.__dict__.pop(_REPLICA, None)
     if replica is None:
+        _put_back(root)
         return False
+    if replica.streamed is not None:
+        replica.streamed.detach()
     for owner, name, param in reversed(replica.swaps):
         owner._parameters[name] = param
     for d, key, value in reversed(replica.attrs):
@@ -507,12 +758,32 @@ def release_replica(model):
             d[key] = value
     for hook in replica.hooks:
         hook.remove()
+    keeps = replica.rollout and _keep(root, replica)
+    replica.whole = {}
     replica.swaps.clear()
     replica.attrs.clear()
+    if replica.streamed is not None:
+        replica.streamed.stop()
+    if replica.split_over_dp is not None:
+        replica.split_over_dp()
+    if keeps:
+        _put_back(root)
+        return True
     gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    for name in ("cuda", "xpu"):
+        backend = getattr(torch, name, None)
+        if backend is not None and backend.is_available():
+            backend.empty_cache()
+            break
+    _put_back(root)
     return True
+
+
+def _put_back(root):
+    """Puts offload_layers back on the shards, also on a rank that kept no replica."""
+    if "_unsloth_offload_layers_back" in root.__dict__:
+        from .layout_offload import put_back
+        put_back(root)
 
 
 def tp_for_inference(model):
@@ -532,7 +803,7 @@ def tp_for_training(model):
 
 
 def sync_generation_rng(model):
-    """tp rank 0's CPU and accelerator RNG states to its tp group: sampled tokens agree across tp ranks."""
+    """Sampled tokens must agree across tp ranks."""
     dist = _dist()
     root = tp_root(model)
     mesh = tpn._tp_meshes(root)[0]
@@ -545,14 +816,16 @@ def sync_generation_rng(model):
     cpu = torch.get_rng_state().to(comm)
     dist.broadcast(cpu, src = src, group = group)
     torch.set_rng_state(cpu.cpu())
-    if device.type == "cuda":
-        state = torch.cuda.get_rng_state(device).to(comm)
+    if device.type in ("cuda", "xpu"):
+        backend = getattr(torch, device.type)
+        state = backend.get_rng_state(device).to(comm)
         dist.broadcast(state, src = src, group = group)
-        torch.cuda.set_rng_state(state.cpu(), device)
+        backend.set_rng_state(state.cpu(), device)
 
 
 def tp_generate(level, prior, args, kwargs):
-    """Gather the replica (collective), sync sampling, generate; a replica gathered here is released after."""
+    from . import _decode_graphs
+
     transient = False
     if _GENERATE_DEPTH[0] == 0:
         transient = not replica_active(level)
@@ -562,11 +835,18 @@ def tp_generate(level, prior, args, kwargs):
         fn = prior
     elif hasattr(type(level), "generate"):
         fn = types.MethodType(type(level).generate, level)
-    else:  # a forwarding wrapper (PEFT LoraModel): what its __getattr__ resolves, the level below
+    else:  # a forwarding wrapper (PEFT LoraModel): its __getattr__ resolves the level below
         fn = type(level).__getattr__(level, "generate")
     _GENERATE_DEPTH[0] += 1
     try:
-        return fn(*args, **kwargs)
+        out = fn(*args, **kwargs)
+        replica = tp_root(level).__dict__.get(_REPLICA)
+        if _GENERATE_DEPTH[0] == 1 and replica is not None and _decode_graphs.rl_generating():
+            replica.rollout = True
+            rows = getattr(out, "sequences", out)
+            if isinstance(rows, torch.Tensor):
+                replica.size = _larger(replica.size, tuple(rows.shape[:2]))
+        return out
     finally:
         _GENERATE_DEPTH[0] -= 1
         replica = tp_root(level).__dict__.get(_REPLICA)
@@ -597,7 +877,7 @@ def _store():
 
 
 def _handshake_done(dist, store):
-    """Call after each rank's last store access; rank 0 then outlives the readers (fsdp2_save's guard)."""
+    """Call after each rank's last store access; rank 0 then outlives the readers."""
     from .fsdp2_save import _handshake_done as done
     done(dist, store)
 
@@ -633,9 +913,7 @@ def _wait(key):
 
 
 def _keep_tree(root):
-    """Every module's children, parameters, PEFT merge flags and MoE QAT hook plans: a writer that unloads,
-    merges or bakes in place (merge_and_unload, a torchao export) must leave rank 0 with the module tree the
-    other ranks still have."""
+    """A writer that unloads, merges or bakes in place must leave rank 0 the module tree the other ranks have."""
     if not isinstance(root, nn.Module):
         return []
     from .qat_expert_stacks import _HOOKS
@@ -680,7 +958,6 @@ def _on_rank0(
     call,
     model = None,
 ):
-    """Rank 0 runs `call`; the others wait for it on the store and return its result or raise its error."""
     if _rank() == 0:
         _ACTIVE.append(what)
         payload = ("error", "rank 0 did not finish")
@@ -704,7 +981,7 @@ def _on_rank0(
             _publish(key, payload)
     status, value = _wait(key)[:2]
     if status != "ok":
-        raise RuntimeError(f"Unsloth: tensor parallel `{what}` failed on rank 0: {value}")
+        raise RuntimeError(f"Unsloth: `{what}` failed on rank 0: {value}")
     return value
 
 
@@ -714,8 +991,7 @@ def tp_collective(
     call,
     select = "all",
 ):
-    """Every rank calls; the tensors `select` needs are gathered to rank 0, which runs `call` (the unchanged
-    single-process save) on the one-GPU-looking model; the other ranks wait and return rank 0's result."""
+    """Every rank must call it; only rank 0 runs `call`, the others wait and return its result."""
     if _ACTIVE or _dist() is None:
         return call()
     root = tp_root(model)
@@ -738,10 +1014,11 @@ def tp_collective(
     finally:
         if gathered:
             release_replica(root)
+        elif root.__dict__.get(_REPLICA) is None:
+            _put_back(root)
 
 
 def mark_world_save(obj):
-    """Route a tokenizer / processor's save_pretrained through tp_world_save (nested tokenizer included)."""
     d = getattr(obj, "__dict__", None)
     if not isinstance(d, dict) or d.get("_unsloth_tp_world_save"):
         return obj
@@ -768,7 +1045,6 @@ def unsloth_tp_world_save_pretrained(
     push_to_hub = False,
     **kwargs,
 ):
-    """mark_world_save's save_pretrained: the object's own save, through tp_world_save."""
     save = obj.__dict__.get("_unsloth_tp_inner_save") or type(obj).save_pretrained.__get__(obj)
     what = f"{type(obj).__name__}.save_pretrained"
     result = tp_world_save(what, lambda path: save(path, *args, **kwargs), save_directory)
@@ -784,7 +1060,6 @@ def unsloth_tp_world_save_pretrained(
 
 
 def _relocated(value, private, target):
-    """The save's return value with paths under `private` pointing into `target` instead."""
     if isinstance(value, (tuple, list)):
         return type(value)(_relocated(v, private, target) for v in value)
     if isinstance(value, (str, os.PathLike)):
@@ -809,8 +1084,7 @@ def tp_world_save(what, write, directory):
 
     absolute = os.path.abspath(target)
     os.makedirs(absolute, exist_ok = True)
-    # Staged inside the destination: same filesystem for os.replace (a mounted output dir would raise
-    # EXDEV from a sibling), and no write access to the parent needed.
+    # Staged inside the destination: os.replace from a sibling of a mounted output dir would raise EXDEV.
     private = tempfile.mkdtemp(prefix = f".unsloth_tp_rank{_rank()}_", dir = absolute)
     try:
         result = write(private)
@@ -826,8 +1100,7 @@ def tp_world_save(what, write, directory):
 
 
 def tp_world_push(what, call):
-    """A Hub upload of a tokenizer / processor: global rank 0 uploads, the other ranks return None (no
-    rendezvous, so an upload rank 0 makes alone desyncs nothing)."""
+    """No rendezvous, so an upload rank 0 makes alone desyncs nothing."""
     dist = _dist()
     if _ACTIVE or dist is None or dist.get_world_size() == 1:
         return call()

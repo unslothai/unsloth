@@ -72,6 +72,7 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     gguf_int8_base: "auto",
     lora_base_precision: "default",
     qat_scheme: null,
+    qat_distill: null,
     full_finetuning_precision: "default",
     offload_optimizer_state: false,
     async_checkpoint: false,
@@ -83,6 +84,7 @@ function payload(overrides: Partial<TrainingStartRequest> = {}): TrainingStartRe
     finetune_language_layers: true,
     finetune_attention_modules: true,
     finetune_mlp_modules: true,
+    finetune_audio_layers: null,
     is_dataset_image: false,
     is_dataset_audio: false,
     is_embedding: false,
@@ -164,22 +166,48 @@ test("every extra setting the form changes reaches the example, and nothing host
     gguf_int8_base: "off",
     lora_base_precision: "nvfp4",
     qat_scheme: "int4",
+    qat_distill: 0.5,
     full_finetuning_precision: "int8",
     offload_optimizer_state: true,
     async_checkpoint: true,
     use_rslora: true,
     use_loftq: true,
     use_dora: true,
+    use_pissa: true,
+    loraplus_lr_ratio: 16,
     train_on_completions: false,
     finetune_vision_layers: true,
     finetune_language_layers: false,
     finetune_attention_modules: false,
     finetune_mlp_modules: false,
+    finetune_audio_layers: false,
     is_dataset_image: true,
     is_dataset_audio: true,
     is_embedding: true,
     is_decision: true,
     model_subfolder: "multilingual",
+    grpo: {
+      prompt_column: "question",
+      answer_column: "answer",
+      system_prompt: null,
+      num_generations: 4,
+      max_completion_length: 256,
+      temperature: 1,
+      beta: null,
+      loss_type: null,
+      importance_sampling_correction: null,
+      use_vllm: false,
+      vllm_gpu_memory_utilization: null,
+      rewards: [{ type: "numeric_match", weight: 2 }],
+    },
+    preference: {
+      prompt_column: "prompt",
+      chosen_column: "chosen",
+      rejected_column: "rejected",
+      system_prompt: null,
+      beta: 0.1,
+      loss_type: "sigmoid",
+    },
   };
   const full = payload({
     ...changed,
@@ -379,22 +407,21 @@ test("the Train header leads its page links with the API button, which opens the
   // As Start sends it: the CPU training verdict drops a drafter the hidden section cannot untick.
   assert.match(
     button,
-    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+    /buildTrainingStartPayload\(\s*config,\s*null,\s*null,\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*usePlatformStore\.getState\(\)\.deviceType === "mac",\s*\)/,
   );
   assert.match(button, /\.openTrainingApi\(/);
   const tabs = readSrc("features/settings/components/api-example-tabs.tsx");
   assert.match(tabs, /"api-keys-training-api": "training"/);
   assert.match(tabs, /<TrainingApiExamples[^>]*showHeading=\{false\}/);
   // Training is always one of the example chips, not only while the Train page's button has it open.
-  assert.match(tabs, /id: "training",\s*label: "Training"/);
+  assert.match(tabs, /id: "training",\s*label: "Train"/);
   assert.doesNotMatch(tabs, /current === "training"/);
   assert.match(tabs, /useApiExampleKinds\(\)/);
   const monitor = readSrc("features/api-monitor/api-monitor-page.tsx");
   assert.doesNotMatch(monitor, /TrainingApiExamples/);
 });
 
-// studio/backend/tests/test_training_api_snippet_contract.py sends these bodies through the fine-tuning
-// route's validation; UPDATE_TRAINING_API_BODIES=1 rewrites them after an intended change.
+// UPDATE_TRAINING_API_BODIES=1 rewrites the fixture.
 const BODIES = new URL("../../backend/tests/fixtures/training_api_job_bodies.json", import.meta.url);
 
 test("the backend contract fixture is what the examples send", () => {

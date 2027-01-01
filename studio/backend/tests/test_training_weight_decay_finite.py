@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""weight_decay must be a finite number in [0, 10]; NaN used to slip through the range check."""
-
 import pytest
 from pydantic import ValidationError
 

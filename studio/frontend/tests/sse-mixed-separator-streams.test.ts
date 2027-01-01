@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 // Mixed line endings make a three-byte frame boundary ("\r\n\n" / "\n\r\n"), not two or four.
@@ -45,6 +44,11 @@ function loadRecipeApi(response: Response): RecipeApi {
   return loadWithStubs<RecipeApi>(
     new URL("../src/features/recipe-studio/api/index.ts", import.meta.url),
     {
+      "./packages": {
+        DATA_DESIGNER_API_BASE: "/api/data-recipe",
+        packagesGate: { send: (request: () => unknown) => request() },
+      },
+      "./command-approval": { commandGate: {}, postCommandApproval: async () => null },
       "@/features/auth": { authFetch: async () => response },
       "@/lib/api-base": { apiUrl: (path: string) => path },
       "@/lib/format-fastapi-error": {
@@ -69,7 +73,7 @@ function loadChatApi(response: Response): ChatApi {
   return loadWithStubs<ChatApi>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL(
           "../src/features/chat/api/thread-read-cache.ts",

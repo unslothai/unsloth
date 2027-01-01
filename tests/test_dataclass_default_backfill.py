@@ -1,4 +1,5 @@
-"""The default backfill must check the MRO, not cls.__dict__, or it shadows an inherited default."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The backfill must check the MRO, or it shadows an inherited default."""
 
 import importlib.util
 import sys
@@ -27,34 +28,28 @@ ifx = _MODULE
 
 
 def test_an_inherited_default_is_not_shadowed():
-    """Absent from cls.__dict__ but present via the MRO: None would overwrite it."""
-
     class Base:
         window: int = 7
 
     class Child(Base):
-        window: int  # re-annotated, no assignment
+        window: int
 
     assert _backfill_dataclass_defaults(Child) == []
     assert Child.window == 7
 
 
 def test_a_genuinely_new_field_is_still_backfilled():
-    """The narrowing must not disarm the fix."""
-
     class Base:
         window: int = 7
 
     class Child(Base):
-        vision_config: object  # new, and bare: the case that raises
+        vision_config: object
 
     assert _backfill_dataclass_defaults(Child) == ["vision_config"]
     assert Child.vision_config is None
 
 
 def test_an_inherited_method_of_the_same_name_counts_too():
-    """getattr resolves through the MRO, so a method counts as a default too."""
-
     class Base:
         def helper(self):
             return 1
@@ -85,8 +80,6 @@ def _fake_dataclass(cls, **kwargs):
 
 
 def _config_without_readable_source():
-    """A hook whose source cannot be read, as on a stripped or frozen install:
-    compiled under a filename not on disk, so `inspect.getsource` fails."""
     namespace = {}
     exec(
         compile(
@@ -106,7 +99,6 @@ def _pretend_transformers_is(monkeypatch, version):
 
 
 def test_the_source_beats_the_version_fallback(monkeypatch):
-    """The change was backported, so a readable source decides over the version."""
     _pretend_transformers_is(monkeypatch, "5.4.0")
     assert _transformers_configs_are_kw_only(_KwOnlyConfig) is True
     _pretend_transformers_is(monkeypatch, "5.5.1")
@@ -114,13 +106,11 @@ def test_the_source_beats_the_version_fallback(monkeypatch):
 
 
 def test_unreadable_source_on_5_5_1_stands_down(monkeypatch):
-    """False here would give required keyword fields a None default on 5.5.1+."""
     _pretend_transformers_is(monkeypatch, "5.5.1")
     assert _transformers_configs_are_kw_only(_config_without_readable_source())
 
 
 def test_unreadable_source_falls_back_to_probing_the_behaviour(monkeypatch):
-    """With no source to read, ask the installed transformers by trying it."""
     monkeypatch.setattr(
         ifx,
         "_transformers_needs_bare_annotation_fix",
@@ -136,15 +126,12 @@ def test_unreadable_source_falls_back_to_probing_the_behaviour(monkeypatch):
 
 
 def test_the_probe_answers_from_the_class_not_the_version(monkeypatch):
-    """Faking `transformers.__version__` must not change the answer."""
     for version in ("5.4.0", "5.5.0", "5.5.0.post1", "4.57.6", "9.9.9"):
         _pretend_transformers_is(monkeypatch, version)
         assert ifx._transformers_needs_bare_annotation_fix() is False, version
 
 
 def test_the_probe_detects_a_config_that_raises(monkeypatch):
-    """An `__init_subclass__` rejecting the shape is what the fix exists for."""
-
     class Raising:
         def __init_subclass__(cls, **kwargs):
             raise TypeError("non-default argument follows default argument")
@@ -156,7 +143,6 @@ def test_the_probe_detects_a_config_that_raises(monkeypatch):
 
 
 def test_an_unreadable_version_does_not_raise(monkeypatch):
-    """A version packaging cannot parse, or no transformers at all, must not raise."""
     for version in ("not-a-version", "", None):
         _pretend_transformers_is(monkeypatch, version)
         assert _transformers_configs_are_kw_only(_config_without_readable_source()), repr(version)

@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Best-effort pointer from a slow selector (as Chromium's selector statistics name it) to the
-source that probably wrote it. Text matching only: a guess to start diagnosis from, not proof.
-
-  locate(selector)       -> [(path, line, source text, how it matched)] for CSS rules under src/
-  has_descendant(sel)    -> the :has() arguments that contain a descendant combinator
-  anchor_sites(sel)      -> where the attributes / classes a :has() is anchored on are set in TSX
-  changed_in_branch(path, line) -> True / False / None (None: git could not tell)
-"""
+"""Guesses a slow selector's source by text matching; not proof."""
 
 from __future__ import annotations
 
@@ -20,7 +13,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "studio" / "frontend" / "src"
-# Elements that hold the whole thread: a :has() anchored on one walks every message.
+# A :has() anchored on one of these walks every message.
 THREAD_ANCESTORS = (
     "[data-wallpaper-workspace]",
     "[data-chat-content-root]",
@@ -37,7 +30,6 @@ def _strip_comments(text: str) -> str:
 
 
 def split_top(text: str, sep: str = ",") -> list[str]:
-    """Split on `sep` outside (), [] and quotes."""
     out, depth, quote, cur = [], 0, "", []
     for ch in text:
         if quote:
@@ -127,7 +119,6 @@ def _dedupe(rows: list) -> list:
 
 
 def _has_args(selector: str) -> list[tuple[str, str]]:
-    """(anchor compound, argument) for each :has( in the selector."""
     out = []
     for m in re.finditer(r":has\(", selector):
         depth, j = 1, m.end()
@@ -140,7 +131,6 @@ def _has_args(selector: str) -> list[tuple[str, str]]:
 
 
 def _compound_before(head: str) -> str:
-    """The compound a pseudo-class at the end of `head` belongs to; climbs out of :not( / :is(."""
     depth, k = 0, len(head)
     while k > 0:
         c = head[k - 1]
@@ -160,11 +150,11 @@ def _compound_before(head: str) -> str:
 
 
 def has_descendant(selector: str) -> list[tuple[str, str]]:
-    """:has() arguments with a descendant combinator: Chromium then searches the anchor's subtree."""
+    """A descendant :has() argument makes Chromium search the anchor's subtree."""
     hits = []
     for anchor, arg in _has_args(selector):
         for part in split_top(arg):
-            # No leading combinator means "a descendant anywhere": the whole subtree is searched.
+            # No leading combinator means the whole subtree is searched.
             if part.strip()[:1] not in (">", "+", "~"):
                 hits.append((anchor, part.strip()))
                 break
@@ -207,7 +197,6 @@ def anchor_sites(anchor: str, limit: int = 3) -> list[tuple[str, int, str]]:
 
 
 def utility_uses(selector: str, limit: int = 3) -> list[tuple[str, int, str]]:
-    """TSX lines using the escaped class names (Tailwind utilities) in `selector`."""
     classes = [re.sub(r"\\(.)", r"\1", c) for c in re.findall(r"\.((?:\\.|[\w-])+)", selector)]
     classes = [
         c for c in classes if not c.replace("-", "").isalpha() or ":" in c or "[" in c
@@ -267,7 +256,6 @@ STATE = re.compile(r":(?:hover|focus|focus-visible|focus-within|active|checked)\
 
 
 def suspect_rules(limit: int = 5) -> list[tuple[int, str, int, str, list[str]]]:
-    """:has() rules ranked by how likely they are to restyle much of the page on each keystroke."""
     rows = []
     for path, line, raw, _ in css_rules():
         if ":has(" not in raw:
@@ -302,7 +290,6 @@ def suspect_rules(limit: int = 5) -> list[tuple[int, str, int, str, list[str]]]:
 
 
 def explain(selector: str, indent: str = "    ") -> list[str]:
-    """Human-readable guesses for one slow selector."""
     lines = []
     found = locate(selector)
     if found:

@@ -27,6 +27,13 @@ export interface ActiveChatMenu {
   copySessionId: () => void;
   archive: () => void;
   remove: () => void;
+  /** Null if this install cannot sleep chats. */
+  sleep: {
+    generating: boolean;
+    until: (at: number) => void;
+    whenFinished: () => void;
+    custom: () => void;
+  } | null;
 }
 
 export const useActiveChatMenuStore = create<{ menu: ActiveChatMenu | null }>(() => ({

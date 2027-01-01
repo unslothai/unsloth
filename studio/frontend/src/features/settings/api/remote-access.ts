@@ -28,6 +28,8 @@ export const startRemoteAccess = () =>
   requestRemoteAccess("/start", { method: "POST" });
 export const stopRemoteAccess = () =>
   requestRemoteAccess("/stop", { method: "POST" });
+export const restartRemoteAccess = () =>
+  requestRemoteAccess("/restart", { method: "POST" });
 export const updateRemoteAccessAutoStart = (enabled: boolean) =>
   requestRemoteAccess("/auto-start", {
     method: "PUT",

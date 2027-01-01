@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""label_smoothing_factor through the fused CE instead of LabelSmoother over full [B, L, V] logits.
-
-For one step the trainer's LabelSmoother is swapped for a proxy and a one-shot forward pre-hook hands labels back to
-the label-free forward; the fused CE (label_smoothing = eps) is divided by LabelSmoother's own count. A forward that
-never reaches the fused CE falls back to the stock path for that model. UNSLOTH_FUSED_LABEL_SMOOTHING=0 disables.
-"""
+"""Label smoothing through the fused CE, without full logits; UNSLOTH_FUSED_LABEL_SMOOTHING=0 disables it."""
 
 import inspect
 import os
@@ -19,19 +14,31 @@ try:
 except Exception:
     _BaseTunerLayer = None
 try:
-    # unsloth_zoo's check (catches merged-then-disabled heads); older zoo: the walk below.
+    from peft import PeftMixedModel as _PeftMixedModel, PeftModel as _PeftModel
+    _PeftModels = (_PeftModel, _PeftMixedModel)
+except Exception:
+    _PeftModels = ()
+try:
+    from transformers.trainer_pt_utils import LabelSmoother as _LabelSmoother
+except Exception:
+    _LabelSmoother = ()
+try:
+    # unsloth_zoo's check also catches merged-then-disabled heads; an older zoo lacks it.
     from unsloth_zoo.fused_losses.forward_adapter import (
         lm_head_needs_module_forward as _zoo_head_needs_module_forward,
     )
 except Exception:
     _zoo_head_needs_module_forward = None
 
-__all__ = ["fused_label_smoothing_compute_loss"]
+__all__ = [
+    "fused_label_smoothing_compute_loss",
+    "ignore_index_in_force",
+    "shift_missed_label_smoothing",
+]
 
 
 def _off():
-    # Read per call: llama.py imports this module with unsloth, so an import-time read would miss
-    # UNSLOTH_FUSED_LABEL_SMOOTHING=0 set after `import unsloth` but before training.
+    # Read per call: the variable may be set after `import unsloth`.
     return os.environ.get("UNSLOTH_FUSED_LABEL_SMOOTHING", "1") == "0"
 
 
@@ -50,11 +57,24 @@ def _override():
     return unsloth_label_smoothing_override
 
 
+def _transformers_at_least(version):
+    try:
+        import transformers
+        from packaging.version import Version
+        return Version(transformers.__version__) >= Version(version)
+    except Exception:
+        return False
+
+
 def _accepts_num_items(smoother):
     try:
         return "num_items_in_batch" in inspect.signature(smoother.__call__).parameters
     except (TypeError, ValueError):
         return False
+
+
+_TRAINER_PASSES_COUNT = bool(_LabelSmoother) and _accepts_num_items(_LabelSmoother)
+_TRAINER_COUNTS_TP_RANKS_ONCE = _transformers_at_least("5.10.0")
 
 
 def _router_logits_requested(trainer, model, inputs):
@@ -76,6 +96,33 @@ def _router_logits_requested(trainer, model, inputs):
     return False
 
 
+def ignore_index_in_force(trainer, labels):
+    loss = getattr(trainer, "compute_loss_func", None)
+    if not callable(loss):  # TRL also sets a text here
+        loss = getattr(trainer, "label_smoother", None)
+    if loss is None:
+        return -100
+    index = getattr(loss, "ignore_index", None)
+    if index is None:
+        try:
+            index = inspect.signature(loss).parameters["ignore_index"].default
+        except (KeyError, TypeError, ValueError):
+            pass
+    if type(index) is int:
+        return index
+    module = getattr(loss, "__module__", None) or type(loss).__module__
+    if module.split(".")[0] in ("transformers", "trl", "unsloth", "unsloth_zoo"):
+        return -100
+    collator = getattr(trainer, "data_collator", None)
+    for name in ("label_pad_token_id", "ignore_index"):
+        index = getattr(collator, name, None)
+        if type(index) is int:
+            return index
+    if isinstance(labels, torch.Tensor) and (labels == -100).any():
+        return -100
+    return None
+
+
 def _output_head(model):
     for module in (model, getattr(model, "module", None)):
         getter = getattr(module, "get_output_embeddings", None)
@@ -93,7 +140,7 @@ def _output_head(model):
 
 
 def _head_has_live_adapter(head):
-    # An active, unmerged, enabled PEFT tuner layer anywhere in the head: its forward adds what .weight lacks.
+    # An active, unmerged PEFT adapter in the head adds what .weight lacks.
     if not head._modules or _BaseTunerLayer is None:
         return False
     for module in head.modules():
@@ -116,13 +163,12 @@ def _head_has_live_adapter(head):
 
 
 def output_head_not_fusable(head):
-    # The fused CE projects with lm_head.weight (llama.py, the compiled forwards) and llama.py passes no bias, so a
-    # live adapter on the head (PEFT LoRA layer: .weight is the base weight) would get no gradient and a head bias
-    # would leave the loss: both take lm_head(hidden). A tuner head asks unsloth_zoo's check when it has one, so both
-    # repos route the same heads; an older zoo, or a tuner nested inside a wrapper, uses the module walk. Runs every
-    # labelled forward: a plain nn.Linear head (no children, so no tuner layer) returns before any walk.
+    # The fused CE reads only lm_head.weight: a live adapter would get no gradient and a bias would be lost.
     if getattr(head, "bias", None) is not None:
         return True
+    weight = head._parameters.get("weight")
+    if weight is not None and weight.device.type == "meta":
+        return True  # accelerate offloaded it: only the head's own call loads it
     if not head._modules:
         return False
     if (
@@ -140,18 +186,17 @@ def _head_not_fusable(model):
 
 
 def _skip_reason(trainer, model, inputs, return_outputs):
-    """None when the fused path applies, else why not (counted in STATS)."""
     smoother = getattr(trainer, "label_smoother", None)
     if _off() or smoother is None:
         return "off"
-    # Evaluation (prediction_step asks for outputs, under no_grad) keeps the stock smoother and its logits.
+    # Evaluation keeps the stock smoother and its logits.
     if return_outputs or not torch.is_grad_enabled():
         return "eval"
     if getattr(trainer, "compute_loss_func", None) is not None:
         return "compute_loss_func"
     if getattr(trainer.args, "loss_type", None) not in (None, "nll"):
         return "loss_type"
-    # Only transformers' own LabelSmoother: a subclass or custom callable may compute another objective.
+    # A subclass or custom callable may compute another objective.
     if type(smoother).__name__ != "LabelSmoother" or not type(smoother).__module__.startswith(
         "transformers."
     ):
@@ -177,6 +222,144 @@ def _skip_reason(trainer, model, inputs, return_outputs):
     return None
 
 
+_CAUSAL_LM_NAMES = None
+
+
+def _shift_missed(trainer, model):
+    """Trainer shifts only for MODEL_FOR_CAUSAL_LM_MAPPING_NAMES; causal VLMs outside it miss the shift."""
+    if os.environ.get("UNSLOTH_LABEL_SMOOTHING_CAUSAL_SHIFT", "1") == "0":
+        return False
+    global _CAUSAL_LM_NAMES
+    if _CAUSAL_LM_NAMES is None:
+        try:
+            from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES
+        except Exception:
+            return False
+        _CAUSAL_LM_NAMES = frozenset(MODEL_FOR_CAUSAL_LM_MAPPING_NAMES.values())
+    try:
+        # Inlined accelerator.unwrap_model peel to avoid its per-call cost.
+        root = model
+        for _ in range(8):
+            children = root._modules
+            inner = children.get("_orig_mod", None) or children.get("module", None)
+            if not isinstance(inner, torch.nn.Module):
+                break
+            root = inner
+        # Name a PEFT model by its base_model.model, as Trainer does.
+        if _PeftModels and isinstance(root, _PeftModels):
+            root = root.base_model.model
+        name = root._get_name()
+    except Exception:
+        return False
+    if name in _CAUSAL_LM_NAMES:
+        return False
+    config = getattr(root, "config", None)
+    # Encoder-decoders score unshifted labels against decoder logits; a custom loss is unknown.
+    if config is None or "_loss_function" in vars(root):
+        return False
+    configs = [config]
+    try:
+        configs.append(config.get_text_config())
+    except Exception:
+        pass
+    if any(getattr(c, "is_encoder_decoder", False) for c in configs):
+        return False
+    return getattr(root, "loss_type", None) in ("ForCausalLM", "ForConditionalGeneration")
+
+
+class _StepLabelSmoother:
+    """LabelSmoother averages one micro-batch before Transformers 5.15; this averages over the step."""
+
+    def __init__(
+        self,
+        original,
+        num_items_in_batch,
+        count,
+        parts = None,
+    ):
+        self.original = original
+        self.num_items_in_batch = num_items_in_batch
+        self.count = count
+        self.parts = parts
+        self.epsilon = original.epsilon
+        self.ignore_index = original.ignore_index
+
+    def __call__(
+        self,
+        model_output,
+        labels,
+        shift_labels = False,
+        num_items_in_batch = None,
+    ):
+        loss = self.original(model_output, labels, shift_labels = shift_labels)
+        if shift_labels:
+            labels = labels[..., 1:]
+        active = (labels != self.ignore_index).sum().to(loss.device)
+        if self.parts is not None:
+            return (loss / self.parts).masked_fill(active == 0, 0.0)
+        divisor = self.num_items_in_batch
+        # Before 5.14 the count of an evaluation batch includes the first column, which nothing predicts.
+        if self.count is not None and not torch.is_grad_enabled():
+            divisor = self.count([{"labels": labels, "shift_labels": labels}], loss.device)
+        if isinstance(divisor, torch.Tensor):
+            divisor = divisor.to(loss.device)
+        return (loss * (active / divisor)).masked_fill(active == 0, 0.0)
+
+
+def _micro_batches(trainer):
+    """How many equal parts Trainer adds up to one loss: micro-batches, times the devices it multiplies by."""
+    args = trainer.args
+    parts = 1
+    if torch.is_grad_enabled():
+        parts = getattr(
+            trainer, "current_gradient_accumulation_steps", args.gradient_accumulation_steps
+        )
+    if args.average_tokens_across_devices:
+        if args.n_gpu > 1:
+            return parts * args.n_gpu
+        processes = trainer.accelerator.num_processes
+        layout = getattr(trainer.accelerator, "parallelism_config", None)
+        if layout is not None and _TRAINER_COUNTS_TP_RANKS_ONCE:
+            processes //= layout.tp_size
+        parts *= processes
+    return parts
+
+
+def _over_the_step(trainer, smoother, num_items_in_batch):
+    if (
+        num_items_in_batch is None
+        or not isinstance(smoother, _LabelSmoother)
+        # Trainer passes the count by version, whatever a subclass accepts.
+        or (_TRAINER_PASSES_COUNT and smoother.ignore_index == -100)
+        or not getattr(trainer, "model_accepts_loss_kwargs", False)
+        or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
+    ):
+        return smoother
+    return _StepLabelSmoother(
+        smoother,
+        num_items_in_batch,
+        getattr(trainer, "_get_num_items_in_batch", None),
+        # Trainer counts labels != -100: with another ignore_index every micro-batch keeps its own mean.
+        None if smoother.ignore_index == -100 else _micro_batches(trainer),
+    )
+
+
+class _ShiftedLabelSmoother:
+    def __init__(self, original):
+        self.original = original
+        self.epsilon = original.epsilon
+        self.ignore_index = original.ignore_index
+
+    def __call__(
+        self,
+        model_output,
+        labels,
+        shift_labels = False,
+        **kwargs,
+    ):
+        return self.original(model_output, labels, shift_labels = True, **kwargs)
+
+
 class _Injection:
     def __init__(self, labels):
         self.labels = labels
@@ -188,8 +371,16 @@ class _Injection:
 
 
 class _FusedLabelSmoother:
-    def __init__(self, original, state, injection, model):
+    def __init__(
+        self,
+        original,
+        state,
+        injection,
+        model,
+        force_shift = False,
+    ):
         self.original = original
+        self.force_shift = force_shift
         self.epsilon = original.epsilon
         self.ignore_index = original.ignore_index
         self._state = state
@@ -236,6 +427,7 @@ class _FusedLabelSmoother:
         shift_labels = False,
         **kwargs,
     ):
+        shift_labels = shift_labels or self.force_shift
         state = self._state
         engaged = state.engaged
         # Later forwards in this compute_loss (TRL's no-grad metrics forward) keep their plain loss.
@@ -252,14 +444,18 @@ class _FusedLabelSmoother:
 def fused_label_smoothing_compute_loss(
     trainer, model, inputs, return_outputs, num_items_in_batch, call
 ):
-    """Runs `call()` (the parent compute_loss) with label smoothing on the fused CE when it applies; else `call()`."""
+    # A custom smoother callable keeps its own alignment (and may lack epsilon / shift_labels).
+    force_shift = isinstance(
+        getattr(trainer, "label_smoother", None), _LabelSmoother
+    ) and _shift_missed(trainer, model)
     reason = _skip_reason(trainer, model, inputs, return_outputs)
     if reason is not None:
         STATS["skip_" + reason] = STATS.get("skip_" + reason, 0) + 1
-        return call()
+        return _call_with_repairs(trainer, call, num_items_in_batch, force_shift)
     original = trainer.label_smoother
+    stepped = _over_the_step(trainer, original, num_items_in_batch)
     labels = inputs["labels"]
-    if _accepts_num_items(original) and num_items_in_batch is not None:
+    if num_items_in_batch is not None and (stepped is not original or _accepts_num_items(original)):
         divisor = num_items_in_batch
     else:
         # LabelSmoother's own count: active shifted labels in this micro-batch.
@@ -267,7 +463,7 @@ def fused_label_smoothing_compute_loss(
     injection = _Injection(labels)
 
     def _inject(module, args, kwargs):
-        # Only the step's first forward, and only the label-free training forward LabelSmoother would read.
+        # Only the step's first forward, and only if it is a label-free training forward.
         if injection.seen:
             return None
         injection.seen = True
@@ -285,11 +481,38 @@ def fused_label_smoothing_compute_loss(
     handle = model.register_forward_pre_hook(_inject, with_kwargs = True)
     try:
         with _override()(original.epsilon, divisor) as state:
-            # Armed by the hook, so no other forward of this step (one with its own labels) is smoothed.
+            # Armed by the hook, so a forward with its own labels is not smoothed.
             state.active = False
             injection.state = state
-            trainer.label_smoother = _FusedLabelSmoother(original, state, injection, model)
+            trainer.label_smoother = _FusedLabelSmoother(
+                stepped, state, injection, model, force_shift
+            )
             return call()
     finally:
         trainer.label_smoother = original
         handle.remove()
+
+
+def _call_with_repairs(trainer, call, num_items_in_batch, shift):
+    original = getattr(trainer, "label_smoother", None)
+    smoother = _over_the_step(trainer, original, num_items_in_batch)
+    if shift:
+        smoother = _ShiftedLabelSmoother(smoother)
+    if smoother is original:
+        return call()
+    trainer.label_smoother = smoother
+    try:
+        return call()
+    finally:
+        trainer.label_smoother = original
+
+
+def shift_missed_label_smoothing(
+    trainer,
+    model,
+    call,
+    num_items_in_batch = None,
+):
+    if not isinstance(trainer.label_smoother, _LabelSmoother):
+        return call()
+    return _call_with_repairs(trainer, call, num_items_in_batch, _shift_missed(trainer, model))

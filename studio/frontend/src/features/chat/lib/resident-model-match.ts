@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
+// eslint-disable-next-line no-restricted-imports -- no React from the hub barrel
 import {
   ggufVariantsMatch,
   isHfCacheSnapshotPath,
@@ -11,7 +11,6 @@ import {
   withoutNamedQuant,
 } from "@/features/hub/lib/model-identity";
 
-/** Catalog id and load path; they differ when a cached row pins a snapshot dir. */
 export type ModelPickNames = {
   id: string;
   loadPath?: string | null;
@@ -20,11 +19,11 @@ export type ModelPickNames = {
 
 export type ResidentModelStatus = {
   active_model?: string | null;
+  native_load_id?: string | null;
   model_identifier?: string | null;
   gguf_variant?: string | null;
 };
 
-// A standalone file has no quant choice; the backend derives a variant from its name.
 function variantMatchesPick(
   variant: string | null | undefined,
   pick: ModelPickNames,
@@ -45,7 +44,6 @@ export function checkpointMatchesPick(
   );
 }
 
-/** Each side has two names for one model; matching them avoids a needless reload. */
 export function residentModelMatchesPick(
   status: ResidentModelStatus,
   pick: ModelPickNames,
@@ -56,21 +54,42 @@ export function residentModelMatchesPick(
   if (!variantMatchesPick(status.gguf_variant, pick)) {
     return false;
   }
-  // Only the raw identifier says which snapshot is resident.
   if (status.model_identifier) {
     return modelIdsMatch(
       withoutNamedQuant(status.model_identifier, status.gguf_variant),
       pick.loadPath ?? pick.id,
     );
   }
-  // An older backend put the raw path in active_model.
   const loadName = pick.loadPath ?? pick.id;
+  if (status.native_load_id && loadName === status.native_load_id) return true;
   if (modelIdsMatch(status.active_model, loadName)) {
     return true;
   }
-  // A pinned snapshot reloads rather than risk keeping the old weights.
   if (isHfCacheSnapshotPath(loadName)) {
     return false;
   }
   return residentModelIdMatches(status.active_model, pick.id, pick.loadPath);
+}
+
+export function pickIsLoaded(
+  status: ResidentModelStatus | undefined,
+  loaded: readonly { id: string; quant?: string | null; checkpoint?: string }[],
+  pick: ModelPickNames,
+): boolean {
+  const names = [pick, { ...pick, loadPath: null }];
+  return names.some(
+    (name) =>
+      (status !== undefined && residentModelMatchesPick(status, name)) ||
+      loaded.some((m) => {
+        const running = m.checkpoint ?? m.id;
+        return (
+          modelIdsMatch(
+            withoutNamedQuant(running, m.quant),
+            name.loadPath ?? name.id,
+          ) &&
+          // The quant of a model that was just found is still being read.
+          (m.quant === undefined || variantMatchesPick(m.quant, name))
+        );
+      }),
+  );
 }

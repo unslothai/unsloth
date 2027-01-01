@@ -260,3 +260,59 @@ def test_tiled_ranges_leave_no_pin_records_and_release_everything():
         if torch.is_tensor(t) and t.device.type == "cpu" and t.is_pinned()
     ]
     assert pinned == [] and offloader.pinned == {}
+
+
+def _fake_zoo(monkeypatch, auto):
+    import sys
+    import types
+
+    gc = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    gc._GC_PINNED_EXACT_MB = 4
+    gc._GC_PINNED_EXACT = False
+    gc.threshold = None if auto else 4 << 20
+
+    def enable():
+        if auto:
+            gc._GC_PINNED_EXACT, gc.threshold = True, 4 << 20
+        return gc._GC_PINNED_EXACT
+
+    def block_bytes(nbytes):
+        if nbytes <= 0:
+            return 0
+        if gc.threshold is not None and nbytes > gc.threshold:
+            return nbytes
+        return 1 << (nbytes - 1).bit_length()
+
+    gc._maybe_enable_exact_pinned = enable
+    gc._pinned_block_bytes = block_bytes
+    zoo = types.ModuleType("unsloth_zoo")
+    zoo.gradient_checkpointing = gc
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", zoo)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", gc)
+
+
+@pytest.mark.parametrize("auto, n, cap_mib", [(False, 2, 11), (True, 1, 6)])
+def test_budget_charges_the_allocator_rounding_policy_in_effect(monkeypatch, auto, n, cap_mib):
+    # Zoo's 4 MiB threshold must be requested before the first budget decision (else 5 MiB rounds to 8).
+    module = _module()
+    _fake_zoo(monkeypatch, auto)
+    fake = _FakePin()
+    monkeypatch.setattr(torch, "empty", fake)
+    numel = (5 << 20) // 4
+    offloader, params = _offloader(module, n, numel = numel)
+    monkeypatch.setattr(module, "_pin_budget_bytes", lambda: cap_mib << 20)
+    buffers = [offloader._host_buffer(p, "exp_avg", torch.zeros(numel)) for p in params]
+    assert [fake.is_pinned(b) for b in buffers] == [True] * n
+    assert offloader.pinned.total == n * (5 << 20)
+    assert module._pinned_size(3 << 20) == 4 << 20
+
+
+def test_tiled_host_buffer_charges_the_allocator_rounding_policy_in_effect(monkeypatch):
+    module = _module()
+    _fake_zoo(monkeypatch, auto = True)
+    fake = _FakePin()
+    monkeypatch.setattr(torch, "empty", fake)
+    offloader, params = _offloader(module, 1)
+    monkeypatch.setattr(module, "_pin_budget_bytes", lambda: 6 << 20)
+    buffer = offloader._empty_host((params[0], "exp_avg"), ((5 << 20) // 4,), torch.float32)
+    assert fake.is_pinned(buffer) and offloader.pinned.total == 5 << 20

@@ -14,7 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
-from core.inference.generation_ticket import bind_generation_cancel
+from core.inference import media_load_ids
+from core.inference.generation_ticket import bind_generation_cancel, generation_lock
 from loggers import get_logger
 from utils.account_context import current_account_id
 
@@ -332,7 +333,13 @@ def fallback_shift_control(family: Any, status: dict[str, Any]) -> Optional[dict
     return shift_control(node, pipe.scheduler)
 
 
-_GUIDANCE_KEYS = ("supports_guidance", "supports_negative_prompt", "negative_prompt_min_guidance")
+_GUIDANCE_KEYS = (
+    "supports_guidance",
+    "supports_negative_prompt",
+    "negative_prompt_min_guidance",
+    "default_negative_prompt",
+    "default_negative_prompt_workflows",
+)
 
 
 def _parameters(fn: Any) -> dict[str, inspect.Parameter]:
@@ -384,6 +391,27 @@ class FallbackLoadRefusedError(RuntimeError):
         super().__init__(detail if isinstance(detail, str) else str(http))
 
 
+class _EveryLock:
+    def __init__(self, locks: list[Any]) -> None:
+        self._locks = locks
+
+    def acquire(
+        self,
+        blocking: bool = True,
+        timeout: float = -1,
+    ) -> bool:
+        for i, lock in enumerate(self._locks):
+            if not lock.acquire(blocking, timeout):
+                for taken in reversed(self._locks[:i]):
+                    taken.release()
+                return False
+        return True
+
+    def release(self) -> None:
+        for lock in reversed(self._locks):
+            lock.release()
+
+
 class RoutedMlxEngine:
     runs_off_torch_device = False
     parses_prompt_attention = False
@@ -406,8 +434,7 @@ class RoutedMlxEngine:
         self._load_kwargs: Optional[dict[str, Any]] = None
         self._fallback_gate: Optional[Callable[..., Any]] = None
         self._epoch = 0
-        # The logical load's epoch (media_load_ids reads it as _load_token): moved by begin_load and
-        # unload only, never by a fallback, whose engines keep counters of their own.
+        # Moved by begin_load and unload only, never by a fallback.
         self._logical_load = 0
         # Replacement loads between their first epoch bump and registering their options: no fallback registers.
         self._replacing = 0
@@ -444,6 +471,18 @@ class RoutedMlxEngine:
     @property
     def _load_token(self) -> int:
         return self._logical_load
+
+    @property
+    def _second_resident(self) -> Any:
+        """Read by same_media_load: the other resident model keeps the token it was loaded with."""
+        return self._diffusers() if self._mlx_resident() and self._diffusers_resident() else None
+
+    @property
+    def _generate_lock(self) -> Any:
+        # Same lock order as a render: the route lock, then each engine's.
+        engines = (self._mlx(), self._diffusers())
+        locks = (getattr(engine, "_generate_lock", None) for engine in engines)
+        return _EveryLock([self._route_lock, *(lock for lock in locks if lock is not None)])
 
     @property
     def is_loaded(self) -> bool:
@@ -574,6 +613,8 @@ class RoutedMlxEngine:
         try:
             kwargs = self._diffusers_load_kwargs()
             repo_id = kwargs.pop("repo_id")
+            if "hf_token" in kwargs:  # Load again on the same model may have brought another one
+                kwargs["hf_token"] = getattr(mlx._state, "hf_token", kwargs["hf_token"])
             if cancel.is_set() or self._epoch != epoch:
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
@@ -619,6 +660,8 @@ class RoutedMlxEngine:
             if cancel.is_set() or self._epoch != epoch:
                 diffusers.unload()
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            if dropped:
+                media_load_ids.forget_key("diffusion")
             logger.info(
                 "mlx_routing.fallback_loaded: diffusers in %.1fs (mlx unloaded first: %s)",
                 time.perf_counter() - started,
@@ -675,9 +718,10 @@ class RoutedMlxEngine:
         from core.inference.diffusion_memory import UnifiedMemoryShortfallError
 
         expected = kwargs.pop("expected_load", None)
-        with self._route_lock:
+        with generation_lock(self._route_lock):
             with self._lock:
                 epoch = self._epoch
+                load = self._logical_load
             mlx, diffusers = self._mlx(), self._diffusers()
             mlx_params = frozenset(_parameters(mlx.generate))
             family = self._family()
@@ -750,6 +794,7 @@ class RoutedMlxEngine:
                     self._serving = None
             out = dict(result)
             out["engine"] = route.engine
+            out["routed_load"] = load
             with self._lock:
                 self._last = {"served_by": route.engine, "reason": route.reason}
             return out
@@ -789,9 +834,7 @@ class RoutedMlxEngine:
         expected_account: Optional[str] = None,
         only_if: Optional[Callable[[], bool]] = None,
     ) -> Optional[dict[str, Any]]:
-        # A conditional unload (a load token naming the load): refused before the drain, which would
-        # end the fallback that load runs on; the MLX engine rechecks it under the lock its worker
-        # settles under. None, and nothing torn down, when the named load already ended.
+        # A conditional unload is refused before the drain, which would end the fallback the named load runs on.
         if only_if is not None and not only_if():
             return None
         # Drain the fallback first and stay fenced until teardown ends, so none reloads MLX or registers meanwhile.
@@ -859,6 +902,12 @@ class RoutedMlxEngine:
 
     def loaded_repo_ids(self) -> tuple[str, ...]:
         return self._repo_ids("loaded_repo_ids")
+
+    def loaded_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loaded_files")
+
+    def loading_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loading_files")
 
     def download_plan(self, repo_id: str, **kwargs: Any) -> dict[str, Any]:
         return self._mlx().download_plan(repo_id, **kwargs)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The router skips entries whose literal path prefix rules a request out, and answers exactly as before."""
-
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +15,7 @@ from starlette.routing import BaseRoute, Host, Match, Mount, Route
 
 
 def install_route_prefix_guards(routes):
-    # Imported per call so the main-app tests run (and fail) on a tree without the module.
+    # Imported per call so main-app tests run, and fail, without the module.
     from utils.route_prefix_guard import install_route_prefix_guards as install
     return install(routes)
 
@@ -34,7 +32,6 @@ def _leaf_paths(routes, prefix = ""):
 
 
 def _path_corpus(routes) -> list:
-    """Each route path filled in, its slash flip, one level deeper, and every truncation at a separator."""
     paths = {
         "/",
         "",
@@ -94,7 +91,7 @@ def _original(entry):
 
 
 def _decision(routes, scope, *, original: bool):
-    """The router loop's choice: first FULL, else first PARTIAL, with the child scope it would apply."""
+    """Mirrors the router loop: first FULL match, else first PARTIAL."""
     partial = None
     for index, entry in enumerate(routes):
         call = _original(entry) if original else entry.matches
@@ -119,8 +116,6 @@ def test_the_studio_app_guards_most_of_its_route_table(studio_app):
 
 
 def test_a_late_route_no_longer_runs_every_earlier_regex(studio_app, monkeypatch):
-    """/api/liveness is polled by the desktop app behind ~800 routes; without the prefix guard each
-    request ran ~1600 matches, now only prefix-fitting entries are tried."""
     import fastapi.routing as fastapi_routing
     import starlette.routing as starlette_routing
 
@@ -262,7 +257,6 @@ def test_mount_guard_matches_the_mount_regex():
 
 
 def test_guard_is_a_plain_route_attribute():
-    """Openapi, url_path_for and isinstance checks see the same route objects."""
     app = FastAPI()
     app.add_api_route("/x/{y}", lambda y: y, name = "xy")
     install_route_prefix_guards(app.router.routes)

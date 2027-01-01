@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""VLM DPO on TRL < 0.29: mm_token_type_ids must match the width of the ids the forward sees.
-
-Transformers 5 processors (Qwen2-VL, Qwen2.5-VL, Qwen3-VL, Gemma3) return mm_token_type_ids by default. The legacy
-row format keeps it at prompt width, the collator pads it to [B, P] and concatenated_inputs stacks it to [2B, P],
-while the model gets prompt + completion ids. Qwen's rope index then masks a [P] row with a [P + C] attention mask
-and raises IndexError. The forward rewrite relabels the final ids from the prompt's (token id, type) pairs. CPU only.
-"""
+"""TRL < 0.29 leaves mm_token_type_ids and token_type_ids out of step with the forwarded ids."""
 
 from __future__ import annotations
 
 import copy
+import inspect
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -54,7 +50,6 @@ def test_relabels_flushed_truncated_and_packed_ids():
         got = align(prompt, prompt_mm, ids)
         assert got.shape == ids.shape and got.dtype == prompt_mm.dtype
         assert torch.equal(got, _labels(ids))
-    # Already the right width, or a text-only batch: unchanged / all text.
     same = torch.randint(0, 10, (3, 6))
     assert align(prompt, prompt_mm, same) is prompt_mm
     text = torch.tensor([[1, 2, 3], [4, 5, 6]])
@@ -67,8 +62,6 @@ def test_rewrite_lands_before_every_forward_of_the_installed_trl():
     mod = grid._legacy_module()
     if not hasattr(mod.DPOTrainer, "concatenated_forward"):
         pytest.skip(reason = "TRL >= 0.29 has no legacy concatenated_forward")
-    import inspect
-
     ns = grid._lift()
     for name, rewrite in (
         ("concatenated_forward", "dpo_trainer_concatenated_forward"),
@@ -78,6 +71,13 @@ def test_rewrite_lands_before_every_forward_of_the_installed_trl():
             continue
         source = ns[rewrite](name, inspect.getsource(getattr(mod.DPOTrainer, name)))
         assert source.count("_unsloth_dpo_align_mm_token_type_ids(") == 1, name
+        if name == "concatenated_forward":
+            # Same indent as the attention mask: padding-free, which passes none, never gets there.
+            pad = " " * 16
+            assert (
+                f'{pad}model_kwargs["attention_mask"] = attention_mask\n'
+                f"{pad}_unsloth_dpo_set_token_types(self.model.config, model_kwargs, input_ids, loss_mask)\n"
+            ) in source
 
 
 @pytest.mark.parametrize("max_length", [None, 35])
@@ -97,7 +97,6 @@ def test_forward_gets_full_width_mm_token_type_ids(max_length, tmp_path):
         max_length = max_length,
         truncation_mode = "keep_end",
         max_prompt_length = None,
-        remove_unused_columns = False,
         dataset_num_proc = None,
     )
     cfg.dataset_num_proc = None
@@ -138,3 +137,129 @@ def test_forward_gets_full_width_mm_token_type_ids(max_length, tmp_path):
         out = trainer.concatenated_forward(model, batch)
     assert seen and all(ok for _, ok in seen), seen
     assert torch.isfinite(out["chosen_logps"]).all() and torch.isfinite(out["rejected_logps"]).all()
+
+
+def test_token_types_are_set_for_gemma3_and_paligemma_images_only():
+    set_types = grid._lift()["_unsloth_dpo_set_token_types"]
+    ids = torch.tensor([[5, 9, 9, 6, 7, 0]])
+    completion = torch.tensor([[0, 0, 0, 1, 1, 0]])
+
+    def types(model_type, **model_kwargs):
+        config = SimpleNamespace(model_type = model_type, image_token_id = 9)
+        set_types(config, model_kwargs, ids, completion)
+        return model_kwargs.get("token_type_ids")
+
+    assert types("gemma3", pixel_values = 0).tolist() == [[0, 1, 1, 0, 0, 0]]
+    assert types("paligemma", pixel_values = 0).tolist() == completion.tolist()
+    for name in ("qwen2_5_vl", "llava", "mllama", None):
+        assert types(name, pixel_values = 0) is None, name
+    assert types("gemma3") is None and types("paligemma") is None
+
+
+@pytest.mark.parametrize(
+    "name, truncation_mode, cut",
+    [
+        ("gemma3", "keep_end", 0),
+        ("gemma3", "keep_start", 3),
+        ("gemma3", "keep_end", 2),
+        ("paligemma", "keep_end", 0),
+        ("paligemma", "keep_start", 3),
+    ],
+)
+def test_forward_masks_like_each_row_alone(name, truncation_mode, cut):
+    import transformers
+    from PIL import Image
+
+    mod = grid._legacy_module()
+    if not hasattr(mod.DPOTrainer, "concatenated_forward"):
+        pytest.skip(reason = "TRL >= 0.29 has no legacy concatenated_forward")
+    model, proc = grid._load(
+        {
+            "gemma3": "trl-internal-testing/tiny-Gemma3ForConditionalGeneration",
+            "paligemma": "hf-internal-testing/tiny-random-PaliGemmaForConditionalGeneration",
+        }[name]
+    )
+    model.eval()
+    cls = grid._patched_trainer_class(mod)
+    process_row = grid._lift()["dpo_trainer_vision_process_row"]
+    image_token = {"gemma3": "<start_of_image>", "paligemma": "<image>"}[name]
+    rows = [
+        process_row(
+            {
+                "images": [Image.new("RGB", (56, 56), color)],
+                "prompt": f"{image_token}Color?{extra}",
+                "chosen": "It is red, a warm and bright one.",
+                "rejected": "No idea" + extra,
+            },
+            proc,
+            add_special_tokens = False,
+        )
+        for color, extra in (((200, 30, 30), ""), ((30, 60, 200), " Please name it."))
+    ]
+    pad_id = proc.tokenizer.pad_token_id
+    batch = mod.DataCollatorForPreference(pad_token_id = pad_id)(rows)
+    width = batch["prompt_input_ids"].shape[1] + max(
+        batch[f"{side}_input_ids"].shape[1] for side in ("chosen", "rejected")
+    )
+    longest = max(
+        len(row["prompt_input_ids"]) + len(row[f"{side}_input_ids"])
+        for row in rows
+        for side in ("chosen", "rejected")
+    )
+    trainer = cls.__new__(cls)
+    trainer.__dict__.update(
+        model = model,
+        args = SimpleNamespace(rpo_alpha = None, ld_alpha = None),
+        loss_type = "sigmoid",
+        max_length = longest - cut if cut else width,
+        truncation_mode = truncation_mode,
+        padding_value = pad_id,
+        pad_token_id = pad_id,
+        label_pad_token_id = -100,
+        aux_loss_enabled = False,
+        is_encoder_decoder = False,
+        use_logits_to_keep = False,
+        use_weighting = False,
+        padding_free = False,
+    )
+
+    seen = []
+    forward = model.forward
+
+    def spy(input_ids = None, **kwargs):
+        seen.append((input_ids.clone(), kwargs))
+        return forward(input_ids = input_ids, **kwargs)
+
+    model.forward = spy
+    with torch.no_grad():
+        out = trainer.concatenated_forward(model, batch)
+    model.forward = forward
+    ((ids, kwargs),) = seen
+    got = torch.cat([out["chosen_logps"], out["rejected_logps"]])
+    assert kwargs["token_type_ids"].shape == ids.shape
+
+    for i, row in enumerate(rows * 2):
+        real = kwargs["attention_mask"][i].bool()
+        alone = ids[i][real][None]
+        completion = row["chosen_input_ids" if i < len(rows) else "rejected_input_ids"]
+        start = len(row["prompt_input_ids"])
+        if truncation_mode == "keep_end":
+            start = alone.shape[1] - len(completion)
+        if name == "gemma3":
+            types = (alone == model.config.image_token_id).long()
+            assert types.any()
+        else:
+            types = (torch.arange(alone.shape[1])[None] >= start).long()
+        assert torch.equal(kwargs["token_type_ids"][i][real][None], types)
+        if name == "paligemma" and int(transformers.__version__.split(".")[0]) < 5:
+            continue  # transformers 4 ignores the types unless labels come with them
+        with torch.no_grad():
+            logits = model(
+                input_ids = alone,
+                attention_mask = torch.ones_like(alone),
+                token_type_ids = types,
+                pixel_values = kwargs["pixel_values"][i : i + 1],
+                use_cache = False,
+            ).logits[0]
+        logps = logits[:-1].log_softmax(-1).gather(-1, alone[0, 1:, None])
+        assert torch.allclose(got[i], logps[start - 1 :].sum(), atol = 1e-3)

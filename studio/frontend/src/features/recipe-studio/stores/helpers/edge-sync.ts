@@ -168,7 +168,7 @@ export function syncEdgesForConfigPatch(
     patch,
     "model_alias",
   );
-  if (current.kind === "llm" && hasModelAliasPatch) {
+  if ((current.kind === "llm" || current.kind === "image") && hasModelAliasPatch) {
     const nextAlias =
       (patch as Partial<NodeConfig> & { model_alias?: string }).model_alias ?? "";
     if (nextAlias.trim() === current.model_alias.trim()) {
@@ -284,9 +284,6 @@ export function syncSubcategoryConfigsForCategoryUpdate(
   current: NodeConfig,
   next: NodeConfig,
   configs: Record<string, NodeConfig>,
-  oldName: string,
-  newName: string,
-  nameChanged: boolean,
 ): Record<string, NodeConfig> {
   if (!isCategoryConfig(current)) {
     return configs;
@@ -298,12 +295,16 @@ export function syncSubcategoryConfigsForCategoryUpdate(
     oldValues.length !== newValues.length ||
     oldValues.some((value, index) => value !== newValues[index]);
 
+  if (!valuesChanged) {
+    return configs;
+  }
+
   let nextConfigs = configs;
   for (const config of Object.values(configs)) {
     if (!isSubcategoryConfig(config)) {
       continue;
     }
-    if (config.subcategory_parent !== oldName) {
+    if (config.subcategory_parent !== current.name) {
       continue;
     }
     const mapping = config.subcategory_mapping ?? {};
@@ -314,9 +315,7 @@ export function syncSubcategoryConfigsForCategoryUpdate(
     const updated: NodeConfig = {
       ...config,
       // biome-ignore lint/style/useNamingConvention: api schema
-      subcategory_parent: nameChanged ? newName : config.subcategory_parent,
-      // biome-ignore lint/style/useNamingConvention: api schema
-      subcategory_mapping: valuesChanged ? nextMapping : mapping,
+      subcategory_mapping: nextMapping,
     };
     nextConfigs = { ...nextConfigs, [config.id]: updated };
   }

@@ -98,6 +98,8 @@ def _run_startup(
     env = os.environ.copy()
     env.pop("UNSLOTH_STUDIO_DISABLE_TORCH_WARM", None)
     env.pop("UNSLOTH_STUDIO_DISABLE_DIFFUSERS_PREWARM", None)
+    # conftest.py lifts this rule for its mocked GPU loads; users run with it, and its status answer imported torch.
+    env.pop("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", None)
     env.update(
         {
             "UNSLOTH_HOME": str(tmp_path / "unsloth"),
@@ -212,6 +214,12 @@ with TestClient(main.app) as client:
         assert reply.status_code == 200, reply.text
         assert 'memory' in reply.json() and 'gpu' in reply.json()
     assert main._hw_module.DETECTION_COMPLETE.is_set()
+    # A CUDA or CPU build is read from its files; Train and Export then ask torch in a helper process, Video loads it.
+    assert ('torch' in sys.modules) is not main._hw_module._VERDICT_FROM_TORCH_FILES
+    from_files = main._hw_module._VERDICT_FROM_TORCH_FILES
+    main._hw_module.confirm_torch()
+    assert ('torch' in sys.modules) is not from_files, 'Train and Export must not keep PyTorch in the server'
+    main._hw_module.confirm_torch(load = True)
     assert 'torch' in sys.modules
     unselected = ['datasets', 'diffusers', 'torchao']
     # Apple Silicon detection imports mlx_lm, which pulls in transformers.

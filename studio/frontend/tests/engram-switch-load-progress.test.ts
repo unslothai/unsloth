@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A reload that switches the Engram table downloads the table inside the load. The repo-wide
-// reading measures the repo's default snapshot, never engram/<model>-engram-<P>.gguf_file, so it
-// stayed at 0 bytes and the bar said "Loading cached model" for the whole multi-GB fetch.
+// The repo-wide reading never measures the Engram table file.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -26,8 +24,6 @@ test("an Engram switch reads the quant's progress with the table, not the repo's
 });
 
 test("growth of the table partial on the variant reading starts the download bar", () => {
-  // Readings the backend gives for UD-Q4_K_XL with the Q8_0 table (published sizes): quant cached,
-  // table partial growing.
   const expected = 47_378_876_960;
   const first = watchCacheMissDownload(EMPTY_CACHE_MISS_WATCH, {
     downloaded_bytes: 25_359_120_000,
@@ -52,7 +48,6 @@ test("the load runtime watches and polls the variant reading for an Engram switc
   const watch = runtime.slice(runtime.indexOf("const cacheMissDownloadStarted = async"));
   const body = watch.slice(0, watch.indexOf("watchCacheMissDownload(cacheMissWatch, reading)"));
   assert.match(body, /getGgufDownloadProgress\([\s\S]*progressEngramPrecision/);
-  // A change of source resets the baseline, so it is never read as growth.
   assert.match(body, /cacheMissWatch = EMPTY_CACHE_MISS_WATCH/);
   const poll = runtime.slice(runtime.indexOf("const pollDownload = async"));
   assert.match(poll.slice(0, 600), /ggufVariant && readsVariant\(\)/);

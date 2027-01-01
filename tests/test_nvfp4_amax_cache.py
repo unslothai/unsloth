@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""NVFP4 QAT reuses a trainable weight's amax until optimizer.step() (CPU): one amax per stack per step under
-gradient accumulation + checkpoint recompute, bitwise-identical losses / grads / weights, invalidated by any
-in-place write and by every optimizer step."""
-
 import importlib
 import os
 import pathlib
@@ -15,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 from torch.utils.checkpoint import checkpoint
+
+from real_accelerator import has_real_cuda
 
 pytest.importorskip("torchao")
 try:
@@ -29,7 +27,7 @@ _PKG = "_nvfp4_amax_cache_pkg"
 
 
 def _load(name):
-    # unsloth/ as a bare package: relative imports (..kernels) resolve without importing unsloth.
+    # A bare package lets relative imports resolve without importing unsloth.
     if _PKG not in sys.modules:
         for sub, path in (
             ("", _ROOT),
@@ -156,7 +154,7 @@ def test_one_amax_per_stack_per_step_and_bitwise_identical(counted, monkeypatch,
     hits0 = cache.nvfp4_amax_cache_stats()["hits"]
     on = _train(model, steps, ga, dtype)
     on_calls = len(counted)
-    # Forward + checkpoint recompute per micro batch would be 2 * ga per stack; the cache keeps one per step.
+    # Without the cache, amax would run 2 * ga times per stack per step.
     assert on_calls == stacks * steps, on_calls
     hits = cache.nvfp4_amax_cache_stats()["hits"] - hits0
     assert hits == stacks * steps * (2 * ga - 1), hits
@@ -177,21 +175,18 @@ def test_one_amax_per_stack_per_step_and_bitwise_identical(counted, monkeypatch,
         assert torch.equal(a, b)
 
 
-@torch.no_grad()  # as the fake quantizers call it: an amax carrying a graph is never cached
+@torch.no_grad()  # An amax carrying a graph is never cached, so run under no_grad.
 def test_invalidation():
     amax = fused.nvfp4_expert_amax
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
     a1 = cache.cached_weight_amax(p, amax)
     assert cache.cached_weight_amax(p, amax) is a1
-    # A transposed view of the same parameter: its own entry, then a hit.
     v = cache.cached_weight_amax(p.transpose(1, 2), amax)
     assert cache.cached_weight_amax(p.transpose(1, 2), amax) is v
-    # An in-place write bumps the version: recomputed, new value.
     p.mul_(2)
     a2 = cache.cached_weight_amax(p, amax)
     assert a2 is not a1 and torch.equal(a2, a1 * 2)
 
-    # Any optimizer step drops the cache, also one that writes without bumping the version.
     class RawWrite(torch.optim.Optimizer):
         def __init__(self, params):
             super().__init__(params, {})
@@ -225,7 +220,7 @@ def test_not_cached():
     with torch.inference_mode():
         inf = torch.nn.Parameter(torch.randn(E, 16, 32))
         assert cache.cached_weight_amax(inf, amax) is not cache.cached_weight_amax(inf, amax)
-    with torch.enable_grad():  # an amax with a graph (amax outside no_grad) is not kept
+    with torch.enable_grad():
         assert cache.cached_weight_amax(p, amax) is not cache.cached_weight_amax(p, amax)
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
@@ -239,7 +234,7 @@ class _swap_future:
         torch.__future__.set_swap_module_params_on_conversion(self.old)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph capture needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph capture needs a GPU")
 @torch.no_grad()
 def test_not_cached_during_cuda_graph_capture():
     p = torch.nn.Parameter(torch.randn(E, 16, 32, device = "cuda"))
@@ -247,7 +242,7 @@ def test_not_cached_during_cuda_graph_capture():
     side = torch.cuda.Stream()
     side.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(side):
-        amax(p)  # warm up outside the capture
+        amax(p)
     torch.cuda.current_stream().wait_stream(side)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
@@ -268,7 +263,7 @@ def test_no_weakref_on_parameter_and_entries_die_with_it():
     model = torch.nn.Linear(32, 16)
     a1 = cache.cached_weight_amax(model.weight, amax)
     assert cache.cached_weight_amax(model.weight, amax) is a1
-    # swap_tensors refuses a Parameter with Python weakrefs: load_state_dict with swapping must still work.
+    # swap_tensors refuses a Parameter with Python weakrefs.
     with _swap_future():
         model.load_state_dict({"weight": torch.ones(16, 32), "bias": torch.zeros(16)})
     assert torch.equal(cache.cached_weight_amax(model.weight, amax), torch.ones(()))
@@ -307,6 +302,11 @@ def test_not_cached_inside_optimizer_step():
 
 def test_fake_cuda_weight_needs_no_gpu():
     from torch._subclasses.fake_tensor import FakeTensorMode
+
+    from tests._fake_cuda import require_fake_cuda_ops
+
+    # A CPU-only torch aborts the worker on abs / amax of a fake CUDA tensor.
+    require_fake_cuda_ops(FakeTensorMode())
     with FakeTensorMode():
         p = torch.nn.Parameter(torch.empty(E, 16, 32, device = "cuda"))
         out = cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
@@ -345,9 +345,7 @@ def test_not_cached_after_a_nested_step_returns():
         def step(self):
             pass
 
-    class Wrapper(
-        torch.optim.Optimizer
-    ):  # e.g. a lookahead style wrapper stepping its base optimizer
+    class Wrapper(torch.optim.Optimizer):
         def __init__(self, params):
             super().__init__(params, {})
             self.inner = Inner(params)
@@ -355,7 +353,7 @@ def test_not_cached_after_a_nested_step_returns():
         def step(self):
             self.inner.step()
             cache.cached_weight_amax(p, amax)
-            p.data.mul_(2)  # no version bump on p
+            p.data.mul_(2)
             seen.append(cache.cached_weight_amax(p, amax))
 
     Wrapper([p]).step()
@@ -363,7 +361,32 @@ def test_not_cached_after_a_nested_step_returns():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph replay needs a GPU")
+@torch.no_grad()
+def test_hooks_first_installed_inside_a_step(monkeypatch):
+    for handle in cache._HOOK:
+        handle.remove()
+    cache._HOOK.clear()  # the handles installed below stay with the cache after the test
+    monkeypatch.setattr(cache, "_STEPPING", [0])
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    seen = []
+
+    class Wrapper(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            cache.cached_weight_amax(p, amax)
+            p.data.mul_(2)
+            seen.append(cache.cached_weight_amax(p, amax))
+
+    Wrapper([p]).step()
+    assert torch.equal(seen[0], amax(p))
+    assert cache._STEPPING[0] == 0
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
     reason = "torch without CUDA graph replay hooks",
@@ -440,21 +463,35 @@ def test_declined_modes_and_distinct_amax_fns():
 
 @torch.no_grad()
 def test_not_cached_with_a_process_group(monkeypatch):
-    # FSDP2 regathers into the same storage under a preserved version counter: no cache with any process group.
+    # FSDP2 regathers into the same storage and preserves the version counter.
     monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
     cache.cached_weight_amax(p, fused.nvfp4_expert_amax)
     assert cache.nvfp4_amax_cache_stats()["entries"] == 0
 
 
-def test_fullgraph_compiled_optimizer_step_still_invalidates():
+def test_fullgraph_compiled_optimizer_step_still_invalidates(monkeypatch):
+    import collections
+
     import torch._dynamo.utils as dynamo_utils
+    import torch.optim.optimizer as optim_mod
 
     torch._dynamo.reset()
     amax = fused.nvfp4_expert_amax
     p = torch.nn.Parameter(torch.randn(E, 16, 32))
     with torch.no_grad():
         cache.cached_weight_amax(p, amax)  # installs the global step hooks
+    # Keep only this cache's step hooks: other step counters recompile every step on torch < 2.11.
+    own = {
+        "_global_optimizer_pre_hooks": cache._on_optimizer_step_pre,
+        "_global_optimizer_post_hooks": cache._on_optimizer_step,
+    }
+    for name, hook in own.items():
+        kept = collections.OrderedDict(
+            (k, h) for k, h in getattr(optim_mod, name).items() if h is hook
+        )
+        assert len(kept) == 1, (name, kept)
+        monkeypatch.setattr(optim_mod, name, kept)
 
     class Plain(torch.optim.Optimizer):
         def __init__(self, params):
@@ -496,7 +533,7 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
     from packaging.version import Version
 
     if Version(torchao.__version__.split("+")[0]) < Version("0.18.0"):
-        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert, eager only
+        stacked = qes._qdq_2d_or_3d(w, qz)
         assert stacked.shape == w.shape
         return
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
@@ -508,3 +545,41 @@ def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
     ep = torch.export.export(Qdq(), (w,), dynamic_shapes = {"x": {0: dim}})
     w2 = torch.cat([w, w.flip(0)])
     assert torch.equal(ep.module()(w2), qes._qdq_2d_or_3d(w2, qz))
+
+
+@pytest.mark.parametrize("use_per_tensor_scale", [True, False])
+def test_torchao_fallback_stack_compiles_per_expert(monkeypatch, use_per_tensor_scale):
+    from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor
+    from torchao.prototype.qat import NVFP4FakeQuantizeConfig
+
+    real = NVFP4Tensor.to_nvfp4
+
+    def old_to_nvfp4(data_hp, *args, **kwargs):
+        if data_hp.dim() != 2:
+            raise ValueError("torchao < 0.18 takes a 2-D tensor here")
+        return real(data_hp, *args, **kwargs)
+
+    monkeypatch.setattr(NVFP4Tensor, "to_nvfp4", staticmethod(old_to_nvfp4))
+    monkeypatch.setattr(qes, "_torchao_rejects_3d_scale", lambda: True)
+    monkeypatch.setattr(fused, "nvfp4_fake_quantize_fused", lambda *a, **k: None)
+    monkeypatch.setattr(fused, "to_nvfp4_fused", lambda *a, **k: None)
+    qz = NVFP4FakeQuantizeConfig(use_per_tensor_scale = use_per_tensor_scale)
+    torch.manual_seed(0)
+    stack = (
+        torch.randn(E, 64, 32) * torch.tensor([0.01, 1, 10, 100]).view(E, 1, 1)
+    ).requires_grad_()
+    want = qes.fake_quantize_expert_stack(stack, qz, transposed = True)
+    assert torch.equal(want, qes.fake_quantize_expert_stack_per_expert(stack, qz, transposed = True))
+    for options in ({"fullgraph": True}, {"fullgraph": True, "dynamic": True}):
+        torch._dynamo.reset()
+        fn = torch.compile(
+            lambda w: qes.fake_quantize_expert_stack(w, qz, transposed = True),
+            backend = "aot_eager",
+            **options,
+        )
+        got = fn(stack)
+        assert torch.equal(got, want), options
+        g = torch.randn_like(got)
+        (grad,) = torch.autograd.grad(got, stack, g)
+        assert torch.equal(grad, g)
+    torch._dynamo.reset()

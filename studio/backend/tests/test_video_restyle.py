@@ -119,6 +119,83 @@ def test_frames_from_images_sorted_and_filtered():
     assert [f.getpixel((0, 0)) for f in frames] == [(255, 0, 0), (0, 0, 255)]
 
 
+@pytest.mark.parametrize("ink", [0, 255])
+def test_folder_canny_uses_visible_silhouette(monkeypatch, ink):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items, visible = [], []
+    for i in range(vr.MIN_FRAMES):
+        box = (20 + i * 8, 20, 80 + i * 8, 90)
+        image = Image.new("RGBA", (208, 120), (ink, ink, ink, 0))
+        image.paste((ink, ink, ink, 255), box)
+        if i == 2:
+            image.paste((255 - ink,) * 3 + (0,), (150, 25, 180, 95))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+        expected = Image.new("L", image.size, 255 - ink)
+        expected.paste(ink, box)
+        visible.append(vr.fit_frame(expected))
+    frames = vr.frames_from_images(items)
+    assert vr.preview(frames) == vr.preview(visible)
+    assert vr.control_frames_b64(frames) == vr.control_frames_b64(visible)
+    monkeypatch.setenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "0")
+    assert not vr.control_frames(vr.frames_from_images(items[:1]))[0].any()
+
+
+def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        g = 124 + i * 2
+        image = Image.new("RGBA", (208, 120), (0, 0, 0, 0))
+        image.paste((g, g, g, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    assert {f.getpixel((0, 0)) for f in vr.frames_from_images(items)} == {(255, 255, 255)}
+
+
+def test_folder_fade_in_does_not_pick_the_backdrop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        image = Image.new("RGBA", (208, 120), (255, 255, 255, 0))
+        if i:  # Frame 0 is fully transparent; the white subject appears from frame 1.
+            image.paste((255, 255, 255, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    frames = vr.frames_from_images(items)
+    assert {f.getpixel((0, 0)) for f in frames} == {(0, 0, 0)}
+    assert [bool(c.any()) for c in vr.control_frames(frames)] == [False] + [True] * (
+        vr.MIN_FRAMES - 1
+    )
+
+
+def test_folder_scales_16bit_before_fit(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    gray = np.full((120, 208), 32, dtype = np.uint8)
+    gray[20:90, 30:80] = 220
+    buf = io.BytesIO()
+    Image.fromarray(gray.astype(np.uint16) * 257).save(buf, "PNG")
+    (frame,) = vr.frames_from_images([("frame.png", buf.getvalue())])
+    np.testing.assert_array_equal(frame, vr.fit_frame(Image.fromarray(gray)))
+
+
+def test_folder_orients_before_crop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    image = Image.new("RGB", (120, 208), "white")
+    image.paste("black", (20, 10, 90, 55))
+    exif = Image.Exif()
+    exif[274] = 6
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", exif = exif)
+    (frame,) = vr.frames_from_images([("frame.jpg", buf.getvalue())])
+    with Image.open(buf) as decoded:
+        expected = vr.fit_frame(decoded.transpose(Image.Transpose.ROTATE_270))
+    np.testing.assert_array_equal(frame, expected)
+
+
 def _clip(fps, count):
     import av
 
@@ -539,6 +616,7 @@ def test_availability_names_what_is_missing(weights, monkeypatch, tmp_path):
     monkeypatch.setattr("core.inference.sd_cpp_engine.find_sd_server_binary", lambda: str(plain))
     assert not vr.availability()["available"]
     (plain.parent / "libstable-diffusion.so").write_bytes(b"..." + vr._COSMOS3_MARKER + b" %d/%d")
+    monkeypatch.setattr(vr, "engine_problem", lambda binary: None, raising = False)
     ready = vr.availability()
     assert ready["available"] is True and ready["reason"] is None and ready["missing"] == []
     assert not vr.availability({})["available"]
@@ -1316,3 +1394,24 @@ def test_upload_is_received_before_the_gpu_is_reserved(weights, monkeypatch):
     assert res.status_code == 400
     assert held_while_reading == [False]
     runner.release(runner.reserve())
+
+
+@pytest.mark.parametrize("cap, tries", [("6.00", 2), (None, 1)])
+def test_a_clip_refused_beside_other_programs_runs_without_the_limit(
+    weights, monkeypatch, cap, tries
+):
+    from test_sd_cpp_backend import _VRAM_REFUSAL
+
+    monkeypatch.setattr(vr, "server_args", lambda binary: [])
+    monkeypatch.setattr(
+        "core.inference.video_minimax_h3.transcode_video_to_mp4", lambda path, fps: b"MP4"
+    )
+    refused, second = _FakeServer(b"AVI", fail = RuntimeError(_VRAM_REFUSAL)), _FakeServer(b"AVI")
+    refused.room_cap = cap
+    servers = [refused, second]
+    runner = vr.RestyleRunner(server_factory = lambda _model: servers.pop(0))
+    runner.run(runner.start(prompt = "red car", frames = _frames(7), seed = 3))
+    assert runner.progress()["phase"] == ("done" if tries == 2 else "error")
+    assert refused.limit_to_room is True and refused.started + second.started == tries
+    if tries == 2:
+        assert second.limit_to_room is False

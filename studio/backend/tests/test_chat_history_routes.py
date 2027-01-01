@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import asyncio
 import inspect
 import os
@@ -41,11 +42,19 @@ def test_async_delete_handlers_dispatch_sqlite_to_the_threadpool():
         for route in chat_history.router.routes
         if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
     )
-    assert coroutine_handlers == ["clear_history", "delete_project", "delete_threads"]
+    assert coroutine_handlers == [
+        "clear_history",
+        "delete_project",
+        "delete_threads",
+        "get_memory_context",
+        "search_messages",
+    ]
     for handler in (
         chat_history.clear_history,
         chat_history.delete_project,
         chat_history.delete_threads,
+        chat_history.get_memory_context,
+        chat_history.search_messages,
     ):
         assert "run_in_threadpool" in inspect.getsource(handler)
 
@@ -221,7 +230,7 @@ def test_save_thread_message_does_not_mask_an_unrelated_integrity_error(monkeypa
 
 
 def test_save_thread_distinguishes_a_tombstone_from_an_unknown_id(monkeypatch):
-    def reject_deleted_thread(_thread):
+    def reject_deleted_thread(_thread, **_kwargs):
         raise chat_history.ChatThreadDeletedError("thread-1")
 
     monkeypatch.setattr(chat_history, "upsert_chat_thread", reject_deleted_thread)
@@ -400,9 +409,7 @@ def test_chat_settings_payload_accepts_fast_mode_presets():
 
 
 def test_chat_settings_payload_carries_per_model_params():
-    """The payload is extra="forbid", so per-model memory only reaches the DB if the
-    schema names both keys. A patch also has to survive exclude_unset with just the
-    one model it touched, since that is what keeps other models' settings intact."""
+    """The payload is extra="forbid", so the schema must name both keys."""
     payload = chat_history.ChatSettingsPayload.model_validate(
         {
             "rememberParamsPerModel": True,
@@ -959,6 +966,48 @@ def test_fork_thread_warns_when_parent_had_container(monkeypatch):
     assert "fresh" in response.containerSnapshotWarning.lower()
 
 
+@pytest.mark.parametrize(
+    "project_id, parent_wrote_a_file, warns",
+    [(None, False, False), (None, True, True), ("p1", True, False)],
+)
+def test_fork_thread_warns_when_the_parent_sandbox_holds_files(
+    project_id, parent_wrote_a_file, warns
+):
+    from pathlib import Path
+
+    from core.inference import tools
+    from storage import studio_db
+
+    if project_id:
+        # The fork keeps the project, so it reaches the same files.
+        studio_db.upsert_chat_project(
+            {"id": project_id, "name": "P", "createdAt": 1, "updatedAt": 1}
+        )
+    studio_db.upsert_chat_thread(
+        {
+            "id": "src",
+            "title": "T",
+            "modelType": "base",
+            "modelId": "local",
+            "createdAt": 1,
+            "projectId": project_id,
+        }
+    )
+    studio_db.upsert_chat_message(_message("m1", "src").model_dump())
+    workdir = Path(tools.get_sandbox_workdir("src"))
+    if parent_wrote_a_file:
+        (workdir / "cleaned.csv").write_text("a,b\n")
+    response = chat_history.fork_thread(
+        thread_id = "src",
+        payload = chat_history.ChatForkRequest(messageId = "m1", newThreadId = "new", createdAt = 2),
+        current_subject = "test-user",
+    )
+    if warns:
+        assert "fresh" in response.containerSnapshotWarning.lower()
+    else:
+        assert response.containerSnapshotWarning is None
+
+
 def test_get_fork_count(monkeypatch):
     monkeypatch.setattr(chat_history, "count_forks_for_message", lambda _t, _m: 3)
     response = chat_history.get_fork_count(
@@ -1323,8 +1372,6 @@ def test_a_replay_finishes_a_reap_the_original_clear_died_before_running(monkeyp
 
 
 def test_a_plain_replay_with_nothing_outstanding_still_reaps_nothing(monkeypatch, tmp_path):
-    """The ordinary retry. The first attempt completed its reap, so the replay must stay out
-    of the global registry entirely -- that is what the replay branch is for."""
     from core.inference import search_images
     from storage import studio_db
 
@@ -1404,8 +1451,7 @@ def test_the_two_conflicts_are_distinguishable_on_the_wire(monkeypatch, error, k
 
 
 def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
-    # json.loads accepts a bare NaN so it reaches validation; echoing it back would hit Starlette's
-    # allow_nan = False and turn a refused request into a 500.
+    # Echoing a NaN back would hit Starlette's allow_nan=False and 500.
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -1422,6 +1468,137 @@ def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
 
     assert response.status_code == 400
     assert "NaN" not in response.text
+
+
+_HALF, _SHOWN = "cut \ud83d", "cut \ufffd"
+
+
+@pytest.fixture
+def half_client(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[chat_history.get_current_subject] = lambda: "admin"
+    client = TestClient(app)
+
+    def send(
+        method,
+        path,
+        body = None,
+    ):
+        # json.dumps escapes the half, as JSON.stringify does in a browser.
+        answer = client.request(
+            method,
+            f"/api/chat{path}",
+            content = None if body is None else json.dumps(body),
+            headers = {"Content-Type": "application/json"},
+        )
+        assert answer.status_code == 200, (method, path, answer.text)
+        return answer.json()
+
+    thread = {"id": "t", "title": _HALF, "modelType": "base", "createdAt": 1}
+    assert send("POST", "/threads", thread)["title"] == _SHOWN
+    return send
+
+
+def _half_message(name, text = _HALF):
+    call = {"type": "tool-call", "toolCallId": "1", "toolName": "x", "args": {"a": text}}
+    return {
+        "id": name,
+        "threadId": "t",
+        "role": "assistant",
+        "content": [
+            {"type": "reasoning", "text": text},
+            {**call, "argsText": text, "result": text},
+            {"type": "source", "title": text, "url": "http://localhost"},
+            {"type": "text", "text": text},
+        ],
+        "attachments": [{"id": "f", "name": text, "content": [{"type": "text", "text": text}]}],
+        "metadata": {"custom": {"note": text}},
+        "createdAt": 2,
+    }
+
+
+def _without_file_fields(message):
+    return {key: message[key] for key in ("content", "metadata")}
+
+
+def test_half_an_emoji_does_not_block_a_chat_or_the_export(half_client):
+    whole = _half_message("whole", "\U0001f600 a \U0001f600")
+    saved = half_client("PUT", "/threads/t/messages", {"messages": [_half_message("a"), whole]})
+    one = half_client("PUT", "/threads/t/messages/b", _half_message("b"))
+    shown = _without_file_fields(_half_message("", _SHOWN))
+    changed = {"known": {}, "pageBytes": 100_000}
+    for answer in (
+        {"messages": [*saved["messages"], one]},
+        half_client("GET", "/threads/t/messages"),
+        half_client("POST", "/threads/t/messages:changed", changed),
+        {
+            "messages": half_client("POST", "/messages:batch", {"threadIds": ["t"]})[
+                "messagesByThreadId"
+            ]["t"]
+        },
+        half_client("GET", "/export"),
+    ):
+        got = {m["id"]: _without_file_fields(m) for m in answer["messages"]}
+        assert got == {"a": shown, "b": shown, "whole": _without_file_fields(whole)}
+    assert half_client("GET", "/threads/t/messages/a")["attachments"][0]["name"] == _SHOWN
+    assert half_client("GET", "/attachments")["attachments"]
+    found = half_client("POST", "/messages:search", {"terms": ["cut"]})["matches"]
+    assert found[0]["otherThreadIds"] == ["t"]
+    fork = {"messageId": "b", "newThreadId": "t2", "createdAt": 9}
+    assert (
+        half_client("POST", "/threads/t/fork", fork)["messages"][-1]["content"] == shown["content"]
+    )
+
+
+def test_an_old_database_with_half_an_emoji_opens_again(half_client):
+    from storage import studio_db
+
+    half_client("PUT", "/threads/t/messages/a", _half_message("a", "whole"))
+    conn = sqlite3.connect(studio_db.studio_db_path())
+    old = _half_message("a")
+    conn.execute(
+        "UPDATE chat_messages SET content_json=?, metadata_json=?, attachments_json=?",
+        [json.dumps(old[key]) for key in ("content", "metadata", "attachments")],
+    )
+    conn.commit()
+    conn.close()
+    shown = _without_file_fields(_half_message("", _SHOWN))
+    for path in ("/threads/t/messages", "/export"):
+        assert _without_file_fields(half_client("GET", path)["messages"][0]) == shown
+    # A page that kept the cut text can still save it.
+    assert half_client("PUT", "/threads/t/messages/a", old)["content"] == shown["content"]
+
+
+def test_half_an_emoji_in_titles_projects_and_settings_is_stored(half_client):
+    assert half_client("PATCH", "/threads/t", {"title": f"{_HALF}!"})["title"] == f"{_SHOWN}!"
+    project = {"id": "p", "name": _HALF, "instructions": _HALF, "createdAt": 1, "updatedAt": 1}
+    half_client("POST", "/projects", project)
+    assert half_client("GET", "/projects/p/instructions")["text"] == _SHOWN
+    presets = [{"name": _HALF, "params": {"systemPrompt": _HALF}}]
+    answer = half_client("PUT", "/settings", {"customPresets": presets})
+    assert answer == half_client("GET", "/settings")
+    assert answer["settings"]["customPresets"][0]["params"]["systemPrompt"] == _SHOWN
+
+
+def test_the_studio_database_replaces_half_an_emoji_in_any_text():
+    from storage import studio_db
+    conn = studio_db.get_connection()
+    try:
+        conn.execute("CREATE TEMP TABLE half (a TEXT, b INTEGER)")
+        conn.execute("INSERT INTO half VALUES (?, ?)", (_HALF, 1))
+        conn.execute("INSERT INTO half VALUES (:source, :b)", {"source": _HALF, "b": 2})
+        conn.executemany(
+            "INSERT INTO half VALUES (?, ?)", iter([("whole \U0001f600", 3), (_HALF, 4)])
+        )
+        rows = [tuple(row) for row in conn.execute("SELECT a, b FROM half ORDER BY b")]
+        assert rows == [(_SHOWN, 1), (_SHOWN, 2), ("whole \U0001f600", 3), (_SHOWN, 4)]
+    finally:
+        conn.close()
 
 
 def test_fork_route_numbers_the_title_and_reports_the_boundary(tmp_path, monkeypatch):
@@ -1536,3 +1713,255 @@ def test_revision_route_reads_repeated_thread_ids(monkeypatch):
 
     too_many = "&".join(f"threadId=t{i}" for i in range(chat_history._REVISION_THREADS_MAX + 1))
     assert client.get(f"/api/chat/revision?{too_many}").status_code == 400
+
+
+def _reclaim_setup(
+    tmp_path,
+    monkeypatch,
+    *,
+    older_build = False,
+):
+    from storage import studio_db
+    from utils.paths import studio_db_path
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+
+    async def remove_sandboxes(_thread_ids, _delete_files):
+        return 0, []
+
+    monkeypatch.setattr(chat_history, "_remove_sandboxes", remove_sandboxes)
+    monkeypatch.setattr(chat_history, "_remove_thread_rag_data", lambda _ids, cutoff = None: None)
+    path = studio_db_path()
+    if older_build:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        conn = sqlite3.connect(path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+    return studio_db, path
+
+
+def _save_big_chat(studio_db, thread_id: str, megabytes: int) -> None:
+    studio_db.upsert_chat_thread(_clear_thread_row(thread_id))
+    for index in range(megabytes):
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{thread_id}-{index}",
+                "threadId": thread_id,
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "x" * 1_000_000}],
+                "createdAt": 1_700_000_000_000 + index,
+            }
+        )
+
+
+def _disk_bytes(path) -> int:
+    wal = path.with_name(path.name + "-wal")
+    return path.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+
+
+def _pragma(path, name: str):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(f"PRAGMA {name}").fetchone()[0]
+    finally:
+        conn.close()
+
+
+_REQUEST = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+
+
+def test_deleting_a_chat_gives_its_disk_space_back(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    studio_db.open_wal_keeper()
+    try:
+        _save_big_chat(studio_db, "big", 12)
+        _save_big_chat(studio_db, "kept", 2)
+        before = _disk_bytes(path)
+
+        asyncio.run(
+            chat_history.delete_threads(
+                chat_history.ChatDeleteRequest(ids = ["big"]), _REQUEST, current_subject = "test-user"
+            )
+        )
+
+        assert _disk_bytes(path) < before // 3
+        assert [message["id"] for message in studio_db.list_chat_messages("kept")] == [
+            "kept-0",
+            "kept-1",
+        ]
+        assert _pragma(path, "integrity_check") == "ok"
+        assert path.resolve() in studio_db._wal_keepers
+    finally:
+        studio_db.close_wal_keeper()
+
+
+def test_clearing_chats_shrinks_a_database_made_by_an_older_build(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    studio_db.upsert_app_settings({"theme": "dark"})
+    studio_db.upsert_chat_project(
+        {"id": "project-1", "name": "Kept", "createdAt": 1, "updatedAt": 1}
+    )
+    _save_big_chat(studio_db, "big", 12)
+    assert _pragma(path, "auto_vacuum") == 0
+    before = _disk_bytes(path)
+
+    asyncio.run(chat_history.clear_history(_REQUEST, current_subject = "test-user"))
+
+    assert _disk_bytes(path) < before // 3
+    assert studio_db.get_app_setting("theme") == "dark"
+    assert studio_db.get_chat_project("project-1")["name"] == "Kept"
+    assert _pragma(path, "integrity_check") == "ok"
+
+    _save_big_chat(studio_db, "again", 12)
+    refilled = _disk_bytes(path)
+    asyncio.run(
+        chat_history.delete_threads(
+            chat_history.ChatDeleteRequest(ids = ["again"]), _REQUEST, current_subject = "test-user"
+        )
+    )
+    assert _disk_bytes(path) < refilled // 3
+    assert _pragma(path, "integrity_check") == "ok"
+
+
+def test_reclaim_waits_for_a_later_delete_when_the_database_is_busy(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    _save_big_chat(studio_db, "big", 12)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        studio_db.reclaim_free_space()
+        assert path.stat().st_size == before
+    finally:
+        writer.rollback()
+        writer.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3
+
+
+def test_an_older_database_is_not_rewritten_when_the_disk_is_nearly_full(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "kept", 2)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    monkeypatch.setattr(
+        studio_db.shutil, "disk_usage", lambda _path: SimpleNamespace(free = 1_000_000)
+    )
+
+    studio_db.reclaim_free_space()
+
+    assert path.stat().st_size == before
+    assert len(studio_db.list_chat_messages("kept")) == 2
+
+
+_LIVE_WORK = {
+    "chat reply": """INSERT INTO chat_generation_runs (id, owner_subject, thread_id,
+        user_message_id, assistant_message_id, request_hash, request_json, worker_token, status,
+        created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0', 'live-0', 'h', '{}', 't',
+        'running', 1, 1)""",
+    "deep research": """INSERT INTO research_runs (id, owner_subject, thread_id, user_message_id,
+        status, config_json, created_at, updated_at) VALUES ('w', 'u', 'live', 'live-0',
+        'planning', '{}', 1, 1)""",
+    "scheduled task": """INSERT INTO scheduled_task_runs (id, task_id, source, status,
+        created_at) VALUES ('w', 'task', 'cron', 'running', 1)""",
+    "training": """INSERT INTO training_runs (id, model_name, dataset_name, config_json,
+        started_at) VALUES ('w', 'm', 'd', '{}', 'now')""",
+}
+
+
+@pytest.mark.parametrize("work", sorted(_LIVE_WORK))
+def test_an_older_database_is_not_rewritten_while_work_is_live(tmp_path, monkeypatch, work):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "live", 1)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    conn = sqlite3.connect(path)
+    conn.execute(_LIVE_WORK[work])
+    conn.commit()
+    conn.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size == before
+    assert _pragma(path, "auto_vacuum") == 0
+
+    table = _LIVE_WORK[work].split()[2]
+    conn = sqlite3.connect(path)
+    conn.execute(f"UPDATE {table} SET status = 'completed'")
+    conn.commit()
+    conn.close()
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3
+
+
+def test_project_instructions_follow_file_edits_and_fall_back_to_typed_text(tmp_path, monkeypatch):
+    from pathlib import Path
+    from core.scheduled_tasks import scheduler
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "weather",
+            name = "Weather",
+            instructions = "Typed {{project_name}}",
+            instructionsFile = "rules.md",
+            createdAt = 1,
+            updatedAt = 1,
+        ),
+        "owner",
+    )
+    path = Path(project.sandboxPath) / "rules.md"
+    task = {"projectId": project.id, "timezone": "UTC"}
+    for content, expected in (
+        (None, "Typed Weather"),
+        ("Forecast for {{$project_name}} on {{$date}}", "Forecast for Weather on 2026-12-06"),
+        ("New rules", "New rules"),
+    ):
+        if content:
+            path.write_text(content, encoding = "utf-8")
+        prompt = scheduler._run_instructions(task, 1_796_558_400_000)
+        assert f"<project_instructions>\n{expected}\n</project_instructions>" in prompt
+
+
+def test_project_memory_mode_is_set_at_create_and_changed_only_by_patch():
+    from storage import studio_db
+
+    created = chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "project_only", createdAt = 1, updatedAt = 1
+        ),
+        current_subject = "test-user",
+    )
+    assert created.memoryMode == "project_only"
+    # A resave or reimport keeps the chosen mode, even one that names another.
+    studio_db.upsert_chat_project(
+        {"id": "memory-mode", "name": "Renamed", "createdAt": 1, "updatedAt": 2}
+    )
+    chat_history.save_project(
+        chat_history.ChatProjectCreate(
+            id = "memory-mode", name = "M", memoryMode = "default", createdAt = 1, updatedAt = 3
+        ),
+        current_subject = "test-user",
+    )
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "project_only"
+    patched = chat_history.patch_project(
+        "memory-mode", chat_history.ChatProjectPatch(memoryMode = "off"), current_subject = "test-user"
+    )
+    assert patched.memoryMode == "off"
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "memory-mode",
+            chat_history.ChatProjectPatch(memoryMode = None),
+            current_subject = "test-user",
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(ValidationError):
+        chat_history.ChatProjectPatch(memoryMode = "personal")
+    assert studio_db.get_chat_project("memory-mode")["memoryMode"] == "off"

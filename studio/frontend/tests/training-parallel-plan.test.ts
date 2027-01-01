@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The GPUs section: contract parsing, the one-line summary, the override checks, and the rule that a
- * 0 or 1 GPU host (or a backend without the multi-GPU routes) sends nothing new. */
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -271,6 +268,28 @@ test("the plan request carries packing, which decides pipeline parallel", () => 
   assert.match(key, /s\.packing/);
 });
 
+test("the plan request carries the VRAM budgets, which keep Auto off expert parallel", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const request = hook.slice(
+    hook.indexOf("export function buildParallelPlanRequest"),
+    hook.indexOf("export function useParallelPlan"),
+  );
+  assert.match(request, /trainingGpuIndices\(getCachedSystemInfo\(\)\?\.gpu\)/);
+  assert.match(request, /offload_vram_gb,\s+offload_vram_gb_per_device,\s+\.\.\.fields/);
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(key, /s\.offloadVramGb,/);
+  assert.match(key, /s\.offloadVramGbPerDevice,/);
+});
+
 test("the plan request names a GGUF selection, so the backend sizes the GGUF", () => {
   const hook = readFileSync(
     new URL(
@@ -291,6 +310,22 @@ test("the plan request names a GGUF selection, so the backend sizes the GGUF", (
   );
   assert.match(key, /s\.modelFormat/);
   assert.match(key, /s\.modelLocalPath/);
+});
+
+test("the plan is asked again when the preference method or GRPO's vLLM switch changes", () => {
+  const hook = readFileSync(
+    new URL(
+      "../src/features/training/hooks/use-parallel-plan.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const key = hook.slice(
+    hook.indexOf("const planKey"),
+    hook.indexOf("const override"),
+  );
+  assert.match(hook, /request\.use_vllm = config\.grpo\.useVllm/);
+  assert.match(key, /s\.trainingMethod,\s+s\.preference\.method,\s+s\.grpo\.useVllm,/);
 });
 
 test("ticking every GPU again returns to 'all GPUs' (null)", () => {
@@ -381,8 +416,12 @@ test("a refused choice shows only the refusal, not the mode it resolved to", () 
   );
 });
 
-test("Auto offload becomes Off beside a layout that cannot block swap, a typed count is kept", async () => {
+test("Auto offload becomes Off beside a layout the install cannot stream layers under", async () => {
   const { offloadForLayout } = await import("../src/features/training/lib/parallel-plan.ts");
+  const withAxes = (offload_axes?: unknown) =>
+    normalizeParallelCapabilities({ ...capabilitiesBody(2), offload_axes });
+  const every = withAxes(["cp", "dp", "ep", "fsdp", "pp", "tp"]);
+  const ddpOnly = withAxes(["dp"]);
   for (const fields of [
     { parallel_mode: "fsdp2" as const },
     { parallel_mode: "tp" as const },
@@ -398,9 +437,20 @@ test("Auto offload becomes Off beside a layout that cannot block swap, a typed c
     { parallel_mode: "custom" as const, parallel_spec: "fsdp_size=2" },
     { parallel_mode: "custom" as const, parallel_spec: "dp_shard=2" },
   ]) {
-    assert.equal(offloadForLayout("auto", fields), 0, JSON.stringify(fields));
-    assert.equal(offloadForLayout(8, fields), 8, JSON.stringify(fields));
+    const where = JSON.stringify(fields);
+    assert.equal(offloadForLayout("auto", fields, every), "auto", where);
+    // DDP alone: an older Unsloth, and a backend or a page state that does not say.
+    for (const caps of [ddpOnly, withAxes(), null]) {
+      assert.equal(offloadForLayout("auto", fields, caps), 0, where);
+      assert.equal(offloadForLayout(8, fields, caps), 8, where);
+    }
   }
+  // unsloth_zoo too old for tensor parallel alone.
+  const noTp = withAxes(["cp", "dp", "ep", "fsdp", "pp"]);
+  assert.equal(offloadForLayout("auto", { parallel_mode: "tp" }, noTp), 0);
+  assert.equal(offloadForLayout("auto", { parallel_mode: "pp" }, noTp), "auto");
+  const mixed = { parallel_mode: "custom" as const, parallel_spec: "pp=2,tp=2" };
+  assert.equal(offloadForLayout("auto", mixed, noTp), 0);
   for (const fields of [
     {},
     { parallel_mode: "auto" as const },
@@ -411,6 +461,26 @@ test("Auto offload becomes Off beside a layout that cannot block swap, a typed c
     { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=0" },
     { parallel_mode: "custom" as const, parallel_spec: "dp=2,fsdp=off,tp_size=1" },
   ]) {
-    assert.equal(offloadForLayout("auto", fields), "auto", JSON.stringify(fields));
+    assert.equal(offloadForLayout("auto", fields, ddpOnly), "auto", JSON.stringify(fields));
   }
+});
+
+test("row-sharded embedding is sent only when opted in under FSDP2", () => {
+  const four = normalizeParallelCapabilities(capabilitiesBody(4));
+  const on = { enabled: true, gpuIds: null, spec: "", rowShardedEmbedding: true };
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "fsdp2" }, four), {
+    parallel_mode: "fsdp2",
+    fsdp2_row_sharded_embedding: true,
+  });
+  assert.deepEqual(parallelRequestFields({ ...on, mode: "ddp" }, four), {
+    parallel_mode: "ddp",
+  });
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", rowShardedEmbedding: false }, four),
+    { parallel_mode: "fsdp2" },
+  );
+  assert.deepEqual(
+    parallelRequestFields({ ...on, mode: "fsdp2", enabled: false }, four),
+    { parallel_mode: "auto" },
+  );
 });

@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import math
 import os
@@ -496,6 +486,22 @@ def test_config_from_the_gguf_metadata(fixture):
         ), key
 
 
+def test_planner_charges_the_joined_kv_b_at_the_load_dtype(fixture):
+    """kv_b_proj is joined from two Q8_0 tensors by an op that cannot run on packed bytes, so it loads dense."""
+    tmp, config, state, f32_path, quant_state, paths = fixture
+    from transformers import AutoConfig
+
+    with gp._extra_gguf_config_archs():
+        got = AutoConfig.from_pretrained(
+            os.path.dirname(paths[0]), gguf_file = os.path.basename(paths[0])
+        )
+    with gp._gguf_reader_types():
+        header, _ = gp._merged_header(paths[0])
+    names = gp._dequantized_tensor_names(gp._split_fused_gguf_tensors(header), got)
+    assert {"blk.2.attn_k_b.weight", "blk.2.attn_v_b.weight"} <= names
+    assert "blk.2.attn_q_a.weight" not in names and "blk.0.ffn_down.weight" not in names
+
+
 def test_absent_or_zero_swiglu_clamp_means_no_clamp():
     _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _glm5_next_config
@@ -667,11 +673,15 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
 
     from safetensors.torch import load_file, save_file
 
-    from unsloth.models.gguf_packed_archs import glm5_next_lora_gguf_adapter
-    from unsloth.save import _live_base_config_dir
+    from unsloth.save import (
+        _converter_base_config,
+        _live_base_config_dir,
+        _lora_gguf_split_kv_b_adapter,
+    )
 
     config = _config()
     base_dir = _live_base_config_dir(types.SimpleNamespace(config = config))
+    base_dir, _ = _converter_base_config(base_dir, base_dir)
     try:
         with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
             base = json.load(f)
@@ -708,7 +718,7 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     adapter.mkdir()
     save_file(weights, str(adapter / "adapter_model.safetensors"))
     (adapter / "adapter_config.json").write_text(json.dumps({"r": rank, "lora_alpha": 2 * rank}))
-    out = glm5_next_lora_gguf_adapter(str(adapter), config, str(tmp_path / "converted"))
+    out = _lora_gguf_split_kv_b_adapter(str(adapter), config, str(tmp_path / "converted"))
     got = load_file(os.path.join(out, "adapter_model.safetensors"))
     assert not any("kv_b_proj" in k or "forget_gate" in k for k in got)
     assert torch.equal(

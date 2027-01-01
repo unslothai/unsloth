@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hosted LTX-2 (2.0) DiT checkpoints (unsloth/LTX-2-FP8): only the 2.0 base seeds them, only fp8 resolves.
-Network-free and torch-free; metadata copied from the published safetensors headers."""
-
 from __future__ import annotations
 
 import logging
@@ -24,7 +21,7 @@ from core.inference.video_families import (
 BASE = "Lightricks/LTX-2"
 REPO = "unsloth/LTX-2-FP8"
 
-# unsloth_metadata of LTX-2-FP8.safetensors and LTX-2-INT8.safetensors (revision 35b7c2304c), verbatim.
+# unsloth_metadata of the LTX-2 FP8 and INT8 files at revision 35b7c2304c, verbatim.
 _FP8_META = {
     "base_model_id": "Lightricks/LTX-2",
     "family": "ltx-2",
@@ -83,7 +80,7 @@ def test_the_20_base_resolves_the_hosted_fp8_file(fam):
 
 
 def test_int8_is_not_wired(fam):
-    # LTX-2-INT8.safetensors predates the LTX-2 int8 excludes; the loader would refuse it.
+    # The INT8 file predates the LTX-2 int8 excludes, so the loader would refuse it.
     assert video_family_prequant_repo(fam, "int8", BASE) is None
     assert resolve_prequant_source(fam, "int8", base_repo = BASE) is None
 

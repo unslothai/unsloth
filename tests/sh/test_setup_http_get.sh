@@ -1,7 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# setup.sh fetch helpers: curl preferred, wget accepted (install.sh takes either).
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -51,7 +50,6 @@ EOF
     chmod +x "$_MOCK/$1"
 }
 
-# PATH holds only the shims, so an absent shim is genuinely absent.
 _run() {
     _have="$1"; _call="$2"
     rm -f "$_MOCK"/curl "$_MOCK"/wget "$_MOCK"/timeout "$_LOG"
@@ -82,7 +80,7 @@ assert_contains "curl bounds the whole transfer" "$(_argv)" "--max-time 5"
 
 assert_eq "wget used when curl is missing" "wget-body" "$(_run 'wget' _setup_http_get_timed)"
 assert_contains "wget sets the timeout" "$(_argv)" "--timeout=5"
-# wget retries 20 times by default, so without --tries=1 a stall takes minutes.
+# wget defaults to 20 tries, so without --tries=1 a stall takes minutes.
 assert_contains "wget limited to one attempt" "$(_argv)" "--tries=1"
 
 # wget's --timeout is per operation; the outer timeout matches curl's --max-time.

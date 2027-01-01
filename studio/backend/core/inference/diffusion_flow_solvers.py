@@ -7,6 +7,8 @@ from typing import Any
 
 FLOW_SOLVER_KINDS = ("unipc_2m", "dpmpp_2m")
 _INNER_ATTR = "_unsloth_flow_inner"
+# UniPCMultistepScheduler.set_timesteps' margin for use_flow_sigmas.
+_UNIPC_EPS = 1e-6
 
 
 def is_flow_euler(scheduler: Any) -> bool:
@@ -45,6 +47,11 @@ def _sync_inner(outer: Any) -> None:
     inner = getattr(outer, _INNER_ATTR)
     sigmas = outer.sigmas.detach().to("cpu", torch.float32)
     steps = int(sigmas.numel()) - 1
+    unipc = getattr(outer, "flow_solver", None) == "unipc_2m"
+    if unipc and abs(float(sigmas[0]) - 1.0) < _UNIPC_EPS:
+        # sigma 1 gives log(alpha = 0) = -inf in UniPC's solve (NaN on older torch); outer keeps sigma 1.
+        sigmas = sigmas.clone()
+        sigmas[0] = float(sigmas[0]) - _UNIPC_EPS
     inner.sigmas = sigmas
     # Solver needs only the step count; the outer timesteps drive the model.
     inner.timesteps = torch.arange(steps, dtype = torch.int64)

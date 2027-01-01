@@ -463,7 +463,9 @@ export function ExportRunPanel(props: ExportRunPanelProps) {
             icon={Alert02Icon}
             className="size-4 mt-0.5 shrink-0"
           />
-          <span>{run.error}</span>
+          <span className="min-w-0 flex-1 select-text whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {run.error}
+          </span>
         </div>
       )}
 
@@ -476,7 +478,9 @@ export function ExportRunPanel(props: ExportRunPanelProps) {
           </span>
         </div>
         <div className="flex justify-between">
-          <span>{isAdapter ? "Checkpoint" : "Model"}</span>
+          <span>
+            {(summary?.isAdapter ?? isAdapter) ? "Checkpoint" : "Model"}
+          </span>
           <span className="font-medium text-foreground">
             {summaryCheckpoint}
           </span>
@@ -719,7 +723,13 @@ function ExportDrafterNote({ drafter }: { drafter: ExportDrafterInfo }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span>
-        Includes trained drafter ({drafter.strategy === "mtp" ? "MTP" : "EAGLE-3"})
+        Includes trained drafter (
+        {drafter.strategy === "mtp"
+          ? "MTP"
+          : drafter.strategy === "dspark"
+            ? "DSpark"
+            : "EAGLE-3"}
+        )
       </span>
       {drafter.vllm_command ? (
         <code

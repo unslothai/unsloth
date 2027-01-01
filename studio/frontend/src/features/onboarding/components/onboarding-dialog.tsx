@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { triggerShortcut } from "@/features/settings/hooks/use-shortcut";
+import { LlamaCppImportDialog } from "@/features/settings/components/llamacpp-import-dialog";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { TOUR_OPEN_EVENT, isTourListening } from "@/features/tour";
 import { useT } from "@/i18n";
@@ -34,6 +35,7 @@ import {
   stepIndex,
 } from "../lib/pages";
 import { useOnboardingStore } from "../store";
+import { useChatImport } from "../use-chat-import";
 import { useDeviceSummary } from "../use-device-summary";
 import { LookStep } from "./look-steps";
 import { DoneStep, WelcomeStep } from "./onboarding-steps";
@@ -108,7 +110,6 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
   const device = useDeviceSummary();
   const [index, setIndex] = useState(0);
   const [direction, setDirection] = useState(1);
-  const [tour, setTour] = useState(false);
   const seen = useRef(new Set<OnboardingPageId>());
   const cardRef = useRef<HTMLDivElement>(null);
   const primaryRef = useRef<HTMLButtonElement>(null);
@@ -120,18 +121,25 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     void saveOnboarding([...seen.current], completed).catch(() => {});
   }, []);
 
+  // Recorded first: imported chats look like an existing user's, whose setup is skipped on a reload.
+  const chatImport = useChatImport(() => record("welcome"));
+
   const skipAll = useCallback(() => {
     void saveOnboarding([...ONBOARDING_PAGES], true).catch(() => {});
     armPlusMenuHint();
     close();
   }, [close]);
 
-  const finish = useCallback(() => {
+  const finish = useCallback((next: "chat" | "model" | "image" | "tour" = "chat") => {
     for (const p of pages) seen.current.add(p);
     record(page, true);
     close();
+    if (next === "image") {
+      void navigate({ to: "/images" });
+      return;
+    }
     void navigate({ to: "/chat" });
-    if (tour) {
+    if (next === "tour") {
       whenReady(() => {
         if (!isTourListening(CHAT_TOUR)) return false;
         window.dispatchEvent(
@@ -143,7 +151,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
       armPlusMenuHint();
       whenReady(() => triggerShortcut("openModelPicker"));
     }
-  }, [close, navigate, page, pages, record, tour]);
+  }, [close, navigate, page, pages, record]);
 
   // The exiting step stays clickable: one move per swap, or a double click skips a step.
   const swapping = useRef(false);
@@ -181,11 +189,16 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
 
   const renderStep = (id: OnboardingPageId) =>
     id === "welcome" ? (
-      <WelcomeStep onSubmit={next} />
+      <WelcomeStep onSubmit={next} chatImport={chatImport} />
     ) : id === "look" ? (
       <LookStep />
     ) : (
-      <DoneStep device={device} tour={tour} onTourChange={setTour} />
+      <DoneStep
+        device={device}
+        onTour={() => finish("tour")}
+        onPickModel={() => finish("model")}
+        onCreateImage={() => finish("image")}
+      />
     );
 
   const primaryLabel =
@@ -238,8 +251,13 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
           e.preventDefault();
           primaryRef.current?.focus();
         }}
-        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
+        className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden not-dark:bg-white p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
       >
+        <LlamaCppImportDialog
+          open={chatImport.guideOpen}
+          onOpenChange={chatImport.setGuideOpen}
+          onChooseFile={chatImport.chooseFile}
+        />
         <DialogTitle className="sr-only">
           {t("onboarding.dialogTitle")}
         </DialogTitle>
@@ -267,7 +285,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 py-12 [mask-image:linear-gradient(to_bottom,transparent,black_calc(2.5rem*var(--ui-space-scale,1)),black_calc(100%-2.5rem*var(--ui-space-scale,1)),transparent)] sm:px-14">
           {/* One grid cell for every step: the card keeps the tallest step's height. */}
-          <div className="mx-auto my-auto grid w-full max-w-[calc(33rem*var(--ui-space-scale,1))]">
+          <div className="mx-auto my-auto grid w-full grid-cols-1 max-w-[calc(33rem*var(--ui-space-scale,1))]">
           <AnimatePresence
             mode="wait"
             initial={false}
@@ -304,8 +322,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
               {renderStep(page)}
             </motion.div>
           </AnimatePresence>
-          {/* After the live step, so its ids win getElementById; inert keeps autofocus and readers off.
-              Own LayoutGroup id: a copy sharing the live step's layoutIds would take over its animations. */}
+          {/* Keep after the live step so its ids win getElementById; inert, and its own LayoutGroup id protects animations. */}
           <LayoutGroup id="onboarding-sizer">
             {pages.map((id) => (
               <div
@@ -352,7 +369,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
             variant="primary"
             className={cn(
               PILL,
-              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6",
+              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6 max-sm:min-w-0 max-sm:pr-4 max-sm:pl-5",
             )}
             onClick={next}
           >

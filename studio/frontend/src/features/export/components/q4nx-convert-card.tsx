@@ -36,6 +36,7 @@ import {
 } from "@/features/model-picker";
 import { NPU_TAG_TEXT, useNpuCompat, useNpuStatus } from "@/features/npu";
 import { useDebouncedValue } from "@/hooks";
+import { translate } from "@/i18n";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
@@ -45,7 +46,7 @@ import {
   Download01Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
-import { modelInfo } from "@huggingface/hub";
+import { modelInfo } from "@/lib/hf-hub-client";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { convertGgufToQ4nx } from "../api/export-api";
@@ -286,8 +287,7 @@ export function Q4nxConvertCard({
     };
   }, [source]);
 
-  // The Hub's "Base" chip reads base_model from the card tags; a typed repo is looked up.
-  // The picked repo's search row, kept once a new query no longer returns it.
+  // Keeps the picked repo's row once a new query drops it.
   const [pickedHub, setPickedHub] = useState<HfModelResult | null>(null);
   const hubResult =
     hubResults.find((r) => r.id === repoId) ??
@@ -305,7 +305,7 @@ export function Q4nxConvertCard({
         label: r.id,
         listingKey: q4nxVariantLookup("hub", r.id, null).key,
         folder: null,
-        hint: fit.tag ? NPU_TAG_TEXT[fit.tag] : undefined,
+        hint: fit.tag ? translate(NPU_TAG_TEXT[fit.tag]) : undefined,
         architecture: r.ggufArchitecture,
         totalParams: r.totalParams ?? q4nxParamsFromName(r.id),
       }));

@@ -88,7 +88,7 @@ _GOOD_VERSIONS = {
     "piexif": "1.1.3",
     "platformdirs": "4.3.8",
     "toml": "0.10.2",
-    "pillow": "12.3.0",
+    "pillow": "13.0.0" if MFLUX_VERSION != "0.22.0" else "12.3.0",
 }
 
 
@@ -395,11 +395,14 @@ def test_missing_runtime_falls_back(monkeypatch, mlx, mflux, needle):
         ({"mflux": "0.17.0"}, f"mflux=={MFLUX_VERSION} (found 0.17.0)"),
         ({"mflux": "0.23.0"}, f"mflux=={MFLUX_VERSION} (found 0.23.0)"),
         ({"mflux": None}, f"mflux=={MFLUX_VERSION} (found none)"),
-        ({"mlx": "0.29.1"}, "mlx>=0.32.0,<0.33.0 (found 0.29.1)"),
-        ({"mlx": None}, "mlx>=0.32.0,<0.33.0 (found none)"),
+        ({"mlx": "0.29.1"}, "mlx>=0.32.0,<0.34.0 (found 0.29.1)"),
+        ({"mlx": None}, "mlx>=0.32.0,<0.34.0 (found none)"),
+        ({"mlx": "0.34.0"}, "mlx>=0.32.0,<0.34.0 (found 0.34.0)"),
         ({"toml": None}, "toml>=0.10.2,<1 (found none)"),
         ({"platformdirs": "5.0.0"}, "platformdirs>=4,<5 (found 5.0.0)"),
-        ({"pillow": "13.0.0"}, "pillow>=12.3.0,<13 (found 13.0.0)"),
+        ({"mflux": "0.22.0", "pillow": "13.0.0"}, "pillow>=12.3.0,<13 (found 13.0.0)"),
+        ({"mflux": "0.24.0", "pillow": "12.2.0"}, "pillow>=12.3.0,<14 (found 12.2.0)"),
+        ({"mflux": "0.24.0", "pillow": "14.0.0"}, "pillow>=12.3.0,<14 (found 14.0.0)"),
     ],
 )
 def test_an_incompatible_installed_runtime_falls_back(monkeypatch, versions, needle):
@@ -412,11 +415,18 @@ def test_an_incompatible_installed_runtime_falls_back(monkeypatch, versions, nee
     assert needle in (r.annotate_status({})["mlx_fallback_reason"] or "")
 
 
-@pytest.mark.parametrize("mflux", ["0.22.0", "0.24.0"])
-def test_either_supported_mflux_selects_mlx(monkeypatch, mflux):
+@pytest.mark.parametrize(
+    "mflux,mlx,pillow",
+    [
+        ("0.22.0", "0.32.5", "12.3.0"),
+        ("0.24.0", "0.33.0", "12.3.0"),
+        ("0.24.0", "0.33.0", "13.0.0"),
+    ],
+)
+def test_either_supported_mflux_selects_mlx(monkeypatch, mflux, mlx, pillow):
     _host(monkeypatch)
     _device(monkeypatch, "mps")
-    _runtime(monkeypatch, versions = {"mflux": mflux})
+    _runtime(monkeypatch, versions = {"mflux": mflux, "mlx": mlx, "pillow": pillow})
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "1")
     assert _predict() == _select() == ENGINE_MLX
 
@@ -580,8 +590,20 @@ def test_runtime_requirements_match_the_installer():
     expected = newest if sys.version_info >= (3, 11) else py310
     assert expected == f"mflux=={MFLUX_VERSION}"
     assert {newest, py310} == {f"mflux=={v}" for v in MFLUX_COMPATIBLE_VERSIONS}
-    deps = set(ast.literal_eval(literals["_MLX_DIFFUSION_DEPS"]))
-    assert deps == {s for s in r._MLX_RUNTIME_REQUIREMENTS if not s.startswith("mlx")}
+    from packaging.requirements import Requirement
+
+    light = {s for s in r._MLX_RUNTIME_REQUIREMENTS if not s.startswith(("mlx", "pillow"))}
+    entries = literals["_MLX_DIFFUSION_DEPS"].elts
+    assert {ast.literal_eval(e) for e in entries if isinstance(e, ast.Constant)} == light
+    pillow, pillow_py310 = (
+        ast.literal_eval(literals[name]) for name in ("_MLX_PILLOW_SPEC", "_MLX_PILLOW_PY310_SPEC")
+    )
+    assert pillow_py310 == r._MFLUX_022_REQUIREMENT
+    (accepted,) = [s for s in r._MLX_RUNTIME_REQUIREMENTS if s.startswith("pillow")]
+    for version in ("13.0.0", "13.9.9"):
+        assert Requirement(pillow).specifier.contains(version)
+        assert Requirement(accepted).specifier.contains(version)
+    assert not Requirement(pillow).specifier.contains("12.3.0")
 
 
 def test_auto_switch_planner_judges_mlx_with_the_picks_gguf(monkeypatch):

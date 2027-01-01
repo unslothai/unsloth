@@ -24,13 +24,11 @@ export interface EngineStatus {
   restored?: boolean;
   can_rollback: boolean;
   unsupported_reason: string | null;
-  /** Load precisions this host's build of the engine supports; absent from older backends. */
+  requires_full_install?: boolean;
   precisions?: string[];
   /** KV cache dtypes this host's build supports; absent from older backends, which offer auto and fp8. */
   kv_cache_dtypes?: string[];
-  /** "rocm": the engine runs on an AMD GPU. */
   platform?: "cuda" | "rocm" | "metal";
-  /** "wsl": on Windows the engine runs inside Studio's own WSL2 distro. */
   host?: "local" | "wsl";
   wsl?: { state: string | null; distro: string | null };
   download_bytes?: number | null;
@@ -40,7 +38,7 @@ export interface EngineStatus {
     message: string;
     activity?: string;
     log?: string[];
-    /** Epoch seconds the last attempt ended; null while one runs, absent from older backends. */
+    /** Epoch seconds; null while running, absent on older backends. */
     finished_at?: number | null;
   };
 }
@@ -61,13 +59,12 @@ export function enginesForModel(
   return engines.filter((engine) => engineLoadsModel(engine, model));
 }
 
-/** The backend says this host can run vLLM, installed or not. */
 export function vllmHostSupported(engines: readonly EngineStatus[]): boolean {
   const vllm = engines.find((engine) => engine.engine === "vllm");
   return vllm !== undefined && vllm.unsupported_reason === null;
 }
 
-/** A retained precision the newly picked engine cannot load would fail only after unloading. */
+/** Unsupported precision fails only after unloading. */
 export function precisionAfterEngineSwitch<P extends string>(
   precision: P,
   engine: EngineStatus | undefined,
@@ -109,7 +106,7 @@ export function wslNoticeKey(
   return "managedEngines.wslSetup";
 }
 
-/** SGLang 0.5.18 dropped --torchao-config, its only load-time INT8 / 4-bit conversion. */
+/** SGLang 0.5.18 dropped --torchao-config, its only load-time INT8/4-bit conversion. */
 export function convertsToInteger(engine: EngineStatus | undefined): boolean {
   if (engine?.engine !== "sglang") return true;
   const parts = (engine.installed_version ?? engine.version)

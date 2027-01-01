@@ -261,11 +261,11 @@ def _case_compose(
         losses.append(float(loss))
     moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
     if arch in MOE_ARCHS:
-        # Turned on after the split (TRL >= 1.x does): refused, as pp does not carry it on a dp x pp mesh.
-        inner = pp.ctx.uncarried_moe
-        inner.config.output_router_logits, inner.router_aux_loss_coef = True, 0.01
-        moe["refused"] = _raised(lambda: ppn._refuse_uncarried_router_aux(pp.ctx, {}))
-        inner.config.output_router_logits, inner.router_aux_loss_coef = False, 0.0
+        owner = pp.ctx.moe.owner
+        owner.config.output_router_logits, owner.router_aux_loss_coef = True, 0.01
+        on = float(pp.eval_loss(ids[mine], labels[mine]))
+        owner.config.output_router_logits, owner.router_aux_loss_coef = False, 0.0
+        moe["with_router_loss"] = on - float(pp.eval_loss(ids[mine], labels[mine]))
     pp.save_adapter(os.path.join(tmp, "pp"))
     dist.barrier()
     placements = {
@@ -410,12 +410,74 @@ def _case_fp16_replicas(rank, world, tmp):
     return {"last": pp.is_last, "grads": grads, "expected": expected, "pending": pending}
 
 
+def _case_eval_mid_accumulation(
+    rank,
+    world,
+    tmp,
+    evaluate = True,
+):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    native = _native()
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "dp"))
+    model = build(LLAMA)
+    ids, labels = global_batch(model, 8)
+    eval_ids, eval_labels = global_batch(model, 8, seq = 6, seed = 2)
+    dp_rank = mesh["dp"].get_local_rank()
+    rows = slice(4 * dp_rank, 4 * dp_rank + 4)
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    native.shard_model(
+        model, native.FSDP2Config(device = "cpu", param_dtype = torch.float32, mesh = mesh["dp"])
+    )
+    params = [p for p in pp.parameters() if p.requires_grad]
+
+    def grads():
+        return [None if p.grad is None else tpn._local(p.grad).detach().clone() for p in params]
+
+    pp.step(ids[rows], labels[rows])
+    once = grads()
+    if evaluate:
+        pp.eval_loss(eval_ids[rows], eval_labels[rows])
+    kept = grads()
+    pp.step(ids[rows], labels[rows])
+    return {"once": once, "kept": kept, "twice": grads()}
+
+
+def _case_one_rank_cannot_select(rank, world, tmp):
+    import peft
+    from torch.distributed.device_mesh import init_device_mesh
+
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "tp"))
+    model = build(*ALL_ARCHS["llama"])
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    first, again = os.path.join(tmp, "first"), os.path.join(tmp, "again")
+    pp.save_adapter(first)
+    select = peft.get_peft_model_state_dict
+
+    def broken(*args, **kwargs):
+        raise MemoryError("no room")
+
+    if rank == 3:
+        peft.get_peft_model_state_dict = broken
+    refused = _raised(lambda: pp.save_adapter(os.path.join(tmp, "failed")))
+    peft.get_peft_model_state_dict = select
+    pp.save_adapter(again)
+    torch.distributed.barrier()
+    files = [
+        open(os.path.join(d, "adapter_model.safetensors"), "rb").read() for d in (first, again)
+    ]
+    return refused is not None, files[0] == files[1]
+
+
 CASES = {
+    "one_rank_cannot_select": _case_one_rank_cannot_select,
     "compose": _case_compose,
     "scaler": _case_scaler,
     "order": _case_order_refusals,
     "pp_tp_mesh": _case_pp_tp_mesh_refusal,
     "fp16_replicas": _case_fp16_replicas,
+    "eval_mid_accumulation": _case_eval_mid_accumulation,
 }
 
 
@@ -597,15 +659,13 @@ def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
 
 
 def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
-    """A carried MoE family (Qwen3-MoE) with its router aux loss off used to be refused under pp x dp (the stage kept
-    its aux carry context). Split for pp x dp it now carries nothing, trains like one process, and refuses once the
-    aux loss is turned on after the split."""
+    """Split for pp x dp with the router loss off, and turned on later: the stages carry it."""
     dims = {"pp": 2, "dp": 2}
     results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
     _check(results, dims)
     for rank, res in enumerate(results):
-        assert res["moe"]["ctx_moe"] is False and res["moe"]["guarded"] is True, (rank, res["moe"])
-        assert "pp-only mesh" in (res["moe"]["refused"] or ""), (rank, res["moe"])
+        assert res["moe"]["ctx_moe"] is True and res["moe"]["guarded"] is False, (rank, res["moe"])
+        assert res["moe"]["with_router_loss"] > 1e-3, (rank, res["moe"])
 
 
 def test_pp2_x_fsdp2_dp2_1f1b_sharded_layout_matches_one_process():
@@ -634,6 +694,10 @@ def test_pp2_x_size_one_dp_or_tp_matches_one_process(other):
     _check(_spawn("compose", world = 2, arch = "llama", dims = dims), dims)
 
 
+def test_pp2_x_tp2_a_rank_that_cannot_save_stops_every_rank():
+    assert _spawn("one_rank_cannot_select", 4) == [(True, True)] * 4
+
+
 def test_pp2_x_dp2_x_tp2_matches_one_process():
     dims = {"pp": 2, "dp": 2, "tp": 2}
     _check(_spawn("compose", world = 8, arch = "llama", dims = dims), dims)
@@ -655,6 +719,18 @@ def test_pp2_x_fsdp2_dp2_consumes_fp16_replicated_gradients():
         for grad in res["grads"]:
             assert grad is not None, res
             torch.testing.assert_close(grad, res["expected"], rtol = 1e-2, atol = 1e-4)
+
+
+def test_pp2_x_fsdp2_dp2_eval_of_a_new_shape_keeps_accumulated_gradients():
+    for res in _spawn("eval_mid_accumulation"):
+        assert any(g is not None and g.norm() > 0 for g in res["once"]), res
+        for once, kept, twice in zip(res["once"], res["kept"], res["twice"]):
+            if once is None:
+                assert kept is None and twice is None
+                continue
+            assert kept is not None and twice is not None
+            torch.testing.assert_close(kept, once)
+            torch.testing.assert_close(twice, 2 * once, rtol = 1e-4, atol = 1e-6)
 
 
 def test_pp_composition_order_and_meshes_are_refused_before_any_change():

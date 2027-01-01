@@ -3,7 +3,9 @@
 
 "use client";
 
-import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { authFetch } from "@/features/auth";
+import { embedSandboxImages } from "@/components/assistant-ui/sandbox-html-images";
+import { loadSandboxFile, noteLaterVersion } from "@/components/assistant-ui/link-context-menu";
 import { saveSandboxFile } from "@/components/assistant-ui/sandbox-download";
 import type { SandboxFile } from "@/components/assistant-ui/sandbox-files";
 import {
@@ -141,9 +143,16 @@ function SandboxHtmlCard({
     // Synchronous in the click so the popup blocker allows the tab.
     void openInDefaultBrowser(async () => {
       const result = await opener.readText({ sessionId, file, maxBytes: EXTERNAL_PAGE_MAX_BYTES });
-      if (result.ok) return result.text;
+      if (result.ok) {
+        // The server checks its limit after adding its prelude; base64 is 4/3 of the image bytes.
+        const limit = EXTERNAL_PAGE_MAX_BYTES - 64 * 1024;
+        const room = Math.floor(((limit - new Blob([result.text]).size) * 3) / 4);
+        const html = await embedSandboxImages(result.text, { sessionId, file }, authFetch, { maxBytes: room, deadlineMs: 10_000, onLaterVersion: noteLaterVersion }).catch(() => result.text);
+        // Images past the limit must not stop a page that fits on its own from opening.
+        return new Blob([html]).size <= limit ? html : result.text;
+      }
       failure = result.reason;
-      throw new PageOpenError(failureMessage(result.reason, title, panelAvailable));
+      throw new PageOpenError(failureMessage(failure, title, panelAvailable));
     }).finally(() => settle(failure, true));
   };
 

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -12,7 +11,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
+import { type VoiceGender, genderIn } from "../records/voice-gender";
+import { GenderPick } from "../simple/gender-pick";
+import { DIALOG, LINK, SOFT, STRONG } from "../simple/look";
 import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import { Field } from "./field";
 import { LanguageSelect } from "./language-select";
@@ -21,6 +24,8 @@ export interface VoiceDetails {
   name: string;
   transcript: string;
   language: string;
+  description?: string;
+  gender?: VoiceGender | null;
 }
 
 export function SaveVoiceDialog({
@@ -38,41 +43,60 @@ export function SaveVoiceDialog({
   voiceId?: string;
   onSubmit: (details: VoiceDetails) => Promise<void>;
 }) {
+  const typed = useRef(false);
+  const keep = (event: Event) => {
+    if (typed.current) event.preventDefault();
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="corner-squircle dialog-soft-surface gap-5 sm:max-w-md">
-        {/* Content unmounts on close, so each open starts from its own values. */}
+      <DialogContent
+        onOpenAutoFocus={() => {
+          typed.current = false;
+        }}
+        onInput={() => {
+          typed.current = true;
+        }}
+        onInteractOutside={keep}
+        onEscapeKeyDown={keep}
+        className={cn(DIALOG, "sm:max-w-md")}
+      >
         <SaveVoiceForm
           mode={mode}
           initial={initial}
           voiceId={voiceId}
           onCancel={() => onOpenChange(false)}
-          onSubmit={async (details) => {
-            await onSubmit(details);
-            onOpenChange(false);
-          }}
+          onSubmit={onSubmit}
+          onSaved={() => onOpenChange(false)}
         />
       </DialogContent>
     </Dialog>
   );
 }
 
-function SaveVoiceForm({
+export function SaveVoiceForm<T>({
   mode,
   initial,
   voiceId,
+  bare = false,
   onCancel,
   onSubmit,
+  onSaved,
 }: {
   mode: "create" | "edit";
   initial: VoiceDetails;
   voiceId?: string;
+  bare?: boolean;
   onCancel: () => void;
-  onSubmit: (details: VoiceDetails) => Promise<void>;
+  onSubmit: (details: VoiceDetails) => Promise<T>;
+  onSaved: (result: T) => void;
 }) {
   const [name, setName] = useState(initial.name.slice(0, 80));
   const [transcript, setTranscript] = useState(initial.transcript);
   const [language, setLanguage] = useState(initial.language);
+  const [description, setDescription] = useState(initial.description ?? "");
+  const [gender, setGender] = useState(
+    initial.gender ?? genderIn(initial.description ?? ""),
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const clean = name.trim();
@@ -89,12 +113,19 @@ function SaveVoiceForm({
     ),
   );
 
-  const submit = async () => {
+  const submit = async (form: HTMLFormElement) => {
     if (!clean || taken || saving) return;
     setSaving(true);
     setError(null);
     try {
-      await onSubmit({ name: clean, transcript: transcript.trim(), language });
+      const result = await onSubmit({
+        name: clean,
+        transcript: transcript.trim(),
+        language,
+        description: description.trim(),
+        gender,
+      });
+      if (form.isConnected) onSaved(result);
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not save the voice.",
@@ -108,19 +139,21 @@ function SaveVoiceForm({
       className="grid gap-5"
       onSubmit={(event) => {
         event.preventDefault();
-        void submit();
+        void submit(event.currentTarget);
       }}
     >
-      <DialogHeader>
-        <DialogTitle className="text-ui-21">
-          {mode === "create" ? "Save voice" : "Edit voice"}
-        </DialogTitle>
-        <DialogDescription>
-          {mode === "create"
-            ? "Keep this reference to use again on Clone and Speak. Its first 30 seconds are saved."
-            : "Change how this voice is listed and what its clip says."}
-        </DialogDescription>
-      </DialogHeader>
+      {!bare && (
+        <DialogHeader>
+          <DialogTitle className="text-ui-21">
+            {mode === "create" ? "Keep this voice" : "Edit voice"}
+          </DialogTitle>
+          <DialogDescription>
+            {mode === "create"
+              ? "Give it a name and it can say anything, any time."
+              : "Change its name, how it sounds and what its recording says."}
+          </DialogDescription>
+        </DialogHeader>
+      )}
       <Field label="Name" htmlFor="save-voice-name">
         <Input
           id="save-voice-name"
@@ -133,43 +166,74 @@ function SaveVoiceForm({
           placeholder="Narrator"
         />
       </Field>
-      <Field
-        label="What's said in the clip"
-        htmlFor="save-voice-transcript"
-        hint="Optional. Saves transcribing the clip again next time."
-      >
-        <Textarea
-          id="save-voice-transcript"
-          value={transcript}
-          maxLength={4000}
-          onChange={(event) => setTranscript(event.target.value)}
-          className="min-h-20"
+      <Field label="The voice is" htmlFor="save-voice-gender">
+        <div id="save-voice-gender">
+          <GenderPick value={gender} onChange={setGender} />
+        </div>
+      </Field>
+      <Field label="How it sounds" htmlFor="save-voice-description">
+        <Input
+          id="save-voice-description"
+          value={description}
+          maxLength={160}
+          onChange={(event) => setDescription(event.target.value)}
+          placeholder="Gruff and kind"
         />
       </Field>
-      <LanguageSelect
-        id="save-voice-language"
-        label="Language"
-        value={language}
-        onChange={setLanguage}
-        emptyLabel="Not set"
-      />
+      <details
+        open={mode === "edit" || undefined}
+        className="[&>*:nth-child(n+2)]:mt-5"
+      >
+        <summary className={cn(LINK, "w-max list-none text-ui-13 [&::-webkit-details-marker]:hidden")}>
+          More about it
+        </summary>
+        <Field
+          label="What's said in the clip"
+          htmlFor="save-voice-transcript"
+          hint="Optional. Saves transcribing the clip again next time."
+        >
+          <Textarea
+            id="save-voice-transcript"
+            value={transcript}
+            maxLength={4000}
+            onChange={(event) => setTranscript(event.target.value)}
+            className="min-h-20"
+          />
+        </Field>
+        <LanguageSelect
+          id="save-voice-language"
+          label="Language"
+          value={language}
+          onChange={setLanguage}
+          emptyLabel="Not set"
+        />
+      </details>
+      {mode === "create" && (
+        <p className="text-ui-13 leading-snug text-muted-foreground">
+          Only save a voice that is yours, or that you have permission to use.
+        </p>
+      )}
       {taken ? (
-        <p className="text-ui-12 leading-normal text-muted-foreground">
+        <p className="text-ui-13 leading-snug text-muted-foreground [overflow-wrap:anywhere]">
           You already have a voice named {clean}. Pick another name.
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="text-ui-11p5 leading-snug text-destructive">
+        <p role="alert" className="text-ui-13 leading-snug text-destructive [overflow-wrap:anywhere]">
           {error}
         </p>
       ) : null}
       <DialogFooter className="flex-wrap gap-2 sm:justify-end">
-        <Button type="button" variant="ghost" onClick={onCancel}>
+        <button type="button" onClick={onCancel} className={SOFT}>
           Cancel
-        </Button>
-        <Button type="submit" disabled={!clean || taken || saving}>
-          {saving ? "Saving…" : mode === "create" ? "Save voice" : "Save"}
-        </Button>
+        </button>
+        <button
+          type="submit"
+          disabled={!clean || taken || saving}
+          className={STRONG}
+        >
+          {saving ? "Keeping it…" : mode === "create" ? "Keep it" : "Save"}
+        </button>
       </DialogFooter>
     </form>
   );

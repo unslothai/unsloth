@@ -3,6 +3,8 @@
 
 import { useState } from "react";
 
+import { type LoadedMedia, loadedMediaId } from "../../../../lib/loaded-media-name.ts";
+
 export type FamilyOverrideArtifactKind = "diffusers_pipeline" | "diffusers_modular_pipeline";
 
 const LABELS: Readonly<Record<string, string>> = {
@@ -22,6 +24,7 @@ const LABELS: Readonly<Record<string, string>> = {
   "hunyuanimage-2.1": "HunyuanImage 2.1",
   "hidream-i1": "HiDream-I1",
   "ideogram-4": "Ideogram 4",
+  "ideogram-4.6": "Ideogram 4.6",
   "moss-image": "MOSS-Image",
   "minimax-h3-image": "MiniMax-H3-Image",
   chroma: "Chroma",
@@ -40,12 +43,16 @@ const LABELS: Readonly<Record<string, string>> = {
   "cosmos3-edge": "Cosmos3-Edge",
 };
 
+export function familyLabel(family: string): string {
+  return LABELS[family] ?? family;
+}
+
 export const FAMILY_OVERRIDE_HINT =
   "Architecture family. Auto detects it from the repository or pipeline metadata. Choose one only for a custom Diffusers pipeline whose metadata does not identify a supported family.";
 
 export function familyOverrideOptions(supported: readonly string[] | null | undefined): [string, string][] {
   const names = [...new Set(supported ?? [])].filter(Boolean);
-  return [["auto", "Auto (detect)"], ...names.map((n): [string, string] => [n, LABELS[n] ?? n])];
+  return [["auto", "Auto (detect)"], ...names.map((n): [string, string] => [n, familyLabel(n)])];
 }
 
 export function explicitFamily(value: unknown): string | undefined {
@@ -53,7 +60,7 @@ export function explicitFamily(value: unknown): string | undefined {
   return family && family.toLowerCase() !== "auto" ? family : undefined;
 }
 
-/** A family choice admits only a structurally valid row whose task is unknown; dual roots satisfy either loader. */
+/** A family choice admits only a valid row of unknown task; dual-pipeline roots satisfy either loader. */
 export function taskOpaqueArtifactSupportsFamilyOverride(
   task: string | null | undefined,
   artifactKind: string | null | undefined,
@@ -66,7 +73,7 @@ export function taskOpaqueArtifactSupportsFamilyOverride(
   );
 }
 
-/** Restore the selector from the canonical family that engaged, not a request alias. */
+/** Restore from the family that engaged, not a request alias. */
 export function resolvedFamilyOverrideSelection(
   control: { source?: "auto" | "explicit"; value?: unknown; requested?: unknown } | null | undefined,
 ): string | undefined {
@@ -88,9 +95,8 @@ export function familyOverrideArtifactKind(
     : "diffusers_pipeline";
 }
 
-/** A pinned snapshot is labelled by its logical id in the selector. */
 export function useFamilyOverride(
-  status: { loaded: boolean; repo_id: string | null; display_repo_id?: string | null; modular_families?: string[] } | null,
+  status: (LoadedMedia & { modular_families?: string[] }) | null,
   supportedFamilies?: readonly string[],
 ) {
   const [familyOverride, setFamilyOverride] = useState("auto");
@@ -105,6 +111,6 @@ export function useFamilyOverride(
       options: familyOverrideOptions(supportedFamilies),
     },
     opaqueKind: familyOverrideArtifactKind(familyOverride, status?.modular_families),
-    selectorModelId: status?.loaded && status.repo_id ? (status.display_repo_id ?? status.repo_id) : undefined,
+    selectorModelId: loadedMediaId(status),
   };
 }

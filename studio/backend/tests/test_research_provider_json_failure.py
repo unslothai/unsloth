@@ -122,7 +122,7 @@ def test_rejected_json_preserves_research_and_finishes(
 @pytest.mark.parametrize(
     "phase,json_mode,error",
     [
-        ("planning", True, JSON_FAILURE),
+        ("planning", True, {"error": {"code": "401", "message": "Invalid API key"}}),
         ("synthesis", False, JSON_FAILURE),
         ("decision", False, JSON_FAILURE),
         ("decision", True, {"error": {"code": "server_error", "message": "backend died"}}),
@@ -200,3 +200,31 @@ def test_saved_connection_relays_the_provider_validation_code(monkeypatch):
     assert errors == [JSON_FAILURE]
     assert len(sent) == 1
     assert sent[0]["response_format"] == {"type": "json_object"}
+
+
+def test_refusal_only_reply_is_the_report(monkeypatch, completion_transport):
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+
+    async def noop(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(supervisor, "_check_active", noop)
+    monkeypatch.setattr(supervisor, "_note_phase", noop)
+    completion_transport.install(
+        [
+            [
+                {"choices": [{"delta": {"role": "assistant", "refusal": None}}]},
+                {"choices": [{"delta": {"refusal": "I cannot "}}]},
+                {"choices": [{"delta": {"refusal": "help."}, "finish_reason": "stop"}]},
+            ]
+        ]
+    )
+    run = {
+        "id": "run-1",
+        "ownerSubject": "alice",
+        "config": {"budgets": {"modelTimeoutSeconds": 10}},
+    }
+    report, _, _, _ = asyncio.run(
+        supervisor._stream_completion(run, [], phase = "synthesize", report_progress = False)
+    )
+    assert report == "I cannot help."

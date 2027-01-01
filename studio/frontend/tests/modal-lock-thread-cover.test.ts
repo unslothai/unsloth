@@ -15,37 +15,31 @@ function rule(selector: string): string {
 }
 
 test("the thread scroller does not inherit a modal layer's body pointer-events lock", () => {
-  // Explicit pointer-events stops the Radix lock inheriting into messages; zero specificity.
   assert.match(rule(":where(.aui-thread-viewport)"), /pointer-events: auto;/);
 });
 
 test("while the lock is up a cover keeps the thread unclickable, below portaled layers", () => {
-  // Keyed on attributes src/lib/modal-pointer-lock.ts mirrors from the body lock: on the thread
-  // root itself, or on a page region holding a thread root it did not find.
   const cover = rule(
     '.aui-thread-root[data-modal-lock-thread]::after,\n\t[data-modal-lock-region] .aui-thread-root::after',
   );
   assert.match(cover, /content: "";/);
   assert.match(cover, /position: absolute;/);
   assert.match(cover, /inset: 0;/);
-  // Its own value: it would otherwise inherit none from the locked body and let clicks through.
+  // Unset, it lets clicks through.
   assert.match(cover, /pointer-events: auto;/);
-  // Below the z-50 dialogs, menus and popovers that Radix portals to <body>.
   const z = Number(/z-index: (\d+);/.exec(cover)?.[1]);
   assert.ok(z > 0 && z < 50, `cover z-index ${z} must sit under the z-50 portaled layers`);
-  // The root positions the cover, and no other rule draws on its ::after.
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
     /className="aui-root aui-thread-root relative /,
   );
   assert.equal(CSS.split(".aui-thread-root[data-modal-lock-thread]::after").length - 1, 1);
   assert.equal(CSS.split(" .aui-thread-root::after").length - 1, 1);
-  // Plus the Firefox-only permanent cover below.
   assert.equal(CSS.split("\t.aui-thread-root::after {").length - 1, 1);
 });
 
 test("in Firefox the cover is permanent and inert, so a lock only flips its pointer-events", () => {
-  // Per-open cover re-laid the thread flex column in Firefox; permanent one slowed WebKit.
+  // A per-open cover is slow in Firefox; a permanent one slows WebKit.
   const at = CSS.indexOf("@supports (-moz-appearance: none) {\n\t\t.aui-thread-root::after {");
   assert.ok(at >= 0, "missing the Firefox-only permanent cover");
   const block = CSS.slice(at, CSS.indexOf("}", at) + 1);
@@ -55,7 +49,6 @@ test("in Firefox the cover is permanent and inert, so a lock only flips its poin
   assert.match(block, /z-index: 49;/);
   assert.match(block, /pointer-events: none;/);
   assert.doesNotMatch(block, /background|backdrop-filter|box-shadow/);
-  // Lower specificity than the lock rule, which sets pointer-events: auto.
   assert.ok(at > CSS.indexOf("[data-modal-lock-region] .aui-thread-root::after {"));
 });
 

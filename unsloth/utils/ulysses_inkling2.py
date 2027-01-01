@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallelism for Inkling 2 (transformers >= 5.24): attention runs on head shards
-over the whole sequence so results match one process; short convolutions exchange a halo with the
-previous rank; packed rows, KV cache, attention dropout and shards shorter than the halo are
-refused."""
+"""Ulysses context parallelism for Inkling 2 (transformers >= 5.24)."""
 
 from __future__ import annotations
 
@@ -27,6 +24,7 @@ __all__ = [
     "ulysses_inkling2_attention_forward",
     "ulysses_inkling2_conv_forward",
     "previous_rank_halo",
+    "preceding_ranks_history",
 ]
 
 INKLING2_ATTENTION_CLASSES = (
@@ -78,7 +76,7 @@ def is_ulysses_inkling2_conv(module) -> bool:
 
 
 def check_inkling2_heads(model, cp_size) -> None:
-    """Every rank raises here, before any collective: each attention layer's heads split over cp."""
+    """Raises on every rank, before any collective, if an attention layer's heads cannot be split over cp."""
     from .ulysses import ulysses_head_plan
 
     seen = set()
@@ -90,10 +88,6 @@ def check_inkling2_heads(model, cp_size) -> None:
                 ulysses_head_plan(heads[0], heads[1], cp_size)
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Halo exchange for the short convolutions
-
-
 def _all_gather(x, group):
     out = [torch.empty_like(x) for _ in range(dist.get_world_size(group))]
     dist.all_gather(out, x.contiguous(), group = group)
@@ -101,8 +95,7 @@ def _all_gather(x, group):
 
 
 class _PreviousRankHalo(torch.autograd.Function):
-    """[B, n, C] tail of every rank's shard -> the previous rank's tail (zeros on rank 0). Backward sends each
-    halo's gradient back to the rank that owns those tokens."""
+    """[B, n, C] shard tail -> the previous rank's tail (zeros on rank 0); backward returns grads to the owner."""
 
     @staticmethod
     def forward(ctx, tail, group):
@@ -123,6 +116,36 @@ def previous_rank_halo(tail, group):
     if dist.get_world_size(group) == 1:
         return torch.zeros_like(tail)
     return _PreviousRankHalo.apply(tail, group)
+
+
+class _PrecedingRanksHistory(torch.autograd.Function):
+    """[B, n, C] shard (n < halo) -> the halo tokens before it, left padded with zeros at the sequence start."""
+
+    @staticmethod
+    def forward(ctx, shard, halo, group):
+        rank = dist.get_rank(group)
+        local = shard.shape[1]
+        start = max(rank * local - halo, 0)
+        ctx.group, ctx.rank, ctx.local, ctx.start = group, rank, local, start
+        ctx.world = dist.get_world_size(group)
+        # Every rank joins the gather (rank 0 included), then keeps the earlier ranks' tokens.
+        history = torch.cat(_all_gather(shard, group)[:rank] + [shard[:, :0]], dim = 1)[:, start:]
+        return torch.nn.functional.pad(history, (0, 0, halo - history.shape[1], 0))
+
+    @staticmethod
+    def backward(ctx, grad):
+        local, start, halo = ctx.local, ctx.start, grad.shape[1]
+        used = ctx.rank * local - start
+        full = grad.new_zeros(grad.shape[0], ctx.world * local, grad.shape[2])
+        full[:, start : start + used] = grad[:, halo - used :]
+        dist.all_reduce(full, group = ctx.group)
+        return full[:, ctx.rank * local : (ctx.rank + 1) * local].clone(), None, None
+
+
+def preceding_ranks_history(shard, halo, group):
+    if dist.get_world_size(group) == 1:
+        return shard.new_zeros(shard.shape[0], halo, shard.shape[2])
+    return _PrecedingRanksHistory.apply(shard, halo, group)
 
 
 def ulysses_inkling2_conv_forward(
@@ -158,18 +181,18 @@ def ulysses_inkling2_conv_forward(
             **kwargs,
         )
     batch, local, _ = hidden_states.shape
-    if local < halo:
-        raise ValueError(
-            f"Unsloth: Ulysses context parallelism needs at least {halo} tokens per shard for the Inkling 2 short "
-            f"convolutions (kernel size {module.conv_kernel_size}), got {local}: use a longer sequence or a "
-            "smaller context_parallel_size."
-        )
-    tail = hidden_states[:, local - halo :]
+    # Peers hold equal shards (the manager pads the sequence), so every rank takes the same branch below.
+    count = min(local, halo)
+    tail = hidden_states[:, local - count :]
     if conv_mask is not None:
         # The sender masks its padding as the convolution would; the halo rows are then marked real.
-        tail = (tail * conv_mask[:, local - halo :, None]).to(tail.dtype)
+        tail = (tail * conv_mask[:, local - count :, None]).to(tail.dtype)
         conv_mask = torch.cat([conv_mask.new_ones(batch, halo), conv_mask], dim = 1)
-    extended = torch.cat([previous_rank_halo(tail, group), hidden_states], dim = 1)
+    if count == halo:
+        prefix = previous_rank_halo(tail, group)
+    else:
+        prefix = preceding_ranks_history(tail, halo, group)
+    extended = torch.cat([prefix, hidden_states], dim = 1)
     if dynamic_input is not None and "Dynamic" in name:
         # Per-token taps of the halo rows: only their outputs use them, and those rows are dropped.
         zeros = dynamic_input.new_zeros(batch, halo, dynamic_input.shape[-1])
@@ -185,19 +208,8 @@ def ulysses_inkling2_conv_forward(
     return out[:, halo:]
 
 
-# ---------------------------------------------------------------------------------------------------------------------
-# Attention on head shards over the whole sequence
-
-
 def _whole_sequence_bias(rel_logits, total, rel_extent):
-    """[B, H, T, R] query-side relative logits -> [B, H, T, T] bias, as Inkling2RelativePositionBias over T:
-    bias[..., q, k] = rel_logits[..., q, q - k] for 0 <= q - k < rel_extent, else 0.
-
-    No [T, T] index or mask is built (an int64 [T, T] distance is 8 GB at T = 32K). Row q's band is
-    the R values ending at its diagonal, and consecutive rows' bands sit T + 1 apart in the flat
-    [T, T] layout, so one strided [T - 1, R] view of the zero bias takes every row from q = 1 at once.
-    Its entries left of column 0 (q - d < 0) land in the previous row's upper triangle and receive the
-    0 they must hold there. Row 0 is only its diagonal. Plain copies, so the values equal a gather."""
+    """[B, H, T, R] -> [B, H, T, T]: bias[..., q, k] = rel_logits[..., q, q - k] for 0 <= q - k < rel_extent, else 0."""
     batch, heads = rel_logits.shape[:2]
     extent = min(int(rel_extent), int(total))
     bias = rel_logits.new_zeros(batch, heads, total, total)
@@ -272,8 +284,7 @@ def ulysses_inkling2_attention_forward(
     group,
     **kwargs,
 ):
-    """Inkling2{,Loop}{Sliding,Full}Attention.forward (transformers 5.24) on a sequence shard: projections (and the
-    k / v short convolutions, with their halo) per shard, attention per head shard over the whole sequence."""
+    """Mirrors Inkling2{,Loop}{Sliding,Full}Attention.forward (transformers 5.24) on a sequence shard."""
     from .ulysses import head_to_seq, seq_to_head, ulysses_head_plan
     from .ulysses_hybrid import _HeadShard, _whole_sequence_mask
 
@@ -364,10 +375,6 @@ def ulysses_inkling2_attention_forward(
     out = head_to_seq(out.reshape(batch, total, plan.local_heads, -1), group)
     out = out.reshape(batch, local, -1).contiguous()
     return module.o_proj(out, hidden_states), None
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# Wrapping
 
 
 @torch.compiler.disable

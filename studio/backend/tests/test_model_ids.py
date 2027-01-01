@@ -40,7 +40,6 @@ def test_directory_path_uses_basename():
 def test_hf_cache_snapshot_recovers_the_repo_id():
     from core.inference.model_ids import hf_cache_repo_id
 
-    # The snapshot basename is a commit sha, so recover org/name instead.
     snapshot = (
         "/home/u/.cache/huggingface/hub/models--unsloth--gemma-4-31B-it-GGUF"
         "/snapshots/c1ac76e99d5513b141e8adde7288b85c3f9c32ec"
@@ -100,7 +99,7 @@ def test_display_model_name_leaves_ordinary_ids_alone():
 
 
 def test_display_model_name_keeps_gguf_on_hub_repo_ids():
-    # A real Hub repo: the suffix is part of the leaf, not an extension to strip.
+    # On a real Hub repo the .gguf suffix is part of the name, not an extension.
     assert display_model_name("lex-au/Orpheus-3b-FT-Q8_0.gguf") == "Orpheus-3b-FT-Q8_0.gguf"
     assert display_model_name("lex-au/Orpheus-3b-FT/Q8_0.gguf") == "Q8_0"
     assert display_model_name("/srv/Qwen3-Q4.gguf") == "Qwen3-Q4"

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A fresh bf16 load places like a returning one: the bf16 dense table seeds what only a learned peak did before.
-Numbers from FLUX.1-schnell bf16 on a Colab L4 (the load's own estimates and its recorded peaks). CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -14,7 +11,6 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_memory as dm  # noqa: E402
 
-# unsloth/FLUX.1-schnell bf16, L4 load: diffusion.loaded estimates
 FLUX_L4_LOADED = {
     "transformer": (22681, "dit"),
     "text_encoder_2": (9319, "text_encoder"),
@@ -81,7 +77,7 @@ def test_a_fresh_bf16_flux_on_an_l4_keeps_part_of_its_denoiser_resident(store):
     assert fresh.estimates["measured_dense_bf16"] is True
     assert fresh.estimates["measured_static_seed"] is True
     assert fresh.stream_text_encoders and not fresh.resident_text_encoder_mib
-    # the returning load on the L4 kept 14017 MiB from its 3417 MiB peak (-> 4096); the seed is 256 MiB stricter
+    # Seed is 256 MiB stricter than the returning load's peak.
     assert fresh.resident_transformer_mib == 14017 - 256
 
 
@@ -132,7 +128,7 @@ def test_only_the_eager_tier_and_measured_sizes_are_seeded(store):
 
 
 def test_math_only_attention_keeps_a_bf16_denoiser_learned_only(store):
-    """The seed was measured with a sub-quadratic SDPA kernel; math-only attention / ROCm keep the streamed plan."""
+    """Seed was measured with a sub-quadratic SDPA kernel, not math-only attention."""
     plan = _l4_plan()
     assert _refine(_pipe(measured_target = False), plan) is plan
 
@@ -170,7 +166,7 @@ def test_the_request_guard_reads_the_bf16_seed_from_the_reserve(store):
 
 
 def test_the_deferred_profile_invalidates_the_bf16_seed(store):
-    """Generation 3 engages the compiled tier the eager seed never measured: requests size from the flat estimate."""
+    """The eager seed never measured the compiled tier; requests use the flat estimate."""
     pipe = types.SimpleNamespace(
         _unsloth_dense_tier_seeds = True,
         _unsloth_peak_identity = ("flux.1", "dense:bfloat16", "off"),

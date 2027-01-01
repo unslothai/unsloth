@@ -125,6 +125,7 @@ function tab(
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
     "@/components/ui/spinner": { Spinner: "Spinner" },
+    "@/components/ui/switch": { Switch: "Switch" },
     "../components/managed-provider-urls-section": {
       ManagedProviderUrlsSection: "ManagedProviderUrlsSection",
     },
@@ -171,6 +172,15 @@ function tab(
       ].map((name) => [name, name]),
     ),
     "../api/accounts": {
+      ACCOUNT_PERMISSIONS: ["mcp", "training", "export"],
+      setAccountPermissions: async (
+        accountId: string,
+        permissions: Record<string, boolean>,
+      ) => {
+        calls.push(`permissions:${accountId}:${JSON.stringify(permissions)}`);
+        accounts[1].permissions = { ...(accounts[1].permissions as object), ...permissions };
+        return accounts[1];
+      },
       fetchAccounts: async () => {
         calls.push("list");
         if (options.stallRefresh && calls.filter((c) => c === "list").length > 1) {
@@ -387,6 +397,47 @@ test("activation controls follow state and delete requires a named retirement co
   assert.ok(ui.calls.includes("delete:alice-id"));
 });
 
+test("accounts that have not finished setup say so and point at a new setup code", async () => {
+  const row = (username: string, setup_status: string | null, is_active = true) => ({
+    account_id: `${username}-id`,
+    username,
+    role: username === "unsloth" ? "owner" : "user",
+    is_active,
+    created_at: "2026-09-01T12:00:00Z",
+    setup_status,
+  });
+  const ui = tab(true, null, {
+    accounts: [
+      row("unsloth", null),
+      row("waiting", "pending"),
+      row("expired", "expired"),
+      row("spent", "password_not_set"),
+      row("done", null),
+      row("off", "expired", false),
+    ],
+  });
+  const tree = await ui.initialize();
+  const text = (username: string) =>
+    content(nodes(tree).find((node) => node.props["data-testid"] === `account-${username}`));
+  const status = en.settings.accounts;
+  assert.ok(text("waiting").includes(status.setupPending));
+  assert.ok(text("waiting").includes(status.setupWaiting));
+  assert.ok(text("expired").includes(status.setupPending));
+  assert.ok(text("expired").includes(status.setupExpired));
+  assert.ok(text("spent").includes(status.setupPending));
+  assert.ok(text("spent").includes(status.setupPasswordNotSet));
+  for (const username of ["waiting", "expired", "spent"]) {
+    assert.ok(!text(username).includes(status.active));
+  }
+  for (const username of ["unsloth", "done"]) {
+    assert.ok(text(username).includes(status.active));
+    assert.ok(!text(username).includes(status.setupPending));
+  }
+  assert.ok(text("off").includes(status.inactive));
+  assert.ok(!text("off").includes(status.setupPending));
+  assert.ok(!text("off").includes(status.setupExpired));
+});
+
 test("desktop password control reaches managed accounts and the owner copy names the mode", () => {
   const general = readFileSync(
     new URL("../src/features/settings/tabs/general-tab.tsx", import.meta.url),
@@ -477,8 +528,7 @@ test("accounts show creation dates and username search ignores case and surround
 });
 
 test("a one-time setup code can always be dismissed, even while its refresh is still in flight", async () => {
-  // `perform` stays busy through the post-mutation refresh while the code is shown, so dismissal
-  // must not be gated on busy.
+  // Dismissal must not be gated on busy.
   const ui = tab(true, null, { stallRefresh: true });
   let tree = await ui.initialize();
   await click(tree, "Create account");
@@ -606,6 +656,46 @@ test("model access edits one account's allowlist and an empty list restores ever
     ],
   );
   assert.ok(!content(view.render()).includes(en.settings.accounts.modelAccessLimited));
+});
+
+test("permissions toggle one account's switches and a turned-off one is shown on the row", async () => {
+  const view = tab();
+  let tree = await view.initialize();
+  assert.ok(!content(tree).includes(en.settings.accounts.permissionsLimited));
+  await click(tree, en.settings.accounts.permissions);
+  tree = view.render();
+  assert.ok(
+    content(tree).includes(
+      translate("settings.accounts.permissionsTitle", { username: "alice" }),
+    ),
+  );
+  const switches = () => nodes(view.render()).filter((node) => node.type === "Switch");
+  assert.deepEqual(
+    switches().map((node) => [node.props.id, node.props.checked]),
+    [
+      ["account-permission-mcp", true],
+      ["account-permission-training", true],
+      ["account-permission-export", true],
+    ],
+  );
+  (switches()[0].props.onCheckedChange as (value: boolean) => void)(false);
+  const form = nodes(view.render()).find(
+    (node) =>
+      node.type === "form" &&
+      nodes(node.props.children).some((child) => child.type === "Switch"),
+  );
+  assert.ok(form);
+  (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+  await tick();
+  await tick();
+  assert.deepEqual(
+    view.calls.filter((call) => call.startsWith("permissions:")),
+    ['permissions:alice-id:{"mcp":false}'],
+  );
+  tree = view.render();
+  assert.ok(content(tree).includes(en.settings.accounts.permissionsLimited));
+  await click(tree, en.settings.accounts.permissions);
+  assert.equal(switches()[0].props.checked, false);
 });
 
 test("rename edits one account's sign-in name and keeps the dialog open on a refusal", async () => {

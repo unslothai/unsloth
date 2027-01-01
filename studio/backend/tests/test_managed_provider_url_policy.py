@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Private provider URLs stay refused by default; the switch relaxes all three checks together."""
-
 import threading
 
 import pytest
@@ -27,7 +25,7 @@ METADATA_URLS = [
 
 @pytest.fixture(autouse = True)
 def _clean_resolver_state(monkeypatch, tmp_path):
-    # Isolated per test, or the real setter writes to the machine's own installation.
+    # Isolated, or the real setter writes to the machine's own installation.
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     monkeypatch.setattr(studio_db, "_schema_ready", set())
     monkeypatch.delenv(setting.BLOCK_PRIVATE_ENV, raising = False)
@@ -49,7 +47,6 @@ def as_alice():
 
 
 def _allow(monkeypatch, allowed: bool) -> None:
-    """Answer the setting without a DB; the round trip through one is tested separately."""
     monkeypatch.setattr(
         setting, "get_managed_private_provider_urls_allowed", lambda: allowed, raising = True
     )
@@ -81,7 +78,6 @@ def test_the_owner_is_unaffected_either_way(monkeypatch, url):
 
 @pytest.mark.parametrize("url", METADATA_URLS)
 def test_cloud_metadata_stays_refused_with_the_setting_on(monkeypatch, as_alice, url):
-    """The switch is about the owner's LAN, never about the host's credentials endpoint."""
     _allow(monkeypatch, True)
     with pytest.raises(ValueError) as refusal:
         providers.validate_provider_base_url(url)
@@ -90,7 +86,6 @@ def test_cloud_metadata_stays_refused_with_the_setting_on(monkeypatch, as_alice,
 
 @pytest.mark.parametrize("url", PRIVATE_URLS)
 def test_the_environment_opt_in_outranks_the_setting(monkeypatch, as_alice, url):
-    """A shared host says no for everyone, and a settings page does not undo the environment."""
     monkeypatch.setenv(setting.BLOCK_PRIVATE_ENV, "1")
     setting.set_managed_private_provider_urls_allowed(True)
     assert setting.get_managed_private_provider_urls_allowed() is False
@@ -99,8 +94,6 @@ def test_the_environment_opt_in_outranks_the_setting(monkeypatch, as_alice, url)
 
 
 def test_the_owner_never_pays_for_the_setting_read(monkeypatch):
-    """The owner path answers before the store is touched, so a single-user install reads nothing."""
-
     def _explode():
         raise AssertionError("the owner path must not read the setting")
 
@@ -124,7 +117,6 @@ def settings_client():
 
 
 def test_the_owner_route_reads_and_writes_the_real_store(settings_client):
-    """The route module is unit-tested against a stub elsewhere; this is the round trip."""
     body = settings_client.get("/managed-provider-urls").json()
     assert body["allowed"] is False
     assert body["default_allowed"] is False
@@ -138,7 +130,6 @@ def test_the_owner_route_reads_and_writes_the_real_store(settings_client):
 
 
 def test_the_route_reports_the_environment_lock(monkeypatch, settings_client):
-    """Stored on, held off by the environment: the UI needs to say why, not show a switch that lies."""
     settings_client.put("/managed-provider-urls", json = {"allowed": True})
     monkeypatch.setenv(setting.BLOCK_PRIVATE_ENV, "1")
     body = settings_client.get("/managed-provider-urls").json()
@@ -164,7 +155,6 @@ def test_the_recipe_endpoint_check_stands_down_with_the_setting_on(monkeypatch, 
 def test_the_recipe_endpoint_check_still_refuses_metadata_with_the_setting_on(
     monkeypatch, as_alice, url
 ):
-    """The recipe path has no validator behind it, so what it waves through is dialled."""
     from core.data_recipe import service
 
     _allow(monkeypatch, True)
@@ -174,7 +164,6 @@ def test_the_recipe_endpoint_check_still_refuses_metadata_with_the_setting_on(
 
 
 def test_the_recipe_egress_guard_narrows_rather_than_standing_down(monkeypatch, as_alice):
-    """With the setting on the guard stays installed and keeps refusing the metadata service."""
     import socket
 
     from core.data_recipe import service
@@ -202,7 +191,6 @@ def test_the_recipe_egress_guard_narrows_rather_than_standing_down(monkeypatch, 
 
 
 def test_the_recipe_guard_follows_a_later_flip(monkeypatch, as_alice):
-    """A worker outlives the switch it started under, so the guard asks per lookup."""
     import socket
 
     from core.data_recipe import service
@@ -228,7 +216,6 @@ def test_the_recipe_guard_follows_a_later_flip(monkeypatch, as_alice):
 def test_the_refusal_stops_naming_the_switch_when_the_environment_holds_it(
     monkeypatch, as_alice, url
 ):
-    """Sending someone to a control their owner cannot use either is worse than saying nothing."""
     monkeypatch.setenv(setting.BLOCK_PRIVATE_ENV, "1")
     with pytest.raises(ValueError) as refusal:
         providers.validate_provider_base_url(url)
@@ -245,7 +232,6 @@ def test_the_refusal_stops_naming_the_switch_when_the_environment_holds_it(
 def test_the_recipe_endpoint_check_still_requires_http_with_the_setting_on(
     monkeypatch, as_alice, url
 ):
-    """The switch lifts HTTPS-only and public-only, not http(s)-only."""
     from core.data_recipe import service
 
     _allow(monkeypatch, True)
@@ -255,8 +241,7 @@ def test_the_recipe_endpoint_check_still_requires_http_with_the_setting_on(
 
 
 def test_a_link_local_provider_that_saves_can_also_be_dialled(monkeypatch, as_alice):
-    """Save and dial must agree: DNS answers in 169.254.0.0/16 are LAN hosts; typed literals stay
-    refused."""
+    """DNS answers in 169.254.0.0/16 are LAN hosts; typed literals stay refused."""
     import socket
 
     from core.inference.providers import provider_address_excluding_metadata
@@ -285,8 +270,7 @@ def _hf_seed(endpoint):
 @pytest.mark.parametrize("allowed", [False, True])
 @pytest.mark.parametrize("url", PRIVATE_URLS + METADATA_URLS + ["https://hub.example.com"])
 def test_a_managed_hf_seed_endpoint_must_be_this_servers(monkeypatch, as_alice, url, allowed):
-    # Validate reads the seed in the API process, outside the recipe worker's egress guard, and the
-    # HF client follows redirects, so even a public HTTPS endpoint could bounce to an internal one.
+    # The seed is read outside the egress guard, and the HF client follows redirects.
     from routes.data_recipe.jobs import _resolve_seed_endpoint
 
     _allow(monkeypatch, allowed)
@@ -300,7 +284,6 @@ def test_hf_seed_endpoints_that_stay_allowed(monkeypatch, as_alice):
 
     _allow(monkeypatch, False)
     monkeypatch.setenv("HF_ENDPOINT", "http://127.0.0.1:9700")
-    # Blank resolves to this server's own endpoint, and naming that endpoint is the same thing.
     for typed in (None, "", "http://127.0.0.1:9700", "http://127.0.0.1:9700/"):
         recipe = _hf_seed(typed)
         _resolve_seed_endpoint(recipe)
@@ -308,7 +291,6 @@ def test_hf_seed_endpoints_that_stay_allowed(monkeypatch, as_alice):
             "http://127.0.0.1:9700",
             "http://127.0.0.1:9700/",
         )
-    # The owner may name any endpoint, a private mirror included.
     token = bind_account(OWNER)
     try:
         recipe = _hf_seed("http://192.168.1.50:8080")

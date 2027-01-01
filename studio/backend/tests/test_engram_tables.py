@@ -157,6 +157,16 @@ class TestDiscovery:
         )
         assert [(t.precision, t.size_bytes) for t in tables] == [("Q8_0", 3)]
 
+    def test_estimate_table_bytes_prefers_the_listing_then_checks_cached_tables(self, monkeypatch):
+        from core.inference import engram_tables as et
+
+        listing = engram_tables([(_table_name("BF16"), 100)])
+        cached = {_table_name("BF16"): 90, _table_name("IQ4_NL"): 20}
+        monkeypatch.setattr(et, "remembered_listing", lambda _: (listing, {}))
+        monkeypatch.setattr(et, "cached_sizes", lambda *_: cached)
+        for precision, size in (("bf16", 100), ("IQ4_NL", 20), ("Q8_0", None)):
+            assert et.estimate_table_bytes(REPO, precision) == size
+
     @pytest.mark.parametrize(
         "quant, shard, precision",
         [
@@ -923,6 +933,7 @@ class TestCachedQuantLoads:
             expected_files = [ExpectedFile(n, 1) for n in (*recorded, _table_name("Q5_1"))],
             metadata_derived = False,
             commit_hash = None,
+            older_copies = {},
         )
         monkeypatch.setattr(w, "_gguf_variant_target_plan", unavailable)
         monkeypatch.setattr(dm, "read_manifest", lambda *a, **k: manifest)
@@ -1507,6 +1518,11 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
             hf_token = None,
             engram_precision = "Q8_0",
         )
+
+    @pytest.fixture(autouse = True)
+    def _file_check(self, monkeypatch):
+        # The outer wrapper that unwrap() leaves out makes one for each load (#28693).
+        monkeypatch.setattr(lc._FILE_CHECK, "now", lc._FileCheck(lambda: False), raising = False)
 
     @staticmethod
     def _load(backend, intent, load_cancel_event):

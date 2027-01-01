@@ -3,7 +3,6 @@
 
 """One gloo rank for test_layer_major_fsdp2_gloo.py: transformers.Trainer on sharded FSDP2, windows off vs on."""
 
-import datetime
 import importlib.util
 import json
 import os
@@ -143,7 +142,7 @@ def train(
 def main(tmp, zoo_dir):
     torch.set_num_threads(1)
     os.environ["UNSLOTH_FSDP2"] = "1"
-    dist.init_process_group("gloo", timeout = datetime.timedelta(seconds = 300))
+    W.init_gloo()
     sys.path.insert(0, zoo_dir)
     engine, native, lmf = W.load(zoo_dir)
     from test_fsdp2_native_trainer_ckpt_gloo import _stub_unsloth_save

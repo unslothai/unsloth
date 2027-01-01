@@ -82,7 +82,6 @@ test("a rejected field is dropped and the rest of the patch survives", () => {
   const result = retryablePatchAfterFailure(patch, extraForbidden("ragTopK"));
   assert.deepEqual(result.patch, { toolsEnabled: true, permissionMode: "ask" });
   assert.deepEqual(result.dropped, ["ragTopK"]);
-  // Strictly smaller, so the caller may reschedule without looping forever.
   assert.equal(result.progressed, true);
 });
 
@@ -142,6 +141,5 @@ test("the keepalive budget is decided by bytes, not by string length", () => {
   assert.equal(isUnderKeepaliveBudget(JSON.stringify({ ragTopK: 11 })), true);
   assert.equal(isUnderKeepaliveBudget("x".repeat(20 * 1024)), true);
   assert.equal(isUnderKeepaliveBudget("x".repeat(61 * 1024)), false);
-  // Counts bytes: a length-only check would undercount four-byte characters.
   assert.equal(isUnderKeepaliveBudget("\u{1f600}".repeat(22 * 1024)), false);
 });

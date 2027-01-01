@@ -58,7 +58,7 @@ export interface ModelsCatalogState {
   downloadedReady: boolean;
   inventoryError: boolean;
   inventoryWarning: boolean;
-  query: string;
+  queryTyped: boolean;
   searchError: string | null;
   searchFailure?: HubFailure | null;
   online: boolean;
@@ -86,6 +86,7 @@ export interface ModelsCatalogHandlers {
   onRetry: () => void;
   onInventoryChange?: () => void;
   onSwitchDevice?: () => void;
+  onConfigure?: (id: string) => void;
 }
 
 function assignRef<T>(ref: RefObject<T | null>, value: T | null) {
@@ -125,7 +126,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
     downloadedReady,
     inventoryError,
     inventoryWarning,
-    query,
+    queryTyped,
     searchError,
     searchFailure,
     online,
@@ -146,6 +147,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
     onRetry,
     onInventoryChange,
     onSwitchDevice,
+    onConfigure,
   } = handlers;
   const [scrolled, setScrolled] = useState(false);
   const [streamingActive, setStreamingActive] = useState(false);
@@ -430,7 +432,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 discoverRows={discoverRows}
                 onSelect={onSelect}
                 isLoading={isLoading}
-                query={query}
+                queryTyped={queryTyped}
                 scrollElement={discoverScrollEl}
                 scrollMargin={discoverHeaderHeight}
                 suppressEmptyState={suppressEmptyState}
@@ -486,7 +488,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 onSelect={onSelect}
                 downloadedReady={downloadedReady}
                 inventoryError={inventoryError}
-                query={query}
+                queryTyped={queryTyped}
                 typeFilterActive={typeFilterActive}
                 onClearFilters={onClearFilters}
                 scrollElement={downloadedScrollEl}
@@ -497,6 +499,7 @@ export const ModelsCatalog = memo(function ModelsCatalog({
                 columns={columns}
                 sort={inventorySort}
                 onInventoryChange={onInventoryChange}
+                onConfigure={onConfigure}
                 showFormatDots={showFormatDots}
               />
             </div>

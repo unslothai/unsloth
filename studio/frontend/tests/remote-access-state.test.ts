@@ -4,16 +4,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The section pulls in router, motion and hugeicons, so only its pure helpers are tested.
+import { readSrc } from "./helpers/kit.ts";
+
 import {
   type ApiRemoteAccessStatus,
   normalizeRemoteAccessStatus,
+  remoteAccessAction,
   remoteAccessAutoStartReadOnly,
   remoteAccessBlockMessage,
   remoteAccessErrorMessage,
   remoteAccessPollDelay,
   remoteAccessSelfStopPoll,
   remoteAccessStopDisconnectsOrigin,
+  remoteAccessWaitMessage,
   remoteApiOrigin,
 } from "../src/features/settings/api/remote-access-state.ts";
 
@@ -24,16 +27,11 @@ function apiStatus(
 ): ApiRemoteAccessStatus {
   return {
     state: "off",
-    // biome-ignore lint/style/useNamingConvention: API schema
     auto_start: false,
-    // biome-ignore lint/style/useNamingConvention: API schema
     default_auto_start: false,
     available: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: true,
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_stop: false,
-    // biome-ignore lint/style/useNamingConvention: API schema
     streaming_supported: true,
     ...over,
   };
@@ -45,27 +43,19 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
       state: "online",
       url: TUNNEL,
       error: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       auto_start: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       default_auto_start: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       allow_tools: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       allow_mcp: true,
+      tool_calls_paused: true,
       available: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       block_reason: null,
-      // biome-ignore lint/style/useNamingConvention: API schema
       password_pending: true,
-      // biome-ignore lint/style/useNamingConvention: API schema
       streaming_supported: true,
+      waiting_for_address: true,
     }),
   );
   assert.deepEqual(s, {
@@ -76,6 +66,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     defaultAutoStart: true,
     allowTools: true,
     allowMcp: true,
+    toolCallsPaused: true,
     available: true,
     managedBy: "settings",
     canStart: false,
@@ -83,6 +74,7 @@ test("normalize maps every snake_case field onto its camelCase name", () => {
     blockReason: null,
     passwordPending: true,
     streamingSupported: true,
+    waitingForAddress: true,
   });
   for (const [k, v] of Object.entries(s)) {
     assert.notEqual(v, undefined, `${k} normalized to undefined`);
@@ -101,7 +93,6 @@ test("normalize defaults the optional fields an older backend may omit", () => {
 test("passwordPending is strict: only a real true counts", () => {
   for (const raw of [undefined, null, 0, "", "true", 1]) {
     const s = normalizeRemoteAccessStatus(
-      // biome-ignore lint/style/useNamingConvention: API schema
       apiStatus({ password_pending: raw as never }),
     );
     assert.equal(
@@ -111,7 +102,6 @@ test("passwordPending is strict: only a real true counts", () => {
     );
   }
   assert.equal(
-    // biome-ignore lint/style/useNamingConvention: API schema
     normalizeRemoteAccessStatus(apiStatus({ password_pending: true }))
       .passwordPending,
     true,
@@ -140,7 +130,6 @@ test("remote origin prefers the live tunnel and falls back to the local one", ()
     remoteApiOrigin(null, "http://127.0.0.1:8888"),
     "http://127.0.0.1:8888",
   );
-  // an empty string is a valid origin from a non-browser context, not a missing value
   assert.equal(remoteApiOrigin(null, ""), "");
 });
 
@@ -169,21 +158,18 @@ test("auto-start is read-only with no status, or under Colab ownership", () => {
   assert.equal(remoteAccessAutoStartReadOnly(null), true);
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ managed_by: "colab" })),
     ),
     true,
   );
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ block_reason: "colab" })),
     ),
     true,
   );
   assert.equal(
     remoteAccessAutoStartReadOnly(
-      // biome-ignore lint/style/useNamingConvention: API schema
       normalizeRemoteAccessStatus(apiStatus({ managed_by: "launch" })),
     ),
     false,
@@ -193,8 +179,6 @@ test("auto-start is read-only with no status, or under Colab ownership", () => {
     false,
   );
 });
-
-// A false negative here silently drops the Stop-disconnects warning.
 
 test("stop-disconnects detects the browser sitting on the tunnel origin", () => {
   assert.equal(remoteAccessStopDisconnectsOrigin(TUNNEL, TUNNEL), true);
@@ -233,7 +217,7 @@ test("stop-disconnects does not treat a path prefix as the same origin", () => {
 });
 
 test("every block reason the backend can emit has a message", () => {
-  // Mirrors utils/remote_access_settings.py's block_reason chain.
+  // Mirrors the block_reason chain in utils/remote_access_settings.py.
   const reasons = [
     "server_starting",
     "admin_password_change_required",
@@ -270,20 +254,16 @@ test("an unknown or absent reason yields no message", () => {
   assert.equal(remoteAccessBlockMessage("", true), null);
 });
 
-// After Stop: a fabricated terminal off, ~50ms of "stopping" drain, then the origin dies.
 const TERMINAL_OFF = normalizeRemoteAccessStatus(
   apiStatus({
     state: "off",
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: false,
   }),
 );
 const DRAINING = normalizeRemoteAccessStatus(
   apiStatus({
     state: "stopping",
-    // biome-ignore lint/style/useNamingConvention: API schema
     managed_by: "settings",
-    // biome-ignore lint/style/useNamingConvention: API schema
     can_start: false,
   }),
 );
@@ -299,11 +279,8 @@ test("a stop that left the connector running takes the card back over", () => {
     apiStatus({
       state: "online",
       url: TUNNEL,
-      // biome-ignore lint/style/useNamingConvention: API schema
       managed_by: "settings",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_start: false,
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_stop: true,
     }),
   );
@@ -331,7 +308,6 @@ test("polls lead as usual when no self-origin stop is pending", () => {
 test("a self-origin stop settles on off, not a permanent stopping", () => {
   let shown = TERMINAL_OFF;
   let expecting = true;
-  // Polling restarts in perform()'s finally, so the first poll can land in the drain window.
   for (const frame of [DRAINING, DRAINING]) {
     const settled = remoteAccessSelfStopPoll(frame, expecting);
     expecting = settled.expectingDisconnect;
@@ -344,7 +320,6 @@ test("a self-origin stop settles on off, not a permanent stopping", () => {
 });
 
 test("every connector error the backend reports gets a next step", () => {
-  // Mirrors the allowlist in utils/remote_access_settings.py.
   for (const error of [
     "cloudflared is unavailable",
     "cloudflared did not produce a URL",
@@ -364,10 +339,80 @@ test("every connector error the backend reports gets a next step", () => {
   );
 });
 
+test("the Remote section offers Restart and labels the URL it returns", () => {
+  const section = readSrc(
+    "features/settings/components/remote-access-section.tsx",
+  );
+  assert.match(section, /restartRemoteAccess/);
+  assert.match(section, /New remote URL/);
+  assert.match(
+    readSrc("features/settings/api/remote-access.ts"),
+    /requestRemoteAccess\("\/restart"/,
+  );
+});
+
+test("a failed launch tunnel offers Retry; a running one keeps a Stop only its owner can use", () => {
+  const failedLaunch = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "Cloudflare rate limited the request",
+      managed_by: "launch",
+    }),
+  );
+  assert.equal(remoteAccessAction(failedLaunch), "retry");
+  assert.equal(failedLaunch.canStart, true);
+  for (const state of ["starting", "online"] as const) {
+    const running = normalizeRemoteAccessStatus(
+      apiStatus({
+        state,
+        managed_by: "launch",
+        can_start: false,
+        block_reason: "launch_managed",
+      }),
+    );
+    assert.equal(remoteAccessAction(running), "stop", state);
+    assert.equal(running.canStop, false, state);
+  }
+  const unstopped = normalizeRemoteAccessStatus(
+    apiStatus({
+      state: "error",
+      error: "cloudflared could not be stopped",
+      managed_by: "settings",
+      can_start: false,
+      can_stop: true,
+    }),
+  );
+  assert.equal(remoteAccessAction(unstopped), "stop");
+  assert.equal(
+    remoteAccessAction(normalizeRemoteAccessStatus(apiStatus())),
+    "start",
+  );
+  assert.equal(remoteAccessAction(null), "start");
+  assert.match(
+    readSrc("features/settings/components/remote-access-section.tsx"),
+    /remoteAccessAction\(status\)/,
+  );
+});
+
 test("the permissions default to off when the server does not report them", () => {
   const s = normalizeRemoteAccessStatus(
     apiStatus({ state: "online", url: TUNNEL }),
   );
   assert.equal(s.allowTools, false);
   assert.equal(s.allowMcp, false);
+  assert.equal(s.toolCallsPaused, false);
+});
+
+test("the wait for Cloudflare's address is explained only while it lasts", () => {
+  const status = (over: Partial<ApiRemoteAccessStatus>) =>
+    normalizeRemoteAccessStatus(apiStatus(over));
+  const waiting = status({ state: "starting", waiting_for_address: true });
+  assert.match(remoteAccessWaitMessage(waiting) ?? "", /Keep Unsloth open/);
+  assert.equal(remoteAccessAction(waiting), "stop");
+  assert.equal(remoteAccessWaitMessage(status({ state: "starting" })), null);
+  assert.equal(
+    remoteAccessWaitMessage(status({ state: "online", waiting_for_address: true })),
+    null,
+  );
+  assert.equal(remoteAccessWaitMessage(null), null);
 });

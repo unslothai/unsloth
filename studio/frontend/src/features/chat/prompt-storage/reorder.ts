@@ -6,7 +6,6 @@ export interface RowBox {
   height: number;
 }
 
-/** Counts passed midpoints rather than hit-testing, which oscillates across uneven heights. */
 export function insertionIndex(
   rows: readonly (RowBox | undefined)[],
   from: number,
@@ -22,7 +21,7 @@ export function insertionIndex(
   return to;
 }
 
-/** No active pointer is not a match, or a held button reorders after blur ended the drag. */
+/** Null never matches: no reorder after blur. */
 export function ownsDrag(
   activePointerId: number | null,
   eventPointerId: number,
@@ -30,7 +29,6 @@ export function ownsDrag(
   return activePointerId !== null && activePointerId === eventPointerId;
 }
 
-/** `first` must be read when the reorder is requested; row heights change independently. */
 export function flipShifts(
   first: ReadonlyMap<string, number>,
   last: ReadonlyMap<string, number>,

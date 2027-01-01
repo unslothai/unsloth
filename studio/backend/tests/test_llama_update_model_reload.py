@@ -166,8 +166,7 @@ def test_snapshot_skips_what_cannot_be_restored(monkeypatch):
     import core.inference.llama_keepwarm as keepwarm
     import core.inference.model_slots as slots
 
-    # Both are process-wide and other suites in the worker can leave them set; the first snapshot
-    # must see the restorable state, so pin it rather than inherit it.
+    # Other suites may leave this global state set; pin it.
     monkeypatch.setattr(slots, "slots", [])
     monkeypatch.setattr(arbiter, "owner_account", lambda owner = None: None)
     monkeypatch.setattr(keepwarm, "loaded_identity", lambda: ("p", "Q4", "adv"))

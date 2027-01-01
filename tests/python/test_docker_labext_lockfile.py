@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The labext lockfile stays in the format JupyterLab's bundled jlpm (Yarn 3) installs with --immutable.
-
-The Studio images build the extension with `jlpm install --immutable`. A lockfile rewritten by
-Yarn 4 (as an unpinned Dependabot update does) fails that with YN0028, so both image builds break.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +24,7 @@ def test_the_lockfile_is_in_yarn_3_format():
 
 def test_the_package_manager_pin_matches_jlpm():
     manifest = json.loads((LABEXT / "package.json").read_text(encoding = "utf-8"))
-    # Dependabot updates the lockfile with this Yarn (via corepack); unpinned, it uses Yarn 4.
+    # Unpinned, Dependabot uses Yarn 4.
     assert re.fullmatch(r"yarn@3\.\d+\.\d+", manifest.get("packageManager", "")), manifest.get(
         "packageManager"
     )

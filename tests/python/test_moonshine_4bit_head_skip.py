@@ -1,26 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Moonshine's LM head is `proj_out`; untied on moonshine-streaming, so 4-bit loads quantized it and the
-fused CE loss failed reading it as a plain weight (`mat1 and mat2 shapes cannot be multiplied`)."""
+"""Untied `proj_out` on moonshine-streaming got 4-bit quantized and broke the fused CE loss."""
 
 import ast
 from pathlib import Path
 
 import pytest
 
-VISION_PATH = Path(__file__).resolve().parents[2] / "unsloth" / "models" / "vision.py"
+SKIP_PATH = Path(__file__).resolve().parents[2] / "unsloth" / "models" / "_quantization_skip.py"
 
 
 def _architecture_skip_modules():
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+    tree = ast.parse(SKIP_PATH.read_text(encoding = "utf-8"))
     node = next(
         n
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "_architecture_skip_modules"
     )
     ns = {}
-    exec(compile(ast.Module([node], []), str(VISION_PATH), "exec"), ns)
+    exec(compile(ast.Module([node], []), str(SKIP_PATH), "exec"), ns)
     return ns["_architecture_skip_modules"]
 
 

@@ -1,23 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""DeepSeek-V4.1 text model for training, ported from deepseek-ai's reference (inference/model.py, engram.py);
-citations are model.py:<line> / engram.py:<line>."""
+"""DeepSeek-V4.1 text model, ported from deepseek-ai's reference; model.py:<line> / engram.py:<line> cite it."""
 
 import contextlib
+import functools
 import json
 import math
 import os
+import re
+import sys
+import threading
 from copy import deepcopy
 from functools import lru_cache
 from typing import Optional
@@ -32,6 +25,9 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    packed_stacks_by_parameter_name,
+    pop_experts_format,
+    stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
 
@@ -59,7 +55,16 @@ try:
 except Exception:
     use_experts_implementation = None
 
+from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
+from ._fused_streams import (
+    fuse_streams_now,
+    weigh_run,
+)
+from ._fused_streams import mixing as _mixing
+from ._segments import sequence_segments
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DeepseekV41PreTrainedModel",
@@ -106,8 +111,7 @@ def _count(key):
 
 
 class _StaticModuleInts:
-    """Keep layer config ints constant while Dynamo traces: as SymInts (allow_unspec_int_on_nn_module), symbolic
-    floor divisions sent Inductor into sympy for an hour."""
+    """Layer config ints stay constant while Dynamo traces: as SymInts they stall Inductor in sympy."""
 
     __slots__ = ("_patch",)
 
@@ -145,12 +149,17 @@ if _FAST_LORA:
 
 
 def lora_linear(proj, x):
-    """``proj(x)``, via LoRA_W for a plain single-adapter LoRA when UNSLOTH_DSV41_FAST_LORA=1.
-    Not for o_a_proj (grouped LoRA), the compressor, or routed experts."""
+    """Plain single LoRA uses LoRA_W if UNSLOTH_DSV41_FAST_LORA=1; not for o_a_proj, compressor, routed experts"""
     if not _FAST_LORA or _LoRA_W is None or not hasattr(proj, "lora_A"):
         return proj(x)
+    from unsloth.kernels.input_rounding import shared_input_rounding
+
     # Several active adapters or QAT activation / forward-only fake quantization: PEFT's forward handles them.
-    if _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj):
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_activation_fake_quantizer(proj)
+        or shared_input_rounding((proj,)) is not None
+    ):
         return proj(x)
     extras = _fast_lora_extras((proj,), x)
     if extras is None or extras[0] is not None or extras[1][0] is not None:
@@ -205,8 +214,7 @@ _SPARSE_ATTN_WINDOW = None
 
 
 def ensure_sparse_attn():
-    """Resolve the sparse attention implementations once, eagerly (model construction): an import or env read
-    inside a traced forward is a graph break."""
+    """Call at model construction: an import or env read inside a traced forward is a graph break."""
     global _SPARSE_ATTN, _SPARSE_ATTN_WINDOW
     if _SPARSE_ATTN is None:
         _SPARSE_ATTN = _resolve_sparse_attn()
@@ -225,8 +233,7 @@ def sparse_attn(q, kv, attn_sink, topk_idxs, softmax_scale):
 
 
 def sparse_attn_window(q, window_kv, compress_kv, compress_idxs, attn_sink, softmax_scale, window):
-    """Window KV [b, s, d] plus selected compress_kv rows via unsloth_zoo sparse_attn_window; equals sparse_attn
-    over their concatenation (kernel.py:311-403 over model.py:409-427)."""
+    """Equals sparse_attn over the concatenated KV (kernel.py:311-403, model.py:409-427)."""
     _count("sparse_attn_window")
     return _SPARSE_ATTN_WINDOW(
         q, window_kv, compress_kv, compress_idxs, attn_sink, softmax_scale, window
@@ -248,8 +255,7 @@ def _fp32_linear_forward(x, weight):
 
 
 class _FP32Linear(torch.autograd.Function):
-    """Saves the caller's x (only for dW) and weight (only for dX), not autograd's fp32 copies; backward uses
-    aten's mm backward calls, so bitwise equal."""
+    """Saves the caller's x and weight, not autograd's fp32 copies; gradients are bitwise equal."""
 
     @staticmethod
     def forward(ctx, x, weight):
@@ -280,8 +286,7 @@ class _FP32Linear(torch.autograd.Function):
 
 
 def fp32_linear(x, weight):
-    """F.linear in fp32 also inside an autocast region (which would run it in fp16 / bf16): the reference's fp32
-    router logits and mHC projection (model.py:819, 955); the unnormalised mHC projection overflows fp16."""
+    """fp32 even under autocast (model.py:819, 955): the unnormalised mHC projection overflows fp16."""
     if torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad):
         return _FP32Linear.apply(x, weight)
     return _fp32_linear_forward(x, weight)
@@ -344,8 +349,7 @@ def apply_rotary(
     sin,
     inverse = False,
 ):
-    """model.py:392-406 on the last ``2 * cos.shape[-1]`` channels: adjacent pairs as complex numbers, rotated by
-    the position (conjugate when ``inverse``)."""
+    """Rotates the last 2 * cos.shape[-1] channels as adjacent complex pairs (model.py:392-406)."""
     rd = cos.shape[-1] * 2
     head, tail = x[..., :-rd], x[..., -rd:]
     pairs = tail.float().unflatten(-1, (-1, 2))
@@ -361,8 +365,7 @@ def apply_rotary(
 
 
 class DeepseekV41GroupedLinear(nn.Linear):
-    """``wo_a`` (model.py:654-658, 787-789): one weight [G * out_g, in_g] holding G independent blocks; input
-    [..., G, in_g] -> [..., G, out_g]."""
+    """Weight [G * out_g, in_g] holds G blocks; [..., G, in_g] -> [..., G, out_g] (model.py:654-658)."""
 
     def __init__(
         self,
@@ -388,8 +391,7 @@ _GROUPED_LORA_READY = [False]
 
 
 def ensure_grouped_lora():
-    """Install unsloth_zoo's grouped LoRA for DeepseekV41GroupedLinear (PEFT would wrap o_a_proj with a plain
-    LoRA whose delta multiplies every group by the whole stacked weight, a shape error)."""
+    """PEFT would wrap o_a_proj with a plain LoRA, whose delta has the wrong shape for grouped weights."""
     if _GROUPED_LORA_READY[0]:
         return True
     try:
@@ -455,9 +457,6 @@ def grouped_projection(module, x, out_per_group):
 
 
 class DeepseekV41HyperConnection(nn.Module):
-    """The hc_mult-copy residual stream's mixing coefficients for one sublayer: ``fn`` / ``base`` / ``scale`` are
-    the checkpoint's ``hc_{attn,ffn}_{fn,base,scale}`` (fp32)."""
-
     def __init__(self, config):
         super().__init__()
         hc = config.hc_mult
@@ -495,8 +494,7 @@ def _hc_pre_upcast(x, pre_mix):
 
 
 def hc_pre(x, pre_mix):
-    """Collapses [b, s, hc, d] to [b, s, d] (model.py:959-962); an FP32 pre_mix keeps autograd from
-    saving an FP32 stream copy (2x bf16); bf16/fp16 to fp32 is exact: grads match bitwise."""
+    """An FP32 pre_mix keeps autograd from saving an FP32 copy of the stream (model.py:959-962)."""
     if pre_mix.dtype != torch.float32:
         return _hc_pre_upcast(x, pre_mix)
     return torch.sum(pre_mix.unsqueeze(-1) * x, dim = 2).to(x.dtype)
@@ -524,17 +522,13 @@ def _window_idxs(
     seqlen,
     device = None,
 ):
-    """model.py:409-427 for start_pos == 0: row i lists max(0, i - window + 1) .. i, -1 past i. Built on the
-    operand's device: a few arange ops, no host copy."""
+    """Row i lists max(0, i - window + 1) .. i, with -1 past i (model.py:409-427, start_pos == 0)."""
     end = torch.arange(seqlen, device = device).unsqueeze(1)
     idxs = (end - window + 1).clamp(0) + torch.arange(min(seqlen, window), device = device)
     return torch.where(idxs > end, -1, idxs).to(torch.int32)
 
 
 class DeepseekV41Compressor(nn.Module):
-    """model.py:429-485: pools ``compress_ratio`` consecutive tokens into one KV latent with a learned softmax
-    gate (fp32), or projects each token when the ratio is 1."""
-
     def __init__(self, config, layer_idx):
         super().__init__()
         self.compress_ratio = config.compress_ratios[layer_idx]
@@ -612,8 +606,7 @@ def _register_sorted_topk():
         return None
 
 
-# Imported from indexer_score.py, not a helper here: Unsloth's compiler swaps this module's helpers for compiled
-# copies (the Triton sort returns). Lowest index among equal scores, so the selection is width invariant.
+# Imported so Unsloth doesn't compile it. Ties take the lowest index, so selection is width invariant.
 def _sorted_topk_op(
     score: torch.Tensor,
     k: int,
@@ -644,8 +637,7 @@ def sorted_topk_indices(
 
 
 class DeepseekV41Indexer(nn.Module):
-    """model.py:488-581: scores every visible compressed position per query with a small side attention and keeps
-    the ``index_topk`` best. Selection only: run under no_grad (the LM loss gives top-k no gradient)."""
+    """Selection only: run under no_grad (model.py:488-581)."""
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -768,7 +760,15 @@ class DeepseekV41Attention(nn.Module):
                 config.rope_yarn_beta_slow,
             )
 
-    def forward(self, x, positions, shared):
+    def forward(
+        self,
+        x,
+        positions,
+        shared,
+        decode_cache = None,
+    ):
+        if decode_cache is not None:
+            return decode_cache.attend(self, x)
         bsz, seqlen, _ = x.shape
         # is_inference_mode_enabled() is untraceable
         inference = False if torch.compiler.is_compiling() else torch.is_inference_mode_enabled()
@@ -866,17 +866,43 @@ class DeepseekV41TopKRouter(nn.Module):
         return logits, weights * self.route_scale, indices
 
 
+def _mxfp4_grouped_linear(
+    x,
+    param,
+    counts,
+    _transpose_b = True,
+):
+    from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+    return mxfp4_grouped_linear(x, param, counts)
+
+
 def _packed_grouped_linear(*params):
-    if not all(getattr(p, "packed_format", None) == "gguf" for p in params):
+    if not params:
         return None
-    try:
-        from unsloth_zoo.packed_experts import (
-            PACKED_EXPERT_OWN_GROUPED_LINEAR,
-            packed_expert_grouped_linear,
-        )
-    except Exception:
+    if os.environ.get("UNSLOTH_DSV41_PACKED_GROUPED", "1") == "0" and not all(
+        getattr(p, "packed_format", None) == "gguf" for p in params
+    ):
         return None
-    return packed_expert_grouped_linear if PACKED_EXPERT_OWN_GROUPED_LINEAR else None
+    if all(getattr(p, "packed_format", None) for p in params):
+        try:
+            from unsloth_zoo.packed_experts import (
+                PACKED_EXPERT_OWN_GROUPED_LINEAR,
+                packed_expert_grouped_linear,
+            )
+        except Exception:
+            return None
+        if PACKED_EXPERT_OWN_GROUPED_LINEAR or all(
+            getattr(p, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block") for p in params
+        ):
+            return packed_expert_grouped_linear
+        return None
+    if all(getattr(p, "mxfp4_scales", None) is not None for p in params):
+        try:
+            from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear  # noqa: F401
+        except Exception:
+            return None
+        return _mxfp4_grouped_linear
+    return None
 
 
 def _take_expert_lora(module, name):
@@ -899,13 +925,7 @@ def _lora_grouped_mm():
     return _apply_lora_grouped_mm
 
 
-def _add_expert_lora(
-    out,
-    x,
-    lora,
-    counts,
-    sizes = None,
-):
+def _add_expert_lora(out, x, lora, counts, sizes):
     if lora is None:
         return out
     first, second, scaling = lora
@@ -916,8 +936,6 @@ def _add_expert_lora(
         delta = grouped(x, first.to(x.dtype), second.to(x.dtype), offsets, 1.0)
         return out + delta.float() * scaling
     _count("expert_lora_loop")
-    if sizes is None:
-        sizes = counts.tolist()
     deltas = []
     for expert_idx, rows in enumerate(torch.split(x, sizes)):
         if rows.shape[0]:
@@ -928,8 +946,7 @@ def _add_expert_lora(
 
 
 class _DeepseekV41Experts(nn.Module):
-    """Routed experts as 3-D tensors (transformers' experts layout): ``gate_up_proj`` [E, 2I, H] holds [w1; w3],
-    ``down_proj`` [E, H, I]."""
+    """gate_up_proj [E, 2I, H] holds [w1; w3]; down_proj is [E, H, I]."""
 
     def __init__(self, config, n_experts):
         super().__init__()
@@ -945,7 +962,10 @@ class _DeepseekV41Experts(nn.Module):
         if self._mxfp4:
             # fp4 experts kept packed; finalize_packed() turns them into Mxfp4ExpertParam after loading.
             def raw(*shape):
-                return nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                # Not zeros(): an offload plan builds the model on meta and only catches empty().
+                return nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
 
             self.gate_up_blocks = raw(E, 2 * I, H // 32, 16)
             self.gate_up_scales = raw(E, 2 * I, H // 32)
@@ -954,8 +974,9 @@ class _DeepseekV41Experts(nn.Module):
             self._register_state_dict_hook(packed_experts_state_dict_hook)
             self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
             return
-        self.gate_up_proj = nn.Parameter(torch.zeros(E, 2 * I, H))
-        self.down_proj = nn.Parameter(torch.zeros(E, H, I))
+        # empty, not zeros: init_empty_weights_no_alloc keeps only empty tensors out of RAM (36 GB per layer).
+        self.gate_up_proj = nn.Parameter(torch.empty(E, 2 * I, H))
+        self.down_proj = nn.Parameter(torch.empty(E, H, I))
 
     def finalize_packed(self):
         """Raw MXFP4 blocks / scales -> Mxfp4ExpertParam gate_up_proj / down_proj (idempotent)."""
@@ -968,15 +989,24 @@ class _DeepseekV41Experts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
-            blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales")
+            blocks, scales = (self._parameters[f"{name}_{kind}"] for kind in ("blocks", "scales"))
+            stacks.append((name, blocks, *stack_put_on_disk(blocks, scales)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
+            for kind in ("blocks", "scales"):
+                del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
+            # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
+            param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
@@ -1017,8 +1047,6 @@ class _DeepseekV41Experts(nn.Module):
     def forward(
         self, hidden_states: torch.Tensor, top_k_index: torch.Tensor, top_k_weights: torch.Tensor
     ) -> torch.Tensor:
-        """Eager fallback (transformers' / Unsloth's experts backends replace it when configured): routes sorted by
-        expert, counts by scatter_add_, one host read of the counts per layer to split the groups."""
         _count("experts_sorted_loop")
         self.finalize_packed()
         n_tok, top_k = top_k_index.shape
@@ -1050,20 +1078,29 @@ class _DeepseekV41Experts(nn.Module):
             )
             final.index_add_(0, token_idx, out * weights)
             return final.to(hidden_states.dtype)
-        outs = []
-        for expert_idx, chunk in enumerate(torch.split(x, counts.tolist())):
-            gate_up = F.linear(
-                chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
-            ).float()
-            act = self._apply_gate(gate_up).to(chunk.dtype)
-            outs.append(
-                F.linear(act, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)).float()
-            )
+        gate_up_lora = _take_expert_lora(self, "gate_up_proj")
+        down_lora = _take_expert_lora(self, "down_proj")
         final = torch.zeros(
             n_tok, hidden_states.shape[-1], dtype = torch.float32, device = hidden_states.device
         )
-        if outs:
-            final.index_add_(0, token_idx, torch.cat(outs) * weights)
+        if x.shape[0]:
+            sizes = counts.tolist()
+            gate_ups = [
+                F.linear(
+                    chunk, self._expert_weight(self.gate_up_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(x, sizes))
+            ]
+            gate_up = _add_expert_lora(torch.cat(gate_ups), x, gate_up_lora, counts, sizes)
+            act = self._apply_gate(gate_up).to(x.dtype)
+            outs = [
+                F.linear(
+                    chunk, self._expert_weight(self.down_proj, expert_idx, chunk.dtype)
+                ).float()
+                for expert_idx, chunk in enumerate(torch.split(act, sizes))
+            ]
+            out = _add_expert_lora(torch.cat(outs), act, down_lora, counts, sizes)
+            final.index_add_(0, token_idx, out * weights)
         return final.to(hidden_states.dtype)
 
 
@@ -1122,9 +1159,6 @@ class DeepseekV41SparseMoeBlock(nn.Module):
 
 
 class _TensorTableStore:
-    """Rows held in memory as plain tensors (no Parameter / buffer): for a model built from a config rather than
-    a checkpoint (tests, tiny-model builders)."""
-
     def __init__(
         self,
         weight,
@@ -1163,8 +1197,6 @@ def make_engram_table(
     head_dim,
     block_size = 32,
 ):
-    """Parameter-free table (unsloth_zoo's UnslothFrozenTableEmbedding, bound to the checkpoint after the load)
-    when the installed unsloth_zoo provides it, else the Parameter-holding DeepseekV41EngramEmbedding."""
     if os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0":
         try:
             from unsloth_zoo.temporary_patches.deepseek_v41 import make_deepseek_v41_engram_table
@@ -1182,8 +1214,7 @@ def is_parameter_free_table(module):
 
 
 class DeepseekV41EngramEmbedding(nn.Embedding):
-    """One n-gram hash table: rows in the checkpoint dtype (fp8 e4m3 with one e8m0 scale per ``block_size``
-    channels in the released files, or a float copy), dequantized on lookup (model.py:312-325)."""
+    """Rows may be fp8 e4m3 with one e8m0 scale per block_size channels (model.py:312-325)."""
 
     def __init__(
         self,
@@ -1195,7 +1226,8 @@ class DeepseekV41EngramEmbedding(nn.Embedding):
         self.weight.requires_grad_(False)
         self.block_size = block_size
         self.weight_scale_inv = nn.Parameter(
-            torch.ones(num_embeddings, max(1, head_dim // block_size)), requires_grad = False
+            torch.empty(num_embeddings, max(1, head_dim // block_size)).fill_(1.0),
+            requires_grad = False,
         )
 
     def forward(self, ids):
@@ -1234,8 +1266,7 @@ def _is_prime(n):
 
 @lru_cache(maxsize = 8)
 def engram_layout(layer_ids, max_ngram_size, n_heads, vocab_size):
-    """engram.py:86-126: every (layer, n-gram size, head) owns its own prime bucket range; primes are drawn in
-    order from ``vocab_size`` and never reused. Returns (primes [L][n-1][heads], offsets [L][(n-1)*heads])."""
+    """Primes are drawn in order from vocab_size and never reused across layers (engram.py:86-126)."""
     primes, seen = [], set()
     for _ in layer_ids:
         per_ngram = []
@@ -1274,6 +1305,25 @@ def compute_hash_multipliers(layer_ids, max_ngram_size, compressed_vocab_size):
     return torch.stack(rows)
 
 
+# Rust's char::is_whitespace, which Strip uses; str.isspace also takes U+001C..U+001F.
+_RUST_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def _engram_normalize(text):
+    import re
+    import unicodedata
+
+    text = unicodedata.normalize("NFD", unicodedata.normalize("NFKC", text))
+    # StripAccents drops combining marks; Lowercase maps each char alone (no final sigma).
+    text = "".join(c.lower() for c in text if unicodedata.category(c)[0] != "M")
+    text = re.sub(r"[ \t\r\n]+", " ", text)
+    text = "\ue000" if text == " " else text
+    return text.strip(_RUST_WHITESPACE).replace("\ue000", " ")
+
+
 def build_compressed_token_map(tokenizer):
     """engram.py:17-61 verbatim: tokens that normalize alike share one compressed id."""
     from tokenizers import Regex, normalizers
@@ -1291,6 +1341,8 @@ def build_compressed_token_map(tokenizer):
             normalizers.Replace(sentinel, " "),
         ]
     )
+    # tokenizers 1.x components cannot run alone: the same steps in Python.
+    normalize = getattr(normalizer, "normalize_str", None) or _engram_normalize
     backend = tokenizer.backend_tokenizer
     key_to_new, lookup = {}, [0] * len(tokenizer)
     for token_id in range(len(tokenizer)):
@@ -1298,7 +1350,7 @@ def build_compressed_token_map(tokenizer):
         if "\ufffd" in text:
             key = backend.id_to_token(token_id)
         else:
-            normalized = normalizer.normalize_str(text)
+            normalized = normalize(text)
             key = normalized if normalized else text
         new_id = key_to_new.get(key)
         if new_id is None:
@@ -1402,10 +1454,24 @@ class DeepseekV41NgramHashState(nn.Module):
         return torch.cat(hashes, dim = -1) + offsets
 
 
-class DeepseekV41Engram(nn.Module):
-    """model.py:328-365: writes the n-gram rows into the residual stream, gated per hc copy by a normalized dot
-    product with a key derived from the same rows."""
+def _engram_ids_of_tokens(
+    ngram_hash,
+    index,
+    input_ids,
+    packed_seq_lengths = None,
+):
+    """Engram rows a batch reads, for read-ahead; each packed document is hashed alone, as the relayout does."""
+    if not ngram_hash.bound:
+        return input_ids.new_empty(0)
+    parts = [input_ids]
+    if packed_seq_lengths is not None and input_ids.shape[0] == 1:
+        rest = input_ids.shape[1] - sum(packed_seq_lengths)
+        if rest >= 0:
+            parts = input_ids.split([*packed_seq_lengths, *([rest] if rest else [])], dim = 1)
+    return torch.cat([ngram_hash(part)[:, :, index] for part in parts], dim = 1)
 
+
+class DeepseekV41Engram(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_hash_index = list(config.engram_layer_ids).index(layer_idx)
@@ -1443,9 +1509,6 @@ class DeepseekV41Engram(nn.Module):
 
 
 class _SharedState:
-    """Per-forward group state that layers publish to and later layers read (compressed KV, indexer keys, top-k,
-    candidates; model.py:1169-1183)."""
-
     __slots__ = ("_d",)
 
     def __init__(self, items = None):
@@ -1498,8 +1561,7 @@ DeepseekV41GroupState = _SharedState
 
 
 class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
-    """model.py:909-996. Each sublayer's hyper-connection coefficients are used by the *next* sublayer: attention
-    collapses the stream with the previous FFN's ``pre`` mix, the FFN with this attention's."""
+    """Each sublayer collapses the stream with the previous sublayer's pre mix (model.py:909-996)."""
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -1522,6 +1584,8 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
         shared = None,
         engram_rows = None,
         engram_mask = None,
+        decode_cache = None,
+        fuse_streams = False,
         **kwargs,
     ):
         if shared is None:
@@ -1532,16 +1596,29 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
             if self.engram is not None and engram_rows is not None:
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
-            attn_pre, attn_post, attn_comb = self.attn_hc(x)
-            h = self.input_layernorm(hc_pre(x, pre_mix))
+            one_token = decode_cache is not None and not decode_cache.prefilling
+            (attn_pre, attn_post, attn_comb), read, write = _mixing(
+                self.attn_hc, x, one_token, fuse_streams
+            )
+            h = self.input_layernorm(read(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
-            h = self.self_attn(h, positions, shared = shared._d if hasattr(shared, "_d") else shared)
-            x = hc_post(h, residual, attn_post, attn_comb)
+            group = shared._d if hasattr(shared, "_d") else shared
+            if one_token:
+                # Through the module: accelerate loads offloaded weights in its forward hook.
+                h = self.self_attn(h, None, None, decode_cache = decode_cache)
+            else:
+                attn_input = h
+                h = self.self_attn(h, positions, shared = group)
+                if decode_cache is not None:
+                    decode_cache.capture(self.self_attn, attn_input, group)
+            x = write(h, residual, attn_post, attn_comb)
             residual = x
-            ffn_pre, ffn_post, ffn_comb = self.ffn_hc(x)
-            h = self.post_attention_layernorm(hc_pre(x, attn_pre))
+            (ffn_pre, ffn_post, ffn_comb), read, write = _mixing(
+                self.ffn_hc, x, one_token, fuse_streams
+            )
+            h = self.post_attention_layernorm(read(x, attn_pre))
             h = self.mlp(h)
-            x = hc_post(h, residual, ffn_post, ffn_comb)
+            x = write(h, residual, ffn_post, ffn_comb)
             return x, ffn_pre
 
 
@@ -1575,8 +1652,7 @@ def _checkpoint_key_names(path, **hub_kwargs):
 
 
 def has_core_model_loading():
-    """transformers 5's renaming / merging loader. Checked by attribute: on transformers 4 other packages can leave a
-    placeholder ``transformers.core_model_loading`` module (no spec) behind."""
+    """On transformers 4, other packages can leave a placeholder core_model_loading module behind."""
     try:
         import transformers.core_model_loading as core
     except Exception:
@@ -1617,16 +1693,28 @@ def _attach_release_quantization_config(cls, path, kwargs, hub):
     kwargs["config"] = config
 
 
+_ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
+# With and without the prefix of the model. Anything else is a weight that a subclass added, such as a new head.
+_OWN_WEIGHTS = re.compile(r"(model|embed_tokens|layers|norm|engram_tables)\.|lm_head\.weight$")
+
+
 def _released_layout(names):
-    return bool(names) and ("embed.weight" in names or any(n.startswith("layers.") for n in names))
+    """Names of DeepSeek's release. Transformers 5 gives them back when it saves, behind the prefix of the model: such a
+    save counts only where it has to be converted."""
+    from .convert import saved_needs_conversion
+
+    released = re.compile(r"(model\.)?(embed\.weight$|layers\.\d+\.(attn|ffn)\.)")
+    found = [m for m in map(released.match, names or ()) if m]
+    return any(not m[1] for m in found) or (bool(found) and saved_needs_conversion(names))
 
 
 _ENGRAM_FULL_SAVE = [0]
+# A save changes the config, and unsloth_zoo's patch the experts, until it ends: one at a time.
+_ONE_SAVE = threading.RLock()
 
 
 def _drop_engram_tables_outside_full_save(module, state_dict, prefix, local_metadata):
-    """The engram tables (~98 GB each) go into a state dict only inside save_pretrained of the full model; DCP,
-    FSDP2 state dicts, Trainer and adapter saves never carry them (they stay in the base checkpoint)."""
+    """Outside a full save_pretrained, state dicts omit parameter-free engram tables (~98 GB each)."""
     if _ENGRAM_FULL_SAVE[0] > 0:
         for key, table in getattr(module, "engram_tables", {}).items():
             store = getattr(table, "frozen_table_store", None)
@@ -1646,8 +1734,7 @@ def _drop_engram_tables_outside_full_save(module, state_dict, prefix, local_meta
 
 
 def _engram_table_entries(model):
-    """{state-dict key: tensor} of every engram table a full save writes: rows held in memory (_TensorTableStore)
-    and Parameter-backed tables. File-backed tables (unsloth_zoo's store) export through unsloth_zoo's save guard."""
+    """File-backed tables are left out: unsloth_zoo's save guard exports them."""
     out = {}
     for module_name, module in model.named_modules():
         tables = getattr(module, "engram_tables", None)
@@ -1679,8 +1766,7 @@ def _keep_positions(x, positions):
 
 
 def _engram_cut_safe(config, cut):
-    """True when a pipeline stage may start at layer ``cut``: no layer at or after it reads per-forward group
-    state (compressed KV, indexer keys, top-k, candidates) written by a layer before it."""
+    """True when no layer at or after cut reads group state written by a layer before it."""
     kv_src, ix_src = list(config.kv_source_layer_ids), list(config.index_source_layer_ids)
     cand = config.candidate_source_layer_id
     for j in range(cut, config.num_hidden_layers):
@@ -1701,15 +1787,11 @@ def _engram_cut_safe(config, cut):
 
 
 def pipeline_safe_cut_points(config):
-    """Layer indices where a pipeline stage may start without passing the per-forward group state across stages
-    (released config: 0, 1, 2, 8, 14, 20)."""
     config = config.get_text_config() if hasattr(config, "get_text_config") else config
     return [i for i in range(config.num_hidden_layers) if _engram_cut_safe(config, i)]
 
 
 def pipeline_handoff_keys(config, cut):
-    """The DeepseekV41GroupState keys a pipeline stage starting at layer ``cut`` needs from the stages before it
-    (empty at the safe cut points)."""
     config = config.get_text_config() if hasattr(config, "get_text_config") else config
     kv_src, ix_src = list(config.kv_source_layer_ids), list(config.index_source_layer_ids)
     cand = config.candidate_source_layer_id
@@ -1732,50 +1814,6 @@ def pipeline_handoff_keys(config, cut):
 
 def _forward_segments_call(model, *args, **kwargs):
     return model._forward_segments(*args, **kwargs)
-
-
-def sequence_segments(position_ids, attention_mask, bsz, seqlen):
-    """[(row, start, length)] of each sequence when rows are packed or left padded; None for the plain path."""
-    pos = None
-    if position_ids is not None and seqlen > 1:
-        pos = position_ids if position_ids.dim() == 2 else position_ids.view(1, -1)
-        if pos.shape[0] == 1 and bsz > 1:
-            pos = pos.expand(bsz, -1)
-    mask = (
-        attention_mask.bool() if attention_mask is not None and attention_mask.dim() == 2 else None
-    )
-    if pos is None and mask is None:
-        return None
-    flags = []
-    if pos is not None:
-        flags.append((pos != torch.arange(seqlen, device = pos.device)).any())
-    if mask is not None:
-        flags.append((~mask[:, 0]).any() | (mask[:, 1:] & ~mask[:, :-1]).any())
-    if not bool(torch.stack(flags).any()):
-        return None
-    pos_rows = pos.tolist() if pos is not None else None
-    mask_rows = mask.tolist() if mask is not None else None
-    segments = []
-    for row in range(bsz):
-        start = None
-        for col in range(seqlen + 1):
-            live = col < seqlen and (mask_rows is None or mask_rows[row][col])
-            begins = live and (
-                start is None
-                or (pos_rows is not None and pos_rows[row][col] != pos_rows[row][col - 1] + 1)
-            )
-            if start is not None and (not live or begins):
-                segments.append((row, start, col - start))
-                start = None
-            if begins:
-                if pos_rows is not None and pos_rows[row][col] != 0:
-                    raise NotImplementedError(
-                        "Unsloth: DeepSeek-V4.1 needs every sequence's position_ids to start at 0 (packed sequences "
-                        "and left padding are fine). Offset positions continue an earlier prefix, which needs the "
-                        "compressor / engram state of that prefix; pass the whole sequence instead."
-                    )
-                start = col
-    return segments
 
 
 _LORA_KV_TARGETS = (
@@ -1865,9 +1903,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     _keys_to_ignore_on_load_missing = [r"engram_tables\.\d+\.weight_scale_inv$"]
 
     def post_init(self):
-        """transformers 4.x post_init raises for a _keep_in_fp32_modules entry no parameter name contains; a config
-        with no KV source layer (a cut-down / pruned copy) builds no compressor. Drop such entries there (they match
-        nothing anyway); transformers 5 has no such check and keeps the class lists."""
+        """transformers 4 post_init raises for a _keep_in_fp32_modules entry that no parameter name contains."""
         from .convert import _transformers_major
 
         if _transformers_major() < 5:
@@ -1883,11 +1919,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         gradient_checkpointing_kwargs = None,
         **kwargs,
     ):
-        """The decoder layers share per-forward group state; a checkpointed layer is exact only through unsloth_zoo's
-        replay (a private copy of the state for the recompute). Fail closed without it.
-
-        Extra keywords (transformers 5.22+ Trainer passes every_n_layers / offload) go to the parent when its
-        signature has them; an older parent without them gets only gradient_checkpointing_kwargs."""
+        """Checkpointed decoder layers share group state, so they are exact only through unsloth_zoo's replay."""
         if not ensure_checkpoint_replay():
             raise RuntimeError(
                 "Unsloth: DeepSeek-V4.1 gradient checkpointing needs unsloth_zoo's decoder-layer replay "
@@ -1902,18 +1934,22 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         return parent(gradient_checkpointing_kwargs = gradient_checkpointing_kwargs, **kwargs)
 
     def save_pretrained(self, *args, **kwargs):
+        with _ONE_SAVE:
+            return self._save_pretrained_alone(*args, **kwargs)
+
+    def _save_pretrained_alone(self, *args, **kwargs):
         _ENGRAM_FULL_SAVE[0] += 1
         # unsloth_zoo's save patch dequantizes packed experts, so the saved config describes dense experts.
         dense_save = zoo_saves_mxfp4_dense()
         configs = [
             c for c in (self.config, getattr(self.config, "text_config", None)) if c is not None
         ]
-        dropped = []
+        dropped, swapped = [], []
         if dense_save:
             for c in configs:
-                if getattr(c, "unsloth_experts_format", None) is not None:
-                    dropped.append((c, c.unsloth_experts_format))
-                    del c.unsloth_experts_format
+                experts_format = pop_experts_format(c)
+                if experts_format is not None:
+                    dropped.append((c, experts_format))
         try:
             # A pre-collected state dict lacks the engram tables; add them without mutating the caller's dict.
             positional = len(args) > 2 and isinstance(args[2], dict)
@@ -1922,17 +1958,25 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 missing = {
                     k: v for k, v in _engram_table_entries(self).items() if k not in supplied
                 }
-                if missing:
-                    supplied = {**supplied, **missing}
+                complete = {**supplied, **missing} if missing else supplied
+                if dense_save:
+                    complete = packed_stacks_by_parameter_name(self, complete, swapped)
+                if complete is not supplied:
+                    supplied = complete
                     if positional:
                         args = (*args[:2], supplied, *args[3:])
                     else:
                         kwargs["state_dict"] = supplied
             return super().save_pretrained(*args, **kwargs)
         finally:
+            for module, name, param in swapped:
+                module._parameters[name] = param
             for c, value in dropped:
                 c.unsloth_experts_format = value
             _ENGRAM_FULL_SAVE[0] -= 1
+
+    # Set __wrapped__ by hand: functools.wraps would copy Zoo's save-patch marks and a __signature__ would leak `self`.
+    save_pretrained.__wrapped__ = PreTrainedModel.save_pretrained
 
     @classmethod
     def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
@@ -1953,14 +1997,27 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
             kwargs["config"], (str, os.PathLike)
         ):
             kwargs["config"] = deepcopy(kwargs["config"])
+        from . import _register_conversions
+
+        # By name: unsloth_zoo's compiler re-creates these classes.
+        lineage = {c.__name__ for c in cls.__mro__}
+        # transformers looks the rename of the head up by class name, so a subclass needs its own entry.
+        if (
+            has_core_model_loading()
+            and "DeepseekV41ForCausalLM" in lineage
+            and cls.__name__ not in ("DeepseekV41ForCausalLM", "DeepseekV41TextForCausalLM")
+        ):
+            _register_conversions(cls.__name__)
         if released and not released_needs_conversion():
-            from . import _register_conversions
             if not _register_conversions():
                 raise RuntimeError(
                     "Unsloth: could not register the DeepSeek-V4.1 checkpoint conversions with transformers."
                 )
             # A passed-in config lacks the release's FP8 quantization_config: take the checkpoint's.
             _attach_release_quantization_config(cls, pretrained_model_name_or_path, kwargs, hub)
+            from ..nvfp4_experts_as_mxfp4 import install_nvfp4_experts_as_mxfp4
+
+            install_nvfp4_experts_as_mxfp4()
         if released and released_needs_conversion():
             # the conversion consumes the subfolder
             pretrained_model_name_or_path = convert_released_checkpoint(
@@ -1986,27 +2043,56 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                             c.quantization_config = None
                     if experts_format is not None:
                         c.unsloth_experts_format = experts_format
-                    elif getattr(c, "unsloth_experts_format", None) is not None:
-                        del c.unsloth_experts_format
+                    else:
+                        pop_experts_format(c)
+        # transformers looks for `embed` at the root of the class it loads, which only the causal classes find.
+        embed = None
+        if names and "model.embed.weight" in names and not released:
+            if "DeepseekV41ForCausalLM" not in lineage:
+                embed = r"^model\.embed\.weight"
+                prefix = "" if "DeepseekV41TextModel" in lineage else "model."
+                kwargs["key_mapping"] = {
+                    **(kwargs.get("key_mapping") or {}),
+                    embed: prefix + "embed_tokens.weight",
+                }
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
-        if released:
-            kwargs["output_loading_info"] = True
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
-        if released:
-            model, info = model
-            # Never a silent random-weights load.
-            missing = sorted(info.get("missing_keys") or [])
-            if missing:
+        kwargs["output_loading_info"] = True
+        model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+        # Never a silent random-weights load.
+        missing = sorted(info.get("missing_keys") or [])
+        tables = [k for k in missing if _ENGRAM_ROWS.search(k)]
+        if tables and not released:
+            folder = str(pretrained_model_name_or_path)
+            single = os.path.join(folder, "model.safetensors")
+            try:
+                from unsloth_zoo.frozen_table_store import missing_tables_error
+            except ImportError:  # an older one, without the lines that repair the folder
                 raise RuntimeError(
-                    f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
-                    f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
-                    f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
-                    "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
-                    "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
-                )
-            if caller_wants_info:
-                model = (model, info)
+                    f"Unsloth: could not find frozen tables {', '.join(tables)} in {folder}. Loading stops here, or "
+                    "they would start with random rows. These tables are not trained: copy these tensors into the "
+                    "folder's safetensors files from the checkpoint this model was trained from, then load again. A "
+                    "later unsloth_zoo has unsloth_zoo.frozen_table_store.copy_missing_tables() for this."
+                ) from None
+            raise missing_tables_error(tables, folder, [single] if os.path.isfile(single) else ())
+        missing = [k for k in missing if _OWN_WEIGHTS.match(k)]
+        if missing:
+            raise RuntimeError(
+                f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
+                f"checkpoint at {pretrained_model_name_or_path} (e.g. {missing[:3]}); "
+                f"{len(info.get('unexpected_keys') or [])} checkpoint tensors did not map onto the model. "
+                "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
+                "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
+            )
+        if caller_wants_info:
+            model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
+        if embed is not None and getattr(target, "_weight_conversions", None):
+            # A save runs these in reverse, and this one is for the folder that was read.
+            target._weight_conversions = [
+                c
+                for c in target._weight_conversions
+                if embed not in getattr(c, "_original_source_patterns", ())
+            ]
         for module in target.modules():
             # duck-typed: unsloth_zoo's compiler re-creates these classes
             if callable(getattr(module, "finalize_packed", None)):
@@ -2061,6 +2147,42 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     out.append(target)
         return out
 
+    def unsloth_expert_lora_cost_note(
+        self,
+        lora_config,
+        bf16 = False,
+    ):
+        """Returns what LoRA on the routed experts costs, or None when `lora_config` reaches no expert stack."""
+        from peft.utils.other import get_pattern_key
+
+        targets = tuple(map(str, getattr(lora_config, "target_parameters", None) or ()))
+        ranks = getattr(lora_config, "rank_pattern", None) or {}
+        count, held, seen = 0, {}, set()
+        for name, param in self.named_parameters():
+            if ".experts." not in name or not any(
+                name == t or name.endswith("." + t) for t in targets
+            ):
+                continue
+            shape = getattr(param, "_original_shape", param.shape)
+            if len(shape) != 3:  # a flat placeholder: offload_layers keeps the stack in host RAM
+                config = self.config.get_text_config()
+                width = config.moe_intermediate_size * (1 + name.endswith("gate_up_proj"))
+                shape = (config.n_routed_experts, width, config.hidden_size)
+            experts, rows, columns = shape
+            rank = ranks.get(get_pattern_key(ranks.keys(), name), lora_config.r)
+            count += rank * experts * (rows + columns)
+            held[name.rpartition(".")[0]] = experts
+            seen.add(rank)
+        if not count:
+            return None
+        # The weight, its gradient and AdamW's two moments (one byte each with adamw_8bit).
+        dtype, size = ("bfloat16", 2) if bf16 else ("float32", 4)
+        return (
+            f"Unsloth: LoRA on {sum(held.values()):,} routed experts at rank {'/'.join(map(str, sorted(seen)))} adds "
+            f"{count:,} parameters: about {count * size * 4 / 1e9:.1f} GB with gradients and AdamW, "
+            f"{count * (size * 2 + 2) / 1e9:.1f} GB with adamw_8bit ({dtype} LoRA). Pass target_parameters = [] to leave these experts frozen."
+        )
+
     def _autobind_tokenizer(
         self,
         path = None,
@@ -2083,6 +2205,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
         if isinstance(module, nn.Linear):
+            if getattr(module, "weight", None) is None:  # packed: an FP4 export
+                return
             nn.init.normal_(module.weight, mean = 0.0, std = std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
@@ -2137,6 +2261,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     config.engram_block_size,
                 )
             self.ngram_hash = DeepseekV41NgramHashState(config)
+            for i, table in enumerate(self.engram_tables.values()):
+                table._unsloth_ids_of_tokens = functools.partial(
+                    _engram_ids_of_tokens, self.ngram_hash, i
+                )
         else:
             self.ngram_hash = None
         self.gradient_checkpointing = False
@@ -2157,8 +2285,6 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         weight,
         scale = None,
     ):
-        """Give one engram table its rows from memory (a model built from a config): fp8 rows + per-block e8m0
-        scales, or float rows. Held as plain tensors, never Parameters or buffers."""
         table = self.engram_tables[str(layer_id)]
         if is_parameter_free_table(table):
             table.frozen_table_store = _TensorTableStore(
@@ -2197,6 +2323,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         return_dict = None,
         **kwargs,
     ):
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         with _StaticModuleInts():
             if inputs_embeds is None:
                 if input_ids is None:
@@ -2205,8 +2332,29 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     )
                 inputs_embeds = self.embed_tokens(input_ids)
             bsz, seqlen = inputs_embeds.shape[:2]
+            fresh = past_key_values is None
+            if (
+                use_cache
+                and not output_hidden_states
+                and not torch.is_grad_enabled()
+                and not (fresh and kwargs.get("engram_left_context") is not None)
+                and not (fresh and self._has_packed_rows(position_ids, attention_mask, bsz, seqlen))
+            ):
+                out = self._cached_forward(
+                    input_ids, inputs_embeds, attention_mask, past_key_values
+                )
+                if out is not None:
+                    return out
+            # Another library's cache is ignored, as before: such a caller passes the whole sequence.
+            if type(past_key_values).__name__ == "DeepseekV41Cache":
+                raise ValueError(
+                    "Unsloth: this DeepSeek-V4.1 call cannot continue its cache; pass the whole sequence with "
+                    "use_cache = False."
+                )
             # Relayout runs outside the traced graph even under compile, else sequences attend across each other.
             segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+            if segments is None and kwargs.get("engram_left_context") is None:
+                segments = self._rows_to_widen(attention_mask, bsz, seqlen)
             if segments is not None:
                 return _forward_segments_outside_trace(
                     self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs
@@ -2222,6 +2370,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             h, pre_mix = self.stream_from_embeddings(inputs_embeds)
             shared = _SharedState()
             all_hidden = () if output_hidden_states else None
+            weigh_run(self, self.layers, h)
             for layer in self.layers:
                 if output_hidden_states:
                     all_hidden = all_hidden + (hc_pre(h, pre_mix),)
@@ -2232,6 +2381,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     shared = shared,
                     engram_rows = engram_rows.get(layer.layer_idx),
                     engram_mask = token_mask,
+                    fuse_streams = fuse_streams_now(),
                 )
             h = self.norm(hc_pre(h, pre_mix))
             if output_hidden_states:
@@ -2240,6 +2390,113 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 last_hidden_state = h, past_key_values = None, hidden_states = all_hidden
             )
 
+    def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
+        from .decode_cache import (
+            DeepseekV41Cache,
+            compile_prompt,
+            compile_prompts_from_now_on,
+            one_token_step,
+            uncompiled,
+        )
+
+        if input_ids is None or (cache is None and any(l.training for l in self.layers)):
+            return None
+        bsz, seqlen = inputs_embeds.shape[:2]
+        device = inputs_embeds.device
+        dst = None
+        if cache is None:
+            lengths = torch.full((bsz,), seqlen, device = device)
+            token_mask, left_context = None, None
+            if attention_mask is not None:
+                mask = attention_mask.bool()
+                if mask.dim() != 2 or mask.shape != (bsz, seqlen):
+                    return None
+                lengths = mask.sum(-1).to(device)
+                # Only left padding: every row's tokens end at the last column.
+                if bool((mask[:, 1:] < mask[:, :-1]).any() | ~mask[:, -1].all()):
+                    return None
+            if bool((lengths < seqlen).any()):
+                column = torch.arange(seqlen, device = device).unsqueeze(0)
+                token_mask = column < lengths.unsqueeze(1)
+                source = (column + seqlen - lengths.unsqueeze(1)).clamp(max = seqlen - 1)
+                inputs_embeds = inputs_embeds.gather(
+                    1, source.unsqueeze(-1).expand(-1, -1, inputs_embeds.shape[-1])
+                )
+                input_ids = input_ids.gather(1, source.to(input_ids.device))
+                input_ids = input_ids.masked_fill(~token_mask.to(input_ids.device), 0)
+                dst = (column - seqlen + lengths.unsqueeze(1)).clamp_min(0)
+            n_context = max(1, int(self.config.engram_max_ngram_size or 1) - 1)
+            behind = lengths.unsqueeze(1) + torch.arange(-n_context, 0, device = device)
+            context = input_ids.gather(1, behind.clamp_min(0).to(input_ids.device))
+            context = context.masked_fill((behind < 0).to(context.device), -1)
+            cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+            cache.limit = self.__dict__.pop("_unsloth_generate_columns", None)
+        else:
+            if not isinstance(cache, DeepseekV41Cache) or seqlen != 1:
+                return None
+            token_mask, left_context = None, cache.context_ids
+            cache.begin_step(input_ids)
+        positions = torch.arange(seqlen, device = device)
+        engram_rows = self.engram_rows(input_ids, token_mask, left_context)
+        stage = self.__dict__.get("_unsloth_stage_past")
+        if stage is not None:
+            stage.value = cache
+            cache.in_generate = False  # a recording would hold one step's received hidden states
+
+        def through_the_layers(embeds, rows):
+            h, pre_mix = self.stream_from_embeddings(embeds)
+            shared = _SharedState()
+            for layer in self.layers:
+                h, pre_mix = layer(
+                    h,
+                    pre_mix,
+                    positions = positions,
+                    shared = shared,
+                    engram_rows = rows.get(layer.layer_idx),
+                    engram_mask = token_mask,
+                    decode_cache = cache,
+                )
+            return self.norm(hc_pre(h, pre_mix))
+
+        if cache.prefilling:
+            if compile_prompt(self, bsz, seqlen, cache.limit is not None):
+                h = through_the_layers(inputs_embeds, engram_rows)
+            else:
+                h, limit = None, cache.limit
+                try:
+                    with uncompiled():
+                        h = through_the_layers(inputs_embeds, engram_rows)
+                except out_of_memory_errors():
+                    # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
+                    if not compile_prompts_from_now_on(self, bsz, seqlen):
+                        raise
+                if h is None:
+                    cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+                    cache.limit = limit
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
+                    if stage is not None:
+                        stage.value = cache
+                    h = through_the_layers(inputs_embeds, engram_rows)
+            cache.prefilling = False
+        else:
+            with one_token_step():
+                if cache.in_generate:
+                    h = cache.recorder.run(
+                        self, cache, through_the_layers, inputs_embeds, engram_rows
+                    )
+                else:  # a caller's own loop can change weights or adapters between two tokens
+                    cache.recorder.drop("not in generate")
+                    h = through_the_layers(inputs_embeds, engram_rows)
+                cache.in_generate = False
+            cache.end_step()
+        if (
+            dst is not None
+        ):  # back to the caller's left-padded columns; padding gets zeros as without a cache
+            h = h.gather(1, dst.to(h.device).unsqueeze(-1).expand(-1, -1, h.shape[-1]))
+            h = h.masked_fill(~attention_mask.bool().to(h.device).unsqueeze(-1), 0)
+        return BaseModelOutputWithPast(last_hidden_state = h, past_key_values = cache)
+
     def engram_rows(
         self,
         input_ids,
@@ -2247,8 +2504,6 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         left_context = None,
         layer_ids = None,
     ):
-        """{layer_id: rows} gathered from the model-level engram tables for the n-gram hashes of ``input_ids``
-        (frozen, no gradient). ``layer_ids`` limits it to the engram layers a pipeline stage owns."""
         rows = {}
         if self.ngram_hash is None:
             return rows
@@ -2307,6 +2562,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         owned = [layer.layer_idx for layer in self.layers[start:end]]
         rows = self.engram_rows(input_ids, token_mask, layer_ids = set(owned))
         h = hidden_states
+        weigh_run(self, owned, h)
         for layer in self.layers[start:end]:
             h, pre_mix = layer(
                 h,
@@ -2315,14 +2571,46 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 shared = group_state,
                 engram_rows = rows.get(layer.layer_idx),
                 engram_mask = token_mask,
+                fuse_streams = fuse_streams_now(),
             )
         if end >= len(self.layers):
             h = self.norm(hc_pre(h, pre_mix))
         return h, pre_mix, group_state
 
+    def _row_multiple(self):
+        """In training, row widths that a compress ratio does not divide would compile a second set of graphs."""
+        # Not imported here: a plain batch also runs where unsloth.utils cannot load (this model alone, without a GPU).
+        packing = sys.modules.get("unsloth.utils.packing")
+        if not self.training or packing is None or not packing.relayout_shares_graphs():
+            return 1
+        # Both read a table of the caller's rows: replayed routes, and the pads expert parallel keeps off the wire.
+        if packing._routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
+            return 1
+        ratios = self.config.compress_ratios[: len(self.layers)]
+        return math.lcm(*(ratio for ratio in ratios if ratio))
+
+    def _has_packed_rows(self, position_ids, attention_mask, bsz, seqlen):
+        if position_ids is None:
+            return False
+        segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+        return segments is not None and len(segments) > bsz
+
+    def _rows_to_widen(self, attention_mask, bsz, seqlen):
+        """Segments of a plain training batch whose width _row_multiple does not divide, else None."""
+        if (
+            not torch.is_grad_enabled()
+            or torch.compiler.is_compiling()
+            or seqlen % self._row_multiple() == 0
+        ):
+            return None
+        if attention_mask is not None and attention_mask.dim() == 2:
+            lengths = attention_mask.bool().sum(1).tolist()
+        else:
+            lengths = [seqlen] * bsz
+        return [(row, 0, length) for row, length in enumerate(lengths) if length] or None
+
     def _forward_segments(self, segments, input_ids, inputs_embeds, output_hidden_states, **kwargs):
-        """Move each packed / left-padded sequence to its own right-padded row, run it as the reference does,
-        and scatter hidden states back (padding gets zeros)."""
+        """Runs each packed / left-padded sequence as its own right-padded row; padding gets zeros."""
         if kwargs.get("engram_left_context") is not None:
             raise ValueError(
                 "Unsloth: DeepSeek-V4.1 engram_left_context continues one sequence across shards; it cannot be "
@@ -2333,9 +2621,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         flat_embeds = inputs_embeds.reshape(bsz * seqlen, hidden)
         # Token ids can stay on the input device while a device map runs the embeddings elsewhere.
         flat_ids = input_ids.reshape(-1).to(device) if input_ids is not None else None
-        # Padding-free alignment (pad_to_multiple_of) fills the row's tail with position 0s: not documents. Drop
-        # only such a tail (every token past the lengths a one-token run); a real document there means the lengths
-        # do not cover the row (e.g. a dispatcher sliced them), so every segment stays.
+        # Drop only a pad_to_multiple_of tail of position 0s; a real document there keeps every segment.
         packed = kwargs.pop("packed_seq_lengths", None)
         if packed is not None and bsz == 1:
             total = int(torch.as_tensor(packed).reshape(-1).sum())
@@ -2350,11 +2636,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             ):
                 segments = [segment for segment in segments if segment[1] < total]
         dsts, lasts, layers = [], [], None
-        # Never more padded tokens per forward than the input holds: packed rows of mixed lengths would otherwise
-        # pad every document to the longest one (many times the tokens, and the memory, of the packed batch).
-        # Absolute import, kept out of this module: Unsloth's compiler would swap a helper defined here for a
-        # fullgraph compiled copy, which cannot sort Python ints it traces as symbolic.
-        from unsloth.utils.packing import relayout_groups
+        # Padded tokens <= input's (memory). Absolute import: a local helper is fullgraph compiled and can't sort.
+        from unsloth.utils.packing import relayout_groups, report_relayout
 
         # SFT dataset packing sets 1 (its rows are already full); padding-free keeps up to 8 full-width documents.
         min_rows = getattr(self, "_unsloth_relayout_min_rows", None)
@@ -2364,8 +2647,11 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             if min_rows is None
             else relayout_groups(lengths, bsz * seqlen, min_rows = min_rows)
         )
+        multiple = self._row_multiple()
+        report_relayout(self, [length + -length % multiple for length in lengths], groups)
         for group in groups:
             longest = max(segments[k][2] for k in group)
+            longest += -longest % multiple
             idx = torch.full((len(group), longest), -1, dtype = torch.long)
             for j, k in enumerate(group):
                 row, start, length = segments[k]
@@ -2459,6 +2745,7 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     ):
         kwargs.pop("num_logits_to_keep", None)
         kwargs.pop("cache_position", None)
+        past_key_values = pop_cache_kwarg(kwargs, past_key_values)
         if self.model.ngram_hash is not None and not self.model.ngram_hash.bound:
             self._autobind_tokenizer()
         out = self.model(
@@ -2466,6 +2753,8 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             attention_mask = attention_mask,
             position_ids = position_ids,
             inputs_embeds = inputs_embeds,
+            past_key_values = past_key_values,
+            use_cache = use_cache and labels is None,
             output_hidden_states = output_hidden_states,
             engram_left_context = kwargs.pop("engram_left_context", None),
             packed_seq_lengths = kwargs.pop("packed_seq_lengths", None),
@@ -2489,7 +2778,10 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
                 logits = logits, labels = labels, vocab_size = self.vocab_size, **kwargs
             )
         return CausalLMOutputWithPast(
-            loss = loss, logits = logits, past_key_values = None, hidden_states = out.hidden_states
+            loss = loss,
+            logits = logits,
+            past_key_values = output_cache(out),
+            hidden_states = out.hidden_states,
         )
 
     @staticmethod
@@ -2501,20 +2793,38 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
         kept = _keep_positions(shift_labels.unsqueeze(-1), logits_to_keep).squeeze(-1)
         return _keep_positions(hidden, logits_to_keep), kept.contiguous()
 
-    # No KV cache (sanity evaluation only); project only the last position's logits.
+    # Project only the last position's logits. UNSLOTH_DSV41_KV_CACHE=0 recomputes the whole prefix per token.
     def prepare_inputs_for_generation(
         self,
         input_ids,
         attention_mask = None,
         logits_to_keep = None,
+        past_key_values = None,
+        use_cache = None,
+        cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
+        from .decode_cache import DeepseekV41Cache, cache_enabled
+
+        # transformers >= 5.24 names it cache.
+        past_key_values = cache if cache is not None else past_key_values
         if logits_to_keep is None:
             logits_to_keep = kwargs.get("num_logits_to_keep")
+        input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
+        # Continue the cache only when it holds everything but the newest token; else start over.
+        pipelined = getattr(past_key_values, "_unsloth_pp", False)
+        if not (
+            (pipelined or isinstance(past_key_values, DeepseekV41Cache))
+            and past_key_values.get_seq_length() == input_ids.shape[1] - 1
+        ):
+            past_key_values = None
+        if past_key_values is not None:
+            past_key_values.in_generate = True
         return {
-            "input_ids": input_ids,
+            "input_ids": input_ids if past_key_values is None else input_ids[:, -1:],
             "attention_mask": attention_mask,
-            "use_cache": False,
+            "past_key_values": past_key_values,
+            "use_cache": cache_enabled() and use_cache is not False,
             "logits_to_keep": 1 if logits_to_keep is None else logits_to_keep,
         }
 
@@ -2522,9 +2832,23 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
     def _supports_default_dynamic_cache(cls):
         return False
 
+    # generate's own copy of the config, with max_length already resolved.
+    def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
+        from .decode_cache import DeepseekV41Cache
+
+        given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
+        length = generation_config.max_length
+        if isinstance(
+            given, DeepseekV41Cache
+        ):  # another call: the adapters may have changed since it was recorded
+            given.new_call(length)
+        if given is None and length is not None:
+            # The cache of the prompt's forward reserves its rows up to here.
+            self.model._unsloth_generate_columns = int(length)
+        return super()._prepare_cache_for_generation(
+            generation_config, model_kwargs, *args, **kwargs
+        )
+
 
 class DeepseekV41TextForCausalLM(DeepseekV41ForCausalLM):
-    """DeepseekV41ForCausalLM on a flat text config (``deepseek_v41_text``): what AutoModelForCausalLM builds for a
-    checkpoint saved from a model constructed on DeepseekV41TextConfig. Same modules and weight names."""
-
     config_class = DeepseekV41TextConfig

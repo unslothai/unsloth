@@ -91,12 +91,12 @@ test("the Sampling section ends with the footer, not a lone Save button", () => 
     "utf8",
   );
   const sampling = sheet.slice(
-    sheet.indexOf('<CollapsibleSection label="Sampling"'),
-    sheet.indexOf('<CollapsibleSection label="Tools"'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.sampling")}'),
+    sheet.indexOf('<CollapsibleSection label={t("runSettings.sections.tools")}'),
   );
   assert.match(
     sampling,
-    /<SamplingFooter\s+store=\{useChatRuntimeStore\}\s+notify=\{toast\}\s+Checkbox=\{Checkbox\}\s+defaults=\{DEFAULT_INFERENCE_PARAMS\}\s+qwenThinking=\{resolveQwenThinkingParams\}\s+\/>/,
+    /<SamplingFooter\s+store=\{useChatRuntimeStore\}\s+notify=\{toast\}\s+Checkbox=\{Checkbox\}\s+defaults=\{DEFAULT_INFERENCE_PARAMS\}\s+qwenThinking=\{resolveQwenThinkingParams\}\s+modelOf=\{modelOnPage\}\s+chatHoldsSampling=\{threadCapturesSampling\}\s+placeOf=\{samplingPlace\}\s+readsThinking=\{fetchTemplateReasoningSupport\}\s+\/>/,
   );
   assert.doesNotMatch(sheet, /SaveForModelButton|Save for this model/);
 });
@@ -111,7 +111,7 @@ test("a save or forget that finishes after a model switch leaves the new model's
   );
   assert.match(
     footer,
-    /const stillOn = \(\) => store\.getState\(\)\.params\.checkpoint === modelId;/,
+    /const stillOn = \(\) => modelOf\(store\.getState\(\)\) === modelId;/,
   );
   assert.match(
     footer,
@@ -157,7 +157,7 @@ test("Reset layers Qwen3's thinking-mode table over the base recommendation", as
   );
   assert.match(
     footer,
-    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,?\s*\)\s*:\s*null;/,
+    /const qwen = status\.supports_reasoning\s*\?\s*qwenThinking\(\s*modelId,\s*status\.reasoning_always_on === true \|\| reasoningEnabled,\s*status\.gguf_variant,?\s*\)\s*:\s*null;/,
   );
   assert.match(
     footer,
@@ -183,13 +183,13 @@ test("Remember and Save wait for the first read, so its older result cannot over
   );
   assert.match(
     footer,
-    /setLoaded\(false\);\s*readSavedSampling\(modelId, controller\.signal\)/,
+    /<ModelSamplingFooter key=\{modelId\}/,
   );
   assert.match(
     footer,
     /\.finally\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{\s*setLoaded\(true\);/,
   );
-  assert.match(footer, /checked=\{remember\}\s*disabled=\{!loaded\}/);
+  assert.match(footer, /checked=\{remember \|\| saveAfterLoad\}\s*disabled=\{!loaded\}/);
   assert.match(footer, /disabled=\{!loaded \|\| busy\}/);
   assert.match(footer, /\(remember \? !unchanged : saved !== null\) &&/);
 });

@@ -1,29 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Few-step DMD sampling for distribution-matching distilled Wan students (FastVideo FastWan, dense
-attention): fixed trained timesteps, x0 = x_t - sigma_t * v, seeded re-noise between steps, no
-CFG, last step returns x0; swapped into pipe.scheduler per render so the pipeline runs unchanged."""
+"""Few-step DMD sampling for distilled Wan students: x0 = x_t - sigma_t * v, seeded re-noise, no CFG."""
 
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 from typing import Any, Iterator, Optional
 
-# Trained sigma table (1000 steps, shift 8); timesteps snap to nearest, not repo's flow_shift.
+logger = logging.getLogger(__name__)
+
+# Trained sigma table; the repo's flow_shift does not apply.
 DMD_TRAINING_SHIFT = 8.0
 DMD_TRAIN_TIMESTEPS = 1000
 
-# Rows: regex on normalised last path segment, trained timesteps; other FastWan refused.
 _DMD_RECIPES: tuple[tuple[str, tuple[int, ...]], ...] = (
-    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b-fullattn(?![a-z0-9])", (1000, 757, 522)),
-    # Distilled with sparse attention; sampled dense it matches the 30-step base on CLIP-T / PickScore (L4, 8 prompts).
+    (r"(?<![a-z0-9])fastwan-?2-2-ti2v-5b(?![a-z0-9])", (1000, 757, 522)),
+    # Distilled with sparse attention, but sampled dense.
     (r"(?<![a-z0-9])fastwan-?2-1-t2v-1-3b(?![a-z0-9])", (1000, 757, 522)),
 )
 DMD_STEPS_DEFAULT = 3
 
-# Engagement counter (renders that ran under the DMD scheduler); read by tests and the GPU bench.
+# sha256[:16] of head.head.bias as bf16 bits: the same in every GGUF of the student, and never quantized.
+_FASTWAN22_5B_HEAD_BIAS = "58f0a55879279dd9"
+
 _ENGAGED = {"renders": 0, "steps": 0}
 
 
@@ -32,13 +34,11 @@ def _normalise(identifier: str) -> str:
 
 
 def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
-    """The trained timesteps when the first identifier naming a model is a known DMD student, else None."""
     for identifier in identifiers:
         if not identifier:
             continue
         from .family_name_match import model_identity
 
-        # The same identity the family / defaults matchers read: an HF cache snapshot path names its repo.
         name = re.split(r"[/\\]", _normalise(model_identity(identifier)).rstrip("/\\"))[-1]
         for pattern, timesteps in _DMD_RECIPES:
             if re.search(pattern, name):
@@ -46,25 +46,41 @@ def dmd_timesteps(*identifiers: Optional[str]) -> Optional[tuple[int, ...]]:
     return None
 
 
-def training_sigma_table():
-    """``(sigmas, timesteps)`` float64 of the DMD training table, highest noise first."""
-    import torch
+def gguf_student_identifier(path: Any) -> Optional[str]:
+    """The FastWan2.2-TI2V-5B name when the file's weights are that student's: a renamed file does not say it."""
+    import hashlib
 
-    s = torch.linspace(1.0, float(DMD_TRAIN_TIMESTEPS), DMD_TRAIN_TIMESTEPS, dtype = torch.float64)
-    s = s.flip(0) / DMD_TRAIN_TIMESTEPS
-    shift = DMD_TRAINING_SHIFT
-    sigmas = shift * s / (1.0 + (shift - 1.0) * s)
-    return sigmas, sigmas * DMD_TRAIN_TIMESTEPS
+    try:
+        import numpy as np
+        from gguf import GGUFReader
+
+        kinds = {"F32": np.float32, "F16": np.float16, "BF16": np.uint16}
+        for tensor in GGUFReader(str(path)).tensors:
+            if not str(tensor.name).endswith("head.head.bias"):
+                continue
+            kind = kinds.get(tensor.tensor_type.name)
+            if kind is None:
+                return None
+            bits = np.asarray(tensor.data).reshape(-1).view(kind)
+            if kind is not np.uint16:
+                bits = (bits.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+            found = hashlib.sha256(bits.tobytes()).hexdigest()[:16]
+            return "fastwan2.2-ti2v-5b" if found == _FASTWAN22_5B_HEAD_BIAS else None
+    except Exception as exc:  # noqa: BLE001 - the name decides instead
+        logger.debug("video.dmd: could not read the head bias of %s: %s", path, exc)
+    return None
+
+
+def state_dmd_timesteps(state: Any) -> Optional[tuple[int, ...]]:
+    names = ("variant_id", "gguf_filename", "display_repo_id", "repo_id")
+    return dmd_timesteps(*(getattr(state, name, None) for name in names))
 
 
 def dmd_sigmas(timesteps: tuple[int, ...]) -> list[float]:
-    """Sigma per trained timestep: the training-table entry whose timestep is nearest."""
-    import torch
-
-    sigmas, table = training_sigma_table()
-    t = torch.tensor([float(x) for x in timesteps], dtype = torch.float64)
-    idx = (table.unsqueeze(0) - t.unsqueeze(1)).abs().argmin(dim = 1)
-    return [float(v) for v in sigmas[idx]]
+    """The trained noise levels nearest to the timesteps. No torch: the native engine asks too."""
+    n, shift = DMD_TRAIN_TIMESTEPS, DMD_TRAINING_SHIFT
+    table = [shift * k / (n + (shift - 1.0) * k) for k in range(n, 0, -1)]
+    return [min(table, key = lambda sigma: abs(sigma * n - float(t))) for t in timesteps]
 
 
 def renoise_seed(seed: int) -> int:
@@ -86,8 +102,7 @@ def make_dmd_scheduler(
     *,
     device: Any = None,
 ) -> Any:
-    """Diffusers scheduler for the DMD update over timesteps; re-noise on a CPU generator seeded by
-    renoise_seed(seed), identical on CUDA, ROCm, MPS and CPU, separate from initial noise."""
+    """Re-noises on a CPU generator, so the noise is identical on CUDA, ROCm, MPS and CPU."""
     import torch
 
     base = _scheduler_base()
@@ -104,7 +119,7 @@ def make_dmd_scheduler(
             self.set_timesteps(len(self._dmd_timesteps), device = device)
 
         def set_shift(self, shift: float) -> None:
-            # The trained timesteps fix the noise levels; a request flow shift has nothing to move.
+            # The trained timesteps fix the noise levels, so a request's flow shift is ignored.
             return None
 
         def set_timesteps(
@@ -119,7 +134,7 @@ def make_dmd_scheduler(
             )
             self.sigmas = torch.tensor([*self._dmd_sigmas, 0.0], dtype = torch.float32, device = dev)
             self.num_inference_steps = len(self._dmd_timesteps)
-            # Reseeded per render, so an OOM retry of the same request draws the same noise.
+            # Reseeded so an OOM retry of the same request draws the same noise.
             self._dmd_generator.manual_seed(self._dmd_seed)
             self._dmd_index = 0
             self._step_index = None
@@ -168,7 +183,6 @@ def dmd_sampling(
     *,
     logger: Any = None,
 ) -> Iterator[Any]:
-    """Swap ``pipe.scheduler`` for the DMD scheduler for one render; the original is always restored."""
     original = getattr(pipe, "scheduler", None)
     device = getattr(pipe, "_execution_device", None)
     scheduler = make_dmd_scheduler(timesteps, seed, device = device)

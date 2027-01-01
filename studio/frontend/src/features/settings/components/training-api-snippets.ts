@@ -18,11 +18,7 @@ export interface TrainingApiSnippetInput {
 
 const LORA = "LoRA/QLoRA";
 
-/**
- * Route per request field, exhaustive so a new field fails typecheck until placed: openai maps to
- * OpenAI job fields, extra to Studio settings, derived follows another field, host stays out
- * (secrets, this machine's paths and caches, offload, eval, logging, Hub or S3 data, resume).
- */
+/** openai: OpenAI job field; extra: Studio setting; derived: follows another; host: never sent. */
 export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" | "extra" | "derived" | "host"> = {
   model_name: "openai",
   project_name: "openai",
@@ -61,22 +57,28 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   gguf_int8_base: "extra",
   lora_base_precision: "extra",
   qat_scheme: "extra",
+  qat_distill: "extra",
   full_finetuning_precision: "extra",
   offload_optimizer_state: "extra",
   async_checkpoint: "extra",
   use_rslora: "extra",
   use_loftq: "extra",
   use_dora: "extra",
+  use_pissa: "extra",
+  loraplus_lr_ratio: "extra",
   train_on_completions: "extra",
   finetune_vision_layers: "extra",
   finetune_language_layers: "extra",
   finetune_attention_modules: "extra",
   finetune_mlp_modules: "extra",
+  finetune_audio_layers: "extra",
   is_dataset_image: "extra",
   is_dataset_audio: "extra",
   is_embedding: "extra",
   is_decision: "extra",
   model_subfolder: "extra",
+  grpo: "extra",
+  preference: "extra",
   use_lora: "derived",
   actual_model_repo_id: "host",
   hf_token: "host",
@@ -100,9 +102,10 @@ export const TRAINING_FIELD_ROUTE: Record<keyof TrainingStartRequest, "openai" |
   offload_layers: "host",
   offload_vram_gb: "host",
   offload_vram_gb_per_device: "host",
-  // This machine's GPUs.
+  offload_expert_lora_lower_rank: "host",
   parallel_mode: "host",
   parallel_spec: "host",
+  fsdp2_row_sharded_embedding: "host",
   gpu_ids: "host",
   prefetch_depth: "host",
   enable_wandb: "host",
@@ -127,12 +130,15 @@ const EXTRA_DEFAULTS = {
   "gguf_int8_base": "auto",
   "lora_base_precision": "default",
   "qat_scheme": null,
+  "qat_distill": null,
   "full_finetuning_precision": "default",
   "offload_optimizer_state": false,
   "async_checkpoint": false,
   "max_grad_norm": null,
   "max_grad_value": null,
   "model_subfolder": null,
+  "grpo": null,
+  "preference": null,
   "is_dataset_image": false,
   "is_dataset_audio": false,
   "is_embedding": false,
@@ -141,12 +147,9 @@ const EXTRA_DEFAULTS = {
   "finetune_language_layers": true,
   "finetune_attention_modules": true,
   "finetune_mlp_modules": true,
+  "finetune_audio_layers": null,
 } as const;
 
-/**
- * The "extra" fields of `TRAINING_FIELD_ROUTE`, as the Studio settings a fine-tuning job takes beyond
- * the OpenAI fields.
- */
 function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> {
   const extras: Record<string, unknown> = {
     "learning_rate": payload.learning_rate,
@@ -175,8 +178,16 @@ function trainingExtras(payload: TrainingStartRequest): Record<string, unknown> 
     if (payload.target_modules.length > 0) {
       extras.target_modules = [...payload.target_modules];
     }
-    for (const flag of ["use_rslora", "use_dora", "use_loftq"] as const) {
+    for (const flag of [
+      "use_rslora",
+      "use_dora",
+      "use_loftq",
+      "use_pissa",
+    ] as const) {
       if (payload[flag]) extras[flag] = true;
+    }
+    if (payload.loraplus_lr_ratio != null) {
+      extras.loraplus_lr_ratio = payload.loraplus_lr_ratio;
     }
   }
   for (const [key, fallback] of Object.entries(EXTRA_DEFAULTS)) {
@@ -247,7 +258,7 @@ function py(value: unknown): string {
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const jsKey = (key: string) => (IDENTIFIER.test(key) ? key : j(key));
 
-/** The create-job fields in wire order, the training file excluded. */
+/** Fields are in wire order; the training file is excluded. */
 function jobFields(request: TrainingApiRequest) {
   return {
     model: request.model ?? TRAINING_API_PLACEHOLDER_MODEL,
@@ -365,7 +376,7 @@ const reply = await client.chat.completions.create({
 console.log(reply.choices[0].message.content);`;
 }
 
-/** The create-job body without `training_file`, as every language sends it: extras flat, no `extra_body` key. */
+/** Every language sends extras flat, with no `extra_body` key. */
 export function trainingApiJobBody(
   request: TrainingApiRequest,
 ): Record<string, unknown> {
@@ -475,7 +486,6 @@ if ($job.status -eq "succeeded") {
 }`;
 }
 
-/** Upload, create, follow the job's events until it ends, then chat with the trained model. */
 export function buildTrainingApiSnippet(
   request: TrainingApiRequest,
   { base, apiKey, lang, os }: TrainingApiSnippetInput,

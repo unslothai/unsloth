@@ -85,3 +85,49 @@ def test_large_document_does_not_retokenize_every_piece_after_cache_eviction():
     assert len(chunks) > 20
     assert all(c.token_count <= 500 for c in chunks)
     assert chunks[-1].page_char_end == len(text)
+
+
+def test_text_without_spaces_is_cut_between_sentences():
+    chunks = chunk_pages([_page("本店周一至周五营业。" * 40)], max_tokens = 100, overlap = 0, count = len)
+    assert len(chunks) > 1 and all(c.text.endswith("。") for c in chunks)
+
+
+def test_hash_prefixes_stay_with_their_lines_in_rendered_passages():
+    from core.rag import tool
+    class BatchWords:
+        def __call__(self, text):
+            return WORDS(text)
+
+        def many(self, texts):
+            return [WORDS(text) for text in texts]
+
+    for filename, line in (
+        ("prices.py", "# discount = 0.75"),
+        ("prices.toml", "# discount = 0.75"),
+        ("prices.yaml", "# discount: 0.75"),
+        ("prices.md", "## National prices"),
+        ("prices.md", "### National prices"),
+    ):
+        text = "item " * 480 + "discount = 0.10\n" + line + "\n" + "rate " * 480
+        options = dict(max_tokens = 500, overlap = 64)
+        chunks = chunk_pages([_page(text)], count = WORDS, **options)
+        assert chunks == chunk_pages([_page(text)], count = BatchWords(), **options)
+        assert len(chunks) == 2
+        assert chunks[1].text.startswith(line + "\n")
+        for chunk in chunks:
+            assert chunk.text == text[chunk.page_char_start : chunk.page_char_end]
+            assert chunk.token_count == WORDS(chunk.text) <= 500
+        rows = [
+            dict(vars(c), id = str(i), document_id = "doc", filename = filename)
+            for i, c in enumerate(chunks)
+        ]
+        assert line in tool.render_sources(tool._sources_in_order(rows))
+
+
+def test_adjacent_headings_and_a_long_section_keep_their_markers():
+    text = "alpha beta gamma\n## One\n## Two\n" + "word " * 30
+    chunks = chunk_pages([_page(text)], max_tokens = 5, overlap = 1, count = WORDS)
+    assert all(any(line in chunk.text for chunk in chunks) for line in ("## One", "## Two"))
+    assert all(chunk.text == text[chunk.page_char_start : chunk.page_char_end] for chunk in chunks)
+    assert all(chunk.token_count <= 5 for chunk in chunks)
+    assert any(a.page_char_end > b.page_char_start for a, b in zip(chunks, chunks[1:]))

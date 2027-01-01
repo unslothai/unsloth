@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
-// A Hub that answers 401 is reachable and refusing the saved token.
 register("./store-stub-resolver.mjs", import.meta.url);
 const {
   classifyFetchFailure,
@@ -13,7 +13,9 @@ const {
   getHubPhase,
   getLastHubFailure,
   hubAuthFailure,
+  hubResponseFailure,
   markRemoteNetworkOnline,
+  sanitizeHubErrorMessage,
 } = await import("../src/features/hub/lib/network.ts");
 
 import { readText } from "./helpers/kit.ts";
@@ -50,7 +52,6 @@ test("a 401 is a refused token; 403, 404, 429 and 5xx are not", () => {
 });
 
 test("the SDK's error text is enough when the status was not kept", () => {
-  // What @huggingface/hub's createApiError leaves in `message` for a 401.
   for (const message of [
     "OAuth token verification failed: Invalid Compact JWS",
     "Invalid credentials in Authorization header",
@@ -73,6 +74,29 @@ test("the SDK's error text is enough when the status was not kept", () => {
     assert.equal(hubAuthFailure({ message }, HF), null, message);
   }
   assert.equal(hubAuthFailure({ message: null }, HF), null);
+});
+
+test("a 429 is named as a rate limit, not an unreachable Hub", () => {
+  for (const message of [
+    "Api error with status 429",
+    "You have exceeded our hourly quotas for action: api. Too many requests",
+    "We had to rate limit your IP (203.0.113.7).",
+    "Model filter metadata request failed (HTTP 429)",
+  ]) {
+    const failure = hubResponseFailure({ message }, HF);
+    assert.equal(failure?.kind, "rate-limited", message);
+    assert.doesNotMatch(failure?.message ?? "", /network connection/);
+  }
+  assert.equal(
+    hubResponseFailure({ message: "Invalid credentials in Authorization header" }, HF)?.kind,
+    "auth-rejected",
+  );
+  const searched = sanitizeHubErrorMessage(
+    "Api error with status 503. URL: https://huggingface.co/api/models?search=rate+limit",
+  );
+  for (const message of [searched, "Failed to fetch", "no model org/x-429", ""]) {
+    assert.equal(hubResponseFailure({ message }, HF), null, message);
+  }
 });
 
 test("an explicit status wins over the text", () => {
@@ -111,7 +135,7 @@ test("the discovery feed names a refused token instead of an unreachable Hub", a
   const search = await readText("../src/features/hub/hooks/use-discover-search.ts");
   assert.match(
     search,
-    /isDiscoverTab\s*\?\s*\(failure \?\? hubAuthFailure\(\{ message: rawSearchError \}\)\)\s*:\s*null,/,
+    /isDiscoverTab\s*\?\s*\(failure \?\? hubResponseFailure\(\{ message: rawSearchError \}\)\)\s*:\s*null,/,
   );
   const states = await readText("../src/features/hub/catalog/catalog-states.tsx");
   const describe = states.slice(
@@ -119,11 +143,16 @@ test("the discovery feed names a refused token instead of an unreachable Hub", a
     states.indexOf("\nfunction UseModelScopeButton"),
   );
   const branch = describe.slice(describe.indexOf('case "auth-rejected":'));
-  assert.match(branch, /rejected your token/);
+  assert.match(branch, /"composerModelPicker\.hubFailure\.tokenRejected"/);
+  assert.match(
+    enText("composerModelPicker.hubFailure.tokenRejected", { hub: "X" }),
+    /rejected your token/,
+  );
   assert.match(branch, /offlineLike: false/);
   assert.match(branch, /tokenRejected: true/);
-  assert.equal(states.match(/hubAuthFailure\(\{ message \}\)/g)?.length, 2);
+  assert.equal(states.match(/hubResponseFailure\(\{ message \}\)/g)?.length, 2);
   assert.equal(states.match(/\{tokenRejected \? <UpdateTokenButton \/> : null\}/g)?.length, 2);
   assert.equal(states.match(/!offlineLike && !tokenRejected \? <UseModelScopeButton \/>/g)?.length, 2);
   assert.match(states, /openSettings\("general"\)/);
+  assert.match(states, /\(failure && failure\.kind !== "rate-limited"\) \|\| !message \? null/);
 });

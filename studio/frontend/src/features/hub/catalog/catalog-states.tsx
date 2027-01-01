@@ -12,17 +12,17 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useHubAvailability } from "../hooks/use-online-status";
 import {
   clearRemoteBackoff,
-  hubAuthFailure,
+  hubResponseFailure,
   type HubFailure,
 } from "../lib/network";
 import { useIsAccountOwner } from "@/features/auth";
 import { updateHubSource, useSettingsDialogStore } from "@/features/settings";
-import { useT } from "@/i18n";
+import { translate, useT } from "@/i18n";
 import { useHubName, useHubSource } from "@/lib/hf-endpoint";
 
 // Only navigator offline earns "You're offline"; DNS filters and blockers are not offline.
@@ -40,22 +40,39 @@ function describeFailure(
   switch (failure?.kind) {
     case "browser-offline":
       return {
-        title: "You're offline",
-        body: `Reconnect to the internet to browse ${resourceLabel} from ${hub}.`,
+        title: translate("picker.offlineTitle"),
+        body: translate(
+          resourceLabel === "datasets"
+            ? "composerModelPicker.hubFailure.offlineDatasets"
+            : "composerModelPicker.hubFailure.offlineModels",
+          { hub },
+        ),
         offlineLike: true,
       };
     case "timeout":
       return {
-        title: `${hub} timed out`,
+        title: translate("composerModelPicker.hubFailure.timedOut", { hub }),
         body: failure.message,
         offlineLike: false,
       };
     case "auth-rejected":
       return {
-        title: `${hub} rejected your token`,
+        title: translate("composerModelPicker.hubFailure.tokenRejected", { hub }),
         body: failure.message,
         offlineLike: false,
         tokenRejected: true,
+      };
+    case "rate-limited":
+      return {
+        title: translate("picker.rateLimitedTitle"),
+        body: translate("picker.rateLimitedBody", {
+          noun: translate(
+            resourceLabel === "datasets"
+              ? "studio.datasetPicker.noun"
+              : "studio.modelPicker.noun",
+          ),
+        }),
+        offlineLike: false,
       };
     case "network-opaque":
     case "unknown":
@@ -63,10 +80,13 @@ function describeFailure(
       break;
   }
   return {
-    title: `Can't reach ${hub}`,
-    body: offersModelScope
-      ? `Unable to reach ${hub}. Check your network connection or try ModelScope instead.`
-      : `Unable to reach ${hub}. Check your network connection or try again.`,
+    title: translate("composerModelPicker.hubFailure.unreachable", { hub }),
+    body: translate(
+      offersModelScope
+        ? "composerModelPicker.hubFailure.unreachableModelScope"
+        : "composerModelPicker.hubFailure.unreachableRetry",
+      { hub },
+    ),
     offlineLike: false,
   };
 }
@@ -136,8 +156,9 @@ export function NetworkErrorState({
   onSwitchDevice?: () => void;
   resourceLabel?: "models" | "datasets";
 }) {
+  const t = useT();
   // An SDK 401 error carries only text, so the refusal is recovered from the message.
-  const shown = failure ?? hubAuthFailure({ message });
+  const shown = failure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     shown,
     resourceLabel,
@@ -184,7 +205,7 @@ export function NetworkErrorState({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </button>
       </div>
     </div>
@@ -198,8 +219,9 @@ export function HubFailureHint({
   message: string | null;
   onRetry: () => void;
 }) {
+  const t = useT();
   const { phase, failure: availabilityFailure } = useHubAvailability();
-  const failure = availabilityFailure ?? hubAuthFailure({ message });
+  const failure = availabilityFailure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     failure,
     "models",
@@ -211,7 +233,7 @@ export function HubFailureHint({
       <div className="space-y-0.5">
         <p className="text-xs font-medium text-foreground">{title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>
-        {failure || !message ? null : (
+        {(failure && failure.kind !== "rate-limited") || !message ? null : (
           <p className="text-xs text-muted-foreground/70">{message}</p>
         )}
       </div>
@@ -232,7 +254,7 @@ export function HubFailureHint({
             strokeWidth={1.75}
             className="size-3.5"
           />
-          Try again
+          {t("composerModelPicker.hubFailure.tryAgain")}
         </Button>
       </div>
     </div>
@@ -319,10 +341,7 @@ export function DiscoverFetchMoreFooter({
           Some results may be hidden by your filters.
         </p>
       )}
-      {/* Rows stay on screen when the feed fails, so without this the outage is
-          invisible and there is nothing left to click once the toast goes. The
-          cause goes here too: naming it is the whole point, and the toast is
-          transient, so reducing this to "out of date" threw it away again. */}
+      {/* Rows stay on screen when the feed fails, so show the cause here; the toast is transient. */}
       {failed && (
         <p className="max-w-md text-ui-11p5 leading-4 text-muted-foreground">
           {failureText || "These results may be out of date."}
@@ -443,7 +462,7 @@ function clampSkeletonCount(height: number, scale: number): number {
   );
 }
 
-export function SkeletonList({ count }: { count?: number }) {
+export const SkeletonList = memo(function SkeletonList({ count }: { count?: number }) {
   const ref = useRef<HTMLUListElement>(null);
   const [autoCount, setAutoCount] = useState(count ?? DEFAULT_SKELETON_ROWS);
   const rowCount = count ?? autoCount;
@@ -490,4 +509,4 @@ export function SkeletonList({ count }: { count?: number }) {
       ))}
     </ul>
   );
-}
+});

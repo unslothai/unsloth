@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resource factories for route isolation tests. Add a table entry to cover another route."""
-
+import functools
 import hashlib
 import json
+import os
 import sqlite3
+import subprocess
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -67,6 +69,28 @@ def seed_project(account) -> dict[str, str]:
     return {"project_id": PROJECT_ID}
 
 
+@seeder("project-files")
+def seed_project_files(account) -> dict[str, str]:
+    from core.inference.tools import _get_workdir, project_session_id
+
+    params = seed_project(account)
+    # A managed account never uses the project's host path, so use its own sandbox.
+    sandbox = Path(run_as(account, _get_workdir, project_session_id(PROJECT_ID)))
+    notes = sandbox / "notes.txt"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL = os.devnull, GIT_CONFIG_NOSYSTEM = "1")
+    # Auto maintenance is off because its background lock file races the snapshots.
+    config = ["-c", "maintenance.auto=false", "-c", "user.name=matrix"]
+    config += ["-c", "user.email=matrix@example.invalid"]
+    notes.write_text("before\n", encoding = "utf-8")
+    for args in (["init", "-q"], ["add", "notes.txt"], ["commit", "-q", "-m", "seed"]):
+        subprocess.run(
+            ["git", *config, *args], cwd = sandbox, env = env, check = True, capture_output = True
+        )
+    notes.write_text(f"{SENTINEL}\n", encoding = "utf-8")
+    return params
+
+
 @seeder("training")
 def seed_training(account) -> dict[str, str]:
     with studio_connection(account) as conn:
@@ -110,6 +134,16 @@ def seed_mcp(account) -> dict[str, str]:
     return {"server_id": SERVER_ID}
 
 
+@seeder("mcp-app-data")
+def seed_mcp_app_data(account) -> dict[str, str]:
+    from storage import mcp_servers_db
+
+    params = seed_mcp(account)
+    remembered = {"tool_permissions_json": json.dumps({"send": "allow"})}
+    run_as(account, mcp_servers_db.update_server, SERVER_ID, remembered)
+    return params
+
+
 SKILL_NAME = "matrix-skill"
 
 
@@ -134,6 +168,17 @@ def seed_skill(account) -> dict[str, str]:
     return {"name": SKILL_NAME}
 
 
+# An absent name: opening the seeded skill would put a window on a developer's desktop.
+_SKILL_ON_DESKTOP = Factory(
+    "skill",
+    absent = SENTINEL,
+    right = (403,),
+    wrong = (403,),
+    self_expected = (404,),
+    reason = "owner-only route: a managed account gets 403 before any skill is looked up",
+    extra_params = {"name": "matrix-absent"},
+)
+
 CORE_FACTORIES = {
     "routes.settings:DELETE:/translate-history/{entry_id}": Factory(
         "translate-history",
@@ -148,6 +193,12 @@ CORE_FACTORIES = {
         "chat", {"title": EDITED}, fragment = EDITED
     ),
     "routes.chat_history:GET:/threads/{thread_id}/messages": Factory("chat", fragment = SENTINEL),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:after": Factory(
+        "chat", {"after": "", "pageBytes": 1_000_000}
+    ),
+    "routes.chat_history:POST:/threads/{thread_id}/messages:changed": Factory(
+        "chat", {"known": {}, "pageBytes": 1_000_000}, fragment = SENTINEL
+    ),
     "routes.chat_history:GET:/threads/{thread_id}/messages/{message_id}": Factory(
         "chat", fragment = SENTINEL
     ),
@@ -158,25 +209,32 @@ CORE_FACTORIES = {
         "chat", {"messages": [MESSAGE]}, fragment = SENTINEL
     ),
     "routes.chat_history:GET:/projects/{project_id}": Factory("project", fragment = SENTINEL),
-    # #17849: the project's folder browser and git status, read through the project's own lookup.
+    "routes.chat_history:GET:/projects/{project_id}/instructions": Factory(
+        "project", fragment = '"source":"text"'
+    ),
     "routes.chat_history:GET:/projects/{project_id}/files": Factory("project"),
     "routes.chat_history:GET:/projects/{project_id}/files/search": Factory(
         "project", query = {"q": "notes"}
     ),
+    "routes.chat_history:GET:/projects/{project_id}/files/content": Factory(
+        "project-files", fragment = SENTINEL, query = {"path": "notes.txt"}
+    ),
     "routes.chat_history:GET:/projects/{project_id}/changes": Factory("project"),
+    "routes.chat_history:GET:/projects/{project_id}/changes/diff": Factory(
+        "project-files", fragment = SENTINEL, query = {"path": "notes.txt"}
+    ),
     "routes.chat_history:PATCH:/projects/{project_id}": Factory(
         "project", {"name": EDITED}, fragment = EDITED
     ),
     "routes.chat_history:DELETE:/projects/{project_id}/working-folder": Factory(
         "project", fragment = SENTINEL
     ),
-    # Host folders are owner-only: a managed account is refused before its project is looked up.
     "routes.chat_history:PUT:/projects/{project_id}/working-folder": Factory(
         "project",
         {"nativePathLease": "matrix"},
         right = (403,),
         wrong = (403,),
-        # No desktop grant can be minted here, so the owner's own project stops at the grant check.
+        # No desktop grant can be minted here, so the owner's request stops at the grant check.
         self_expected = (400,),
         reason = "owner-only route: a managed account gets 403 whether or not the project is its own",
     ),
@@ -192,6 +250,7 @@ CORE_FACTORIES = {
         "mcp", {"display_name": EDITED}, fragment = EDITED
     ),
     "routes.mcp_servers:DELETE:/{server_id}": Factory("mcp", success = 204),
+    "routes.mcp_servers:POST:/{server_id}/clear-data": Factory("mcp-app-data", success = 204),
     "routes.mcp_servers:GET:/{server_id}/ui-resource": Factory(
         "mcp", success = 400, query = {"uri": "ui://matrix/app.html"}
     ),
@@ -203,6 +262,19 @@ CORE_FACTORIES = {
         "skill", {"enabled": False}, fragment = SKILL_NAME, absent = SENTINEL
     ),
     "routes.skills:GET:/{name}": Factory("skill", fragment = SENTINEL, absent = SENTINEL),
+    "routes.skills:GET:/{name}/source": Factory("skill", fragment = SENTINEL, absent = SENTINEL),
+    "routes.skills:PUT:/{name}/source": Factory(
+        "skill",
+        {"content": f"---\nname: {SKILL_NAME}\ndescription: {EDITED}\n---\nInstructions\n"},
+        fragment = EDITED,
+        absent = SENTINEL,
+    ),
+    "routes.skills:POST:/{name}/open": _SKILL_ON_DESKTOP,
+    "routes.skills:POST:/{name}/reveal": _SKILL_ON_DESKTOP,
+    # A managed account cannot have a project folder; test_project_skills covers the owner's.
+    "routes.skills:GET:/projects/{project_id}/folder": Factory(
+        "project", fragment = '"skills":[]', absent = SENTINEL
+    ),
     "routes.skills:GET:/{name}/export": Factory("skill", fragment = SKILL_NAME),
     "routes.skills:PUT:/{name}": Factory(
         "skill",
@@ -215,7 +287,9 @@ CORE_FACTORIES = {
 
 
 from . import (  # noqa: E402  domain tables import Factory and register their seeders first
+    factories_characters,
     factories_chat,
+    factories_git,
     factories_library,
     factories_media,
     factories_providers,
@@ -226,7 +300,9 @@ from . import (  # noqa: E402  domain tables import Factory and register their s
 )
 
 DOMAINS = (
+    factories_characters,
     factories_chat,
+    factories_git,
     factories_library,
     factories_media,
     factories_providers,
@@ -241,9 +317,10 @@ FACTORIES = merge(CORE_FACTORIES, *(domain.FACTORIES for domain in DOMAINS))
 SKIPPED = merge(*(domain.SKIPPED for domain in DOMAINS))
 
 
-def initialize_workspaces(accounts: dict) -> None:
-    for account in accounts.values():
-        path = run_as(account, workspace_root) / "studio.db"
+@functools.cache
+def _empty_studio_db() -> bytes:
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "studio.db"
         seed_studio_db(path, populated = False)
         with closing(sqlite3.connect(path)) as conn:
             conn.executescript("""
@@ -253,6 +330,16 @@ def initialize_workspaces(accounts: dict) -> None:
                     use_oauth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
             """)
+        assert not path.with_name("studio.db-wal").exists()
+        return path.read_bytes()
+
+
+def initialize_workspaces(accounts: dict) -> None:
+    for account in accounts.values():
+        path = run_as(account, workspace_root) / "studio.db"
+        path.parent.mkdir(parents = True, exist_ok = True)
+        assert not path.exists()
+        path.write_bytes(_empty_studio_db())
 
 
 def seed_resource(

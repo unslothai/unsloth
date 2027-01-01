@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import threading
 
@@ -120,6 +110,29 @@ def test_overlapping_packed_loads_keep_the_patches_until_the_last_ends():
     assert _quantizer_state()[1] == with_extra
     second.__exit__(None, None, None)
     assert _quantizer_state() == original
+
+
+def test_split_reads_outlive_an_overlapping_packed_load():
+    _require_packed_load()
+    import transformers.integrations.gguf as package
+    from transformers.quantizers.quantizer_gguf import GgufHfQuantizer
+
+    def reads_every_part():
+        return (
+            hasattr(package.read_gguf_metadata, "_unsloth_every_part"),
+            GgufHfQuantizer.get_state_dict.__name__ == "get_state_dict"
+            and GgufHfQuantizer.get_state_dict.__module__ == gp.__name__,
+        )
+
+    # Each packed scope opens before the dense load, and closes while that one runs.
+    for scope in (gp._extra_gguf_config_archs, gp.gguf_packed_load):
+        with gp._gguf_metadata_memo():
+            pass
+        packed = scope()
+        packed.__enter__()
+        with gp._gguf_metadata_memo(), gp.reading_whole_gguf():
+            packed.__exit__(None, None, None)
+            assert reads_every_part() == (True, True), scope
 
 
 def test_overlapping_packed_load_failure_restores():

@@ -104,12 +104,12 @@ test("temperature turns amber at 80 C and red at 90 C", () => {
   assert.equal(temperatureLevel(79.9), "ok");
   assert.equal(temperatureLevel(80), "warm");
   assert.equal(temperatureLevel(90), "hot");
-  assert.equal(formatTemperature(61.4), "61°C");
+  assert.equal(formatTemperature(61.4, "C"), "61°C");
   assert.equal(formatPower(312.5, 1000), "313 / 1000 W");
   assert.equal(formatPower(80, null), "80 W");
 });
 
-test("the detailed view is opt-in and adds no request of its own", () => {
+test("GPU readings show by default, once for stores saved with the old default too", () => {
   const store = readFileSync(
     new URL(
       "../src/features/settings/stores/monitor-overlay-store.ts",
@@ -117,7 +117,8 @@ test("the detailed view is opt-in and adds no request of its own", () => {
     ),
     "utf8",
   );
-  assert.match(store, /showDetails: false,/);
+  assert.match(store, /showDetails: true,/);
+  assert.match(store, /version: 1,[\s\S]*?migrate: \(stored\) => \(\{[^}]*showDetails: true/);
   const monitor = readFileSync(
     new URL("../src/components/floating-monitor.tsx", import.meta.url),
     "utf8",

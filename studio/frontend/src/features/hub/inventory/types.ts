@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { BaseModelSource, LocalArtifactKind } from "./api";
+import type { BaseModelSource, LocalArtifactKind, ModelPart } from "./api";
 import type { InventoryHintKind, LocalSource } from "./constants";
 
 export type ModelInventoryFormat =
@@ -42,6 +42,8 @@ export interface CachedInventoryRow {
   formatVariant?: string | null;
   capabilities: ModelInventoryCapabilities;
   bytes: number;
+  totalBytes?: number;
+  elsewhereBytes?: number;
   cachePath?: string | null;
   loadCachePath?: string | null;
   lastModified?: number | null;
@@ -49,18 +51,22 @@ export interface CachedInventoryRow {
   partialTransport?: string | null;
   partialResumable?: boolean;
   downloading?: boolean;
-  /** Set when a download manifest or cancel marker exists for some quant; moves on a sibling cancel. */
+  /** Any quant has a download manifest or cancel marker. */
   hasVariantState?: boolean;
   pipelineTag?: string | null;
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
+  audioTools?: string[] | null;
   umbrellaFolder?: boolean;
-  // Diffusion repo with no pipeline index: loadable only via from_single_file + a filename, so the task pickers must not offer it as a pipeline load.
+  hasUnfinishedVariant?: boolean;
+  // No pipeline index: not offerable as a pipeline load.
   singleFile?: boolean;
-  // VAE / text encoders without a denoiser: listed so they can be deleted, never picked.
+  // Delete-only, never picked.
   companion?: boolean;
   companionPrefetch?: boolean;
+  partOf?: string | null;
+  missingParts?: ModelPart[];
   tags?: string[];
   libraryName?: string | null;
   quantMethod?: string | null;
@@ -82,6 +88,9 @@ export interface LocalInventoryRow {
   displayName?: string;
   path: string;
   bytes?: number | null;
+  totalBytes?: number;
+  elsewhereBytes?: number;
+  oneFileReady?: boolean;
   isGguf: boolean;
   modelFormat: ModelInventoryFormat;
   artifact: LocalArtifactKind;
@@ -94,12 +103,19 @@ export interface LocalInventoryRow {
   trainingMethod?: string | null;
   task?: string | null;
   audioType?: string | null;
+  audioWorkflows?: string[] | null;
+  audioTools?: string[] | null;
+  mediaFamily?: string | null;
+  problem?: string | null;
   updatedAt: number | null;
   partial?: boolean;
   partialTransport?: string | null;
   partialResumable?: boolean;
   downloading?: boolean;
+  isStrataPle?: boolean;
   companionPrefetch?: boolean;
+  partOf?: string | null;
+  missingParts?: ModelPart[];
   activeCache?: boolean | null;
   pipelineTag?: string | null;
   tags?: string[];

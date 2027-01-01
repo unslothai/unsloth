@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Source-only check: run.py must normalize None std streams before the logger import."""
-
 from __future__ import annotations
 
 import ast
@@ -30,7 +28,6 @@ def _top_level_fn(name: str) -> ast.FunctionDef:
 
 
 def _guards_target(fn: ast.FunctionDef, target: str) -> bool:
-    """True only if fn returns or raises on target is None; a local alias of the target also counts."""
     aliases = {target}
     for node in fn.body:
         if isinstance(node, ast.Assign) and ast.unparse(node.value) in aliases:
@@ -52,7 +49,7 @@ def _guards_target(fn: ast.FunctionDef, target: str) -> bool:
 
 
 def test_streams_are_normalized_before_the_logger_import():
-    """structlog binds sys.stdout at its import, so the stream fix must run before loggers is imported."""
+    """structlog binds sys.stdout at import, so fix the streams before importing loggers."""
     src = _RUN_PY.read_text(encoding = "utf-8")
     assert "\n_normalize_standard_streams()" in src, (
         "run.py never calls _normalize_standard_streams(); a console-less launch "
@@ -75,7 +72,6 @@ def test_normalize_skips_streams_that_already_exist():
 
 
 def test_tee_stream_write_guards_the_wrapped_stream():
-    """write() must no-op on a None stream instead of delegating to it."""
     methods = {n.name: n for n in _tee_stream_cls().body if isinstance(n, ast.FunctionDef)}
     fn = methods.get("write")
     assert fn is not None, "_TeeStream has no write()"
@@ -87,7 +83,6 @@ def test_tee_stream_write_guards_the_wrapped_stream():
 
 
 def test_tee_stream_guards_flush_and_close_too():
-    """flush()/close() must not delegate to a None stream either."""
     methods = {n.name: n for n in _tee_stream_cls().body if isinstance(n, ast.FunctionDef)}
     for name in ("flush", "close"):
         fn = methods.get(name)
@@ -98,7 +93,6 @@ def test_tee_stream_guards_flush_and_close_too():
 
 
 def test_harden_console_close_accepts_none():
-    """_harden_console_close(None) must be a no-op (never read .close on None)."""
     assert _guards_target(
         _top_level_fn("_harden_console_close"), "stream"
     ), "_harden_console_close does not early-return on a None stream"

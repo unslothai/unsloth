@@ -514,7 +514,10 @@ def test_installed_trl_tool_loop_is_rewritten():
     source = inspect.getsource(method)
     head = _rewrite(source)
     compile(textwrap.dedent(head), "loop", "exec")
-    if "run_coroutine_threadsafe" in source:
+    if "async_coros.append((idx," in source:
+        # TRL >= 1.20 already gathers every row's async tools at once: nothing to rewrite there.
+        assert "_unsloth_run_tool_rows(" not in head
+    elif "run_coroutine_threadsafe" in source:
         assert "_unsloth_run_tool_rows(self.async_loop" in head
     if re.search(r"= self\._generate_single_turn\(\s*prompt_completion_tool_ids", source):
         assert "_unsloth_post_tool_budget_scope" in head

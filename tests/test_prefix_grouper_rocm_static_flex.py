@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""PrefixGrouper on ROCm: flex calls whose backward runs use a static compile.
-
-flex_attention compiled with a symbolic sequence length returned inf / NaN gradients on gfx1151
-(torch 2.11, ROCm 7.13 / 7.14), so on a ROCm build a gradient-bearing call on the GPU compiles per
-padded length. No-grad calls, CPU tensors and CUDA builds keep the dynamic=True compile. Runs on
-CPU: the kernel module is loaded with torch.version.hip simulated and torch.compile recorded."""
-
 import importlib.util
 import pathlib
 import sys
@@ -24,7 +17,7 @@ KERNEL = (
 
 
 _BASE_VERSION = str(torch.__version__).split("+")[0]
-# AMD SDK / Radeon wheel (repo.amd.com): torch.version.hip unset, ROCm tag only in __version__.
+# AMD SDK/Radeon wheels leave torch.version.hip unset; ROCm is only in __version__.
 _SDK_VERSION = _BASE_VERSION + "+rocm7.14.0"
 
 
@@ -65,7 +58,6 @@ def _load(
 
 
 def _operand(device = "cuda", grad = True):
-    # Stands in for a GPU tensor: the dispatcher reads only .device and .requires_grad.
     return types.SimpleNamespace(device = torch.device(device), requires_grad = grad)
 
 
@@ -108,20 +100,18 @@ def test_cuda_builds_and_the_opt_out_keep_the_dynamic_compile(monkeypatch, hip, 
 
 
 def _load_real_compile(monkeypatch):
-    # Real Dynamo; flex swapped for a differentiable math stand-in so the graphs run on CPU.
     pytest.importorskip("unsloth_zoo.rocm_flex_static")
     monkeypatch.setattr(torch.version, "hip", "7.13.0", raising = False)
     monkeypatch.delenv("UNSLOTH_ROCM_FLEX_STATIC", raising = False)
     name = "_pg_rocm_static_kernel_real_compile"
     spec = importlib.util.spec_from_file_location(name, KERNEL)
     kernel = importlib.util.module_from_spec(spec)
-    # Kept registered for the test: Dynamo looks the module up by name while tracing (torch 2.11).
+    # Dynamo looks the module up by name while tracing (torch 2.11).
     monkeypatch.setitem(sys.modules, name, kernel)
     spec.loader.exec_module(kernel)
     graphs = []
 
     def record(gm, inputs):
-        # Per graph: the sequence size (dim 2) of each 4-D tensor input.
         graphs.append(
             [
                 n.meta["example_value"].shape[2]
@@ -152,7 +142,6 @@ def _load_real_compile(monkeypatch):
 
 
 def test_rocm_static_length_inside_an_enclosing_graph(monkeypatch):
-    # dynamic = False compile without trace-time specialization shares one symbolic graph.
     kernel, graphs, record = _load_real_compile(monkeypatch)
 
     def call(t):
@@ -166,12 +155,12 @@ def test_rocm_static_length_inside_an_enclosing_graph(monkeypatch):
             assert t.grad is not None and torch.isfinite(t.grad).all()
     finally:
         torch._dynamo.reset()
-    # One graph per length, each with its length concrete (a symbol prints as s<N>).
+    # a symbolic length prints as s<N>
     assert [str(g[0]) for g in graphs] == ["128", "256", "384"], graphs
 
 
 def test_rocm_static_entry_ignores_a_callers_dynamic_marks(monkeypatch):
-    # mark_dynamic on an input wins over dynamic = False: the static entry got one symbolic graph.
+    # mark_dynamic on an input wins over dynamic=False.
     kernel, graphs, _ = _load_real_compile(monkeypatch)
     try:
         for n in (128, 256, 384):

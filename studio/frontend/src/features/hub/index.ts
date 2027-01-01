@@ -2,6 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export {
+  assetLabel,
+  formatDownloadBytes,
+  sharedFilesNote,
   clearDownloadTransportCapabilitiesCache,
   DOWNLOAD_KIND,
   DownloadProgressBar,
@@ -29,6 +32,7 @@ export {
   type HfSortKey,
   useHubModelSearch,
 } from "./hooks/use-hub-model-search";
+export { useCachedLoraAdapters } from "./hooks/use-cached-lora-adapters";
 export { useHubInfiniteScroll } from "./hooks/use-hub-infinite-scroll";
 export type { Capability, CapabilityKey } from "./lib/model-capabilities";
 export { detectCapabilities as detectHubCapabilities } from "./lib/model-capabilities";
@@ -37,6 +41,7 @@ export {
   detectBaseModel,
   HUB_CAPABILITY_FILTERS,
   type HubCapabilityFilter,
+  isTextDiffusionLm,
 } from "./lib/model-capabilities";
 export { useLatestRef } from "./hooks/use-latest-ref";
 export { useHubAvailability, useOnlineStatus } from "./hooks/use-online-status";
@@ -52,6 +57,7 @@ export {
   type CachedDatasetRepo,
   type CachedGgufRepo,
   type CachedInventoryRow,
+  type CachedCopyInfo,
   type CachedModelRepo,
   type DeviceInventoryRows,
   type DeviceInventorySource,
@@ -67,6 +73,7 @@ export {
   type InventoryRow,
   type LocalDatasetInfo,
   type LocalInventoryRow,
+  type LocalDeleteResult,
   type LocalModelInfo,
   type LocalModelListResponse,
   type LocalSource,
@@ -78,11 +85,13 @@ export {
   addScanFolder,
   buildCachedInventoryRow,
   buildLocalInventoryRows,
+  checkCheckpointUpdate,
   dedupeSameSourceHubCacheRows,
   defaultCapabilities,
   deleteCachedDataset,
   DELETABLE_LOCAL_SOURCES,
   deleteCachedModel,
+  deleteEngramTable,
   deleteLocalModel,
   deleteUploadedDataset,
   revealLocalModel,
@@ -95,6 +104,7 @@ export {
   listCachedGguf,
   listCachedModels,
   listGgufVariants,
+  listLocalGgufVariants,
   listLocalDatasets,
   listLocalModels,
   listScanFolders,
@@ -131,6 +141,8 @@ export {
   refreshScanFolders,
   removeScanFolderFromStore,
   setScanFolderRecursive,
+  revalidateScanFolders,
+  useScanFolderList,
   useScanFolders,
   type AddScanFolderResult,
   type ScanFoldersState,
@@ -155,16 +167,28 @@ export {
   ownerOf,
   repoOf,
 } from "./lib/format";
-export { ggufVariantDisplayLabel } from "./lib/gguf-variant-sort";
+export { ggufVariantDisplayLabel, ggufVariantTransferBytes } from "./lib/gguf-variant-sort";
 export { EMBEDDING_TAGS, isGgufLike } from "./lib/hf-model-meta";
-export { matchTokens, tokenizeQuery } from "./lib/search-text";
+export {
+  matchTokens,
+  modelSearchQuery,
+  modelSearchTerms,
+  modelSearchTermsFor,
+  tokenizeQuery,
+} from "./lib/search-text";
 export {
   DeleteConfirmDialog,
   UpdateConfirmDialog,
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  ForeignFilesNote,
+  LocalDeletePlanSummary,
+  deleteConfirmGate,
+  listedDependents,
+  localKeptLine,
   useDeleteImpact,
+  useLocalDeletePlan,
 } from "./catalog/delete-impact";
 export { HubOptionMenu, type HubOption } from "./catalog/hub-option-menu";
 export { DotTag } from "./catalog/dot-tag";

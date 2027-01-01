@@ -22,14 +22,18 @@ export {
 export {
   hfModelFitsDevice,
   loadScopedGpu,
+  withMediaLoadRam,
   searchRowFitsDevice,
 } from "./components/model-selector/recommended-fit";
 export {
   NumericValueInput,
   type NumericValueInputHandle,
+  snapSliderToStep,
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
+export { ModelDefaultsPanel } from "./components/model-defaults-panel";
+export { fetchTemplateReasoningSupport } from "./api/templates";
 export {
   SidebarFailedLoadConfig,
   SidebarModelConfig,
@@ -41,6 +45,7 @@ export {
   fetchModelOverrides,
   modelOverrideKey,
   putModelOverride,
+  resolvePickConfig,
   syncModelOverride,
   type ApiModelOverride,
   type ApiModelOverrides,
@@ -51,6 +56,7 @@ export {
   useVllmAvailable,
   useVllmPlatform,
 } from "./hooks/use-vllm-available";
+export { EnginesInViewContext } from "./hooks/use-engines";
 export { ManagedEngineOfferDialog } from "./components/managed-engine-offer-dialog";
 export {
   confirmManagedEngineIfNeeded,
@@ -112,7 +118,10 @@ export {
 } from "./sharing";
 export { useChatPickerInventory } from "./inventory/use-chat-picker-inventory";
 export { modelDisplayName } from "./model-config/model-identity";
-export { loraOptionLabel } from "./components/model-selector/row-meta";
+export {
+  exportVariantLabels,
+  loraOptionLabel,
+} from "./components/model-selector/row-meta";
 export { PillTabs } from "./components/model-selector/pill-tabs";
 export { usePinnedConnectedModelsStore } from "./components/model-selector/pinned-connected-models";
 export { isMediaCatalogRepo } from "./components/model-selector/model-catalog";
@@ -133,17 +142,19 @@ export {
   paramsFromId,
 } from "./components/model-selector/recommended-fit";
 export {
+  fitVerdict,
   isOverBudget,
-  VRAM_VERDICT,
 } from "./components/model-selector/fit-verdict";
 export type { PickerFitStatus } from "./components/model-selector/media-picker-fit";
 export { pinDropAnchor } from "./components/model-selector/pinned-models";
 export { usePinnedRowDrag } from "./components/model-selector/use-pinned-row-drag";
 export { describeVariantListingError } from "./components/model-selector/variant-listing-error";
 export { pickerOrderedGgufVariants } from "./components/model-selector/variant-order";
+export { leadingMediaGguf } from "./components/model-selector/leading-gguf";
 export {
   ggufQuantChipLabel,
   ggufVariantPickerLabel,
+  h3TaskOfFile,
 } from "./components/model-selector/variant-presentation";
 export { connectedModelMarks } from "./components/model-selector/connected-model-meta";
 export { mediaPageForTask } from "./components/model-selector/pickers";

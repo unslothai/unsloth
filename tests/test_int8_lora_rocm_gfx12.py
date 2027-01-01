@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The int8 LoRA base on AMD: RDNA4 (gfx12, which ROCm reports as capability 12.x) runs the torch._int_mm route
-and has its own GPU class; every other AMD GPU keeps the refusal. ROCm is simulated, so this runs on CPU."""
+"""ROCm is simulated, so this runs on CPU."""
 
 import types
 
@@ -40,7 +39,6 @@ def test_gfx12_gate_falls_back_to_rocm_where_a_recipe_has_none():
     assert int8.gate("rocm").status == "refused"
     fp8 = P.get_recipe("fp8_lora_tensorwise")
     assert fp8.gate("rocm_gfx12").status == "refused" and "slower" in fp8.gate("rocm_gfx12").reason
-    # A recipe without a gfx12 gate shares the ROCm one.
     bf16 = next(r for r in P.RECIPES.values() if "rocm" in r.gates and "rocm_gfx12" not in r.gates)
     assert bf16.gate("rocm_gfx12") == bf16.gate("rocm")
     assert int8.gate("sm_unknown").status == "unprobed"
@@ -51,7 +49,7 @@ def test_rdna4_runs_the_int_mm_route(monkeypatch, arch, capability):
     _amd(monkeypatch, arch, capability)
     assert i8.int8_lora_supported(torch.device("cuda", 0)) is None
     arch_cfg = i8._arch(torch.device("cuda", 0))
-    # Every GEMM on torch._int_mm: never the NVIDIA tile table picked by capability 12.0.
+    # All GEMMs use torch._int_mm, never the NVIDIA tile table for capability 12.0.
     assert arch_cfg.cublas and not arch_cfg.prefetch_off
     assert i8._device_refusal(torch.device("cuda", 0)) is None
 
@@ -89,7 +87,6 @@ def test_rdna4_resolves_by_explicit_request(monkeypatch):
     monkeypatch.setattr(P, "current_gpu_class", lambda device = None: "rocm_gfx12")
     assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16) == "int8_lora_rotated"
     assert f8t.int8_lora_unavailable("rocm_gfx12", device = torch.device("cuda", 0)) is None
-    # fp8 LoRA keeps the ROCm refusal on RDNA4.
     with pytest.raises(P.PrecisionRefused, match = "rocm_gfx12"):
         f8t.resolve_fp8_lora("fp8_lora", dtype = torch.bfloat16, gpu = "rocm_gfx12")
 
@@ -125,14 +122,12 @@ def test_availability_helpers_answer_from_the_loader_checks(monkeypatch):
 
 
 def test_rocm_min_hidden_is_measured_wider(monkeypatch):
-    # Qwen3-1.7B (2048) measured slower than bf16 on RDNA4, Qwen3-4B (2560) faster: a model on an AMD GPU converts
-    # from 2560; CPU and NVIDIA keep 2048.
+    # On AMD, int8 starts at hidden size 2560; CPU and NVIDIA keep 2048.
     monkeypatch.setattr(i8, "MIN_HIDDEN", 2048)
     monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 2560)
     monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: True)
     assert i8.min_hidden(torch.device("cuda", 0)) == 2560
     assert i8.min_hidden(torch.device("cpu")) == 2048 and i8.min_hidden(None) == 2048
-    # UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN=0 forces it on AMD, as the loader's message says.
     monkeypatch.setattr(i8, "ROCM_MIN_HIDDEN", 0)
     assert i8.min_hidden(torch.device("cuda", 0)) == 0
     monkeypatch.setattr(i8, "is_rocm_torch", lambda _torch = None: False)
@@ -140,7 +135,7 @@ def test_rocm_min_hidden_is_measured_wider(monkeypatch):
 
 
 def test_explicit_request_reads_the_amd_gpu_class(monkeypatch):
-    # UNSLOTH_LORA_BASE_INT8=1 on gfx12 (capability 12.0): the gate is read for rocm_gfx12, never as an NVIDIA sm120.
+    # gfx12 reports capability 12.0 but must be gated as rocm_gfx12, not NVIDIA sm120.
     _amd(monkeypatch, "gfx1201", (12, 0))
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
     monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: True)
@@ -166,7 +161,7 @@ def test_rocm_sdk_wheel_without_version_hip_reads_as_amd(monkeypatch):
 
 
 def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
-    # cuda:0 (current) is a gfx1100, cuda:1 a gfx1201: device_map = {"": 1} resolves on cuda:1.
+    # cuda:0 (current) is a gfx1100, cuda:1 a gfx1201.
     archs = {0: ("gfx1100", (11, 0)), 1: ("gfx1201", (12, 0))}
 
     def _index(device = None):
@@ -205,7 +200,7 @@ def test_explicit_request_checks_the_gpu_the_model_loads_to(monkeypatch):
 
 
 def test_mixed_amd_host_defers_the_check_to_the_resolved_map(monkeypatch):
-    # cuda:0 (current) is a gfx1100; max_memory puts an automatic map on cuda:1 (gfx1201).
+    # max_memory puts an automatic map on cuda:1 (gfx1201), not the current gfx1100.
     archs = {0: ("gfx1100", (11, 0)), 1: ("gfx1201", (12, 0))}
 
     def _index(device = None):
@@ -241,7 +236,6 @@ def test_mixed_amd_host_defers_the_check_to_the_resolved_map(monkeypatch):
     with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
         f8t.check_int8_lora_model_gpus(model, "int8_lora_rotated")
     f8t.check_int8_lora_model_gpus(model, None)
-    # No visible GPU can run it: still refused before the load.
     archs[1] = ("gfx1100", (11, 0))
     with pytest.raises(P.PrecisionRefused, match = "gfx1100"):
         f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16, device = device)
@@ -279,7 +273,7 @@ def test_torchrun_automatic_map_resolves_on_the_local_rank(monkeypatch):
 
 
 def test_rocm_keeps_int8_dgrad_with_the_sm75_switch_off(monkeypatch):
-    # UNSLOTH_INT8_LORA_SM75_DGRAD=0 is the sm_75 knob: the ROCm route keeps torch._int_mm for the input gradient.
+    # The sm_75 switch must not move ROCm's input gradient off torch._int_mm.
     monkeypatch.setattr(i8, "_ROCM", True)
     monkeypatch.setattr(i8, "_SM75_INT8_DGRAD", False)
     monkeypatch.setattr(i8, "_arch", lambda device: i8._ROCM_ARCH)
@@ -290,8 +284,7 @@ def test_rocm_keeps_int8_dgrad_with_the_sm75_switch_off(monkeypatch):
 
 
 def test_int8_lora_keyword_counts_as_an_explicit_request(monkeypatch):
-    # float8_training = "int8_lora" reads like UNSLOTH_LORA_BASE_INT8=1 in the pre-load estimate (on AMD the automatic
-    # pick never fires, so without this the FP8 checkpoint check would load the larger 16-bit copy).
+    # On AMD the automatic pick never fires, so only explicit=True expects int8.
     _amd(monkeypatch, "gfx1201", (12, 0))
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
     monkeypatch.setattr(f8t, "_is_rocm_torch", lambda _torch = None: True)
@@ -326,7 +319,6 @@ def test_resolver_refuses_a_non_gpu_device():
 
 
 def test_cpu_dequantize_takes_the_torch_path_on_rocm(monkeypatch):
-    # A CPU weight never reaches the Triton dequant kernel, whatever the current GPU's arch says.
     monkeypatch.setattr(i8, "_arch", lambda device: i8._ROCM_ARCH)
     w = torch.randn(256, 256)
     wq, ws = i8.quantize_weight(w) if hasattr(i8, "quantize_weight") else (None, None)
@@ -334,3 +326,49 @@ def test_cpu_dequantize_takes_the_torch_path_on_rocm(monkeypatch):
         pytest.skip("quantize_weight runs on CUDA here")
     out = i8.dequantize_weight(wq, ws, torch.bfloat16)
     assert out.dtype == torch.bfloat16 and out.shape == w.shape
+
+
+def _lora_operands(
+    M = 64,
+    K = 256,
+    N = 128,
+    R = 16,
+):
+    xq = torch.zeros((M, K), dtype = torch.int8)
+    XA = torch.zeros((M, R), dtype = torch.bfloat16)
+    Bt = torch.zeros((R, N), dtype = torch.bfloat16)
+    dY = torch.zeros((M, N), dtype = torch.bfloat16)
+    L = torch.zeros((M, R), dtype = torch.bfloat16)
+    Rm = torch.zeros((R, K), dtype = torch.bfloat16)
+    return xq, XA, Bt, dY, L, Rm
+
+
+def test_rdna4_runs_the_lora_term_in_the_int8_epilogue(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert i8._arch(torch.device("cuda", 0)).cublas
+    assert i8._fused_lora_ok(xq, XA, Bt)
+    assert i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+
+
+def test_rdna4_fused_lora_switch(monkeypatch):
+    _amd(monkeypatch, "gfx1201", (12, 0))
+    monkeypatch.setattr(i8, "_ROCM_FUSED_LORA", False)
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert not i8._fused_lora_ok(xq, XA, Bt)
+    assert not i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+
+
+def test_sm75_keeps_the_separate_lora_term(monkeypatch):
+    # NVIDIA sm_75 has no Triton int8 MMA: the ROCm switch must not reach it.
+    monkeypatch.setattr(i8, "_ROCM", False)
+    monkeypatch.setattr(i8, "_ARCH", {})
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (7, 5))
+    xq, XA, Bt, dY, L, Rm = _lora_operands()
+    assert not i8._fused_lora_ok(xq, XA, Bt)
+    assert not i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)
+    monkeypatch.setattr(i8, "_ARCH", {})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 9))
+    assert i8._fused_lora_ok(xq, XA, Bt)
+    assert i8._fused_dgrad_lora_ok(dY, L, Rm, 1.0)

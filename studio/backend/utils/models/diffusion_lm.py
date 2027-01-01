@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Diffusion LM detection; torch-free mirror of diffusion_profiles.py, keep LLaDA-MoE before LLaDA."""
+"""Torch-free mirror of diffusion_profiles.py; keep LLaDA-MoE before LLaDA."""
 
 from pathlib import Path
 from typing import Mapping, Optional
@@ -29,16 +29,14 @@ DIFFUSION_LM_PROFILES: tuple = (
     ("nemotron_labs_diffusion", ("nemotron_labs_diffusion",), ("NemotronLabsDiffusionModel",)),
 )
 
-# Tied encoder / decoder base weights with separate adapters: merging would add both deltas to both.
+# Tied base weights with separate adapters: merging would add both deltas to both.
 NO_MERGE_PROFILES = frozenset({"diffusion_gemma"})
 
-# Rough training-memory factor over an autoregressive model of the same size: LLaDA2 / SDAR attend over
-# [noisy ; clean] (twice the length), DiffusionGemma runs a self-conditioning pass plus the encoder.
+# Rough training-memory factor over an autoregressive model of the same size.
 ACTIVATION_FACTOR = {"llada2": 2.0, "sdar": 2.0, "diffusion_gemma": 2.0}
 
 
 def diffusion_lm_profile(config: Optional[Mapping]) -> Optional[str]:
-    """Profile name for a raw config.json dict, or None for any other model."""
     if not isinstance(config, Mapping):
         return None
     model_type = config.get("model_type")
@@ -89,8 +87,6 @@ def diffusion_lm_profile_for_model(
     revision: Optional[str] = None,
     _depth: int = 0,
 ) -> Optional[str]:
-    """Profile name for a model id / local path (a local LoRA folder resolves to its base). Never raises:
-    an unreadable config means "not detected here", and the loaded model is checked again after load."""
     try:
         from utils.models.model_config import _read_raw_config_json
         from utils.paths import is_local_path, normalize_path
@@ -117,11 +113,9 @@ def mlx_refusal(
     hf_token = None,
     revision: Optional[str] = None,
 ) -> Optional[str]:
-    """Why the MLX backend cannot take this model, or None: it has no denoising objective or sampler, so
-    it would train / decode a text-diffusion LM as an autoregressive one."""
     profile = diffusion_lm_profile_for_model(model_name, hf_token, revision = revision)
     if not profile:
-        # A Hub LoRA has no config.json; off MLX the post-load check catches it, here nothing loads first.
+        # A Hub LoRA has no config.json; off MLX a post-load check catches it, but on MLX nothing loads first.
         base = _hub_adapter_base(model_name, hf_token, revision)
         profile = base and diffusion_lm_profile_for_model(base, hf_token)
     if not profile:
@@ -133,9 +127,6 @@ def mlx_refusal(
 
 
 def loaded_diffusion_profile(model) -> Optional[str]:
-    """Profile name of a model loaded through Unsloth's diffusion loader (``_unsloth_slow_diffusion``), else
-    None. Resolved from the model's config with the core registry, then this mirror; PEFT wrappers forward
-    both attributes."""
     if model is None or not getattr(model, "_unsloth_slow_diffusion", False):
         return None
     config = getattr(model, "config", None)
@@ -166,7 +157,7 @@ MERGE_REFUSAL = (
     "Merged export is not available for DiffusionGemma: its encoder and decoder share base weights but "
     "train separate adapters, so merging would add both deltas to both. Export the LoRA adapter instead."
 )
-# The diffusion loader keeps the plain transformers model, which has no Unsloth merged-save path.
+# The diffusion loader's plain transformers model has no Unsloth merged-save path.
 MERGE_REFUSAL_GENERIC = (
     "Merged export is not available for text-diffusion models ({profile}) yet. Export the LoRA adapter "
     "instead; it loads on top of the base model with Unsloth or PEFT."
@@ -174,7 +165,6 @@ MERGE_REFUSAL_GENERIC = (
 
 
 def export_refusal(profile: Optional[str], method: str) -> Optional[str]:
-    """Why ``method`` ("gguf", "merged", "lora", "base") cannot export a ``profile`` model; None if it can."""
     if not profile:
         return None
     if method == "gguf":
@@ -187,9 +177,7 @@ def export_refusal(profile: Optional[str], method: str) -> Optional[str]:
 
 
 def diffusion_lm_export_limits(checkpoint_path: str, hf_token = None) -> Optional[dict]:
-    """``{profile, disabled_methods, reason}`` for a text-diffusion checkpoint folder, else None. Cache-only:
-    the base model was read when it trained, and a picker probe must not reach the network. ``hf_token``
-    is the caller's (False = denied the ambient credential), so the cache guard sees the same boundary."""
+    """Cache-only: a picker probe must not reach the network. hf_token False denies ambient credentials."""
     profile = diffusion_lm_profile_for_model(checkpoint_path, hf_token, local_files_only = True)
     if not profile:
         return None
@@ -202,7 +190,6 @@ def diffusion_lm_export_limits(checkpoint_path: str, hf_token = None) -> Optiona
 
 
 def require_diffusion_api(name: str):
-    """A core-Unsloth diffusion helper, or a clear error naming the Unsloth version needed."""
     import unsloth
 
     obj = getattr(unsloth, name, None)

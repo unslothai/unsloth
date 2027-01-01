@@ -8,6 +8,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -25,6 +26,9 @@ import {
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
+  evalStepsForField,
+  evalStepsFromField,
+  shownWarmupSteps,
   trainerHooksSupported,
   trainsOnGguf,
   useTrainingConfigStore,
@@ -35,7 +39,11 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
+import {
+  HYPERPARAMETERS_GUIDE_URL,
+  ParamsRow,
+  ParamsSliderRow,
+} from "./params-section-controls";
 import { TrainingMemoryParams } from "./training-memory-params";
 
 type HyperparameterTab = "optimization" | "schedule" | "memory";
@@ -114,13 +122,12 @@ export function TrainingHyperparametersSection({
     useShallow((state) => ({
       epochs: state.epochs,
       isDecision: state.modelType === "decision",
-      isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       optimizerType: state.optimizerType,
       lrSchedulerType: state.lrSchedulerType,
       batchSize: state.batchSize,
       gradientAccumulation: state.gradientAccumulation,
       weightDecay: state.weightDecay,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
       asyncCheckpoint: state.asyncCheckpoint,
@@ -206,23 +213,12 @@ export function TrainingHyperparametersSection({
             {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.optimizer")}
-                tooltip={
-                  <>
-                    {t(
-                      isMac
-                        ? "studio.params.optimizerTooltipMlx"
-                        : "studio.params.optimizerTooltip",
-                    )}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t(
+                  isMac
+                    ? "studio.params.optimizerTooltipMlx"
+                    : "studio.params.optimizerTooltip",
+                )}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
               >
                 <Select
                   value={selectedOptimizer}
@@ -243,19 +239,8 @@ export function TrainingHyperparametersSection({
             )}
             <ParamsRow
               label={t("studio.params.lrScheduler")}
-              tooltip={
-                <>
-                  {t("studio.params.lrSchedulerTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.lrSchedulerTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
             >
               <Select
                 value={store.lrSchedulerType}
@@ -275,19 +260,8 @@ export function TrainingHyperparametersSection({
             </ParamsRow>
             <ParamsSliderRow
               label={t("studio.params.batchSize")}
-              tooltip={
-                <>
-                  {t("studio.params.batchSizeTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.batchSizeTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.batchSize}
               onChange={store.setBatchSize}
               min={1}
@@ -296,19 +270,8 @@ export function TrainingHyperparametersSection({
             />
             <ParamsSliderRow
               label={t("studio.params.gradAccum")}
-              tooltip={
-                <>
-                  {t("studio.params.gradAccumTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.gradAccumTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.gradientAccumulation}
               onChange={store.setGradientAccumulation}
               min={1}
@@ -317,22 +280,10 @@ export function TrainingHyperparametersSection({
             />
             <ParamsRow
               label={t("studio.params.weightDecay")}
-              tooltip={
-                <>
-                  {t("studio.params.weightDecayTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.weightDecayTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.001"
                 value={store.weightDecay}
                 onChange={(event) =>
@@ -346,19 +297,8 @@ export function TrainingHyperparametersSection({
           <TabsContent value="schedule" className="mt-3 flex flex-col gap-3">
             <ParamsSliderRow
               label={t("studio.params.warmupSteps")}
-              tooltip={
-                <>
-                  {t("studio.params.warmupStepsTooltip")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </>
-              }
+              tooltip={t("studio.params.warmupStepsTooltip")}
+              docsHref={HYPERPARAMETERS_GUIDE_URL}
               value={store.warmupSteps}
               onChange={store.setWarmupSteps}
               min={0}
@@ -368,19 +308,8 @@ export function TrainingHyperparametersSection({
             {!useEpochs && (
               <ParamsSliderRow
                 label={t("studio.params.epochs")}
-                tooltip={
-                  <>
-                    {t("studio.params.scheduleEpochsTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t("studio.params.scheduleEpochsTooltip")}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
                 value={store.epochs}
                 onChange={store.setEpochs}
                 min={0}
@@ -391,22 +320,10 @@ export function TrainingHyperparametersSection({
             {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.saveSteps")}
-                tooltip={
-                  <>
-                    {t("studio.params.saveStepsTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </>
-                }
+                tooltip={t("studio.params.saveStepsTooltip")}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
               >
-                <Input
-                  type="number"
+                <NumberInput
                   value={store.saveSteps}
                   onChange={(event) =>
                     store.setSaveSteps(Number(event.target.value))
@@ -486,25 +403,25 @@ export function TrainingHyperparametersSection({
               label={t("studio.params.evalSteps")}
               tooltip={t("studio.params.evalStepsTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 step="0.01"
                 min="0.0"
                 max="1.0"
-                value={store.evalSteps}
+                value={evalStepsForField(store.evalSteps)}
                 onChange={(event) =>
-                  store.setEvalSteps(Number(event.target.value))
+                  store.setEvalSteps(
+                    evalStepsFromField(Number(event.target.value)),
+                  )
                 }
                 className="w-28 font-mono"
               />
             </ParamsRow>
-            {!store.isDecision && !store.isEmbedding && (
+            {!store.isDecision && (
               <ParamsRow
                 label={t("studio.params.earlyStoppingPatience")}
                 tooltip={t("studio.params.earlyStoppingPatienceTooltip")}
               >
-                <Input
-                  type="number"
+                <NumberInput
                   step="1"
                   min="0"
                   max="1000"
@@ -521,8 +438,7 @@ export function TrainingHyperparametersSection({
               label={t("studio.params.seed")}
               tooltip={t("studio.params.seedTooltip")}
             >
-              <Input
-                type="number"
+              <NumberInput
                 value={store.randomSeed}
                 onChange={(event) =>
                   store.setRandomSeed(Number(event.target.value))

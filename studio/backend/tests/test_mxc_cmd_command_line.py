@@ -108,6 +108,13 @@ def test_cmd_terminal_runs_system32_cmd_with_its_own_quoting(monkeypatch, tmp_pa
         assert request["config"]["process"]["commandLine"] == f'"{system_cmd}" /d /s /c "{payload}"'
 
 
+@pytest.mark.parametrize("limit, clock", [(None, 0), (10, 15_000)])
+def test_the_container_stops_a_call_later_than_studio_does(tmp_path, system_cmd, limit, clock):
+    plan = replace(_cmd_plan(_workdir(tmp_path), "dir"), timeout_seconds = limit)
+    request = mxc_policy.build_launch_request(plan)
+    assert request["config"]["process"]["timeout"] == clock
+
+
 def test_non_cmd_terminal_keeps_argument_quoting(monkeypatch, tmp_path):
     shell = tmp_path / "Program Files" / "Git" / "bin" / "bash.exe"
     shell.parent.mkdir(parents = True)
@@ -240,10 +247,8 @@ def test_a_download_launch_denies_what_the_egress_proxy_refuses(tmp_path, system
     env = dict(entry.split("=", 1) for entry in config["process"]["env"])
     assert env["PATH"] == plan.env["PATH"]
     rc_dir = env["CURL_HOME"]
-    assert any(
-        os.path.commonpath([rc_dir, root]) == root for root in config["filesystem"]["readonlyPaths"]
-    )
-    assert os.path.commonpath([rc_dir, plan.workdir]) != plan.workdir
+    assert any(Path(rc_dir).is_relative_to(root) for root in config["filesystem"]["readonlyPaths"])
+    assert not Path(rc_dir).is_relative_to(plan.workdir)
     assert Path(rc_dir, ".curlrc").read_text(encoding = "utf-8") == (
         'proto = "=http,https"\nproto-redir = "=http,https"\n'
     )
@@ -426,6 +431,14 @@ def test_cmd_probe_runs_from_the_drive_alias_like_production(monkeypatch, tmp_pa
     )
     assert available is False and "controls failed" in reason
     assert seen["lease"].released
+
+
+def test_a_stuck_probe_is_ended_by_its_container_before_studio_aborts_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: False)
+    seen = _cmd_probe(monkeypatch, tmp_path, quoted_file = True, alias_root = "Z:\\")[2]
+    assert (
+        seen["plan"].timeout_seconds + mxc_policy._CLOCK_MARGIN_S == mxc_probe.PROBE_SECONDS == 60
+    )
 
 
 def test_the_probe_holds_the_read_grants_until_its_workload_is_released(monkeypatch, tmp_path):

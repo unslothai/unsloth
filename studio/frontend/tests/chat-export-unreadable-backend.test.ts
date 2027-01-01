@@ -6,13 +6,12 @@ import test from "node:test";
 
 import type { MessageRecord, ThreadRecord } from "../src/features/chat/types";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 
 function loadChatApi(response: Response) {
   return loadWithStubs<{ buildBackendChatExport: () => Promise<unknown> }>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
@@ -80,7 +79,9 @@ function loadStorage(buildBackendChatExport: () => Promise<unknown>) {
         isChatThreadDeleted: () => false,
         markChatThreadDeleted: () => {},
         markChatThreadsDeleted: () => {},
+        noteThreadsListed: () => {},
       },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: class {},
       },
@@ -193,13 +194,13 @@ test("a chat backup writes strings longer than one slice as the same JSON", asyn
   })));
 });
 
-test("originals fit in the space left by the serialized chat history", async (t) => {
-  const tooLarge = "a".repeat(64);
+test("originals stay in a backup whose chat history alone passes the longest string", async (t) => {
+  const large = "a".repeat(64);
   const fits = "b".repeat(64);
   const messages = [{
     id: "m",
     attachments: [
-      { id: "large", original: { sha256: tooLarge, sizeBytes: 1024 } },
+      { id: "large", original: { sha256: large, sizeBytes: 1024 } },
       { id: "small", original: { sha256: fits, sizeBytes: 3 } },
     ],
   }];
@@ -218,6 +219,7 @@ test("originals fit in the space left by the serialized chat history", async (t)
         fileToBase64: async (file: File) => Buffer.from(await file.arrayBuffer()).toString("base64"),
       },
       "@/lib/base64-bytes": {},
+      "./utils/project-files": {},
     },
   );
   let downloaded: Blob | undefined;
@@ -233,11 +235,14 @@ test("originals fit in the space left by the serialized chat history", async (t)
   );
   const originalSize = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!;
   const size = t.mock.getter(Blob.prototype, "size", function (this: Blob) {
-    return this.type === "application/json" ? 2 ** 29 - 24 - 150 : originalSize.call(this);
+    return this.type === "application/json" ? 2 ** 29 : originalSize.call(this);
   });
   await downloadChatExport();
   size.mock.restore();
-  assert.deepEqual(fetched, ["small"]);
+  assert.deepEqual(fetched, ["large", "small"]);
   assert.ok(downloaded);
-  assert.deepEqual(JSON.parse(await downloaded.text()).attachmentOriginals, { [fits]: "AAAA" });
+  assert.deepEqual(JSON.parse(await downloaded.text()).attachmentOriginals, {
+    [large]: Buffer.alloc(1024).toString("base64"),
+    [fits]: "AAAA",
+  });
 });

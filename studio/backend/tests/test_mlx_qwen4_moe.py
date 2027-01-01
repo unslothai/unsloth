@@ -256,6 +256,26 @@ def test_tokenizer_from_tokenizer_compat(tmp_path):
     assert getattr(U._load_tokenizer, "_unsloth_qwen4_compat", False)
 
 
+def test_tokenizer_compat_when_root_tokenizer_needs_remote_code(tmp_path):
+    (tmp_path / "tokenizer-compat").mkdir()
+    (tmp_path / "tokenizer-compat" / "tokenizer.json").write_text(json.dumps({}))
+    (tmp_path / "tokenizer.json").write_text(json.dumps({}))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "Qwen4Tokenizer",
+                "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]},
+            }
+        )
+    )
+    assert Q._compat_tokenizer_path(tmp_path) == tmp_path / "tokenizer-compat"
+    assert Q._compat_tokenizer_path(str(tmp_path)) == str(tmp_path / "tokenizer-compat")
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "TokenizersBackend"})
+    )
+    assert Q._compat_tokenizer_path(tmp_path) == tmp_path
+
+
 @needs_vlm
 def test_mlx_vlm_builds_the_vision_tower():
     import mlx_vlm.utils as V
@@ -299,6 +319,7 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
 
     class _Stub:
         language_model = nn.Module()
+        vision_tower = nn.Module()
 
     weights = {
         "model.layers.0.mlp.gate.weight": mx.zeros((2, 2)),
@@ -307,6 +328,7 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
         "vision_tower.blocks.0.attn.qkv.weight": mx.ones((6, 2)),
         "vision_tower.blocks.0.norm1.weight": mx.ones((2,)),
         "model.visual.merger.norm.weight": mx.ones((2,)),
+        "model.vision_tower.patch_embed.proj.weight": mx.ones((2, 2)),
         **_mtp_head(),
     }
     assert Q._is_mlx_lm_layout(weights)
@@ -320,11 +342,16 @@ def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
         "vision_tower.blocks.0.attn.qkv.weight",
         "vision_tower.blocks.0.norm1.weight",
         "model.visual.merger.norm.weight",
+        "vision_tower.patch_embed.proj.weight",
         *_mtp_head(),
     }
     # Folded text norms unfold (1 -> 0); vision and MTP norms pass through.
     np.testing.assert_array_equal(
         np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
+    )
+    text_only = Q._from_mlx_lm_layout(type("_Text", (), {"language_model": nn.Module()})(), weights)
+    assert not any("vision" in k or "visual" in k for k in text_only) and set(_mtp_head()) <= set(
+        text_only
     )
     np.testing.assert_array_equal(np.array(out["vision_tower.blocks.0.norm1.weight"]), 1)
     np.testing.assert_array_equal(np.array(out["mtp.layers.0.self_attn.q_norm.weight"]), 1)
@@ -364,6 +391,16 @@ def _tiny_tokenizer_json(path: Path):
 
 @needs_vlm
 def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
+    _check_processor_from_tokenizer_compat(tmp_path)
+
+
+@needs_vlm
+def test_mlx_vlm_processor_skips_a_remote_code_root_tokenizer_json(tmp_path):
+    # Otherwise mlx-vlm swallows the remote-code failure and returns the bare video processor.
+    _check_processor_from_tokenizer_compat(tmp_path, root_tokenizer_json = True)
+
+
+def _check_processor_from_tokenizer_compat(tmp_path, root_tokenizer_json = False):
     from transformers import AutoProcessor
 
     Q.patch_qwen4_moe()
@@ -393,6 +430,8 @@ def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
             }
         )
     )
+    if root_tokenizer_json:
+        _tiny_tokenizer_json(tmp_path / "tokenizer.json")
     compat = tmp_path / "tokenizer-compat"
     compat.mkdir()
     _tiny_tokenizer_json(compat / "tokenizer.json")
@@ -506,8 +545,7 @@ def test_quantized_pack_round_trip(tmp_path):
 def test_mlx_vlm_logits_match_transformers(tmp_path):
     from mlx_vlm.utils import load_model
 
-    # mlx-vlm's Metal gated-delta kernel keeps Dk / 32 state floats per thread: a 16-wide key head
-    # declares a zero-length array, which Metal refuses to compile (real Qwen4 heads are 128 wide).
+    # mlx-vlm's Metal gated-delta kernel will not compile for a key head under 32 wide.
     hf, torch = _hf_tiny(tmp_path, linear_key_head_dim = 32, linear_value_head_dim = 32)
     ids = np.random.default_rng(4).integers(2, 512, (1, 40))
     with torch.no_grad():
@@ -667,9 +705,7 @@ def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
     save_weights(tmp_path / "saved_no_ple", no_ple)
     shutil.copy(tmp_path / "lm_no_ple" / "config.json", tmp_path / "saved_no_ple")
     np.testing.assert_array_equal(logits(load_model(tmp_path / "saved_no_ple")), no_ple_ref)
-    # A native checkpoint that quantizes the block inject (default 4-bit affine) apart from its mix down keeps its
-    # own format, even with mlx-lm-style unprefixed quantization keys (mlx-vlm accepts both); mxfp4 packs to the
-    # same widths as the 4-bit affine block inject.
+    # mxfp4 packs to the same widths as the 4-bit affine block inject.
     for name, apart in (
         ("8bit", {"group_size": 32, "bits": 8, "mode": "affine"}),
         ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"}),

@@ -1,25 +1,37 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// ModelConfigPage seeds state once per mount, so the live config must be in the React key or Apply
-// writes back stale saved values.
+// ModelConfigPage seeds state once per mount: key it on the live config, or Apply writes stale values.
 
+import { GPU_LAYERS_AUTO, plannedGpuMemoryMode } from "../../chat/lib/gpu-placement.ts";
+import { parseGpuLayersOverride } from "../../chat/lib/llama-extra-args-normalize.ts";
 import type { PerModelConfig } from "./per-model-config";
 
-// Uses the store's "absent == default" coalescing.
+/** The mode the server loads with; a typed -ngl counts. */
+export function plannedMode(config: PerModelConfig): "auto" | "manual" {
+  const mode = config.gpuMemoryMode ?? "auto";
+  const typed = parseGpuLayersOverride(config.llamaExtraArgs);
+  if (typed.kind === "invalid") return mode;
+  return plannedGpuMemoryMode(
+    mode,
+    typed.kind === "value" ? typed.layers : (config.gpuLayers ?? GPU_LAYERS_AUTO),
+    config.selectedGpuIds,
+  );
+}
+
 export function gpuFieldsSignature(config: PerModelConfig): string {
   const gpuSelection =
     config.selectedGpuIds == null
       ? "automatic"
       : [
-          // Order-preserving: list order is device order, so a reorder must count as a change.
+          // Order is device order, so reorders count.
           config.selectedGpuIds.join(","),
           config.selectedGpuIndexKind === undefined
             ? "physical"
             : (config.selectedGpuIndexKind ?? "deferred"),
         ].join("@");
   return [
-    config.gpuMemoryMode ?? "auto",
+    plannedMode(config),
     config.gpuLayers == null || config.gpuLayers < 0 ? -1 : config.gpuLayers,
     config.nCpuMoe ?? 0,
     gpuSelection,
@@ -35,7 +47,6 @@ function hashString(value: string): number {
   return hash;
 }
 
-/** `null` is its own value: the live config's arrival must remount. */
 export function loadedConfigSignature(
   config: PerModelConfig | null | undefined,
 ): string {
@@ -49,6 +60,8 @@ export function loadedConfigSignature(
     config.engineKvCacheDtype ?? "auto",
     config.engineSeed ?? "",
     config.engineGpuMemoryUtilization ?? "",
+    config.engineMtp ?? "auto",
+    config.engineParallelRequests ?? "",
     config.loadIn4bit === false ? "16" : "4",
     config.customContextLength ?? "",
     config.maxSeqLength ?? "",
