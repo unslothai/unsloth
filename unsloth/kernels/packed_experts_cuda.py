@@ -38,7 +38,6 @@ GRIDS = {
 }
 # These read whole units of 64 weights on WIDE_CARDS, one row of N per lane (WIDE).
 UNITS = {*GRIDS, 10, 11}
-# The NVIDIA generations where that was timed, on cards of up to 84 processors; the others read one code at a time.
 WIDE_CARDS = {86, 89, 120}
 WIDE_PROCESSORS = 84
 TYPES = {
@@ -644,9 +643,7 @@ def _config(rows, K, kind, capability):
 
 
 def _share(rows, processors, kind, capability):
-    """Rows of one expert that share a block of the kernel that reads whole units. 0: so few blocks that a large card
-    idles, and the kernel that reads one code at a time was up to 1.5x as fast. On an
-    RTX 5080 sharing was slower than that kernel (up to 3x), except for Q2_K and IQ2_XXS."""
+    """Rows of one expert per wide block; 0 (not wide) above 24 rows if blocks are few, or sm_120+ except Q2_K, IQ2_XXS."""
     if rows <= 24:
         return 1 if rows <= 12 or processors > 3 * rows or capability >= 120 else 2
     if capability >= 120 and kind not in (10, 16):
@@ -667,7 +664,6 @@ _SLOWER_LONG = {
     (120, 2): (1, 60),
     (120, 13): (1, MAX_ROWS),
 }
-# The same on cards of more than WIDE_PROCESSORS, which read these one code at a time.
 _SLOWER_LONG_BY_CODE = {(89, 22): (1, 12), (89, 29): (1, 60)}
 
 
