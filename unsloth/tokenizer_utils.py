@@ -598,7 +598,6 @@ _LOADS_A_LORA = contextvars.ContextVar("unsloth_loads_a_lora", default = False)
 
 @contextlib.contextmanager
 def _loads_a_lora(lora):
-    """For the loaders: a LoRA's tokenizer can be the one of its base, or of a Hub repo."""
     token = _LOADS_A_LORA.set(lora)
     try:
         yield

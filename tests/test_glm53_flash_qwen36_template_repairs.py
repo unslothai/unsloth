@@ -188,7 +188,6 @@ def test_a_mac_lora_is_recognised_by_its_base(tmp_path):
 
 
 def test_a_lora_on_the_tokenizer_of_its_base_keeps_how_it_learned():
-    """A LoRA saved without its tokenizer gets the one of the base, and a Hub name is no folder to look into."""
     from types import SimpleNamespace
 
     from unsloth._chat_template_repairs import repair_mlx_tokenizer

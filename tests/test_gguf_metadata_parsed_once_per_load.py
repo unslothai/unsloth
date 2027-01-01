@@ -233,7 +233,6 @@ print("OPENED", opened)
 
 
 def test_a_reader_we_do_not_know_gets_every_part(monkeypatch):
-    """transformers >= 5.28 names every part of a split GGUF. Only our reader opens the others by itself."""
     import transformers.modeling_gguf_pytorch_utils as module
 
     asked = []

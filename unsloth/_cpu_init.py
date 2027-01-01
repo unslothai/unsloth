@@ -1177,7 +1177,6 @@ def _cpu_from_pretrained(
         folder = os.path.join(
             str(kwargs.get("model_name", args[0] if args else "")), where["subfolder"] or ""
         )
-        # adapter_base is None for a folder.
         lora = adapter_base is not None or os.path.isfile(
             os.path.join(folder, "adapter_config.json")
         )

@@ -201,8 +201,7 @@ def allow_null_thinking(tokenizer):
 
 
 def with_loader_repairs(tokenizer, loaded = None):
-    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later.
-    `loaded`: the folder of a LoRA, whose tokenizer can be the one of its base."""
+    """Rows are rendered before the model loads, so this first tokenizer needs what Unsloth's loaders repair later."""
     lora = loaded is not None and os.path.isfile(os.path.join(loaded, "adapter_config.json"))
     try:
         if _is_mlx_runtime():
