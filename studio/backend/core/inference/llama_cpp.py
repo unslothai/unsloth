@@ -23418,6 +23418,27 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
+def _qwen4_12gb_mapped_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A PC with about 32 GB of RAM: word for word the launch that the groups were timed with."""
+    want = (
+        (frozenset({"-c", "--ctx-size"}), str(_QWEN4_LEAN_RAM_CTX)),
+        (frozenset(_BATCH_FLAGS), str(_QWEN4_PROMPT_GROUP_BATCH)),
+        (frozenset({"--spec-draft-n-max"}), "1"),
+    )
+    fitted = _cache_fit_target_argv(cmd, env, min(_QWEN4_ARCHS)) or cmd
+    return (
+        _qwen4_q4_k_xl_mapped_prompts(cmd, env)
+        and all(_last_flag_value(cmd, flags) == value for flags, value in want)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _last_flag_value(fitted, frozenset({"--fit-target", "-fitt"})) == "1024"
+        and env.get("LLAMA_KV_LEND") == str(_QWEN4_LEAN_RAM_START)
+        and env.get(_KV_LEND_KEEP_ENV) == _KV_LEND_KEEP_SETS[1][1]
+        and all(env.get(name) == mib for name, mib in _QWEN4_PROMPT_ROOM.items())
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
+    )
+
+
 def _qwen4_windows_mapped_prompts(
     cmd: Sequence[str],
     env: Mapping[str, str],
@@ -26826,6 +26847,27 @@ _PIN_OPT_INS = (
         min_link_gbps = _QWEN4_12GB_MISS_MAX_GBPS,  # up to it the CPU computes misses: untimed
         table_in_ram = True,
         table_ram_extra_mib = 300,  # 216 measured
+    ),
+    # RTX 4070 at PCIe 3.0 x16, 31 GB of RAM, 2027-01-01: 8K / 16K / 32K / 64K prompts 1.20x / 1.47x / 1.42x / 1.19x,
+    # writing 1.00x, at least 474 MiB free, also with the context filled.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_JOIN",
+        "UNSLOTH_MOE_PROMPT_JOIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "2",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_12gb_mapped_prompt_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _QWEN4_12GB_GROUP_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     *(
         _PinOptIn(
@@ -55366,6 +55408,9 @@ class LlamaCppBackend:
             # Ahead of the smaller pool that every launch of this card gets.
             at = next(i for i, r in enumerate(rows) if r.env == _LM_POOL_ENV)
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
+        if getattr(self, "_qwen4_by_hand", False):
+            # Only Studio's own launch was timed.
+            rows = tuple(r for r in rows if r.when is not _qwen4_12gb_mapped_prompt_groups)
         if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
             lends = {**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}
             raised = margin is None and fit_is_effectively_on(cmd, _env)
@@ -57806,6 +57851,11 @@ class LlamaCppBackend:
             self._inkling2_dense_margins = (0, 0)
             self._inkling2_dspark_priced = False
             self._kv_type_picked = _typed_kv
+            self._qwen4_by_hand = (
+                self._architecture in _QWEN4_ARCHS
+                and _moe_switch("UNSLOTH_MOE_PROMPT_JOIN") != "on"
+                and launch_set_by_hand(intent, os.environ, beside = ("UNSLOTH_MOE_PROMPT_JOIN",))
+            )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
