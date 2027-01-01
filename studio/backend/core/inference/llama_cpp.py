@@ -21315,7 +21315,9 @@ def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -
     )
 
 
+# Extra commit at load on builds without GGML_SCHED_FIT_CONTEXT; newer builds need none.
 _QWEN4_WINDOWS_GROUPS_COMMIT_MIB = 2492
+# A group needs up to 610 MiB, and 512 MiB must stay free for the desktop.
 _QWEN4_WINDOWS_GROUPS_FIT_TARGET_MIB = 1120
 # The expert cache lends nothing: no measured prompt needed it. The floor is off by default on cards under 15 GB.
 _QWEN4_WINDOWS_GROUP_SETS = (
