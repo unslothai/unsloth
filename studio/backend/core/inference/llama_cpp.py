@@ -20349,6 +20349,8 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 _DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
 _DFLASH_COPY_DRAFTS = "2:1e-6,7:0.8"
 _DFLASH_COPY_DRAFTS_N_MAX = 7
+_MTP_THIRD_DRAFT_ENV = "LLAMA_MTP_P_CUM"
+_MTP_THIRD_DRAFT = "2:1e-6,3:0.8"
 
 
 def _dflash_beside_moe_cache(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -22514,6 +22516,16 @@ def _qwen4_q4_mtp_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         and _argv_fully_gpu_resident(cmd, env)
         and _extra_args_requests_mtp(cmd, env)
+    )
+
+
+def _qwen4_q4_three_drafts_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _qwen4_q4_mtp_on_gpu(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_spec_draft_n_max(cmd) == 3
+        and _extra_args_n_parallel(cmd, env) == 1
+        and "--spec-draft-adaptive" not in cmd
     )
 
 
@@ -25100,6 +25112,22 @@ _PIN_OPT_INS = (
         gpu_only = True,
         free_mib = _WHOLE_ON_32GB_FREE_MIB,
         hip_archs = frozenset({"gfx1201"}),
+    ),
+    # The third draft only where the drafter gives all three together at least 80%. Against always 3: new text 1.05x, copied text 1.00x.
+    _PinOptIn(
+        _MTP_THIRD_DRAFT_ENV,
+        "UNSLOTH_MTP_THIRD_DRAFT",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        requires = ("GGML_HIP_STEP_FUSE",),
+        when = _qwen4_q4_three_drafts_on_gpu,
+        host = _x86_64_linux,
+        value = _MTP_THIRD_DRAFT,
+        gpu_only = True,
+        free_mib = _WHOLE_ON_32GB_FREE_MIB,
+        hip_archs = frozenset({"gfx1201"}),
+        measured_card_only = True,
     ),
     *(
         _PinOptIn(
@@ -53135,7 +53163,9 @@ class LlamaCppBackend:
             )
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
-            rows = tuple(r for r in rows if r.env != _DFLASH_COPY_DRAFTS_ENV)
+            rows = tuple(
+                r for r in rows if r.env not in (_DFLASH_COPY_DRAFTS_ENV, _MTP_THIRD_DRAFT_ENV)
+            )
         if _arch in _QWEN4_ARCHS and _moe_switch(_MULTI_GPU_PLANS_SWITCH) != "off":
             radeon = _pin_backend() == "rocm"
             timed = _moe_switch(_MULTI_GPU_PLANS_SWITCH) == "on" or (
