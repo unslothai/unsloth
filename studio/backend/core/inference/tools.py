@@ -14934,7 +14934,8 @@ READ_SKILL_TOOL = {
         "description": (
             "Read instructions or a UTF-8 resource from an enabled Agent Skill. "
             "Start with SKILL.md, then read referenced resources only when needed. "
-            "This tool reads files; it does not execute scripts."
+            "This tool reads files; it does not execute scripts. "
+            "Call read_skill with an empty name to list every enabled skill with a short description."
         ),
         "parameters": {
             "type": "object",
@@ -16987,7 +16988,12 @@ def execute_tool(
             SKILL_FILES_HINT,
             SkillError,
             read_skill_resource,
+            skill_catalog_listing,
         )
+
+        # An empty name lists the skills this chat may read (enabled, in scope, model-invocable).
+        if not str(arguments.get("name") or "").strip():
+            return _fit_result_to_room(skill_catalog_listing(), name)
 
         # A model that spells out every optional argument sends null or "", not nothing.
         resource = arguments.get("resource") or "SKILL.md"

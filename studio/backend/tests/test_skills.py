@@ -2287,3 +2287,169 @@ def test_create_skill_tool_is_not_an_api_keys_to_use(isolated_skills, monkeypatc
     assert [tool["function"]["name"] for tool in offered] == ["read_skill"]
     assert result.startswith("Error:")
     assert not (home / ".agents" / "skills" / "planted").exists()
+
+
+# --- UP-1: relevance-ranked skill descriptions + read_skill listing ---
+
+
+def _rank_candidates():
+    long_desc = (
+        "Present a deck to the user with verified paths, inline previews and measured media specs. "
+        * 3
+    ).strip()
+    candidates = [{"name": "slide-deck", "description": long_desc}]
+    candidates += [
+        {"name": f"helper-{index:02d}", "description": "Short helper skill."}
+        for index in range(1, 12)
+    ]
+    return candidates
+
+
+def test_catalog_query_none_and_empty_match_the_existing_fill():
+    candidates = _rank_candidates()
+
+    plain = skills.format_skill_catalog(candidates, budget = 640)
+    assert skills.format_skill_catalog(candidates, budget = 640, query = None) == plain
+    assert skills.format_skill_catalog(candidates, budget = 640, query = "") == plain
+    # The long description is the most expensive: name-only without a query.
+    assert "- slide-deck:" not in plain
+
+
+def test_catalog_query_describes_the_relevant_skill_and_keeps_every_name():
+    candidates = _rank_candidates()
+    budget = 640
+    plain = skills.format_skill_catalog(candidates, budget = budget)
+    ranked = skills.format_skill_catalog(
+        candidates, budget = budget, query = "please prepare the slide deck presentation for the review"
+    )
+
+    assert "- slide-deck:" in ranked
+    assert len(ranked.encode("utf-8")) <= budget
+    for candidate in candidates:
+        assert candidate["name"] in ranked  # names-first is preserved (#22289)
+    assert ranked != plain
+
+
+def test_catalog_query_without_a_matching_word_falls_back_to_the_existing_fill():
+    candidates = _rank_candidates()
+    budget = 640
+    plain = skills.format_skill_catalog(candidates, budget = budget)
+
+    assert skills.format_skill_catalog(candidates, budget = budget, query = "zzzqqq wwww") == plain
+
+
+def test_catalog_query_is_lexical_so_a_french_request_falls_back_on_english_descriptions():
+    candidates = _rank_candidates()
+    budget = 640
+    plain = skills.format_skill_catalog(candidates, budget = budget)
+
+    english = skills.format_skill_catalog(
+        candidates, budget = budget, query = "write a presentation deck for the review"
+    )
+    french = skills.format_skill_catalog(
+        candidates, budget = budget, query = "prépare une présentation pour la revue"
+    )
+    assert "- slide-deck:" in english
+    # French words do not match the English description text: deterministic fallback, never worse.
+    assert french == plain
+
+
+def test_catalog_query_shared_token_still_matches_across_languages():
+    candidates = [
+        {"name": "video-helper", "description": "Assemble a video from existing clips. " * 6},
+        {"name": "helper-01", "description": "Short helper skill."},
+        {"name": "helper-02", "description": "Short helper skill."},
+    ]
+    ranked = skills.format_skill_catalog(candidates, budget = 400, query = "peux-tu faire une video")
+
+    assert "- video-helper:" in ranked
+
+
+def test_catalog_query_is_deterministic_for_an_ambiguous_request():
+    candidates = _rank_candidates()
+    query = "deck presentation helper"
+
+    first = skills.format_skill_catalog(candidates, budget = 640, query = query)
+    second = skills.format_skill_catalog(candidates, budget = 640, query = query)
+    assert first == second
+
+
+def test_catalog_query_with_many_skills_stays_bounded_and_names_every_skill():
+    candidates = [
+        {
+            "name": f"demo-skill-{index:02d}",
+            "description": "Routine helper skill for a common task.",
+        }
+        for index in range(1, 79)
+    ]
+    long_desc = (
+        "Guide for presenting generated files to the user so they can inspect them: verified "
+        "absolute paths, inline previews where the interface supports it, measured media specs, "
+        "and honest reporting of any unavailable mechanism."
+    )
+    for index in (5, 40, 71):
+        candidates[index - 1]["description"] = long_desc
+
+    ranked = skills.format_skill_catalog(
+        candidates,
+        budget = skills.LARGE_SKILL_CATALOG_BYTES,
+        query = "present the generated files to the user",
+    )
+    assert len(ranked.encode("utf-8")) <= skills.LARGE_SKILL_CATALOG_BYTES
+    for candidate in candidates:
+        assert candidate["name"] in ranked
+    described = [line for line in ranked.splitlines() if line.startswith("- demo-skill-")]
+    assert any(
+        name in " ".join(described) for name in ("demo-skill-05", "demo-skill-40", "demo-skill-71")
+    )
+
+
+def test_read_skill_empty_name_lists_only_eligible_skills(isolated_skills, monkeypatch):
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    _write_skill(home, "agents", "alpha", description = "Alpha helper.")
+    _write_skill(
+        home,
+        "agents",
+        "hidden",
+        description = "Hidden from model.",
+        frontmatter = "disable-model-invocation: true",
+    )
+    _write_skill(home, "agents", "disabled", description = "Turned off.")
+    _write_skill(home, "agents", "outsider", description = "Outside this task.")
+    roots = (
+        ("agents", home / ".agents" / "skills"),
+        ("claude", home / ".claude" / "skills"),
+    )
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+    skills.set_skill_enabled("disabled", False)
+    token = skills.set_skill_scope({"alpha", "hidden", "disabled"})
+    try:
+        listing = tools_module.execute_tool("read_skill", {"name": ""})
+    finally:
+        skills.reset_skill_scope(token)
+
+    assert "- alpha: Alpha helper." in listing
+    assert "hidden" not in listing
+    assert "disabled" not in listing
+    assert "outsider" not in listing
+    assert "Call read_skill with a name to read a skill." in listing
+
+
+def test_read_skill_empty_name_listing_is_bounded_and_named_reads_still_work(
+    isolated_skills, monkeypatch
+):
+    from core.inference import tools as tools_module
+
+    home, _ = isolated_skills
+    for index in range(1, 30):
+        _write_skill(home, "agents", f"skill-{index:02d}", description = "x" * 200)
+    roots = (("agents", home / ".agents" / "skills"), ("claude", home / ".claude" / "skills"))
+    monkeypatch.setattr(skills, "_skill_roots", lambda home = None: roots)
+
+    listing = skills.skill_catalog_listing(limit_bytes = 500)
+    assert len(listing.encode("utf-8")) <= 500
+    assert "more enabled skills not listed" in listing
+    named = tools_module.execute_tool("read_skill", {"name": "skill-01"})
+    assert named.startswith("Skill: skill-01")

@@ -1471,8 +1471,73 @@ def delete_broken_skill(folder: str, *, home: Optional[Path] = None) -> None:
             raise SkillError(f"Could not delete skill '{folder}'.") from exc
 
 
+# UP-1: relevance-ranked skill descriptions (lexical match only: a query word must appear in
+# the skill's name or description; this is not semantic or translation matching, so a request in
+# another language falls back to the existing cheapest-first fill).
+_SKILL_QUERY_MAX_CHARS = 2_000
+_SKILL_QUERY_TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+SKILL_LISTING_HEADER = "Enabled skills you can read with read_skill:"
+SKILL_LISTING_FOOTER = "Call read_skill with a name to read a skill."
+SKILL_LISTING_MAX_BYTES = 3_000
+_SKILL_LISTING_DESC_CHARS = 200
+
+
+def _skill_query_tokens(query: str) -> list[str]:
+    text = (query or "")[:_SKILL_QUERY_MAX_CHARS].casefold()
+    return list(dict.fromkeys(_SKILL_QUERY_TOKEN_RE.findall(text)))
+
+
+def _skill_relevance(skill: dict, query_tokens: list[str]) -> int:
+    """Lexical relevance: a query token in the name counts 3, in the description 1."""
+    name_tokens = set(_SKILL_QUERY_TOKEN_RE.findall(skill["name"].casefold()))
+    desc_tokens = set(_SKILL_QUERY_TOKEN_RE.findall(skill["description"].casefold()))
+    return sum(
+        3 if token in name_tokens else 1 if token in desc_tokens else 0 for token in query_tokens
+    )
+
+
+def skill_catalog_listing(
+    *, home: Optional[Path] = None, limit_bytes: int = SKILL_LISTING_MAX_BYTES
+) -> str:
+    """One-line list of the skills the model may read in this chat: enabled, in scope and
+    model-invocable (same eligibility as the catalog). Used by read_skill with an empty name."""
+    rows = [
+        skill
+        for skill in enabled_skills(home = home)
+        if skill.get("disable_model_invocation") is not True and skill_in_scope(skill["name"])
+    ]
+    lines = [SKILL_LISTING_HEADER]
+    used = (
+        len(SKILL_LISTING_HEADER.encode("utf-8"))
+        + 1
+        + len(SKILL_LISTING_FOOTER.encode("utf-8"))
+        + 1
+    )
+    listed = 0
+    for skill in rows:
+        desc = " ".join(skill["description"].split())
+        if len(desc) > _SKILL_LISTING_DESC_CHARS:
+            desc = desc[: _SKILL_LISTING_DESC_CHARS - 1].rstrip() + "\u2026"
+        line = f"- {skill['name']}: {desc}" if desc else f"- {skill['name']}"
+        cost = len(line.encode("utf-8")) + 1
+        if used + cost > limit_bytes:
+            break
+        lines.append(line)
+        used += cost
+        listed += 1
+    if listed < len(rows):
+        lines.append(
+            f"- {len(rows) - listed} more enabled skills not listed; mention one as @skill-name."
+        )
+    lines.append(SKILL_LISTING_FOOTER)
+    return "\n".join(lines)
+
+
 def format_skill_catalog(
-    skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
+    skills: Optional[list[dict]] = None,
+    *,
+    budget: int = MAX_SKILL_CATALOG_BYTES,
+    query: Optional[str] = None,
 ) -> str:
     candidates = [
         skill
@@ -1527,10 +1592,26 @@ def format_skill_catalog(
     if not fits(described):
         described = set()
         # A description costs its length over the name's names-line entry; cheapest first.
-        for index in sorted(
+        by_cost = sorted(
             named, key = lambda i: len(entries[i].encode("utf-8")) - len(names[i].encode("utf-8"))
-        ):
-            if fits(described | {index}):
+        )
+        if query:
+            # Relevance first (lexical: a query token in the name or description). Names still
+            # come first, so every enabled skill stays listed as #22289 requires; the loop below
+            # fills any room left with the cheapest descriptions, as before.
+            query_tokens = _skill_query_tokens(query)
+            if query_tokens:
+                rank = {index: position for position, index in enumerate(by_cost)}
+                scores = {i: _skill_relevance(candidates[i], query_tokens) for i in named}
+                relevant = sorted(
+                    (i for i in named if scores[i] > 0),
+                    key = lambda i: (-scores[i], rank[i]),
+                )
+                for index in relevant:
+                    if fits(described | {index}):
+                        described.add(index)
+        for index in by_cost:
+            if index not in described and fits(described | {index}):
                 described.add(index)
     return render(described)
 
