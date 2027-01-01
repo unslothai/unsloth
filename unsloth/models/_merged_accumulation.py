@@ -15,6 +15,8 @@ from collections.abc import Mapping
 
 import torch
 
+from ._int8_lora_offload import LayersLeftInRam
+
 __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
@@ -452,13 +454,7 @@ def _short(free, need):
 
 def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
     from . import _utils as u
-    from ._int8_lora_offload import (
-        LayersLeftInRam,
-        codes_in,
-        grow_swap,
-        more_layers,
-        without_codes,
-    )
+    from ._int8_lora_offload import codes_in, grow_swap, more_layers, without_codes
 
     if (
         getattr(model, "_unsloth_offload_layers_auto", None) is None
@@ -1318,6 +1314,8 @@ def patch_merged_accumulation(Trainer):
             if isinstance(samples, list) and samples:
                 _plan_step(self, samples, items)
                 _announce(self.__dict__[_STATE])
+        except LayersLeftInRam:
+            raise
         except Exception as error:
             state = self.__dict__.setdefault(_STATE, {"size": 0, "step": None, "said": True})
             state.update(size = 0, step = None)

@@ -1061,12 +1061,17 @@ def convert_to_vlm_format(
 
     # A null caption would render as the word "None" in the assistant turn.
     with_text = _non_null_rows(dataset, text_column)
+    first_text = first_cell(dataset, text_column)
+    if isinstance(first_text, (int, float)):
+        # Here, not per row: a URL dataset would count them as broken pictures.
+        with_text = [
+            i for i, cell in enumerate(dataset[text_column]) if _number_text(cell, as_label)
+        ]
     if len(with_text) < total:
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
         page_reason = page_reason or " First failure: The row has no text"
         dataset = dataset.select(with_text)
         total = len(with_text)
-    first_text = first_cell(dataset, text_column)
     if isinstance(first_text, list) and any(isinstance(item, dict) for item in first_text):
         raise ValueError(f"Column '{text_column}' holds lists of records, not text")
 
@@ -1321,7 +1326,7 @@ def convert_to_vlm_format(
                 f"All {total} samples failed during VLM conversion — no usable images found. "
                 "This dataset may contain only image URLs that are no longer accessible."
             )
-            + first_failure
+            + (first_failure or page_reason)
         )
 
     if len(converted_list) < given and left_out is not None:
