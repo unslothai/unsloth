@@ -1,0 +1,36 @@
+root = Stack([header, metrics, controls, chart, note], "column", "s")
+header = CardHeader("Compound interest calculator")
+$initial = [10000]
+$monthly = [500]
+$rate = [7]
+$years = [20]
+initial = $initial[0]
+monthly = $monthly[0]
+rate = $rate[0] / 1200
+months = $years[0] * 12
+m1 = @Floor(months / 4)
+m2 = @Floor(months / 2)
+m3 = @Floor(months * 3 / 4)
+g1 = @Pow(1 + rate, m1)
+g2 = @Pow(1 + rate, m2)
+g3 = @Pow(1 + rate, m3)
+growth = @Pow(1 + rate, months)
+invested = initial + monthly * months
+balance = rate == 0 ? invested : initial * growth + monthly * @Divide(growth - 1, rate)
+b1 = rate == 0 ? initial + monthly * m1 : initial * g1 + monthly * @Divide(g1 - 1, rate)
+b2 = rate == 0 ? initial + monthly * m2 : initial * g2 + monthly * @Divide(g2 - 1, rate)
+b3 = rate == 0 ? initial + monthly * m3 : initial * g3 + monthly * @Divide(g3 - 1, rate)
+metrics = Stack([balanceCard, investedCard, interestCard], "row", "s")
+balanceCard = Card([MetricIndicatorInline("$" + @Fixed(balance, 2), "Final balance")], "sunk")
+investedCard = Card([MetricIndicatorInline("$" + @Fixed(invested, 2), "Total contributed")], "sunk")
+interestCard = Card([MetricIndicatorInline("$" + @Fixed(balance - invested, 2), "Interest earned")], "sunk")
+controls = Stack([initialField, monthlyField, rateField, yearsField], "row", "s")
+initialField = FormControl("Initial investment", Slider("initial", "continuous", 0, 200000, 500, [10000], "", null, $initial))
+monthlyField = FormControl("Monthly contribution", Slider("monthly", "continuous", 0, 3000, 50, [500], "", null, $monthly))
+rateField = FormControl("Annual interest rate", Slider("rate", "continuous", 0, 15, 0.25, [7], "", null, $rate))
+yearsField = FormControl("Duration", Slider("years", "discrete", 0, 40, 1, [20], "", null, $years))
+labels = months == 0 ? [0] : [0, @Round(m1 / 12, 2), @Round(m2 / 12, 2), @Round(m3 / 12, 2), $years[0]]
+balances = months == 0 ? [initial] : [initial, b1, b2, b3, balance]
+contributions = months == 0 ? [initial] : [initial, initial + monthly * m1, initial + monthly * m2, initial + monthly * m3, invested]
+chart = LineChart(labels, [Series("Balance", balances), Series("Invested", contributions)], null, "Years", "USD", 220)
+note = Callout("info", "Estimate only", "Monthly compounding with end-of-month contributions. The inputs use USD, percent per year and years. Taxes and inflation are excluded.")

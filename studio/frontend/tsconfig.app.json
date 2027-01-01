@@ -50,6 +50,7 @@
     "smoke-tool-activity-main.tsx",
     "smoke-reasoning-transcript-main.tsx",
     "smoke-deferred-prompt-main.tsx",
+    "smoke-generative-ui-main.tsx",
     "smoke-slide-tables-main.tsx"
   ]
 }

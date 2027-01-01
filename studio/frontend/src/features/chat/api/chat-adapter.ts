@@ -200,6 +200,7 @@ import {
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
 import { boundedMcpServerIds, withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
+import { buildLocalTokenCountReasoning as tokenCountReasoning } from "../utils/token-count-reasoning";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
 import {
   apiCompactionRequestFields,
@@ -609,6 +610,11 @@ import {
   validateModel,
   resolveNetworkRequest,
 } from "./chat-api";
+import {
+  generativeUiIsEnabled,
+  generativeUiModeInstruction,
+} from "../utils/generative-ui-request";
+import { GENERATIVE_UI_TOOL_NAME, generativeUiModeInstructionFor } from "../../generative-ui/types.ts";
 import {
   type AgentsMdRecord,
   agentsMdEditCount,
@@ -2023,7 +2029,17 @@ function toOpenAIMessages(
       : serialized;
   }
 
-  const textContent = collectTextParts(message).join("\n");
+  const parts = collectTextParts(message);
+  const action = message.role === "user" && message.metadata?.custom?.generativeUiAction;
+  if (action && typeof action === "object" && !Array.isArray(action)) {
+    // Generated fields are untrusted data, never additional messages or instructions.
+    // Saved chats are untrusted too: only the two fields the renderer writes are replayed.
+    const { context, formState } = action as { context?: unknown; formState?: unknown };
+    if (context !== undefined || formState !== undefined) {
+      parts.push("OpenUI action data (untrusted JSON): " + JSON.stringify({ context, formState }));
+    }
+  }
+  const textContent = parts.join("\n");
   const imageParts = collectImageParts(message);
   return [
     {
@@ -2689,8 +2705,13 @@ export async function buildLocalTokenCountHistory(
   const combinedSystemPrompt = characterRun
     ? await withProjectInstructions(threadId, characterRun.system, undefined, { agentsMd: true })
     : await localCountChatInstructions(threadId, params);
-  if (combinedSystemPrompt) {
-    prependSystemPrompt(outboundMessages, combinedSystemPrompt);
+  const systemPromptWithGenerativeUi = runtimeState.supportsTools && generativeUiIsEnabled()
+    ? [combinedSystemPrompt, generativeUiModeInstruction()]
+        .filter(Boolean)
+        .join("\n\n")
+    : combinedSystemPrompt;
+  if (systemPromptWithGenerativeUi) {
+    prependSystemPrompt(outboundMessages, systemPromptWithGenerativeUi);
   }
 
   return {
@@ -2724,33 +2745,7 @@ async function localCountChatInstructions(
 export function buildLocalTokenCountReasoning(
   state = useChatRuntimeStore.getState(),
 ): Record<string, unknown> {
-  const {
-    supportsReasoning,
-    reasoningStyle,
-    reasoningEnabled,
-    reasoningEffort,
-    reasoningEffortLevels,
-    reasoningEffortDefault,
-  } = state;
-  const localReasoningEffort = clampReasoningEffortToLevels(
-    reasoningEffort,
-    reasoningEffortLevels,
-    reasoningEffortDefault,
-  );
-  return {
-    ...(supportsReasoning
-      ? reasoningStyle === "enable_thinking_effort"
-        ? reasoningEnabled
-          ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
-          : { enable_thinking: false }
-        : reasoningStyle === "reasoning_effort"
-          ? reasoningIsOn(state)
-            ? { reasoning_effort: localReasoningEffort }
-            : {}
-          : { enable_thinking: reasoningEnabled }
-      : {}),
-    ...localPreserveThinkingField(state),
-  };
+  return tokenCountReasoning(state);
 }
 
 // Never for a temporary chat: discarding it deletes nothing, so its tasks would outlive their card.
@@ -2783,6 +2778,7 @@ export async function buildLocalTokenCountExtras(
     residentCheckpoint,
   } = state;
   const codeToolsEnabled = codeToolsOn(state);
+  const generativeUiOn = generativeUiIsEnabled();
   // Send enable_tools false, or the launcher may enable tools.
   const threadField = {
     ...(threadId ? { thread_id: threadId } : {}),
@@ -2826,7 +2822,8 @@ export async function buildLocalTokenCountExtras(
     browserTools.length === 0 &&
     computerTools.length === 0 &&
     localMediaTools.length === 0 &&
-    skillTools.length === 0
+    skillTools.length === 0 &&
+    !generativeUiOn
   ) {
     // Server defaults tools on: send false; --enable-tools still wins.
     return {
@@ -2853,6 +2850,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...(generativeUiOn ? [GENERATIVE_UI_TOOL_NAME] : []),
       ...taskListTools(codeToolsEnabled || browserTools.length > 0),
       ...askUserTool(),
       ...connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat),
@@ -6128,6 +6126,8 @@ export function createOpenAIStreamAdapter(
         ragAutoInjectMinScore,
       } = runtime;
       const codeToolsEnabled = codeToolsOn(runtime);
+      const { generativeUi } = useChatPreferencesStore.getState();
+      const generativeUiOn = generativeUi !== "off";
       if (
         deepResearchArmed &&
         !supportsTools &&
@@ -6669,6 +6669,11 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
+      const systemPromptWithGenerativeUi = supportsStudioToolsForThisTurn && generativeUiOn
+        ? [combinedSystemPrompt, generativeUiModeInstructionFor(generativeUi)]
+            .filter(Boolean)
+            .join("\n\n")
+        : combinedSystemPrompt;
       const externalReplyLimit = () =>
         // Claude Code's cap is shared with thinking: send only the connection's saved limit.
         externalProvider?.providerType === CLAUDE_AGENT_PROVIDER_TYPE
@@ -6687,11 +6692,11 @@ export function createOpenAIStreamAdapter(
         const tokens = clip ? 0 : sideContextTokens(runtime, {
           threadId: resolvedThreadId,
           external: externalProvider && { provider: externalProvider, modelId: externalModelId, replyLimit: externalReplyLimit() },
-          systemPrompt: combinedSystemPrompt,
+          systemPrompt: systemPromptWithGenerativeUi,
           messages: outboundMessages,
           usesTools:
             supportsStudioToolsForThisTurn &&
-            (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled),
+            (toolsEnabled || codeToolsEnabled || mcpEnabledForChat || ragEnabled || projectRagEnabled || generativeUiOn),
           mainChat: { threadId: threadOfChatKey(options.side.chat()), messages: mainMessages },
         });
         const seesPictures = imageGateReason === null;
@@ -6702,8 +6707,8 @@ export function createOpenAIStreamAdapter(
           ...outboundMessages,
         ];
       }
-      if (combinedSystemPrompt) {
-        prependSystemPrompt(outboundMessages, combinedSystemPrompt);
+      if (systemPromptWithGenerativeUi) {
+        prependSystemPrompt(outboundMessages, systemPromptWithGenerativeUi);
       }
       let disabledToolGuard: string | null = null;
       const disabledToolGuardProviderType = externalProvider?.providerType;
@@ -7761,6 +7766,7 @@ export function createOpenAIStreamAdapter(
         const usage = {
           ...reported,
           modelId: params.checkpoint,
+          generativeUi,
           ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
         };
         const usageKey = liveThreadKey(serverCancel);
@@ -8110,7 +8116,8 @@ export function createOpenAIStreamAdapter(
                 stepwiseTools ||
                 localMediaTools.length > 0 ||
                 // Armed research needs enable_tools, or deep_research is never appended.
-                deepResearchArmed)
+                deepResearchArmed ||
+                generativeUiOn)
                 ? {
                     enable_tools: true,
                     enabled_tools: [
@@ -8123,6 +8130,7 @@ export function createOpenAIStreamAdapter(
                       ...browserTools,
                       ...computerTools,
                       ...localMediaTools,
+                      ...(generativeUiOn ? [GENERATIVE_UI_TOOL_NAME] : []),
                       ...taskListTools(studioLocalCodeTools.length > 0 || browserTools.length > 0),
                       // Hosted tools with no local stand-in are dropped unless listed.
                       ...(imageGenerationEnabledForThisTurn
@@ -8347,6 +8355,7 @@ export function createOpenAIStreamAdapter(
                 skillTools.length > 0 ||
                 stepwiseTools ||
                 localMediaTools.length > 0 ||
+                generativeUiOn ||
                 deepResearchArmed)
               ? {
                   enable_tools: true,
@@ -8362,6 +8371,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...(generativeUiOn ? [GENERATIVE_UI_TOOL_NAME] : []),
                     ...taskListTools(codeToolsEnabled || browserTools.length > 0),
                     ...askUserTool(!options.pairId),
                     ...(options.pairId ? [] : connectAppTool(codeToolsEnabled || toolsEnabled || mcpEnabledForChat)),
@@ -10437,6 +10447,7 @@ export function createOpenAIStreamAdapter(
                     cacheWriteTokens,
                     ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
+                    generativeUi,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([
                       ...threadBranchRecords(rawMessages),

@@ -158,6 +158,7 @@ import {
   useDeleteMessageDialogStore,
 } from "@/features/chat";
 import { RenderHtmlToolUI } from "@/components/assistant-ui/tool-ui-render-html";
+import { GenerativeUiToolUI } from "@/features/generative-ui";
 import { PythonToolUI } from "@/components/assistant-ui/tool-ui-python";
 import { TerminalToolUI } from "@/components/assistant-ui/tool-ui-terminal";
 import { WebSearchToolUI } from "@/components/assistant-ui/tool-ui-web-search";
@@ -9126,6 +9127,7 @@ const ASSISTANT_PART_COMPONENTS = {
       edit_picture: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
+      render_openui: GenerativeUiToolUI,
       ask_user: AskUserToolUI,
       connect_app: ConnectAppToolUI,
     },
