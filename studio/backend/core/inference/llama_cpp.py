@@ -8282,8 +8282,9 @@ def _draft_ctx_floor_enabled() -> bool:
     return _env_switch(os.environ, "UNSLOTH_AUTO_DRAFT_CTX_FLOOR", True)
 
 
-# NemoChonk's drafter takes 3.4 GB of a 6 or 8 GB card: timed 2026-12-31 with UD-IQ2_XXS at 5,900 and 7,840 MiB free.
-_NEMOCHONK_SMALL_CARD_MIB = (5632, 8448)
+# NemoChonk's drafter takes 3.4 GB of a 6 GB card: timed 2026-12-31 with UD-IQ2_XXS at 5,900 MiB free. Not an 8 GB card:
+# at 7,840 MiB free new text wrote 0.78 to 1.01x without it.
+_NEMOCHONK_SMALL_CARD_MIB = (5632, 6656)
 _NEMOCHONK_SMALL_CARD_DRAFT_CTX = 49152
 
 
@@ -8385,7 +8386,7 @@ def _plan_again_as_auto(load: Callable):
                 least = plan.own.ctx + (plan.own.ctx + 1) // 2
                 first = _AsAutoTry(own_settings = True, floor_spec = "off", floor_min = least)
                 if plan.own.ctx >= _DRAFTER_TRIM_CTX_FLOOR:
-                    # Timed with this micro-batch. A larger one leaves an empty 8 GB card only 33,024 tokens.
+                    # Timed with this micro-batch. A larger one costs context.
                     first = first._replace(ubatch_cap = _DEFAULT_LLAMA_N_UBATCH)
                 plan = plan.again(tries = (first, *plan.tries))
             try:
@@ -19651,7 +19652,7 @@ def _nemochonk_small_card_fit_target_argv(
     arch: Optional[str],
     total_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """For the long context that a 6 or 8 GB card gets without the drafter."""
+    """For the long context that a 6 GB card gets without the drafter."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)

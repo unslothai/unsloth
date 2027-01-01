@@ -231,16 +231,17 @@ def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
         ({"ctx": 0}, False),
         ({"typed": True}, False),
         ({"typed": True, "ctx": 8192}, True),
-        # An 8 GB card with more memory free: 8-bit K/V, a little more context.
+        # More memory free: a little more context.
         ({"ctx": 36864}, True),
         ({"ctx": 49152}, False),
         ({"architecture": "qwen4exp"}, False),
         # UD-Q4_K_XL was not timed.
         ({"file_bytes": 49 * 1024**3}, False),
-        ({"detected_gpus": [(0, 7840), (1, 7840)]}, False),
+        ({"detected_gpus": [(0, 5900), (1, 5900)]}, False),
         ({"total_by_idx": {0: 6141}}, True),
         ({"total_by_idx": {0: 4096}}, False),
-        ({"total_by_idx": {0: 10240}}, False),
+        # An 8 GB card writes new text faster with its drafter.
+        ({"total_by_idx": {0: 8192}}, False),
         ({"total_by_idx": {}}, False),
     ],
 )
@@ -251,8 +252,8 @@ def test_nemochonk_on_a_small_card_counts_32768_tokens_as_short(monkeypatch, cha
         "ctx": 32768,
         "architecture": "nemochonk",
         "file_bytes": 26_760_020_512,
-        "detected_gpus": [(0, 7840)],
-        "total_by_idx": {0: 8192},
+        "detected_gpus": [(0, 5900)],
+        "total_by_idx": {0: 6144},
     }
     assert lc._draft_ctx_floor_hit(**{**card, **change}) is hit
 
@@ -292,14 +293,14 @@ def test_a_marked_launch_is_planned_without_its_drafter(switch, monkeypatch, mar
         ({"ctx": "32768"}, None),
         ({"target": "768"}, None),
         ({"cache": ["--moe-cache-mib", "auto"]}, None),
-        ({"total": [10240]}, None),
+        ({"total": [8192]}, None),
         ({"arch": "qwen4exp"}, None),
     ],
 )
 def test_the_long_context_of_a_small_card_leaves_room_for_a_picture(monkeypatch, change, want):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
-    now = {"spec": "ngram-mod", "ctx": "165120", "target": "512", "cache": [], "total": [8192]}
+    now = {"spec": "ngram-mod", "ctx": "165120", "target": "512", "cache": [], "total": [6144]}
     now |= {"arch": "nemochonk", **change}
     cmd = ["llama-server", "-c", now["ctx"], "--fit", "on", "--fit-target", now["target"]]
     cmd += ["--spec-type", now["spec"], *now["cache"]]
