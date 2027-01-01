@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Ask Safe Browsing about the Mac install's command lines, as macOS does (#18699). Throwaway Macs only."""
+"""Ask Safe Browsing about the Mac install's command lines, as macOS does (#18699).
+
+Hosted Macs look addresses up but never stop a command, so waiting for the message shows nothing.
+Throwaway Macs only: needs sudo. Exit 0: clean, 1: an address is listed, 2: cannot tell.
+"""
 
 import argparse
 import json
@@ -73,7 +77,7 @@ def look_up(tool: Path, urls: Iterable[str]) -> dict:
 
 
 class Recorder:
-    """Its own session, so stop() can signal its whole process group."""
+    """`eslogger` leaves out its own process group, so it gets a session of its own."""
 
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -163,7 +167,7 @@ def main(argv = None) -> int:
         control = look_up(tool, [LISTED, CLEAN])
         if "phishing" in control.get(LISTED, "") and control.get(CLEAN) == "clean":
             break
-        time.sleep(20)
+        time.sleep(20)  # a new machine fetches the list first
     else:
         print(
             f"::error::Safe Browsing does not tell a listed address from a clean one here: {control}"
