@@ -2700,6 +2700,13 @@ CELLS = (
         ),
     )
 )
+# DeepseekV41DecoderLayer is in _block_compile._SKIP: these runs compare its eager layers.
+CELLS = tuple(
+    dataclasses.replace(cell, compile = f"{cell.compile}; deepseek_v41 layers run eager")
+    if cell.compile and cell.min_torch and "deepseek_v41" in cell.match.get("family", ())
+    else cell
+    for cell in CELLS
+)
 
 
 def _settled_cp_backend(

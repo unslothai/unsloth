@@ -86,6 +86,11 @@ export const ar = {
     lensShrink: "تصغير",
   },
 
+  savedFile: {
+    copy: "تم حفظ نسخة في {folder}",
+    named: "تم حفظ {name} في {folder}",
+    many: "تم حفظ {count} من الملفات في {folder}",
+  },
   linkMenu: {
     openInBrowser: "فتح في متصفح Unsloth",
     openExternal: "فتح في متصفح خارجي",
@@ -478,9 +483,15 @@ export const ar = {
     switchToNewTabsSetting: "الانتقال إلى علامات التبويب الجديدة فورًا",
     switchToNewTabsSettingDescription: "عند فتح رابط في علامة تبويب جديدة باستخدام ⌘ أو Ctrl، اعرضها بدلًا من فتحها في الخلفية.",
     switchToNewTabsNative: "في تطبيق سطح المكتب، تفتح الصفحات علامات التبويب الجديدة في المقدمة دائمًا.",
-    blockAdsSetting: "حظر الإعلانات",
+    blockAdsSetting: "حظر الإعلانات وأدوات التتبع",
     blockAdsSettingDescription:
-      "تتخطى الصفحات خوادم الإعلانات والنوافذ المنبثقة وإعادة التوجيه المعروفة (EasyList). أوقفه إذا لم يعمل موقع ما.",
+      "تتخطى الصفحات في المتصفح المدمج الخوادم المعروفة للإعلانات والتتبع والنوافذ المنبثقة. أوقفه إذا لم يعمل موقع ما.",
+    blockHarmfulSetting: "حظر المواقع الضارة",
+    blockHarmfulSettingDescription:
+      "لا يمكن للصفحات في المتصفح المدمج الوصول إلى الخوادم المعروفة بالبرامج الضارة أو صفحات تسجيل الدخول المزيفة.",
+    blockHarmfulOffTitle: "هل تريد إيقاف حظر المواقع الضارة؟",
+    blockHarmfulOffDescription:
+      "يمكن عندئذٍ للصفحات في المتصفح المدمج التحميل من خوادم معروفة بالبرامج الضارة أو صفحات تسجيل الدخول المزيفة.",
     defaultZoomSetting: "التكبير الافتراضي",
     defaultZoomSettingDescription: "حجم الصفحات عند فتحها. تؤدي إعادة ضبط تكبير الصفحة إلى العودة إلى هذه القيمة.",
     newTabPageTitle: "صفحة علامة التبويب الجديدة",
@@ -2560,6 +2571,7 @@ export const ar = {
     },
     sandbox: {
       title: "الأمان",
+      turnOff: "إيقاف",
       description: "ما إذا كانت استدعاءات أدوات Python والطرفية تعمل داخل وضع حماية نظام التشغيل على هذا الكمبيوتر.",
       docs: "التوثيق",
       docsLabel: "فتح توثيق وضع الحماية",
@@ -2648,6 +2660,23 @@ export const ar = {
       trustedFoldersAdd: "إضافة مجلد",
       trustedFoldersChooseTitle: "اختر مجلدًا موثوقًا",
       trustedFoldersInvalidPathError: "لا يمكن إضافة المجلدات التي تحتوي مساراتها على فواصل أسطر أو مسافات في البداية أو النهاية.",
+      modelChecks: {
+        title: "فحوصات النماذج",
+        gguf: {
+          label: "فحص قوالب الدردشة في ملفات GGUF",
+          description: "قبل تحميل ملف GGUF، يبحث عن أوامر مخفية في قالب الدردشة وعن ملفات مخفية خلف الأوزان.",
+          offTitle: "هل تريد إيقاف فحص GGUF؟",
+          offDescription: "ستُحمَّل عندئذٍ ملفات GGUF المشبوهة دون تحذير. يمكن لقالب دردشة ضار أن يجعل النموذج يشغّل أوامر عبر أدواته.",
+        },
+        remoteCode: {
+          label: "فحص الكود المخصص للنماذج",
+          description: "يفحص كود Python الذي تحتاجه بعض نماذج safetensors ‏(trust_remote_code) قبل أن يتمكن من العمل.",
+          offTitle: "هل تريد إيقاف فحص الكود المخصص؟",
+          offDescription: "لن يُرصد الكود الضار أو يُحظر بعد الآن، ويمكنه فعل أي شيء يمكنك فعله على هذا الكمبيوتر. سيظل Unsloth يسألك قبل تشغيل كود أي نموذج.",
+        },
+        loadError: "تعذّر تحميل فحوصات النماذج.",
+        saveError: "تعذّر حفظ فحوصات النماذج.",
+      },
       network: {
         title: "الشبكة",
         modeLabel: "ما يمكن للنموذج الوصول إليه",
@@ -2715,9 +2744,7 @@ export const ar = {
       downloadAllLogs: "تنزيل كل السجلات (‎.zip)",
       downloadingAllLogs: "يجري تجميع السجلات...",
       exportMaskedNote: "تُخفى بيانات الاعتماد في الملفات المصدَّرة. تحتفظ السجلات الكبيرة بأحدث أسطرها فقط، وقد يُستبعد بعضها بالكامل؛ راجع ملف EXPORT_WARNINGS.txt داخل الأرشيف.",
-      downloadedTo: "حُفظ في {path}",
       downloadedToBrowser: "بدأ التنزيل.",
-      showInFolder: "إظهار في المجلد",
       openLogsFolder: "فتح مجلد السجلات",
       openLogsFolderFailed: "تعذّر فتح مجلد السجلات.",
       exportFailed: "تعذّر تنزيل السجلات.",
@@ -7889,6 +7916,7 @@ export const ar = {
     filesIntro: "ملفات Python التي يمكن أن تعمل على جهازك إذا تابعت:",
     nothingFlagged:
       "لم يرصد الفاحص التلقائي لدينا أي ملفات مثيرة للقلق، لكن يُرجى التحقق مرة أخرى.",
+    notChecked: "لم يُفحص هذا الكود لأن فحص الكود المخصص متوقف في الإعدادات > الأمان.",
     unscannedTitle: "تعذّر فحص ملفات النموذج",
     unscannedBody: "يتضمن {model} أوزان pickle يمكنها تشغيل التعليمات البرمجية عند التحميل، ولا يتوفر فحص للبرامج الضارة لها، لذا لا يمكن تحميله. {note}",
     unscannedIntro: "الملفات التي تعذّر فحصها:",

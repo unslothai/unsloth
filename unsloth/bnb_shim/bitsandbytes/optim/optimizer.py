@@ -1150,6 +1150,8 @@ class Optimizer8bit(torch.optim.Optimizer):
         return state_dict
 
     def __setstate__(self, state):
+        # Every load ends here; the plans hold the replaced moments. On Radeon, import_fixes patches too early.
+        self.__dict__.pop(_PLANS, None)
         super().__setstate__(state)
 
     def load_state_dict(

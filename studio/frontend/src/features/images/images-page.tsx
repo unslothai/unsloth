@@ -997,10 +997,7 @@ async function downloadImage(
       }
     }
     const filename = exportFilename(image, outputFormat);
-    const savedFileName = await downloadFile(output, filename, output.type || "image/png");
-    if (savedFileName !== undefined) {
-      toast.success("Image saved", { description: savedFileName });
-    }
+    await downloadFile(output, filename, output.type || "image/png");
   } catch (error) {
     if (isDownloadCancelled(error)) {
       return;
