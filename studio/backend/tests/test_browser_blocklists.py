@@ -189,6 +189,9 @@ def test_html_is_cleaned_before_it_is_parsed(lists):
         '<script src="https://ok.ads.example/a.js"></script>'
         '<img src="/own.png" srcset="/own.png 1x,https://ads.example/a.png 2x">'
         '<source srcset="https://cdn.example/w_2,q_9/a.png 1x, /b.png 2x">'
+        '<script src="https:&#x2F;&#x2F;ads.example&#x2F;a.js"></script>'
+        "<img src='https&colon;&sol;&sol;&#97;ds.example/a.gif?a=1&amp;b=2'>"
+        '<img src="https://cdn.example/a.png?a=1&amp;b=2&#99999999;">'
     )
     cleaned = _run(
         "console.log(JSON.stringify(blocker(data.cfg).clean(data.html)))",
@@ -204,6 +207,9 @@ def test_html_is_cleaned_before_it_is_parsed(lists):
         '<script src="https://ok.ads.example/a.js"></script>'
         '<img src="/own.png" srcset="blob:null/blocked">'
         '<source srcset="https://cdn.example/w_2,q_9/a.png 1x, /b.png 2x">'
+        '<script src="blob:null/blocked"></script>'
+        "<img src='blob:null/blocked'>"
+        '<img src="https://cdn.example/a.png?a=1&amp;b=2&#99999999;">'
     )
 
 

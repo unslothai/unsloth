@@ -87,10 +87,17 @@ BROWSER_BLOCKING_JS = r"""
         const refusesAny = (srcset) => srcset.split(/[\s,]+/).some(refuses);
         // Nothing is there, so the element gets the error event of a request that failed. Frames would show that error.
         const nowhere = (tag) => (/^i?frame$/i.test(tag) ? "about:blank" : "blob:null/blocked");
+        // Some templates write a slash as &#x2F;. Of the named ones only these can be part of an address's host.
+        const named = { colon: ":", sol: "/", period: "." };
+        const decoded = (value) => !value.includes("&") ? value : value.replace(/&(?:#x([\da-f]{1,6})|#(\d{1,7})|(colon|sol|period));?/gi, (whole, hex, digits, name) => {
+          if (name) return named[name] ?? whole;
+          const code = hex ? parseInt(hex, 16) : Number(digits);
+          return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+        });
         const cleanTag = (tag, name) => tag.replace(/([\s"'/](src|href|srcset)\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/gi, (whole, start, attribute, value) => {
           const quote = /^["']/.test(value) ? value[0] : "";
           const refused = attribute.toLowerCase() === "srcset" ? refusesAny : refuses;
-          return refused(quote ? value.slice(1, -1) : value) ? start + quote + nowhere(name) + quote : whole;
+          return refused(decoded(quote ? value.slice(1, -1) : value)) ? start + quote + nowhere(name) + quote : whole;
         });
         return {
           refuses,
