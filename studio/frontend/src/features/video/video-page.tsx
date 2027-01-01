@@ -3526,6 +3526,11 @@ function VideoGenerator({
           }
         }
         if (thrown) throw thrown;
+        if (plan.h3_task_open && !plan.incompatible_reason) {
+          pickToast.dismiss(pickToastId);
+          setPendingH3Load({ repoId, opts, source, token, familyOverrideRequired });
+          return true;
+        }
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
