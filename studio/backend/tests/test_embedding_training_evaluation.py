@@ -829,3 +829,71 @@ def test_hard_negatives_of_the_evaluation_file_stay(run_embedding, tmp_path):
         local_datasets = [str(train)], local_eval_datasets = [str(evaluation)], eval_steps = 0.5
     )
     assert trainer["eval_dataset"].column_names == ["anchor", "positive", "negative"]
+
+
+def _retrieval(
+    path,
+    count,
+    names = "id,source,query,positive,negative",
+    **values,
+):
+    rows = [
+        {
+            n: values[n](i) if n in values else i if n == "id" else f"{n} {i}"
+            for n in names.split(",")
+        }
+        for i in range(count)
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    return [str(path)]
+
+
+@pytest.mark.parametrize(
+    "names, left_out, values",
+    [
+        ("id,query,positive,negative,source", "source", lambda i: "wiki"),
+        ("dataset_name,anchor,positive", "dataset_name", lambda i: "MS MARCO"),
+        ("anchor,positive,language", "language", lambda i: ("en", "de", "tr")[i // 40]),
+        ("anchor,positive,split", "split", lambda i: None),
+    ],
+)
+def test_a_column_that_repeats_is_no_text(run_embedding, tmp_path, names, left_out, values):
+    trainer, args, events = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 120, names, **{left_out: values}),
+        local_eval_datasets = _retrieval(tmp_path / "eval.jsonl", 4, names, **{left_out: str}),
+        eval_steps = 0.5,
+    )
+    texts = [n for n in names.split(",") if n not in ("id", left_out)]
+    assert trainer["loss"] == "matches" and args["batch_sampler"] == "no duplicates"
+    assert trainer["train_dataset"].column_names == texts
+    assert trainer["eval_dataset"].column_names == texts
+    assert any("Not used: " in e.get("message", "") and left_out in e["message"] for e in events)
+
+
+@pytest.mark.parametrize(
+    "names, values",
+    [
+        ("source,target", {"source": lambda i: "one"}),
+        ("source,target,negative", {"source": lambda i: "one"}),
+        ("anchor,positive,negative", {"negative": lambda i: "the same wrong answer"}),
+        ("question,answer,other_answer", {"question": lambda i: f"what is {i // 30}?"}),
+        ("text1,text2,text3", {"text1": lambda i: "a", "text2": lambda i: "b"}),
+    ],
+)
+def test_texts_that_repeat_still_train(run_embedding, tmp_path, names, values):
+    trainer, _, _ = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 120, names, **values)
+    )
+    assert trainer["train_dataset"].column_names == names.split(",")
+
+
+def test_one_question_in_a_short_evaluation_file_stays(run_embedding, tmp_path):
+    names = "question,answer,other_answer"
+    trainer, _, _ = run_embedding(
+        local_datasets = _retrieval(tmp_path / "train.jsonl", 40, names),
+        local_eval_datasets = _retrieval(
+            tmp_path / "eval.jsonl", 4, names, question = lambda i: "the same question"
+        ),
+        eval_steps = 0.5,
+    )
+    assert trainer["eval_dataset"].column_names == names.split(",")
