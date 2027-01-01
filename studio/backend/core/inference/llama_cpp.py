@@ -16391,11 +16391,13 @@ _MOE_CACHE_SSD_MIN_FREE_RAM_MIB = 10 * 1024
 # 16 GB cards only: bigger cards keep their drafter, which the cache would drop.
 _MOE_CACHE_SSD_CARD_MIB = (14_500, 17 * 1024)
 _MOE_CACHE_SSD_MIN_FREE_CARD_MIB = 13_000
-_MOE_CACHE_SSD_CARD_SMS = (75,)
+_MOE_CACHE_SSD_CARD_SMS = (75, 89)
 # Not 2,048: slower (222 s) and left 64 MiB of the card free.
 _MOE_CACHE_SSD_N_UBATCH = 1024
 # 1 GiB fits the 4 GiB llama.cpp leaves beside the copied experts.
 _MOE_CACHE_SSD_CACHE_RAM_MIB = 1024
+# A 90,519-token prompt left 290 MiB of the card free with this floor, 198 without; a 608 fit target left 206.
+_MOE_CACHE_SSD_GROW_FLOOR_MIB = 288
 _MOE_CACHE_MAP_FIT_ENV = "LLAMA_MOE_CACHE_MAP_FIT"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
@@ -53370,6 +53372,8 @@ class LlamaCppBackend:
         )
         if small_card:
             floor = small_card[0]
+        if not floor and getattr(self, "_moe_cache_ssd", False):
+            floor = _MOE_CACHE_SSD_GROW_FLOOR_MIB
         if (
             floor
             and _LM_GROW_FLOOR_ENV not in _env
@@ -67504,18 +67508,27 @@ class LlamaCppBackend:
                             + int(_fit_load_mode_kwargs["host_only_bytes"] or 0)
                             - int(_ssd_avail) * 1024 * 1024
                             > _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC * _moe_expert_bytes
+                            # T4 has no drafter to lose; RTX 40 keeps its drafter unless RAM is short.
+                            and (
+                                _moe_switch(_MOE_CACHE_SSD_ENV) == "on"
+                                or self._single_cuda_gpu_sm(_detected_gpus[0][0]) == 75
+                                or _moe_cache_host_expert_bytes(_moe_expert_bytes, _moe_host_short)
+                                + int(_fit_load_mode_kwargs["host_only_bytes"] or 0)
+                                > (int(_ssd_avail) - _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+                            )
                         ):
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = _moe_table_bytes > 0
                             _moe_cache_on_mmap = self._moe_cache_ssd = True
                             _pin_cache_ram_cap = True
+                            # A typed short context comes here with the 2,048 that Auto picked for it.
+                            _auto_raised = self._moe_spill_batch_restore == (None, None)
                             if (
-                                n_batch is None
-                                and n_ubatch is None
+                                (_auto_raised or n_batch is None and n_ubatch is None)
                                 and not _user_named_batch
                                 and _moe_switch(_MOE_SPILL_UBATCH_ENV) != "off"
                             ):
-                                n_ubatch = _MOE_CACHE_SSD_N_UBATCH
+                                n_batch, n_ubatch = None, _MOE_CACHE_SSD_N_UBATCH
                                 _effective_ubatch = _ubatch_for_slots(n_parallel)
                                 self._moe_spill_batch_restore = (None, None)
                             _moe_cache_refused_need = _moe_expert_bytes + int(
