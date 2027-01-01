@@ -579,7 +579,6 @@ def test_a_joined_batch_runs_again_apart_when_a_later_micro_batch_is_full(
     def forward(module, args, out):
         rows.append(len(args[0]))
         if rows == [3, 1]:
-            # The first LoRA weight comes last in the backward.
             first = next(p for p in model.parameters() if p.requires_grad)
             hooks.append(first.register_hook(full))
 

@@ -1493,8 +1493,6 @@ def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():
 
 
 class _Swap:
-    """Host RAM layers that offload_layers copied onto the GPU."""
-
     def __init__(self, copied = 3):
         self.calls, self._host_promoted = [], list(range(copied))
         self._unsloth_host_promoted_now, self._unsloth_host_promotion_keep = True, 1 << 30
@@ -1513,7 +1511,6 @@ class _Swap:
 
 
 def _longer_batch(ns, where, swap, **case):
-    """Only the copied layers stand in the way of this step."""
     import types
 
     model, planner, trainer, step = _oom_case(ns, where, kept = 0, **case)
@@ -1542,11 +1539,9 @@ def test_a_longer_batch_sends_the_copied_layers_back_to_ram_and_runs_again(capsy
     )
     out = capsys.readouterr().out
     assert "3 host RAM layers (0.75 GiB)" in out and "as many as still fit" in out
-    # The estimate does not copy them again; the next step's peak may.
     plan = swap._unsloth_measured_promotion
     assert not swap._unsloth_host_promoted_now and not hasattr(swap, "_unsloth_host_promotion_keep")
     assert (plan["done"], plan["after"], plan["oom_seen"]) == (False, 9, True)
-    # Copied again and too much again: they stay in host RAM for the rest of the run.
     plan["done"], swap._host_promoted = True, [0]
     trainer.state.global_step = 20
     model.zero_grad(set_to_none = True)
@@ -1564,7 +1559,6 @@ def _accumulates(
     dropout = 0.0,
     needs = None,
 ):
-    """One accumulation step; micro-batch `fails_at` finds the card full while layers are copied."""
     import types
 
     swap = _Swap(copied)
@@ -1608,7 +1602,6 @@ def test_a_later_micro_batch_runs_the_whole_accumulation_step_again(capsys, wher
     assert trainer._metrics["train"]["loss"] == ids
     assert "from its first micro-batch" in capsys.readouterr().out
     assert "_unsloth_earlier_micro_batches" not in trainer.__dict__
-    # The same losses, gradients and random draws as a step with enough memory.
     _, _, ran, _, expected, reference = _accumulates(ns, where, 9, copied = 0, dropout = 0.5)
     assert ran == ids
     torch.testing.assert_close(losses, expected)
@@ -1624,7 +1617,6 @@ def test_graph_pool_and_copied_layers_can_both_be_in_the_way(monkeypatch, where,
     needs = lambda swap: graphs.held[0] or swap.__dict__.get("_host_promoted")
     swap, trainer, ran, ids, losses, grads = _accumulates(ns, where, fails_at, needs = needs)
     assert graphs.held == [0] and swap.calls == ["reset", 3]
-    # Each micro-batch that ran to its end is one pass, also in the second try.
     assert len(passes) == len(ran) - 2
     _, _, _, _, expected, reference = _accumulates(ns, where, 9, copied = 0)
     torch.testing.assert_close(losses, expected)
@@ -1632,7 +1624,6 @@ def test_graph_pool_and_copied_layers_can_both_be_in_the_way(monkeypatch, where,
 
 
 def _two_failures(monkeypatch, body = lambda trainer, i: None):
-    """Micro-batch 0 needs the CUDA graphs' memory, micro-batch 1 the copied layers' too."""
     import types
 
     ns, found = _load()
@@ -1682,7 +1673,6 @@ def test_a_second_failure_of_the_whole_step_adds_no_micro_batch_twice(monkeypatc
     def body(trainer, i):
         tries.append(i)
         if tries == [0, 0, 1, 0, 1]:
-            # The card is full once more, in a forward that would set the held gradients aside.
             if trainer.__dict__["_adds"]:
                 trainer.__dict__["_held"] = True
             sys.modules["unsloth.models._block_compile"].held[0] = 1

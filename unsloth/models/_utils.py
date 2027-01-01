@@ -16368,7 +16368,6 @@ def _give_back_after_oom(trainer, planner, marks):
 
 
 def _copied_layers_after_oom(trainer, marks, earlier):
-    """offload_layers copied host RAM layers into memory that was free in shorter steps: this one needs it."""
     import sys
 
     _, swapper = _host_promotion_swapper(trainer)
@@ -16381,7 +16380,6 @@ def _copied_layers_after_oom(trainer, marks, earlier):
         return None
     joined = sys.modules.get("unsloth.models._merged_accumulation")
     if joined is not None and joined.runs_joined(trainer):
-        # Micro-batches joined for speed: they run apart again, and the copies fit beside those.
         return None
     freed = "layers"
     if marks is None or not _drop_partial_grads(trainer.model, marks):
@@ -16402,7 +16400,6 @@ def _copied_layers_after_oom(trainer, marks, earlier):
 
 
 def _note_micro_batch(trainer, call, state, first):
-    """While layers are copied: what it takes to run this accumulation step again. References only."""
     held = trainer.__dict__
     micro_batches = (
         getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None) or 1
@@ -16420,7 +16417,6 @@ def _note_micro_batch(trainer, call, state, first):
 
 
 def _copied_layers_to_ram(trainer, inputs):
-    """The next step's peak then shows how many still fit. After a second failure none are copied in this run."""
     _, swapper = _host_promotion_swapper(trainer)
     held = swapper.__dict__
     reset = getattr(swapper, "reset", None)
@@ -16439,7 +16435,6 @@ def _copied_layers_to_ram(trainer, inputs):
         # Not before the step that the run itself waits for: an earlier peak lacks the optimizer state.
         after = max(step + 1, plan.get("after") or 0)
         plan.update(done = False, after = after, seen = tokens if tokens > 0 else -1, oom_seen = True)
-        # The failed attempt filled the card: its peak says nothing about this step.
         for device in _layer_devices(find_decoder_layers(trainer.model)):
             torch.cuda.reset_peak_memory_stats(device)
     elif plan is not None:
