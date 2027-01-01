@@ -360,7 +360,7 @@ def test_radeon_unpacks_the_head_with_the_kernel(
     monkeypatch.setattr(gp, "gguf_ops", lambda: reference)
     monkeypatch.setattr(gp, "gguf_eager_ops", lambda: SimpleNamespace(dequantize = dequantize))
     monkeypatch.setattr(gp, "_ON_ROCM", rocm)
-    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: triton)
+    monkeypatch.setattr(gp, "_zoo_unpacks_well", lambda device: triton)
     properties = SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-")
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: properties)
     measured = gph._kernel_decode_measured.__wrapped__(torch.device("cuda", 0))

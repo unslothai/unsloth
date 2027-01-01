@@ -138,7 +138,7 @@ def _resolve_ops(eager = False):
 
     def _zoo_decodes(ggml_type, packed):
         if eager and not forced and _ON_ROCM and packed.is_cuda:
-            return _zoo_unpacks_with_triton(packed.device) and _zoo_has(ggml_type, packed)
+            return _zoo_unpacks_well(packed.device) and _zoo_has(ggml_type, packed)
         return _zoo_has(ggml_type, packed)
 
     def dequantize(
@@ -276,7 +276,7 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 @functools.cache
 def _zoo_unpacks_with_triton(device):
-    """Without Triton the zoo unpacks with PyTorch operations: same bits as _ref, but slower."""
+    """Without Triton an older zoo unpacks with PyTorch operations of its own: same bits as _ref, but slower."""
     if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
         return False
     try:
@@ -284,6 +284,20 @@ def _zoo_unpacks_with_triton(device):
     except ImportError:
         return False
     return bool(gguf_kernels_available(device))
+
+
+@functools.cache
+def _zoo_unpacks_in_pieces():
+    """A newer zoo unpacks with _ref in pieces when Triton cannot run: as fast, and the peak is lower."""
+    try:
+        from unsloth_zoo.gguf_kernels import ops
+    except ImportError:
+        return False
+    return hasattr(ops, "_unpack_in_pieces")
+
+
+def _zoo_unpacks_well(device):
+    return _zoo_unpacks_in_pieces() or _zoo_unpacks_with_triton(device)
 
 
 @functools.cache
@@ -303,8 +317,7 @@ def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
     if ops.name == "reference" and (
-        _nvidia_kernels_launch(device)
-        or (_timed_radeon(device) and _zoo_unpacks_with_triton(device))
+        _nvidia_kernels_launch(device) or (_timed_radeon(device) and _zoo_unpacks_well(device))
     ):
         return gguf_eager_ops()
     return ops

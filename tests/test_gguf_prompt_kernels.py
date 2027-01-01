@@ -15,7 +15,7 @@ K, N = 64, 32
 def ops(request, monkeypatch):
     monkeypatch.setattr(gp, "_ON_ROCM", True)
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
-    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: True)
+    monkeypatch.setattr(gp, "_zoo_unpacks_well", lambda device: True)
     calls = []
 
     def make(name):
@@ -45,7 +45,12 @@ def ops(request, monkeypatch):
     assert calls == ["kernels" if request.param else "reference"]
 
 
-def _with_triton(monkeypatch, triton):
+def _with_triton(
+    monkeypatch,
+    triton,
+    pieces = False,
+):
+    monkeypatch.setattr(gp, "_zoo_unpacks_in_pieces", lambda: pieces)
     kernels = pytest.importorskip("unsloth_zoo.gguf_kernels")
     monkeypatch.setattr(kernels.ops, "_HAS_TRITON", triton)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -71,10 +76,13 @@ def test_which_cards_were_timed(arch, rocm, timed, monkeypatch):
     assert gp._timed_radeon.__wrapped__(torch.device("cpu")) is False
 
 
+@pytest.mark.parametrize("pieces", [False, True])
 @pytest.mark.parametrize("triton,switch", [(True, None), (True, "0"), (False, None)])
-def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
+def test_radeon_without_triton_keeps_the_reference_beside_an_older_zoo(
+    monkeypatch, triton, switch, pieces
+):
     reference, eager = types.SimpleNamespace(name = "reference"), object()
-    _with_triton(monkeypatch, triton)
+    _with_triton(monkeypatch, triton, pieces)
     if switch is not None:
         monkeypatch.setenv("UNSLOTH_GGUF_TRITON", switch)
     monkeypatch.setattr(gp, "_ON_ROCM", True)
@@ -83,10 +91,31 @@ def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: True)
     gp._zoo_unpacks_with_triton.cache_clear()
     try:
-        want = eager if triton and switch is None else reference
+        want = eager if pieces or triton and switch is None else reference
         assert gp._inference_ops(torch.device("cuda", 0)) is want
     finally:
         gp._zoo_unpacks_with_triton.cache_clear()
+
+
+def test_q8_0_unpacks_in_pieces_on_a_radeon_without_triton(monkeypatch):
+    """The peak of one layer: the whole weight at once needed twice the memory for Q8_0."""
+    zoo_ops = pytest.importorskip("unsloth_zoo.gguf_kernels.ops")
+    if not hasattr(zoo_ops, "_unpack_in_pieces"):
+        pytest.skip("an older unsloth_zoo")
+    assert gp._zoo_unpacks_in_pieces.__wrapped__()
+    monkeypatch.setattr(zoo_ops, "_HAS_TRITON", False)
+    decode, sizes = gp._ref.dequantize_gguf, []
+
+    def dequantize(packed, ggml_type, shape, *args, **kwargs):
+        sizes.append(shape[0] * shape[1])
+        return decode(packed, ggml_type, shape, *args, **kwargs)
+
+    monkeypatch.setattr(gp._ref, "dequantize_gguf", dequantize)
+    shape = (1536, 2048)
+    packed = torch.randint(0, 64, (shape[0], shape[1] // 32 * 34), dtype = torch.uint8)
+    out = zoo_ops._dequantize_impl(packed, 8, shape, torch.float16)
+    assert max(sizes) <= 1 << 21 and sum(sizes) == shape[0] * shape[1]
+    assert torch.equal(out, decode(packed, 8, shape, torch.float16))
 
 
 class _OnCard(torch.Tensor):
@@ -96,13 +125,20 @@ class _OnCard(torch.Tensor):
 
 
 @pytest.mark.parametrize(
-    "rocm,triton", [(True, True), (True, False), (False, True), (False, False)]
+    "rocm,triton,pieces",
+    [
+        (True, True, False),
+        (True, False, False),
+        (True, False, True),
+        (False, True, False),
+        (False, False, False),
+    ],
 )
 def test_evaluation_and_training_unpack_with_the_same_choice_in_every_layer(
-    monkeypatch, rocm, triton
+    monkeypatch, rocm, triton, pieces
 ):
     zoo = pytest.importorskip("unsloth_zoo.gguf_kernels")
-    _with_triton(monkeypatch, triton)
+    _with_triton(monkeypatch, triton, pieces)
     decode, calls = gp._ref.dequantize_gguf, []
 
     def unpack(name):
@@ -147,7 +183,7 @@ def test_evaluation_and_training_unpack_with_the_same_choice_in_every_layer(
             None  # so that the layer reads _resident_packed
         )
         layers.append(layer)
-    want = "reference" if rocm and not triton else "zoo"
+    want = "reference" if rocm and not (triton or pieces) else "zoo"
     try:
         x = torch.randn(1, 7, K)
         with torch.no_grad():
