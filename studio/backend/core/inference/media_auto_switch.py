@@ -481,7 +481,6 @@ async def maybe_auto_switch_media_model(
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
     edit: Any = None,
 ) -> None:
-    """``edit``: what /v1/images/edits read from the request."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
     if not isinstance(requested_model, str) or not requested_model.strip():

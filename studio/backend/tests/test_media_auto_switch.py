@@ -1409,7 +1409,6 @@ def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_
     assert "cannot edit photos" in str(excinfo.value.detail)
     assert loads == []
 
-    # With a mask it is refused before the loaded model is thrown out for it.
     with pytest.raises(HTTPException) as excinfo:
         _switch("local/edit", edit = Edit(("photo",), "mask"))
     assert "takes no mask" in str(excinfo.value.detail)

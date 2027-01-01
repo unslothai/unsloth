@@ -215,7 +215,6 @@ def _white_mask(mask: str) -> str:
 
 
 def generate_kwargs(edit: Edit, status: Mapping[str, Any], model: str) -> dict[str, Any]:
-    """The engine's arguments; the engine itself bounds the number of photos."""
     from core.inference.diffusion_conditioning import LocalizedEdit
 
     workflows = status.get("workflows") or ()

@@ -175,7 +175,6 @@ def test_the_gallery_keeps_the_real_size_and_no_name_from_the_request(
     assert (record["width"], record["height"]) == _matched(KLEIN)
     assert (record["workflow"], record["reference_image_count"]) == ("reference", None)
     assert not list(tmp_path.parent.rglob("evil*"))
-    # Restore on the Images page needs the photos.
     kept = image_gallery.source_image(record["id"], "init")
     assert kept.read_bytes() == _png()
     two = _files(_png(), _png((400, 400)))
@@ -249,10 +248,8 @@ def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, 
             client.post("/v1/images/edits", json = body), "image"
         )
     assert client.calls == []
-    # Accepted without effect: apps send these by themselves.
     common = dict(quality = "high", moderation = "low", input_fidelity = "high", background = "auto")
     assert _edit(client, photo, user = "u", **common).status_code == 200
-    # A form's empty field is an omitted one.
     empty = dict(n = "", size = "", seed = "", steps = "", loras = "", mask = "", init_image = "")
     assert _edit(client, photo, **empty).status_code == 200
 

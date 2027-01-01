@@ -65776,7 +65776,6 @@ async def get_gallery_image_signed_url(
 def _validate_openai_image_request(
     body: ImageGenerationRequest, request: Request
 ) -> tuple[int, int]:
-    """Validate OpenAI image request fields and return resolved ``(width, height)``."""
     named_format = "response_format" in body.model_fields_set
     if body.stream and named_format and body.response_format == "url":
         _raise_unsupported_openai_parameter(
@@ -65927,7 +65926,6 @@ async def openai_image_edits(
     try:
         fields, edit = await openai_image_edits.read_request(request)
         body = ImageGenerationRequest.model_validate(fields)
-        # The direct route's own limits on photos.
         DiffusionGenerateRequest(
             prompt = body.prompt,
             init_image = edit.photos[0],
@@ -66669,7 +66667,6 @@ async def _generate_openai_images(
             if edit is not None and isinstance(exc, FallbackLoadRefusedError):
                 raise exc.http from exc
             if edit is not None and isinstance(exc, ValueError):
-                # As on /images/generate: the photo, the size or their number does not suit the model.
                 raise _image_edit_refusal(openai_image_edits.EditRequestError(str(exc))) from None
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
@@ -66741,7 +66738,6 @@ async def _generate_openai_images(
                     image,
                     {
                         **recipe,
-                        # An edit takes its size from the photo.
                         **(
                             {
                                 "width": getattr(image, "width", None) or width,
