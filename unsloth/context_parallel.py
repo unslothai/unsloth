@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import functools
+import re
 import sys
 import threading
 import types
@@ -1027,6 +1028,23 @@ def _inkling2_model(model) -> bool:
     return isinstance(model, torch.nn.Module) and any(
         is_ulysses_inkling2_attention(m) for m in model.modules()
     )
+
+
+def _loss_drops_shifted_targets(model) -> bool:
+    """The model's own loss neither reads `shift_labels` nor hands its kwargs on. An unreadable one counts as good."""
+    import inspect
+
+    from .models._utils import _head_forward, _loss_head
+
+    try:
+        source = inspect.getsource(_head_forward(_loss_head(model)))
+    except (OSError, TypeError, ValueError):
+        return False
+    if re.search(r"""['"]shift_labels['"]""", source) or re.search(
+        r"loss_function\((?:[^()]|\([^()]*\))*\*\*", source
+    ):
+        return False
+    return bool(re.search(r"CrossEntropyLoss\(|cross_entropy\(|loss_function\(", source))
 
 
 def _inkling2_loss_takes_kwargs(model) -> bool:
@@ -2693,6 +2711,11 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             raise NotImplementedError(
                 "Unsloth: context parallelism needs a model whose forward accepts loss kwargs "
                 "(num_items_in_batch)."
+            )
+        if _loss_drops_shifted_targets(getattr(self, "model", None)):
+            raise NotImplementedError(
+                "Unsloth: context parallelism needs a model whose loss takes targets that are already shifted "
+                "(shift_labels). This model's loss ignores them and would lose one target at each cut of a row."
             )
         if getattr(self.args, "use_legacy_prediction_loop", False):
             raise NotImplementedError(

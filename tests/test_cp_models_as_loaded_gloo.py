@@ -126,6 +126,7 @@ def _start(script, args, env, folder, log):
         ("gemma4", False),
         ("gemma4", True),
         ("gpt_oss", False),
+        ("qwen3_vl", False),
     ],
 )
 def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
