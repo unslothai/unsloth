@@ -281,6 +281,7 @@ class InBackwardOptimizer(torch.optim.Optimizer):
         self.calibrate = True
         # "first" / "all": under FSDP2 accumulation, keep the first / every step's gradients until optimizer.step().
         self.defer = None
+        # Model calls without gradients are no use of the weights here; elsewhere GradCache repeats them with gradients.
         self.generates = False
         self._measuring = False
         self._known_sq = None  # this step's exact squared norm, from a measuring pass
