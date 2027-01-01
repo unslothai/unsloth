@@ -29,6 +29,7 @@ def pc(monkeypatch):
         ram = 64_000,
         mappable = True,
         cards = 1,
+        igpu = False,
     ):
         dit, te, vae = SIZES[family]
         sizes = {"dit": dit, "te": te, "vae": vae}
@@ -40,6 +41,10 @@ def pc(monkeypatch):
         monkeypatch.setattr(
             sd_cpp_backend, "_unmeasured_card_free_mib", lambda *_a: (CARD[card], card * 1024)
         )
+        row = {"free_mib": CARD[card], "is_igpu": igpu}
+        monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", lambda *_a: row)
+        monkeypatch.setattr(sd_cpp_backend, "_picked_vulkan_device", lambda *_a: None)
+        monkeypatch.setattr(sd_cpp_backend, "_vulkan_chip_flags", lambda *_a: ())
         monkeypatch.setattr(sd_cpp_backend, "_RAM_SETTLE_S", 0.0)
         monkeypatch.setattr(sd_cpp_backend, "_shared_gpu_flags", lambda *_a: ())
         monkeypatch.setattr(sd_cpp_backend, "_offload_vae_flags", lambda *_a, **_k: list(OFFLOAD))
@@ -110,6 +115,12 @@ def test_weights_in_ram_count_beside_the_card(pc):
     assert pc(12_000, 16)(OFFLOAD[1:]) == (*OFFLOAD, "--mmap")
 
 
+def test_a_card_of_its_own_on_the_vulkan_build_counts_too(pc):
+    given = ("--offload-to-cpu", "--clip-on-cpu", *OFFLOAD[1:])
+    assert pc(13_000)(given, device = "vulkan") == (*given, "--mmap")
+    assert pc(40_000)(given, device = "vulkan") == given
+
+
 def test_an_encoder_that_waits_on_disk_is_not_counted(pc):
     assert pc(11_500, ram = 9_000)() == ()
     assert pc(11_500, ram = 12_000)() != ()
@@ -117,7 +128,7 @@ def test_an_encoder_that_waits_on_disk_is_not_counted(pc):
 
 def test_every_other_load_keeps_its_flags(pc, monkeypatch):
     assert pc(9_000)(automatic = False) == ()
-    assert pc(9_000)(device = "vulkan") == ()
+    assert pc(9_000, igpu = True)(device = "vulkan") == ()
     assert pc(9_000, mappable = False)() == ()
     assert pc(9_000, cards = 2)() == ()
     assert pc(9_000, cards = 2)(ordinal = 0) != ()

@@ -4401,11 +4401,12 @@ def _commit_saving_flags(
     flags: tuple[str, ...],
     files: Any,
     binary: Optional[str],
+    device: str,
     cancel_event: threading.Event,
     family: Optional[str] = None,
     ordinal: Optional[int] = None,
 ) -> tuple[str, ...]:
-    """Flags for a Windows PC whose RAM plus page file cannot back this load on an NVIDIA card; () keeps ``flags``."""
+    """Flags for a Windows PC whose RAM plus page file cannot back this load on a graphics card; () keeps ``flags``."""
     from . import sd_cpp_windows_room as windows_room
     from .diffusion_memory import _windows_commit_room_for_blocks_mib
     from .diffusion_small_host import host_ram_mib
@@ -4417,9 +4418,13 @@ def _commit_saving_flags(
         weights = windows_room.weights_of(files, family)
         if not weights.denoiser or (ordinal is None and len(get_parent_visible_gpu_ids()) > 1):
             return ()
-        free, _total = _unmeasured_card_free_mib("cuda", None, ordinal)
-        if free is None and ordinal is not None:
-            free, _total = _engine_card_free_mib(ordinal)
+        if device == "vulkan":
+            row = _vulkan_card_row(binary, _picked_vulkan_device(binary, ordinal))
+            free = None if row is None or row.get("is_igpu") else int(row["free_mib"])
+        else:
+            free, _total = _unmeasured_card_free_mib("cuda", None, ordinal)
+            if free is None and ordinal is not None:
+                free, _total = _engine_card_free_mib(ordinal)
         if free is None:
             return ()
         if "--offload-to-cpu" in flags:
@@ -4439,7 +4444,7 @@ def _commit_saving_flags(
             return ()
         if not flags:
             offload = _offload_vae_flags(
-                OFFLOAD_MODEL, files, binary, "cuda", ordinal, family = family
+                OFFLOAD_MODEL, files, binary, device, ordinal, family = family
             )
         else:
             offload = flags if "--offload-to-cpu" in flags else ("--offload-to-cpu", *flags)
@@ -4474,8 +4479,8 @@ def _with_mmap_when_ram_short(
         shared = _shared_gpu_flags(files, binary, device, cancel_event, family, ordinal)
         if shared or not automatic:
             return shared
-    if automatic and device == "cuda":
-        saving = _commit_saving_flags(flags, files, binary, cancel_event, family, ordinal)
+    if automatic and device in ("cuda", "vulkan"):
+        saving = _commit_saving_flags(flags, files, binary, device, cancel_event, family, ordinal)
         if saving:
             return saving
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
