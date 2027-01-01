@@ -627,7 +627,6 @@ def detect_custom_format_heuristic(dataset, skip = ()):
         for col in content_columns
         if col not in system_named and is_non_metadata_column(col) and has_keyword(col, user_words)
     ]
-    # An explanation beside the answer is longer, yet not what the question asks for.
     features = getattr(dataset, "features", None) or {}
     answers = [
         col
@@ -1111,7 +1110,6 @@ _CAPTION_WORDS = ("caption", "captions", "description", "text")
 
 
 def _names_hidden_option(sample, cell) -> bool:
-    """A bare index or letter of options that the question does not show."""
     options = next((v for k, v in sample.items() if k.lower() in ("options", "choices")), None)
     if options is None:
         options = [sample[column] for column in option_columns(sample)]
@@ -1135,7 +1133,6 @@ def _answers_beside(
     text_column,
     is_text = lambda column, cell: True,
 ) -> list:
-    """The answer columns of a row with a question, where the text found is a caption or a description."""
     if not any(_keyword_in_column(word, text_column) for word in _CAPTION_WORDS) or not any(
         column.lower() in INSTRUCTION_COLUMNS and isinstance(cell, str) and cell.strip()
         for column, cell in sample.items()

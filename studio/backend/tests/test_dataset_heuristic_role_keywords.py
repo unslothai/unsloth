@@ -119,7 +119,6 @@ _ASSISTANT_LEFTOVER_CASES = [
         ]
     ),
     (
-        # Without its options the letter says nothing.
         {"question": _MID, "option_a": "x", "option_b": "y", "answer": "B", "explanation": _LONG},
         {"question": "user", "explanation": "assistant"},
     ),
