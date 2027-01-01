@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional, Sequence
 
-# MiB, measured on Windows (RTX 5090 shown as 8, 12 and 16 GB; FLUX.2 klein 4B and Z-Image-Turbo, 1024x1024).
-ENGINE_MIB = 2_360
+# MiB beside the weights, 1024x1024 on Windows. CUDA: RTX 5090 shown as 8, 12 and 16 GB. Vulkan: 690 to 980 on a Radeon 8060S.
+ENGINE_MIB = {"cuda": 2_360, "vulkan": 1_000}
 _PICTURE_MIB = 1_024
 _SPARE_MIB = 256
 # sd.cpp src/core/backend_fit.cpp: what its own placement keeps free.
@@ -38,7 +38,7 @@ def weights_of(files: Any, family: Optional[str]) -> Weights:
 
 
 def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
-    """RAM plus page file when the engine places the weights itself: on the card, else in RAM, else on disk."""
+    """RAM plus page file, without ENGINE_MIB, when the engine places the weights itself: on the card, else in RAM, else on disk."""
     card = max(0, card_mib - _FIT_CARD_MIB)
     ram = max(0, ram_mib - max(2_048, ram_mib // 10))
     left, off_card, held = card, 0, 0
@@ -57,22 +57,22 @@ def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
     on_card = w.denoiser + w.encoder_read
     if not off_card:
         on_card += w.vae + _PICTURE_MIB
-    return ENGINE_MIB + held + min(card, on_card)
+    return held + min(card, on_card)
 
 
 def offload_needs(w: Weights, flags: Sequence[str]) -> int:
     """The same for weights that wait in RAM, or in their files, and pass through the card one part at a time."""
     encoder = 0 if "--clip-on-cpu" in flags else w.encoder_read
     held = 0 if "--mmap" in flags else w.denoiser + w.encoder_read + w.vae_read
-    return ENGINE_MIB + held + max(encoder, w.denoiser + _PICTURE_MIB)
+    return held + max(encoder, w.denoiser + _PICTURE_MIB)
 
 
 def resident_needs(w: Weights) -> int:
-    return ENGINE_MIB + w.denoiser + w.encoder_read + w.vae + _PICTURE_MIB
+    return w.denoiser + w.encoder_read + w.vae + _PICTURE_MIB
 
 
 def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]:
-    """``flags`` with the weights read from their files, and the text encoder on the processor where it must."""
+    """``room_mib`` without ENGINE_MIB. ``flags`` with the weights read from their files, and the text encoder on the processor where it must."""
     out = tuple(flags)
     if "--mmap" not in out:
         out += ("--mmap",)

@@ -117,7 +117,7 @@ def test_weights_in_ram_count_beside_the_card(pc):
 
 def test_a_card_of_its_own_on_the_vulkan_build_counts_too(pc):
     given = ("--offload-to-cpu", "--clip-on-cpu", *OFFLOAD[1:])
-    assert pc(13_000)(given, device = "vulkan") == (*given, "--mmap")
+    assert pc(11_500)(given, device = "vulkan") == (*given, "--mmap")
     assert pc(40_000)(given, device = "vulkan") == given
 
 
@@ -154,4 +154,18 @@ def test_the_need_matches_the_measured_peak(pc, family, card, peak):
     files = types.SimpleNamespace(diffusion_model = "dit", llm = "te", vae = "vae")
     weights = windows_room.weights_of(files, family)
     needs = windows_room.own_placement_needs(weights, CARD[card], 113_000)
-    assert abs(STUDIO + needs - peak) < 400
+    assert abs(STUDIO + windows_room.ENGINE_MIB["cuda"] + needs - peak) < 400
+
+
+def test_the_need_matches_the_measured_peak_on_the_vulkan_build(pc):
+    pc(0)
+    files = types.SimpleNamespace(diffusion_model = "dit", llm = "te", vae = "vae")
+    weights = windows_room.weights_of(files, "flux.2-klein")
+    on_cpu = (*OFFLOAD, "--clip-on-cpu", "--mmap")
+    for needs, peak in (
+        (windows_room.own_placement_needs(weights, CARD[12], 60_000), 15_256),
+        (windows_room.own_placement_needs(weights, CARD[8], 60_000), 13_785),
+        (windows_room.offload_needs(weights, (*OFFLOAD, "--mmap")), 6_769),
+        (windows_room.offload_needs(weights, on_cpu), 4_195),
+    ):
+        assert 0 <= windows_room.ENGINE_MIB["vulkan"] + needs - peak < 400

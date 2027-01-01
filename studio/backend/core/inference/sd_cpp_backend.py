@@ -4437,6 +4437,7 @@ def _commit_saving_flags(
             needs = windows_room.own_placement_needs(weights, free, ram)
         else:
             return ()
+        needs += windows_room.ENGINE_MIB[device]
         deadline = time.monotonic() + _RAM_SETTLE_S
         while room < needs and time.monotonic() < deadline and not cancel_event.wait(0.25):
             room = _windows_commit_room_for_blocks_mib() or 0
@@ -4448,7 +4449,7 @@ def _commit_saving_flags(
             )
         else:
             offload = flags if "--offload-to-cpu" in flags else ("--offload-to-cpu", *flags)
-        saving = windows_room.smallest(weights, offload, room)
+        saving = windows_room.smallest(weights, offload, room - windows_room.ENGINE_MIB[device])
         if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, saving):
             return ()
     except Exception as exc:  # noqa: BLE001 -- a need that cannot be read changes nothing
