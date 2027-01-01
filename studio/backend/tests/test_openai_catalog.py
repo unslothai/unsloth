@@ -151,7 +151,12 @@ def test_unloaded_gguf_lists_saved_override_context(monkeypatch, tmp_path):
     async def catalog():
         return [info]
 
-    def _fake_override(load_id, alias_id = None, variant = None, **kw):
+    def _fake_override(
+        load_id,
+        alias_id = None,
+        variant = None,
+        **kw,
+    ):
         if load_id == model_id:
             return (f"{model_id}:{variant}" if variant else model_id, {"max_seq_length": 131072})
         return (None, {})
