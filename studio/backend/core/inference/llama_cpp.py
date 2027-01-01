@@ -24032,8 +24032,9 @@ def _qwen4_long_chats_argv(
     return out
 
 
-# An RTX 5080 beside a desktop fell to 218 MiB free with 640 while it read long prompts; 736 left 314.
-_INKLING2_16GB_DESKTOP_FIT_TARGET_MIB = 736
+# An RTX 5080 beside a desktop fell to 218 MiB free with 640 while it read long prompts. 736 left 260 MiB with chats
+# about code and 244 with /completion.
+_INKLING2_16GB_DESKTOP_FIT_TARGET_MIB = 768
 # With lent chat memory, which a full chat takes back: 790 left 294 MiB, 234 in short dips.
 _INKLING2_16GB_LENT_FIT_TARGET_MIB = 790
 # RTX 30, 40 and 50 start this launch alike; only the RTX 5080 was measured.
@@ -24125,6 +24126,49 @@ def _qwen4_small_card_room(
     if not t4 and 65536 <= ctx <= 131072 and not own:
         return _QWEN4_SMALL_CARD_FLOOR_MIB, 0
     return None
+
+
+# The reserves were measured with cuBLAS 13.0 and 13.1. From 13.2 on (tried up to 13.11) a cuBLAS handle takes 56 MiB
+# more on the card, and the model and its drafter have one each. Only where the lowest free memory falls by it:
+# Qwen4 lost 14 of the 112 MiB, its buffers for long prompts shrink instead.
+_CUBLAS_SONAME = "libcublas.so.13"
+_LARGER_CUBLAS_VERSION = (13, 2)
+_LARGER_CUBLAS_HANDLE_MIB = 56
+_LARGER_CUBLAS_ARCHS = _INKLING2_ARCHS
+
+
+def _cublas_version(binary: str, env: Mapping[str, str]) -> Optional[tuple[int, ...]]:
+    """Version of the cuBLAS this launch loads, None when it is not known."""
+    from utils.prebuilt.runtime_libs import library_version, loaded_library_path
+
+    # A build for another CUDA release does not load this library, even where the search path has it.
+    if not _lib_has_bytes(
+        _llama_lib_dir(binary), _GGML_CUDA_LIB_GLOBS, _CUBLAS_SONAME.encode() + b"\0"
+    ):
+        return None
+    path = loaded_library_path(_CUBLAS_SONAME, env.get("LD_LIBRARY_PATH") or "")
+    return library_version(path) if path else None
+
+
+def _larger_cublas_mib(
+    cmd: Sequence[str], env: Mapping[str, str], version: Optional[tuple[int, ...]]
+) -> int:
+    if not version or version[:2] < _LARGER_CUBLAS_VERSION:
+        return 0
+    drafts = any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
+    return _LARGER_CUBLAS_HANDLE_MIB * (2 if drafts else 1)
+
+
+def _fit_target_raised_argv(cmd: Sequence[str], mib: int) -> list[str]:
+    """Every card's reserve below llama.cpp's default gets mib more, up to that default."""
+    out = _single_fit_target_argv(cmd)
+    at = next((k + 1 for k in range(len(out) - 1) if out[k] in ("--fit-target", "-fitt")), None)
+    entries = _fit_target_entries(out[at], 1) if at is not None and mib > 0 else None
+    if not entries:
+        return list(cmd)
+    limit = int(_LLAMA_FIT_TARGET_DEFAULT_MIB)
+    out[at] = ",".join(str(int(t if t >= limit else min(limit, t + mib))) for t in entries)
+    return out if min(entries) < limit else list(cmd)
 
 
 def _measured_reserve_argv(
@@ -56443,6 +56487,40 @@ class LlamaCppBackend:
         )
         return raised
 
+    def _larger_cublas_spawn_argv(
+        self, cmd: list[str], env: Mapping[str, str], user_args: Optional[Sequence[str]]
+    ) -> list[str]:
+        """The last step of a plan: nothing that reads the reserve as it was measured may come after it."""
+        if (
+            not sys.platform.startswith("linux")
+            or _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+            or getattr(self, "_architecture", None) not in _LARGER_CUBLAS_ARCHS
+            or _device_selection_is_cpu(cmd, env)
+            or not fit_is_effectively_on(cmd, env)
+            or self._mtp_draft_gpu_backend(cmd[0]) != "cuda"
+            or self._user_fit_target_margin(cmd, user_args, lambda: "cuda") is not None
+            or self._typed_fit_target_stays(cmd, env)
+        ):
+            return cmd
+        try:
+            version = _cublas_version(cmd[0], env)
+            mib = _larger_cublas_mib(cmd, env, version)
+            raised = _fit_target_raised_argv(cmd, mib)
+        except Exception as exc:  # noqa: BLE001 -- an unread version keeps the reserve
+            logger.debug("cuBLAS version not read: %s", exc)
+            return cmd
+        if raised == list(cmd):
+            return cmd
+        logger.info(
+            "--fit-target set to %s MiB: cuBLAS %s takes %d MiB more than the one the reserve was measured "
+            "with (%s=off keeps the reserve).",
+            _last_flag_value(raised, frozenset({"--fit-target", "-fitt"})),
+            ".".join(map(str, version or ())),
+            mib,
+            _MEASURED_RESERVE_SWITCH,
+        )
+        return raised
+
     def _old_cuda_spawn(
         self,
         cmd: list[str],
@@ -56579,6 +56657,7 @@ class LlamaCppBackend:
         env = _kv_lend_logits_env(cmd, env) or env
         caps = self.probe_server_capabilities(cmd[0])
         cmd, env = self._with_known_load_mode(cmd, env, caps)
+        cmd = self._larger_cublas_spawn_argv(cmd, env, user_args)
         self._full_cache_replay_active = _preempt.full_cache_replays(
             cmd, supported = bool(caps.get("supports_kv_unified_preempt")), env = env
         )
@@ -78214,6 +78293,10 @@ class LlamaCppBackend:
                             _say_held_lines(drop = True)
                             _plain = self._mmproj_in_ram_plain_plan
                             raise _FormerLaunch((_plain and _plain.ctx) or effective_ctx)
+                        if not _spawn_cpu_only:
+                            _spawn_argv = self._larger_cublas_spawn_argv(
+                                _spawn_argv, _attempt_env, extra_args
+                            )
                         if _oom_try.checked and not label and not _spawn_attempt:
                             _oom_plan = _OomReservePlan(
                                 _spawn_argv,

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Inkling 2 Mini UD-Q3_K_XL on a 16 GB RTX 30, 40 or 50 beside a desktop keeps 96 MiB more free; no other launch changes."""
+"""Inkling 2 Mini UD-Q3_K_XL on a 16 GB RTX 30, 40 or 50 beside a desktop keeps 128 MiB more free; no other launch changes."""
 
 import os
 import sys
@@ -101,9 +101,9 @@ def plans(tmp_path_factory):
 
 
 @pytest.mark.parametrize("name", RAISED)
-def test_the_launch_keeps_96_mib_more_free_and_all_else(plans, name):
+def test_the_launch_keeps_128_mib_more_free_and_all_else(plans, name):
     (argv, env), (off_argv, off_env) = (p[name] for p in plans)
-    assert H.flag(off_argv, "--fit-target") == "640" and H.flag(argv, "--fit-target") == "736"
+    assert H.flag(off_argv, "--fit-target") == "640" and H.flag(argv, "--fit-target") == "768"
     at = argv.index("--fit-target") + 1
     assert argv[:at] + argv[at + 1 :] == off_argv[:at] + off_argv[at + 1 :]
     assert env == off_env
@@ -151,15 +151,15 @@ def test_only_the_launch_that_was_measured_is_raised(monkeypatch):
 
         return L._inkling2_16gb_desktop_argv(cmd or _cmd(), env or {}, arch, free, probe)
 
-    assert raised() == _cmd(fit_target = "736")
-    assert raised(_cmd(ubatch_size = "512")) == _cmd(fit_target = "736", ubatch_size = "512")
+    assert raised() == _cmd(fit_target = "768")
+    assert raised(_cmd(ubatch_size = "512")) == _cmd(fit_target = "768", ubatch_size = "512")
     for change in ({"parallel": "4"}, {"c": "60000"}, {"cache_type_k": None, "cache_type_v": None}):
-        assert raised(_cmd(**change)) == _cmd(fit_target = "736", **change), change
+        assert raised(_cmd(**change)) == _cmd(fit_target = "768", **change), change
     probes.clear()
     for change in (
         {"m": "/models/Inkling-2-Mini-UD-Q4_K_XL.gguf"},
         {"fit": "off"},
-        {"fit_target": "736"},
+        {"fit_target": "768"},
         {"fit_target": "1152"},
         {"spec_type": None},
         {"spec_type": "ngram-mod"},
@@ -173,7 +173,7 @@ def test_only_the_launch_that_was_measured_is_raised(monkeypatch):
     for free in (None, (), (12000,), (15600,), (14463, 14463)):
         assert raised(free = free) is None, free
     assert not probes  # the card is only asked for this launch
-    assert all(raised(sm = sm) == _cmd(fit_target = "736") for sm in (86, 89))
+    assert all(raised(sm = sm) == _cmd(fit_target = "768") for sm in (86, 89))
     assert raised(sm = 75) is None and raised(sm = None) is None
     monkeypatch.setenv(SWITCH, "off")
     assert raised() is None

@@ -2988,6 +2988,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     os.environ.update(prof.get("env", {}))
     for name, value in prof.get("constants", {}).items():
         setattr(L, name, value)
+    # Never the one of this computer. Cells name theirs, or LAUNCH_PLAN_CUBLAS=13.11.0.59 sets it for a whole run.
+    _cublas = prof.get("cublas") or os.environ.get("LAUNCH_PLAN_CUBLAS") or ""
+    L._cublas_version = lambda *a, **k: tuple(map(int, _cublas.split("."))) if _cublas else None
     if prof.get("prebuilt"):
         # Managed CUDA prebuilt with #501 (q8_0 KV decodes near f16).
         import utils.llama_cpp_freshness as _fresh
@@ -3544,6 +3547,7 @@ def golden_lines(results, models_dir = None):
 
 
 _HARNESS_ENV = (
+    "LAUNCH_PLAN_CUBLAS",
     "LAUNCH_PLAN_TEXTONLY_RETRY",
     "LAUNCH_PLAN_KVRES_STUB",
     "LAUNCH_PLAN_PREEMPT_FLIP",

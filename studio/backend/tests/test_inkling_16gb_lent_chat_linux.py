@@ -138,7 +138,7 @@ def test_autos_launch_lends_and_keeps_all_else(plans, name):
     assert on["env_added"] == {**off["env_added"], **LENT}
     # A full chat takes the lent memory back, so this start keeps more free.
     at = argv.index("--fit-target") + 1
-    assert (argv[at], off_argv[at]) == ("790", "736")
+    assert (argv[at], off_argv[at]) == ("790", "768")
     assert argv[:at] + argv[at + 1 :] == off_argv[:at] + off_argv[at + 1 :]
     assert H.flag(on["argv"], "--moe-cache-mib") == "auto"
     assert 131072 < int(H.flag(on["argv"], "-c")) <= 163840

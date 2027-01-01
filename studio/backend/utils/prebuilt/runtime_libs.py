@@ -231,6 +231,51 @@ def _loader_already_provides_runtime(major: str) -> bool:
     return True
 
 
+def _wheel_library_version(path: str) -> Optional[tuple[int, ...]]:
+    """NVIDIA's wheels name the file libcudart.so.13 only; the version is in the record that lists it with its size."""
+    try:
+        size = os.path.getsize(path)
+        for root in list(Path(path).parents)[1:5]:
+            inside = Path(path).relative_to(root).as_posix()
+            for record in root.glob("nvidia_*.dist-info/RECORD"):
+                for line in record.read_text(encoding = "utf-8", errors = "replace").splitlines():
+                    name, _, rest = line.partition(",")
+                    if name == inside and rest.rpartition(",")[2].strip() == str(size):
+                        version = re.match(r"\d+(?:\.\d+)+", record.parent.name.split("-")[1])
+                        return tuple(int(n) for n in version[0].split(".")) if version else None
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def library_version(path: str) -> Optional[tuple[int, ...]]:
+    """(13, 0, 96) for libcudart.so.13.0.96 or the same file from a wheel; None when neither tells it."""
+    real = os.path.realpath(path)
+    named = re.search(r"\.so\.(\d+(?:\.\d+)+)$", real)
+    if named:
+        return tuple(int(n) for n in named[1].split("."))
+    return _wheel_library_version(path) or _wheel_library_version(real)
+
+
+def loaded_library_path(soname: str, search_path: str) -> Optional[str]:
+    """The file a child with this LD_LIBRARY_PATH loads: its directories in order, then the loader's own."""
+    native = _NATIVE_LOADER_ABIS.get(platform.machine().lower(), frozenset())
+    for directory in search_path.split(":"):
+        if directory and os.path.isfile(os.path.join(directory, soname)):
+            return os.path.join(directory, soname)
+    for name, abi, path in _ld_cache_entries() or ():
+        if name == soname and abi in native and os.path.isfile(path):
+            return path
+    return next(
+        (
+            os.path.join(directory, soname)
+            for directory in _LOADER_DEFAULT_LIB_DIRS
+            if os.path.isfile(os.path.join(directory, soname))
+        ),
+        None,
+    )
+
+
 _VENDORED_CUDA_ROOTS: tuple[tuple[Path, str], ...] = (
     (Path("/usr/local/lib/ollama"), "cuda_v{major}"),
 )
