@@ -97,6 +97,8 @@ def _new_api_module():
 def _load():
     src = open(RL_SOURCE_PATH, encoding = "utf-8").read()
     ns = {
+        "__name__": "unsloth.models.rl",
+        "__package__": "unsloth.models",
         "types": types,
         "torch": torch,
         "importlib": importlib,

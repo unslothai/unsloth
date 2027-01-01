@@ -4065,6 +4065,39 @@ def with_current_reasoning_budget(backend, payload: dict) -> dict:
     return {"reasoning_budget_message": message, **payload, "thinking_budget_tokens": asked}
 
 
+# llama.cpp takes adapter scales per request since b4406; since b12498 its prompt cache is kept per scale.
+_REQUEST_LORA_BUILD = 4406
+_LORA_AWARE_CACHE_BUILD = 12498
+
+
+def base_model_fields(backend, use_adapter) -> dict:
+    if use_adapter is not False or not getattr(backend, "gguf_lora", None):
+        return {}
+    build = getattr(backend, "_server_build", None)
+    if build is not None and build < _REQUEST_LORA_BUILD:
+        raise ValueError(
+            f"This llama.cpp build (b{build}) cannot answer without the trained adapter. "
+            "Run `unsloth studio update`, then load the model again."
+        )
+    # An empty list would keep the launch scales; adapters that are not listed are off too.
+    return {"lora": [{"id": 0, "scale": 0.0}]}
+
+
+def _gave_base_replies(backend) -> bool:
+    process = getattr(backend, "_base_reply_process", None)
+    return process is not None and process is getattr(backend, "_process", None)
+
+
+def with_cache_of_its_side(backend, payload: dict) -> dict:
+    if "lora" in payload:
+        backend._base_reply_process = getattr(backend, "_process", None)
+    if not _gave_base_replies(backend):
+        return payload
+    if (getattr(backend, "_server_build", None) or 0) >= _LORA_AWARE_CACHE_BUILD:
+        return payload
+    return {**payload, "cache_prompt": False}
+
+
 def _with_thoughts_that_fit(backend, payload: dict) -> dict:
     messages, asked = payload["messages"], payload.get("chat_template_kwargs")
     kwargs = _switch_for_thoughts_that_fit(backend, messages, payload.get("tools"), asked)
@@ -9947,6 +9980,7 @@ def _metal_mtp_p_min_flags(
     caps: Optional[Mapping[str, Any]],
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
+    p_min: str = _METAL_MTP_P_MIN,
 ) -> list[str]:
     """The caller checks Auto and Metal; any draft length the user set wins."""
     env = os.environ if env is None else env
@@ -9958,7 +9992,7 @@ def _metal_mtp_p_min_flags(
         return []
     if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_LENGTH_FLAGS):
         return []
-    return ["--spec-draft-p-min", _METAL_MTP_P_MIN]
+    return ["--spec-draft-p-min", p_min]
 
 
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
@@ -10333,13 +10367,18 @@ _METAL_PROMPT_KERNELS = (
 )
 
 
-def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
-    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+def _apple_m5(sysctl = None) -> bool:
     if sys.platform != "darwin":
         return False
-    read = sysctl or _apple_sysctl
-    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+    brand = (sysctl or _apple_sysctl)("machdep.cpu.brand_string", as_str = True)
+    return bool(re.match(r"Apple M5\b", brand or ""))
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if not _apple_m5(sysctl):
         return False
+    read = sysctl or _apple_sysctl
     # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
     version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
     return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
@@ -20116,6 +20155,47 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# On an M5 a wrong draft costs NemoChonk more than elsewhere, so only sure ones are checked.
+_NEMOCHONK_M5_P_MIN = "0.8"
+_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER = b"LLAMA_MTP_DRAFT_HEAD_EXTRA"
+
+
+def _nemochonk_m5_draft_head(
+    model: Optional[str], draft: Optional[str], binary: Optional[str]
+) -> bool:
+    """Only the pair timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter."""
+    name = _model_file_name(model)
+    if (
+        not name.startswith("nemochonk-nano-95b")
+        or "ud-iq2_xxs" not in name
+        or "q8_0" not in _model_file_name(draft)
+        or _moe_switch("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD") == "off"
+        or not binary
+        or not _apple_m5()
+    ):
+        return False
+    try:
+        lib_dir = _llama_lib_dir(binary)
+        return _lib_reads_env(
+            lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+        ) and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("NemoChonk draft head probe failed: %s", exc)
+        return False
+
+
+def _nemochonk_m5_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "draft-mtp" in _accumulated_spec_types(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--spec-draft-p-min"})) == _NEMOCHONK_M5_P_MIN
+        and _nemochonk_m5_draft_head(
+            _last_flag_value(cmd, frozenset({"-m", "--model"})),
+            _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+            cmd[0] if cmd else None,
+        )
+    )
+
+
 # Auto's context for two chats starts at 235,264 tokens on this card.
 _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
 
@@ -20714,6 +20794,22 @@ def _qwen4_dflash_lends_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
         and _qwen4_prompts_from_ram_24gb(cmd, env)
         and int(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or 0)
         > _CARD24_DFLASH_MIN_CTX
+    )
+
+
+def _qwen4_4090_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """RTX 4090: writing 1.04x, prompts of 8K 1.10x. Timed with two chats, f16 and the prompt switches only."""
+    return (
+        not _is_wsl()
+        and _qwen4_dflash_lends_24gb(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _kv_offload_from_args(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and all(
+            env.get(f"LLAMA_{name}", "1") == "1" and _moe_switch(f"UNSLOTH_{name}") != "off"
+            for name in ("MOE_PROMPT_CHAIN", "MOE_EXPERTS_AT")
+        )
     )
 
 
@@ -23468,6 +23564,29 @@ _PIN_OPT_INS = (
             b"LLAMA_MOE_PROMPT_CHAIN",
         ),
     ),
+    # RTX 4090 with a nearly full context: the 139K prompt at 0.92x, writing after it at 0.96x.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_4090_lends,
+        host = _x86_64_linux,
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (*_KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024")),
+        cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        min_link_gbps = 31.0,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            b"LLAMA_MOE_PROMPT_CHAIN",
+            _MOE_CACHE_PLACED_MARKER,
+        ),
+    ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -25276,6 +25395,16 @@ _PIN_OPT_INS = (
             host = lambda: _apple_m5_runs_metal_tensors(),  # late bound: tests swap the probe
         )
         for kernel, switch in _METAL_PROMPT_KERNELS
+    ),
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"metal"}),
+        when = _nemochonk_m5_draft_head_plan,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
     ),
 )
 
@@ -28052,6 +28181,8 @@ class LlamaCppBackend:
         self._model_identifier: Optional[str] = None
         self._gguf_path: Optional[str] = None
         self._gguf_lora_path: Optional[str] = None
+        self._base_reply_process: Optional[subprocess.Popen] = None
+        self._server_build: Optional[int] = None
         self._gguf_lora_identity: Optional[tuple] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
@@ -52119,6 +52250,7 @@ class LlamaCppBackend:
                 for r in rows
                 if (desktop or r.when not in _QWEN4_24GB_DESKTOP_LAUNCH)
                 and r.env != _DFLASH_COPY_DRAFTS_ENV
+                and r.when is not _qwen4_4090_lends
             )
         if (
             margin is not None
@@ -52134,6 +52266,7 @@ class LlamaCppBackend:
                 if r.when
                 not in (
                     _qwen4_dflash_lends_24gb,
+                    _qwen4_4090_lends,
                     _qwen4_16gb_can_lend,
                     _qwen4_16gb_can_lend_f16,
                     _qwen4_16gb_can_lend_fast,
@@ -76413,7 +76546,14 @@ class LlamaCppBackend:
                 and not spilled
                 and _llama_backend_is_metal(binary)
             ):
-                flags.extend(_metal_mtp_p_min_flags(caps, extra_args))
+                sure = getattr(self, "_architecture", None) == "nemochonk" and (
+                    _nemochonk_m5_draft_head(model_path, mtp_draft_path, binary)
+                )
+                flags.extend(
+                    _metal_mtp_p_min_flags(
+                        caps, extra_args, p_min = _NEMOCHONK_M5_P_MIN if sure else _METAL_MTP_P_MIN
+                    )
+                )
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")
@@ -78759,6 +78899,8 @@ class LlamaCppBackend:
             or not self._slot_save_dir
             or not self._gguf_path
             or self._prompt_cache_off()
+            # The file does not say that a slot was computed without the adapter.
+            or _gave_base_replies(self)
         ):
             return None
         compact_swa = self._compact_swa()
@@ -79860,9 +80002,13 @@ class LlamaCppBackend:
 
     def _query_server_n_ctx(self) -> Optional[int]:
         """/props confirms allocation, not VRAM fit, so max_context_length stays put."""
+        self._server_build = None
         props = self._query_server_props()
         if props is None:
             return None
+        build = re.match(r"b(\d+)-", str(props.get("build_info") or ""))
+        if build and int(build.group(1)) > 1:
+            self._server_build = int(build.group(1))
         modalities = props.get("modalities")
         if isinstance(modalities, dict):
             self._has_video_input = bool(modalities.get("video"))
@@ -79969,6 +80115,7 @@ class LlamaCppBackend:
                 "messages": turns_the_template_takes(payload["messages"], template),
             }
             payload = with_current_reasoning_budget(self, payload)
+        payload = with_cache_of_its_side(self, payload)
         from core.rag.conversation_archive import inference_running
 
         stream_timeout = httpx.Timeout(connect = 10, read = 0.5, write = 10, pool = 10)
@@ -81266,6 +81413,7 @@ class LlamaCppBackend:
         stream_answer: bool = False,
         recovering_thought: Union[bool, str] = False,
         _retry_can_reset: bool = False,
+        lora: Optional[list[dict]] = None,
     ) -> Generator[Union[str, dict], None, None]:
         if not self.is_loaded:
             raise RuntimeError("llama-server is not loaded")
@@ -81308,6 +81456,8 @@ class LlamaCppBackend:
             "presence_penalty": presence_penalty,
             "frequency_penalty": frequency_penalty,
         }
+        if lora:
+            payload["lora"] = lora
         retry_messages = messages
         retry_image_b64 = image_b64
         retry_max_tokens = max_tokens
@@ -81521,6 +81671,7 @@ class LlamaCppBackend:
             yield from self.generate_chat_completion(
                 retry_messages,
                 image_b64 = retry_image_b64,
+                lora = lora,
                 temperature = temperature,
                 top_p = top_p,
                 top_k = top_k,
@@ -82266,6 +82417,7 @@ class LlamaCppBackend:
         client_tool_names: Optional[frozenset] = None,
         recovering_thought: Union[bool, str] = False,
         token_limit_as_text: bool = False,
+        lora: Optional[list[dict]] = None,
     ) -> Generator[dict, None, None]:
         _model_key = getattr(self, "_model_identifier", None)
         _incoming_digests = (
@@ -83793,6 +83945,8 @@ class LlamaCppBackend:
                 payload["timings_per_token"] = True
             if logit_bias:
                 payload["logit_bias"] = logit_bias
+            if lora:
+                payload["lora"] = lora
             _live_payload = payload
             # An empty list would still advertise tool use.
             if _reasoning_kw is not None:
@@ -87252,6 +87406,8 @@ class LlamaCppBackend:
             stream_payload["tool_choice"] = "none"
             if _final_opener_id is not None:
                 stream_payload["logit_bias"] = _with_banned_token(logit_bias, _final_opener_id)
+        if lora:
+            stream_payload["lora"] = lora
         _live_payload = stream_payload
         if _reasoning_kw is not None:
             stream_payload["chat_template_kwargs"] = _reasoning_kw
@@ -88459,6 +88615,7 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event] = None,
         stats_holder: Optional[dict] = None,
         audio_options: Optional[dict] = None,
+        lora: Optional[list[dict]] = None,
     ) -> tuple:
         """Returns (wav_bytes, sample_rate); raises RuntimeError once cancelled."""
         if audio_type not in self._TTS_PROMPTS:
@@ -88488,6 +88645,9 @@ class LlamaCppBackend:
             payload["stop"] = stop
         if need_ids:
             payload["n_probs"] = 1
+        if lora:
+            payload["lora"] = lora
+        payload = with_cache_of_its_side(self, payload)
 
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Audio generation cancelled")
