@@ -13,6 +13,8 @@ CASES = {  # profile: (free MiB, more of the profile, context)
     "full": (10239, {}, "32768"),
     "wsl": (11519, {"wsl": True}, "32768"),
     "wslidle": (11600, {"wsl": True}, "65536"),
+    "ram": (10300, {"avail_mib": 27700}, "65536"),
+    "browser": (10300, {"avail_mib": 27600}, "32768"),  # 27 GiB of free RAM are needed
     "typed": (10300, {"extra_args": ["-c", "32768"]}, "32768"),
     "off": (10300, {"env": {"UNSLOTH_KV_LEND": "off"}}, "32768"),
 }
