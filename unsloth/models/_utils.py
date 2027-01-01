@@ -17419,8 +17419,10 @@ def make_room_for_expert_lora(model, lora_config):
             + ' max_seq_length, or train the other layers only: target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"].'
         )
     if picks:
+        from ._int8_lora_offload import grow_swap
+
         _drop_layer_int8(layers, picks)
-        picks = swapper.extend(layers, picks)
+        picks = grow_swap(swapper, layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)
@@ -17809,12 +17811,13 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
+    from ._int8_lora_offload import LayersLeftInRam
     try:
         swapper = replan_auto_offload_for_trainer(trainer)
         _promote_disk_layers_for_trainer(trainer)
         _arm_measured_host_promotion(trainer)
         return swapper
-    except AutoOffloadDoesNotFit:
+    except (AutoOffloadDoesNotFit, LayersLeftInRam):
         raise
     except Exception as e:
         if not _REPLAN_FAILED_PRINTED:
@@ -18797,7 +18800,7 @@ def _grow_auto_swap(
     if min(free.values()) >= reserve:
         return
 
-    from ._int8_lora_offload import more_layers, without_codes
+    from ._int8_lora_offload import grow_swap, more_layers, without_codes
 
     with _gguf_planner_view(model):
         picks, room = more_layers(swapper, layers, reserve, free)
@@ -18833,7 +18836,7 @@ def _grow_auto_swap(
         # int8 codes go before their blocks return; merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
         with without_codes(model, layers, picks, getattr(swapper, "device", None)):
-            swapper.extend(layers, picks)
+            grow_swap(swapper, layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
 
         place_masters_for_offload(model)
