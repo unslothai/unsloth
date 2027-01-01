@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transform, Inpaint, Extend and Upscale of FLUX.3 through its own pipeline."""
-
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw
@@ -137,8 +135,6 @@ def test_upscale_starts_lower_than_transform():
 
 
 class _Flux3Call:
-    """Takes what FLUX.3's own pipeline takes, and hands the picture back."""
-
     def __init__(self):
         self.scheduler = None
         self.calls = []
@@ -218,7 +214,6 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
     assert out["workflow"] == workflow
     call = flux3_backend._state.pipe.calls[-1]
     assert {k: call[k] for k in sent} == sent
-    # The task of Extend stays inside the pipeline: nothing that is saved or restored holds it.
     assert call["prompt"] in ("a cup", ["a cup"])
     assert redraw_mod.EXTEND_TASK not in repr({k: v for k, v in out.items() if k != "images"})
 
@@ -237,7 +232,6 @@ def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, fam
         assert set(possible_workflows(repo)) == set(status["workflows"])
     assert {"img2img", "inpaint", "outpaint", "upscale"} < set(status["workflows"])
     assert status["supports_inpaint_only_masked"] is True
-    # Where only the native engine runs, the list names what that engine can do.
     monkeypatch.setattr(router, "host_runs_gguf_native_only", lambda: True)
     assert ("inpaint" in possible_workflows(fam.base_repo)) is fam.sd_cpp_init_image
 

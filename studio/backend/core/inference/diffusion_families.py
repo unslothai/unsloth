@@ -136,7 +136,6 @@ class DiffusionFamily:
     single_file_loadable: bool = True
     img2img_pipeline_class: Optional[str] = None
     inpaint_pipeline_class: Optional[str] = None
-    # Studio's own Transform, Inpaint, Extend and Upscale on the loaded pipeline; diffusers has no class for them.
     redraws_itself: bool = False
     controlnet_pipeline_class: Optional[str] = None
     controlnet_model_class: Optional[str] = None

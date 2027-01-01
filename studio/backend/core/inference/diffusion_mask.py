@@ -182,7 +182,6 @@ def keep_outside_mask(
 
 
 def redraw_in_box(image: Any, source: Any, mask: Any, box: tuple) -> Any:
-    """An 'Only masked' render back in its place; its surroundings still show the decoder's colours."""
     from diffusers.image_processor import VaeImageProcessor
 
     left, top, right, bottom = box

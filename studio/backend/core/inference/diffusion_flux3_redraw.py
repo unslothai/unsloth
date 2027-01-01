@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transform, Inpaint, Extend and Upscale for FLUX.3: diffusers' blocks draw only from noise and references."""
-
 from __future__ import annotations
 
 import contextvars
@@ -18,14 +16,12 @@ EXTEND_TASK = (
     "seen more of it. "
 )
 
-# One latent token is 16 x 16 pixels.
 TOKEN = 16
 
 _REDRAW = contextvars.ContextVar("unsloth_flux3_redraw", default = None)
 
 
 def mask_tokens(mask: Any) -> Any:
-    """(h, w) of 0 / 1: a token is redrawn when any pixel of it is marked, so thin strokes survive."""
     import numpy as np
 
     pixels = np.asarray(mask.convert("L"))
@@ -44,14 +40,11 @@ def extend_reference_size(width: int, height: int) -> tuple[int, int]:
 
 
 def reference_pixels(width: int, height: int, extending: bool) -> int:
-    """What a redraw adds to the denoiser's sequence, for the memory guard."""
     w, h = extend_reference_size(width, height) if extending else (0, 0)
     return w * h
 
 
 class Flux3Redraw:
-    """One picture entering the model's own schedule partway; with a mask, the rest follows the picture."""
-
     def __init__(
         self,
         image: Any,
@@ -84,7 +77,6 @@ class Flux3Redraw:
         return self.image.resize(extend_reference_size(*self.image.size), Image.LANCZOS)
 
     def prompts(self, prompts: Any) -> list[str]:
-        """Without the task, the model takes a stretched border that fits the words for the picture."""
         return [EXTEND_TASK + text for text in prompts] if self.extending else list(prompts)
 
     def _crop(self, padding: int) -> None:
@@ -97,15 +89,12 @@ class Flux3Redraw:
         )
 
     def finish(self, images: Any) -> Any:
-        """Only masked: each render goes back into its box, in the colours of what surrounds the mark."""
         if self.box is None:
             return images
         from .diffusion_mask import redraw_in_box
-
         return [redraw_in_box(image, self.whole, self.whole_mask, self.box) for image in images]
 
     def sigmas(self, steps: int, shift: Optional[float]) -> list[float]:
-        """The schedule of Create with the same steps, from the strength's own step on."""
         steps = max(1, int(steps))
         if self.upscaling:
             near = upscale_schedule(shift, steps, self.strength)
@@ -115,7 +104,6 @@ class Flux3Redraw:
         return [(count - i) / steps for i in range(count)]
 
     def start(self, components: Any, state: Any, encode: Any) -> None:
-        """After the schedule is set: the picture at the first step's noise level, in place of pure noise."""
         import torch
 
         latents = state.get("latents")
@@ -170,7 +158,6 @@ def redraw_scope(redraw: Optional[Flux3Redraw]) -> Any:
 
 
 def encode_picture(components: Any, image: Any) -> Any:
-    """Runs the blocks' own encode step, so a reference of the same picture is encoded once."""
     from diffusers.modular_pipelines.modular_pipeline import PipelineState
 
     from .diffusion_flux3 import FLUX3_VAE_ENCODE_STEP
@@ -205,7 +192,6 @@ def _redrawing_schedule_step(stock: type) -> type:
 
 
 def bridge_schedule(mp: Any) -> bool:
-    """Both denoise graphs (with and without references) get the step that can start from a picture."""
     try:
         cores = mp._blocks.sub_blocks["denoise"].sub_blocks
         steps = [
