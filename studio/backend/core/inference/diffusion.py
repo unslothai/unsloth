@@ -23821,7 +23821,6 @@ class DiffusionBackend:
                         diffusion_tp2_rows.make_room(
                             state.pipe, _qwen21_tokens(width, height), plain, logger
                         )
-                # klein_length_runs splits FLUX.2 rows of unlike text length, Qwen-Image-2.1 keeps each row's own: any two rows pair.
                 any_pairs = zimage_pairs or (
                     rows_pairs and state.family.name in ("flux.2-klein", "qwen-image-2.1")
                 )

@@ -175,7 +175,6 @@ _KLEIN_TOKEN_STEP = 32
 
 
 def klein_sequence_length(tokenizer: Any, texts: list) -> Optional[int]:
-    """None keeps the pipeline's 512 tokens, which drop the end of a longer prompt."""
     if not texts or not _switched_on(KLEIN_LONG_PROMPTS_ENV):
         return None
     try:
@@ -207,7 +206,7 @@ def klein_kwarg(family_name: str, pipe: Any, call_params: Any, chunk_kwargs: dic
 
 
 def klein_length_runs(family_name: str, pipe: Any, chunk: list) -> list:
-    """The model reads the padding, so a shared call keeps every picture's single render only at one text length."""
+    """FLUX.2 reads its padding, so only prompts of one text length can share a call."""
     prompts = list(dict.fromkeys(job[0] for job in chunk))
     if family_name != KLEIN_FAMILY or len(prompts) < 2:
         return [chunk]
