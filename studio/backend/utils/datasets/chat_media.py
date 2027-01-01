@@ -80,6 +80,29 @@ def pictures_as_image_parts(chat):
     return [named(turn) for turn in chat] if isinstance(chat, list) else chat
 
 
+def may_rename_parts(rows, column) -> bool:
+    """False: every picture is already {"type": "image", "image": ...}, as the vision collator reads it."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    try:
+        chats = rows.data.column(column)
+        content = pc.struct_field(pc.list_flatten(chats), "content")
+        if chats.null_count or content.null_count:
+            return True
+        parts = pc.list_flatten(content)
+        fields = {field.name: field.type for field in parts.type}
+        if fields.keys() & ({*_KINDS, *_VALUE_KEYS} - {"image"}):
+            return True
+        image = fields["image"]
+        if pa.types.is_struct(image) and {field.name for field in image} - {"bytes", "path"}:
+            return True
+        names = pc.unique(pc.struct_field(parts, "type")).to_pylist()
+        return any(name != "image" and _KINDS.get(name) == "image" for name in names)
+    except Exception:  # noqa: BLE001 - a list, a stream or an unusual column
+        return True
+
+
 def _part_types(chats):
     import pyarrow as pa
     import pyarrow.compute as pc

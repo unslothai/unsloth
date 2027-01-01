@@ -11,7 +11,7 @@ from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
-from .chat_media import part_media, pictures_as_image_parts
+from .chat_media import may_rename_parts, part_media, pictures_as_image_parts
 from .iterable import is_streaming_dataset
 from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
@@ -394,11 +394,13 @@ def name_vision_turns(
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
+    rename_parts = pictures_as_image_parts if own_pictures else None
     if column is None or not (
-        own_pictures or system_column in first or _may_rename_turns(rows, column)
+        system_column in first
+        or _may_rename_turns(rows, column)
+        or (rename_parts and may_rename_parts(rows, column))
     ):
         return rows
-    rename_parts = pictures_as_image_parts if own_pictures else None
 
     def _named(row):
         turns = _rename_turns(row.get(column))
