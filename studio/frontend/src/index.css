@@ -6619,11 +6619,10 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	}
 }
 
-/* Set on a leaf spacer: an inherited value on the scroller restyled the whole thread. */
+/* Universal syntax: WebKit double-applies webview zoom to registered <length> properties. */
 @property --aui-scroll-stabilizer {
-	syntax: "<length>";
+	syntax: "*";
 	inherits: false;
-	initial-value: 0px;
 }
 
 @property --removed-body-scroll-bar-size {
