@@ -101,3 +101,31 @@ def test_sft_loads_its_own_tokenizer_for_a_model_with_empty_rows(loaded_by_unslo
         train_dataset = Dataset.from_list([dict(text = "Hi sun")] * 4),
     )
     assert trainer.processing_class.pad_token_id is not None
+
+
+def test_a_tokenizer_that_raises_for_its_pad_token_is_left_alone():
+    from types import SimpleNamespace
+    from unsloth.models._processor_fields import show_tokenizer_fields
+
+    class MistralCommon:
+        tokenizer = SimpleNamespace(instruct_tokenizer = None)
+
+        @property
+        def pad_token(self):
+            raise TypeError("'set' object is not callable")
+
+    tokenizer = MistralCommon()
+    show_tokenizer_fields(tokenizer)
+    assert vars(tokenizer) == {}
+
+
+def test_prompts_with_and_without_a_bos_are_padded_after_the_trainer_is_built():
+    from unsloth.models._processor_fields import show_tokenizer_fields
+    from unsloth.utils.single_bos import tokenize_prompts
+
+    processor = _bare_processor(_load_plain()[1])
+    prompts = [processor.tokenizer.bos_token + " Hi sun tree", "Hi"]
+    options = dict(return_tensors = "pt", padding = True, padding_side = "left")
+    before = tokenize_prompts(processor, prompts, **options)["input_ids"].tolist()
+    show_tokenizer_fields(processor)
+    assert tokenize_prompts(processor, prompts, **options)["input_ids"].tolist() == before

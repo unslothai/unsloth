@@ -10,5 +10,6 @@ def show_tokenizer_fields(processor):
     """Processors keep these fields on their tokenizer. FastVisionModel copies them out, and the GRPO loss reads them."""
     tokenizer = getattr(processor, "tokenizer", None)
     for name in () if tokenizer is None else _FIELDS:
-        if not hasattr(processor, name) and hasattr(tokenizer, name):
+        # Tokenizer first: reading pad_token raises on a mistral-common one without a pad (Transformers 4).
+        if hasattr(tokenizer, name) and not hasattr(processor, name):
             setattr(processor, name, getattr(tokenizer, name))
