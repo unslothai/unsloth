@@ -53747,7 +53747,10 @@ class LlamaCppBackend:
             or _nemochonk_card16_fit_target_argv(
                 cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
             )
-            or getattr(self, "_spill_cache_12gb", False)
+            or (
+                getattr(self, "_spill_cache_12gb", False)
+                or getattr(self, "_spill_cache_16gb", False)
+            )
             and _nemochonk_card12_fit_target_argv(cmd, _env)
         )
         if nemochonk:
@@ -54140,6 +54143,7 @@ class LlamaCppBackend:
                 or (
                     _nemochonk_card12_fit_target_argv(cmd, env)
                     if getattr(self, "_spill_cache_12gb", False)
+                    or getattr(self, "_spill_cache_16gb", False)
                     else None
                 )
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
@@ -56329,6 +56333,8 @@ class LlamaCppBackend:
                 _win_all_moe_mtp_dropped = False
                 # A 12 GB card takes the expert cache instead of the drafter, at the context it had with it.
                 self._spill_cache_12gb = False
+                # A 16 GB card with other programs on it: the same launch, with the context that fits without the drafter.
+                self._spill_cache_16gb = False
                 _spill_cache_failed = (
                     getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False) or _AS_AUTO_PLAN.no_nemochonk
                 )
@@ -64069,6 +64075,16 @@ class LlamaCppBackend:
                             _gemma_mtp_dropped_for_cache = True
                             _win_all_moe_mtp_dropped = sys.platform == "win32"
                             self._spill_cache_12gb = _gm_card12
+                            self._spill_cache_16gb = (
+                                not _gm_card12
+                                and not _user_named_batch
+                                and 0 < gguf_size <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
+                                and _x86_64_linux()
+                                and not _is_wsl()
+                                and _spill_mtp_cache_default_scope(
+                                    self._architecture, _detected_gpus, total_by_idx
+                                )
+                            )
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
                             _mtp_gpu_bytes_remain = False
@@ -64124,10 +64140,9 @@ class LlamaCppBackend:
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
-                    if (
-                        self._spill_cache_12gb
-                        and (_spill_n_ubatch or 0) > _SPILL_MTP_CACHE_12GB_UBATCH
-                    ):
+                    if (self._spill_cache_12gb or self._spill_cache_16gb) and (
+                        _spill_n_ubatch or 0
+                    ) > _SPILL_MTP_CACHE_12GB_UBATCH:
                         _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     if (
                         n_parallel == 1

@@ -276,6 +276,39 @@ def test_a_launch_with_the_cache_that_does_not_start_gets_its_drafter_back(tmp_p
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_16gb_card_with_other_programs_keeps_a_long_context_without_the_drafter(tmp_path):
+    """With a micro-batch of 2,048 this launch lost three quarters of its context."""
+    # The fixture is UD-Q4_K_XL: count it as the smaller file that was timed.
+    card = {
+        "cuda_card": ("NVIDIA GeForce RTX 4080", "8.9"),
+        "total_mib": 16376,
+        "free_mib": 14200,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+    }
+    profiles = {
+        "timed": {**card, "constants": {"_SPILL_MTP_CACHE_12GB_MAX_BYTES": 2**40}},
+        "larger": card,
+    }
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r128|"
+    (rows,) = H.plan_variants(
+        tmp_path,
+        [([cell + name for name in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles = profiles,
+    )
+    (timed, env), (larger, _) = (
+        (rows[cell + name][2], rows[cell + name][0]["env_added"]) for name in profiles
+    )
+    assert "--moe-cache-mib" in timed and "--model-draft" not in timed
+    assert H.flag(timed, "--ubatch-size") == "1024"
+    assert H.flag(timed, "--fit-target") == "768"
+    assert env["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "304"
+    context, before = (int(H.flag(argv, "-c", "--ctx-size")) for argv in (timed, larger))
+    assert context > 3 * before
+    assert H.flag(larger, "--fit-target") != "768"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
     """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
