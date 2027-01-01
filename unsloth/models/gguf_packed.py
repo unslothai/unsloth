@@ -6,6 +6,7 @@
 import contextlib
 import contextvars
 import functools
+import inspect
 import math
 import os
 import re
@@ -3527,11 +3528,14 @@ def _install_adapter_gguf_record():
     if getattr(save, _ADAPTER_GGUF_RECORD, False):
         return
 
+    signature = inspect.signature(save)
+
     @functools.wraps(save)
     def save_pretrained(self, save_directory, *args, **kwargs):
         out = save(self, save_directory, *args, **kwargs)
-        if kwargs.get("is_main_process", True):
-            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        given = signature.bind_partial(self, save_directory, *args, **kwargs).arguments
+        if given.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, given.get("selected_adapters"))
         return out
 
     setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
@@ -8181,6 +8185,7 @@ def _release_tensors(name, value, model_type):
     if model_type == "glm5_next_text":
         name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
         name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        name = name.replace(".indexer.selector.", ".indexer.")
         if name.endswith(".self_attn.conv1d.weight"):
             prefix = name[: -len("conv1d.weight")]
             return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]

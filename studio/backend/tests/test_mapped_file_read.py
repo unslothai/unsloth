@@ -122,6 +122,9 @@ def test_a_file_that_was_replaced_is_not_read(mapped, ring):
     assert reader.read_bytes == 0 and _same(out, want)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason = "macOS keeps a private mapping as it was when it was made"
+)
 def test_a_file_rewritten_in_place_reads_as_its_mapping_does(mapped, ring):
     path, tensors, _ = mapped
     old = [t.clone() for t in tensors]

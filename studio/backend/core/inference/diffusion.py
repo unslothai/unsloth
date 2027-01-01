@@ -17396,17 +17396,13 @@ class DiffusionBackend:
                     if max_off_for_lora:
                         # A compiled transformer takes no adapters afterwards; default compiles the dequant only.
                         effective_speed = SPEED_DEFAULT
-                    _note_multigpu_default_request(
-                        pipe,
-                        fam,
-                        *_family_default_ids(fam),
-                        gguf_filename,
-                        content_variant_hint(repo_id, gguf_filename),
-                        repo_id,
-                        base,
+                    # Without `pipe`: a second reference would keep a cancelled load in memory.
+                    request_ids = (
+                        *_recipe_ids(repo_id, gguf_filename, base, fam),
                         fam.name if loaded is None else None,
-                        family = fam.name,
-                        loaded = loaded,
+                    )
+                    _note_multigpu_default_request(
+                        pipe, fam, *request_ids, family = fam.name, loaded = loaded
                     )
                     split_refine = _SplitPreviewRefine()
                     split_speed = effective_speed if effective_speed != SPEED_OFF else SPEED_DEFAULT
@@ -17868,9 +17864,14 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
-                    if kind not in ("single_file", "gguf") or not apply_file_recipe(
+                    if kind in ("single_file", "gguf") and apply_file_recipe(
                         pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
                     ):
+                        # A base file beside distilled companions has guidance again: two cards can share its steps.
+                        _note_multigpu_default_request(
+                            pipe, fam, *request_ids, family = fam.name, loaded = loaded
+                        )
+                    else:
                         apply_few_step_grid(
                             pipe,
                             fam,
