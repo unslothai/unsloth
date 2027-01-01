@@ -1953,10 +1953,10 @@ def decode_b64_image_sized(
         raise ValueError(f"Invalid base64 image data: {exc}") from exc
     try:
         img = Image.open(io.BytesIO(blob))
-        refuse_postscript(img)
         # Reject from the header before img.load() so a huge-dimension file cannot spike memory
         w, h = img.size
         refuse_oversized_image(w, h, max_side, max_pixels)
+        refuse_postscript(img)
         img.load()
         # Must stay below the size guard: the transpose reads the pixels.
         img = exif_upright(img)
