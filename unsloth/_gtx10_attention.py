@@ -89,7 +89,8 @@ def _mask_as(mask: Any, dtype: Any) -> Any:
         return mask
     cast = mask.to(dtype)
     if dtype == torch.float16:
-        cast.masked_fill_(cast.isneginf() & ~mask.isneginf(), torch.finfo(dtype).min)
+        # In place, as the card is full here.
+        cast.clamp_(min = torch.finfo(dtype).min).masked_fill_(mask == -torch.inf, -torch.inf)
     return cast
 
 
@@ -109,8 +110,9 @@ class _Float32Attention(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, attend, parts, dim, mask, query, key, value):
-        # Saved, the mask cannot be changed in place unnoticed: the backward would follow another mask.
-        ctx.save_for_backward(query, key, value, mask)
+        # Saved, the mask cannot be changed in place unnoticed. Autograd refuses one made in inference mode.
+        ctx.unsaved = mask if mask is not None and mask.is_inference() else None
+        ctx.save_for_backward(query, key, value, mask if ctx.unsaved is None else None)
         ctx.attend, ctx.parts, ctx.dim = attend, parts, dim
         return _forward(attend, parts, dim, mask, query, key, value)
 
@@ -118,6 +120,7 @@ class _Float32Attention(torch.autograd.Function):
     @torch.autograd.function.once_differentiable
     def backward(ctx, grad):
         *inputs, mask = ctx.saved_tensors
+        mask = ctx.unsaved if mask is None else mask
         few, many = ctx.parts, ctx.parts
         if few != [slice(None)]:
             many = _parts(

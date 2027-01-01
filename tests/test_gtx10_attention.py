@@ -271,6 +271,16 @@ def test_a_mask_changed_before_the_backward_is_not_followed(monkeypatch, on_a_gt
         out.float().sum().backward()
 
 
+def test_a_mask_made_in_inference_mode_still_trains(on_a_gtx10):
+    qkv, ref = _qkv(grad = True), _qkv(grad = True)
+    with torch.inference_mode():
+        mask = torch.ones(20, 28, dtype = torch.bool).tril()
+    for function, tensors in ((G.wrap(STOCK), qkv), (STOCK, ref)):
+        function(*tensors, attn_mask = mask).float().sum().backward()
+    for a, b in zip(qkv, ref):
+        assert torch.allclose(a.grad.float(), b.grad.float(), atol = 4e-2)
+
+
 def test_a_cross_attention_stays_within_the_slice(monkeypatch, on_a_gtx10):
     q, k, v = (
         torch.empty(1, 24, n, 128, dtype = torch.float16, device = "meta") for n in (32768, 128, 128)
@@ -486,6 +496,31 @@ def test_a_full_gtx16_keeps_the_finite_values_of_a_float32_mask(monkeypatch, on_
     got = G.wrap(stock)(q, q, v, attn_mask = mask)
     assert seen == [torch.float32, torch.float16]
     assert torch.allclose(got.float(), STOCK(q.float(), q.float(), v.float(), mask), atol = 4e-3)
+
+
+def test_a_mask_in_float16_takes_one_bool_beside_it():
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            made.append((out.untyped_storage()._cdata, out.dtype))
+            return out
+
+    inf = float("inf")
+    mask = torch.tensor([0.0, 5.0, -1e9, -inf]).expand(2, 1, 3, 4)
+    with Watch():
+        cast = G._mask_as(mask, torch.float16)
+    assert cast[1, 0, 2].tolist() == [0.0, 5.0, torch.finfo(torch.float16).min, -inf]
+    assert sorted(str(dtype) for _, dtype in set(made)) == ["torch.bool", "torch.float16"]
 
 
 def test_a_full_gtx16_gets_every_block_back_before_float16(monkeypatch, on_a_full_gtx16):
