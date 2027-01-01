@@ -272,20 +272,22 @@ def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) ->
     def moved(time: float, part: int) -> float:
         return time + parts[part][0] / rate - begins[part]
 
-    crossed = False
+    words, lines = result.get("words"), result.get("segments")
+    # Lines made from words are made again: the end of a short last word does not look late.
+    regroup = bool(words and lines) and lines == stt_details.group_words(words)
     for key in ("segments", "words", "speaker_turns"):
         for span in result.get(key) or ():
             # Models are a few frames early or late, so half of the added second goes to each side.
             first = part_of(span["start"] + 0.5)
             last = first if key == "words" else max(first, part_of(span["end"] - 0.5))
-            crossed |= key == "segments" and last > first
+            regroup |= key == "segments" and last > first
             start = max(moved(span["start"], first), parts[first][0] / rate)
             end, stop = moved(span["end"], last), parts[last][1] / rate
             # Parakeet lets a word last until the next one, here across the silence.
             end = max(start, min(end, stop) if start < stop else end)
             span["start"], span["end"] = round(start, 3), round(end, 3)
-    if crossed and result.get("words"):
-        result["segments"] = stt_details.group_words(result["words"])
+    if regroup and words:
+        result["segments"] = stt_details.group_words(words)
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:

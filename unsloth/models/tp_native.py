@@ -8682,6 +8682,51 @@ def _block_fp8_quantization(config):
     return False
 
 
+_LISTED_EXPERT = re.compile(r"(.*\.experts)\.\d+\.")
+
+
+def _whole_load_bytes(name, kwargs):
+    """(bytes the weights load with, more bytes while transformers 5 stacks one layer's separately stored experts)"""
+    import collections
+    import os
+
+    from ..import_fixes import _is_transformers_5
+
+    index = _checkpoint_index(name, kwargs)
+    paths = set(index.values())
+    total = sum(os.path.getsize(p) for p in paths)
+    wide = kwargs.get("dtype", kwargs.get("torch_dtype")) in (torch.float32, "float32")
+    listed = any(".experts.0." in key for key in index) and _is_transformers_5()
+    if not wide and not listed:
+        return total, 0
+    from safetensors import safe_open
+
+    grown, layers, packed = 0, collections.Counter(), False
+    try:
+        for path in paths:
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                for key in f.keys():
+                    piece = f.get_slice(key)
+                    stored = str(piece.get_dtype()).upper()
+                    packed |= stored.startswith(("U8", "I8", "F8", "F4"))
+                    half = stored in ("F16", "BF16")
+                    if not half and not (wide and stored == "F32"):
+                        continue
+                    nbytes = math.prod(piece.get_shape()) * (4 if wide else 2)
+                    if wide and half:
+                        grown += nbytes // 2
+                    expert = _LISTED_EXPERT.match(key) if listed else None
+                    if expert:
+                        layers[expert[1]] += nbytes
+    except Exception:
+        return total, 0
+    return total + grown, 0 if packed else max(layers.values(), default = 0)
+
+
+def _checkpoint_load_bytes(name, kwargs):
+    return _whole_load_bytes(name, kwargs)[0]
+
+
 def _whole_load_exceeds_device(
     name,
     kwargs,
@@ -8690,17 +8735,16 @@ def _whole_load_exceeds_device(
     nbytes = None,
 ):
     """Collective over `mesh`: every rank must call it, and all get the same answer."""
-    import os
-
     if device.type not in _ACCELERATOR_TYPES:
         return False
+    merge = 0
     if nbytes is None:
         try:
-            nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+            nbytes, merge = _whole_load_bytes(name, kwargs)
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
-    flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
+    flag = torch.tensor([int(nbytes > 0.9 * free or nbytes + merge > free)], device = device)
     import torch.distributed as dist
 
     dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = mesh.get_group())
