@@ -25044,6 +25044,14 @@ def _prompt_free_floor_argv(
         env.get(k) == "1" and k not in os.environ for k in _QWEN4_SPILL_READERS
     ):
         rows = (*rows, _QWEN4_SPILL_ROOM)
+
+    def _other_sm(row: _PromptFreeFloor) -> bool:
+        return row.name == _FLASHNEXT_QUANT and sm is not None and sm() not in row.cuda_sms
+
+    if (
+        switch == "on"
+    ):  # also for cards without a row of their own, which the card's own row goes before
+        rows = sorted(rows, key = _other_sm)
     for row in rows:
         if (
             row.fit_target
@@ -25057,7 +25065,7 @@ def _prompt_free_floor_argv(
             and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
             # Only these rows have another target per card generation.
-            and (row.name != _FLASHNEXT_QUANT or sm is None or sm() in row.cuda_sms)
+            and (switch == "on" or not _other_sm(row))
         ):
             out = list(cmd)
             flags = ("--fit-target", "-fitt")

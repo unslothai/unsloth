@@ -7617,6 +7617,15 @@ def test_a_pool_set_by_hand_keeps_the_flashnext_fit_target(tmp_path, linux, monk
     assert _flashnext_lends(tmp_path, monkeypatch, env = env, **card) == (env, card["target"])
 
 
+@pytest.mark.parametrize("sm, target", [(75, "864"), (86, "928"), (89, "864")])
+def test_the_flashnext_room_turned_on_by_hand_reaches_every_24_gb_card(
+    tmp_path, linux, monkeypatch, sm, target
+):
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "on")
+    env, got = _flashnext_lends(tmp_path, monkeypatch, sm = sm)
+    assert (env[POOL], got) == ("288", target)
+
+
 @pytest.mark.parametrize("name", [*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_SHARED_ONE_PASS])
 @pytest.mark.parametrize("value", ["same", "0"])
 @pytest.mark.parametrize("card", [{"sm": 86}, {**RTX5080, "sm": 89}])
