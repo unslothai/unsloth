@@ -17,6 +17,7 @@ import { ASK_USER_TOOL_NAME, askUserSkipped } from "../utils/ask-user";
 import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
+import { ThreadAutosaveHandle } from "./thread-autosave-handle";
 
 import { attachedMediaUnavailableReason } from "../lib/attached-media-gate";
 import { readGenerationProgress } from "../lib/generation-progress";
@@ -645,6 +646,7 @@ import {
   chatGenerationStopPlan,
   isLegacyFallbackChatGenerationAdmissionError,
   isRequestNotStoredError,
+  isUserMessageNotPersistedError,
   type ChatGenerationRun,
   type ChatGenerationStatus,
   createChatGenerationRunUntilAbort,
@@ -870,20 +872,7 @@ function isServerSideBuiltinToolPart(
   return hasNativePart;
 }
 
-const FIRST_THREAD_SAVE_TIMEOUT_MS = 250;
 const rollingContextNoticeThreads = new Set<string>();
-
-type SaveRunningReply = (threadId: string) => Promise<void> | undefined;
-
-type ThreadAutosaveHandle = {
-  registerFirstSave(threadId: string, promise: Promise<void>): Promise<void>;
-  awaitFirstSave(threadId: string | undefined): Promise<void>;
-  registerReplySave(save: SaveRunningReply): () => void;
-  saveReply(threadId: string | undefined): Promise<void>;
-};
-
-const pendingFirstThreadSaves = new Map<string, Promise<void>>();
-const replySavers = new Set<SaveRunningReply>();
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1049,47 +1038,7 @@ function resolveSystemPromptVariables(
   );
 }
 
-export const ThreadAutosaveHandle: ThreadAutosaveHandle = {
-  registerFirstSave(threadId, promise) {
-    const trackedPromise = promise.catch(() => {});
-    const cleanupPromise = trackedPromise.finally(() => {
-      if (pendingFirstThreadSaves.get(threadId) === cleanupPromise) {
-        pendingFirstThreadSaves.delete(threadId);
-      }
-    });
-    pendingFirstThreadSaves.set(threadId, cleanupPromise);
-    return cleanupPromise;
-  },
-
-  async awaitFirstSave(threadId) {
-    if (!threadId) {
-      return;
-    }
-    const pending = pendingFirstThreadSaves.get(threadId);
-    if (!pending) {
-      return;
-    }
-    await Promise.race([pending, wait(FIRST_THREAD_SAVE_TIMEOUT_MS)]);
-  },
-
-  registerReplySave(save) {
-    replySavers.add(save);
-    return () => {
-      replySavers.delete(save);
-    };
-  },
-
-  async saveReply(threadId) {
-    if (!threadId) {
-      return;
-    }
-    await Promise.all([...replySavers].map((save) => save(threadId)));
-  },
-};
-
-export function useThreadAutosaveHandle(): ThreadAutosaveHandle {
-  return ThreadAutosaveHandle;
-}
+export { ThreadAutosaveHandle, useThreadAutosaveHandle } from "./thread-autosave-handle";
 
 /** Match errors meaning the KV cache filled: llama-server's "exceeds the available context
  *  size" and _friendly_error's "Message too long". Substrings, since both have drifted. */
@@ -8457,7 +8406,11 @@ export function createOpenAIStreamAdapter(
               : (runtime.loadedCustomContextLength ??
                 runtime.loadedContextLength ??
                 (params.maxSeqLength || null));
-            await ThreadAutosaveHandle.awaitFirstSave(resolvedThreadId);
+            // Wait for in-flight autosaves (including the one carrying this
+            // user message) before creating the run: create_run rejects a
+            // run whose userMessageId is not yet persisted, and the UI would
+            // otherwise silently fall back to the non-durable legacy stream.
+            await ThreadAutosaveHandle.awaitPendingSaves(resolvedThreadId);
             const browserTurn = turnRequiresLegacyStream(requestPayload);
             if (resolvedThreadId && browserTurn) noteBrowserToolsOffered(resolvedThreadId);
             if (generationDecision === "pending") {
@@ -8507,6 +8460,13 @@ export function createOpenAIStreamAdapter(
                     }
                     if (isRequestNotStoredError(error)) {
                       noteRequestNotStored(resolvedThreadId!, requestPayload);
+                    }
+                    if (isUserMessageNotPersistedError(error)) {
+                      // The user message never persisted in time; say so
+                      // instead of silently dropping durability.
+                      toast.warning(
+                        translate("settings.chat.notSavedStreaming"),
+                      );
                     }
                     generationDecision = "legacy";
                     // Release now: a lingering claim would let the cap fire on a checkpoint-only stream.

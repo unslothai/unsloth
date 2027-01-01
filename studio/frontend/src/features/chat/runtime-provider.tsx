@@ -4840,6 +4840,9 @@ function ThreadBackendAutosave({
         })
         .catch(reportAutosaveError);
       saveChainRef.current = queued;
+      // Track every queued save, not just the first: durable-run creation
+      // waits on in-flight saves so the user message is persisted first.
+      ThreadAutosaveHandle.registerSave(threadId, queued);
       return queued;
     },
     [reportAutosaveError, saveThread],
@@ -4857,7 +4860,7 @@ function ThreadBackendAutosave({
           pendingFirstSavesRef.current.delete(threadId);
         });
       pendingFirstSavesRef.current.set(threadId, promise);
-      ThreadAutosaveHandle.registerFirstSave(threadId, promise);
+      ThreadAutosaveHandle.registerSave(threadId, promise);
     },
     [reportAutosaveError, saveThread],
   );
