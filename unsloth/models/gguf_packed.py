@@ -136,13 +136,18 @@ def _resolve_ops(eager = False):
         # Off CUDA the zoo decode is an opaque custom op that torch.compile cannot fuse, so auto uses the reference.
         return (forced or packed.is_cuda) and (zoo_types is None or int(ggml_type) in zoo_types)
 
+    def _zoo_decodes(ggml_type, packed):
+        if eager and not forced and _ON_ROCM and packed.is_cuda:
+            return _zoo_unpacks_with_triton(packed.device) and _zoo_has(ggml_type, packed)
+        return _zoo_has(ggml_type, packed)
+
     def dequantize(
         packed,
         ggml_type,
         shape,
         dtype = torch.float32,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.dequantize_gguf(packed, ggml_type, tuple(shape), dtype)
         return _ref.dequantize_gguf(packed, ggml_type, shape, dtype)
 
@@ -153,7 +158,7 @@ def _resolve_ops(eager = False):
         shape,
         bias = None,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             # The zoo's dequantize + F.linear path rejects a bias whose dtype differs from x.
             if bias is not None and bias.dtype != x.dtype:
                 bias = bias.to(x.dtype)
@@ -161,7 +166,7 @@ def _resolve_ops(eager = False):
         return _reference_linear(x, packed, ggml_type, shape, bias)
 
     def linear_backward_input(grad_output, packed, ggml_type, shape):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.gguf_linear_backward_input(
                 grad_output, packed, ggml_type, tuple(shape)
             )
