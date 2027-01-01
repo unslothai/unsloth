@@ -114,7 +114,8 @@ def stt_auto_yields_gpu(
     *paths: Any,
     on_card: bool = False,
 ) -> bool:
-    """Call once the previous voice model is gone, or its memory counts as taken. on_card: pinned to a card, not the iGPU."""
+    """Call it once the previous voice model is gone, or its memory counts as taken. on_card: the engine was
+    pinned to a card instead of the integrated GPU."""
     if sys.platform == "darwin" or (
         (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
     ):
