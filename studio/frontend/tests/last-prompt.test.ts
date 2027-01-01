@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import * as accounts from "../src/lib/account-transition.ts";
 import {
   BROWSER_ACCOUNT_KEY,
   transitionBrowserAccount,
@@ -110,6 +111,7 @@ function openPage(start: Record<string, string>) {
   const leaving = new Set<() => void>();
   let writes = 0;
   const window = {
+    localStorage,
     setTimeout: (run: () => void, ms: number) => {
       assert.equal(ms, 400);
       timers.set(timers.size + 1, run);
@@ -126,6 +128,7 @@ function openPage(start: Record<string, string>) {
     new URL("../src/hooks/use-kept-prompts.ts", import.meta.url),
     {
       react,
+      "@/lib/account-transition": accounts,
       "@/lib/last-prompt": {
         saveLastPrompt: (key: string, text: string) => {
           writes++;
@@ -155,14 +158,15 @@ function openPage(start: Record<string, string>) {
     hide: () => {
       for (const run of leaving) run();
     },
+    close: page.close,
     writes: () => writes,
   };
 }
 
-function withPageStorage(run: () => Promise<void>) {
+function withPageStorage(run: () => Promise<void>, storage: unknown = memoryStorage()) {
   return async () => {
     const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    Object.defineProperty(globalThis, "localStorage", { value: memoryStorage(), configurable: true });
+    Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
     try {
       await run();
     } finally {
@@ -216,3 +220,17 @@ test("text that Ideas is writing is kept only when it is finished", withPageStor
   page.after();
   assert.equal(draft("create"), "A house at dusk");
 }));
+
+test("text typed just before another account signs in is not written back", async () => {
+  for (const leave of ["after", "hide", "close"] as const) {
+    const { browser, localStorage } = accountBrowser("alice");
+    await withPageStorage(async () => {
+      const page = openPage({ create: "" });
+      await page.shown();
+      await page.show({ create: "alice's words" });
+      await transitionBrowserAccount("bob", "/images", () => {}, browser);
+      page[leave]();
+      assert.equal(draft("create"), "never saved", leave);
+    }, localStorage)();
+  }
+});
