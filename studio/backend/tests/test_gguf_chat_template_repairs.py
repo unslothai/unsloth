@@ -96,13 +96,17 @@ def test_mistral_v3_keeps_the_system_message_after_a_tool_result():
         assert _render(repaired, prompt) == _render(MISTRAL_V3, prompt)
 
 
-def test_our_qwen36_copies_write_json_in_tool_calls():
-    writes = "{{%- if preserve_thinking %}}{{%- endif %}}\n{}".format
-    wrong = writes(template_repairs._QWEN36_PYTHON_ARGUMENT)
-    assert _launched_with(wrong) == writes(template_repairs._QWEN36_JSON_ARGUMENT)
-    # Qwen3.5 and Ornith write True on purpose.
-    assert _launched_with(wrong.replace("preserve_thinking", "other")) is None
-    assert _launched_with(wrong.replace("  ", "")) is None
+def test_our_qwen36_copies_write_json_in_tool_calls(monkeypatch):
+    import hashlib
+
+    wrong = f"{{%- set args_value = {template_repairs._QWEN36_PYTHON_ARGUMENT} %}}"
+    assert _launched_with(wrong) is None
+    template_repairs.repaired_prompt_template.cache_clear()
+    ours = hashlib.sha256(wrong.encode()).hexdigest()
+    monkeypatch.setattr(template_repairs, "_QWEN36_SHA256", ours)
+    assert template_repairs._QWEN36_JSON_ARGUMENT in _launched_with(wrong)
+    # Any other text, as in Qwen3.5 and Ornith, writes True on purpose.
+    assert _launched_with(wrong + " ") is None
 
 
 def test_other_templates_are_not_touched():

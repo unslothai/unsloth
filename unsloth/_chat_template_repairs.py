@@ -4,6 +4,7 @@
 """Repairs for chat templates that lose text silently. Keep it import-free: Studio loads it by path."""
 
 import functools
+import hashlib
 import os
 import re
 
@@ -35,25 +36,25 @@ _PHI4_TESTS_FIRST_ROLE = (
 )
 # LLaVA 1.6 Mistral: a mistyped `</s>`.
 _LLAVA_MISTYPED_END = "+ '<\\s> '}}"
-# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. Two models write True
-# on purpose: Qwen3.5 (no `preserve_thinking`) and Ornith 1.0 (our copy has no indentation).
+# Our first Qwen3.6 copies write True and None in a tool call, where Qwen writes true and null. Recognised by their exact
+# text: Qwen3.5, Qwen3-Coder, Nemotron 3, MiMo and Ornith write True on purpose, Ornith in nearly the same template.
+_QWEN36_SHA256 = "55d4931433fe502b794226ee7f4d206a6bdd436ac9f80eb7d8ebb4c639f9ea0c"
 _QWEN36_PYTHON_ARGUMENT = (
-    " " * 24 + "{%- set args_value = args_value | tojson | safe if args_value is mapping or "
-    "(args_value is sequence and args_value is not string) else args_value | string %}"
+    "args_value | tojson | safe if args_value is mapping or "
+    "(args_value is sequence and args_value is not string) else args_value | string"
 )
 _QWEN36_JSON_ARGUMENT = (
-    " " * 24 + "{%- set args_value = args_value | string if args_value is string "
-    "else args_value | tojson | safe %}"
+    "args_value | string if args_value is string else args_value | tojson | safe"
 )
 
 
 @functools.lru_cache(maxsize = 64)
 def repaired_prompt_template(template):
     """Only the repairs a chat needs."""
+    if hashlib.sha256(template.encode("utf-8", "replace")).hexdigest() == _QWEN36_SHA256:
+        return template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
     template = _mistral_system_in_last_user_turn(template)
     template = template.replace(_LLAVA_MISTYPED_END, "+ '</s> '}}")
-    if "preserve_thinking" in template:
-        template = template.replace(_QWEN36_PYTHON_ARGUMENT, _QWEN36_JSON_ARGUMENT)
     return template.replace(
         _PHI4_TESTS_FIRST_ROLE,
         _PHI4_TESTS_FIRST_ROLE.replace("{% if messages", "{% if loop.first and messages"),

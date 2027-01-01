@@ -14,6 +14,7 @@ PINNED = {
     "glm wrong": ("zai-org/GLM-5.3-Flash", "c5b82b63e37b10546e7ac2eae571fd8d099ae898"),
     "glm right": ("zai-org/GLM-5.3-Flash", "46a050bec13002ad29ee795c16e61cf4fa3c4a9c"),
     "qwen wrong": ("unsloth/Qwen3.6-27B", "c7d3d676ae77b6ae969f875aec68ed2daad7118c"),
+    "qwen3.5": ("unsloth/Qwen3.5-27B", "68443620da0c3847c1ba5042b5dcf1e78c42bfba"),
     "qwen right": ("Qwen/Qwen3.6-27B", "8f33b98937c6031bb49e713dee3e8e185aafd26f"),
 }
 PICTURE, TEXT = {"type": "image"}, {"type": "text", "text": "Q"}
@@ -123,11 +124,14 @@ def test_qwen36_tool_calls_write_json():
 
 
 def test_qwen35_and_ornith_write_python_values_as_trained():
-    template = _template("qwen wrong")
-    qwen35 = template.replace("preserve_thinking", "other")
-    assert repaired_model_template(qwen35, "unsloth/Qwen3.5-27B") == qwen35
-    ornith = "\n".join(line.strip() for line in template.splitlines())
-    assert repaired_model_template(ornith, "unsloth/Ornith-1.0-9B") == ornith
+    # Our Ornith files hold our Qwen3.6 template without its indentation.
+    ornith = "\n".join(line.strip() for line in _template("qwen wrong").splitlines())
+    for template, name in (
+        (_template("qwen3.5"), "unsloth/Qwen3.5-27B"),
+        (ornith, "unsloth/Ornith-1.0-9B"),
+    ):
+        assert repaired_model_template(template, name) == template
+        assert "<parameter=a>\nTrue\n" in _render(template, CALLS, TOOLS)
 
 
 def test_a_processor_is_repaired_by_the_name_of_its_tokenizer():
