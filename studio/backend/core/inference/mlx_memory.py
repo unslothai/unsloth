@@ -1020,8 +1020,45 @@ def _solved(near: list, far: list, lengths: tuple, quantized: bool) -> list:
     ]
 
 
+def _capture_window(drafter, target) -> Optional[int]:
+    """Prompt rows of the captured layers a chat's prefill keeps for the drafter; None for all, or if unknown."""
+    rows = getattr(drafter, "context_rows", None)
+    if not rows:
+        return None
+    try:
+        import importlib
+        from types import SimpleNamespace
+
+        import mlx.core as mx
+
+        from core.inference.mlx_speculative import _draft
+        from unsloth_zoo.mlx.inference import layer_tap_requests
+
+        # Asked of the prefill itself, as some unsloth_zoo releases crop only batched prompts.
+        draft = _draft(drafter, False, None)
+        draft.prepare([0], None)
+        ar = importlib.import_module("mlx_vlm.generate.ar")
+        with layer_tap_requests():
+            prefill = ar.SpeculativePrefill(draft.draft_kind, draft)
+            # Some targets prefill a drafted prompt in one pass, which crops nothing.
+            if not ar._chunked_prefill_enabled(
+                target,
+                draft_model = draft,
+                draft_kind = draft.draft_kind,
+                prefill_kwargs = prefill.kwargs,
+            ):
+                return None
+            layers = len(drafter.capture["capture_layer_ids"])
+            prefill.append(SimpleNamespace(hidden_states = [mx.zeros((1, 2 * rows, 1))] * layers))
+            kept = sum(chunk[0].shape[1] for chunk in prefill.chunks)
+    except Exception as exc:
+        logger.debug("MLX estimate prices a drafter's capture of the whole prompt: %s", exc)
+        return None
+    return kept if 0 < kept < 2 * rows else None
+
+
 def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
-    """Returns (weight bytes, cache plan, capture bytes per prompt token)."""
+    """Returns (weight bytes, cache plan, (capture bytes per prompt row, rows kept or None for all))."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter, probe_drafter
 
     path, builtin, *fast_verify = drafter
@@ -1039,15 +1076,16 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
         if built is None:
             raise ValueError("no MTP splitter knows this checkpoint")
         near, far = [_entries(probe_drafter(target, built, length)) for length in _DRAFTER_PROBE]
+        window = _capture_window(built, target)
     if len(near) != len(far):
         raise ValueError("drafter cache probe returned no comparable entries")
-    # A dflash or eagle3 prefill keeps every chunk's captured layers, then a concatenated copy.
+    # A dflash or eagle3 prefill keeps the captured layers of its chunks, then a concatenated copy.
     captured = len(getattr(built, "capture", {}).get("capture_layer_ids", ()))
     hidden = _config_width((config.get("text_config") or config).get("hidden_size"))
     return (
         built.weight_bytes,
         _solved(near, far, _DRAFTER_PROBE, False),
-        2 * captured * hidden * dtype.size,
+        (2 * captured * hidden * dtype.size, window),
     )
 
 
@@ -1596,7 +1634,7 @@ class _MlxSizing:
     kv_group_size: int
     drafter_weights: int = 0
     drafter_plan: tuple = ()
-    capture_per_token: int = 0
+    capture: tuple = (0, None)
     offload: tuple = (None, None)
 
 
@@ -1728,7 +1766,7 @@ def _sized(
         )
         return None
     try:
-        drafted = (0, (), 0) if drafter is None else _drafter_sizing(config, dtype, drafter)
+        drafted = (0, (), (0, None)) if drafter is None else _drafter_sizing(config, dtype, drafter)
     except Exception as exc:
         # The load itself sized; log why the drafter is unpriced, since auto otherwise gives no reason.
         logger.warning(
@@ -1751,7 +1789,7 @@ def _sized(
         kv_group_size = loaded_group,
         drafter_weights = drafted[0],
         drafter_plan = tuple(drafted[1]),
-        capture_per_token = drafted[2],
+        capture = drafted[2],
         offload = offload,
     )
 
@@ -1776,7 +1814,9 @@ def _priced_at(sizing: _MlxSizing, n_ctx: int) -> Optional[MlxMemoryBreakdown]:
     except Exception as exc:
         logger.debug("MLX estimate could not price %s tokens: %s", n_ctx, exc)
         return None
-    capture = sizing.capture_per_token * context
+    row_bytes, window = sizing.capture
+    # The oldest kept rows are a view that holds their whole chunk.
+    capture = row_bytes * (context if window is None else min(context, window + chunk))
     total = sizing.weights + sizing.drafter_weights + kv + drafter_kv + compute + capture
     return MlxMemoryBreakdown(
         weights_bytes = sizing.weights + sizing.drafter_weights,

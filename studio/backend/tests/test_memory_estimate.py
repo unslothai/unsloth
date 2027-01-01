@@ -6677,6 +6677,58 @@ def test_a_companion_drafter_adds_its_stored_weights_and_a_cache_to_the_load(mon
 
 @_NEEDS_MLX
 @pytest.mark.parametrize(
+    "rows, crops, chunks, kept",
+    [(7, True, True, 7), (7, False, True, None), (7, True, False, None), (None, True, True, None)],
+)
+def test_a_drafters_capture_window_is_what_the_prefill_keeps(
+    monkeypatch, rows, crops, chunks, kept
+):
+    from core.inference import mlx_speculative
+
+    class Prefill:
+        kwargs = {"capture_layer_ids": [1, 5]}
+
+        def __init__(self, _kind, draft):
+            assert draft.prepared  # a prefill crops only for a draft that has its request
+            self.chunks = []
+
+        def append(self, output):
+            self.chunks.append([h[:, -7:] if crops else h for h in output.hidden_states])
+
+    def prepare(*_):
+        draft.prepared = True
+
+    def chunked(model, *, draft_model, draft_kind, prefill_kwargs):
+        asked = (model, draft_model, draft_kind, prefill_kwargs)
+        return chunks and asked == ("target", draft, "dflash", Prefill.kwargs)
+
+    draft = SimpleNamespace(draft_kind = "dflash", prepared = False, prepare = prepare)
+    monkeypatch.setattr(mlx_speculative, "_draft", lambda *_: draft)
+    runtime = SimpleNamespace(SpeculativePrefill = Prefill, _chunked_prefill_enabled = chunked)
+    monkeypatch.setitem(sys.modules, "mlx_vlm.generate.ar", runtime)
+    drafter = SimpleNamespace(context_rows = rows, capture = Prefill.kwargs)
+    assert mm._capture_window(drafter, "target") == kept
+
+
+@_NEEDS_MLX
+def test_a_windowed_capture_stops_growing_with_the_context():
+    sizing = mm._size_load(_local_snapshot("unsloth/Qwen3-4B-Thinking-2507"), None, None, True)
+
+    def capture(window, n_ctx):
+        priced = mm._priced_at(replace(sizing, capture = (1000, window)), n_ctx)
+        return priced.compute_bytes - mm._priced_at(sizing, n_ctx).compute_bytes
+
+    chunk = sizing.chunk
+    assert [capture(2047, n) for n in (1024, 8192, 65_536)] == [
+        1024 * 1000,
+        (2047 + chunk) * 1000,
+        (2047 + chunk) * 1000,
+    ]
+    assert capture(None, 65_536) == 65_536 * 1000
+
+
+@_NEEDS_MLX
+@pytest.mark.parametrize(
     "repo, kv_bits, whole_prompt",
     [
         ("unsloth/Qwen3-4B-Thinking-2507", 4, False),
