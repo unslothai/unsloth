@@ -105,6 +105,8 @@ const holdsBlocks = (node: PasteNode): boolean =>
 const raisedDigits = (digits: string) =>
   digits.replace(/./g, (c) => "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"["0123456789+-−".indexOf(c)]);
 
+const LINK = /\[([^[\]]*)\]\((?:https?|mailto):[^()\s]*\)/gi;
+
 function inlineParts(parts: PasteNode[], ctx: Ctx): string {
   const values: string[] = [];
   let before = "";
@@ -123,7 +125,7 @@ function inlineParts(parts: PasteNode[], ctx: Ctx): string {
       values[i] = raisedDigits(value);
       if (ctx.math) ctx.math.converted = true;
     }
-    before = (before + value.slice(-SUPERSCRIPT_BASE_CHARS).replace(PRIVATE, "")).slice(-SUPERSCRIPT_BASE_CHARS);
+    before = (before + value.replace(LINK, "$1").slice(-SUPERSCRIPT_BASE_CHARS).replace(PRIVATE, "")).slice(-SUPERSCRIPT_BASE_CHARS);
   }
   return values.join("");
 }

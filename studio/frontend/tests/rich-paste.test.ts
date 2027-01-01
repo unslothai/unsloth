@@ -85,6 +85,9 @@ test("ordinary HTML superscripts stay raised without assuming a note is an expon
   assert.equal(pasted("$5<sup>99</sup>", "$599", "$", el("span", "5"), el("sup", "99")), null);
   for (const wrapped of [["$", el("span", "5", el("sup", "99"))], [el("span", "$"), el("b", el("span", "5", el("sup", "99")))]])
     assert.doesNotMatch(htmlNodeToMarkdown(el("p", ...wrapped)), /⁹/);
+  const href = `https://shop.test/${"item".repeat(40)}`;
+  assert.equal(htmlNodeToMarkdown(el("p", "$", el("b", el("a", { href }, "5")), el("sup", "99"))), `$**[5](${href})**99`);
+  assert.equal(htmlNodeToMarkdown(el("p", el("a", { href }, "km"), el("sup", "2"))), `[km](${href})²`);
   assert.equal(htmlNodeToMarkdown(el("div", "Costs $5", el("p", "10", el("sup", "24")))), "Costs $5\n\n10²⁴");
   assert.equal(pasted("Note<sup class='reference'>3</sup>", "Note3",
     "Note", el("sup", { class: "reference" }, "3")), null);
