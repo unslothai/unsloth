@@ -329,6 +329,15 @@ def test_a_typed_size_for_saved_chats_keeps_todays_plan(tmp_path, monkeypatch, t
     assert (guard._ctx_values(cmd)[-1], size) == (("8192", "256") if longer else ("2048", "8192"))
 
 
+@pytest.mark.parametrize("planned, by_ram, want", [(3, 2, 3), (1, 2, 1), (5, 2, 3), (3, 8, 3)])
+def test_the_launch_gets_the_planned_rewind_points(tmp_path, monkeypatch, planned, by_ram, want):
+    plan = L._MetalContext(8192, 1, False, planned, 463)
+    monkeypatch.setattr(L, "_metal_short_context", lambda *a, **k: plan)
+    monkeypatch.setattr(L.LlamaCppBackend, "_bounded_ctx_checkpoints", lambda *a, **k: by_ram)
+    cmd = _launch_beside_little_memory(tmp_path, monkeypatch, 0)["cmd"]
+    assert L._last_flag_value(cmd, {"--ctx-checkpoints"}) == str(want)
+
+
 @pytest.mark.parametrize("pressure", [1, 4])
 def test_a_failed_start_at_the_floor_falls_back_to_todays(tmp_path, monkeypatch, pressure):
     launches = []
