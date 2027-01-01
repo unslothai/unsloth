@@ -8581,6 +8581,10 @@ class DiffusionBackend:
                         local_files_only = bool(kwargs.get("local_files_only")),
                         hf_token = kwargs.get("hf_token"),
                     )
+                if build is None:
+                    hosted = {**kwargs, "base_repo": kwargs.get("base_repo") or kwargs["repo_id"]}
+                    if self._fp16_hosted_int8_source(fam, kwargs.get("hf_token"), hosted):
+                        build = TQ_INT8
             with diffusion_device_scope(ordinal):
                 memory = snapshot_device_memory(self._target_for_ordinal(fam, ordinal))
             if memory.backend != "cuda" or memory.memory_kind != "discrete_vram":
@@ -14376,6 +14380,10 @@ class DiffusionBackend:
                 )
                 asked = {
                     "repo_id": repo_id,
+                    "base_repo": base,
+                    "hf_token": hf_token,
+                    "local_files_only": local_files_only,
+                    "speed_mode": speed_mode,
                     "gguf_filename": gguf_filename,
                     "gpu_ordinal": gpu_ordinal,
                     "memory_mode": memory_mode,
