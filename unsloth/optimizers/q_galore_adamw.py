@@ -406,6 +406,13 @@ def _materialize_weight(p):
         p._q_data = None
 
 
+def restore_whole_weights(model):
+    """As before a forward: between steps the INT8 weights leave one-element placeholders, which a merge must not read."""
+    with torch.inference_mode(False), torch.no_grad():
+        for p in model.parameters():
+            _materialize_weight(p)
+
+
 def _weight_quant_pre_hook(module, args):
     for p in module.parameters(recurse = False):
         _materialize_weight(p)

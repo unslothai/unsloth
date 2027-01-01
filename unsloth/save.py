@@ -157,6 +157,12 @@ def _unload_changes_base(tuner):
     return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
+def _whole_q_galore_weights(model):
+    q_galore = sys.modules.get("unsloth.optimizers.q_galore_adamw")
+    if q_galore is not None and isinstance(model, torch.nn.Module):
+        q_galore.restore_whole_weights(model)
+
+
 def _mark_peft_unloads():
     for name in ("merge_and_unload", "unload"):
         original = getattr(BaseTuner, name)
@@ -171,6 +177,7 @@ def _mark_peft_unloads():
             _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            _whole_q_galore_weights(self)
             merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
@@ -1979,6 +1986,7 @@ def _model_parallel_refuses_save(method):
         def wrapper(*args, **kwargs):
             model = args[0] if args else kwargs.get("model", kwargs.get("self"))
             whole_layers_for_export(model)
+            _whole_q_galore_weights(model)
             if model is not None and _is_unsloth_pipeline_parallel(model):
                 # UNSLOTH_PP_SIZE: the whole model is put back on every rank and rank 0 exports; refused otherwise.
                 _refuse_model_parallel_export(model, method)

@@ -260,6 +260,7 @@ import {
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import { readLastPrompt, saveLastPrompt } from "@/lib/last-prompt";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edit-handoff";
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
@@ -2006,12 +2007,17 @@ export function ImagesPage({
   const trainBlocked = useTrainBlocked("images");
   const needsPyTorch = useTrainNeedsPyTorch("images");
   const trainUnchecked = useTrainUnchecked("images");
-  const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
+  const [drawnPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
     ) as Record<WorkflowId, string>,
   );
-  const usedPrompts = useRef(prompts);
+  const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
+    Object.fromEntries(
+      WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:draft:${id}`, drawnPrompts[id])]),
+    ) as Record<WorkflowId, string>,
+  );
+  const usedPrompts = useRef(drawnPrompts);
   const latestPrompts = useRef(prompts);
   latestPrompts.current = prompts;
   const setPromptFor = useCallback((id: WorkflowId, next: SetStateAction<string>) => {
@@ -3575,6 +3581,7 @@ export function ImagesPage({
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
     usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
+    saveLastPrompt(`images:${reopened}`, enhanceRestore.prompt);
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
     dropArriving();
     sourceLanding.current = Promise.resolve();
@@ -8266,6 +8273,7 @@ export function ImagesPage({
     prompt,
     setPrompt: (next) => setPromptFor(workflow, next),
   });
+  useKeptPrompts("images:draft:", prompts, ideas.writing);
   const latestIdeas = useRef(ideas);
   latestIdeas.current = ideas;
   const describe = (picture: string) => void ideas.write({ picture });
