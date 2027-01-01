@@ -6559,8 +6559,16 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     return column, None
 
 
-_ROW_ID_COLUMN = re.compile(r"(.*[_ -])?(idx|index|[pqs]?id)\d*|(?-i:.*[a-z]I[dD]\d*)", re.I)
-_NEGATIVE_COLUMN = re.compile(r"(.*([_ -]|hard))?neg.*", re.I)
+_ROW_ID_COLUMN = re.compile(
+    r"(.*[_ -])?(idx|index|([pqsu]|uu|gu|doc|row)?id)\d*|__index_level_\d+__|(?-i:.*[a-z]I[dD]\d*)",
+    re.I,
+)
+# Not "negation", and not a flag or a number about the negative.
+_NEGATIVE_COLUMN = re.compile(
+    r"(?!(is|has|num|n)[_ -]|.*[_ -](scores?|count|rank|label)$)"
+    r"(.*([_ -]|hard))?neg(ative)?s?(\d.*|[_ -].*|(?-i:[A-Z][a-z].*))?",
+    re.I,
+)
 
 
 def _embedding_columns(dataset):
@@ -6573,12 +6581,14 @@ def _embedding_columns(dataset):
         for name, feature in dataset.features.items()
         if str(getattr(feature, "dtype", "")).startswith(("int", "uint", "float", "bool"))
     }
-    # pandas writes its row number without a name; a comma at the end of each line adds such a column too.
+    rows = dataset[:100]
+    # "id" can also be Indonesian text. pandas writes its row number without a name; a comma at the
+    # end of each line adds such a column too.
     used = [
         name
         for name in names
-        if not _ROW_ID_COLUMN.fullmatch(name)
-        and not (name in numbers and re.fullmatch(r"(Unnamed: \d+)?", name))
+        if not (_ROW_ID_COLUMN.fullmatch(name) and not any(" " in str(v) for v in rows[name]))
+        and not (name in numbers and re.fullmatch(r"(Unnamed: [\d.]+)?", name))
     ]
     score = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in used), None)
     numbers = [
@@ -6589,11 +6599,12 @@ def _embedding_columns(dataset):
     texts = [name for name in used if name != score and name not in numbers]
     if len(texts) + len(numbers) < 2:
         return dataset, []
-    if len(texts) >= 2:
+    # Beside one text and its negatives, a number is the positive: the answer to a sum.
+    if len([name for name in texts if not _NEGATIVE_COLUMN.fullmatch(name)]) >= 2:
         if numbers and not score:
             raise ValueError(
-                f"The '{numbers[0]}' column holds numbers, not texts. Name it 'score' if a higher "
-                "number means more similar texts, or remove it."
+                f"The '{numbers[0]}' column holds no texts. Name it 'score' if it holds numbers that "
+                "are higher for more similar texts, or remove it."
             )
         used = [name for name in used if name == score or name in texts]
     # With a score, a third text is a negative or the next one in a row. The rest is a genre or a source.
@@ -6611,6 +6622,18 @@ def _embedding_columns(dataset):
     if set(used) == set(names):
         return dataset, []
     return dataset.select_columns(used), [name for name in names if name not in used]
+
+
+def _embedding_eval_columns(eval_dataset, dataset):
+    """The evaluation data with the columns that train, or its own pair when it names them differently."""
+    names, eval_names = set(dataset.column_names), set(eval_dataset.column_names)
+    scores = set(_EMBEDDING_SCORE_COLUMNS)
+    if names <= eval_names and (names & scores or not eval_names & scores):
+        return eval_dataset.select_columns(dataset.column_names)
+    try:
+        return _embedding_columns(eval_dataset)[0]
+    except ValueError as e:
+        raise ValueError(f"In the evaluation data: {e}") from e
 
 
 def _drop_empty_pairs(dataset, text_columns):
@@ -7021,12 +7044,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     load_dataset,
                     lambda message: _send_status(event_queue, message),
                 )
-                eval_dataset, _ = _embedding_columns(eval_dataset)
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset)
             elif not hf_dataset and config.get("local_eval_datasets"):
                 eval_dataset = _load_local_embedding_dataset(
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
-                eval_dataset, _ = _embedding_columns(eval_dataset)
+                eval_dataset = _embedding_eval_columns(eval_dataset, dataset)
                 if csv_text_columns:
                     eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns)
             else:

@@ -755,7 +755,10 @@ def test_a_row_id_beside_matching_pairs_is_no_hard_negative(run_embedding, tmp_p
         ("premise,hypothesis,label,genre\nA,B,0,x\nC,D,1,y\n", "sentence1 and sentence2"),
         ("text1,text2,source1,source2,label\nA,B,x,y,0\nC,D,x,y,1\n", "sentence1 and sentence2"),
         # A score under another name.
-        ("question1,question2,is_duplicate\nA,B,0\nC,D,1\n", "'is_duplicate' column holds numbers"),
+        (
+            "question1,question2,is_duplicate\nA,B,0\nC,D,1\n",
+            "'is_duplicate' column holds no texts",
+        ),
     ],
 )
 def test_columns_that_are_not_clear_stop_the_run(run_embedding, tmp_path, text, asked):
@@ -773,6 +776,9 @@ def test_columns_that_are_not_clear_stop_the_run(run_embedding, tmp_path, text, 
         "question,answer\nA,5\nB,7\n",
         "question,answer,Unnamed: 2\nA,B,C\nD,E,F\n",
         "text1,text2,text3,label\nA,B,x,0\nC,D,y,1\n",
+        "question,answer,hard_negative\nA,4,x\nB,7,y\n",
+        "en,id,hard_negative\ngood day,selamat siang,x\nthanks,terima kasih,y\n",
+        "covid,valid,paid\nA,B,x\nC,D,y\n",
     ],
 )
 def test_numbers_and_further_texts_stay_when_they_are_texts(run_embedding, tmp_path, text):
@@ -781,3 +787,37 @@ def test_numbers_and_further_texts_stay_when_they_are_texts(run_embedding, tmp_p
     trainer, _, _ = run_embedding(local_datasets = [str(path)])
     assert trainer["loss"] == "matches"
     assert trainer["train_dataset"].column_names == text.split("\n")[0].split(",")
+
+
+@pytest.mark.parametrize("extra", ["is_negated", "is_negative", "negation", "num_negatives"])
+@pytest.mark.parametrize("value", ["1", "x"])
+def test_a_note_about_negation_is_no_negative_text(run_embedding, tmp_path, extra, value):
+    path = tmp_path / "pairs.csv"
+    path.write_text(f"sentence1,sentence2,score,{extra}\nA,B,0.1,{value}\nC,D,0.9,{value}\n")
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["loss"] != "matches"
+    assert trainer["train_dataset"].column_names == ["sentence1", "sentence2", "score"]
+
+
+@pytest.mark.parametrize("name", ["__index_level_0__", "Unnamed: 0.1", "docid", "uuid"])
+def test_an_exported_index_is_left_out(run_embedding, tmp_path, name):
+    path = tmp_path / "pairs.jsonl"
+    path.write_text(
+        "\n".join(json.dumps({name: i, "question": "A", "answer": "B"}) for i in range(3))
+    )
+    trainer, _, _ = run_embedding(local_datasets = [str(path)])
+    assert trainer["train_dataset"].column_names == ["question", "answer"]
+
+
+def test_the_evaluation_file_uses_the_columns_that_train(run_embedding, tmp_path):
+    train, evaluation = tmp_path / "train.csv", tmp_path / "eval.csv"
+    train.write_text("premise,hypothesis,label\nA,B,0\nC,D,1\n")
+    evaluation.write_text("premise,hypothesis,label,genre\nE,F,0,x\nG,H,1,y\n")
+    settings = dict(
+        local_datasets = [str(train)], local_eval_datasets = [str(evaluation)], eval_steps = 0.5
+    )
+    trainer, _, _ = run_embedding(**settings)
+    assert trainer["eval_dataset"].column_names == ["premise", "hypothesis", "label"]
+    evaluation.write_text("text1,text2,is_duplicate\nE,F,0\nG,H,1\n")
+    with pytest.raises(AssertionError, match = "In the evaluation data: The 'is_duplicate' column"):
+        run_embedding(**settings)
