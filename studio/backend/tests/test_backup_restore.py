@@ -2182,17 +2182,34 @@ def test_a_backup_without_the_agents_goals_leaves_the_ones_here(root, monkeypatc
         archive.inspect(new)
 
 
-@pytest.mark.parametrize("removed", [False, True])
-def test_a_job_that_ends_during_a_backup_does_not_stop_it(root, removed):
+def test_a_job_that_ends_during_a_backup_does_not_stop_it(root):
+    _setting("saved")
+    _agent_job(root, b"goal", b"state")
+    folder = root / "claw" / "jobs" / "news"
+
+    def end(_progress):
+        _write(folder / "STATE.md", b"a longer state")
+        _write(folder / "runs.log", b"done")
+
+    assert archive.inspect(_back_up(root, progress = end))
+
+
+@pytest.mark.parametrize("change", ["removed", "recreated", "added"])
+def test_a_backup_never_mixes_a_job_with_the_goal_of_another(root, change):
     _setting("saved")
     _agent_job(root, b"goal", b"state")
     folder = root / "claw" / "jobs"
+    done = []
 
-    def end(_progress):
-        if removed:
-            shutil.rmtree(folder / "news", ignore_errors = True)
-        else:
-            _write(folder / "news" / "STATE.md", b"a longer state")
-            _write(folder / "news" / "runs.log", b"done")
+    def meanwhile(_progress):
+        if done:
+            return
+        done.append(change)
+        if change != "added":
+            shutil.rmtree(folder / "news")
+        if change != "removed":
+            _write(folder / ("news" if change == "recreated" else "more") / "JOB.md", b"goal two")
 
-    assert archive.inspect(_back_up(root, progress = end))
+    with pytest.raises(BackupError, match = "changed"):
+        _back_up(root, progress = meanwhile)
+    assert done and not list((root / "backups").iterdir())

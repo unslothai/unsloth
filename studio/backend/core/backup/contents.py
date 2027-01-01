@@ -82,8 +82,9 @@ def is_agent_job(name: str) -> bool:
 
 
 def may_change(name: str) -> bool:
-    """Files that a backup takes as it finds them: a job of the agent can end at any time and write its own."""
-    return is_skill(name) or is_agent_job(name)
+    """Files that a backup takes as it finds them: a job of the agent can end at any time and write its own.
+    Its goal changes only when the owner changes, makes or deletes a job, and must fit the saved database."""
+    return is_skill(name) or (is_agent_job(name) and not name.endswith("/JOB.md"))
 
 
 def is_executable(inner: str, mode: int) -> bool:
