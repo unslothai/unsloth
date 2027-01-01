@@ -96,6 +96,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
     *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 5,
+    *("GGML_CUDA_HC_STREAMS",) * 2,
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -194,6 +195,7 @@ ALL = (
     "GGML_CUDA_GET_ROWS_JOIN",
     "GGML_HIP_MMVQ_WIDE",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+    "GGML_CUDA_HC_STREAMS",
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
     "GGML_HIP_PROMPT_GFX11",
     # gfx1200 with the expert cache
@@ -2426,6 +2428,110 @@ def test_nemochonk_draft_head_on_a_spark_that_holds_the_model(tmp_path, monkeypa
     for system, machine in (("darwin", "arm64"), ("linux", "x86_64"), ("win32", "AMD64")):
         host(system, machine)
         assert _run(binary, whole, **spark) == off
+
+
+NEMOCHONK_JOINS = tuple(
+    "GGML_CUDA_" + name
+    for name in ("HC_STREAMS", "SOFTCAP_RELU_SQR", "GDP_INPUTS", "GDP_OUTPUT", "GDP_CONCAT")
+)
+# Older builds read the first two as well, but only for Qwen4.
+NEMOCHONK_OLD_JOINS = (
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_CUDA_MOE_MISS_STREAM",
+    "LLAMA_NEMOCHONK_PENDING_FIRST",
+)
+
+
+@pytest.mark.parametrize("card", ("4090", "5090", "R9700"))
+def test_nemochonk_joins_its_small_kernels_on_the_measured_cards(tmp_path, monkeypatch, card):
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    base = ["-m", model, "--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP]
+    kw, start = {"arch": "nemochonk", "cuda_name": f"NVIDIA GeForce RTX {card}"}, {}
+    if card == "4090":
+        plan = [*base, *CACHE, "--load-mode", "none", "--parallel", "2", "-c", "284416"]
+        plan += ["--ubatch-size", "1024", "--fit-target", "1815", "--fit", "on"]
+        kw |= {"gpu_free_mib": (24130,), "cuda_sm": 89}
+        start = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+        want = {*NEMOCHONK_JOINS, *NEMOCHONK_OLD_JOINS}
+    else:
+        plan = [*base, "-ngl", "-1", "--fit", "off", "--parallel", "4", "-c", "108544"]
+        kw |= {"gpu_free_mib": (32100,), "cuda_sm": 120}
+        want = {
+            *NEMOCHONK_JOINS,
+            "GGML_CUDA_GET_ROWS_JOIN",
+            "LLAMA_NEMOCHONK_PENDING_FIRST",
+            "GGML_CUDA_JOIN_PROMPTS",
+        }
+        if card == "R9700":
+            kw = {
+                **kw,
+                "backend": "rocm",
+                "hip_arch": "gfx1201",
+                "cuda_sm": None,
+                "cuda_name": None,
+            }
+            want = set(NEMOCHONK_JOINS)
+    lib = "libggml-hip.so" if card == "R9700" else "libggml-cuda.so"
+    llama = {"libllama.so": NEMOCHONK_OLD_JOINS[2:]}
+
+    def joins(
+        build,
+        extra = (),
+        env = start,
+        **change,
+    ):
+        env = _run(build, [*plan, *extra], env = dict(env), **{**kw, **change})[1]
+        names = (*NEMOCHONK_JOINS, *NEMOCHONK_OLD_JOINS, "GGML_CUDA_JOIN_PROMPTS")
+        return {name for name in names if env.get(name) == "1"}
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    (tmp_path / "new").mkdir()
+    (tmp_path / "old").mkdir()
+    new = _build(tmp_path / "new", {lib: (*NEMOCHONK_JOINS, *NEMOCHONK_OLD_JOINS[:2]), **llama})
+    old = _build(tmp_path / "old", {lib: NEMOCHONK_OLD_JOINS[:2], **llama})
+    switch = "UNSLOTH_NEMOCHONK_STEP_KERNELS"
+    assert joins(new) == want
+    assert joins(old) == set()  # a llama.cpp without the new kernels keeps its launch
+    assert joins(new, env = {**start, "GGML_CUDA_GDP_CONCAT": "0"}) == want - {"GGML_CUDA_GDP_CONCAT"}
+    if card != "R9700":
+        monkeypatch.setenv(switch, "on")  # adds no launch that was not timed
+        for change in (
+            {"cuda_name": "NVIDIA GeForce RTX 3090", "cuda_sm": 86},
+            {"cuda_name": f"NVIDIA GeForce RTX {card} D"},
+            {"cuda_name": None},
+            {"gpu_free_mib": (16000,)},
+            {"n_gpus": 2},
+        ):
+            assert joins(new, **change) == set(), change
+        monkeypatch.delenv(switch)
+    for extra in (
+        ["-m", model.replace("IQ2_XXS", "Q4_K_XL")],
+        ["--spec-draft-n-max", "4"],
+        ["--spec-type", "ngram-mod"],
+    ):
+        assert joins(new, extra) == set(), extra
+    assert not joins(new, arch = "qwen4exp") & set(NEMOCHONK_JOINS)
+    monkeypatch.setenv(switch, "0")
+    assert joins(new) == set()
+    monkeypatch.delenv(switch)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert joins(new) == set()
+
+
+def test_nemochonk_joins_its_small_kernels_only_as_auto_plans_the_launch(monkeypatch):
+    seen = []
+    monkeypatch.setattr(lc, "_pin_opt_in_env", lambda *a, rows, **kw: seen.append(rows) or [])
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "nemochonk"
+    cmd = ["llama-server", "-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    switch = "UNSLOTH_NEMOCHONK_STEP_KERNELS"
+    for by_hand, value in ((False, ""), (True, ""), (True, "on")):
+        backend._set_by_hand = by_hand
+        monkeypatch.setenv(switch, value)
+        backend._pin_opt_in_spawn_env(cmd, {}, (0,))
+    assert [any(r.switch == switch for r in rows) for rows in seen] == [True, False, True]
 
 
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
