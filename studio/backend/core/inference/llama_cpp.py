@@ -19892,6 +19892,75 @@ def _card24_fit_target_argv(
     return out
 
 
+# llama.cpp's prompt groups grew until 122 to 128 MiB were free (RTX 3090 with 19,400 and 20,800 MiB free, RTX A4500).
+# By drafter and micro-batch: grow floor, fit target, lend retry. A floor turns the retry off: 8K prompts 0.88x with MTP.
+# A 20 GB card had the same 127 MiB, but there the larger room cost speed in some cells (RTX 4000 Ada).
+_CARD24_SHARED_TOTAL_MIB = (22 * 1024, 25 * 1024)
+_CARD24_SHARED_FREE_MIB = (12 * 1024, 25 * 1024)
+_CARD24_SHARED_FILES = "qwen4-35b-a3b"
+_CARD24_MTP_ROOM = (304, 960, True)
+_CARD24_DFLASH_ROOM = (_CARD24_DFLASH_GROW_FLOOR_MIB, 1216, False)
+_CARD24_DFLASH_2048_ROOM = (_CARD24_DFLASH_GROW_FLOOR_MIB, 1376, False)
+
+
+def _card24_shared_room(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[tuple[int, int, bool]]:
+    """Grow floor, fit target and lend retry of a Qwen4 launch on a 24 GB card that has no floor of its own."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    low, high = _CARD24_SHARED_FREE_MIB
+    drafts = [t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")]
+    if (
+        _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or os.environ.get(_DFLASH_CACHE_FIT_TARGET_ENV, "").strip()
+        or not _x86_64_linux()
+        or _is_wsl()
+        or arch not in _QWEN4_ARCHS
+        or not model.startswith(_CARD24_SHARED_FILES)
+        or len(total_mib or ()) != 1
+        or not _CARD24_SHARED_TOTAL_MIB[0] < total_mib[0] <= _CARD24_SHARED_TOTAL_MIB[1]
+        or len(free_mib or ()) != 1
+        or not low < free_mib[0] <= high
+        or env.get(_CUDA_GRAPH_RESERVE_ENV)
+        or any(
+            name in os.environ for name in (_LM_POOL_ENV, _LM_GROW_FLOOR_ENV, _LM_LEND_RETRY_ENV)
+        )
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    if drafts in ([], ["draft-mtp"]):
+        room = _CARD24_MTP_ROOM
+    elif drafts != ["draft-dflash"]:
+        return None
+    elif _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == _CARD24_DFLASH_UBATCH:
+        room = _CARD24_DFLASH_2048_ROOM
+    else:
+        room = _CARD24_DFLASH_ROOM
+    have = _int_or_zero(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})))
+    return room if 0 < have <= room[1] else None
+
+
+def _card24_shared_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    total_mib: Optional[Sequence[int]],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    room = _card24_shared_room(cmd, env, arch, total_mib, free_mib)
+    if not room or env.get(_LM_GROW_FLOOR_ENV) != str(room[0]):
+        return None
+    out = list(cmd)
+    flags = ("--fit-target", "-fitt")
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(room[1])
+    return out if out != list(cmd) else None
+
+
 _MTP_SHORT_HEAD_ENV = "LLAMA_MTP_DRAFT_HEAD_TYPE"
 # On an RTX 4060 Ti the short head and its drafter ubatch left 10 MiB less free.
 _MTP_SHORT_HEAD_FIT_MIB = 16
@@ -22099,6 +22168,7 @@ def _qwen4_q8_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _prompts_from_ram(cmd, env) is not None
         and _argv_moe_cache_auto(cmd)
         and not _lends_kv(env)
+        and not _prompt_room_by_hand()
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and _accumulated_spec_types(cmd, env) == {"draft-dflash"}
         and _extra_args_n_parallel(cmd, env) in (1, 2)
@@ -22309,6 +22379,12 @@ _QWEN4_16GB_LEND_SETS = (
     (_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),
     ("LLAMA_MOE_CPU_LIMIT", "0"),
 )
+# PCIe 3 x8 was timed without LLAMA_MOE_CPU_LIMIT, and reads long prompts at 0.68x if not in one pass.
+_QWEN4_16GB_LEND_SLOW_SETS = (
+    *_QWEN4_16GB_LEND_SETS[:-1],
+    ("LLAMA_PROMPT_ONE_PASS_MIN", "auto"),
+    *_ONE_PASS_SETS,
+)
 _QWEN4_16GB_LEND_MIN_CORES = 6
 _QWEN4_16GB_LONG_CTX = 131072
 _QWEN4_16GB_LONG_CTX_RAM_MIB = 55 * 1024
@@ -22401,13 +22477,39 @@ def _qwen4_16gb_can_lend_f16(cmd: Sequence[str], env: Mapping[str, str]) -> bool
     )
 
 
-def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    misses = _LLAMA_MOE_CPU_MISS_ENV in env
-    sets = dict(
-        _QWEN4_16GB_LEND_SETS if misses else _QWEN4_16GB_LEND_FAST_SETS,
-        LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS),
+def _qwen4_16gb_can_lend_slow(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "LLAMA_MOE_CPU_LIMIT" not in env
+        and "LLAMA_PROMPT_ONE_PASS_MIN" not in env
+        and _moe_switch("UNSLOTH_MOE_PROMPT_ONE_PASS") != "off"
+        and _qwen4_one_pass_prompts(cmd, env)
+        and all(env.get(name) == value for name, value in _QWEN4_16GB_LEND_ROOM)
+        and not any(name.startswith(("LLAMA_ARG_", "LLAMA_KV_LEND")) for name in os.environ)
+        and not any(
+            name in os.environ
+            for name in (
+                *dict((*_QWEN4_16GB_LEND_SLOW_SETS, *_QWEN4_16GB_LEND_ROOM)),
+                *_QWEN4_16GB_LEND_PROMPTS,
+            )
+        )
+        and all(
+            _moe_switch(name.replace("LLAMA_", "UNSLOTH_", 1)) != "off"
+            for name in _QWEN4_16GB_LEND_PROMPTS
+        )
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _qwen4_16gb_can_lend_f16(cmd, env)
     )
-    can_lend = _qwen4_16gb_can_lend if misses else _qwen4_16gb_can_lend_fast
+
+
+def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if _LLAMA_MOE_CPU_MISS_ENV not in env:
+        sets, can_lend = _QWEN4_16GB_LEND_FAST_SETS, _qwen4_16gb_can_lend_fast
+    elif "LLAMA_MOE_CPU_LIMIT" in env:
+        sets, can_lend = _QWEN4_16GB_LEND_SETS, _qwen4_16gb_can_lend
+    else:
+        sets, can_lend = _QWEN4_16GB_LEND_SLOW_SETS, _qwen4_16gb_can_lend_slow
+    sets = dict(sets, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
     return all(env.get(k) == v for k, v in sets.items()) and can_lend(
         cmd, {k: v for k, v in env.items() if k not in sets}
     )
@@ -22497,10 +22599,16 @@ def _qwen4_8gb_launch(cmd: Sequence[str], env: Mapping[str, str], ctx: int) -> b
     )
 
 
+def _prompt_room_by_hand() -> bool:
+    """The user set how much memory long prompts leave free: not timed with the newer launches."""
+    return any(name in os.environ for name in (*_PROMPT_ROOM_ENVS, _LM_GROW_FLOOR_ENV))
+
+
 def _qwen4_8gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         # A lending value set by hand was not timed with the rest.
         not any(name.startswith("LLAMA_KV_LEND") for name in os.environ)
+        and not _prompt_room_by_hand()
         and _qwen4_8gb_launch(cmd, env, _QWEN4_16GB_LONG_CTX)
         and all(
             env.get(name, "1") == "1" for name in ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
@@ -22522,6 +22630,7 @@ def _qwen4_8gb_may_grow(
         and available_mib >= _QWEN4_LONG_CTX_MIN_RAM_MIB
         and _moe_switch(_QWEN4_LONG_CTX_ENV) != "off"
         and not any(name.startswith("LLAMA_KV_LEND") for name in os.environ)
+        and not _prompt_room_by_hand()
         and _qwen4_8gb_launch(cmd, env, _KV_RESIDENT_MIN_CTX)
     )
 
@@ -23045,9 +23154,24 @@ class _MeasuredReserve(NamedTuple):
     fit_target: int
     grow_floor: Optional[int] = None
     kv: Optional[str] = None  # None: any K/V type
+    mapped: bool = False  # the experts stay in the mapped file
 
 
 _MEASURED_RESERVES = (
+    # RTX 3060 with little free RAM: a full context left 140 MiB of the card free without this.
+    _MeasuredReserve(
+        (11264, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (32767, 163840),
+        "1024",
+        False,
+        False,
+        768,
+        344,
+        "q8_0",
+        mapped = True,
+    ),
     # No drafter, 8 to 12 GB: a larger reserve alone went to the prompt groups, and a floor alone to 0.7x on prompts.
     *(
         _MeasuredReserve(
@@ -23142,7 +23266,11 @@ def _measured_reserve(
             and _extra_args_requests_mtp(cmd, env) == row.mtp
             and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
-            and _argv_loads_pinned(cmd, env)
+            and (
+                env.get(_MOE_CACHE_DEVICE_ENV) == "0" and not _is_wsl()
+                if row.mapped
+                else _argv_loads_pinned(cmd, env)
+            )
             and _moe_cache_on(cmd, env)
             and fit_is_effectively_on(cmd, env)
         ):
@@ -25108,6 +25236,30 @@ _PIN_OPT_INS = (
                 _QWEN4_16GB_LEND_ROOM,
             ),
         )
+    ),
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_16gb_can_lend_slow,
+        host = lambda: _qwen4_16gb_lend_host() and _cpu_free_for_moe_misses(),
+        value = str(_KV_LEND_KEEP_CELLS),
+        free_mib = _KV_LEND_FREE_MIB_16,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _QWEN4_16GB_LEND_SLOW_SETS,
+        cuda_sms = frozenset({120}),
+        max_link_gbps = _SLOW_LINK_MAX_GBPS,
+        table_in_ram = True,
+        measured_card_only = True,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+            _LLAMA_MOE_CPU_MISS_ENV.encode(),
+            b"LLAMA_MOE_PROMPT_CHAIN",
+            _MOE_CACHE_PLACED_MARKER,
+        ),
     ),
     # Timed on an RTX 5070 Ti behind PCIe 5 x16 with f16 (writing 1.12x, prompts 1.10x).
     *(
@@ -54455,6 +54607,13 @@ class LlamaCppBackend:
                     _qwen4_16gb_can_lend_fast_f16,
                 )
             )
+        typed = getattr(self, "_as_auto_fit_target", None)
+        if (
+            margin is not None
+            or typed not in (None, _QWEN4_16GB_LEND_FIT_TARGET_MIB)
+            or _extra_args_set_any_flag(user_args, {"--image-max-tokens", "--cache-ram", "-cram"})
+        ):
+            rows = tuple(r for r in rows if r.when is not _qwen4_16gb_can_lend_slow)
         # A larger card with only as much left was not timed.
         card_mib = max(getattr(self, "_detected_gpu_total_mib", None) or (0,))
         larger = (_qwen4_8gb_lends,) if card_mib > _QWEN4_8GB_LONG_CTX_FREE_MIB[1] else ()
@@ -54462,6 +54621,7 @@ class LlamaCppBackend:
             larger += (
                 _qwen4_16gb_can_lend_fast,
                 _qwen4_16gb_can_lend_fast_f16,
+                _qwen4_16gb_can_lend_slow,
                 _nemochonk_prompts_lend_16gb,
             )
         rows = tuple(r for r in rows if r.when not in larger)
@@ -54664,8 +54824,18 @@ class LlamaCppBackend:
         )
         if small_card:
             floor = small_card[0]
+        shared = None
         if not floor and getattr(self, "_moe_cache_ssd", False):
             floor = _MOE_CACHE_SSD_GROW_FLOOR_MIB
+        if not floor and not self._typed_fit_target_stays(cmd, _env):
+            shared = _card24_shared_room(
+                cmd,
+                _env,
+                _arch,
+                getattr(self, "_detected_gpu_total_mib", None),
+                getattr(self, "_detected_gpu_free_mib", None),
+            )
+            floor = shared[0] if shared else floor
         if (
             floor
             and _LM_GROW_FLOOR_ENV not in _env
@@ -54679,6 +54849,8 @@ class LlamaCppBackend:
                 _env[_QSA_COMPACT_INDEXER_ENV] = "1"
             if nemochonk:
                 # A fixed grow floor turns lend retry off, which would split groups that could borrow memory.
+                _env.setdefault(_LM_LEND_RETRY_ENV, "1")
+            if shared and shared[2]:
                 _env.setdefault(_LM_LEND_RETRY_ENV, "1")
             if small_card:
                 _env.setdefault(_LM_WHOLE_MAX_ENV, "0.10")
@@ -55033,6 +55205,12 @@ class LlamaCppBackend:
                 raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
             if not self._typed_fit_target_stays(raised or cmd, env):
+                if not _card24_reserve_mib(
+                    cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
+                ):
+                    raised = (
+                        _card24_shared_argv(raised or cmd, env, arch, total_mib, free_mib) or raised
+                    )
                 raised = _qwen4_short_head_argv(raised or cmd, env, arch, free_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0) + self._commit_cut_fit_mib

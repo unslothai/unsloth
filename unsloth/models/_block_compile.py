@@ -4342,8 +4342,13 @@ def pipeline_step_begins(stage, trainer = None):
 
 
 @contextlib.contextmanager
-def pipeline_schedule_step(stage, micro_batches):
-    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+def pipeline_schedule_step(
+    stage,
+    micro_batches,
+    trains = True,
+):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite.
+    `trains` is False for a pass without a backward, like DPO's reference."""
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
@@ -4356,10 +4361,12 @@ def pipeline_schedule_step(stage, micro_batches):
         yield
         return
     session["active"] += 1
+    session["reads"] = not trains
     try:
         yield
     finally:
         session["active"] -= 1
+        session["reads"] = False
 
 
 _NOT_OURS = object()
@@ -4620,8 +4627,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if session and session.get("reads"):
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # The reference pass launches less: only what trains decides. SFT's checkpointed layers run without gradients too.
+        # Checkpointed layers are not timed with pairs: no padding either, unless the plan may still keep them.
+        if auto["first"]() is layer and not auto["passes"] and not _keep_plan_unsettled():
+            _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":

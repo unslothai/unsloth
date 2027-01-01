@@ -871,6 +871,69 @@ def test_the_next_run_finds_the_search_on_the_disk(monkeypatch, tmp_path, change
         _loaded.clear()
 
 
+@pytest.mark.parametrize(
+    "change", ["newline", "zoo", "zoo's chat stops", "switch", "found in the template"]
+)
+def test_a_change_that_masks_other_rows_searches_again(monkeypatch, tmp_path, change):
+    import unsloth_zoo.chat_stops as stops
+    import unsloth_zoo.dataset_utils as zoo
+
+    texts = [_text(i) for i in range(ROWS)]
+    texts[150] = texts[150].replace("\n\n### Answer:\n", "\n### Answer:\n")
+    rows = _dataset().remove_columns("text").add_column("text", texts)
+    searched, _ = _count(monkeypatch)
+    for run in range(2):
+        if change == "newline":
+            monkeypatch.setitem(PARTS, "response_part", "\n" * (run + 1) + "### Answer:\n")
+        elif run and change.startswith("zoo"):
+            module = zoo if change == "zoo" else stops
+            newer = tmp_path / "newer.py"
+            newer.write_bytes(
+                Path(module.__file__).read_bytes() + b"\n# a repair of the same version\n"
+            )
+            monkeypatch.setattr(module, "__file__", str(newer))
+        elif run and change == "switch":
+            monkeypatch.setenv("UNSLOTH_TRAIN_GPT_OSS_REASONING", "0")
+        elif run and change == "found in the template":
+            found = tuple(PARTS.values())
+            monkeypatch.setattr(zoo, "get_chat_template_parts", lambda *args, **kwargs: found)
+            monkeypatch.setattr(sys.modules[__name__], "PARTS", {})
+        dataset = _from_disk(monkeypatch, tmp_path, None if run else rows)
+        ours, theirs = (
+            _trainer(monkeypatch, tmp_path, every, dataset = dataset) for every in (False, True)
+        )
+        searched.clear()
+        assert _same(_batches(ours), _batches(theirs))
+        assert len(ours.train_dataset) == len(theirs.train_dataset)
+        assert _kind(ours) == "RowsOnRequest" and searched
+
+
+@pytest.mark.parametrize("file", [None, "packages.zip/unsloth_zoo/dataset_utils.py"])
+def test_masking_code_that_cannot_be_read_prepares_every_row(monkeypatch, tmp_path, file):
+    import unsloth_zoo.dataset_utils as zoo
+
+    monkeypatch.setattr(zoo, "__file__", file and str(tmp_path / file))
+    rows = {"dataset": _dataset(LOST), "eval_dataset": {"some": _dataset({1}, 20)}}
+    ours, theirs = _both(monkeypatch, tmp_path, **rows)
+    assert _kind(ours) == "Dataset" and ours.train_dataset[:] == theirs.train_dataset[:]
+    assert ours.eval_dataset["some"][:] == theirs.eval_dataset["some"][:]
+
+
+@pytest.mark.parametrize("ties, limit", [(100, 80), (200, 80), (200, 66)])
+def test_the_longest_row_among_many_of_its_length(monkeypatch, tmp_path, ties, limit):
+    from datasets import Dataset
+
+    texts = ["hi"] * ROWS
+    texts[:ties] = ["<s>" + "1" * 63 + "</s>"] * ties
+    texts[1235] = "1" * 64
+    rows = Dataset.from_dict({"text": texts})
+    ours, theirs = _both(monkeypatch, tmp_path, dataset = rows, mask = False, max_length = limit)
+    planned = ours.train_dataset._unsloth_token_lengths().max()
+    exact = max(map(len, theirs.train_dataset["input_ids"]))
+    assert _kind(ours) == "RowsOnRequest" and exact == min(67, limit)
+    assert exact <= planned <= min(exact + 8, limit)
+
+
 def test_a_cache_folder_that_cannot_be_written(monkeypatch, tmp_path):
     import datasets.arrow_dataset
 
