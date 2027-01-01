@@ -75,7 +75,18 @@ def test_too_little_commit_never_pins_the_experts(tmp_path, commit_gb):
     cells = [inkling, qwen36]
     off, on = H.plan_variants(
         tmp_path,
-        [(cells, {SWITCH: "on", "UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}), (cells, {SWITCH: "on"})],
+        [
+            (
+                cells,
+                # The second one also takes the mapped cache where the pin has no room for it.
+                {
+                    SWITCH: "on",
+                    "UNSLOTH_WINDOWS_COMMIT_PLAN": "0",
+                    "UNSLOTH_CUDA_CACHE_PIN_FALLBACK": "0",
+                },
+            ),
+            (cells, {SWITCH: "on"}),
+        ],
         profiles,
     )
     assert _flags(off[inkling], "--moe-cache-mib", "--load-mode") == ["auto", "none"]
