@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""offload_layers = "auto" can move layers whose 16-bit weights LoRA's int8 base keeps in RAM."""
 
 import pytest
 import torch
@@ -33,7 +32,6 @@ class _Layer(torch.nn.Module):
 
 @pytest.fixture(autouse = True)
 def moved(monkeypatch):
-    """There is no GPU here: the tensor shown there and a weight that goes there stay on the CPU."""
     moved = []
     monkeypatch.setattr(
         offload, "_shown", lambda w, device: torch.empty(1, dtype = w.dtype).expand(w.shape)
@@ -44,7 +42,6 @@ def moved(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def made(monkeypatch):
-    """The codes that were made again: (weight, whether the 16-bit weight went to RAM after it)."""
     made = []
 
     def attach(module, offload = None):
@@ -61,8 +58,6 @@ def _on_gpu(layer):
 
 
 class _Swap:
-    """zoo's rule: only layers with every weight on the GPU can move."""
-
     def more_layers(self, layers, wanted, free):
         left, picks = min(free.values()), []
         for i in reversed(range(1, len(layers))):
@@ -88,7 +83,7 @@ def test_the_planner_sees_these_layers_on_the_gpu():
         assert layer.linear.weight.data_ptr() == pointer
         assert torch.equal(layer.linear.weight, weight)
         state = layer.linear.__dict__["_unsloth_fp8_lora"]
-        assert state._key == state._weight_key(layer.linear.weight)  # else the codes are made again
+        assert state._key == state._weight_key(layer.linear.weight)
 
 
 @pytest.mark.parametrize("wanted,count", [(1, 1), (WEIGHT, 2), (3 * CODES, 3), (10**9, 5)])
@@ -114,7 +109,6 @@ def test_the_codes_go_and_the_swap_takes_the_weights_from_ram(moved, made):
         for i, layer in enumerate(model.layers):
             assert ("_unsloth_fp8_lora" in layer.linear.__dict__) == (i < 4)
             assert torch.equal(layer.linear.weight, weights[i])
-    # Nothing took them here, so they go back to the GPU and get codes again.
     assert moved == [(model.layers[i].linear.weight, GPU) for i in (4, 5)]
     assert made == [(model.layers[i].linear, True) for i in (4, 5)]
     assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(m.linear for m in model.layers)
@@ -136,7 +130,6 @@ def test_layers_that_return_get_their_codes_one_by_one(made):
         refuses = ()
 
         def shrink(self, layers, less):
-            # The layer before this one trains on codes again.
             log.append((less, len(made)))
             return [] if less[0] in self.refuses else less
 
@@ -215,7 +208,6 @@ def test_the_old_copies_in_ram_are_freed_after_a_move(monkeypatch, picks, freed)
 
 
 def test_a_layer_of_another_gpu_goes_through_its_own(moved, monkeypatch):
-    # The swap would take a weight in RAM for one of its own GPU.
     restored = []
     monkeypatch.setattr(
         int8_lora.Int8LoRABaseState, "restore", lambda self, module: restored.append(module)

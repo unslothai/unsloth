@@ -17601,7 +17601,7 @@ def _layer_devices(layers):
         p = next(layer.parameters(), None)
         device = None if p is None else p.device
         if device is not None and device.type != "cuda":
-            # Weights held in host RAM next to their int8 codes: the layer still lives on their GPU.
+            # Host-RAM weights beside their int8 codes: the layer still lives on the codes' GPU.
             device = next(
                 (
                     m.__dict__["_unsloth_gguf_packed_home"]
