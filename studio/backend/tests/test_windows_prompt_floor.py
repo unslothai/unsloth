@@ -57,6 +57,20 @@ def test_prompt_groups_leave_what_cuda_does_not_count(tmp_path):
     assert row["retry_env_added"][FLOOR] == row["env_added"][FLOOR]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_fit_target_that_equals_autos_keeps_autos_launch(tmp_path):
+    """With the reserve raised, Auto's launch no longer had the typed value: 162,304 tokens became 132,096."""
+    import _launch_plan_harness as harness
+
+    card = {"free_mib": 15103, "cuda_free_mib": 15845, "cuda_sm_count": 84, "pin_oi_lib": True}
+    card |= {"ram_mib": 130172, "avail_mib": 115000, "extra_args": ["-fitt", "2048"]}
+    cell = "cuda-win|qwen38_flash_next_q4kxl|v16|g4|r128|typed"
+    off = {**CUDA, lc._WINDOWS_PROMPT_FLOOR_ENV: "0"}
+    now, old = harness.plan_variants(tmp_path, [([cell], CUDA), ([cell], off)], {"typed": card})
+    assert now[cell][2] == old[cell][2] and FLOOR not in now[cell][0]["env_added"]
+    assert _fit_target(now[cell][2]) == "2048" and "ngram-mod" in now[cell][2]
+
+
 def test_a_refused_launch_first_gives_back_the_room_for_prompts(tmp_path, monkeypatch, small_card):  # noqa: F811
     monkeypatch.setattr(lc, "_windows_prompt_floor", lambda *_a: (1344, 12000))
     beside = str(1024 + CUDA_FREE - 3000)
