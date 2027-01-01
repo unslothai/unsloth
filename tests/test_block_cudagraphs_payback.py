@@ -948,6 +948,20 @@ def test_what_the_long_batches_lose_counts_in_seconds(monkeypatch, room, beside,
     assert calls == ["graphs" if stays else "plain"] * 28
 
 
+@pytest.mark.parametrize("slower, stays", [(1.0, True), (1.02, False)])
+def test_a_slower_long_batch_weighs_more_than_an_unchanged_short_one(monkeypatch, slower, stays):
+    _fake_pool(monkeypatch)
+    monkeypatch.setattr(bc, "_gpu_mark", lambda device: 0.0)
+    monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
+    clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
+    clock["plain"] = {"short": [0.1], "middle": [0.2], "long": [2.0]}
+    passes = [("short", "graphs", 0.07), ("middle", "beside", 0.2), ("long", "beside", 2 * slower)]
+    clock["marks"].extend((shape, kind, 0.0, seconds) for shape, kind, seconds in passes * 12)
+    clock["open"] = ("unseen", True, 0.0, bc._GRAPH_COSTS["compile"], bc._GRAPH_COSTS["graphs"])
+    bc.training_pass_ended()
+    assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
+
+
 def test_the_run_after_one_without_a_gain_watches_longer(monkeypatch):
     _fake_pool(monkeypatch)
     slow = lambda tokens, graphs: 0.1
