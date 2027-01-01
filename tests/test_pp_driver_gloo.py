@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+from types import SimpleNamespace
+
 import pytest
 from tests.pp_gloo_train import GRPO, checkpoint, close, merged, same_logs, same_training, train
 
@@ -20,6 +22,32 @@ def test_pp2_preference_trainers_match_one_process(trainer, family, tmp_path):
     assert two[1]["driver"]["microbatches"] > two[1]["driver"]["forwards"] > 0
     same_training(two, one)
     same_logs(two, one)
+
+
+def test_the_stages_vote_on_graphs_by_the_trainer_of_the_step(monkeypatch):
+    """A run too short to compile its layers records no graphs either, and only its trainer knows that."""
+    from unsloth.models import int8_lora_stage, pp_driver, pp_env
+
+    class Trainer:
+        def training_step(
+            self,
+            model,
+            inputs,
+            num_items_in_batch = None,
+        ):
+            return "loss"
+
+    driver = SimpleNamespace(
+        is_driver = True, run = lambda step: step(), stats = {"steps": 0}, _scaler = lambda trainer: None
+    )
+    stage, trainer, asked = SimpleNamespace(), Trainer(), []
+    stage.__dict__[pp_driver._DRIVER] = driver
+    trainer._unsloth_pipeline_parallel = stage
+    monkeypatch.setattr(int8_lora_stage, "settle", lambda *args: None)
+    monkeypatch.setattr(pp_env, "_note_trained", lambda stage: None)
+    monkeypatch.setattr(pp_driver, "pipeline_step_begins", lambda *args: asked.append(args))
+    assert pp_driver._driver_training_step(trainer, None, {}) == "loss"
+    assert asked == [(stage, trainer)]
 
 
 def test_pp2_small_batches_run_whole_unless_asked(tmp_path):

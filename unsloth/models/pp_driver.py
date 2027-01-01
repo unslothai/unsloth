@@ -1528,7 +1528,7 @@ def _driver_training_step(
     from .pp_env import _note_trained
 
     settle(self, stage, inputs)
-    pipeline_step_begins(stage)
+    pipeline_step_begins(stage, self)
     _note_trained(stage)
     if not driver.is_driver:  # the driver's own training step sets its modes
         model.train()
