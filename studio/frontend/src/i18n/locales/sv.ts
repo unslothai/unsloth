@@ -1202,6 +1202,13 @@ export const sv = {
       "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
     reloadDescription:
       "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
+    pictureTitle: "Bilder är långsamma just nu",
+    pictureDescription:
+      "Ett annat program använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Stäng det så går nästa bild snabbt igen.",
+    pictureOwnDescription:
+      "En annan Unsloth-modell använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Ta bort den ur minnet så går nästa bild snabbt igen.",
+    pictureNoRoomDescription:
+      "Den del av modellen som läser bilder får inte plats på grafikkortet bredvid modellen: {mib} MiB saknas. Processorn läser dem i stället.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -8807,7 +8814,7 @@ export const sv = {
       mtpPartialOffload:
         "Med MTP på skulle en del av modellen behöva köras på CPU:n, där MTP:s extra tillstånd kostar mer än vad utkasten ger tillbaka, så Auto stängde av det för den här inläsningen. Ge GPU:n plats för alla lager för att få tillbaka det, eller välj MTP i Inställningar för att tvinga fram det.",
       drafterNoVram:
-        "Modellen får plats i VRAM men inte dess {drafter}-drafter, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
+        "VRAM har inte plats för {drafter}-draftern bredvid modellen och dess kontext, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
       drafterMoeSpill:
         "En del av modellens experter körs redan från systemets RAM, och {drafter}-drafterns VRAM skulle flytta dit ännu fler, vilket gör avkodningen långsammare än utan den. Auto stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det.",
       runtimeError:

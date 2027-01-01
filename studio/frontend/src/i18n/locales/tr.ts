@@ -1239,6 +1239,13 @@ export const tr = {
       "Ses modeli gibi başka bir Unsloth modeli ekran kartının belleğini kullanıyor. Onu bellekten kaldırın veya CPU'da çalıştırın, ardından sohbet modelini yeniden yükleyin.",
     reloadDescription:
       "Ekran kartının belleği yeniden boş, ancak modelin bir kısmı hâlâ sistem RAM'inde. Tam hıza dönmek için modeli yeniden yükleyin.",
+    pictureTitle: "Resimler şu anda yavaş",
+    pictureDescription:
+      "Başka bir program ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. O programı kapatın, sonraki resim yine hızlı olur.",
+    pictureOwnDescription:
+      "Başka bir Unsloth modeli ekran kartının belleğini kullanıyor; resimleri orada okumak için {mib} MiB eksik. Onu bellekten kaldırın, sonraki resim yine hızlı olur.",
+    pictureNoRoomDescription:
+      "Bu modelin resimleri okuyan bölümü, modelin yanında ekran kartına sığmıyor: {mib} MiB eksik. Resimleri işlemci okuyor.",
   },
   chatMenu: {
     more: "Sohbet seçenekleri",
@@ -8959,7 +8966,7 @@ export const tr = {
       mtpPartialOffload:
         "MTP açıkken bu modelin bir bölümünün CPU'da çalışması gerekirdi; orada MTP'nin ek durumu, taslak üretiminin kazandırdığından daha pahalıya gelir. Bu yüzden Otomatik, bu yüklemede MTP'yi kapattı. Geri almak için GPU'da tüm katmanlara yer açın veya zorlamak için Ayarlar'da MTP'yi seçin.",
       drafterNoVram:
-        "Bu model VRAM'e sığıyor ancak {drafter} taslakçısı sığmıyor. Bu yüzden Otomatik, bağlam pencerenizi korudu ve bu yüklemede {drafter} özelliğini kapattı. Daha küçük bir bağlamla zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
+        "VRAM'de bu modelin ve bağlamının yanında {drafter} taslakçısı için yer yok. Bu yüzden Otomatik, bağlam pencerenizi korudu ve bu yüklemede {drafter} özelliğini kapattı. Daha küçük bir bağlamla zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
       drafterMoeSpill:
         "Bu modelin uzmanlarının (expert) bir bölümü zaten sistem RAM'inden çalışıyor; {drafter} taslakçısının VRAM kullanımı daha fazlasını oraya taşır ve kod çözmeyi taslakçısız duruma göre yavaşlatır. Otomatik, bu yüklemede {drafter} özelliğini kapattı. Zorlamak için Ayarlar'da {drafter} seçeneğini belirleyin.",
       runtimeError:

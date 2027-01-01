@@ -148,6 +148,7 @@ def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_p
         for f in (24600, 24800, 25200, 25600)
     }
     profiles["kept"] = {**profiles["f24800"], "extra_args": ["--mmproj-offload"]}
+    profiles["typed"] = {**profiles["f24800"], "extra_args": ["--image-max-tokens", "4096"]}
     cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     cells = [cell + p for p in profiles]
@@ -166,6 +167,7 @@ def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_p
         assert old[p]["ctx"] < 0.75 * old["f24600"]["ctx"] and not old[p]["cpu"], old[p]
         assert plan[p]["ctx"] > plan["f24600"]["ctx"] and plan[p]["cpu"], plan[p]
         assert _plan(no_visit[cell + p]) == old[p]
+    assert plan["typed"] == plan["f24800"]
     assert old["f25600"]["ctx"] >= 131072
     assert plan["f25600"] == old["f25600"] and plan["kept"] == old["kept"]
     assert not plan["f25600"]["cpu"] and not plan["kept"]["cpu"]
@@ -298,3 +300,63 @@ def test_a_second_plan_whose_server_dies_gives_todays_launch(tmp_path):
     assert "--no-mmproj-offload" in row["argv"]
     assert H.normalize(row["retry_argv"], models) == today[2]
     assert "LLAMA_MMPROJ_VISIT" not in row["retry_env_added"]
+
+
+def test_a_projector_that_costs_chats_stays_in_ram(tmp_path):
+    card = {"cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"), "total_mib": 32607}
+    profiles = {
+        "one": {**card, "free_mib": 26_500},
+        "two": {**card, "free_mib": 27_000},
+        "four": {**card, "free_mib": 28_500},
+        "typed_chats": {**card, "free_mib": 26_500, "n_parallel": 1},
+        "typed_two": {**card, "free_mib": 27_100, "extra_args": ["-np", "2"]},
+        "kept": {**card, "free_mib": 26_500, "extra_args": ["--mmproj-offload"]},
+        "little_ram": {**card, "free_mib": 26_500, "avail_mib": 3_000},
+    }
+    cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|"
+    cells = [cell + p for p in profiles]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    new, old = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}, release)],
+        profiles = profiles,
+    )
+    for name in profiles:
+        argv, before = new[cell + name][2], old[cell + name][2]
+        if name not in ("one", "two"):
+            assert argv == before or name == "little_ram", name
+            assert "--no-mmproj-offload" not in argv, name
+            continue
+        assert int(H.flag(before, "--parallel")) < 4 and "--no-mmproj-offload" not in before, name
+        assert H.flag(argv, "--parallel") == "4" and "--no-mmproj-offload" in argv, name
+        # The chats share the context: one alone can still use all of it.
+        assert "--kv-unified" in argv, name
+        assert int(H.flag(argv, "-c")) >= int(H.flag(before, "-c")), name
+        for flag in ("--spec-type", "--cache-type-k", "--ubatch-size"):
+            assert H.flag(argv, flag) == H.flag(before, flag), (name, flag)
+
+
+def test_more_chats_never_cost_context_drafter_or_kv_bits():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    today, more = Plan(262144, 1, True, True, True), Plan(262144, 4, True, True, False)
+    for before, after in ((1964, 1095), (900, 900)):
+        _ProjectorInRamPlan(today, cache_mib = before, for_chats = True).settle(
+            more, spilled = False, cache_mib = after
+        )
+    with pytest.raises(_ProjectorInRamPlan):
+        _ProjectorInRamPlan(today, cache_mib = 1464, for_chats = True).settle(
+            more, spilled = False, cache_mib = 595
+        )
+    again = _ProjectorInRamPlan(today, for_chats = True)
+    again.settle(more, spilled = False)
+    for plan in (
+        Plan(262144, 1, True, True, False),
+        Plan(261888, 4, True, True, False),
+        Plan(262144, 4, False, True, False),
+        Plan(262144, 4, True, False, False),
+    ):
+        with pytest.raises(_ProjectorInRamPlan) as back:
+            again.settle(plan, spilled = False)
+        assert not back.value.on

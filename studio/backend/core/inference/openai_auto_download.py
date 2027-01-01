@@ -269,19 +269,37 @@ def _gguf_variants(siblings, repo_id: str = "") -> dict[str, int]:
     return sizes
 
 
-def _remaining_bytes(repo_id: str, plan, expected_bytes: int) -> int:
+def _remaining_bytes(
+    repo_id: str,
+    plan,
+    expected_bytes: int,
+    linked: Optional[dict[str, int]] = None,
+) -> int:
     """Charging bytes already on disk can 507 a download that fits."""
+    linked = linked or {}
+    expected_bytes = max(0, expected_bytes - sum(linked.values()))
     try:
         from hub.utils.download_registry import existing_blob_bytes
 
         hashes = frozenset(
-            file.sha256 for file in getattr(plan, "expected_files", ()) or () if file.sha256
+            file.sha256
+            for file in getattr(plan, "expected_files", ()) or ()
+            # A linked file is off in full already, its partial download must not count again.
+            if file.sha256 and file.path not in linked
         )
         if not hashes:
             return expected_bytes
         return max(0, expected_bytes - existing_blob_bytes("model", repo_id, hashes))
     except Exception:
         return expected_bytes
+
+
+def _shared_files(repo_id: str, plan, hf_token: Optional[str]) -> dict[str, int]:
+    """What the download worker links to another model's files instead of fetching it."""
+    from hub.utils.shared_files import shared_expected_files
+
+    files = getattr(plan, "expected_files", ()) or ()
+    return shared_expected_files(repo_id, files, _hub_token(hf_token))
 
 
 def _enough_disk(need_bytes: int) -> tuple[bool, int]:
@@ -720,6 +738,10 @@ async def _admit_and_start(
 
     need_bytes = _remaining_bytes(repo_id, plan, expected_bytes)
     fits, free = _enough_disk(need_bytes)
+    if not fits:
+        linked = await asyncio.to_thread(_shared_files, repo_id, plan, hf_token)
+        need_bytes = _remaining_bytes(repo_id, plan, expected_bytes, linked)
+        fits, free = _enough_disk(need_bytes)
     if not fits:
         _release(active)
         return AutoDownloadRefusal(

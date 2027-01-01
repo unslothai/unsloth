@@ -14,6 +14,7 @@ import { useEffect, useRef, useState } from "react";
 import { type AssistantDraft, draftAssistant } from "../../draft-assistant";
 import { useLoadedModel } from "../../hooks/use-loaded-model";
 import { EditorCard } from "./editor-section";
+import { isImeKey } from "@/lib/ime-key";
 
 export function AssistantDrafter({ onDraft }: { onDraft: (draft: AssistantDraft) => void }) {
   const t = useT();
@@ -63,7 +64,7 @@ export function AssistantDrafter({ onDraft }: { onDraft: (draft: AssistantDraft)
           className="min-h-14 flex-1 font-sans"
           onChange={(event) => setIdea(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && idea.trim() && !drafting) void run();
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && idea.trim() && !drafting && !isImeKey(event.nativeEvent)) void run();
           }}
         />
         <Button variant="outline" disabled={!canDraft || (!idea.trim() && !drafting)} onClick={() => void run()} data-testid="draft-assistant">

@@ -1262,7 +1262,10 @@ export function videoRecommendedTierFor(
   if (!hostIsAccelerated(host)) return undefined;
   return (row) => {
     const hit = artifactForRepoId(row.id, catalog);
-    if (row.isGguf || hit?.artifact.format === "gguf") return "trail";
+    const isGguf = row.isGguf || hit?.artifact.format === "gguf";
+    // The PC cannot load the other builds, or only slowly.
+    if (hit && offersInGroup(mediaOffers, hit.group, hit.artifact.repoId)?.offers[0] === "gguf") return isGguf ? "lead" : undefined;
+    if (isGguf) return "trail";
     return hit && curatedPerfSuffix(hit, host, denseQuantSchemes, undefined, mediaOffers)?.startsWith("Fast")
       ? "lead"
       : undefined;

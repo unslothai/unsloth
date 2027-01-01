@@ -1253,6 +1253,13 @@ export const pl = {
       "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
     reloadDescription:
       "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
+    pictureTitle: "Obrazy są teraz wolne",
+    pictureDescription:
+      "Inny program używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Zamknij go, a następny obraz znów będzie szybki.",
+    pictureOwnDescription:
+      "Inny model Unsloth używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Usuń go z pamięci, a następny obraz znów będzie szybki.",
+    pictureNoRoomDescription:
+      "Część tego modelu, która czyta obrazy, nie mieści się na karcie graficznej obok modelu: brakuje {mib} MiB. Obrazy czyta procesor.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -9015,7 +9022,7 @@ export const pl = {
       mtpPartialOffload:
         "Przy włączonym MTP część tego modelu musiałaby działać na CPU, gdzie dodatkowy stan MTP kosztuje więcej, niż daje szkicowanie, więc tryb automatyczny wyłączył je dla tego wczytania. Zwolnij na GPU miejsce na wszystkie warstwy, aby je przywrócić, albo wybierz MTP w Ustawieniach, aby je wymusić.",
       drafterNoVram:
-        "Ten model mieści się w VRAM, ale jego model szkicujący {drafter} już nie, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
+        "W VRAM nie ma miejsca na model szkicujący {drafter} obok tego modelu i jego kontekstu, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
       drafterMoeSpill:
         "Część ekspertów tego modelu działa już z systemowej pamięci RAM, a VRAM potrzebny na model szkicujący {drafter} przeniósłby tam kolejnych, przez co dekodowanie byłoby wolniejsze niż bez niego. Tryb automatyczny wyłączył {drafter} dla tego wczytania. Aby wymusić działanie, wybierz {drafter} w Ustawieniach.",
       runtimeError:
