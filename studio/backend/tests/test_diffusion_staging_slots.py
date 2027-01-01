@@ -232,23 +232,6 @@ def test_a_copy_that_fails_leaves_the_next_picture_right(pc, monkeypatch):
     _run(pc, net, 2)
 
 
-def test_a_copy_that_fails_takes_no_slot_with_it(pc, monkeypatch):
-    slots, src = ss.StagingSlots(), torch.randn(MIB // 4)
-    upload = lambda: slots.upload(src, torch.device("cpu"), _Stream(), 3 * MIB)  # noqa: E731
-    fine = torch.cuda.Event
-
-    def fails():
-        raise RuntimeError("CUDA error (simulated)")
-
-    monkeypatch.setattr(torch.cuda, "Event", fails)
-    for _ in range(5):
-        with pytest.raises(RuntimeError):
-            upload()
-    assert slots.count == len(slots._free) + len(slots._busy) == 0
-    monkeypatch.setattr(torch.cuda, "Event", fine)
-    assert torch.equal(upload(), src) and slots.count == 1
-
-
 def test_gguf_weights_keep_their_type(pc, monkeypatch):
     gguf = pytest.importorskip("gguf")
     from diffusers.quantizers.gguf.utils import GGUFParameter

@@ -14,7 +14,6 @@ LINUX_OTHERS_ENV = "UNSLOTH_LINUX_SETTLE_COUNTS_OTHERS"
 _KFD = Path("/sys/class/kfd/kfd")
 _PROC = Path("/proc")
 _PF_EXITING = 0x4
-_NVML_NOT_SUPPORTED = 3
 _NVML_INSUFFICIENT_SIZE = 7
 _NVML_NOT_AVAILABLE = ctypes.c_ulonglong(-1).value
 _NVML_NO_INSTANCE = 0xFFFFFFFF
@@ -50,8 +49,6 @@ def _nvidia_holders(uuid: Any) -> dict[int, int]:
             count = ctypes.c_uint(count.value * 2 + 8)
             rows = (_NvmlProcess * count.value)()
             rc = getattr(lib, name)(handle, ctypes.byref(count), rows)
-        if rc == _NVML_NOT_SUPPORTED and "Graphics" in name:
-            continue  # a card without displays may have no such list
         if rc != 0:
             return {}
         for row in rows[: count.value]:
