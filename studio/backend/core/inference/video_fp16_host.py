@@ -1,27 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Host RAM of a 16-bit video checkpoint that a card without bf16 loads in float32, asked before the download."""
-
 from __future__ import annotations
 
 import re
 from pathlib import Path
 from typing import Any, Optional
 
-# Connectors inside the LTX-2.5 file, which the family table counts with the denoiser and with the other parts.
 _LTX25_CONNECTORS_IN_FILE_GB = 4.04
 _PACKED_NAME = re.compile(
     r"(?<![a-z0-9])(fp8|fp4|int8|int4|nf4|nvfp4|mxfp8|float8|e4m3(fn)?|e5m2|convrot|w\da8)(?![a-z0-9])",
     re.IGNORECASE,
 )
 _PLAIN_DTYPES = frozenset({"F64", "F32", "F16", "BF16", "I64", "I32", "BOOL"})
-# An 8-bit file with 16-bit parts beside it stays below this share of the bf16 denoiser.
 _PACKED_SHARE = 0.8
 
 
 def _dense_file_gb(fam: Any, repo: Optional[str], filename: Optional[str]) -> float:
-    """Float32 GB of a 16-bit checkpoint. 0 for a packed one and for a float32 one, which stay in their file."""
     from .diffusion_comfy_quant import _read_header
     from .video_cpu_host import _checkpoint_size
 
@@ -58,7 +53,7 @@ def _float32_need(
     text_encoder_quant: Optional[str],
     speed_mode: Optional[str],
 ) -> Optional[tuple[float, float]]:
-    """(GB in all, GB of the text encoder) that the load converts in RAM: weights mapped from a file are not counted."""
+    """(GB in all, GB of the text encoder) converted to float32 in RAM; weights staying in their file are not counted."""
     from . import video
 
     denoiser, encoder, other = (float(gb) for gb in fam.bf16_components_gb)
@@ -68,9 +63,7 @@ def _float32_need(
         dense = denoiser * 2.0
     else:
         return None  # another repository may hold a smaller denoiser
-    te_gb = (
-        0.0  # LTX-2: the released float32 encoder and the hosted fp8 one both stay in their files
-    )
+    te_gb = 0.0
     if fam.name == "ltx-2.5":
         from .video_ltx25_lowram import te_mapped_and_anon_gb
 
@@ -80,7 +73,7 @@ def _float32_need(
         other -= _LTX25_CONNECTORS_IN_FILE_GB
         te_gb = te_mapped_and_anon_gb(scheme, base, bf16_gb = encoder)[1]
     elif model_kind == "single_file":
-        other = 0.0  # the file holds the decoders and the connectors too
+        other = 0.0
     return dense + other * 2.0 + te_gb, te_gb
 
 
@@ -106,7 +99,6 @@ def fp16_video_host_shortfall(
     text_encoder_quant: Optional[str] = None,
     speed_mode: Optional[str] = None,
 ) -> Optional[str]:
-    """MiniMax-H3 and the LTX-2.5 repository have checks of their own. Whatever cannot be sized is not refused."""
     try:
         import torch
 

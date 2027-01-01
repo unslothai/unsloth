@@ -1142,7 +1142,6 @@ def _refuse_fp16_host_ram(
     base_repo: Optional[str],
     **request: Any,
 ) -> None:
-    """A card without bf16: the models whose 16-bit weights the load turns into float32 in RAM."""
     if not fp16_promotes_to_fp32(fam) or model_kind not in ("pipeline", "single_file"):
         return
     from .video_fp16_host import fp16_video_host_shortfall

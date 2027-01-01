@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The plan of a 16-bit video checkpoint on a card without bf16, against the RAM that its float32 load takes."""
-
 import json
 import re
 import struct
@@ -21,7 +19,6 @@ from core.inference.video_families import _FAMILIES
 FAMILIES = {f.name: f for f in _FAMILIES}
 SPLIT = "Lightricks/LTX-2.5"
 DIT = "diffusion_models/ltx-2.5-22b-distilled-transformer-"
-# The published sizes, in GB.
 SIZES = {
     DIT + "bf16.safetensors": 42.02,
     DIT + "nvfp4.safetensors": 18.72,
@@ -35,7 +32,6 @@ SIZES = {
 
 @pytest.fixture
 def plan(monkeypatch):
-    """The refusal of the real plan check on an NVIDIA card and a RAM size (GiB as the system shows it)."""
     for name in ("SMALL_HOST", "HOST_RAM_CHECK", "HOST_RAM_LIMIT_MIB"):
         monkeypatch.delenv(f"UNSLOTH_DIFFUSION_{name}", raising = False)
     monkeypatch.setattr(tp, "te_prequant_sources_confirmed", lambda *a, **k: True)
@@ -142,7 +138,6 @@ def test_a_card_with_bf16_and_the_switch_refuse_nothing(plan, monkeypatch):
 def test_the_message_names_what_this_computer_can_load(plan):
     bf16 = DIT + "bf16.safetensors"
     fits = plan("ltx-2.5", SPLIT, 63, bf16)
-    # 39 GB on Linux, more on Windows, where the encoder's word table does not stay in its file.
     assert re.search(
         r"Lightricks/LTX-2\.5-Diffusers \(about \d\d GB\) or the GGUF from unsloth/LTX-2\.5-GGUF",
         fits,
