@@ -86,6 +86,11 @@ export const he = {
     lensShrink: "הקטנה",
   },
 
+  savedFile: {
+    copy: "עותק נשמר ב-{folder}",
+    named: "{name} נשמר ב-{folder}",
+    many: "{count} קבצים נשמרו ב-{folder}",
+  },
   linkMenu: {
     openInBrowser: "פתח בדפדפן של Unsloth",
     openExternal: "פתח בדפדפן חיצוני",
@@ -2775,9 +2780,7 @@ export const he = {
       downloadingAllLogs: "אורז יומנים...",
       exportMaskedNote:
         "פרטי הזדהות מוסתרים בקבצים המיוצאים. יומנים גדולים במיוחד שומרים רק את השורות האחרונות, וחלק מהיומנים עשויים להיות מושמטים; ראה EXPORT_WARNINGS.txt בארכיון.",
-      downloadedTo: "נשמר ב-{path}",
       downloadedToBrowser: "ההורדה החלה.",
-      showInFolder: "הצג בתיקייה",
       openLogsFolder: "פתח תיקיית יומנים",
       openLogsFolderFailed: "לא ניתן לפתוח את תיקיית היומנים.",
       exportFailed: "לא ניתן להוריד את היומנים.",

@@ -86,6 +86,11 @@ export const ptBR = {
     lensShrink: "Reduzir",
   },
 
+  savedFile: {
+    copy: "Cópia salva em {folder}",
+    named: "{name} salvo em {folder}",
+    many: "{count} arquivos salvos em {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir no navegador do Unsloth",
     openExternal: "Abrir no navegador externo",
@@ -2720,9 +2725,7 @@ export const ptBR = {
       downloadAllLogs: "Baixar todos os logs (.zip)",
       downloadingAllLogs: "Compactando os logs...",
       exportMaskedNote: "As credenciais são mascaradas nos arquivos exportados. Logs muito grandes mantêm apenas as linhas mais recentes, e alguns podem ficar de fora por completo; veja EXPORT_WARNINGS.txt no arquivo.",
-      downloadedTo: "Salvo em {path}",
       downloadedToBrowser: "Download iniciado.",
-      showInFolder: "Mostrar na pasta",
       openLogsFolder: "Abrir a pasta de logs",
       openLogsFolderFailed: "Não foi possível abrir a pasta de logs.",
       exportFailed: "Não foi possível baixar os logs.",
