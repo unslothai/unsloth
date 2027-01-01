@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from . import diffusion_cond_blocks as cond_blocks
+from .diffusion_flux3_redraw import Flux3Redraw, bridge_schedule, redraw_scope
 from .stop_pacing import StopRequested, quiet_modular_stop
 
 logger = get_logger(__name__)
@@ -756,6 +757,7 @@ class _Flux3KleinPipelineMixin:
             _bridge_text_step(self, self._modular)
             _bridge_reference_preprocess(self._modular)
             _bridge_reference_encode(self._modular)
+            bridge_schedule(self._modular)
         mp = self._modular
         updates = {}
         for name in ("transformer", "vae", "text_encoder", "tokenizer", "scheduler"):
@@ -848,10 +850,30 @@ class _Flux3KleinPipelineMixin:
         callback_on_step_end_tensor_inputs = ("latents",),
         guidance_stop: Optional[float] = None,
         row_images: Optional[list] = None,
+        strength: Optional[float] = None,
+        mask_image = None,
+        padding_mask_crop: Optional[int] = None,
+        upscaling: bool = False,
+        extending: bool = False,
     ):
-        """``row_images``: per-image references, instead of shared ``image``."""
         self._interrupt = False
         mp = self.modular_pipeline()
+        redraw = None
+        if strength is not None:
+            redraw = Flux3Redraw(
+                image,
+                strength = strength,
+                mask = mask_image,
+                upscaling = upscaling,
+                extending = extending,
+                padding = padding_mask_crop,
+            )
+            if not bridge_schedule(mp):
+                raise RuntimeError(
+                    "this diffusers build's FLUX.3 blocks cannot start from a picture"
+                )
+            image = redraw.reference()
+            width, height = redraw.image.size
         if row_images is not None and image is not None:
             raise ValueError(
                 "Pass either image (shared references) or row_images (per image), not both."
@@ -863,6 +885,8 @@ class _Flux3KleinPipelineMixin:
         prompts = prompt if isinstance(prompt, (list, tuple)) else [prompt]
         if any(not isinstance(p, str) for p in prompts):
             raise ValueError("FLUX.3 takes a text prompt (str) per image.")
+        if redraw is not None:
+            prompts = redraw.prompts(prompts)
         generators = generator if isinstance(generator, (list, tuple)) else None
         negatives = list(negative_prompt) if isinstance(negative_prompt, (list, tuple)) else None
         if len(prompts) > 1 or generators is not None:
@@ -913,7 +937,8 @@ class _Flux3KleinPipelineMixin:
                 kwargs["generator"] = one_generator
             if image is not None:
                 refs = list(image) if isinstance(image, (list, tuple)) else [image]
-                refs = prepare_references(refs, width, height)
+                if redraw is None:
+                    refs = prepare_references(refs, width, height)
                 kwargs["image"] = refs if len(refs) > 1 else refs[0]
             elif row_refs is not None and row_refs[call_index]:
                 refs = row_refs[call_index]
@@ -959,7 +984,9 @@ class _Flux3KleinPipelineMixin:
                         callback_on_step_end,
                         num_inference_steps = int(num_inference_steps),
                         first_call = first,
+                        redraw = redraw,
                     ),
+                    redraw_scope(redraw),
                 ):
                     return mp(**kwargs, output = "images")
             finally:
@@ -1053,6 +1080,8 @@ class _Flux3KleinPipelineMixin:
             images = []
         finally:
             close_reference_scope(reference_scope)
+        if redraw is not None:
+            images = redraw.finish(images)
         if not return_dict:
             return (images,)
         return Flux3PipelineOutput(images = images)
@@ -1120,7 +1149,13 @@ class _Flux3KleinPipelineMixin:
         return list(keyed.values()), encoded, text_args
 
     def _step_hooks(
-        self, mp, callback: Optional[Callable], *, num_inference_steps: int, first_call: bool
+        self,
+        mp,
+        callback: Optional[Callable],
+        *,
+        num_inference_steps: int,
+        first_call: bool,
+        redraw: Any = None,
     ):
         """Opens the progress bar at the first denoiser forward: the denoise-phase hook watches it."""
         import contextlib
@@ -1136,6 +1171,8 @@ class _Flux3KleinPipelineMixin:
 
             def _step(*args, **kwargs):
                 result = original_step(*args, **kwargs)
+                if redraw is not None:
+                    result = redraw.after_step(scheduler, result)
                 i = counter["i"]
                 counter["i"] += 1
                 if callback is not None:
