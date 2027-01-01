@@ -9,70 +9,92 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("unsloth")
 
 from unsloth import _windows_openmp_wait as wait
-from unsloth.models import _gc_train_scope as scope
+from unsloth.models import _batch_prefetch as prefetch
 
 
 class _OpenMP:
     def __init__(self):
-        self.ms, self.said = 200, []
+        self.ms = 200
 
     def kmp_get_blocktime(self):
         return self.ms
 
     def kmp_set_blocktime(self, ms):
         self.ms = ms
-        self.said.append(ms)
 
 
-def _trainer(train):
-    trainer = type("Trainer", (), {"train": train})
-    assert scope.patch_trainer_train_gc_scope(trainer)
-    return trainer()
-
-
-def test_training_shortens_the_wait_and_puts_it_back(monkeypatch):
-    openmp, seen = _OpenMP(), []
-    monkeypatch.setattr(wait, "_openmp", lambda: openmp)
+@pytest.fixture
+def openmp(monkeypatch):
+    library = _OpenMP()
+    monkeypatch.setattr(wait, "_openmp", lambda: library)
     monkeypatch.setattr(sys, "platform", "win32")
-    inner = _trainer(lambda self: seen.append(openmp.ms))
-    outer = _trainer(lambda self: (inner.train(), seen.append(openmp.ms)))
-    outer.train()
-    assert seen == [1, 1] and openmp.said == [1, 200]
+    return library
 
 
-def test_a_stopped_training_puts_it_back(monkeypatch):
-    openmp = _OpenMP()
-    monkeypatch.setattr(wait, "_openmp", lambda: openmp)
-    monkeypatch.setattr(sys, "platform", "win32")
+class _Rows(torch.utils.data.Dataset):
+    def __len__(self):
+        return 12
 
-    def train(self):
+    def __getitem__(self, i):
+        return torch.tensor([i])
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_only_making_a_batch_has_the_short_wait(openmp, ahead):
+    """Here and on the thread that makes batches ahead; the steps in between keep the old wait."""
+    made = []
+
+    def collate(rows):
+        made.append(openmp.ms)
+        return torch.stack(rows)
+
+    loader = torch.utils.data.DataLoader(_Rows(), batch_size = 2, collate_fn = collate)
+    run = prefetch._Run("on" if ahead else "auto", 2, on_cpu = True)
+    assert prefetch.attach(loader, run)
+    got = []
+    for batch in loader:
+        run.iterator.wait_idle()
+        assert openmp.ms == 200
+        got.append(batch)
+    run.close()
+    assert made == [1] * 6
+    assert torch.equal(torch.cat(got).flatten(), torch.arange(12))
+
+
+def test_a_batch_that_fails_puts_the_wait_back(openmp):
+    with pytest.raises(KeyboardInterrupt), wait.short_openmp_wait():
+        assert openmp.ms == 1
         raise KeyboardInterrupt
-
-    with pytest.raises(KeyboardInterrupt):
-        _trainer(train).train()
     assert openmp.ms == 200
 
 
-@pytest.mark.parametrize("openmp", [None, object()])
-def test_without_intels_openmp_training_goes_on(monkeypatch, openmp):
-    monkeypatch.setattr(wait, "_openmp", lambda: openmp)
+@pytest.mark.parametrize("library", [None, object()])
+def test_without_intels_openmp_batches_are_made_all_the_same(monkeypatch, library):
+    monkeypatch.setattr(wait, "_openmp", lambda: library)
     with wait.short_openmp_wait():
         ran = True
     assert ran
 
 
+@pytest.fixture
+def fresh():
+    wait._openmp.cache_clear()
+    yield wait._openmp
+    wait._openmp.cache_clear()
+
+
 @pytest.mark.parametrize("name", ["KMP_BLOCKTIME", "OMP_WAIT_POLICY"])
-def test_the_users_own_wait_stays(monkeypatch, name):
+def test_the_users_own_wait_stays(monkeypatch, fresh, name):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: pytest.fail("looked for OpenMP"))
     monkeypatch.setenv(name, "200")
-    assert wait._openmp() is None
+    assert fresh() is None
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
-def test_only_windows_with_an_nvidia_card(monkeypatch, platform):
+def test_only_windows_with_an_nvidia_card(monkeypatch, fresh, platform):
     for name in ("KMP_BLOCKTIME", "OMP_WAIT_POLICY"):
         monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: platform != "win32")
-    assert wait._openmp() is None
+    assert fresh() is None

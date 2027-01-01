@@ -3,6 +3,7 @@
 
 """Builds the next batches on a background thread; accelerate, devices and collectives stay on the main thread."""
 
+import contextlib
 import contextvars
 import functools
 import os
@@ -36,6 +37,15 @@ def _mode():
     return {"0": "off", "false": "off", "off": "off", "1": "on", "true": "on", "on": "on"}.get(
         value, "auto"
     )
+
+
+def _short_openmp_wait():
+    """CPU threads that prepared pictures would spin through the next steps on Windows."""
+    if sys.platform != "win32":
+        return contextlib.nullcontext()
+    from .._windows_openmp_wait import short_openmp_wait
+
+    return short_openmp_wait()
 
 
 def _rng_marks(with_torch = True):
@@ -224,7 +234,8 @@ class BatchesAhead:
         marks = _rng_marks() if watch else None
         began = time.perf_counter()
         try:
-            batch = next(self._source)
+            with _short_openmp_wait():
+                batch = next(self._source)
         except BaseException:
             self._ended = True
             raise
@@ -259,13 +270,6 @@ class BatchesAhead:
             self._changed.notify_all()
 
     def _produce(self, device):
-        if sys.platform != "win32":
-            return self._produce_batches(device)
-        from .._windows_openmp_wait import short_openmp_wait
-        with short_openmp_wait():
-            return self._produce_batches(device)
-
-    def _produce_batches(self, device):
         _THREAD.owners = self._owners
         if device is not None:
             torch.cuda.set_device(device)
@@ -284,7 +288,8 @@ class BatchesAhead:
             try:
                 # A CPU step draws from torch's generator itself, so there only the other two tell.
                 marks = _rng_marks(not run.on_cpu)
-                item = next(self._source)
+                with _short_openmp_wait():
+                    item = next(self._source)
                 run.note(item, marks != _rng_marks(not run.on_cpu))
             except BaseException as error:
                 item = _Raised(error)
