@@ -226,13 +226,20 @@ def _auto_build(model: _Model, target: Any) -> Optional[str]:
         else:
             fast = video._video_fp16_card_hosted_int8(fam, target)
         return FAST_FP8 if fast else None
-    if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
-        return FAST_FP8 if _hosted(model, "int8") else CONVERTED
     from . import diffusion_fp16_hosted_int8 as hosted
 
+    if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
+        fast = (
+            _hosted(model, "int8")
+            and hosted._official_hub_base(model.family, model.base)
+            and hosted.fp16_card_hosted_int8_reason(model.family, "int8", target) is not None
+        )
+        return FAST_FP8 if fast else CONVERTED
     if name not in hosted.FP16_CARD_HOSTED_INT8_AUTO_FAMILIES:
         return None
-    reason = hosted.small_host_hosted_int8_reason(model.family, target, base = model.base)
+    reason = hosted.small_host_hosted_int8_reason(
+        model.family, target, base = model.base, whole_pc = True
+    )
     return FAST_FP8 if reason is not None else None
 
 
@@ -449,6 +456,76 @@ def _h3_renders(target: Any) -> bool:
     )
 
 
+def _windows_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    from . import diffusion_transformer_quant as tq
+    from . import diffusion_windows_room as windows_room
+
+    if not windows_room.asked_about("pipeline", {"repo_id": model.base}):
+        return False
+    card = _empty_card(target)
+    if card.backend != "cuda" or card.memory_kind != "discrete_vram" or not card.total_mib:
+        return False
+    fam = model.family
+    if auto == FAST_FP8:
+        build = (
+            next(iter(tq.auto_scheme_candidates_cached(target, fam.name)), "int8")
+            if tq.dense_quant_host_capable(target)
+            else "int8"
+        )
+    elif auto == CONVERTED and tq.dense_quant_host_capable(target):
+        build = next(iter(tq.auto_scheme_candidates_cached(target, fam.name)), None)
+    else:
+        build = None
+    refusal, _ = windows_room.answer(model.base, build, card.total_mib, now = False)
+    return refusal is not None
+
+
+def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    import torch
+
+    from . import diffusion_memory as memory
+    from . import diffusion_small_host as small_host
+    from .diffusion_auto_policy import family_bf16_components_gb
+    from .diffusion_fp16_guard import fp16_promotes_to_fp32
+    from utils.host_memory import ram_for_a_load_mib
+
+    fam = model.family
+    if auto == FAST_FP8 or getattr(fam, "denoiser_attr", "transformer") != "transformer":
+        return False
+    if not small_host.download_first_enabled():
+        return False
+    dtype = getattr(target, "dtype", None)
+    if dtype is torch.float16 and fp16_promotes_to_fp32(fam):
+        dtype = torch.float32
+    if small_host.small_host_ineligible(dtype, device = getattr(target, "backend", "")) is not None:
+        return False
+    parts = family_bf16_components_gb(fam, model.base)
+    total = small_host._capped(memory._host_ram_capacity_mib(), small_host._host_ram_limit_mib())
+    if not parts or not total:
+        return False
+    denoiser = small_host.StoredComponent("transformer", int(parts[0] * _MIB_PER_GB), "bfloat16")
+    return (
+        small_host.decide_small_host(
+            {"transformer": denoiser},
+            dtype,
+            device = target.backend,
+            host_total_mib = total,
+            host_available_mib = ram_for_a_load_mib(total),
+            spill_free_mib = small_host.spill_capacity_mib(),
+        ).refuse
+        is not None
+    )
+
+
+def _image_build_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    """The refusals of a load that do not change with the programs that run now."""
+    if model.video:
+        return False
+    return _windows_image_cannot_load(model, target, auto) or _small_host_image_cannot_load(
+        model, target, auto
+    )
+
+
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
     from . import diffusion_memory as memory
 
@@ -468,6 +545,8 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         return False
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
+    if _image_build_cannot_load(model, target, auto):
+        return True
     first = _first_denoiser_mib(model, target, auto)
     if not first:
         return False
