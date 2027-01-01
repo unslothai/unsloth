@@ -19898,6 +19898,7 @@ def _nemochonk_win16_drafts(
                 _WINDOWS_PROMPT_FLOOR_ENV,
                 _MEASURED_RESERVE_SWITCH,
                 "UNSLOTH_KV_LEND",
+                "UNSLOTH_KV_LEND_KEEP",
                 "UNSLOTH_MOE_PROMPT_LEND",
                 "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
             )

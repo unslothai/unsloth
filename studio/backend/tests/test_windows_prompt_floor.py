@@ -110,6 +110,7 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
                 *lc._NEMOCHONK_WIN16_SETS,
                 (FLOOR, "512"),
                 ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "768"),
+                ("UNSLOTH_KV_LEND_KEEP", "0"),
             )
         },
         "busy": {**timed, **count, "free_mib": 13000},
