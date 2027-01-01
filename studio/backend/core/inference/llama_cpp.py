@@ -21723,6 +21723,7 @@ def _qwen4_q8_prompts_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _prompts_from_ram(cmd, env) is not None
         and _argv_moe_cache_auto(cmd)
         and not _lends_kv(env)
+        and not _prompt_room_by_hand()
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and _accumulated_spec_types(cmd, env) == {"draft-dflash"}
         and _extra_args_n_parallel(cmd, env) in (1, 2)
@@ -22121,10 +22122,16 @@ def _qwen4_8gb_launch(cmd: Sequence[str], env: Mapping[str, str], ctx: int) -> b
     )
 
 
+def _prompt_room_by_hand() -> bool:
+    """The user set how much memory long prompts leave free: not timed with the newer launches."""
+    return any(name in os.environ for name in (*_PROMPT_ROOM_ENVS, _LM_GROW_FLOOR_ENV))
+
+
 def _qwen4_8gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         # A lending value set by hand was not timed with the rest.
         not any(name.startswith("LLAMA_KV_LEND") for name in os.environ)
+        and not _prompt_room_by_hand()
         and _qwen4_8gb_launch(cmd, env, _QWEN4_16GB_LONG_CTX)
         and all(
             env.get(name, "1") == "1" for name in ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
@@ -22146,6 +22153,7 @@ def _qwen4_8gb_may_grow(
         and available_mib >= _QWEN4_LONG_CTX_MIN_RAM_MIB
         and _moe_switch(_QWEN4_LONG_CTX_ENV) != "off"
         and not any(name.startswith("LLAMA_KV_LEND") for name in os.environ)
+        and not _prompt_room_by_hand()
         and _qwen4_8gb_launch(cmd, env, _KV_RESIDENT_MIN_CTX)
     )
 

@@ -46,6 +46,16 @@ CARDS = {
     "23400_ngram": {**RTX_3090, "free_mib": 23400, "extra_args": ("--spec-type", "ngram-mod")},
     "23400_ctx": {**RTX_3090, "free_mib": 23400, "extra_args": ("-c", "65536")},
     "4090": {**RTX_4090, "free_mib": 23400},
+    **{
+        f"23400_own_{i}": {**RTX_3090, "free_mib": 23400, "env": {name: "300"}}
+        for i, name in enumerate(
+            (
+                "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
+                "GGML_CUDA_GRAPH_RESERVE_MIB",
+                "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
+            )
+        )
+    },
 }
 TIMED = ("22500", "23400")
 
@@ -84,6 +94,14 @@ def test_the_timed_launch_gets_every_switch_and_keeps_its_arguments(plans, card)
 def test_launches_that_were_not_timed_keep_their_switches(plans, card):
     got = _new(plans, CELL("cuda-linux", "q4kxl_v35", card))
     assert set(got) <= {"LLAMA_MOE_PROMPT_CHAIN"}
+
+
+@pytest.mark.parametrize("i", range(3))
+def test_an_own_prompt_room_keeps_the_launch_from_before(plans, i):
+    cell = CELL("cuda-linux", "q4kxl_v35", f"23400_own_{i}")
+    new, old = (arm[cell][0] for arm in plans)
+    assert H.normalize(new["argv"], None) == H.normalize(old["argv"], None)
+    assert _new(plans, cell) == _new(plans, cell, 1) == {}
 
 
 @pytest.mark.parametrize("group, quant", (("cuda-linux", "iq3xxs"), ("cuda-win", "q4kxl_v35")))
