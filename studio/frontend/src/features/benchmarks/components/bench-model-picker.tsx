@@ -35,14 +35,16 @@ export function BenchModelPicker({
   onPick: (id: string, meta: ModelSelectorChangeMeta) => void;
 }): ReactElement {
   return (
-    <div className={cn("min-w-0", locked && "pointer-events-none opacity-60")}>
+    <div inert={locked} className={cn("min-w-0", locked && "pointer-events-none opacity-60")}>
       <ModelSelector
+        key={locked ? "locked" : "enabled"}
+        open={locked ? false : undefined}
         models={models}
         format="gguf"
         value={value ?? undefined}
         activeGgufVariant={ggufVariant ?? null}
         loaded={loaded}
-        onValueChange={onPick}
+        onValueChange={locked ? undefined : onPick}
         variant={variant}
         className={className}
         placeholder={placeholder}
