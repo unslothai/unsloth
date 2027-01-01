@@ -825,3 +825,35 @@ for (const delayed of ["status", "hydration", "unmount"]) {
     }
   });
 }
+
+test("Apply retries a transient post-load status failure for the right slot without reloading", async () => {
+  const target = "unsloth/other-GGUF";
+  const slots: string[] = [];
+  let loaded = "";
+  let count = 0;
+  const { applyVariantToChat } = loadWithStubs<typeof import("../src/features/benchmarks/api/apply-to-chat.ts")>(
+    api("apply-to-chat"),
+    {
+      "@/features/chat": {
+        ...chat,
+        loadModel: async (body: Body) => {
+          loaded = String(body.model_path);
+          count++;
+        },
+        getInferenceStatus: async (_: unknown, model: string) => {
+          slots.push(model);
+          if (slots.length === 1) throw new Error("status unavailable");
+          return { ...status, active_model: loaded };
+        },
+      },
+      "../lib/benchmark-account": benchmarkAccount,
+      "../lib/bench-math": math,
+      "./chat-base": chatBase,
+    },
+  );
+  await applyVariantToChat({ label: "4K", load: { max_seq_length: 4096 } }, target, "Q4_K_M");
+  assert.equal(count, 1);
+  assert.equal(loaded, target);
+  assert.deepEqual(slots, [target + ":Q4_K_M", target + ":Q4_K_M"]);
+  assert.equal(chatState.params.checkpoint, target);
+});

@@ -57,11 +57,19 @@ export async function applyVariantToChat(
     if (benchmarkAccountActive()) useChatRuntimeStore.setState(rollback);
     throw err;
   }
-  const applied = await getInferenceStatus(
-    undefined,
-    loadedModelKey(payload.model_path, payload.gguf_variant),
-    benchmarkFetch,
-  );
+  // A poll for the previous kept slot cannot repair a missed handoff. Retry
+  // just the selected slot read, never the successful load.
+  const slot = loadedModelKey(payload.model_path, payload.gguf_variant);
+  const read = () => getInferenceStatus(undefined, slot, benchmarkFetch);
+  const applied = await read().catch(async () => {
+    requireBenchmarkAccount();
+    try {
+      return await read();
+    } catch (err) {
+      requireBenchmarkAccount();
+      throw new Error("Model loaded, but Chat could not refresh its settings.", { cause: err });
+    }
+  });
   requireBenchmarkAccount();
   if (isExternalModelId(prev.params.checkpoint)) applyActiveModelStatusToStore(applied);
   else await adoptLoadedModel(applied);
