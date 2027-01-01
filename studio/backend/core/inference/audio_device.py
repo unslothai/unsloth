@@ -114,8 +114,7 @@ def stt_auto_yields_gpu(
     *paths: Any,
     on_card: bool = False,
 ) -> bool:
-    """Call it once the previous voice model is gone, or its memory counts as taken. on_card: the engine was
-    pinned to a card instead of the integrated GPU."""
+    """Call once the previous voice model is gone, or its memory counts as taken. on_card: pinned to a card, not the iGPU."""
     if sys.platform == "darwin" or (
         (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
     ):
@@ -129,7 +128,7 @@ def stt_auto_yields_gpu(
         if not chat["any"]:
             return False
         rows = gpu_residency._free_mib_by_gpu()[0] or {}
-        # A voice engine takes the first GPU this process may use; without ids, the first card with its own memory.
+        # The voice engine takes the first GPU this process may use.
         ids = list(get_parent_visible_gpu_ids() or rows)
         gpu = next(iter(ids), 0)
         if on_card:
