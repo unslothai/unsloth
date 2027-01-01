@@ -23416,6 +23416,14 @@ def _idle_chats_with_autos_f16_stay_on_the_card(cmd: Sequence[str], env: Mapping
     return _idle_chats_stay_on_the_card(cmd, env) and not _kv_step_user_owned(None, cmd, env)
 
 
+def _inkling2_drafts_beside_idle_chats(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _idle_chats_with_autos_f16_stay_on_the_card(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
+        and _extra_args_n_ubatch(cmd, env) == 1024
+    )
+
+
 _IDLE_SAVE_REPAIR_MARKER = b"idle save: whole buffers count against --cache-ram"
 
 _QWEN4_VULKAN_ROOM_PINS = tuple(
@@ -25449,6 +25457,21 @@ _PIN_OPT_INS = (
         # Timed at 27,000 and about 31,600 MiB free, not at the edges.
         free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
+    ),
+    # Attention reads only the cells of the chat that writes. Idle chats beside it: after 16K 1.12x, a 60K prompt 1.26x.
+    _PinOptIn(
+        "GGML_CUDA_SKIP_IDLE_CELLS",
+        "UNSLOTH_CUDA_SKIP_IDLE_CELLS",
+        _GGML_CUDA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        requires = ("LLAMA_KV_RANGE",),
+        when = _inkling2_drafts_beside_idle_chats,
+        host = _x86_64_windows,
+        gpu_only = True,
+        free_mib = (25 * 1024, 33 * 1024),
+        cuda_sms = frozenset({120}),
+        cuda_name = "NVIDIA GeForce RTX 5090",
+        measured_card_only = True,
     ),
     # 24 GB cards. Not with LLAMA_INKLING_BANDED_CAUSAL_SEQS: at micro-batch 512 it reads 60K prompts 11% slower.
     _PinOptIn(
