@@ -11,6 +11,8 @@ import pytest
 
 import torch
 import transformers
+import trl
+from packaging.version import Version
 from torch._dynamo.eval_frame import OptimizedModule
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
@@ -78,7 +80,10 @@ def test_grpo_with_pictures_trains_and_evaluates(tmp_path, monkeypatch, how):
     @functools.wraps(call)
     def like_transformers_5_2(self, *args, **kwargs):
         out = call(self, *args, **kwargs)
-        out.pop("mm_token_type_ids", None)  # its Qwen processors leave this to the caller
+        if Version(trl.__version__) >= Version(
+            "1.0"
+        ):  # the older rollouts only pass on what is there
+            out.pop("mm_token_type_ids", None)  # its Qwen processors leave this to the caller
         return out
 
     monkeypatch.setattr(type(processor), "__call__", like_transformers_5_2)

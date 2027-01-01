@@ -47,6 +47,8 @@ def test_the_options_reach_the_model(loaded, name, coef):
     if importlib.util.find_spec(f"transformers.models.{name}") is None:
         pytest.skip(f"this transformers version has no {name}")
     got = loaded[f"{name}-{coef}"]
+    if isinstance(got, str) and got.startswith("no card: "):
+        pytest.skip(got)
     assert isinstance(got, dict), got
     assert got["logits"] is True
     assert got["config"] == got["model"] == coef

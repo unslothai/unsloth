@@ -14,7 +14,8 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def test_grpo_with_pictures_on_real_trainers():
+@pytest.mark.parametrize("how", ["plain", "unsloth", "compiled"])
+def test_grpo_with_pictures_on_real_trainers(how):
     for name in ("torch", "torchvision", "trl"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
@@ -31,7 +32,8 @@ def test_grpo_with_pictures_on_real_trainers():
         "addopts=",
     ]
     done = subprocess.run(
-        command + [os.path.join(HERE, "_grpo_pictures_with_a_plain_model_worker.py")],
+        command
+        + [os.path.join(HERE, "_grpo_pictures_with_a_plain_model_worker.py"), "-k", f"[{how}]"],
         cwd = os.path.dirname(HERE),
         capture_output = True,
         text = True,

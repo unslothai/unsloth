@@ -52,6 +52,8 @@ VANILLA = BUILD + textwrap.dedent(
     """
     import sys
     import peft
+    import peft.tuners.lora.torchao as peft_torchao
+    peft_torchao.is_torchao_available = lambda: False  # PEFT 0.18 stops on torchao 0.18, which nothing here uses
     assert "unsloth" not in sys.modules and "unsloth_zoo" not in sys.modules
     adapter_dir, out = sys.argv[1], sys.argv[2]
     model = peft.PeftModel.from_pretrained(build(), adapter_dir)

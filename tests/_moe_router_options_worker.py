@@ -68,5 +68,9 @@ for name in ("qwen3_moe", "qwen3_5_moe"):
             result[f"{name}-{coef}"] = applied(name, coef)
         except TypeError as error:
             result[f"{name}-{coef}"] = str(error)
+        except RuntimeError as error:
+            if "Triton Error" not in str(error):
+                raise
+            result[f"{name}-{coef}"] = "no card: this transformers runs the model's Triton kernel"
 result["refused"] = refused()
 print("RESULT " + json.dumps(result), flush = True)
