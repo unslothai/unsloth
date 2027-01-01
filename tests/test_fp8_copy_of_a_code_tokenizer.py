@@ -85,27 +85,27 @@ def test_half_a_tokenizer_is_not_published(source):
     assert not list((source.parent / "copies").iterdir())
 
 
-def test_a_vision_config_only_the_text_class_knows(monkeypatch, tmp_path):
-    """DeepSeek-V4.1's config has a vision part, but only AutoModelForCausalLM knows the model."""
+@pytest.mark.parametrize("mode", ["row", "block"])
+def test_a_model_like_deepseek_v41(source, mode):
+    """Its config has a vision part, only AutoModelForCausalLM knows the model, and some layers stay in float32."""
     import transformers
 
     class Config(transformers.LlamaConfig):
-        model_type = "text_class_only"
+        model_type = "like_deepseek_v41"
         vision_config = {}
 
     class Model(transformers.LlamaForCausalLM):
         config_class = Config
+        _keep_in_fp32_modules_strict = ["q_proj"]
 
-    class Chosen(Exception):
-        pass
-
-    def chosen(*args, **kwargs):
-        raise Chosen
-
-    transformers.AutoConfig.register("text_class_only", Config, exist_ok = True)
+    transformers.AutoConfig.register(Config.model_type, Config, exist_ok = True)
     transformers.AutoModelForCausalLM.register(Config, Model, exist_ok = True)
-    Config(architectures = ["Model"]).save_pretrained(tmp_path)
-    monkeypatch.setattr(loader_utils, "_private_fp8_cache_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(Model, "from_pretrained", chosen)
-    with pytest.raises(Chosen):
-        loader_utils._offline_quantize_to_fp8(str(tmp_path), "row")
+    config = json.loads((source / "config.json").read_text())
+    config.update(model_type = Config.model_type, architectures = ["Model"], vision_config = {})
+    (source / "config.json").write_text(json.dumps(config))
+    _code_tokenizer(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), mode)
+    loader_utils._allow_perblock_checkpoint(transformers.AutoConfig.from_pretrained(copy))
+    layer = Model.from_pretrained(copy, dtype = torch.bfloat16).model.layers[0].self_attn
+    assert isinstance(layer.k_proj.weight.data, kernel_utils.Float8Tensor)
+    assert type(layer.q_proj.weight.data) is torch.Tensor

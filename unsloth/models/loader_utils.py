@@ -3389,6 +3389,14 @@ def _fp8_meta_model(auto_model, config, model_name, trust_remote_code, **hub_kwa
         )
 
 
+def _kept_in_fp32(model_class):
+    """A test for the names of weights that stay in float32 in a bf16 model."""
+    names = getattr(model_class, "_keep_in_fp32_modules_strict", None)
+    if not names:
+        return lambda name: False
+    return re.compile("|".join(rf"(?:^|\.){name}(?:$|\.)" for name in names)).search
+
+
 def _fp8_block_skips(
     auto_model,
     config,
@@ -3399,7 +3407,8 @@ def _fp8_block_skips(
     classifier = False,
     **hub_kwargs,
 ):
-    """Modules kept 16-bit: a classifier's whole head; in block FP8 also widths torchao cannot take. Or None."""
+    """Modules not quantized: a classifier's whole head, layers the model keeps in float32 (torchao's row mode refuses
+    them); in block FP8 also widths torchao cannot take. Or None."""
     try:
         from transformers.quantizers.base import get_keys_to_not_convert
     except ImportError:
@@ -3409,11 +3418,16 @@ def _fp8_block_skips(
     if model is None:
         return None
     outside = _outside_backbone(model) if classifier else lambda name: False
+    in_fp32 = _kept_in_fp32(type(model))
     odd = [
         name
         for name, module in model.named_modules()
         if isinstance(module, torch.nn.Linear)
-        and (outside(name) or (block and any(size % 128 for size in module.weight.shape)))
+        and (
+            outside(name)
+            or in_fp32(f"{name}.weight")
+            or (block and any(size % 128 for size in module.weight.shape))
+        )
     ]
     return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
 
@@ -3682,6 +3696,7 @@ def _offline_quantize_to_fp8(
             _apply_text_only_key_mapping,
             _drop_text_only_key_mapping,
             _merge_key_mapping,
+            resolve_model_class,
         )
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
@@ -3712,7 +3727,9 @@ def _offline_quantize_to_fp8(
             auto_model = AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
-        if fp8_mode == "block" or classifier is not None:
+        model_class = resolve_model_class(auto_model, config)
+        in_fp32 = bool(getattr(model_class, "_keep_in_fp32_modules_strict", None))
+        if fp8_mode == "block" or classifier is not None or in_fp32:
             skips = _fp8_block_skips(
                 auto_model,
                 config,
