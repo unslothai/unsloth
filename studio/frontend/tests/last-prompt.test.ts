@@ -105,7 +105,6 @@ test("the same account signing in again keeps its prompts", async () => {
   });
 });
 
-/** One open page with the real hook. `after` runs the 400 ms timers that are due. */
 function openPage(start: Record<string, string>) {
   const timers = new Map<number, () => void>();
   const leaving = new Set<() => void>();
