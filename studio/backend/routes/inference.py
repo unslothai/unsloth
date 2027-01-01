@@ -62536,7 +62536,11 @@ def _serial_image_ticket():
         _serial_image_stops.remove(entry)
 
 
-def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str]) -> bool:
+def _photo_is_a_reference(
+    request: DiffusionGenerateRequest,
+    workflows: list[str],
+    native: bool = False,
+) -> bool:
     """A run that names no workflow: does the loaded model read its photo as an edit or a reference?"""
     if request.init_image is None:
         return False
@@ -62544,10 +62548,9 @@ def _photo_is_a_reference(request: DiffusionGenerateRequest, workflows: list[str
         return True
     if request.mask_image is not None or (request.upscale or 0) > 1:
         return False
-    # Where the engine can also redraw a photo (img2img), only extra photos make it a reference run.
-    return "reference" in workflows and (
-        bool(request.reference_images) or "img2img" not in workflows
-    )
+    # Where the engine can also redraw a photo: sd.cpp does so by default, PyTorch only with a strength.
+    redraws = "img2img" in workflows and (native or request.strength is not None)
+    return "reference" in workflows and (bool(request.reference_images) or not redraws)
 
 
 async def _generate_diffusion_image_run(
@@ -62814,7 +62817,9 @@ async def _generate_diffusion_image_run(
             loaded = status is not None and status.get("loaded")
             size = default_txt2img_size(status) if loaded and request.init_image is None else None
             workflows = list(status.get("workflows") or []) if loaded else []
-            conditioned = _photo_is_a_reference(request, workflows)
+            conditioned = _photo_is_a_reference(
+                request, workflows, loaded and status.get("engine") == "sd_cpp"
+            )
             size_omitted = size_unset and conditioned
             if size is not None:
                 request = request.model_copy(update = {"width": size[0], "height": size[1]})
