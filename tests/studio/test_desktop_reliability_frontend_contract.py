@@ -2054,6 +2054,9 @@ def test_create_header_and_panel_leave_room_for_titlebar_controls():
     assert "var(--studio-window-control-inset,0px)" in right
     for part in (header, panel):
         assert "paddingRight: `calc(${HEADER_RIGHT})`" in part
+    search = layout.split("function WallSearch(", 1)[1].split("\n}\n", 1)[0]
+    assert "shouldUseNativeMacWindowTitlebar()" in header.split("data-window-buttons=", 1)[1]
+    assert "in-data-window-buttons:left-(--studio-collapsed-chat-controls-inset)" in search
 
 
 def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():

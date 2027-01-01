@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
@@ -110,6 +111,8 @@ function loadExporters(
     csvDocument,
     CSV_MIME,
     conversationJsonlBody,
+    numberedSourceMarks,
+    withoutSourceMarks,
     messageToText: plainText,
     messageToOpenAI: (message: StoredMessage) => [
       { role: message.role, content: plainText(message) },
