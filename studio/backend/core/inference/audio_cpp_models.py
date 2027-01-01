@@ -90,6 +90,7 @@ class AudioCppPackageVariant:
     files: tuple[str, ...]
     session_options: dict = field(default_factory = dict, hash = False, compare = False)
     primary: str = ""
+    label: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -510,7 +511,17 @@ def _yue2_package(key: str, quant: str) -> AudioCppPackageVariant:
 
 def _yue2_rs_package(version: str, quant: str) -> AudioCppPackageVariant:
     file = f"{version}/yue2-{version}-{quant}.gguf"
-    return AudioCppPackageVariant(f"{version}/{quant.upper()}", (file,), primary = file)
+    if version == "rs-ftw-4.6b-v2" and quant == "q8_0":
+        label = "Q8_0 · RS-FTW v2 · CC BY-NC-SA 4.0"
+    elif version == "rs-ftw-4.6b-v2" and quant == "bf16":
+        label = "BF16 · RS-FTW v2 · CC BY-NC-SA 4.0"
+    elif version == "rs-ftw-4.6b" and quant == "q8_0":
+        label = "Q8_0 · RS-FTW v1 · CC BY-NC-SA 4.0"
+    elif version == "rs-ftw-4.6b" and quant == "bf16":
+        label = "BF16 · RS-FTW v1 · CC BY-NC-SA 4.0"
+    else:
+        label = None
+    return AudioCppPackageVariant(f"{version}/{quant.upper()}", (file,), primary = file, label = label)
 
 
 def _opt(name: str, type_: str, description: str, **kw) -> dict:
@@ -2268,6 +2279,7 @@ def _package_variants(
                 prefix + package.primary if package.primary else "",
                 session_options = dict(package.session_options),
                 root = "" if root == folder else root,
+                label = package.label,
             )
         )
     return variants

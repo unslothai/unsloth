@@ -2977,6 +2977,55 @@ def test_yue2_lists_only_its_package_mixes(hub):
     assert all("yue2-vae-f16.gguf" in [f.path for f in v.files] for v in model.variants)
 
 
+def test_yue2_rs_variants_have_labels(hub):
+    snap = _snapshot(hub, "audio-cpp/Yue2-3B-GGUF")
+    for rel in (
+        "sidecars/yue2-model-config.json",
+        "sidecars/yue2-generation-config.json",
+        "sidecars/yue2-qwen.tiktoken",
+        "sidecars/yue2-vae-config.json",
+    ):
+        _put(snap, rel, b"{}")
+    for quant in ("q8_0", "bf16", "q4_0", "ios-q4_0"):
+        _put(snap, f"yue2-3b-{quant}.gguf", _gguf_bytes(family = "yue2"))
+    for vae in ("f16", "f32"):
+        _put(snap, f"yue2-vae-{vae}.gguf", _gguf_bytes())
+    for rel in (
+        "rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-q8_0.gguf",
+        "rs-ftw-4.6b-v2/yue2-rs-ftw-4.6b-v2-bf16.gguf",
+        "rs-ftw-4.6b/yue2-rs-ftw-4.6b-q8_0.gguf",
+        "rs-ftw-4.6b/yue2-rs-ftw-4.6b-bf16.gguf",
+    ):
+        _put(snap, rel, _gguf_bytes(family = "yue2"))
+    model = acm.resolve("audio-cpp/Yue2-3B-GGUF", network = False)
+    assert model.display_name == "Yue2-3B-GGUF"
+    assert [v.key for v in model.variants] == [
+        "Q8_0",
+        "BF16",
+        "Q4_0",
+        "rs-ftw-4.6b-v2/Q8_0",
+        "rs-ftw-4.6b-v2/BF16",
+        "rs-ftw-4.6b/Q8_0",
+        "rs-ftw-4.6b/BF16",
+    ]
+    for key in ("Q8_0", "BF16", "Q4_0"):
+        variant = next(v for v in model.variants if v.key == key)
+        assert variant.label is None
+    rs_labels = {
+        "rs-ftw-4.6b-v2/Q8_0": "Q8_0 · RS-FTW v2 · CC BY-NC-SA 4.0",
+        "rs-ftw-4.6b-v2/BF16": "BF16 · RS-FTW v2 · CC BY-NC-SA 4.0",
+        "rs-ftw-4.6b/Q8_0": "Q8_0 · RS-FTW v1 · CC BY-NC-SA 4.0",
+        "rs-ftw-4.6b/BF16": "BF16 · RS-FTW v1 · CC BY-NC-SA 4.0",
+    }
+    for key, expected_label in rs_labels.items():
+        variant = next(v for v in model.variants if v.key == key)
+        assert variant.label == expected_label
+    selected = acm.resolve(
+        "audio-cpp/Yue2-3B-GGUF", "rs-ftw-4.6b-v2/Q8_0", network = False
+    )
+    assert selected.variant.key == "rs-ftw-4.6b-v2/Q8_0"
+
+
 def _audio_load(
     tmp_path,
     arch,
