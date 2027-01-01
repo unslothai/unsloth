@@ -16524,8 +16524,8 @@ def _retry_step_on_oom(training_step):
                     gives = None
                     if graphs and (freed or not _graphs_stay(planner)):
                         gives, graphs = _graphs_after_oom(self, planner, marks), False
-                    if gives is None and not freed:
-                        gives = _give_back_after_oom(self, planner, marks)
+                    if gives is None:
+                        gives = None if freed else _give_back_after_oom(self, planner, marks)
                         gives = gives or _gguf_int8_after_oom(self, marks)
                         gives = freed = gives or _rows_alone_after_oom(self, marks, state)
                     if gives is None:

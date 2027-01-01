@@ -404,10 +404,13 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
         gib,
     ]
     assert not bc._graph_memory_ok(torch.device("cuda", 0))
-    from unsloth._graph_pool import idle_reserved_bytes
+    path = os.path.join(os.path.dirname(_DIR), "_graph_pool.py")
+    spec = importlib.util.spec_from_file_location("_graph_pool_alone", path)
+    pool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pool)
 
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
-    assert idle_reserved_bytes(0, 9 * gib, 7 * gib // 2) == gib // 2
+    assert pool.idle_reserved_bytes(0, 9 * gib, 7 * gib // 2) == gib // 2
     segments[0]["total_size"] = 0
     assert bc.graph_pool_bytes(0) == 5 * gib
     bc._GRAPH_COSTS["graphs"] += 1
