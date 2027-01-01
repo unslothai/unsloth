@@ -193,3 +193,29 @@ def test_a_hooked_layer_converted_to_16bit_leaves_the_fp8_forward(no_hardware_ch
     assert layer._old_forward.__func__ is torch.nn.Linear.forward
     x = torch.randn(3, 256, dtype = torch.bfloat16)
     torch.testing.assert_close(layer(x), x @ dense[0].t())
+
+
+@MODES
+def test_a_float16_model_gets_float16_weights(tmp_path, no_hardware_check, fresh_allow_list, mode):
+    """A T4 has no bf16, but torchao saved its FP8 weights to unpack to it."""
+    from transformers import Qwen3ForCausalLM
+
+    checkpoint = _checkpoint(tmp_path, mode)
+    loader_utils._allow_perblock_checkpoint(
+        types.SimpleNamespace(quantization_config = {"quant_method": "torchao"})
+    )
+    ids = torch.arange(1, 17)[None]
+    answers = []
+    for dtype in (torch.bfloat16, torch.float16):
+        model = Qwen3ForCausalLM.from_pretrained(checkpoint, dtype = dtype)
+        loader_utils._enable_float8_tensor_backward(model)
+        layer = model.model.layers[0].self_attn.q_proj
+        assert isinstance(layer.weight.data, U.Float8Tensor)
+        layer.weight.requires_grad_(False)
+        assert layer.weight.dtype == layer.weight.dequantize().dtype == dtype
+        x = torch.ones(3, 128, dtype = dtype, requires_grad = True)
+        layer(x).sum().backward()
+        assert x.grad.dtype == dtype
+        with torch.no_grad():
+            answers.append(model(input_ids = ids).logits.float())
+    torch.testing.assert_close(*answers, rtol = 0.05, atol = 0.05)

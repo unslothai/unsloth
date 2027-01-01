@@ -4517,6 +4517,22 @@ _float8_tensor_linear_forward.__name__ = "forward"
 _float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
 
 
+def _float8_tensors_in_float16(model):
+    """torchao unpacks to the dtype it saved, bf16: on a GPU without bf16 the rest of the model is in float16."""
+    from ..kernels.utils import Float8Tensor
+
+    if getattr(model, "dtype", None) != torch.float16:
+        return
+    for module in model.modules():
+        weight = module._parameters.get("weight")
+        if isinstance(weight, Float8Tensor) and weight.dtype == torch.bfloat16:
+            trainable, (names, kept) = weight.requires_grad, weight.__tensor_flatten__()
+            parts = {name: getattr(weight, name) for name in names}
+            kept = {**kept, "dtype": torch.float16}
+            weight = Float8Tensor.__tensor_unflatten__(parts, kept, None, None)
+            module._parameters["weight"] = torch.nn.Parameter(weight, requires_grad = trainable)
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4531,6 +4547,7 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
     except Exception:
         pass
     decode_raw_read_leaves(model)
+    _float8_tensors_in_float16(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
             module._apply = types.MethodType(_torchao_apply, module)
