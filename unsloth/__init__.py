@@ -2564,6 +2564,12 @@ else:
     except Exception:
         pass
     try:
+        from ._saved_layouts import install as _install_saved_layouts
+        _install_saved_layouts()
+        del _install_saved_layouts
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
