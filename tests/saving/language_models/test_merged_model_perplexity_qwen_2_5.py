@@ -256,13 +256,24 @@ if __name__ == "__main__":
         "merged model load 4bit", ppl_model(merged_model, merged_tokenizer, dataset_ppl)
     )
 
+    # Free the training model, its trainer and the 4-bit merged model before the 8-bit subprocess loads its own
+    # copy: on a 24 GB card the three do not fit together and the subprocess runs out of memory.
+    del trainer, model, merged_model
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif hasattr(torch, "xpu") and torch.xpu.is_available():
+        torch.xpu.empty_cache()
+
     print("Computing 8-bit model perplexity in subprocess...")
     result_queue = mp.Queue()
     p = mp.Process(target = load_and_compute_8bit_ppl, args = (result_queue, False, True))
     p.start()
     p.join()
+    # A subprocess that died (e.g. out of memory) never fills the queue: fail instead of blocking forever.
+    assert p.exitcode == 0, f"8-bit perplexity subprocess failed (exit code {p.exitcode})"
 
-    ppl_8bit = result_queue.get()
+    ppl_8bit = result_queue.get(timeout = 60)
     add_to_comparison("merged model loaded 8bits", ppl_8bit)
 
     print("Loading merged model in 16 bit for perplexity test")
