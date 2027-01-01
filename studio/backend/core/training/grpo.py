@@ -576,18 +576,25 @@ def _binomial(n: float, k: float) -> float:
     return float(value)
 
 
+# A completion chooses the numbers: exact arithmetic on longer ones takes seconds.
+_MAX_BITS = 32768
+
+
+def _bits(value: Fraction) -> int:
+    return max(value.numerator.bit_length(), value.denominator.bit_length())
+
+
 def _exact_power(base, exponent):
-    """A float only for a root such as 2^{1/6}. A completion chooses these numbers, so their size is limited."""
+    """A float only for a root such as 2^{1/6}."""
     if isinstance(base, float) or isinstance(exponent, float) or exponent.denominator != 1:
         if base < 0:
-            raise ValueError("not a number")
+            raise ArithmeticError("not a real number")
         value = float(base) ** float(exponent)
         # A tiny power underflows, it is not 0.
         if base and not value:
             raise OverflowError("not a number")
         return value
-    bits = max(base.numerator.bit_length(), base.denominator.bit_length())
-    if abs(exponent) * bits > 65536:
+    if abs(exponent) * _bits(base) > _MAX_BITS:
         raise OverflowError("not a number")
     return base ** int(exponent)
 
@@ -625,6 +632,13 @@ class _RootExpression:
         if not self.take(kind):
             raise ValueError("not a number")
 
+    def limited(self, value):
+        if self.exact and not (
+            math.isfinite(value) if isinstance(value, float) else _bits(value) <= _MAX_BITS
+        ):
+            raise OverflowError("not a number")
+        return value
+
     def value(self) -> float:
         value = self.sum()
         if self.tokens[self.at][0] is not None:
@@ -637,7 +651,7 @@ class _RootExpression:
             raise (OverflowError if self.strict_limits else ValueError)("not a number")
         value = self.signed_term()
         while sign := self.take("+", "-"):
-            value += self.term() if sign == "+" else -self.term()
+            value = self.limited(value + (self.term() if sign == "+" else -self.term()))
         self.depth -= 1
         return value
 
@@ -649,17 +663,20 @@ class _RootExpression:
         while operator := self.take("times", "/"):
             sign = -1 if self.take("+", "-") == "-" else 1
             factor = sign * self.product(operator == "/")
-            value = value * factor if operator == "times" else value / factor
+            value = self.limited(value * factor if operator == "times" else value / factor)
         return value
 
     def product(self, divisor: bool) -> float:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
         while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "ln", "("):
-            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
-            if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
+            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46), unlike 1000(1.05)^3.
+            if kind == "(" and (
+                divisor
+                or (self.tokens[self.at + 2][0] == ")" and self.tokens[self.at + 3][0] != "^")
+            ):
                 raise ValueError("not a number")
-            value *= self.power()
+            value = self.limited(value * self.power())
         return value
 
     def power(self) -> float:
@@ -669,6 +686,8 @@ class _RootExpression:
             # e^{-1/2}, 2^{1/6} and (1/e)^{1/e} need the whole exponent, not an integer.
             if braced and (value > 0 or self.exact):
                 exponent = self.group("}" if braced == "{" else ")")
+            elif self.exact:  # 2^3^2 is 2^{3^2}.
+                exponent = (-1 if self.take("+", "-") == "-" else 1) * self.power()
             else:
                 sign = -1 if self.take("-") else 1
                 self.need("number")
@@ -715,7 +734,7 @@ class _RootExpression:
             top = self.group("}")
             self.need("{")
             bottom = self.group("}")
-            return top / bottom if text.endswith("frac") else _binomial(top, bottom)
+            return self.limited(top / bottom) if text.endswith("frac") else _binomial(top, bottom)
         if kind != "root":
             raise ValueError("not a number")
         if opened := self.take("(", "{"):
@@ -751,18 +770,22 @@ def _without_math_marks(answer: str) -> str:
 
 
 _EQUALS = _re.compile(r"[:=]|####|\banswer is\b", _re.I)
+# "**0.5** (1/2)" is bold text and a repeated value, "**4**(1/2)**" a bold power.
+_BOLD = _re.compile(r"^(?:\*\*\s+)?\*\*(?=[^\s*])(.+?)(?<=\S)\*\*(?=[\s(])(?!.*\*\*$)")
 
 
 def _power_expression(text: str):
     """The value of an answer that is an expression with a power, such as 2^{1/6}, (1/3)^{10} or 4 \\times 3^4.
 
-    None for an answer without a power or one that _trailing_power_of_ten reads, False if it cannot be read.
+    None for an answer without a power or one that _trailing_power_of_ten reads, False if it cannot be read,
+    nan for 1/0, 9^{9^9} or the root of a negative number.
     """
     if "^" not in text and "**" not in text:
         return None
     lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
     answer = next((line for line in lines if any(map(str.isdecimal, line))), "")
-    answer = _EQUALS.split(answer)[-1].strip().strip("*` ").rstrip(".,")
+    answer = _BOLD.sub(r"\1; ", _EQUALS.split(answer)[-1].strip().rstrip("., "))
+    answer = answer.lstrip("*` ").rstrip("*` .,")
     if "^" not in answer and "**" not in answer:
         return None
     if len(answer) > 256:
@@ -775,8 +798,10 @@ def _power_expression(text: str):
     answer = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), _without_math_marks(answer))
     try:
         return _RootExpression(answer.replace("**", "^")).value()
-    except (ValueError, IndexError, ArithmeticError):
+    except (ValueError, IndexError):
         return False
+    except ArithmeticError:
+        return math.nan
 
 
 def _root_or_pi_number(
@@ -943,6 +968,8 @@ def _fits_a_float(value) -> bool:
 
 
 def _comparable(values):
+    if any(value != value for value in values):
+        return None, None
     try:
         want, got = map(float, values)
     except OverflowError:
@@ -972,10 +999,14 @@ def _numeric_values(reference: str, text: str):
     # If the power of one side cannot be read, both keep the last number here too.
     if expressions == (None, None) or any(value is False for value in expressions):
         return want, got
-    if None in expressions and not any(map(_fits_a_float, expressions)):
-        # Words may describe a number that no float holds: "999 digits of 3" for (10^{999} - 1)/3.
-        other = (reference, text)[expressions.index(None)]
-        return (None, None) if _NUMBER.fullmatch(other.strip()) else (want, got)
+    if not any(map(_fits_a_float, expressions)):
+        if None in expressions:
+            # Words may describe a number that no float holds: "999 digits of 3" for (10^{999} - 1)/3.
+            other = _plain_math(_without_math_marks((reference, text)[expressions.index(None)]))
+            plain = _NUMBER.fullmatch(other) or _FRACTION.fullmatch(other)
+            return (None, None) if plain else (want, got)
+        if any(value != value for value in expressions):
+            return want, got
     values = [number if value is None else value for value, number in zip(expressions, (want, got))]
     return (None, None) if None in values else _comparable(values)
 

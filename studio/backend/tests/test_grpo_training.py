@@ -646,6 +646,8 @@ def test_numeric_match_still_accepts_answers_with_other_powers(answer, reply):
         "(" * 2000 + "2" + ")" * 2000 + "^{1/2}",
         "2^{99999999/3}",
         "9" * 5000 + "^{1/2}",
+        "+".join(f"{n}^-9300" for n in range(101, 125)),
+        "/".join(["7^9000"] * 30),
     ],
 )
 def test_numeric_match_gives_up_on_endless_powers(reply):
@@ -655,6 +657,45 @@ def test_numeric_match_gives_up_on_endless_powers(reply):
         == [0] * 20
     )
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "reply, last_number",
+    [
+        ("9^{9^9}", "9"),
+        ("9^9^9", "9"),
+        ("(-8)^{1/3}", "1/3"),
+        ("(1/0)^2", "2"),
+        (r"10^{300.5} \cdot 10^{300.5}", "300.5"),
+        (r"\frac{1}{10^{300.5} \cdot 10^{300.5}}", "0"),
+    ],
+)
+def test_numeric_match_power_without_a_value_gets_no_points_and_does_not_raise(reply, last_number):
+    spec = {"type": "numeric_match"}
+    answers = [last_number, "2^{2000}", "2^{-2000}", "2^{2000} + 1", "3^7", r"\sqrt{2}"]
+    replies = [_chat(rf"\boxed{{{reply}}}")] * len(answers)
+    assert _score(spec, replies, answers) == [0] * len(answers)
+    assert _score(spec, replies[:1], [reply]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply, answer",
+    [
+        ("**0.5** (1/2)", "0.5"),
+        ("**0.5**(1/2)", "0.5"),
+        ("**Answer:** **5** (5.0)", "5"),
+        ("**2^{1/6}**.", r"\sqrt[6]{2}"),
+        ("**0.25^{1/2}** (0.25^{1/2})", "1/2"),
+        ("**4**(1/2)**", "2"),
+        ("**3**0.5** (3**0.5)", "1/2"),
+        ("2^3^2", "512"),
+        (r"4^\frac12", "2"),
+        ("2^3/4", "2"),
+        ("1000(1.05)^3", "1157.625"),
+    ],
+)
+def test_numeric_match_reads_bold_answers_and_other_notations_of_a_power(reply, answer):
+    assert _score({"type": "numeric_match"}, [_chat(reply)], [answer]) == [1]
 
 
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
