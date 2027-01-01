@@ -65238,14 +65238,20 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
-                    _keeps_file_mapped = _moe_cache_candidate and _mem_settings[1]
-                    _mode_extras, _mode_env = _fit_extras, _fit_env
-                    if _mem_settings[1]:
-                        _, _mode_extras = apply_model_memory_policy(
-                            _fit_extras, settings = _mem_settings
-                        )
-                        _mode_env = dict(_fit_env)
-                        scrub_memory_env(_mode_env, _mem_settings)
+                    _typed_mode_args = [
+                        *(intent.extra_args or ()),
+                        # An Auto trial takes them out of the intent.
+                        *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
+                    ]
+                    # Only for the setting alone: a load mode picked by the user keeps its launch.
+                    _keeps_file_mapped = (
+                        _moe_cache_candidate
+                        and _mem_settings[1]
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(_typed_mode_args)
+                        and not {"--mlock", "-mlock"} & set(map(str, _typed_mode_args))
+                        and not memory_env_selects_load_mode(_fit_env)
+                    )
                     # The load mode is announced only once the growth check below keeps it.
                     _fit_load_mode = self._fit_derived_load_mode(
                         **_fit_load_mode_kwargs, announce = None
@@ -65302,7 +65308,7 @@ class LlamaCppBackend:
                             _moe_cache_switch == "auto"
                             and self._moe_cache_all_moe(model_path)
                             and not _moe_cache_dropped_by_mmap(
-                                _fit_load_mode, load_mode, _mode_extras, _mode_env
+                                _fit_load_mode, load_mode, _fit_extras, _fit_env
                             )
                         ):
                             if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
@@ -65642,7 +65648,7 @@ class LlamaCppBackend:
                             _fit_load_mode = None
                             _pin_refused = True
                         _cache_mmap_left = _moe_cache_dropped_by_mmap(
-                            _fit_load_mode, load_mode, _mode_extras, _mode_env
+                            _fit_load_mode, load_mode, _fit_extras, _fit_env
                         )
                         _pin_sized_cache = bool(
                             not _moe_cache_ram_ok

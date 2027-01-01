@@ -271,17 +271,21 @@ def test_dont_reserve_ram_keeps_the_expert_cache_on_the_mapped_file(tmp_path, gr
         "mapped": {**_CARD, "ram_mib": 65000, "avail_mib": 52000, "no_ram_reserve": True},
         "mapped_less": {**_CARD, "avail_mib": 19000, "no_ram_reserve": True},
     }
-    for flags in (["--load-mode", "none"], ["--no-mmap"]):
-        profiles["typed" + flags[0]] = {**profiles["mapped"], "extra_args": flags}
+    typed = {**profiles["mapped"], "load_mode": "mmap"}
+    profiles["typed"] = typed
     cells = [f"{group}|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}" for name in profiles]
     [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = profiles)
-    auto, mapped, *others = (plans[cell][2] for cell in cells)
+    auto, mapped, mapped_less, picked = (plans[cell][2] for cell in cells)
     assert H.flag(auto, "--load-mode") == "none"
-    for argv in (mapped, *others):
+    for argv in (mapped, mapped_less):
         assert "--no-mmap" not in argv
         assert H.flag(argv, "--load-mode") is None
         assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert H.flag(mapped, "-c") == H.flag(auto, "-c")
+    # A load mode picked by the user keeps its launch: no cache, and the longer context.
+    assert H.flag(picked, "--load-mode") == "mmap"
+    assert H.flag(picked, "--moe-cache-mib") is None
+    assert int(H.flag(picked, "-c")) > int(H.flag(mapped, "-c"))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
