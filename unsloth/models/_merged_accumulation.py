@@ -20,6 +20,7 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
 _PROMOTION_KEEP = "_unsloth_host_promotion_keep"
+_MOVED = "_unsloth_moved_for_a_larger_batch"
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 _LEAST_ROOM = 640 * 1024**2
@@ -30,6 +31,15 @@ _TIMED = 2
 _FASTER = 0.98
 # Going back compiles the model a second time (7 to 49 s in small models): too much for a run with fewer steps left.
 _CONTROL_MIN_STEPS = 50
+# Layer-major windows copy the layers once per step, but their kernels took a third longer than two joined batches' (NemoChonk,
+# RTX 3090): they can only win where the link copies layers for at least this share of a step.
+_WINDOW_LINK = 0.75
+# Steps without a window before the joined batches come back: two of the windows' probe, one each to learn random draws and compile.
+_WINDOW_STEPS = 4
+# More layers go to RAM for a larger batch only if a step then copies at least this much less.
+_FEWER_COPIES = 0.03
+_MOVED_STEPS = 4
+_OFF = ("0", "false", "no", "off")
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
@@ -425,14 +435,178 @@ def _fitting_size(trainer, model, layers, n):
         return max(_sizes(n), default = 0), 0
     short = 0
     for size in _sizes(n):
-        need = _step_bytes(trainer, model, size)
-        short = max(
-            need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
-            for device, left in free.items()
-        )
+        short = _short(free, _step_bytes(trainer, model, size))
         if short <= 0:
             return size, 0
     return 0, short
+
+
+def _short(free, need):
+    return max(
+        need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
+        for device, left in free.items()
+    )
+
+
+def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
+    from . import _utils as u
+
+    if (
+        getattr(model, "_unsloth_offload_layers_auto", None) is None
+        and getattr(model, "_unsloth_offload_layers_optim", None) is None
+    ) or not hasattr(swapper, "more_layers"):
+        return False
+    if os.environ.get("UNSLOTH_OFFLOAD_HOST_TO_VRAM", "1").strip().lower() in _OFF:
+        return False
+    free, held = _usable(model, layers), swapper.host_bytes()
+    least, best = held * (-(-n // size) if size else n) * (1 - _FEWER_COPIES), None
+    budget = u.host_offload_budget_bytes() if u.host_offload_budget_bytes is not None else None
+    with u._gguf_planner_view(model):
+        for larger in _sizes(n):
+            if larger <= size or not free:
+                break
+            short = _short(free, _step_bytes(trainer, model, larger))
+            target = min(free.values()) + short + _LEAST_ROOM
+            picks, room = swapper.more_layers(layers, target, free)
+            if not picks or min(room.values()) < target:
+                continue
+            more = u._auto_offload_host_bytes(layers, picks)
+            copied = (held + more) * -(-n // larger)
+            if copied < least and (budget is None or more <= budget):
+                gained = sum(room[device] - left for device, left in free.items())
+                least, best = copied, (larger, picks, more, max(0, more - gained))
+    if best is None:
+        return False
+    larger, picks, more, pool = best
+    int8 = _int8_bases(layers, picks)
+    try:
+        u._drop_layer_int8(layers, picks)
+        moved = swapper.extend(layers, picks)
+    except Exception as error:
+        _say(
+            f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
+        )
+        moved = []
+    if not moved:
+        _int8_again(model, int8)
+        return False
+    state["moved"] = True
+    swapper.__dict__[_MOVED] = dict(
+        layers = list(moved),
+        held = held,
+        more = more,
+        pool = pool,
+        size = size,
+        steps = 0,
+        now = 0,
+        before = 0,
+    )
+    for i in moved:
+        # A swapped layer must recompute in backward, else its weights stay on the card.
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    from ._qat_lora_merged_experts import place_masters_for_offload
+
+    place_masters_for_offload(model)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved)} more layers ({more / 2**30:.2f} GiB) to RAM, which makes room for "
+        f"{larger} micro-batches as one batch: {len(swapper.indices)} of {len(layers)} layers are there now."
+    )
+    return True
+
+
+def _int8_bases(layers, picks):
+    try:
+        from .gguf_packed import _modules_and_shards
+    except ImportError:
+        return []
+    return [
+        m
+        for i in picks
+        for m in _modules_and_shards(layers[i])
+        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
+    ]
+
+
+def _int8_again(model, bases):
+    if not bases:
+        return
+    try:
+        from .gguf_packed import prepare_gguf_int8
+        for base in bases:
+            # Blocks still in RAM: False makes prepare_gguf_int8 bring them back.
+            if "_unsloth_gguf_packed_home" not in base.__dict__:
+                base.__dict__.pop("_unsloth_gguf_int8_ok", None)
+        prepare_gguf_int8(model)
+    except Exception as error:
+        _say(f"offload_layers left {len(bases)} weights without their int8 form ({error}).")
+
+
+def _optimizer_bytes(trainer):
+    states = getattr(getattr(trainer, "optimizer", None), "state", None) or {}
+    return sum(
+        t.nbytes
+        for values in states.values()
+        if isinstance(values, dict)
+        for t in values.values()
+        if torch.is_tensor(t) and t.is_cuda
+    )
+
+
+def _moved_layers_back(trainer, state):
+    swapper = state.get("swapper")
+    moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
+    if moved is None:
+        return
+    _empty_cache()
+    try:
+        # As many as the memory free now holds beside a step, whose optimizer state may be there already.
+        usable = _usable(trainer.model, state["layers"])
+        spare = min(usable.values()) - _step_bytes(trainer, trainer.model, max(1, state["size"]))
+        spare += _optimizer_bytes(trainer)
+        if "moved" not in state:
+            # The plan of a second run already counted on the room they left.
+            spare -= _FIT_MARGIN
+        blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
+        for i in moved["layers"]:
+            for device, nbytes in blocks[i].sizes.items():
+                room[device] = room.get(device, 0) + nbytes
+        back = getattr(swapper, "_host_vram_promoted_bytes", 0) + moved["pool"]
+        kept = list(swapper.__dict__.get("_host_promoted") or ())
+        room = {device: int(min(n - back, spare)) for device, n in room.items()}
+        swapper.promote_host_to_vram({device: n for device, n in room.items() if n > 0})
+        # An evaluation sends promoted layers to RAM for its own room. The plan counted these on the GPU then too.
+        swapper.__dict__["_host_promoted"] = kept
+    except Exception as error:
+        _say(f"offload_layers kept its host RAM layers in host RAM ({error}).")
+
+
+def _moved_for_nothing(state):
+    moved = state["swapper"].__dict__.get(_MOVED)
+    return moved is not None and (
+        state["size"] <= moved["size"]
+        or (moved["steps"] >= _MOVED_STEPS and moved["now"] >= moved["before"])
+    )
+
+
+def _size_before_the_move(state, failed):
+    moved = state["swapper"].__dict__.get(_MOVED)
+    if moved is None or "moved" not in state or not 0 < moved["size"] < failed:
+        return 0
+    state["size"] = moved["size"]
+    state["timing"].update(on = True, merged = [], apart = [], controls = 0)
+    return state["size"]
+
+
+def _room_for_the_smaller_batch(trainer, state):
+    plan, joined = state.get("planned", (None, 1))
+    if plan is not None:
+        plan["tokens"] = plan["tokens"] // joined * state["size"]
+        plan.update(done = False, after = None, seen = 0)
+        state["planned"] = (plan, state["size"])
+        for device in _cards(state):
+            torch.cuda.reset_peak_memory_stats(device)
+    _own_room_again(state)
+    _keep_room_at_first_step(trainer, state)
 
 
 def _packed(model, layers):
@@ -462,10 +636,14 @@ def _start(trainer, samples, items):
     trainer.__dict__[_STATE] = state
     n = max(int(getattr(trainer.args, "gradient_accumulation_steps", 1) or 1), len(samples))
     model = trainer.model
-    if n < 2 or not enabled() or model is None:
+    if model is None:
         return state
     layers, swapper = ga._block_swap_layers(model)
-    if swapper is None or not getattr(swapper, "indices", None) or not _packed(model, layers):
+    if swapper is None or not getattr(swapper, "indices", None):
+        return state
+    # Known in a run that joins nothing too: layers an earlier run moved return.
+    state.update(swapper = swapper, layers = layers)
+    if n < 2 or not enabled() or not _packed(model, layers):
         return state
     why = _blocker(trainer, model, samples, items)
     if why is None:
@@ -477,13 +655,19 @@ def _start(trainer, samples, items):
         _say(f"offload_layers keeps the {n} micro-batches of each step apart: {why}.")
         return state
     size, short = _fitting_size(trainer, model, layers, n)
+    if size < n and _move_layers_for_a_larger_batch(
+        state, trainer, model, layers, swapper, n, size
+    ):
+        size, short = _fitting_size(trainer, model, layers, n)
     if not size:
         _say(
             f"offload_layers keeps the {n} micro-batches of each step apart: two of them as one batch need "
             f"{short / 2**30:.2f} GiB more GPU memory."
         )
         return state
-    state.update(size = size, n = n, layers = layers, swapper = swapper)
+    peak = dict.fromkeys(_usable(model, layers), _step_bytes(trainer, model, 1))
+    state["windows"] = ga.fewer_windows_than(max(2, -(-n // size)), trainer, samples, peak)
+    state.update(size = size, n = n, layers = layers, swapper = swapper, ran = 0, without = 0, links = [])
     pad = getattr(getattr(trainer, "processing_class", None), "pad_token_id", None)
     pad = getattr(getattr(model, "config", None), "pad_token_id", None) if pad is None else pad
     state["pad"] = pad if isinstance(pad, int) else 0
@@ -495,6 +679,35 @@ def _start(trainer, samples, items):
     _keep_room_at_first_step(trainer, state)
     state["timing"] = {"on": True, "merged": [], "apart": [], "controls": 0}
     return state
+
+
+def _left_to_windows(trainer, state):
+    """The link sets the pace of several joined batches: layer-major windows take the steps until they stop or prove slower."""
+    from . import _layer_major_ga as ga
+
+    if not state["windows"] or len(state["links"]) < _TIMED:
+        return False
+    ran = trainer.__dict__.get("_unsloth_layer_major_ran", 0)
+    state["without"] = 0 if ran > state["ran"] else state["without"] + 1
+    state["ran"] = ran
+    seconds = trainer.__dict__.get("_unsloth_layer_major_timing", {}).get("win", [])
+    slower = len(seconds) > _TIMED and statistics.median(seconds) > state["joined"]
+    if slower or ga.windows_refused(trainer) or state["without"] > _WINDOW_STEPS:
+        state["windows"] = False
+        # Its trial timed steps apart: joined ones would look like a gain of the kept outputs.
+        _kept_outputs_again()
+    return state["windows"]
+
+
+def _look_at_link(state, step, seconds):
+    """After two timed steps as several batches: are fewer copies worth the windows' slower kernels?"""
+    copy = _copy_ms(state)
+    busy = 0.0 if copy is None or step["copy"] is None else (copy - step["copy"]) / 1000
+    state["links"].append((busy / seconds, seconds))
+    if len(state["links"]) == _TIMED:
+        state["windows"] = statistics.median(b for b, _ in state["links"]) > _WINDOW_LINK
+        # The faster one: a disturbed step must not make slower windows look fast for the rest of the run.
+        state["joined"] = min(s for _, s in state["links"])
 
 
 def _keep_room_at_first_step(trainer, state):
@@ -519,7 +732,7 @@ def _forget(trainer):
 
 def _calls_per_step(trainer):
     state = trainer.__dict__.get(_STATE)
-    if not state or not state["size"]:
+    if not state or not state["size"] or state.get("windows") and len(state["links"]) >= _TIMED:
         return None
     return -(-state["n"] // state["size"])
 
@@ -574,9 +787,15 @@ def _plan_step(trainer, samples, items):
     state = trainer.__dict__.get(_STATE)
     if state is None:
         state = _start(trainer, samples, items)
-    state["step"] = None
+    state["step"], swapper = None, state.get("swapper")
+    if state["size"] and _moved_for_nothing(state):
+        state["size"] = min(state["size"], swapper.__dict__[_MOVED]["size"])
+        _moved_layers_back(trainer, state)
+        if state["size"]:
+            _room_for_the_smaller_batch(trainer, state)
     if not state["size"]:
         _own_room_again(state)
+        _moved_layers_back(trainer, state)
     if not state["size"] and "planned" in state:
         _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
@@ -586,14 +805,19 @@ def _plan_step(trainer, samples, items):
         control, "should_training_stop", False
     ):
         return
-    if _substep_callback(trainer) is not None or not _clean(trainer.model):
-        return
-    try:
-        _check(samples)
-    except NotMergeable:
-        return
-    groups = _groups(samples, state["size"])
+    groups = [[s] for s in samples]
+    if _substep_callback(trainer) is None and _clean(trainer.model):
+        with contextlib.suppress(NotMergeable):
+            _check(samples)
+            groups = _groups(samples, state["size"])
+    moved = swapper.__dict__.get(_MOVED)
+    if moved is not None:
+        moved["steps"] += 1
+        moved["now"] += len(groups) * (moved["held"] + moved["more"])
+        moved["before"] += len(_groups(samples, max(1, moved["size"]))) * moved["held"]
     if all(len(g) == 1 for g in groups):
+        return
+    if len(groups) > 1 and _left_to_windows(trainer, state):
         return
     control = _control_step(trainer, state)
     if control:
@@ -652,22 +876,30 @@ def _guarded(state, what, fn, *args):
         return False
 
 
+def _kept_outputs_again():
+    from . import _utils as u
+    kept = u._dequant_cache._KEPT
+    if kept is not None:
+        kept.reset_kept_outputs()
+
+
 def _apart_again(trainer, state, step, model):
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
 
-    def kept_outputs():
-        from . import _utils as u
-        kept = u._dequant_cache._KEPT
-        if kept is not None:
-            kept.reset_kept_outputs()
+    def peaks():
+        # The room for more layers on the GPU is measured by the peak: it must be the user's own batch's.
+        if "planned" in state and not state["planned"][0].get("done"):
+            for device in _cards(state):
+                torch.cuda.reset_peak_memory_stats(device)
 
     clean_up = (
         getattr(state["swapper"], "reset", None),
-        kept_outputs,
+        _kept_outputs_again,
         _checkpoint_buffers_again if step.get("full") else None,
         _empty_cache,
+        peaks,
     )
     for clean in clean_up:
         if clean is not None:
@@ -774,10 +1006,16 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
 
 
 def _start_again(trainer, inner, model, step, state, at, inputs, items, args, kwargs, why):
-    state["step"], state["size"] = None, 0
+    failed, state["step"], state["size"] = state["size"], None, 0
+    smaller = _size_before_the_move(state, failed) if step.get("full") else 0
     _apart_again(trainer, state, step, model)
     _say(
-        f"{why}: this step starts again with your own batch size and accumulation, which stay for the rest of the run."
+        f"{why}: this step starts again with your own batch size and accumulation, "
+        + (
+            f"the next ones with {smaller} micro-batches as one batch."
+            if smaller
+            else "which stay for the rest of the run."
+        )
     )
     # The trainer already added the joined losses to its sum: the last one returned makes up the difference.
     again = [
@@ -901,12 +1139,18 @@ def _time_end(trainer, state, step):
         timing["on"] = False
         merged, apart = statistics.median(timing["merged"]), statistics.median(timing["apart"])
         if merged > apart * _FASTER:
-            state["size"] = 0
+            failed, state["size"] = state["size"], 0
+            smaller = _size_before_the_move(state, failed)
+            how = f"in batches of {smaller}" if smaller else "apart"
             _say(
-                "offload_layers runs the micro-batches of each step apart from here on: one batch was not 2% faster "
+                f"offload_layers runs the micro-batches of each step {how} from here on: one batch was not 2% faster "
                 f"({merged * tokens:.2f} against {apart * tokens:.2f} s per step)."
             )
         return
+    if passes > 1 and state.get("windows"):
+        _look_at_link(state, step, seconds)
+        if state["windows"]:
+            return
     copy = _copy_ms(state)
     if copy is not None and step["copy"] is not None:
         # Apart, every micro-batch copies the layers again: the link alone would take this long.
@@ -917,7 +1161,7 @@ def _time_end(trainer, state, step):
 
 
 def _announce(state):
-    if state["said"] or not state["size"]:
+    if state["said"] or state["step"] is None:
         return
     state["said"] = True
     n, passes = state["n"], -(-state["n"] // state["size"])

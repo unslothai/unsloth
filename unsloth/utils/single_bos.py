@@ -22,11 +22,9 @@ def tokenize_prompts(
 ):
     """Per-row BOS dedup, as SFT does; a caller's add_special_tokens is honored only with pictures or UNSLOTH_RL_SINGLE_BOS = 0."""
     single = os.environ.get("UNSLOTH_RL_SINGLE_BOS", "1") != "0"
-    tokenizer = (
-        processing_class
-        if hasattr(processing_class, "bos_token_id")  # MllamaProcessor has only bos_token
-        else getattr(processing_class, "tokenizer", None)
-    )
+    tokenizer = getattr(processing_class, "tokenizer", None)
+    if not hasattr(tokenizer, "bos_token_id"):
+        tokenizer = processing_class
     bos = getattr(tokenizer, "bos_token", None)
     rendered = [isinstance(x, str) and x.startswith(bos) for x in prompts] if bos else []
     if not single or kwargs.get("images") is not None:

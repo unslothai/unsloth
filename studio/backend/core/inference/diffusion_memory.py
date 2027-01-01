@@ -3820,6 +3820,8 @@ UNIFIED_OVERSIZE_REQUEST_FIELD = "allow_oversized_load"
 UNIFIED_OVERSIZE_SETTING_LABEL = "Allow oversized model loads"
 UNIFIED_OVERSIZE_SETTING_LOCATION = "Settings > System > Model loading"
 UNIFIED_OVERSIZE_REFUSAL_CODE = "unified-memory-load"
+# The files can still be downloaded.
+HOST_RAM_REFUSAL_CODE = "host-ram"
 
 # The per-load flag does not lift the process-wide MPS cap.
 _UNIFIED_OVERSIZE_REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -9874,6 +9876,9 @@ def _measured_request_extra_mib(
     return max(0, int(need) - int(headroom))
 
 
+PLACED_PIPES: weakref.WeakSet = weakref.WeakSet()
+
+
 def apply_memory_plan(
     pipe: Any,
     plan: MemoryPlan,
@@ -9890,6 +9895,8 @@ def apply_memory_plan(
         setattr(pipe, _LATE_PARTIAL_PIN_ATTR, False)
     except Exception:
         pass
+    with contextlib.suppress(TypeError):
+        PLACED_PIPES.add(pipe)
     from .diffusion_vae_strips import set_planned_tight
 
     set_planned_tight(getattr(pipe, "vae", None), _denoiser_partly_streamed(plan))

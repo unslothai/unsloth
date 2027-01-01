@@ -463,6 +463,32 @@ def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
     assert named.gpu_memory_squeezed is extra
 
 
+@pytest.mark.parametrize(
+    "primary, extra, shown",
+    [
+        (None, None, None),
+        (None, {}, 0),
+        ({}, None, 0),
+        ({}, {"missing_mib": 13}, 13),
+        ({"missing_mib": 5}, {"missing_mib": 13}, 5),
+        ({"missing_mib": 5}, {}, 5),
+    ],
+)
+def test_the_status_tells_slow_pictures_of_any_loaded_model(
+    backends, monkeypatch, primary, extra, shown
+):
+    async def slot_status(subject):
+        return InferenceStatusResponse(picture_memory = inf._slot_picture_memory())
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    backends[0].picture_memory = primary
+    backends[1].llama.picture_memory = extra
+    told = asyncio.run(inf.get_status("s")).picture_memory
+    assert (told and told.missing_mib) == shown
+    named = asyncio.run(inf.get_status("s", model = "org/B-GGUF")).picture_memory
+    assert (named is None) == (extra is None)
+
+
 def test_status_describes_the_named_slot_and_lists_the_rest(backends, monkeypatch):
     async def slot_status(subject):
         return InferenceStatusResponse(active_model = inf.get_llama_cpp_backend().model_identifier)

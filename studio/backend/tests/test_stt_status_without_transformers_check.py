@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -91,3 +92,44 @@ def test_only_the_flag_leaves_the_check_out(monkeypatch, works, model):
     expected = full.json()
     expected["available"] = expected["transformers"]["available"] = None
     assert light == expected
+
+
+def test_resident_only_reports_what_is_held_without_looking_at_the_disk(monkeypatch):
+    from core.inference import stt_audiocpp_sidecar, stt_ggml_sidecar, stt_mtmd_sidecar
+
+    held = {
+        stt_sidecar: ("get_stt_sidecar", "small", "cuda", False),
+        stt_mtmd_sidecar: ("get_mtmd_stt_sidecar", None, None, True),
+        stt_ggml_sidecar: ("get_ggml_stt_sidecar", None, None, False),
+        stt_audiocpp_sidecar: ("get_audio_cpp_stt_sidecar", "parakeet", "audio.cpp", False),
+    }
+    for module, (getter, model, device, loading) in held.items():
+        fake = SimpleNamespace(
+            loaded_model = model,
+            loaded_variant = None,
+            device = device,
+            yielded_gpu = False,
+            keep_alive_seconds = 60,
+            is_loading = lambda loading = loading: loading,
+        )
+        monkeypatch.setattr(module, getter, lambda fake = fake: fake)
+    app = FastAPI()
+    app.include_router(inf.studio_router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "admin"
+    client = TestClient(app)
+    full = client.get(_ROUTE, params = {"check_transformers": "false"}).json()
+
+    def no_disk(*_args, **_kwargs):
+        raise AssertionError("looked at the disk")
+
+    for module in held:
+        monkeypatch.setattr(module, "is_model_downloaded", no_disk, raising = False)
+    monkeypatch.setattr(stt_audiocpp_sidecar, "downloaded_model_ids", no_disk)
+    monkeypatch.setattr(inf, "_audio_cpp_runtime_status", no_disk)
+    light = client.get(
+        _ROUTE, params = {"check_transformers": "false", "resident_only": "true"}
+    ).json()
+    fields = ("loaded_model", "loading", "device")
+    assert {k: light[k] for k in fields} == {k: full[k] for k in fields}
+    for engine in ("transformers", "mtmd", "gguf", "audiocpp"):
+        assert light[engine] == {k: full[engine][k] for k in fields}

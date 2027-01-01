@@ -119,6 +119,13 @@ def plan_in_best_folder(
     request: Any,
     via_api_key: bool = False,
 ) -> dict[str, Any]:
+    from hub.utils.shared_files import less_shared_files
+
+    planned = plan
+
+    def plan() -> dict[str, Any]:
+        return less_shared_files(planned(), getattr(request, "hf_token", None))
+
     if request.download_dir is None or via_api_key or _managed():
         return plan()
     chosen = known_folder(request.download_dir) if request.download_dir.strip() else None

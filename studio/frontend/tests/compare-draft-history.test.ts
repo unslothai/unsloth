@@ -4,7 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
+import { open, react, type Props } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
+import {
+  prepareComparePaneRun,
+  registerComparePaneRunPreparer,
+} from "../src/features/chat/compare-run-ownership.ts";
 import {
   composerDraftKey,
   NEW_COMPARE_DRAFT_ID,
@@ -38,7 +43,7 @@ function find(root: ts.Node, predicate: (n: ts.Node) => boolean): ts.Node {
 
 function evaluate(code: string, deps: Record<string, unknown>) {
   const js = ts.transpileModule(code, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
   return new Function(...Object.keys(deps), js)(...Object.values(deps));
 }
@@ -138,6 +143,8 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
             state.model2ThreadId = value;
           },
           setPairLoraModelId: () => {},
+          setListedPairId: () => {},
+          runLoraRef: { current: undefined },
         },
       );
       if (scenario.startsWith("failed"))
@@ -289,3 +296,159 @@ for (const name of ["LoraCompareContent", "GeneralCompareContent"]) {
     });
   }
 }
+
+const LORA_A = "me/lora-a";
+const LORA_B = "me/lora-b";
+
+/** The page's own LoraCompareContent, mounted, with saved lists that answer when told to. */
+async function openCompare(pairId = "pair") {
+  const component = find(
+    source,
+    (n) => ts.isFunctionExpression(n) && n.name?.text === "LoraCompareContent",
+  );
+  const view = { pairId };
+  const store = { params: { checkpoint: LORA_A }, localRunByThreadId: {} as Record<string, boolean> };
+  const lists: { pairId: string; resolve: (threads: object[]) => void; reject: (error: Error) => void }[] = [];
+  const useStore = Object.assign((select: (s: typeof store) => unknown) => select(store), {
+    getState: () => store,
+  });
+  const tag = (name: string) => name;
+  const Content = evaluate(`return (${component.getText(source)});`, {
+    ...react,
+    React: { createElement: (type: unknown, props: Props, ...children: unknown[]) => ({ type, props: { ...props, children }, key: props?.key }), Fragment: "Fragment" },
+    registerComparePaneRunPreparer,
+    useCompareReloadReadiness: () => () => {},
+    useChatActive: () => true,
+    useIsLoraCompare: () => true,
+    useT: () => tag,
+    translate: tag,
+    useChatRuntimeStore: useStore,
+    isExpectedBackgroundChatStorageError: () => true,
+    modelIdsMatch: (a: string, b: string) => a === b,
+    isExternalModelId: () => false,
+    checkpointCompareClass: () => true,
+    listStoredChatThreads: (query: { pairId: string }) =>
+      new Promise((resolve, reject) => lists.push({ ...query, resolve, reject })),
+    CompareShell: "CompareShell",
+    SharedComposer: "SharedComposer",
+    ComparePane: "ComparePane",
+    ComparePaneThinking: "ComparePaneThinking",
+  });
+  const page = open(() => ({ type: Content, key: view.pairId, props: { pairId: view.pairId } }));
+  await page.settle();
+  const saved = (modelId: string) => [
+    { id: "base", modelType: "base", modelId },
+    { id: "lora", modelType: "lora", modelId },
+  ];
+  return {
+    lists,
+    answer: (pane = "lora", signal = new AbortController().signal) =>
+      prepareComparePaneRun(view.pairId, pane, signal, async () => {}),
+    load: (modelId: string) => {
+      store.params = { checkpoint: modelId };
+    },
+    running: async (on: boolean) => {
+      store.localRunByThreadId = on ? { base: true } : {};
+      await page.settle();
+    },
+    listed: async (modelId?: string, list = lists.shift()!) => {
+      list.resolve(modelId ? saved(modelId) : []);
+      await page.settle();
+    },
+    unlisted: async () => {
+      lists.shift()!.reject(new Error("offline"));
+      await page.settle();
+    },
+    show: async (next: string) => {
+      view.pairId = next;
+      await page.settle();
+    },
+    sendBlocked: () => page.find("SharedComposer")[0].props.sendUnavailableReason,
+    close: page.close,
+  };
+}
+const LOADING = /chatCompare\.loadingHistory/;
+const OTHER_LORA = /chatCompare\.loadLoraBeforeRunning/;
+
+test("a side still answers while its comparison is listed again", async () => {
+  const page = await openCompare();
+  assert.equal(page.sendBlocked(), "chatCompare.loadingHistory");
+  await assert.rejects(page.answer(), LOADING);
+  await page.listed();
+  await page.answer("base");
+
+  await page.running(true);
+  await page.running(false);
+  assert.equal(page.lists.length, 1);
+  await page.answer("lora");
+  await page.running(true); // the started reply drops that list
+  await page.answer("base");
+  page.close();
+});
+
+test("a new comparison keeps its LoRA until a list names it", async () => {
+  const page = await openCompare();
+  await page.listed();
+  await page.answer();
+  await page.running(true);
+  await page.running(false);
+  page.load(LORA_B);
+  await assert.rejects(page.answer(), OTHER_LORA);
+  await page.listed(LORA_A);
+  await assert.rejects(page.answer(), OTHER_LORA);
+  page.load(LORA_A);
+  await page.answer();
+  page.close();
+});
+
+test("a list that fails does not refuse replies for ever", async () => {
+  const page = await openCompare();
+  await page.unlisted();
+  assert.equal(page.sendBlocked(), undefined);
+  await page.answer();
+
+  await page.running(true);
+  await page.running(false);
+  await page.listed(LORA_A);
+  await page.running(true);
+  await page.running(false);
+  await page.unlisted();
+  await page.answer();
+  page.load(LORA_B);
+  await assert.rejects(page.answer(), OTHER_LORA);
+  page.close();
+});
+
+test("each comparison waits for its own first list", async () => {
+  const page = await openCompare("one");
+  const first = page.lists.shift()!;
+  await page.show("two");
+  await page.listed(LORA_A, first);
+  await assert.rejects(page.answer(), LOADING);
+  await page.listed(LORA_B);
+  await assert.rejects(page.answer(), OTHER_LORA);
+  page.load(LORA_B);
+  await page.answer();
+
+  await page.show("one");
+  await assert.rejects(page.answer(), LOADING);
+  await page.listed(LORA_A);
+  await assert.rejects(page.answer(), OTHER_LORA);
+  page.load(LORA_A);
+  await page.answer();
+  page.close();
+});
+
+test("a LoRA changed in another window counts from the next list", async () => {
+  const page = await openCompare();
+  await page.listed(LORA_A);
+  await page.answer();
+  await page.running(true);
+  await page.running(false);
+  await page.listed(LORA_B);
+  assert.equal(page.sendBlocked(), "chatCompare.loadLoraBeforeSending");
+  await assert.rejects(page.answer(), OTHER_LORA);
+  page.load(LORA_B);
+  await page.answer();
+  page.close();
+});

@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import gc
 import os
+import sys
 import types
 
 import torch
@@ -32,6 +33,7 @@ __all__ = [
 
 _REPLICA = "_unsloth_tp_replica"
 _ROLLOUTS = ("generate", "for_inference")
+_SEEN = "_unsloth_tp_rollouts"
 _ACTIVE = []  # rank 0 inside a collective save: nested saves write directly
 _GENERATE_DEPTH = [0]
 _COUNTERS = {}
@@ -247,7 +249,7 @@ def _comm_device(group, device):
 def _gather_cat(local, dim, group, tp):
     import torch.distributed as dist
 
-    local = local.contiguous()
+    local = tpn._on_wire(local.contiguous(), group)
     pieces = [torch.empty_like(local) for _ in range(tp)]
     dist.all_gather(pieces, local, group = group)
     return torch.cat(pieces, dim = dim)
@@ -365,6 +367,11 @@ class _Replica:
         self.hooks = []
         self.streamed = None
         self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
+        self.rollout = False
+        self.held = None
+        self.size = None
+        self.whole = {}
+        self.frozen = []
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -392,6 +399,125 @@ def _short(room):
     return next(
         (r for r, (need, free) in enumerate(room) if need and need + _margin(need) > free), None
     )
+
+
+class _Rollouts:
+    def __init__(self):
+        self.whole, self.prints = {}, None
+        self.last = self.steps = None
+        self.trained = []  # sizes, not one maximum: (8, 100) and (4, 200) do not cover (8, 200)
+
+    def __reduce__(self):  # a copy of the model gathers its own
+        return _Rollouts, ()
+
+
+def drop_kept(model):
+    return tp_root(model).__dict__.pop(_SEEN, None) is not None
+
+
+@torch.no_grad()
+def _prints(params, device):
+    """A checksum of each shard: writes through .data, load_state_dict and foreach kernels raise no version of it."""
+    sums = []
+    for param in params:
+        state = getattr(param, "quant_state", None)
+        for t in (getattr(param, "_local_tensor", param), getattr(state, "absmax", None)):
+            if t is None:
+                continue
+            t = t.data.contiguous().reshape(-1).view(torch.uint8)
+            if t.numel() % 8 == 0 and t.storage_offset() % 8 == 0:
+                t = t.view(torch.int64)
+            sums.append(t.sum(dtype = torch.int64).to(device))
+    return torch.stack(sums).tolist() if sums else []
+
+
+def _larger(a, b):
+    return b if a is None else a if b is None else tuple(map(max, a, b))
+
+
+def _keeps_whole(replica, growth):
+    from ._utils import usable_cuda_bytes
+
+    device = replica.device
+    if (
+        replica.streamed is not None
+        or replica.split_over_dp is not None
+        or device.type != "cuda"
+        or not replica.frozen
+    ):
+        return False
+    total = torch.cuda.mem_get_info(device)[1]
+    room = usable_cuda_bytes(device) + torch.cuda.memory_allocated(device)
+    held = replica.held
+    if held is None:
+        held = sum(_bytes(param) for param, _ in replica.whole.values())
+    peak = growth * torch.cuda.max_memory_allocated(device)
+    return room - peak >= held + max(2 << 30, total // 10)
+
+
+def _keep(root, replica):
+    seen = root.__dict__.setdefault(_SEEN, _Rollouts())
+    steps = getattr(sys.modules.get("unsloth.kernels.utils"), "_OPTIMIZER_STEPS", None)
+    if seen.last is not None and (steps is None or steps != seen.steps):
+        rows, tokens = seen.last
+        if not any(rows <= r and tokens <= t for r, t in seen.trained):
+            seen.trained = [(r, t) for r, t in seen.trained if r > rows or t > tokens]
+            seen.trained.append(seen.last)
+    seen.last, seen.steps = replica.size, steps
+    if not seen.trained or replica.size is None:
+        return False
+    rows, tokens = replica.size
+    growth = min(max(1.0, rows / max(r, 1)) * max(1.0, tokens / max(t, 1)) for r, t in seen.trained)
+    if not _keeps_whole(replica, growth):
+        return False
+    seen.whole = replica.whole
+    if seen.prints is None:
+        seen.prints = _prints(replica.frozen, replica.device)
+    return True
+
+
+def _kept_weights(root, items, frozen, lora, streamed, device):
+    """Collective over all ranks, not one tp group: a rank that skips _plan leaves the others waiting in it."""
+    dist, seen = _dist(), root.__dict__.get(_SEEN)
+    if dist is None:
+        return {}
+    kept, prints = ({}, None) if seen is None else (seen.whole, seen.prints)
+    if seen is not None:
+        seen.whole, seen.prints = {}, None
+
+    def holds(param):
+        old, new = kept.get(id(param), (None, None))
+        return old is param and new.device == device
+
+    same = streamed is None and bool(frozen) and all(holds(param) for param in frozen)
+    if same:
+        # The rest gathers beside them: a rank short of room must not find out alone.
+        ids = {id(param) for param in frozen}
+        others = [item for item in items if id(item[0]) not in ids]
+        rest = sum(_bytes(param) for param, _ in others)
+        need = rest + min(2 * rest, coalesced_gather._bucket_bytes())
+        need += _workspace([item for item in others if id(item[0]) not in lora])
+        need += _margin(need)
+        fits = device.type == "cuda" and need <= torch.cuda.mem_get_info(device)[0]
+        same = (fits or need <= _free_bytes(device)[0]) and prints == _prints(frozen, device)
+    vote = torch.tensor([int(same)], device = _comm_device(None, device))
+    dist.all_reduce(vote, op = dist.ReduceOp.MIN)
+    if not vote.item():
+        return {}
+    seen.prints = prints
+    return {key: new for key, (_, new) in kept.items()}
+
+
+def _refill(new, full):
+    """Fills the whole weight in place (decode graphs hold its address); .data would leave a cached LoRA cast stale."""
+    if (
+        new is None
+        or new.is_inference()
+        or (new.shape, new.dtype, new.device) != (full.shape, full.dtype, full.device)
+    ):
+        return None
+    new.copy_(full)
+    return new
 
 
 def _plan(
@@ -497,7 +623,20 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
         generation_lora = [
             p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
         ]
-    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora, streamed)
+    kept = {}
+    lora = {id(param) for param in generation_lora}
+    if keep and select == "all" and not allow_cpu and what in _ROLLOUTS:
+        items, device, coalesce = _items(root, select), _device(root), bool(generation_lora)
+        # A frozen adapter is written between rollouts too (a reference that follows the policy).
+        replica.frozen = [p for p, _ in items if not p.requires_grad and id(p) not in lora]
+        kept = _kept_weights(root, items, replica.frozen, lora, streamed, device)
+    elif select == "all":
+        drop_kept(root)
+    if not kept:
+        items, device, coalesce = _plan(
+            root, select, keep, what, allow_cpu, generation_lora, streamed
+        )
+    reused = {id(param) for param in replica.frozen} if kept else ()
     layouts = tpn._param_layouts(root)
     replica.device = device
     with torch.no_grad():
@@ -509,7 +648,11 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
             del fulls
         for param, owners in items:
             module = owners[0][0]
-            if streamed is not None and param in streamed:
+            if id(param) in reused:
+                new = kept[id(param)]
+                if not tpn._is_dtensor(param) and "quant_state" in module.__dict__:
+                    replica.set(module, "quant_state", new.quant_state)
+            elif streamed is not None and param in streamed:
                 new = streamed.gather(param, layouts.get(id(param)), device)
             elif tpn._is_dtensor(param):
                 full = pre.pop(id(param), None)
@@ -518,7 +661,10 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
                 if not keep:
                     del full
                     continue
-                new = nn.Parameter(full.detach().to(device), requires_grad = param.requires_grad)
+                full = full.detach().to(device)
+                new = _refill(kept.get(id(param)), full)
+                if new is None:
+                    new = nn.Parameter(full, requires_grad = param.requires_grad)
                 for owner, name in owners:
                     tpn._tag_fp8_gathered(owner, name, new)
             else:
@@ -527,6 +673,7 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
                     continue
                 if "quant_state" in module.__dict__:
                     replica.set(module, "quant_state", new.quant_state)
+            replica.whole[id(param)] = (param, new)
             for owner, name in owners:
                 if name == "weight_packed":
                     # Mxfp4PackedLinear caches a quant state over its codes: the replica's must not outlive it.
@@ -611,12 +758,17 @@ def release_replica(model):
             d[key] = value
     for hook in replica.hooks:
         hook.remove()
+    keeps = replica.rollout and _keep(root, replica)
+    replica.whole = {}
     replica.swaps.clear()
     replica.attrs.clear()
     if replica.streamed is not None:
         replica.streamed.stop()
     if replica.split_over_dp is not None:
         replica.split_over_dp()
+    if keeps:
+        _put_back(root)
+        return True
     gc.collect()
     for name in ("cuda", "xpu"):
         backend = getattr(torch, name, None)
@@ -672,6 +824,8 @@ def sync_generation_rng(model):
 
 
 def tp_generate(level, prior, args, kwargs):
+    from . import _decode_graphs
+
     transient = False
     if _GENERATE_DEPTH[0] == 0:
         transient = not replica_active(level)
@@ -685,7 +839,14 @@ def tp_generate(level, prior, args, kwargs):
         fn = type(level).__getattr__(level, "generate")
     _GENERATE_DEPTH[0] += 1
     try:
-        return fn(*args, **kwargs)
+        out = fn(*args, **kwargs)
+        replica = tp_root(level).__dict__.get(_REPLICA)
+        if _GENERATE_DEPTH[0] == 1 and replica is not None and _decode_graphs.rl_generating():
+            replica.rollout = True
+            rows = getattr(out, "sequences", out)
+            if isinstance(rows, torch.Tensor):
+                replica.size = _larger(replica.size, tuple(rows.shape[:2]))
+        return out
     finally:
         _GENERATE_DEPTH[0] -= 1
         replica = tp_root(level).__dict__.get(_REPLICA)

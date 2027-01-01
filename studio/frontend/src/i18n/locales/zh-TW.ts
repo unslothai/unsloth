@@ -1193,6 +1193,13 @@ export const zhTW = {
       "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
     reloadDescription:
       "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
+    pictureTitle: "現在讀取圖片較慢",
+    pictureDescription:
+      "另一個程式正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。關閉該程式後，下一張圖片就會恢復正常速度。",
+    pictureOwnDescription:
+      "另一個 Unsloth 模型正在占用顯示卡記憶體，在顯示卡上讀取圖片還缺 {mib} MiB。卸載它後，下一張圖片就會恢復正常速度。",
+    pictureNoRoomDescription:
+      "此模型讀取圖片的部分無法與模型一起放入顯示卡：還缺 {mib} MiB。圖片改由處理器讀取。",
   },
   chatMenu: {
     more: "聊天選項",
