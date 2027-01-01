@@ -83,6 +83,17 @@ SAME = {
         env = {"LLAMA_KV_LEND": "0"},
     ),
 }
+OWN_LEND = {
+    "typed_own_lend": _card(ctx = 131072, n_ubatch = 1024, env = {"LLAMA_KV_LEND": "4096"}),
+    "typed_rtx30_own_lend": _card(
+        "NVIDIA GeForce RTX 3070",
+        "8.6",
+        total = 8192,
+        ctx = 131072,
+        n_ubatch = 1024,
+        env = {"LLAMA_KV_LEND": "4096"},
+    ),
+}
 OFF = (
     {"UNSLOTH_QWEN4_8GB_LONG_CONTEXT": "off"},
     {"UNSLOTH_QWEN4_LONG_CONTEXT": "0"},
@@ -101,7 +112,9 @@ OFF = (
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
     H.needs_fork()
-    profiles = {k: dict(v) for k, v in {**LONGER, **SAME, "typed": _card(ctx = 131072)}.items()}
+    profiles = {
+        k: dict(v) for k, v in {**LONGER, **SAME, **OWN_LEND, "typed": _card(ctx = 131072)}.items()
+    }
     gen = {k: v.pop("gen", 5) for k, v in profiles.items()}
     ids = {k: CELL.format("linux", "q4kxl", gen[k], k) for k in profiles}
     ids.update(win = CELL.format("win", "q4kxl", 5, "rtx50"))
@@ -129,6 +142,14 @@ def test_the_context_is_four_times_as_long_and_the_rest_stays(plans, name):
 def test_every_other_launch_stays(plans, name):
     on, off = plans[0][name]
     assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", OWN_LEND)
+def test_an_own_lent_size_keeps_the_usual_reserve_and_floor(plans, name):
+    on, off = plans[0][name]
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+    assert H.flag(on[2], "--fit-target") == "768"
+    assert on[0]["env_added"]["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "344"
 
 
 def test_typing_the_longer_context_is_autos_launch(plans):

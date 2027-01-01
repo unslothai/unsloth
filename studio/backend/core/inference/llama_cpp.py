@@ -22185,7 +22185,13 @@ def _measured_reserve(
         lends = int(env.get("LLAMA_KV_LEND") or 0) > 0
     except ValueError:
         return None
-    if lends and total_mib[0] <= _QWEN4_8GB_LONG_CTX_FREE_MIB[1] and _qwen4_8gb_lends(cmd, env):
+    if (
+        lends
+        # Not set beside a lent size set by hand.
+        and env.get("LLAMA_KV_LEND_REPLY_ROOM") == "1024"
+        and total_mib[0] <= _QWEN4_8GB_LONG_CTX_FREE_MIB[1]
+        and _qwen4_8gb_lends(cmd, env)
+    ):
         return _QWEN4_8GB_LENT_RESERVE
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
@@ -74207,15 +74213,17 @@ class LlamaCppBackend:
                             )
                             run_cmd = _qwen4_16gb_one_chat_argv(run_cmd)
                             _spawn_argv, _pin_oi_env, _pin_base = _lend_argv, _lend_env, _lend_base
-                        _long_room = {
-                            "free_mib": self._card_class_free_mib(),
-                            "available_mib": self._host_ram_budget_mib() or 0,
-                        }
                         if (
                             _may_grow
                             and _pin_oi_env
                             and not _spawn_attempt
                             and not _spawn_cpu_only
+                            and (
+                                _long_room := {
+                                    "free_mib": self._card_class_free_mib(),
+                                    "available_mib": self._host_ram_budget_mib() or 0,
+                                }
+                            )
                             and (
                                 _qwen4_16gb_may_grow(_spawn_argv, _pin_oi_env, **_long_room)
                                 or _qwen4_8gb_may_grow(_spawn_argv, _pin_oi_env, **_long_room)
