@@ -456,8 +456,13 @@ def _h3_renders(target: Any) -> bool:
     )
 
 
-def _windows_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    from . import diffusion_transformer_quant as tq
+def _windows_refuses(
+    model: _Model,
+    target: Any,
+    auto: Optional[str],
+    *,
+    gguf: bool = False,
+) -> bool:
     from . import diffusion_windows_room as windows_room
 
     if not windows_room.asked_about("pipeline", {"repo_id": model.base}):
@@ -465,19 +470,15 @@ def _windows_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) 
     card = _empty_card(target)
     if card.backend != "cuda" or card.memory_kind != "discrete_vram" or not card.total_mib:
         return False
-    fam = model.family
-    if auto == FAST_FP8:
-        build = (
-            next(iter(tq.auto_scheme_candidates_cached(target, fam.name)), "int8")
-            if tq.dense_quant_host_capable(target)
-            else "int8"
-        )
-    elif auto == CONVERTED and tq.dense_quant_host_capable(target):
-        build = next(iter(tq.auto_scheme_candidates_cached(target, fam.name)), None)
-    else:
-        build = None
-    refusal, _ = windows_room.answer(model.base, build, card.total_mib, now = False)
-    return refusal is not None
+    build = "gguf" if gguf else _image_build(model, target, auto)
+    return windows_room.answer(model.base, build, card.total_mib)[0] is not None
+
+
+def _image_build(model: _Model, target: Any, auto: Optional[str]) -> Optional[str]:
+    from . import diffusion_transformer_quant as tq
+    if auto and tq.dense_quant_host_capable(target):
+        return next(iter(tq.auto_scheme_candidates_cached(target, model.family.name)), None)
+    return "int8" if auto == FAST_FP8 else None
 
 
 def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
@@ -517,13 +518,14 @@ def _small_host_image_cannot_load(model: _Model, target: Any, auto: Optional[str
     )
 
 
-def _image_build_cannot_load(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    """The refusals of a load that do not change with the programs that run now."""
+def _only_the_gguf_loads(model: _Model, target: Any, auto: Optional[str]) -> bool:
+    """By the refusals of a load that do not change with the programs that run now."""
     if model.video:
         return False
-    return _windows_image_cannot_load(model, target, auto) or _small_host_image_cannot_load(
+    refused = _windows_refuses(model, target, auto) or _small_host_image_cannot_load(
         model, target, auto
     )
+    return refused and not _windows_refuses(model, target, auto, gguf = True)
 
 
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
@@ -545,7 +547,7 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         return False
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
-    if _image_build_cannot_load(model, target, auto):
+    if _only_the_gguf_loads(model, target, auto):
         return True
     first = _first_denoiser_mib(model, target, auto)
     if not first:

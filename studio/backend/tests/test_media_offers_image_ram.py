@@ -32,6 +32,7 @@ from core.inference import (  # noqa: E402
     diffusion_fp16_hosted_int8,
     diffusion_memory,
     diffusion_minimax_h3_image,
+    diffusion_prequant,
     diffusion_small_host,
     diffusion_speed,
     diffusion_te_prequant,
@@ -102,6 +103,9 @@ def _all_families(monkeypatch):
         tq, "_child_probe_table", lambda *_a, **_k: {s: True for s in tq.TQ_SCHEMES}
     )
     monkeypatch.setattr(tq, "_persisted_probe_table", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        diffusion_prequant, "restricted_prequant_load_supported", lambda *_a, **_k: True
+    )
     monkeypatch.setattr(diffusion_minimax_h3_image, "planned_dit_scheme", lambda *_a: "int8")
     monkeypatch.setattr(video, "_h3_load_schemes", lambda *_a, **_k: ("int8", "int8"))
     media_offers._models.cache_clear()
@@ -219,18 +223,44 @@ def test_windows_commit_limit_puts_gguf_before_an_image_build_that_is_refused(
         assert (refusal is not None) is expect_refused
 
 
+@pytest.mark.parametrize(
+    "repo, capability, dtype, gguf_ends, former",
+    [
+        (KLEIN, (8, 9), torch.bfloat16, 18_914, [FAST, GGUF, FULL]),
+        (KLEIN, (7, 0), torch.float16, 18_914, [FULL, GGUF]),
+        (ZIMAGE, (8, 9), torch.bfloat16, 17_591, [FAST, GGUF, FULL]),
+    ],
+)
+def test_the_order_stays_where_the_load_refuses_the_gguf_too(
+    windows_pc, monkeypatch, repo, capability, dtype, gguf_ends, former
+):
+    gguf_first = [GGUF, *(kind for kind in former if kind != GGUF)]
+    for commit_mib, expected in ((gguf_ends, former), (gguf_ends + 1, gguf_first)):
+        target = windows_pc(
+            16_000, pagefile = commit_mib - 16_000, capability = capability, dtype = dtype
+        )
+        assert _offers(target)[repo.lower()] == expected
+        monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", lambda *_a, _t = target: _t)
+        refusal = DiffusionBackend().precision_refusal_before_unload(
+            diffusion_families.detect_family(repo),
+            f"unsloth/{repo.split('/')[1]}-GGUF",
+            kind = "gguf",
+            base_repo = repo,
+            gguf_filename = "model-Q4_K_M.gguf",
+            hf_token = None,
+        )
+        assert (refusal is not None) is (expected == former)
+
+
 def test_windows_image_offer_order_does_not_follow_open_programs_or_a_growing_pagefile(
     windows_pc, monkeypatch
 ):
-    # 16 GB RAM + 9 GB pagefile = 25 GB capacity: 8 GB held by other apps right now must not flip offers.
     target = windows_pc(16_000, pagefile = 9_000, others = 8_000)
     assert _offers(target)[KLEIN.lower()] == [FAST, GGUF, FULL]
 
-    # A system-managed pagefile that can still grow by 8 GB is not refused.
     target = windows_pc(16_000, pagefile = 1_000, growth = 8_000)
     assert _offers(target)[KLEIN.lower()] == [FAST, GGUF, FULL]
 
-    # Without the check of the load, the offer is the former one.
     target = windows_pc(16_000, pagefile = 2_432)
     assert _offers(target)[ZIMAGE.lower()] == [GGUF, FAST, FULL]
     monkeypatch.setenv(diffusion_memory.WINDOWS_COMMIT_BLOCKS_ENV, "0")
@@ -248,7 +278,6 @@ def test_turing_auto_int8_without_a_hosted_convrot_file_is_converted_not_fast_fp
     target = _target("cuda", torch.float16)
     offers = _offers(target)
     converted = _in_8_bits(target)
-    # flux.3-klein-base has no hosted INT8 ConvRot file for Turing; Auto converts the 16-bit weights.
     assert offers["black-forest-labs/flux-3-image-klein-base"] == [FULL, GGUF]
     assert "black-forest-labs/flux-3-image-klein-base" in converted
     for hosted_repo in (
@@ -260,7 +289,6 @@ def test_turing_auto_int8_without_a_hosted_convrot_file_is_converted_not_fast_fp
         "openmoss-team/moss-image-sft",
     ):
         assert offers[hosted_repo] == [FAST, GGUF, FULL], hosted_repo
-    # MOSS-Image hosted INT8 on Turing depends on installed RAM, never transient free RAM.
     for free in (512, 60 * 1024):
         monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda f = free: f)
         assert _offers(target)["openmoss-team/moss-image-sft"] == [FAST, GGUF, FULL]
@@ -304,12 +332,10 @@ def test_cards_without_bf16_lead_with_gguf_where_the_image_load_refuses_the_ram(
     target = _target("cuda", torch.float16)
     first = _offers(target)[model]
     assert first[0] == expected_first
-    # Transient free RAM must not alter the offer order.
     for free in (512, ram_mib - 512):
         monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda f = free: f)
         assert _offers(target)[model] == first
 
-    # Compare directly against DiffusionBackend.precision_refusal_before_unload at installed capacity.
     fam = diffusion_families.detect_family(model)
     parts = diffusion.family_bf16_components_gb(fam, model)
     stored_bytes = int(parts[0] * 1000**3)
@@ -383,12 +409,9 @@ def test_first_offer_goes_through_real_download_plan_route_and_load_pipeline_ent
     monkeypatch.setattr(diffusion, "clear_gpu_cache", lambda: None)
     loads._FakePipeline.last = {}
 
-    # Everyday Windows PC: 16 GB RAM + 2.4 GB fixed pagefile (18,432 MiB commit), 12 GB RTX card.
-    # Z-Image-Turbo INT8 ends at 18,780 MiB (refused), whereas Q4_K_M GGUF ends at 17,591 MiB (loads).
     target = windows_pc(16_000, pagefile = 2_432, card_mib = 12_282)
     assert _offers(target)[ZIMAGE.lower()] == [GGUF, FAST, FULL]
 
-    # 1. Real /api/inference/images/download-plan route entry point against real DiffusionBackend.
     plan_backend, _ = loads._load_backend(monkeypatch)
     monkeypatch.setattr(plan_backend, "_target_for_ordinal", lambda *_a, **_k: target)
     monkeypatch.setattr(
@@ -435,7 +458,6 @@ def test_first_offer_goes_through_real_download_plan_route_and_load_pipeline_ent
     assert promoted_gguf.status_code == 200
     assert promoted_gguf.json()["incompatible_reason"] is None
 
-    # 2. Real DiffusionBackend.load_pipeline entry point: pipeline INT8 raises, #1 GGUF loads.
     load_backend, _ = loads._load_backend(monkeypatch)
     monkeypatch.setattr(load_backend, "_target_for_ordinal", lambda *_a, **_k: target)
     monkeypatch.setattr(diffusion, "torchao_offload_plan", lambda plan, _scheme, **_k: plan)
