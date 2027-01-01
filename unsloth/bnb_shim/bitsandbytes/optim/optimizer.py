@@ -1150,8 +1150,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         return state_dict
 
     def __setstate__(self, state):
-        # Every load ends here. The plans would hold the replaced moments until the next step; on Radeon this
-        # module loads after import_fixes.patch_bitsandbytes_paged_optimizer_resume, which does the same.
+        # Every load ends here; the plans hold the replaced moments. On Radeon, import_fixes patches too early.
         self.__dict__.pop(_PLANS, None)
         super().__setstate__(state)
 
