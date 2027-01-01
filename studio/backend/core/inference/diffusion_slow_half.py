@@ -88,6 +88,11 @@ def _takes(torch: Any, x: Any, *others: Any) -> bool:
     )
 
 
+def _full_card(error: Any) -> bool:
+    from .._gtx10_attention import shared_module
+    return shared_module().is_out_of_memory(error)
+
+
 def _slices(count: int, width: int) -> list:
     step = max(1, _PART_BYTES // (4 * width))
     return [slice(start, start + step) for start in range(0, count, step)]
@@ -118,7 +123,9 @@ def _wrap_linear(torch: Any, stock: Any) -> Any:
                     part = stock(rows[left].float(), wide, extra)
                     out[left, top] = part
             return out.view(*input.shape[:-1], weight.shape[0])
-        except torch.OutOfMemoryError:
+        except RuntimeError as error:
+            if not _full_card(error):
+                raise
             out = wide = part = None
         return stock(input, weight, bias)
 
@@ -146,8 +153,9 @@ def _wrap_conv(torch: Any, stock: Any) -> Any:
             return wide()
         try:
             return wide()
-        except torch.OutOfMemoryError:
-            pass
+        except RuntimeError as error:
+            if not _full_card(error):
+                raise
         return stock(input, weight, bias, *args, **kwargs)
 
     setattr(conv, _ATTR, True)
@@ -155,18 +163,6 @@ def _wrap_conv(torch: Any, stock: Any) -> Any:
 
 
 _WRAPPERS = {"linear": _wrap_linear, "conv2d": _wrap_conv, "conv3d": _wrap_conv}
-
-
-def _replace(F: Any, name: str, wrapped: Any) -> None:
-    """torch.jit.script finds torch's own functions by identity and cannot read a wrapper."""
-    try:
-        from torch.jit import _builtins
-        op = _builtins._find_builtin(getattr(F, name))
-        if op is not None:
-            _builtins._register_builtin(wrapped, op)
-    except Exception:  # noqa: BLE001
-        logger.debug("torch.jit.script does not know the new %s", name, exc_info = True)
-    setattr(F, name, wrapped)
 
 
 def _install(torch: Any, index: int) -> None:
@@ -181,10 +177,10 @@ def _install(torch: Any, index: int) -> None:
     attention.TIMED_SLOW.add(index)
     if not getattr(F.scaled_dot_product_attention, attention._ATTR, False):
         name = "scaled_dot_product_attention"
-        _replace(F, name, attention.wrap(F.scaled_dot_product_attention))
+        attention.replace(F, name, attention.wrap(F.scaled_dot_product_attention))
     for name, wrap in _WRAPPERS.items():
         if not getattr(getattr(F, name), _ATTR, False):
-            _replace(F, name, wrap(torch, getattr(F, name)))
+            attention.replace(F, name, wrap(torch, getattr(F, name)))
 
 
 def float32_where_half_is_slow(ordinal: Optional[int] = None, log: Any = None) -> bool:
