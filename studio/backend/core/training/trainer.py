@@ -377,8 +377,7 @@ _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
 def _save_whole_processor(trainer, processor):
-    """A full checkpoint has no base model to take its tokenizer from, and a resumed Whisper run reads its language and
-    task there. As `processing_class` it would make Trainer rewrite the special tokens in the model's config."""
+    """Saves the processor into each checkpoint. Not processing_class: Trainer would rewrite config special tokens."""
     save = trainer._save
 
     def save_with_processor(output_dir = None, state_dict = None):

@@ -111,7 +111,6 @@ def whisper_tokenizer_files(folder, english_only):
     from tokenizers import Tokenizer, models, processors
 
     end, start = (50256, 50257) if english_only else (50257, 50258)
-    # Transformers finds a language by its place after the start token.
     names = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|zh|>", "<|de|>"]
     names += ["<|transcribe|>", "<|translate|>", "<|notimestamps|>"]
     vocab = {"a": 0, **{f"f{i}": i for i in range(1, end)}}
@@ -194,7 +193,6 @@ def _first_labels(
     folder,
     resume = None,
 ):
-    """The tokens Studio opens every transcript with, encoded before the weights are loaded."""
     from types import SimpleNamespace
 
     transformers = pytest.importorskip("transformers")
@@ -239,7 +237,7 @@ def _whisper(
         tokenizer.language, tokenizer.task = prefix
         tokenizer.set_prefix_tokens()
         tokenizer.save_pretrained(folder)
-    if only_in_tokenizer_json:  # as Transformers 4.57 saves it
+    if only_in_tokenizer_json:
         path = folder / "tokenizer_config.json"
         config = json.loads(path.read_text())
         for name in ("language", "task"):
