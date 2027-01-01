@@ -23967,6 +23967,47 @@ def _qwen4_long_chats_argv(
     return out
 
 
+# An RTX 5080 beside a desktop fell to 211 MiB free with 640, and to 237 with a context of only 40,960 tokens.
+_INKLING2_16GB_DESKTOP_FIT_TARGET_MIB = 736
+# RTX 30, 40 and 50 start this launch alike; only the RTX 5080 was measured.
+_INKLING2_16GB_DESKTOP_SMS = frozenset({86, 89, 120})
+
+
+def _inkling2_16gb_desktop_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+    sm: Callable[[], Optional[int]],
+) -> Optional[list[str]]:
+    """Inkling 2 Mini UD-Q3_K_XL with its DSpark drafter on a 16 GB card beside a desktop.
+
+    With more free the whole model fits, with less Studio plans another launch."""
+    flags = ("--fit-target", "-fitt")
+    if (
+        _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
+        or not _x86_64_linux()
+        or _is_wsl()
+        or arch not in _INKLING2_ARCHS
+        or "ud-q3_k_xl" not in _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        or len(free_mib or ()) != 1
+        or not _FREE_MIB_16_DESKTOP_RTX40[0] < free_mib[0] <= _FREE_MIB_16_DESKTOP_RTX40[1]
+        or _extra_args_n_ubatch(cmd, env) not in (None, 512)
+        or _accumulated_spec_types(cmd, env) != {"draft-dspark"}
+        or _last_flag_value(cmd, frozenset(flags)) != "640"
+        or _lends_kv(env)
+        or not _moe_cache_on(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+        or sm() not in _INKLING2_16GB_DESKTOP_SMS  # last: runs nvidia-smi
+    ):
+        return None
+    out = list(cmd)
+    out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
+        _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB
+    )
+    return out
+
+
 # Copy buffers on the card are not counted by llama.cpp's floor, so none are taken (WHOLE_MAX): 341 MiB or more.
 _QWEN4_SMALL_CARD_FLOOR_MIB = 344
 # The floor alone cut the prompt groups of several chats in two: 0.89x. This much more reserve keeps them whole.
@@ -56214,9 +56255,10 @@ class LlamaCppBackend:
                 or _gemma_lend_fit_target_argv(cmd, env, arch, free_mib)
             )
             if raised is None and not self._typed_fit_target_stays(cmd, env):
+                sm = functools.partial(self._single_cuda_gpu_sm, cards[0])
                 raised = _prompt_free_floor_argv(
-                    cmd, env, arch, free_mib, sm = lambda: self._single_cuda_gpu_sm(cards[0])
-                )
+                    cmd, env, arch, free_mib, sm = sm
+                ) or _inkling2_16gb_desktop_argv(cmd, env, arch, free_mib, sm)
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
             if not self._typed_fit_target_stays(raised or cmd, env):
                 if not _card24_reserve_mib(
