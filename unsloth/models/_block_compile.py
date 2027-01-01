@@ -1676,7 +1676,7 @@ def _mixed_keep_plain(layer):
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "batches use the compiled blocks. Without flash varlen (T4, V100, Windows), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
     "compiles them too (faster on small models; can raise peak memory)."
 )
 
