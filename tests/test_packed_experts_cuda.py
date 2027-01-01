@@ -25,9 +25,10 @@ def _nvrtc():
 
 
 @pytest.mark.parametrize("capability, bf16", [(75, 0), (86, 1), (89, 0), (120, 1)])
+@pytest.mark.parametrize("wide", [0, 1])
 @pytest.mark.parametrize("share", [1, 4])
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_kernel_builds(capability, bf16, share, kind):
+def test_the_kernel_builds(capability, bf16, wide, share, kind):
     if torch.version.cuda is None or _nvrtc() is None:
         pytest.skip("this torch brings no NVRTC")
     values, size = P.TYPES[kind]
@@ -41,6 +42,7 @@ def test_the_kernel_builds(capability, bf16, share, kind):
         "SPLIT": 4,
         "S": share,
         "ACT": 1,
+        "WIDE": wide,
     }
     assert len(C._compile(P._SOURCE, C.options_for(capability, defines))) > 1000
 
@@ -100,6 +102,13 @@ def fresh(monkeypatch):
     monkeypatch.setattr(P.E, "_KERNELS", {})
 
 
+@pytest.fixture(params = [False, True], ids = ["by_code", "by_unit"])
+def reads(request, monkeypatch):
+    """Both ways to read the blocks, whatever the generation of the card."""
+    monkeypatch.setattr(P, "_ENV", "1")
+    monkeypatch.setattr(P, "WIDE_CARDS", {C.arch(0) if GPU else 120} if request.param else set())
+
+
 @pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
 @pytest.mark.parametrize(
     "rows, dtype, with_addend, config",
@@ -107,7 +116,7 @@ def fresh(monkeypatch):
 )
 @pytest.mark.parametrize("kind", KINDS)
 def test_the_product_is_rounded_once(
-    fresh, monkeypatch, tmp_path, kind, rows, dtype, with_addend, config
+    fresh, reads, monkeypatch, tmp_path, kind, rows, dtype, with_addend, config
 ):
     H.install(monkeypatch, tmp_path, C)
     _check(kind, rows, getattr(torch, dtype), "cpu", with_addend = with_addend, config = config)
@@ -116,7 +125,7 @@ def test_the_product_is_rounded_once(
 @pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
 @pytest.mark.parametrize("half", [0, 1])
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_half_of_a_stack_is_read_where_it_lies(fresh, monkeypatch, tmp_path, kind, half):
+def test_a_half_of_a_stack_is_read_where_it_lies(fresh, reads, monkeypatch, tmp_path, kind, half):
     H.install(monkeypatch, tmp_path, C)
     _check(kind, 20, torch.bfloat16, "cpu", config = (4, 4, 2), half = half)
 
@@ -131,7 +140,7 @@ def test_a_half_with_unaligned_rows_is_declined(fresh):
 @pytest.mark.skipif(not GPU, reason = "needs an NVIDIA GPU")
 @pytest.mark.parametrize("half", [0, 1])
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_half_on_a_card(fresh, kind, half):
+def test_a_half_on_a_card(fresh, reads, kind, half):
     dtype = torch.bfloat16 if C.arch(0) >= 80 else torch.float16
     _check(kind, 64, dtype, "cuda", n = 64, N = 768, K = 2048, half = half)
 
@@ -140,7 +149,7 @@ def test_a_half_on_a_card(fresh, kind, half):
 @pytest.mark.parametrize("rows", [1, 10, 20, 64, 160, 256])
 @pytest.mark.parametrize("K", [512, 2048])
 @pytest.mark.parametrize("kind", KINDS)
-def test_on_a_card(fresh, kind, K, rows):
+def test_on_a_card(fresh, reads, kind, K, rows):
     dtype = torch.bfloat16 if C.arch(0) >= 80 else torch.float16
     _check(kind, rows, dtype, "cuda", with_addend = rows % 20 == 0, n = 64, N = 768, K = K)
 

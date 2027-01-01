@@ -37,7 +37,12 @@ GRIDS = {
     18: ("iq3xxs", 256, 98),
     29: ("iq1s", 256, 56),
 }
-UNITS = {*GRIDS, 10, 11}  # these read whole units of 64 weights: one row of N per lane
+UNITS = {
+    *GRIDS,
+    10,
+    11,
+}  # these read whole units of 64 weights on WIDE_CARDS: one row of N per lane
+WIDE_CARDS = {86}  # the NVIDIA generations where that was timed; the others read one code at a time
 TYPES = {
     **G.TYPES,
     2: (32, 18),  # Q4_0
@@ -67,6 +72,8 @@ _BODY = r"""
 #define IQ1_M (TYPE == 29)
 #define SHORT (Q4_0 || Q4_1 || Q5_0 || Q5_1 || IQ4_NL)  // blocks of 32 values
 #define GRID (IQ2_XXS || IQ2_XS || IQ1_S || IQ3_S || IQ2_S || IQ3_XXS || IQ1_M)
+#define SMALL (GRID || Q2_K || Q3_K)
+#define UNITS (WIDE && SMALL)  // one row of N per lane
 #if IQ4_NL
 __constant__ signed char level[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 #endif
@@ -80,9 +87,85 @@ __constant__ signed char level[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 
 #define LEVEL(i) (i)
 #endif
 #define LUT (Q4_K || Q5_K || IQ4_XS || SHORT)
-#define UNITS (GRID || Q2_K || Q3_K)  // one row of N per lane
 __device__ __forceinline__ u32 bytes2(const u8* p) { return *(const u16*)p; }
 __device__ __forceinline__ u32 bytes22(const u8* p) { return bytes2(p) | (bytes2(p + 2) << 16); }
+#if SMALL && !WIDE
+// Four values of each of four groups of 16.
+struct Small { float q[4][4]; float s[4]; float o[4]; };
+__device__ __forceinline__ void spread(const u8* row, int u, int t, const signed char* grid, Small& v) {
+  const u8* b = row + (size_t)(u >> 2) * BS;
+  const int z = 64 * (u & 3);
+#if Q2_K
+  const u32 ends = bytes22(b + 80);
+  const float d = half((u16)ends), least = half((u16)(ends >> 16));
+#elif Q3_K
+  const float d = half((u16)bytes2(b + 108));
+#elif IQ1_M
+  const float d = half((u16)((bytes2(b + 48) >> 12) | ((bytes2(b + 50) & 0xf000) >> 8) | ((bytes2(b + 52) & 0xf000) >> 4) | (bytes2(b + 54) & 0xf000)));
+#else
+  const float d = half((u16)bytes2(b));
+#endif
+#pragma unroll
+  for (int g = 0; g < 4; g++) {
+    const int j = z + 16 * g + 4 * t, e = j >> 3;  // the first value and its group of 8
+#if Q2_K
+    const u32 c = bytes22(b + 16 + 32 * (j >> 7) + (j & 31)) >> (2 * ((j & 127) >> 5)), k = b[j >> 4];
+    v.s[g] = d * small(k & 15), v.o[g] = least * small(k >> 4);
+#pragma unroll
+    for (int i = 0; i < 4; i++) v.q[g][i] = small((c >> (8 * i)) & 3);
+#elif Q3_K
+    const int a = j >> 4;
+    const u32 c = bytes22(b + 32 + 32 * (j >> 7) + (j & 31)) >> (2 * ((j & 127) >> 5)), h = bytes22(b + (j & 31)) >> (j >> 5);
+    const u32 k = ((b[96 + (a & 7)] >> (4 * (a >> 3))) & 15) | (((b[104 + (a & 3)] >> (2 * (a >> 2))) & 3) << 4);
+    v.s[g] = d * small((int)k - 32);
+#pragma unroll
+    for (int i = 0; i < 4; i++) v.q[g][i] = small((int)((c >> (8 * i)) & 3) - (((h >> (8 * i)) & 1) ? 0 : 4));
+#else
+    u32 at, sign = 0;
+#if IQ2_XXS || IQ3_XXS
+    const u32 aux = bytes22(b + (IQ2_XXS ? 6 + 8 * (j >> 5) : 66 + 4 * (j >> 5)));
+    v.s[g] = d * (0.5f + small(aux >> 28)) * (IQ2_XXS ? 0.25f : 0.5f);
+    sign = (aux >> (7 * (e & 3))) & 127;
+    sign |= (__popc(sign) & 1) << 7;
+    at = IQ2_XXS ? 8 * b[2 + 8 * (j >> 5) + (e & 3)] : 4 * b[2 + (j >> 2)];
+#elif IQ2_XS
+    const u32 c = bytes2(b + 2 + 2 * e);
+    at = 8 * (c & 511), sign = c >> 9;
+    sign |= (__popc(sign) & 1) << 7;
+#elif IQ2_S
+    at = 8 * (b[2 + e] | (((b[66 + (e >> 2)] >> (2 * (e & 3))) & 3) << 8)), sign = b[34 + e];
+#elif IQ3_S
+    at = 4 * (b[2 + (j >> 2)] | (((b[66 + (j >> 5)] >> ((j >> 2) & 7)) & 1) << 8)), sign = b[74 + e];
+    v.s[g] = d * small(1 + 2 * ((b[106 + (j >> 6)] >> (4 * ((j >> 5) & 1))) & 15));
+#elif IQ1_S
+    const u32 c = bytes2(b + 34 + 2 * (j >> 5));
+    at = 8 * (b[2 + e] | (((c >> (3 * (e & 3))) & 7) << 8));
+    v.s[g] = d * small(2 * ((c >> 12) & 7) + 1);
+    const float more = (c & 0x8000) ? -0.125f : 0.125f;
+#elif IQ1_M
+    const u32 c = b[32 + (e >> 1)] >> (4 * (e & 1)), k = bytes2(b + 48 + 2 * (j >> 6)) >> (3 * ((j >> 4) & 3));
+    at = 8 * (b[e] | ((c & 7) << 8));
+    v.s[g] = d * small(2 * (k & 7) + 1);
+    const float more = (c & 8) ? -0.125f : 0.125f;
+#endif
+#if IQ2_XS || IQ2_S
+    v.s[g] = d * (0.5f + small((b[(IQ2_XS ? 66 : 74) + (j >> 5)] >> (4 * ((j >> 4) & 1))) & 15)) * 0.25f;
+#endif
+    const u32 c4 = bytes22((const u8*)grid + at + (IQ3_XXS || IQ3_S ? 0 : 4 * (t & 1)));
+    sign >>= 4 * (t & 1);
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+      const float w = small((int)(signed char)((c4 >> (8 * i)) & 255));
+#if IQ1_S || IQ1_M
+      v.q[g][i] = w + more;
+#else
+      v.q[g][i] = ((sign >> i) & 1) ? -w : w;
+#endif
+    }
+#endif
+  }
+}
+#endif
 #if LUT
 // decode() of these types reads a pair of 4-bit codes from a table: a conversion costs four times as much as a product.
 __device__ __forceinline__ void unpack(const u8* row, int u, int t, const Codes* lut, Unit& v) {
@@ -149,18 +232,24 @@ __device__ __forceinline__ void unpack(const u8* row, int u, int t, const Codes*
 
 // rows[m] = the expert of row m, its first row and the row after its last.
 extern "C" __global__ void packed_experts_rows(const int* __restrict__ counts, int4* __restrict__ rows, int M, int E) {
+#if WIDE
   __shared__ int near[1024];  // one read of the counts for all rows
   for (int e = threadIdx.x; e < 1024; e += 256) near[e] = e < E ? counts[e] : 0;
   __syncthreads();
+#else
+  const int* near = counts;
+#endif
   const int m = blockIdx.x * 256 + threadIdx.x;
   if (m >= M) return;
   int e = 0, first = 0;
+#if WIDE
   for (; e + 8 <= E - 1; e += 8) {
     const int* c = near + e;
     const int eight = c[0] + c[1] + c[2] + c[3] + c[4] + c[5] + c[6] + c[7];
     if (first + eight > m) break;
     first += eight;
   }
+#endif
   while (e < E - 1 && first + near[e] <= m) first += near[e++];
   rows[m] = make_int4(e, first, first + near[e], 0);
 }
@@ -467,7 +556,10 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
       if (s < team) {
 #pragma unroll
         for (int q = 0; q < 4; q++) in[s][q] = *(const uint2*)(X + (size_t)(m + s) * K + 64 * u + 16 * q + 4 * t);
-#if MINS
+#if Q2_K
+#pragma unroll
+        for (int q = 0; q < 4; q++) sums[q][s] = low_half(in[s][q].x) + high_half(in[s][q].x) + low_half(in[s][q].y) + high_half(in[s][q].y);
+#elif MINS
 #pragma unroll
         for (int h = 0; h < 2; h++)
           sums[h][s] = low_half(in[s][2 * h].x) + high_half(in[s][2 * h].x) + low_half(in[s][2 * h].y) + high_half(in[s][2 * h].y)
@@ -476,9 +568,17 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
       }
 #pragma unroll
     for (int n = 0; n < WN; n++) {
+#if SMALL
+      Small w;
+#define VALUE(q, i) w.q[q][i]
+#else
       Unit w;
+#define VALUE(q, i) ((i) & 1 ? w.q[q][(i) >> 1].y : w.q[q][(i) >> 1].x)
+#endif
       const size_t row = min(first + 8 * n + g, N - 1);
-#if LUT
+#if SMALL
+      spread(expert + row * line, u, t, grid, w);
+#elif LUT
       unpack(expert + row * line, u, t, lut, w);
 #else
       decode(expert + row * line, u, t, lut, w);
@@ -488,11 +588,13 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
         if (s < team) {
 #pragma unroll
           for (int q = 0; q < 4; q++) {
-            const float v = fmaf(w.q[q][1].y, high_half(in[s][q].y), fmaf(w.q[q][1].x, low_half(in[s][q].y),
-              fmaf(w.q[q][0].y, high_half(in[s][q].x), w.q[q][0].x * low_half(in[s][q].x))));
+            const float v = fmaf(VALUE(q, 3), high_half(in[s][q].y), fmaf(VALUE(q, 2), low_half(in[s][q].y),
+              fmaf(VALUE(q, 1), high_half(in[s][q].x), VALUE(q, 0) * low_half(in[s][q].x))));
             acc[n][s] = fmaf(v, w.s[q], acc[n][s]);
           }
-#if MINS
+#if Q2_K
+          acc[n][s] -= sums[0][s] * w.o[0] + sums[1][s] * w.o[1] + sums[2][s] * w.o[2] + sums[3][s] * w.o[3];
+#elif MINS
           acc[n][s] -= sums[0][s] * w.o[0] + sums[1][s] * w.o[1];
 #endif
         }
@@ -627,8 +729,11 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     steps = () if packed.is_contiguous() else packed.stride()[:2]
     if steps and ((steps[0] | steps[1]) & 15 or steps[0] >= 1 << 31):
         return False
-    wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
-    if kind in UNITS:
+    capability = C.arch(x.device.index)
+    wn, split, share = config or _config(M, K, kind, capability)
+    wide = capability in WIDE_CARDS or _ENV == "all"
+    units = wide and kind in UNITS
+    if units:
         wn = max(1, WIDE_WARPS // split)
         if config is None and M <= WIDE_PAIRS:
             share = min(share, 2)
@@ -644,11 +749,12 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
         "S": share,
         "ACT": 1,
         "GAPS": len(steps) > 0,
+        "WIDE": wide,
     }
     source, kinds = (_GAPS, _MAIN + [ctypes.c_int] * 2) if steps else (_SOURCE, _MAIN)
     first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, source)
-    lanes = 32 if kind in UNITS else 8  # rows of N in one of the wn groups of a block
-    threads = 32 * split * (wn if kind in UNITS else 1)
+    lanes = 32 if units else 8  # rows of N in one of the wn groups of a block
+    threads = 32 * split * (wn if units else 1)
     main = E._ready(index, "packed_experts", defines, kinds, threads, source)
     if first is None or main is None:
         return False
