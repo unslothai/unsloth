@@ -23,7 +23,6 @@ logger = get_logger(__name__)
 PRONUNCIATIONS = "pronunciations.json"
 VOICE_DICTIONARY = "audio/voices/" + PRONUNCIATIONS
 FILES = ("studio.db", "AGENTS.md", "skill-overrides.json", PRONUNCIATIONS)
-AGENT_JOBS = "claw/jobs"
 # Kept in the agent's project folder; its next start takes a restored copy from here.
 AGENT_MEMORY = "claw/memory"
 FOLDERS = (
@@ -37,7 +36,6 @@ FOLDERS = (
     "appearance",
     "skills",
     "assets/datasets",
-    AGENT_JOBS,
     AGENT_MEMORY,
 )
 MEDIA_FOLDERS = ("images", "videos", "audio")
@@ -82,10 +80,6 @@ def is_skill(name: str) -> bool:
     return split_account(name)[1].startswith("skills/")
 
 
-def is_agent_job(name: str) -> bool:
-    return split_account(name)[1].startswith(f"{AGENT_JOBS}/")
-
-
 def is_agent_memory(name: str) -> bool:
     return split_account(name)[1].startswith(f"{AGENT_MEMORY}/")
 
@@ -105,11 +99,8 @@ def _agent_memory() -> Iterator[Source]:
 
 
 def may_change(name: str) -> bool:
-    """Files that a backup takes as it finds them: a job of the agent can end at any time and write its own.
-    Its goal changes only when the owner changes, makes or deletes a job, and must fit the saved database."""
-    if is_skill(name) or is_agent_memory(name):
-        return True
-    return is_agent_job(name) and not name.endswith("/JOB.md")
+    """Files that a backup takes as it finds them: a job of the agent can write its memory at any time."""
+    return is_skill(name) or is_agent_memory(name)
 
 
 def is_executable(inner: str, mode: int) -> bool:
@@ -263,9 +254,6 @@ def _walk(
         return
     for entry in entries:
         child = f"{name}/{entry.name}"
-        # Deleted jobs, and files that are being written.
-        if entry.name.startswith(".") and is_agent_job(child):
-            continue
         try:
             info = entry.stat(follow_symlinks = False)
         except FileNotFoundError:

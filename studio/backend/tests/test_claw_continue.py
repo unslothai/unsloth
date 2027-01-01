@@ -344,8 +344,10 @@ def test_a_saved_model_whose_files_are_gone_is_named(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_job_model_that_fails_to_load_puts_the_earlier_model_back(claw, monkeypatch):
+    from core.inference import llama_keepwarm
+
     service, _, _ = claw
-    swap, restored = object(), []
+    swap, restored = SimpleNamespace(attended = llama_keepwarm.attended_stamp()), []
 
     async def planned(*_):
         return swap
@@ -362,14 +364,16 @@ async def test_a_job_model_that_fails_to_load_puts_the_earlier_model_back(claw, 
     job = {"id": "j", "timezone": "UTC"}
     with pytest.raises(TurnFailed) as raised:
         await service.models.borrow(job, "org/other-GGUF:Q4_K_M", True)
-    assert raised.value.code == "model_failed" and restored == [swap]
+    assert raised.value.code == "model_failed"
+    service.runner.wake.set()
+    assert await _until(lambda: restored == [swap] and service.runner.loan is None)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("closing", [False, True])
 async def test_a_borrowed_model_is_given_back_when_the_agent_stops(claw, monkeypatch, closing):
     service, _, _ = claw
-    swap, given = SimpleNamespace(task_id = "claw:j"), []
+    swap, given = object(), []
 
     async def give_back(borrowed):
         given.append(borrowed)
@@ -379,21 +383,21 @@ async def test_a_borrowed_model_is_given_back_when_the_agent_stops(claw, monkeyp
     monkeypatch.setattr(runner, "JOB_POLL_S", 0.01)
     # The job is still going, so the loop leaves its model alone until the stop.
     job = service.runner.tasks["j"] = asyncio.create_task(asyncio.sleep(60))
-    service.runner.swaps.append(swap)
+    service.runner.loan, service.runner.local["j"] = swap, True
     await (service.shut_down() if closing else service.stop())
     assert job.cancelled()
     if closing:
         await asyncio.sleep(0.1)
-        assert given == [] and service.runner.swaps == [swap]
+        assert given == [] and service.runner.loan is swap
     else:
-        assert await _until(lambda: not service.runner.swaps) and given == [swap, swap]
+        assert await _until(lambda: service.runner.loan is None) and given == [swap, swap]
 
 
 @pytest.mark.asyncio
 async def test_a_job_brief_fits_the_window_of_the_model_that_runs_it(claw, monkeypatch):
     service, script, _ = claw
     run = _own_job("org/small-GGUF:Q4_K_M")
-    workspace.write_job_state("own", "- machine 12 was fine\n" * 600)
+    store.update_job(store.get_job("own")["id"], state = "- machine 12 was fine\n" * 600)
 
     async def state(model = None):
         window = 4096 if model else 131072
@@ -410,9 +414,12 @@ async def test_a_job_brief_fits_the_window_of_the_model_that_runs_it(claw, monke
 
 @pytest.mark.asyncio
 async def test_stopping_a_job_stops_the_load_of_its_model(claw, monkeypatch):
+    from core.inference import llama_keepwarm
+
     service, script, _ = claw
     run = _own_job("org/other-GGUF:Q4_K_M")
-    swap, loading, ended, restored = object(), asyncio.Event(), [], []
+    swap = SimpleNamespace(attended = llama_keepwarm.attended_stamp())
+    loading, ended, restored = asyncio.Event(), [], []
 
     async def planned(*_):
         return swap
@@ -440,7 +447,8 @@ async def test_stopping_a_job_stops_the_load_of_its_model(claw, monkeypatch):
     await asyncio.wait_for(loading.wait(), 10)
     assert (await service.runner.stop("own")).startswith("Stopped")
     assert await _until(lambda: not service.runner.tasks)
-    assert ended == [True] and restored == [swap] and script.calls == []
+    assert ended == [True] and script.calls == []
+    assert await _until(lambda: restored == [swap])
     assert run()["status"] == "stopped"
 
 
@@ -477,6 +485,7 @@ async def test_a_scheduled_job_leaves_a_model_the_owner_just_loaded(claw, monkey
         with pytest.raises(TurnFailed) as raised:
             await borrowing
         assert raised.value.code == models.WAITING and loaded == []
+        assert service.runner.loan is None
     else:
         await borrowing
         assert loaded == ["org/m-GGUF"]
@@ -529,7 +538,7 @@ async def test_a_load_that_the_agents_stop_ends_gives_the_earlier_model_back(
         await asyncio.sleep(0.1)
         assert restored == []
     else:
-        assert await _until(lambda: restored == [False] and not service.runner.cut_short)
+        assert await _until(lambda: restored == [False] and service.runner.loan is None)
 
 
 @pytest.mark.asyncio
@@ -573,7 +582,7 @@ async def test_jobs_that_bring_their_own_model_run_one_at_a_time(claw, monkeypat
         store.update_job(_add_job(name)["id"], model = model, nextRunAt = store.now_ms() - 1)
     service.runner.wake.set()
     assert await _until(lambda: {name for name, _ in seen} == set(own), 20)
-    assert await _until(lambda: not service.runner.tasks and not service.runner.swaps, 20)
+    assert await _until(lambda: not service.runner.tasks and service.runner.loan is None, 20)
     assert set(seen) == {(name, model or "chat") for name, model in own.items()}
     assert resident == ["chat"] and service.runner.local == {}
 
@@ -585,7 +594,7 @@ async def test_a_run_that_goes_on_fits_its_brief_to_a_smaller_window(
 ):
     service, script, _ = claw
     run = _own_job("org/own-GGUF:Q4_K_M")
-    workspace.write_job_state("own", "- machine 12 was fine\n" * 300)
+    store.update_job(store.get_job("own")["id"], state = "- machine 12 was fine\n" * 300)
     windows = [131072, later]
     failure = TurnFailed("no_model", "No answer.")
     failure.partial = [_ran()]
@@ -605,7 +614,7 @@ async def test_a_run_that_goes_on_fits_its_brief_to_a_smaller_window(
         next(m["content"] for m in call["messages"] if m["role"] == "user")
         for call in script.calls[:2]
     )
-    assert len(first) > 6000 and (len(second) < 3000) == refitted == (second != first)
+    assert len(first) > 6000 and (len(second) < 3000) == refitted
     # What the first attempt did is still there.
     assert any(m.get("tool_calls") for m in script.calls[1]["messages"])
 

@@ -990,14 +990,12 @@ async def claw_job_detail(
     request: Request,
     subject: str = Depends(owner),
 ):
-    from core.claw import workspace
     def read() -> dict:
         job = _job_or_404(slug)
         if job["kind"] != "job":
             raise HTTPException(status_code = 404, detail = f"No job named {slug}.")
-        goal, focus = workspace.read_job_goal(slug)
         view = _job_view(_service(request), slug)
-        return {**view, "goal": goal, "focus": focus, "state": workspace.read_job_state(slug)}
+        return {**view, **{part: job[part] for part in ("goal", "focus", "state")}}
 
     return await asyncio.to_thread(read)
 

@@ -799,14 +799,10 @@ def _job_done(context: ClawContext, args: dict) -> str:
         return "Error: message is required when notify is true."
     if context.job_done is not None:
         return "job_done was already called for this run. Stop now."
+    if state is not None and context.job_id:
+        from core.claw import store
+        store.update_job(context.job_id, state = str(state).strip())
     context.job_done = report
-    if state is not None and context.job_slug:
-        from core.claw import jobs
-        try:
-            jobs.save_state({"slug": context.job_slug, "id": context.job_id}, str(state))
-        except OSError:
-            logger.exception("claw: could not save the state of %s", context.job_slug)
-            return "Recorded, but the state could not be saved: the next run sees the earlier one."
     return "Recorded. The run is complete; do not call more tools."
 
 

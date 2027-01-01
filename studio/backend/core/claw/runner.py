@@ -42,10 +42,9 @@ class JobRunner:
         self.live: dict[str, tuple[str, Optional[str]]] = {}
         self.cancels: dict[str, threading.Event] = {}
         self.stopping: set[str] = set()
-        self.swaps: list[Any] = []
-        # Swaps whose load the agent's stop ended: the job's model is not there, nor maybe the earlier one.
-        self.cut_short: list[Any] = []
-        self.borrowing: set[str] = set()
+        # What was loaded before a job's own model, from before that model's load until it is back.
+        self.loan: Any = None
+        self.borrowing: Optional[str] = None
         # The going jobs that need a local model; True for one that brings its own in place of what is loaded.
         self.local: dict[str, bool] = {}
         self._giving_back = asyncio.Lock()
@@ -67,7 +66,7 @@ class JobRunner:
         own = self.own_model(job)
         if is_connection(own or self.claw.config.get("model")):
             return True
-        if self.swaps or self.cut_short or any(self.local.values()):
+        if self.loan is not None or any(self.local.values()):
             return False
         brings = bool(own) and not await asyncio.to_thread(_model_is_loaded, own)
         if brings and self.local:
@@ -75,30 +74,25 @@ class JobRunner:
         self.local[job["id"]] = brings
         return True
 
-    async def give_back_models(self) -> None:
+    async def give_back_model(self) -> None:
         # A restart can come while the stopped agent is still giving a model back.
         async with self._giving_back:
-            for swap in list(self.swaps):
-                if self.tasks.get(str(swap.task_id).removeprefix("claw:")) is not None:
-                    continue
-                if await self.claw.models.give_back(swap):
-                    self.swaps.remove(swap)
-            for swap in list(self.cut_short):
-                if await self.claw.models.give_back(swap, loaded = False):
-                    self.cut_short.remove(swap)
+            if self.loan is None or any(self.local.values()):
+                return
+            if await self.claw.models.give_back(self.loan):
+                self.loan = None
 
-    async def end_loads(self) -> None:
+    async def end_load(self) -> None:
         """Before the jobs are cancelled: a load ends by its event, and only then is it known what is loaded."""
-        for job_id in self.borrowing & self.cancels.keys():
-            self.cancels[job_id].set()
-        if tasks := [self.tasks[job_id] for job_id in self.borrowing & self.tasks.keys()]:
-            await asyncio.wait(tasks, timeout = LOAD_END_S)
+        if self.borrowing in self.tasks:
+            self.cancels[self.borrowing].set()
+            await asyncio.wait({self.tasks[self.borrowing]}, timeout = LOAD_END_S)
 
     async def give_back_after_stop(self) -> None:
-        """The job loop gives models back, and it ended with the agent."""
-        while (self.swaps or self.cut_short) and not self.claw.running:
-            await self.give_back_models()
-            if self.swaps or self.cut_short:
+        """The job loop gives the model back, and it ended with the agent."""
+        while self.loan is not None and not self.claw.running:
+            await self.give_back_model()
+            if self.loan is not None:
                 await asyncio.sleep(JOB_POLL_S)
 
     async def loop(self) -> None:
@@ -111,7 +105,7 @@ class JobRunner:
             for job_id in list(self.cancels):
                 if await asyncio.to_thread(store.get_job_by_id, job_id) is None:
                     self.cancel_run(job_id)
-            await self.give_back_models()
+            await self.give_back_model()
             await asyncio.to_thread(store.claim_due_runs, store.now_ms(), self.following_run)
             for run in await asyncio.to_thread(store.queued_runs):
                 if run["jobId"] in self.tasks or len(self.tasks) >= limit:
@@ -275,38 +269,27 @@ class JobRunner:
             context.thread_id, context.job_id = thread_id, job["id"]
             context.files += await asyncio.to_thread(carry.queued, thread_id, cut)
             context.job_done = carry.job_done(before)
-            orders = tasks if kind == "heartbeat" else workspace.read_job_goal(job["slug"])
+            orders = tasks if kind == "heartbeat" else [job["goal"], job["focus"]]
             context.orders = "\n".join(orders)
-            window = None
-            if not is_connection(self.turn_model(job)):
-                window = (await claw.models.model_state()).get("context")
             user_id = question["id"] if question else str(uuid.uuid4())
+            since = question["createdAt"] if question else started
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
 
             def write_brief(window: Optional[int]) -> str:
                 if kind == "heartbeat":
                     last = store.last_delivered_message(job["id"])
-                    text = jobs.heartbeat_user_message(
-                        tasks, started, job["timezone"], last, window
-                    )
+                    text = jobs.heartbeat_user_message(job, tasks, started, last, window)
                 else:
                     text = jobs.run_user_message(job, started, previous, run, window)
-                # The window it was fitted to: a run that goes on later can have a smaller one.
-                note = {**brief, "window": window}
-                save_message(thread_id, user_id, None, "user", text, note, started)
+                save_message(thread_id, user_id, None, "user", text, brief, since)
                 return text
 
-            if question:
-                user = prompt.user_text(question)
-                window = ((question.get("metadata") or {}).get("claw") or {}).get("window")
-            else:
-                user = await asyncio.to_thread(write_brief, window)
+            if not question:
+                # For who opens the run while its model loads.
+                await asyncio.to_thread(write_brief, None)
             state = await self.wait_model(job, run, cancel)
-            # The model that runs the job is loaded only now, and its window decides how much fits.
-            fits = state.get("context")
-            smaller = fits is not None and (window is None or fits < window)
-            if smaller or (fits != window and not question):
-                user = await asyncio.to_thread(write_brief, fits)
+            # Only now it is known which model runs the job, and its window decides how much fits.
+            user = await asyncio.to_thread(write_brief, state.get("context"))
             served = self.turn_model(job) or state.get("model")
             await asyncio.to_thread(store.set_run_model, run["id"], served)
             system = await asyncio.to_thread(
@@ -496,14 +479,11 @@ class JobRunner:
             return {"ready": True, "vision": vision, "context": None, "model": own}
         if own:
             if not await asyncio.to_thread(_model_is_loaded, own):
-                self.borrowing.add(job["id"])
+                self.borrowing = job["id"]
                 try:
-                    swap = await self.claw.models.borrow(
-                        job, own, run["source"] == "schedule", cancel
-                    )
+                    await self.claw.models.borrow(job, own, run["source"] == "schedule", cancel)
                 finally:
-                    self.borrowing.discard(job["id"])
-                self.swaps.append(swap)
+                    self.borrowing = None
             return await self.claw.models.model_state(own)
         return await self.claw.models.ensure_model(cancel, notify = False, wait_s = 15 * 60)
 
@@ -681,16 +661,9 @@ class JobRunner:
             await self.tell_taken(job)
         where = "queued for Telegram" if entries else "in the Agent window" if delivered else ""
         delivery = where or "not delivered"
-        said = (message or error or "").replace(chr(10), " ")[:200]
         result = outcome or error_code or "by the owner"
-        line = (
-            f"{time.strftime('%Y-%m-%d %H:%M')} {status} {result} "
-            f"delivered={int(delivered)} {said}"
-        )
-        await asyncio.to_thread(jobs.log_run, job, line)
         if await asyncio.to_thread(store.get_job_by_id, job["id"]) is None:
-            # Deleted while it ran: the run wrote the folder again, and its own chat is still there.
-            await asyncio.to_thread(jobs.remove_files, job)
+            # Deleted while it ran: its own chat is still there.
             thread_id, _ = self.live.get(job["id"]) or (None, None)
             if thread_id:
                 await asyncio.to_thread(store.delete_run_threads, [thread_id])

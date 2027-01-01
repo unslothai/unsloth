@@ -6,7 +6,7 @@ from __future__ import annotations
 import difflib
 import math
 import re
-import threading
+import sqlite3
 import unicodedata
 from typing import Any, Callable, Optional
 
@@ -277,36 +277,6 @@ def _goal(value: Any) -> str:
     return text
 
 
-# From looking at whose a job's folder is until it is written or removed.
-_folders = threading.RLock()
-
-
-def _owns_folder(job: dict) -> bool:
-    """A deleted job's run can still be going, and a new job of the same name can have the folder."""
-    if job["id"] is None:
-        return True
-    now = store.get_job(job["slug"])
-    return now is not None and now["id"] == job["id"]
-
-
-def save_state(job: dict, state: str) -> None:
-    with _folders:
-        if _owns_folder(job):
-            workspace.write_job_state(job["slug"], state)
-
-
-def log_run(job: dict, line: str) -> None:
-    with _folders:
-        if _owns_folder(job):
-            workspace.log_job_run(job["slug"], line)
-
-
-def remove_files(job: dict) -> None:
-    with _folders:
-        if store.get_job(job["slug"]) is None:
-            workspace.remove_job_files(job["slug"])
-
-
 def create(
     name: Any,
     schedule_text: Any,
@@ -329,17 +299,9 @@ def create(
     next_run = _first_run(schedule, tz, schedule_text)
     title = goal_text.splitlines()[0][:80]
     deliver, limit = normalize_deliver(deliver), _bounded(int(timeout_s))
-    with _folders:
-        if store.get_job(slug) is not None:
-            raise JobError(f"A job named '{slug}' already exists. Use action update to change it.")
-        if (
-            len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)])
-            >= MAX_JOBS
-        ):
-            raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
-        # What an earlier job of this name left is not this one's.
-        workspace.remove_job_files(slug)
-        workspace.write_job_goal(slug, goal_text, focus)
+    if len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)]) >= MAX_JOBS:
+        raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
+    try:
         return store.create_job(
             slug,
             title,
@@ -350,7 +312,13 @@ def create(
             timeout_s = limit,
             model = model,
             reasoning_effort = reasoning_effort,
+            goal = goal_text,
+            focus = str(focus or "").strip(),
         )
+    except sqlite3.IntegrityError:
+        raise JobError(
+            f"A job named '{slug}' already exists. Use action update to change it."
+        ) from None
 
 
 def _model(value: Any, find: Optional[Callable[[str], Optional[str]]]) -> Optional[str]:
@@ -439,7 +407,9 @@ def manage(
                 fields["anchorAt"] = fields["nextRunAt"]
             focus = _pick(args, "focus")
             if goal is not None:
-                fields["title"] = goal.splitlines()[0][:80]
+                fields |= {"goal": goal, "title": goal.splitlines()[0][:80]}
+            if focus is not None:
+                fields["focus"] = str(focus).strip()
             deliver = _pick(args, "deliver")
             if deliver is not None:
                 fields["deliver"] = normalize_deliver(deliver)
@@ -452,24 +422,15 @@ def manage(
             model = _pick(args, "model")
             if model is not None:
                 fields["model"] = _model(model, find_model)
-            if not fields and goal is None and focus is None:
+            if not fields:
                 return (
                     "Error: nothing to update. Give schedule, goal, focus, deliver, enabled, "
                     "max_minutes or model."
                 )
-            # Last, so that a value refused above leaves the job as it was.
-            with _folders:
-                if store.get_job_by_id(job["id"]) is None:
-                    raise JobError(f"Job '{job['slug']}' was deleted meanwhile.")
-                if goal is not None:
-                    _, old_focus = workspace.read_job_goal(job["slug"])
-                    workspace.write_job_goal(
-                        job["slug"], goal, str(focus) if focus is not None else old_focus
-                    )
-                elif focus is not None:
-                    workspace.set_job_focus(job["slug"], str(focus))
-                if fields:
-                    job = store.update_job(job["id"], **fields)
+            updated = store.update_job(job["id"], **fields)
+            if updated is None:
+                raise JobError(f"Job '{job['slug']}' was deleted meanwhile.")
+            job = updated
             if wake:
                 wake()
             return confirmation(job, "updated") + (" Focus changed." if focus is not None else "")
@@ -495,7 +456,6 @@ def manage(
             return confirmation(job, "resumed")
         if action == "delete":
             store.delete_job(job["id"])
-            remove_files(job)
             if wake:
                 wake()
             return f"Job '{job['slug']}' deleted."
@@ -587,7 +547,6 @@ def prune_finished() -> int:
         ):
             continue
         store.delete_job(job["id"])
-        remove_files(job)
         removed += 1
     return removed
 
@@ -633,14 +592,7 @@ def run_user_message(
     run: Optional[dict] = None,
     window: Optional[int] = None,
 ) -> str:
-    goal, focus = workspace.read_job_goal(job["slug"])
-    goal = _shown(
-        job["slug"], "The goal", "GOAL.md", goal.encode("utf-8"), window, workspace.JOB_GOAL_CAP
-    )
-    focus = _shown(
-        job["slug"], "The focus", "FOCUS.md", focus.encode("utf-8"), window, workspace.JOB_FOCUS_CAP
-    )
-    state = _state_shown(job["slug"], window)
+    goal, focus, state = (_shown(job, part, window) for part in ("goal", "focus", "state"))
     if previous:
         outcome = previous.get("outcome") or previous.get("errorCode") or previous["status"]
         last = f"last run {_local(previous.get('finishedAt') or previous['createdAt'], job['timezone'])}: {outcome}"
@@ -664,24 +616,28 @@ def run_user_message(
     )
 
 
-def _state_shown(slug: str, window: Optional[int]) -> str:
-    """A state written with a larger window must not leave a smaller one without room for the run."""
-    state = workspace.job_state_bytes(slug)
-    return _shown(slug, "The state", "STATE.md", state, window, workspace.JOB_STATE_CAP)
+_CAPS = {
+    "goal": workspace.JOB_GOAL_CAP,
+    "focus": workspace.JOB_FOCUS_CAP,
+    "state": workspace.JOB_STATE_CAP,
+}
 
 
-def _shown(slug: str, what: str, file: str, text: bytes, window: Optional[int], most: int) -> str:
-    cap = fit.job_bytes(window, most)
-    # The text itself is kept outside the folder that a run can read.
-    path = workspace.show_job_file(slug, file, text if len(text) > cap else None)
+def _shown(job: dict, part: str, window: Optional[int]) -> str:
+    """The goal, focus or state as a run's brief has it: what is too long for the window is cut, and a copy
+    of the whole text goes into the folder that the run can read."""
+    text, cap = job[part].encode("utf-8"), fit.job_bytes(window, _CAPS[part])
+    path = workspace.show_job_file(
+        job["slug"], f"{part.upper()}.md", text if len(text) > cap else None
+    )
     where = f" Read {path} for the rest." if path else ""
-    return workspace._capped(what, text, cap, where)
+    return workspace._capped(f"The {part}", text, cap, where)
 
 
 def heartbeat_user_message(
+    job: dict,
     tasks: list[str],
     now_ms: int,
-    tz: str,
     last_delivered: Optional[str],
     window: Optional[int] = None,
 ) -> str:
@@ -699,7 +655,7 @@ def heartbeat_user_message(
     last = (
         f"\n\nLast heartbeat message the owner received: {last_delivered}" if last_delivered else ""
     )
-    state = _state_shown(HEARTBEAT_SLUG, window)
+    state, tz = _shown(job, "state", window), job["timezone"]
     return (
         f"[Heartbeat · {_local(now_ms, tz)} {tz}]\n\nActive tasks:\n{listing}{last}\n\n"
         f"PREVIOUS STATE:\n{state or 'First check, no state yet.'}\n\n"

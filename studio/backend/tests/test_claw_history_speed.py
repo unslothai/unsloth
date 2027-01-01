@@ -3,15 +3,11 @@
 
 from __future__ import annotations
 
-import os
-import time
 import uuid
-from datetime import datetime, timedelta
 
 import pytest
 
-from core.claw import config as claw_config
-from core.claw import conversation, delivery, files, history, store, workspace
+from core.claw import conversation, files, history, store, workspace
 from core.scheduled_tasks.scheduler import _shown_branch
 from storage import studio_db
 
@@ -143,25 +139,6 @@ def test_old_finished_messages_go_and_what_is_still_needed_stays():
     assert store.requeue_failed("b", None) == 0
     recent = store.add_inbound("studio", "recent", "x", [], sent_at = 1, thread_id = "a")
     assert recent and store.add_inbound("studio", "recent", "x", [], sent_at = 1) is None
-
-
-def test_only_trash_thrown_away_long_ago_is_deleted():
-    jobs = claw_config.claw_home() / "jobs"
-
-    def folder(path, days):
-        path.mkdir(parents = True)
-        (path / "JOB.md").write_text("x")
-        os.utime(path, (time.time() - days * 86400,) * 2)
-        return path
-
-    def thrown(days):
-        return (datetime.now() - timedelta(days = days)).strftime("%Y%m%d%H%M%S")
-
-    old = folder(jobs / ".trash" / f"morning-news-{thrown(31)}", 90)
-    recent = folder(jobs / ".trash" / f"morning-news-{thrown(1)}", 90)
-    live = folder(jobs / "weekly", 90)
-    delivery.prune_trash()
-    assert not old.exists() and recent.exists() and live.exists()
 
 
 def test_a_received_file_cannot_close_its_own_wrapper():

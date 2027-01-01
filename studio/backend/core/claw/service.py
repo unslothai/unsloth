@@ -32,7 +32,7 @@ from core.claw.events import ClawEvents
 from core.claw.files import FORWARDED
 from core.claw.lane import ChatLane
 from core.claw.live import RunMirror
-from core.claw.models import ModelKeeper, find_model, model_name, model_problem
+from core.claw.models import ModelKeeper, find_model, model_problem
 from core.claw.runner import JobRunner
 from core.claw.tools import ClawContext, own_tools
 from core.claw.watch import StudioWatcher
@@ -477,7 +477,7 @@ class ClawService:
             if self.lane.cancel is not None:
                 self.lane.cancel.set()
             await self.broker.expire_all()
-            await self.runner.end_loads()
+            await self.runner.end_load()
             tasks = self._tasks + self._telegram_tasks + list(self.runner.tasks.values())
             tasks += list(self._background)
             self._tasks, self._telegram_tasks = [], []
@@ -502,7 +502,7 @@ class ClawService:
                 self._home_lock.release()
                 self._home_lock = None
             self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
-            if give_back and (self.runner.swaps or self.runner.cut_short):
+            if give_back and self.runner.loan is not None:
                 self._giving_back = asyncio.create_task(
                     self.runner.give_back_after_stop(), name = "claw-give-back"
                 )

@@ -82,6 +82,9 @@ _ADDED_COLUMNS = (
     ("claw_jobs", "completed_at", "INTEGER"),
     ("claw_jobs", "reasoning_effort", "TEXT"),
     ("claw_job_runs", "model", "TEXT"),
+    ("claw_jobs", "goal", "TEXT NOT NULL DEFAULT ''"),
+    ("claw_jobs", "focus", "TEXT NOT NULL DEFAULT ''"),
+    ("claw_jobs", "state", "TEXT NOT NULL DEFAULT ''"),
 )
 
 RUN_HISTORY_LIMIT = 50
@@ -440,6 +443,9 @@ def _job_from_row(row: sqlite3.Row) -> dict:
         "id": row["id"],
         "slug": row["slug"],
         "title": row["title"],
+        "goal": row["goal"],
+        "focus": row["focus"],
+        "state": row["state"],
         "kind": row["kind"],
         "schedule": json.loads(row["schedule_json"]),
         "timezone": row["timezone"],
@@ -486,14 +492,16 @@ def create_job(
     model: Optional[str] = None,
     timeout_s: int = 900,
     reasoning_effort: Optional[str] = None,
+    goal: str = "",
+    focus: str = "",
 ) -> dict:
     now = now_ms()
     job_id = str(uuid.uuid4())
     with connect() as conn:
         conn.execute(
             "INSERT INTO claw_jobs (id, slug, title, kind, schedule_json, timezone, deliver, model,"
-            " timeout_s, next_run_at, anchor_at, created_at, updated_at, reasoning_effort)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " timeout_s, next_run_at, anchor_at, created_at, updated_at, reasoning_effort,"
+            " goal, focus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 slug,
@@ -509,6 +517,8 @@ def create_job(
                 now,
                 now,
                 reasoning_effort,
+                goal,
+                focus,
             ),
         )
         row = conn.execute("SELECT * FROM claw_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -517,6 +527,9 @@ def create_job(
 
 _JOB_COLUMNS = {
     "title": "title",
+    "goal": "goal",
+    "focus": "focus",
+    "state": "state",
     "schedule": "schedule_json",
     "enabled": "enabled",
     "deliver": "deliver",

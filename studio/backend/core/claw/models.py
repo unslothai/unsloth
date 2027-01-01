@@ -559,14 +559,10 @@ class ModelKeeper:
         model: str,
         unattended: bool,
         cancel: Optional[threading.Event] = None,
-    ) -> Any:
+    ) -> None:
+        """Loads the job's own model. However the load ends, the runner then gives back what was there."""
         from core.inference.llama_keepwarm import unattended_activity
-        from core.scheduled_tasks.scheduler import (
-            RunFailed,
-            _plan_swap,
-            _require_still_away,
-            _restore_after_swap,
-        )
+        from core.scheduled_tasks.scheduler import RunFailed, _plan_swap, _require_still_away
 
         task = {
             "ownerSubject": self.claw.owner_subject,
@@ -578,6 +574,7 @@ class ModelKeeper:
             swap = await _plan_swap(task, model, unattended, None)
         except RunFailed:
             raise TurnFailed(WAITING, in_use) from None
+        self.claw.runner.loan = swap
         refused = []
 
         def still_away() -> None:
@@ -596,20 +593,17 @@ class ModelKeeper:
                     attended = False,
                     may_replace = still_away if unattended else None,
                 )
-            if ok:
-                return swap
-            if refused:
-                raise TurnFailed(WAITING, in_use)
-            if not self.claw.running:
-                raise asyncio.CancelledError
-            # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
-            await _restore_after_swap(swap, self.claw.app)
         except asyncio.CancelledError:
-            # The agent stops: ClawService.stop gives models back, and Studio's own end loads none.
             if cancel is not None:
                 cancel.set()
-            self.claw.runner.cut_short.append(swap)
             raise
+        if ok:
+            return
+        if refused:
+            self.claw.runner.loan = None
+            raise TurnFailed(WAITING, in_use)
+        if not self.claw.running:
+            raise asyncio.CancelledError
         if cancel is not None and cancel.is_set():
             raise TurnFailed("cancelled")
         if ok is None:
@@ -619,20 +613,15 @@ class ModelKeeper:
             f"{model_label(model)} could not load: {_reason(detail)}. Choose another model",
         )
 
-    async def give_back(
-        self,
-        swap: Any,
-        loaded: bool = True,
-    ) -> bool:
+    async def give_back(self, swap: Any) -> bool:
         from core.inference.llama_keepwarm import attended_stamp, idle_for
-        from core.scheduled_tasks.scheduler import _model_is_loaded, _restore_after_swap
+        from core.scheduled_tasks.scheduler import _restore_after_swap
 
         if attended_stamp() != swap.attended:
             return True
         if not idle_for(0):
             return False
-        if not loaded or await asyncio.to_thread(_model_is_loaded, swap.model):
-            await _restore_after_swap(swap, self.claw.app)
+        await _restore_after_swap(swap, self.claw.app)
         return True
 
     async def switch(self, arg: str, reply) -> None:

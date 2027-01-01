@@ -2137,82 +2137,24 @@ def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
     assert pronunciations.load() == words
 
 
-def _agent_job(root, goal, state):
-    _write(root / "claw" / "jobs" / "news" / "JOB.md", goal)
-    _write(root / "claw" / "jobs" / "news" / "STATE.md", state)
-
-
-def _agent_files(root):
-    folder = root / "claw" / "jobs"
-    return {
-        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
-    }
-
-
 def test_the_agents_jobs_come_back_with_their_goals_on_another_computer(
     root, tmp_path, monkeypatch
 ):
+    from core.claw import store
+
     _setting("saved")
-    _agent_job(root, b"goal", b"state")
-    _write(root / "claw" / "jobs" / ".trash" / "old-1" / "JOB.md", b"deleted")
-    _write(root / "claw" / "jobs" / "news" / ".STATE.md.x1", b"half")
+    job = store.create_job("news", "News", {"kind": "daily"}, "UTC", "always", None, goal = "Send.")
+    store.update_job(job["id"], state = "up to Monday")
     _write(root / "claw" / "secrets.json", b"bot token")
     made = _back_up(root)
     with zipfile.ZipFile(made) as z:
         assert not [name for name in z.namelist() if "secrets" in name]
-    other = tmp_path / "other"
-    _use_home(other, monkeypatch)
+    _use_home(tmp_path / "other", monkeypatch)
     _setting("new here")
     restore.stage(made)
     assert _restart()["ok"]
-    assert _agent_files(other) == {"news/JOB.md": b"goal", "news/STATE.md": b"state"}
-
-
-def test_a_backup_without_the_agents_goals_leaves_the_ones_here(root, monkeypatch):
-    _setting("saved")
-    old = _back_up(root)
-    _agent_job(root, b"goal", b"state")
-    new = _back_up(root)
-    restore.stage(old)
-    assert _restart()["ok"]
-    assert _agent_files(root) == {"news/JOB.md": b"goal", "news/STATE.md": b"state"}
-    monkeypatch.setattr(archive, "FORMAT_VERSION", 3)
-    assert archive.inspect(old)
-    with pytest.raises(BackupError, match = "Update Unsloth"):
-        archive.inspect(new)
-
-
-def test_a_job_that_ends_during_a_backup_does_not_stop_it(root):
-    _setting("saved")
-    _agent_job(root, b"goal", b"state")
-    folder = root / "claw" / "jobs" / "news"
-
-    def end(_progress):
-        _write(folder / "STATE.md", b"a longer state")
-        _write(folder / "runs.log", b"done")
-
-    assert archive.inspect(_back_up(root, progress = end))
-
-
-@pytest.mark.parametrize("change", ["removed", "recreated", "added"])
-def test_a_backup_never_mixes_a_job_with_the_goal_of_another(root, change):
-    _setting("saved")
-    _agent_job(root, b"goal", b"state")
-    folder = root / "claw" / "jobs"
-    done = []
-
-    def meanwhile(_progress):
-        if done:
-            return
-        done.append(change)
-        if change != "added":
-            shutil.rmtree(folder / "news")
-        if change != "removed":
-            _write(folder / ("news" if change == "recreated" else "more") / "JOB.md", b"goal two")
-
-    with pytest.raises(BackupError, match = "changed"):
-        _back_up(root, progress = meanwhile)
-    assert done and not list((root / "backups").iterdir())
+    (back,) = store.list_jobs()
+    assert (back["goal"], back["state"]) == ("Send.", "up to Monday")
 
 
 def _agent(home, monkeypatch, **files):

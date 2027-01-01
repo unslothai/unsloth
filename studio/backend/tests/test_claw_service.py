@@ -349,7 +349,7 @@ async def test_job_on_finding_policy_and_repeats(claw):
 
     script.reply = _reports("", state = "up to 2e6", notify = False)
     await _run(service, "price-watch", 2)
-    assert _messages(fake) == [] and workspace.read_job_state("price-watch") == "up to 2e6"
+    assert _messages(fake) == [] and store.get_job("price-watch")["state"] == "up to 2e6"
     script.reply = _reports("The price crossed 100!", state = "found")
     await _run(service, "price-watch", 3)
     (text,) = _texts(await _sent(fake, 0))
@@ -844,6 +844,8 @@ async def test_stop_ends_a_run_in_every_phase_for_good(claw, monkeypatch, phase)
     assert fresh["nextRunAt"] > store.now_ms()
     if phase == "nudge":
         assert "half the news" in str(studio_db.list_chat_messages(last()["threadId"])[-1])
+    # Once Telegram knows that /stop was read, a restart does not get it again.
+    assert await _until(lambda: not fake._updates)
     await service.stop()
     count = len(script.calls)
     await _start(service)
@@ -1020,10 +1022,9 @@ async def test_a_long_job_state_leaves_room_for_the_run(claw, window, most):
     jobs.manage(
         {"action": "add", "name": "disks", "schedule": "daily 09:00", "goal": "Look."}, "UTC"
     )
-    workspace.write_job_state(
-        "disks", "first line\n" + "- machine 12 was fine\n" * 600 + "last line"
-    )
-    shown = jobs.run_user_message(store.get_job("disks"), store.now_ms(), None, None, window)
+    state = "first line\n" + "- machine 12 was fine\n" * 600 + "last line"
+    job = store.update_job(store.get_job("disks")["id"], state = state)
+    shown = jobs.run_user_message(job, store.now_ms(), None, None, window)
     state = shown.split("PREVIOUS STATE:\n")[1].split("\n\nJOB DIRECTORY")[0]
     assert len(state) < most + 250 and "first line" in state and "last line" in state
 
@@ -1132,7 +1133,7 @@ async def test_a_small_window_reads_its_memory_anew(claw, monkeypatch):
     assert "Kanaalweg" in messages[0]["content"] and "Kanaalweg" not in messages[-1]["content"]
 
 
-async def test_a_new_job_keeps_its_folder_when_the_deleted_one_of_its_name_ends(claw):
+async def test_a_new_job_keeps_its_state_when_the_deleted_one_of_its_name_ends(claw):
     service, script, _ = claw
     old = _add_job("digest", goal = "Old goal.")
     going, go_on = threading.Event(), threading.Event()
@@ -1155,22 +1156,20 @@ async def test_a_new_job_keeps_its_folder_when_the_deleted_one_of_its_name_ends(
         assert await _until(going.is_set)
         jobs.manage({"action": "delete", "name": "digest"}, "UTC")
         new = _add_job("digest", goal = "New goal.")
-        workspace.write_job_state("digest", "new state")
+        store.update_job(new["id"], state = "new state")
         go_on.set()
         assert await _until(lambda: old["id"] not in service.runner.tasks)
-    assert store.get_job("digest")["id"] == new["id"] != old["id"]
-    assert workspace.read_job_goal("digest")[0] == "New goal."
-    assert workspace.read_job_state("digest") == "new state"
-    assert not (workspace.job_dir("digest") / "runs.log").exists()
+    left = store.get_job("digest")
+    assert left["id"] == new["id"] != old["id"]
+    assert (left["goal"], left["state"]) == ("New goal.", "new state")
 
 
 @pytest.mark.parametrize("window, lines", [(4096, 300), (131072, 900), (131072, 20)])
 async def test_a_run_can_read_the_state_that_was_cut_in_its_brief(claw, window, lines):
     job = _add_job("disks")
     state = "\n".join(f"- machine {n} was fine" for n in range(lines))
-    workspace.write_job_state("disks", state)
     goal = "\n".join(f"- look at disk {n}" for n in range(min(lines, 400)))
-    workspace.write_job_goal("disks", goal)
+    job = store.update_job(job["id"], goal = goal, state = state)
     copy = Path(workspace.workspace_dir()) / "jobs" / "disks" / "STATE.md"
     copy.parent.mkdir(parents = True, exist_ok = True)
     copy.write_text("from an earlier run")

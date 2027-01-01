@@ -194,8 +194,9 @@ def test_job_tool_add_update_pause_resume_delete():
     assert job["nextRunAt"] > store.now_ms()
     assert "Error" in _manage("add", name = "morning news", schedule = "daily 10:00", goal = "x")
     _manage("update", name = name, focus = "AI news only", notify = "always")
-    assert workspace.read_job_goal(name) == ("Send the news.", "AI news only")
-    assert store.get_job(name)["deliver"] == "always"
+    job = store.get_job(name)
+    assert (job["goal"], job["focus"]) == ("Send the news.", "AI news only")
+    assert job["deliver"] == "always"
     for action, enabled in (("disable", False), ("enable", True)):
         _manage(action, name = name)
         assert bool(store.get_job(name)["enabled"]) is enabled
@@ -337,16 +338,14 @@ def test_workspace_reads_and_writes_do_not_follow_links(ws, tmp_path, monkeypatc
 
 
 def test_job_done_writes_state_once(ws):
-    with _claw(ws, "job", job_slug = "watch") as context:
+    job = store.create_job("watch", "Watch", HALF_HOURLY, "UTC", "always", None)
+    with _claw(ws, "job", job_slug = "watch", job_id = job["id"]) as context:
         assert "message is required" in tools.execute("job_done", {"notify": True})
         done = {"notify": "false", "message": "", "state": "Checked up to 1e9."}
         assert tools.execute("job_done", done).startswith("Recorded")
         assert context.job_done == {**done, "notify": False}
-        assert workspace.read_job_state("watch") == "Checked up to 1e9."
+        assert store.get_job("watch")["state"] == "Checked up to 1e9."
         assert "already called" in tools.execute("job_done", {"notify": True, "message": "x"})
-    workspace.write_job_state("watch", "second")
-    previous = workspace.job_dir("watch") / "STATE.prev.md"
-    assert previous.read_text().strip() == "Checked up to 1e9."
 
 
 def test_history_messages_merge_owner_turns_and_replay_tools_verbatim():
@@ -664,8 +663,8 @@ def test_two_jobs_made_at_once_under_one_name_leave_the_first_whole(monkeypatch)
 
     with ThreadPoolExecutor(2) as pool:
         said = list(pool.map(make, ("Goal one.", "Goal two.")))
-    title = store.get_job("news")["title"]
-    assert workspace.read_job_goal("news")[0] == title and title in said
+    job = store.get_job("news")
+    assert job["goal"] == job["title"] and job["title"] in said
     assert sum("already exists" in text for text in said) == 1
 
 
@@ -673,48 +672,21 @@ def test_an_update_that_is_refused_leaves_the_goal():
     jobs.manage({"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "Old."}, "UTC")
     change = {"action": "update", "name": "news", "goal": "New."}
     assert "Error" in jobs.manage({**change, "model": "no/such"}, "UTC", find_model = lambda _: None)
-    assert workspace.read_job_goal("news")[0] == "Old." == store.get_job("news")["title"]
+    assert store.get_job("news")["goal"] == "Old." == store.get_job("news")["title"]
     jobs.manage(change, "UTC")
-    assert workspace.read_job_goal("news")[0] == "New." == store.get_job("news")["title"]
+    assert store.get_job("news")["goal"] == "New." == store.get_job("news")["title"]
 
 
-def test_a_state_that_cannot_be_saved_leaves_the_one_that_is_there(ws, monkeypatch):
-    jobs.manage({"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "x"}, "UTC")
-    workspace.write_job_state("news", "first")
-    context = tools.ClawContext("job", str(ws), False, "UTC", job_slug = "news")
-
-    def full(path, data):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(workspace, "_write_private", full)
-    token = tools.activate(context)
-    try:
-        done = {"notify": True, "message": "Done.", "state": "second"}
-        assert "could not be saved" in tools.execute("job_done", done)
-    finally:
-        tools.deactivate(token)
-    assert workspace.read_job_state("news") == "first" and context.job_done["message"] == "Done."
-
-
-@pytest.mark.parametrize("late", ["before", "after"])
-def test_a_deleted_job_leaves_no_state_to_the_next_one_of_its_name(late):
+def test_a_deleted_job_leaves_no_state_to_the_next_one_of_its_name():
     args = {"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "x"}
     jobs.manage(args, "UTC")
     old = store.get_job("news")
-    workspace.write_job_state("news", "old state")
+    store.update_job(old["id"], state = "old state")
     jobs.manage({"action": "delete", "name": "news"}, "UTC")
-    if late == "before":
-        jobs.save_state(old, "late state")
-        jobs.log_run(old, "late line")
-        assert not (workspace.home() / "jobs" / "news").exists()
-        # Left by a crash, or by a version that still wrote it.
-        workspace.write_job_state("news", "left state")
     jobs.manage(args, "UTC")
-    if late == "after":
-        jobs.save_state(old, "late state")
-    assert workspace.read_job_state("news") == "" and workspace.read_job_goal("news")[0] == "x"
-    jobs.save_state(store.get_job("news"), "new state")
-    assert workspace.read_job_state("news") == "new state"
+    # The deleted job's run was still going.
+    assert store.update_job(old["id"], state = "late state") is None
+    assert store.get_job("news")["state"] == ""
 
 
 def test_the_files_a_job_makes_are_listed(ws):
@@ -733,40 +705,25 @@ def test_the_files_a_job_makes_are_listed(ws):
     assert listed == list(made)
 
 
-def test_two_jobs_deleted_in_one_second_are_both_thrown_away_for_good(monkeypatch):
-    trash = workspace.home() / "jobs" / ".trash"
-    for goal in ("one", "two"):
-        workspace.write_job_goal("news", goal)
-        workspace.remove_job_files("news")
-    assert len(list(trash.iterdir())) == 2 and not (workspace.home() / "jobs" / "news").exists()
-    delivery.prune_trash()
-    assert len(list(trash.iterdir())) == 2
-    monkeypatch.setattr(delivery, "FINISHED_KEEP_S", -60)
-    delivery.prune_trash()
-    assert list(trash.iterdir()) == []
-
-
 def test_a_goal_with_a_focus_heading_of_its_own_stays_whole():
     goal = "# Train\n\n## Focus\nUse seed 7.\n\n## Data\nNever upload it."
-    workspace.write_job_goal("train", goal)
-    assert workspace.read_job_goal("train") == (goal, "")
-    for focus in ("the loss", "first\n## Focus\nsecond", ""):
-        workspace.set_job_focus("train", focus)
-        assert workspace.read_job_goal("train") == (goal, focus.replace("## F", "### F"))
+    jobs.manage({"action": "add", "name": "train", "schedule": "every 1h", "goal": goal}, "UTC")
+    for focus in ("the loss", "first\n## Focus\nsecond"):
+        jobs.manage({"action": "update", "name": "train", "focus": focus}, "UTC")
+        job = store.get_job("train")
+        assert (job["goal"], job["focus"]) == (goal, focus)
 
 
 @pytest.mark.parametrize("window, most", [(4096, 9_000), (131072, 30_000)])
 def test_no_part_of_a_brief_outgrows_the_window(ws, window, most):
     long = "\n".join(f"- line {n} of it" for n in range(8000))
     job = store.create_job("news", "News", HALF_HOURLY, "UTC", "always", None)
-    workspace.write_job_goal("news", "Goal.", long)
-    workspace.write_job_state("news", long)
+    job = store.update_job(job["id"], goal = "Goal.", focus = long, state = long)
     shown = jobs.run_user_message(job, store.now_ms(), None, None, window)
     assert len(shown) < most and "Read jobs/news/FOCUS.md for the rest." in shown
     assert (ws / "jobs" / "news" / "FOCUS.md").read_text() == long
     tasks = [f"check {n}" for n in range(8000)]
-    workspace.write_job_state(jobs.HEARTBEAT_SLUG, long)
-    beat = jobs.heartbeat_user_message(tasks, store.now_ms(), "UTC", long, window)
+    beat = jobs.heartbeat_user_message(job, tasks, store.now_ms(), long, window)
     assert len(beat) < most and "Read HEARTBEAT.md for the rest." in beat
 
 

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import hashlib
 import os
@@ -114,7 +113,6 @@ def home() -> Path:
 
 def seed_templates() -> list[str]:
     created = []
-    (home() / "jobs").mkdir(exist_ok = True)
     directory = workspace_dir()
     if not directory:
         return created
@@ -214,13 +212,6 @@ def _capped(
         raw.decode("utf-8", "replace").strip(),
     )
     return cut if len(cut) < len(whole) else whole
-
-
-def read_capped(path: Path, cap: int) -> str:
-    try:
-        return _capped(path.name, path.read_bytes(), cap)
-    except OSError:
-        return ""
 
 
 def file_cap(name: str) -> Optional[int]:
@@ -701,56 +692,6 @@ def slugify(name: str) -> str:
     return slug[:48].strip("-")
 
 
-def job_dir(slug: str) -> Path:
-    path = home() / "jobs" / slug
-    path.mkdir(parents = True, exist_ok = True)
-    return path
-
-
-# The last one in the file: a goal can have a heading of this name too.
-_FOCUS = re.compile(r"^##[ \t]+Focus[ \t]*$", re.MULTILINE)
-
-
-def write_job_goal(
-    slug: str,
-    goal: str,
-    focus: Optional[str] = None,
-) -> None:
-    path = job_dir(slug) / "JOB.md"
-    focus_text = _FOCUS.sub("### Focus", (focus or "").strip()) or "(none)"
-    _write_private(path, f"{goal.strip()}\n\n## Focus\n{focus_text}\n")
-
-
-def read_job_goal(slug: str) -> tuple[str, str]:
-    try:
-        text = (job_dir(slug) / "JOB.md").read_text(encoding = "utf-8", errors = "replace")
-    except OSError:
-        return "", ""
-    match = None
-    for match in _FOCUS.finditer(text):
-        pass
-    if match is None:
-        return text.strip(), ""
-    focus = text[match.end() :].strip()
-    return text[: match.start()].strip(), "" if focus == "(none)" else focus
-
-
-def set_job_focus(slug: str, focus: str) -> None:
-    goal, _ = read_job_goal(slug)
-    write_job_goal(slug, goal, focus)
-
-
-def read_job_state(slug: str) -> str:
-    return read_capped(job_dir(slug) / "STATE.md", JOB_STATE_CAP)
-
-
-def job_state_bytes(slug: str) -> bytes:
-    try:
-        return (job_dir(slug) / "STATE.md").read_bytes()
-    except OSError:
-        return b""
-
-
 def show_job_file(slug: str, name: str, data: Optional[bytes]) -> str:
     """Copies the text into the job's working folder and returns its path there; None removes the copy."""
     from core.inference import file_history
@@ -766,41 +707,6 @@ def show_job_file(slug: str, name: str, data: Optional[bytes]) -> str:
     except OSError:
         return ""
     return path
-
-
-def write_job_state(slug: str, state: str) -> None:
-    directory = job_dir(slug)
-    current = directory / "STATE.md"
-    # A copy: until the new state is written whole, the next run needs the one that is there.
-    with contextlib.suppress(OSError):
-        shutil.copyfile(current, directory / "STATE.prev.md")
-    _write_private(current, (state or "").strip() + "\n")
-
-
-def log_job_run(slug: str, line: str) -> None:
-    path = job_dir(slug) / "runs.log"
-    try:
-        with open(path, "a", encoding = "utf-8") as handle:
-            handle.write(line.rstrip("\n") + "\n")
-        if path.stat().st_size > 1_000_000:
-            os.replace(path, path.with_suffix(".log.1"))
-    except OSError:
-        pass
-
-
-def remove_job_files(slug: str) -> None:
-    directory = home() / "jobs" / slug
-    if not directory.exists():
-        return
-    trash = home() / "jobs" / ".trash"
-    trash.mkdir(exist_ok = True)
-    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    # The time comes last: prune_trash reads it there.
-    target = trash / f"{slug}-{uuid.uuid4().hex[:6]}-{stamp}"
-    try:
-        os.replace(directory, target)
-    except OSError:
-        pass
 
 
 def write_new_file(rel: str, data: bytes) -> str:

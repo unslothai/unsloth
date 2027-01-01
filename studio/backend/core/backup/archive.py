@@ -357,9 +357,7 @@ def create(
                     missing.discard(source.name)
                     if source.name in dictionaries:
                         version = max(version, 3)
-                    elif contents.is_agent_job(source.name) or contents.is_agent_memory(
-                        source.name
-                    ):
+                    elif contents.is_agent_memory(source.name):
                         version = 4
                     entries.append(
                         {
