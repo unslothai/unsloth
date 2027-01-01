@@ -128,6 +128,7 @@ export interface Canvas extends Size {
   portrait: boolean;
 }
 
+/** `from` is the size the page changed by itself, and applies while the form still shows `shown`. */
 export interface SizeChange {
   key: string | null;
   from?: Canvas;
