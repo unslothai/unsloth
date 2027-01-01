@@ -223,18 +223,28 @@ def test_planning_a_run_on_a_card_prepares_no_more_rows(monkeypatch, tmp_path, m
     assert _kind(ours) == "RowsOnRequest"
 
 
-@pytest.mark.parametrize("others", ["short", "long", "normalizer", "NFKC"])
+@pytest.mark.parametrize(
+    "others", ["short", "long", "too much text", "normalizer", "NFKC", "over the limit"]
+)
 def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
     from datasets import Dataset
     from tokenizers import normalizers
 
+    from unsloth.models import _rows_a_run_reads as on_request
     from unsloth.models._utils import _tokenized_row_lengths
 
-    texts = [f"row {i}" if others in ("short", "NFKC") else _text(i) for i in range(ROWS)]
+    if others == "too much text":
+        monkeypatch.setattr(on_request, "_BYTES_TO_COUNT", 10_000)
+    texts = [
+        f"row {i}" if others in ("short", "NFKC", "over the limit") else _text(i)
+        for i in range(ROWS)
+    ]
     for i in range(10, ROWS, 10):
         texts[i] = "ation" * 30 if others == "NFKC" else "please " * 60
     # Not the longest text, but the most tokens.
     texts[1235] = "\ufdfa" * 4 if others == "NFKC" else "0123456789" * 7
+    if others == "over the limit":
+        texts[1235] += " " + "please " * 49
     try:
         _loaded.clear()
         if others == "normalizer":
@@ -252,7 +262,7 @@ def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
         )
         planned, exact = (_tokenized_row_lengths(t.train_dataset).max() for t in (ours, theirs))
         assert _kind(ours) == "RowsOnRequest"
-        assert planned == (exact if others in ("short", "NFKC") else 80)
+        assert planned == (80 if others in ("too much text", "normalizer") else exact)
         assert exact > 63
     finally:
         _loaded.clear()
@@ -713,6 +723,45 @@ def test_reasoning_left_out_of_other_answers(monkeypatch, tmp_path):
         (SimpleNamespace(finds_lost_reasoning = True, reasoning_opener = "what is 2999 plus"), False),
     ):
         assert _no_reasoning_to_leave_out(masker, preparation) is plain
+
+
+@pytest.mark.parametrize("long", ["question", "answer"])
+def test_a_tokenizer_that_cuts_at_the_start(monkeypatch, tmp_path, long):
+    from datasets import Dataset
+
+    texts = [_text(i) for i in range(ROWS)]
+    for i in range(200, ROWS, 9):
+        texts[i] = (
+            texts[i].replace("what", "please " * 120 + "what")
+            if long == "question"
+            else texts[i] + " word" * 120
+        )
+    try:
+        _loaded.clear()
+        _model()[1].truncation_side = "left"
+        ours, theirs = _both(
+            monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 60
+        )
+        assert len(ours.train_dataset) == len(theirs.train_dataset)
+        assert _same(_batches(ours, 40), _batches(theirs, 40))
+    finally:
+        _loaded.clear()
+
+
+def test_the_template_of_the_maskers_tokenizer_is_in_the_key(monkeypatch, tmp_path):
+    from unsloth.chat_templates import train_on_responses_only
+    keys = []
+    try:
+        for template in (None, "{{ bos_token }}"):
+            _loaded.clear()
+            trainer = _trainer(monkeypatch, tmp_path, False, mask = False)
+            trainer.processing_class.chat_template = template
+            train_on_responses_only(trainer, **PARTS)
+            assert _kind(trainer) == "RowsOnRequest"
+            keys.append(trainer.train_dataset._preparation.asked)
+        assert keys[0] != keys[1]
+    finally:
+        _loaded.clear()
 
 
 def _count(monkeypatch):

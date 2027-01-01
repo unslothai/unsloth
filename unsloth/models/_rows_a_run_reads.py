@@ -42,7 +42,7 @@ _NORMALIZERS = (
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
 _ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
-_ROWS_TO_COUNT = 2_000
+_BYTES_TO_COUNT = 40_000_000  # about 5 s on two cores, once
 _DATA_METHODS = (
     "_prepare_dataset",
     "get_train_dataloader",
@@ -379,6 +379,8 @@ class _Preparation:
         first = order[:_FIRST_ROWS]
         found = self._kept_on_disk(texts.select(first), count, texts._fingerprint, first.tolist())
         longest = max(longest, *found["tokens"])
+        if limit and longest >= limit:
+            return limit
         if repr(normalizer) in ("NFC()", "NFKC()"):
             # These can make letters that are not ASCII longer.
             normal = functools.partial(unicodedata.normalize, repr(normalizer)[:-2])
@@ -388,7 +390,7 @@ class _Preparation:
             order = np.argsort(-sizes, kind = "stable")
         # No text has more tokens than bytes: only these can be longer rows.
         more = int((sizes + _TOKENS_TO_SPARE > longest).sum())
-        if more > _ROWS_TO_COUNT:
+        if sizes[order[:more]].sum(dtype = np.int64) > _BYTES_TO_COUNT:
             most = int(sizes[order[0]]) + _TOKENS_TO_SPARE
             return min(most, limit or most)
         if not more:
@@ -989,7 +991,8 @@ def mask_rows_on_request(mask, trainer, arguments):
         return False
     if arguments.get("last_response_only") or arguments.get("mask_out_tokens"):
         return False
-    if getattr(preparation.args, "truncation_mode", None) == "keep_end":
+    cut_at_the_start = getattr(preparation.tokenizer, "truncation_side", None) == "left"
+    if cut_at_the_start or getattr(preparation.args, "truncation_mode", None) == "keep_end":
         return False
     before = {name: getattr(trainer, name, None) for name in ("data_collator", "eval_dataset")}
     tokenizer = arguments.get("tokenizer")
@@ -1026,6 +1029,8 @@ def mask_rows_on_request(mask, trainer, arguments):
             own_ids = getattr(later["tokenizer"], "tokenizer", later["tokenizer"])
             asked = [own_ids(part, add_special_tokens = False)["input_ids"] for part in parts]
             asked += [arguments.get("force_match"), os.environ.get("UNSLOTH_TRAIN_ALL_ANSWERS")]
+            # It can be another tokenizer than the trainer's, or have another template by now.
+            asked += [getattr(own, "chat_template", None) for own in (later["tokenizer"], own_ids)]
             trainer.train_dataset = RowsOnRequest(
                 preparation.masked(masker, mask_all, *parts, asked, first.column_names), first
             )
