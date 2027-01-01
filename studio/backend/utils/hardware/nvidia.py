@@ -907,7 +907,7 @@ def nvml_card(uuid: str) -> Any:
         return _nvml_cards[uuid]
 
 
-def _wddm_hides_others() -> bool:
+def wddm_hides_others() -> bool:
     from utils.paths.path_utils import _is_wsl
 
     if not (sys.platform == "win32" or _is_wsl()):
@@ -918,7 +918,7 @@ def _wddm_hides_others() -> bool:
 
 def wddm_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:
     """Free bytes on the whole card under WDDM (Windows, WSL2), where cuMemGetInfo misses other processes."""
-    return nvml_free_bytes(uuid, total_bytes) if _wddm_hides_others() else None
+    return nvml_free_bytes(uuid, total_bytes) if wddm_hides_others() else None
 
 
 # (mask, CUDA ordinal) -> (uuid, total bytes): a card does not change while Studio runs.
@@ -960,7 +960,7 @@ def _engine_card(ordinal: int, mask: Optional[str]) -> Optional[tuple[str, int]]
 
 def wddm_engine_memory_mib(device: str, mask: Optional[str] = None) -> Optional[tuple[int, int]]:
     """(free, total) MiB of the whole card that sd.cpp calls ``device`` (CUDA0); None outside WDDM or when unknown."""
-    if not _wddm_hides_others() or not device[4:].isdigit():
+    if not wddm_hides_others() or not device[4:].isdigit():
         return None
     card = _engine_card(int(device[4:]), mask)
     free = None if card is None else nvml_free_bytes(*card)

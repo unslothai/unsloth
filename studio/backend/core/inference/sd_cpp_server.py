@@ -88,6 +88,9 @@ _BACKEND_RE = re.compile(r"\bInitializing backend: (CUDA\d+)\b")
 # Between two orders, a smaller change of the free memory is not worth reading the weights again.
 _ROOM_CHANGED_MIB = 2048
 _ROOM_SETTLE_S = 0.25
+# A driver that does not answer must not hold up a picture. The first reading may have to ask nvidia-smi.
+_ROOM_READ_S = 1.0
+_ROOM_FIRST_READ_S = 30.0
 # Lines that sd.cpp prints while a part of the model and its buffers are on the card.
 _ON_CARD_RE = re.compile(
     r"\bcompute buffer size: .*\(VRAM\)|\bprepared params backend buffers \(.*, VRAM\)|\|\s*\d+/\d+ - "
@@ -194,6 +197,7 @@ class SdCppServer:
         self.order: Optional[tuple[Any, int, int]] = None
         self._forget_orders()
         self._card_mask: Optional[str] = None
+        self._room_reader: Optional[threading.Thread] = None
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
         self._rendered = False
@@ -323,23 +327,37 @@ class SdCppServer:
             if cap is not None:
                 # No weights are read yet: they come with the first render.
                 self._kill_locked()
+                self.lora_copies = KeptLoraCopies()  # the first process closed its own
                 launch(extra_args = [*(extra_args or []), "--max-vram", cap])
                 self.room_cap = cap
 
-    def _read_free_mib(self) -> dict[str, int]:
+    def _read_free_mib(self, timeout: float = _ROOM_READ_S) -> dict[str, int]:
         """Free MiB on the whole card, by sd.cpp's device name; empty when unknown or not needed."""
-        from utils.hardware.nvidia import wddm_engine_memory_mib
+        from utils.hardware.nvidia import wddm_engine_memory_mib, wddm_hides_others
 
-        planned = self._planned_free_vram_mib
-        names = [name for name in planned if name.startswith("CUDA")]
-        free = {}
-        for name in names or sorted(self._cuda_devices):
-            card = wddm_engine_memory_mib(name, self._card_mask)
-            if card is None:
-                return {}
-            free[name] = card[0]
-            self._engine_reads_mib[name] = planned.get(name, card[1] - _CUDA_KEEPS_BACK_MIB)
-        return free
+        planned, mask = self._planned_free_vram_mib, self._card_mask
+        names = [n for n in planned if n.startswith("CUDA")] or sorted(self._cuda_devices)
+        if not names or not wddm_hides_others():
+            return {}
+        if self._room_reader is not None and self._room_reader.is_alive():
+            return {}
+        found: list[dict[str, Any]] = []
+
+        def read() -> None:
+            try:
+                found.append({name: wddm_engine_memory_mib(name, mask) for name in names})
+            except Exception as exc:  # noqa: BLE001 - an unreadable card keeps sd.cpp's own plan
+                logger.debug("sd_cpp.other_programs: %s", exc)
+
+        self._room_reader = threading.Thread(target = read, daemon = True, name = "sd-cpp-card-memory")
+        self._room_reader.start()
+        self._room_reader.join(timeout)
+        cards = found[0] if found else {}
+        if not cards or None in cards.values():
+            return {}
+        for name, (_free, total) in cards.items():
+            self._engine_reads_mib[name] = planned.get(name, total - _CUDA_KEEPS_BACK_MIB)
+        return {name: free for name, (free, _total) in cards.items()}
 
     def _room_budgets(self, room: dict[str, int]) -> Optional[dict[str, int]]:
         """MiB per card that sd.cpp may plan with, or None where its own plan fits."""
@@ -357,7 +375,7 @@ class SdCppServer:
         if not self.limit_to_room or "--max-vram" in flags or not explicit_vram_budget_enabled():
             return None
         try:
-            room = self._read_free_mib()
+            room = self._read_free_mib(_ROOM_FIRST_READ_S)
             budgets = self._room_budgets(room)
             if budgets is not None:
                 # A model that just left the card may still be counted.
@@ -372,6 +390,14 @@ class SdCppServer:
         self._idle_free_mib = dict(room)
         self._budgets_in_use = budgets
         if budgets is None:
+            return None
+        from core.inference.sd_cpp_backend import _layer_split_supported, sd_cpp_graph_cut_options
+
+        # An older build ends at a flag it does not know.
+        if "--max-vram" not in sd_cpp_graph_cut_options(self.binary) or (
+            len(budgets) > 1 and not _layer_split_supported(self.binary)
+        ):
+            self._room_mib, self._budgets_in_use = {}, None
             return None
         gib = {name: f"{int(mib / 1024 * 100) / 100:.2f}" for name, mib in budgets.items()}
         if len(gib) > 1:
@@ -525,6 +551,7 @@ class SdCppServer:
             rng = rng,
             metal_vae_conv_direct = metal_vae_conv_direct,
         )
+        lora_copies = self.lora_copies
         run_env = runtime_env(self.binary, child_env_without_native_path_secret())
         if files.clip_l:
             # FLUX.1 CLIP-L leaves a null encoder param; sd.cpp's LoRA cond-cache check segfaults on it.
@@ -602,7 +629,7 @@ class SdCppServer:
                 proc.wait(timeout = 5)
             except Exception:  # noqa: BLE001
                 pass
-            self.lora_copies.close()
+            lora_copies.close()
 
         self._stdout_thread = threading.Thread(
             target = _own_process, daemon = True, name = "sd-server-owner"

@@ -24701,6 +24701,10 @@ class VideoBackend:
                 except RuntimeError as exc:
                     if cancel.is_set():
                         raise SdCppCancelled("sd-server generation was cancelled.") from exc
+                    lift_room_limit = getattr(slot, "lift_room_limit", None)
+                    if lift_room_limit is not None and lift_room_limit(str(exc)):
+                        logger.warning("video.h3_native_room_limit: without it: %s", str(exc)[:300])
+                        continue
                     cap = (
                         _h3_retry_vram_cap(getattr(slot, "launched_flags", None), str(exc))
                         if retry_cap is None

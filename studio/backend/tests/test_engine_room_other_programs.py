@@ -9,6 +9,7 @@ import functools
 import io
 import sys
 import threading
+import time
 import types
 
 import pytest
@@ -58,6 +59,8 @@ def card(monkeypatch, request):
     monkeypatch.setattr(nv, "_engine_cards", {})
     monkeypatch.setattr(nv, "query_rows", lambda *_a, **_k: [["GPU-0", str(TOTAL)]])
     monkeypatch.setattr(srv, "_ROOM_SETTLE_S", 0.0)
+    monkeypatch.setattr(bk, "sd_cpp_graph_cut_options", lambda _b: frozenset({"--max-vram"}))
+    monkeypatch.setattr(bk, "_layer_split_supported", lambda _b: True)
     for name in (
         "UNSLOTH_WDDM_CUDA_COUNTS_OTHERS",
         GRAPH_CUT_EXPLICIT_BUDGET_ENV,
@@ -130,7 +133,8 @@ def test_a_model_that_still_leaves_the_card_is_not_counted(card, server):
 
 
 @pytest.mark.parametrize(
-    "why", ["linux", "off", "own limit", "budget flag off", "vulkan", "no nvml", "retry"]
+    "why",
+    ["linux", "off", "own limit", "budget flag off", "vulkan", "no nvml", "retry", "old build"],
 )
 def test_no_limit(card, server, monkeypatch, why):
     card.free[0] = 9_000
@@ -148,6 +152,8 @@ def test_no_limit(card, server, monkeypatch, why):
         server.plan, server.backends = {"Vulkan0": BLIND}, set()
     elif why == "no nvml":
         monkeypatch.setattr(nv, "nvml_free_bytes", lambda *_a: None)
+    elif why == "old build":
+        monkeypatch.setattr(bk, "sd_cpp_graph_cut_options", lambda _b: frozenset())
     else:
         server.limit_to_room = False
     assert len(_start(server, **kwargs)) == 1 and server.room_cap is None
@@ -312,13 +318,27 @@ def test_small_changes_add_up(card, server, drawn):
     assert drawn(takes = 11_000)
 
 
+def test_a_driver_that_hangs_does_not_hold_up_a_picture(card, server, drawn, monkeypatch):
+    monkeypatch.setattr(srv, "_ROOM_READ_S", 0.05)
+    hung, calls = threading.Event(), []
+    monkeypatch.setattr(nv, "nvml_free_bytes", lambda *_a: calls.append(1) or hung.wait(30))
+    read = functools.partial(server._read_free_mib, 0.05)
+    monkeypatch.setattr(server, "_read_free_mib", lambda *_a: read())
+    began = time.monotonic()
+    try:
+        assert not drawn(takes = 12_000, keeps = 12_000, lines = KLEIN * 50)
+        assert len(calls) == 1 and time.monotonic() - began < 5
+    finally:
+        hung.set()
+
+
 def test_linux_reads_no_card_during_an_order(card, server, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(path_utils, "_is_wsl", lambda: False)
     card.held = 0
     _start(server)
     assert not _draw(card, server, monkeypatch, takes = 1_000)
-    assert card.reads == 0 and not server.watches_room
+    assert card.reads == 0 and not server.watches_room and server._room_reader is None
 
 
 def test_the_size_of_an_order():
@@ -356,6 +376,75 @@ def test_the_size_of_an_order():
     assert size(None, None, redraw = url(32))[1] == 1024
     assert size(loras = [("a", 0.5)])[0] == size(loras = [("a", 1.0)])[0] != plain[0]
     assert size(references = ["no image"]) is None
+
+
+def test_the_second_process_keeps_its_lora_copies(card, monkeypatch):
+    from test_sd_cpp_server import _FakeClient, _FakePopen
+
+    log = [f"[I] CUDA0 RTX free {BLIND} MiB, budget {BLIND - 512} MiB"]
+    processes = []
+
+    def popen(*_a, **_k):
+        processes.append(_FakePopen(lines = log))
+        return processes[-1]
+
+    for name in ("adopt_pid", "forget_pid"):
+        monkeypatch.setattr(srv, name, lambda _pid: None)
+    for name in ("child_popen_kwargs", "windows_hidden_subprocess_kwargs"):
+        monkeypatch.setattr(srv, name, dict)
+    monkeypatch.setattr(srv, "full_speed_without_window", lambda _p: None)
+    monkeypatch.setattr(srv, "listener_is_ours", lambda *_a, **_k: (True, ""))
+    monkeypatch.setattr(srv.subprocess, "Popen", popen)
+    card.free[0] = 9_000
+    server = srv.SdCppServer("/x/sd-server")
+
+    def capabilities(_url):
+        time.sleep(0.2)  # the log is read before the engine answers
+        return types.SimpleNamespace(status_code = 200)
+
+    server._client = _FakeClient(get = capabilities)
+    server.start(SdCppModelFiles(diffusion_model = "m.gguf"))
+    try:
+        assert server.room_cap == "8.28" and len(processes) == 2
+        assert processes[0].terminated and not processes[1].terminated
+        assert not server.lora_copies._closed
+    finally:
+        server.stop()
+    assert server.lora_copies._closed
+
+
+@pytest.mark.parametrize("cap, tries", [("6.00", 2), (None, 1)])
+def test_an_h3_clip_refused_beside_other_programs_runs_without_the_limit(
+    monkeypatch, tmp_path, cap, tries
+):
+    from core.inference import video_minimax_h3 as h3
+    from test_h3_native_server import _FILES, _FakeServer, _render
+    from test_sd_cpp_backend import _VRAM_REFUSAL
+
+    started = []
+
+    class _Server(_FakeServer):
+        def __init__(self, _binary):
+            super().__init__(exc = None if started else RuntimeError(_VRAM_REFUSAL))
+            self.limit_to_room, self.room_cap = True, None
+            started.append(self)
+
+        def start(self, *_a, **_k):
+            self.room_cap = cap if self.limit_to_room else None
+
+        def stop(self):
+            self._alive = False
+
+    monkeypatch.delenv(h3.H3_NATIVE_SERVER_ENV, raising = False)
+    monkeypatch.setattr(srv, "SdCppServer", _Server)
+    slot = h3.H3NativeServerSlot("/x/sd-server", _FILES)
+    if tries == 2:
+        assert _render(slot, tmp_path).read_bytes() == b"AVI"
+    else:
+        with pytest.raises(RuntimeError, match = "weight preparation"):
+            _render(slot, tmp_path)
+    assert [s.limit_to_room for s in started] == [True, False][:tries]
+    slot.stop()
 
 
 def _state(server):
