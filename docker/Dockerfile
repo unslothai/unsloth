@@ -81,7 +81,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The venv bootstraps pip via ensurepip and gets uv a few lines below.
 ENV VENV=/opt/unsloth-venv
 # Every PyPI install goes through uv_wait.py: only packages public for 3 days. An install with
-# --index-url reads one vendor's index alone, which gives no upload times, so it does not wait.
+# --index-url never reads PyPI, and vendor indexes leave many files undated, so it does not wait.
 # uv pinned exactly (same as Dockerfile.rocm): a new uv value flag fails the shim selfcheck.
 COPY uv_wait.py /usr/local/bin/uv_wait.py
 RUN python -m venv ${VENV} && ${VENV}/bin/pip install "uv==0.13.17" \
