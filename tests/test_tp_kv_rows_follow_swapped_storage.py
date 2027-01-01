@@ -21,7 +21,6 @@ def test_rows_follow_a_scale_into_another_buffer(rows):
     scale = torch.nn.Parameter(torch.arange(6.0).view(-1, 1), requires_grad = False)
     first = tp_native._head_rows(base, "weight_scale", scale)
     assert torch.equal(first, tp_native._kv_rows(scale, rows))
-    # Kernel caches are keyed on the returned tensor.
     assert tp_native._head_rows(base, "weight_scale", scale) is first
 
     buffers = [scale.data, torch.arange(6.0).view(-1, 1).clone()]
