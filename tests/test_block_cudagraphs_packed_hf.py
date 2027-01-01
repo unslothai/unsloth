@@ -860,12 +860,11 @@ def _is_padded(model):
         (["sdpa"], True, True),
         (["flex_attention"], False, True),
         (["flex_attention", "sdpa"], False, False),
-        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: a linear attention layer has no static layout
+        ([None, "sdpa"], True, False),  # Qwen3.5 MoE: linear attention has no static layout
         (["unsloth"], False, True),
     ],
 )
 def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers, moe, pads):
-    """Gemma 4, one row a batch: the pad was a second document, so every layer compiled again without it."""
     layers = [_stock_block(a, packs_itself = a == "unsloth") for a in layers]
     if moe:
         layers[0].experts = torch.nn.Module()
@@ -890,7 +889,6 @@ def test_padding_follows_layers_found_or_compiled_after_the_first_row(monkeypatc
     assert _is_padded(model)
     _compile_blocks(layer)
     assert not _is_padded(model)
-    # PEFT wraps the same layers in another model.
     wrapped = torch.nn.Module().train()
     wrapped.config, wrapped.layers = model.config, model.layers
     assert not _is_padded(wrapped)
@@ -899,7 +897,6 @@ def test_padding_follows_layers_found_or_compiled_after_the_first_row(monkeypatc
 @pytest.mark.parametrize("mode", ["auto", "on"])
 @pytest.mark.parametrize("moe_loaded_last", [False, True])
 def test_padding_asks_the_model_of_the_row(monkeypatch, mode, moe_loaded_last):
-    """auto["moe"] is of the model loaded last, and stays unset with UNSLOTH_BLOCK_CUDAGRAPHS=1."""
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
     dense, moe = (
         _stock_model(monkeypatch, _stock_block("sdpa"), _stock_block("sdpa")) for _ in "ab"
@@ -962,7 +959,6 @@ _LINEAR = dict(layer_types = ["linear_attention", "full_attention"])
 def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
     monkeypatch, model_type, extra, pads
 ):
-    """A kept row must be one that a layer refuses: it gets the packed arguments and no static layout."""
     monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, hpa)
     monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
     monkeypatch.setattr(bc, "_packed_rows_graphable_here", lambda: True)

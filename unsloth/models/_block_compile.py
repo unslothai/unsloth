@@ -1280,15 +1280,13 @@ def _packed_rows_graphable_here():
 
 
 def _packed_rows_never_static(model):
-    """True when a layer of Transformers' own cannot take the static layout of a packed graph (_static_enabled).
-    Padding turns a row of one document into two, which compiles every layer again once graphs are off."""
+    """True when any stock layer has no static layout; padding would make every layer recompile once graphs are off."""
     auto, module = _CUDAGRAPH_STATE["auto"], sys.modules.get(_PACKED_MODULE)
     if module is None:
         return False
     known, wrapped = auto.get("stock_layers"), len(_WRAPPED_CLASSES)
     if known is None or known[0]() is not model or known[1] != wrapped:
         known = auto["stock_layers"] = weakref.ref(model), wrapped, _stock_layer_configs(model)
-    # The mode is read for every batch: set_attn_implementation may change it.
     return any(
         config is None
         or not module._static_enabled(getattr(config, "_attn_implementation", None), moe)
@@ -1297,8 +1295,6 @@ def _packed_rows_never_static(model):
 
 
 def _stock_layer_configs(model):
-    """(attention config, in a MoE model) of the compiled layers without a forward of ours; the config is None
-    for a layer without attention. auto["moe"] is of the model loaded last, and unset when graphs are forced on."""
     configs = {}
     for layer, _ in _layers(model):
         original = getattr(type(layer).forward, "_unsloth_block_original", None)
