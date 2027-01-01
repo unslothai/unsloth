@@ -112,6 +112,18 @@ def _reset_english_only_whisper_prefix(processor):
     return english_only
 
 
+def keep_or_default_whisper_prefix(processor):
+    """A run keeps the language and task it was saved with; one saved without gets Studio's English / transcribe."""
+    tokenizer = getattr(processor, "tokenizer", None)
+    if hasattr(tokenizer, "set_prefix_tokens") and tokenizer.eos_token_id != 50256:
+        # Transformers 4.57 may keep them only in tokenizer.json: read the tokens, not the attributes.
+        prefix = tokenizer.convert_ids_to_tokens(tokenizer("").input_ids)[1:-1]
+        if set(prefix) - {"<|notimestamps|>"}:
+            return
+        tokenizer.language, tokenizer.task = "English", "transcribe"
+    _reset_english_only_whisper_prefix(processor)
+
+
 def _whisper_vocab_size(folder: Path) -> Optional[int]:
     try:
         config = json.loads((folder / "config.json").read_text(encoding = "utf-8-sig"))
