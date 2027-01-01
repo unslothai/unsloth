@@ -1648,6 +1648,8 @@ async fn create_view<R: Runtime>(
     let window_local = origin.is_some();
 
     let initial = Url::parse("about:blank").unwrap();
+    // WebKit connects to a page the app opens before `on_navigation` hears of it.
+    crate::browser_adblock::opening(&url);
     let deferred = url;
 
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(initial))
@@ -2387,6 +2389,7 @@ pub async fn browser_view_navigate<R: Runtime>(
         }
         return Ok(());
     }
+    crate::browser_adblock::opening(&url);
     page.navigate(url).map_err(|error| error.to_string())
 }
 
