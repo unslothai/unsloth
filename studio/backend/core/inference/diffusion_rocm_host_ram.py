@@ -15,6 +15,19 @@ _OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
 _GGUF_UNCHECKED = ("anima", "krea-2")
 # The smallest download that also edits pictures.
 _SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+# The largest Q4_K_M file of our repositories per family: an offer knows no file yet.
+_Q4_MIB = {
+    "flux.1": 7103,
+    "flux.1-kontext": 7103,
+    "flux.2-dev": 19035,
+    "flux.2-klein": 5635,
+    "qwen-image": 12683,
+    "qwen-image-edit": 12247,
+    "qwen-image-layered": 12248,
+    "z-image": 3671,
+}
+_Q4_KLEIN_4B_MIB = 2483
+_DESKTOP_MIB = 1024
 
 
 def converts_in_ram(target: Any) -> bool:
@@ -97,6 +110,38 @@ def table_refusal(
     return _refusal(stored, dtype, total_mib, room_mib)
 
 
+def engine_draws(
+    fam: Any,
+    base: str,
+    target: Any,
+    gguf_mib: Optional[int] = None,
+) -> bool:
+    """Whether the engine without PyTorch takes a GGUF that PyTorch refuses on this PC.
+
+    By the RAM of the PC, not the free RAM: the same file then gets the same engine at every load. The engine reads what
+    does not fit into RAM from the files, but the denoiser has to fit the card."""
+    from utils.host_memory import ram_for_a_load_mib
+
+    from . import diffusion_memory as memory
+    from .diffusion_families import family_sd_cpp_supported
+    from .diffusion_small_host import _capped, _host_ram_limit_mib
+    from .mac_native_route import _ENGINE_COMPUTE_MIB, _ENGINE_GPU_MARGIN_MIB, radeon_engine_allowed
+
+    if fam is None or not converts_in_ram(target) or not family_sd_cpp_supported(fam):
+        return False
+    total = _capped(memory._host_ram_capacity_mib(), _host_ram_limit_mib())
+    asked = {"gguf": True, "total_mib": total, "room_mib": ram_for_a_load_mib(total)}
+    if table_refusal(fam, base, target, **asked) is None or not radeon_engine_allowed():
+        return False
+    if gguf_mib is None:
+        klein_4b = fam.name == "flux.2-klein" and "9b" not in base.lower()
+        gguf_mib = _Q4_KLEIN_4B_MIB if klein_4b else _Q4_MIB.get(fam.name)
+    card = memory.snapshot_device_memory(target).total_mib
+    if not gguf_mib or not card:
+        return False
+    return gguf_mib + _ENGINE_COMPUTE_MIB + _ENGINE_GPU_MARGIN_MIB <= card - _DESKTOP_MIB
+
+
 def refusal_before_download(
     fam: Any,
     base: str,
@@ -155,11 +200,17 @@ def refusal_before_download(
     }
     supplied = _replaced(fam, base, target, text_encoder_quant) | set(converted(fetched))
     refusal = _refusal(small_host_components(stored, supplied), target.dtype, total, room)
-    ram = {"gguf": True, "total_mib": total, "room_mib": room}
-    if refusal is None or table_refusal(fam, base, target, **ram) is None:
+    if refusal is None:
+        return None
+
+    def gguf_loads(fam: Any, base: str, target: Any) -> bool:
+        ram = {"gguf": True, "total_mib": total, "room_mib": room}
+        return table_refusal(fam, base, target, **ram) is None or engine_draws(fam, base, target)
+
+    if not gguf and gguf_loads(fam, base, target):
         return refusal
     # Its GGUF is refused too: name one that is not.
     small = replace(target, dtype = torch.float16)
-    if table_refusal(detect_family(_SMALL_MODEL), _SMALL_MODEL, small, **ram) is not None:
+    if not gguf_loads(detect_family(_SMALL_MODEL), _SMALL_MODEL, small):
         return refusal
     return refusal.replace("pick a smaller or GGUF model", "pick FLUX.2 klein 4B as GGUF")

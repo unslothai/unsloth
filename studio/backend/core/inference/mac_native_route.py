@@ -198,13 +198,16 @@ def memory_is_picked(request: Any) -> bool:
 
 
 def windows_engine_allowed() -> bool:
+    return _engine_allowed(WINDOWS_NATIVE_WHEN_SHORT_ENV)
+
+
+def radeon_engine_allowed() -> bool:
+    return _engine_allowed(APU_NATIVE_WHEN_SHORT_ENV)
+
+
+def _engine_allowed(switch: str) -> bool:
     from core.inference import diffusion_engine_router as router
-    if os.environ.get(WINDOWS_NATIVE_WHEN_SHORT_ENV, "").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    ):
+    if os.environ.get(switch, "").strip().lower() in ("0", "false", "no", "off"):
         return False
     return _native_engine_allowed() and (
         router._install_allowed() or router.native_binary_installed()
@@ -239,6 +242,7 @@ def gguf_outgrows_torch(
 ) -> bool:
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
+    from core.inference.diffusion_rocm_host_ram import converts_in_ram, engine_draws
 
     if fam is None or model_kind != "gguf" or not gguf_filename or load_blocker:
         return False
@@ -276,6 +280,10 @@ def gguf_outgrows_torch(
             base = klein_base_for_pick(
                 fam, base, repo_id, gguf_filename, hf_token, allow_network = allow_network
             )
+        if converts_in_ram(target):
+            if gpu_ordinal is not None:
+                target = resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            return bool(size) and engine_draws(fam, base, target, size // 1024**2)
         best = None if target.backend == "mps" else apu_memory_at_best(target, gpu_ordinal)
         if target.backend != "mps" and best is None:
             return False

@@ -27197,7 +27197,7 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
-    if _native_cannot_edit(fam):
+    if _native_cannot_edit(fam, repo_id):
         workflows = [w for w in workflows if w not in ("edit", "reference")]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
@@ -27207,12 +27207,23 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     return workflows
 
 
-def _native_cannot_edit(fam: DiffusionFamily) -> bool:
+def _native_cannot_edit(fam: DiffusionFamily, repo_id: str) -> bool:
     from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
     from .openai_image_edits import can_edit
     return (
-        family_sd_cpp_supported(fam) and _only_native_engine() and not can_edit(ENGINE_SD_CPP, fam)
+        family_sd_cpp_supported(fam)
+        and not can_edit(ENGINE_SD_CPP, fam)
+        and (_only_native_engine() or _radeon_leaves_torch(fam, repo_id))
     )
+
+
+def _radeon_leaves_torch(fam: DiffusionFamily, repo_id: str) -> bool:
+    from .diffusion_rocm_host_ram import engine_draws
+
+    if not repo_id.lower().endswith("-gguf"):
+        return False
+    base = resolve_base_repo(fam, named_variant_base(fam, repo_id, None))
+    return engine_draws(fam, base, resolve_diffusion_device_target())
 
 
 def _only_native_engine() -> bool:
