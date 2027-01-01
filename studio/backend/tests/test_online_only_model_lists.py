@@ -13,6 +13,8 @@ import struct
 import pytest
 
 from core.inference import (
+    audio_cpp_files,
+    audio_cpp_models,
     diffusion_compat,
     diffusion_content,
     diffusion_lora,
@@ -130,6 +132,43 @@ def test_a_list_names_online_only_models_without_opening_them(drive):
     online.clear()
     assert _listed(folder).items() >= expected.items()
     assert set(expected) <= set(opened)
+
+
+def test_the_audio_list_opens_no_online_only_file(drive, monkeypatch):
+    folder, online, opened = drive
+    hub, sha = folder / "hub", "a" * 40
+    kokoro = "Kokoro-82M-GGUF/kokoro-82m"
+    for repo, name in (
+        ("unsloth/Z-Image-Turbo-GGUF", "z-image-turbo-Q4_K_M.gguf"),
+        ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q3_K_S.gguf"),
+        (audio_cpp_models.AUDIO_CPP_REPO, f"{kokoro}-q8_0.gguf"),
+        (audio_cpp_models.AUDIO_CPP_REPO, f"{kokoro}-q4_k.gguf"),
+        # Two models in one repo: their headers are read in worker threads.
+        ("someone/Voices-GGUF", "one-q8_0.gguf"),
+        ("someone/Voices-GGUF", "two-q8_0.gguf"),
+    ):
+        root = hub / f"models--{repo.replace('/', '--')}"
+        file = root / "snapshots" / sha / name
+        file.parent.mkdir(parents = True, exist_ok = True)
+        (root / "refs").mkdir(exist_ok = True)
+        (root / "refs" / "main").write_text(sha)
+        _gguf(file)
+        online.add(str(file))
+    for module in (audio_cpp_models, audio_cpp_files):
+        monkeypatch.setattr(module, "_hub_cache", lambda: hub)
+    monkeypatch.setattr(
+        audio_cpp_models, "vouched_repos", lambda: {"someone/voices-gguf": "kokoro_tts"}
+    )
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    audio_cpp_models.forget()
+    try:
+        listed = [model.display_name for model in audio_cpp_models.downloaded_models()]
+        assert (sorted(listed), opened) == (["Kokoro-82M-GGUF", "Voices-GGUF"], [])
+        # A load right after the list reads the files itself.
+        audio_cpp_models.resolve("someone/Voices-GGUF", network = False)
+        assert set(opened) == {"one-q8_0.gguf", "two-q8_0.gguf"}
+    finally:
+        audio_cpp_models.forget()
 
 
 def test_a_load_still_reads_an_online_only_file(drive):

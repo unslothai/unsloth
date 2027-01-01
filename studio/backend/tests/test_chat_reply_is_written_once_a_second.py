@@ -207,10 +207,98 @@ def test_publish_does_not_wait_for_a_stop_that_is_being_written(live):
     assert live.publish([("chunk", _chunk("a"))]) is True
 
 
-def test_text_that_cannot_be_stored_is_refused_before_a_page_sees_it(live):
-    with pytest.raises(UnicodeEncodeError):
-        live.publish([("chunk", _chunk("\ud83d"))])
-    assert _texts(runs_db.list_events("run-1")) == []
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "parts", [["Hi ", "\ud83d", "\ude00", " there"], ["Hi \\\ud83d", " there"]]
+)
+async def test_half_an_emoji_does_not_lose_the_reply(run, monkeypatch, parts):
+    """Some providers split an emoji over two chunks; the page joins the halves."""
+
+    extras = (
+        {"choices": [{"delta": {"reasoning_content": "cut \ud83d"}}]},
+        {"_toolEvent": {"type": "tool_end", "tool_name": "x", "result": "cut \ud83d"}},
+    )
+
+    async def body():
+        for part in parts:
+            yield f"data: {json.dumps(_chunk(part))}\n\n"
+        for extra in extras:
+            yield f"data: {json.dumps(extra)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def fake(*_args, **_kwargs):
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    supervisor = generation_runs.ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await supervisor._produce("run-1")
+    done = runs_db.get_run("run-1")
+    assert (done["status"], done["error"]) == ("completed", None)
+    for raw in (False, True):
+        events = [e for e in runs_db.list_events("run-1", raw = raw) if e["type"] == "chunk"]
+        # The page gets the stored text as UTF-8.
+        payloads = [json.loads(e["payloadJson"].encode()) if raw else e["payload"] for e in events]
+        assert payloads == [*map(_chunk, parts), *extras]
+
+
+def test_half_an_emoji_in_an_error_or_a_chat_is_stored(live, run):
+    done = runs_db.finish_run("run-1", worker_token = run, status = "failed", error = "bad \ud83d")
+    assert (done["status"], done["error"]) == ("failed", "bad \ufffd")
+    question = {
+        "id": "user-2",
+        "threadId": "thread-1",
+        "role": "user",
+        "content": [{"type": "text", "text": "Next"}],
+        "createdAt": 3,
+    }
+    studio_db.upsert_chat_message(question)
+    messages = [{"role": "assistant", "content": "cut \ud83d"}, {"role": "user", "content": "Next"}]
+    runs_db.create_run(
+        run_id = "run-2",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-2",
+        assistant_message_id = "assistant-2",
+        request_payload = {"model": "local", "messages": messages, "stream": True},
+    )
+    assert runs_db.mark_running("run-2", runs_db.get_worker_token("run-2"))
+    stored = runs_db.get_worker_run("run-2", runs_db.get_worker_token("run-2"))[0]
+    assert stored["requestPayload"]["messages"] == messages
+
+
+@pytest.mark.parametrize("old_row", [False, True])
+def test_a_page_can_save_a_reply_with_half_an_emoji_again(live, run, old_row):
+    live.publish([("chunk", _chunk("cut \ud83d"))])
+    done = runs_db.finish_run("run-1", worker_token = run, status = "completed")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    message = {
+        **stored,
+        "threadId": "thread-1",
+        "content": [{"type": "text", "text": "cut \ud83d"}],
+        "metadata": {
+            **stored["metadata"],
+            "generationSeq": done["lastEventSeq"],
+            "generationStatus": "completed",
+            "generationSettled": True,
+            "note": "cut \ud83d",
+        },
+    }
+    saved = studio_db.upsert_chat_message(message)
+    assert saved["content"] == [{"type": "text", "text": "cut \ufffd"}]
+    if old_row:
+        conn = studio_db.get_connection()
+        try:
+            conn.execute(
+                "UPDATE chat_messages SET content_json=?, metadata_json=? WHERE id='assistant-1'",
+                (json.dumps(message["content"]), json.dumps(message["metadata"])),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    for again in (saved, message):
+        assert studio_db.upsert_chat_message(again)["content"] == saved["content"]
+        studio_db.sync_chat_messages("thread-1", [again])
+        assert studio_db.get_chat_message("thread-1", "assistant-1")["content"] == saved["content"]
 
 
 def test_every_follower_gets_every_event_once_while_writes_and_a_stop_run(live, run):

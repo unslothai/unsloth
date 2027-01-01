@@ -2678,6 +2678,9 @@ def _mlx_training_size(model, processor, resize):
     )
 
 
+_TURN_FIELD_FORMATS = ("sharegpt_with_images", "vlm_messages_llava")
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
@@ -3867,7 +3870,7 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
-                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    turn_fields = vlm_info.get("detected_format") in _TURN_FIELD_FORMATS,
                     fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
@@ -3903,7 +3906,7 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
-                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        turn_fields = ev_info.get("detected_format") in _TURN_FIELD_FORMATS,
                         fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
@@ -4024,6 +4027,14 @@ def _run_mlx_training(
         eval_dataset = prepare_pretokenized_dataset(
             eval_dataset, max_seq_length = None, vocab_size = _mlx_vocab_size(model), mlx = True
         )
+
+    if not is_vlm:
+        from utils.datasets.format_detection import without_columns_read_before_text
+
+        raw = format_type == "raw" or dataset_final_format == "raw_text"
+        masks = not raw and config.get("train_on_completions", False)
+        dataset = without_columns_read_before_text(dataset, masks)
+        eval_dataset = without_columns_read_before_text(eval_dataset, masks)
 
     requested_max_steps = config.get("max_steps", 0) or 0
     num_epochs = config.get("num_epochs", 3)

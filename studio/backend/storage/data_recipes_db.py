@@ -10,14 +10,14 @@ import sqlite3
 import time
 from typing import Iterable
 
-from storage.studio_db import get_connection
+from storage.studio_db import get_connection, load_json
 
 
 def _recipe_from_row(row: sqlite3.Row) -> dict:
     record = {
         "id": row["id"],
         "name": row["name"],
-        "payload": json.loads(row["payload_json"]),
+        "payload": load_json(row["payload_json"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -133,7 +133,7 @@ def list_executions(recipe_id: str) -> list[dict]:
             " WHERE recipe_id = ? ORDER BY created_at DESC",
             (recipe_id,),
         ).fetchall()
-        return [json.loads(r["record_json"]) for r in rows]
+        return [load_json(r["record_json"]) for r in rows]
     finally:
         conn.close()
 

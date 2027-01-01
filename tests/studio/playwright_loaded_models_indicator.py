@@ -48,6 +48,7 @@ PILL = 'button[aria-label*="Show details"]'
 POSITION_KEY = "unsloth_loaded_models_position"
 COLLAPSED_KEY = "unsloth_loaded_models_collapsed"
 SHOW_KEY = "unsloth_show_loaded_models_indicator"
+SEED_PAGE = f"{BASE}/indicator-seed.html"
 
 failures: list[str] = []
 checks = [0]
@@ -175,6 +176,10 @@ def install_routes(context, state: Runtime) -> None:
 
         return handler
 
+    context.route(
+        SEED_PAGE,
+        lambda route: route.fulfill(content_type = "text/html", body = "<!doctype html>"),
+    )
     context.route("**/api/inference/status", stub("chat", lambda: state.chat))
     context.route("**/api/inference/images/status", stub("image", lambda: state.diffusion))
     context.route("**/api/inference/video/status", stub("video", lambda: state.video))
@@ -286,6 +291,11 @@ def counted(page, selector: str) -> int | None:
         return None
 
 
+def click_before_next_poll(target) -> None:
+    """One call into the page: a poll during the steps of a real click would correct the stale row."""
+    target.evaluate("el => el.click()")
+
+
 def boot(
     page,
     state: Runtime,
@@ -293,7 +303,9 @@ def boot(
     seed: dict | None = None,
     show: bool = True,
 ) -> None:
-    page.goto(BASE, wait_until = "domcontentloaded")
+    # Seed on an empty page, not on the app: when WebKit loses a chunk while the app starts, the app
+    # loads itself again, and a reload from here at that moment fails with "Frame load interrupted".
+    page.goto(SEED_PAGE, wait_until = "domcontentloaded")
     seeded = dict(seed or {})
     if show:
         seeded.setdefault(SHOW_KEY, "true")
@@ -305,7 +317,7 @@ def boot(
         }""",
         [seeded, [POSITION_KEY, COLLAPSED_KEY, SHOW_KEY]],
     )
-    page.reload(wait_until = "domcontentloaded")
+    page.goto(BASE, wait_until = "domcontentloaded")
     try:
         page.wait_for_function(
             """() => /^\\/(login|change-password)/.test(location.pathname)
@@ -762,7 +774,7 @@ def run(page, state: Runtime) -> None:
     boot(page, state)
     page.wait_for_selector(CARD, timeout = 30_000)
     state.diffusion = dict(state.diffusion, repo_id = "Qwen/Qwen-Image")
-    page.locator(EJECT).first.click()
+    click_before_next_poll(page.locator(EJECT).first)
     watch(page, lambda: "image" in state.unloads, 4.0, "an image unload")
     check(
         "a replaced image row is not ejected on the replacement's behalf",
@@ -782,7 +794,7 @@ def run(page, state: Runtime) -> None:
     boot(page, state)
     page.wait_for_selector(CARD, timeout = 30_000)
     state.diffusion = dict(NOTHING_DIFFUSION)
-    page.locator(EJECT).first.click()
+    click_before_next_poll(page.locator(EJECT).first)
     watch(
         page,
         lambda: "image" in state.unloads or counted(page, "[data-sonner-toast]"),
