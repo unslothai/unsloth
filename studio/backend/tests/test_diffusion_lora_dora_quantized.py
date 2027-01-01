@@ -294,6 +294,33 @@ def test_it_stays_in_front_of_unsloths_own_dora_patch(monkeypatch, core_first):
     assert calls
 
 
+@pytest.mark.parametrize("build", ["int8", "rotated int8"])
+def test_a_chat_model_loaded_later_leaves_the_picture_layers_alone(monkeypatch, build):
+    """It imports unsloth, whose DoRA patch then lies over the one of the pictures."""
+    core = pytest.importorskip("unsloth.kernels.dora")
+    from peft.tuners.lora import dora as peft_dora
+
+    DoraLinearLayer = peft_dora.DoraLinearLayer
+    stock = getattr(DoraLinearLayer.forward, "_unsloth_original", DoraLinearLayer.forward)
+    monkeypatch.setattr(DoraLinearLayer, "forward", stock)
+    dora.install()
+    weight, x = _weight(), _x()
+    layer = _attach(BUILDS[build](weight, None), weight, True)
+    want = layer(x)
+    layer.scaling["default"], on = 0.0, layer.scaling["default"]
+    off = layer(x)
+    assert core.patch_peft_dora_factored_norm()
+    assert getattr(DoraLinearLayer.forward, "_unsloth_factored_norm", False)
+    unpacked, read = [], peft_dora.dequantize_module_weight
+    monkeypatch.setattr(
+        peft_dora, "dequantize_module_weight", lambda module: unpacked.append(1) or read(module)
+    )
+    assert torch.equal(layer(x), off)
+    layer.scaling["default"] = on
+    assert torch.equal(layer(x), want)
+    assert not unpacked
+
+
 @pytest.mark.parametrize("tensor", [False, True])
 def test_strength_0_beside_another_adapter_is_off(tensor):
     weight, x = _weight(), _x()

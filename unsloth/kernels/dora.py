@@ -1006,6 +1006,18 @@ def patch_peft_dora_factored_norm():
         base_result = None,
         **kwargs,
     ):
+        if self._buffers.get("unsloth_dora_parts") is not None:
+            # Studio keeps the norm of this image layer ready: below would unpack its weight at every call.
+            return forward(
+                self,
+                x,
+                lora_A = lora_A,
+                lora_B = lora_B,
+                scaling = scaling,
+                base_layer = base_layer,
+                base_result = base_result,
+                **kwargs,
+            )
         # Misaligned layers go eager without the copy op or in PEFT's fallback, unless a graph break is fatal.
         misaligned = (
             base_result is not None
