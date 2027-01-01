@@ -168,6 +168,28 @@ def test_residual_init_bases_keep_per_call_fake_quant(monkeypatch):
     assert on == {"up_proj": True, "down_proj": False}
 
 
+def test_a_rounded_weight_is_not_rounded_again_by_older_torchao(monkeypatch):
+    from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer
+
+    calls = []
+
+    def forward(self, w):  # torchao 0.14 to 0.17: no `enabled`
+        calls.append(1)
+        return self._bf16_activations_forward(w)
+
+    forward.__module__ = Int4WeightFakeQuantizer.forward.__module__
+    monkeypatch.setattr(Int4WeightFakeQuantizer, "forward", forward)
+    monkeypatch.setattr(Int4WeightFakeQuantizer, "enabled", True, raising = False)
+    x = torch.randn(4, DIM, requires_grad = True)
+    ref = _run(_model("int4", monkeypatch, mode = "0"), x)
+    assert len(calls) == 2
+    model = _model("int4", monkeypatch)
+    calls.clear()
+    for _ in range(3):
+        assert _equal(ref, _run(model, x))
+    assert not calls and _quantizers_on(model) == 0
+
+
 def test_dora_bases_keep_per_call_fake_quant(monkeypatch):
     model = _model("int4", monkeypatch, use_dora = True)
     assert _quantizers_on(model) == 2

@@ -3,6 +3,7 @@
 
 """Rounds eligible frozen LoRA bases to their weight-only QAT grid once; UNSLOTH_QAT_ROUND_INPLACE=0 disables."""
 
+import functools
 import heapq
 import os
 
@@ -11,6 +12,7 @@ import torch
 __all__ = [
     "round_frozen_qat_weights",
     "qat_round_stats",
+    "honour_enabled",
 ]
 
 _ENV = "UNSLOTH_QAT_ROUND_INPLACE"
@@ -55,6 +57,26 @@ def _weight_only_quantizer(quantizer):
             getattr(config, "range_learning", False)
         )
     return False
+
+
+def honour_enabled():
+    """torchao before 0.18 has no `enabled` on its INT4 weight quantizer: it rounds at every forward."""
+    try:
+        from torchao.quantization.qat.fake_quantizer import Int4WeightFakeQuantizer as quantizer_cls
+    except Exception:
+        return
+    forward = inner = quantizer_cls.forward
+    while inner is not None:  # below the weight memo's wrapper
+        if "enabled" in inner.__code__.co_names:
+            return
+        inner = getattr(inner, "__wrapped__", None)
+
+    @functools.wraps(forward)
+    def forward_if_enabled(self, w):
+        return forward(self, w) if self.enabled else w
+
+    quantizer_cls.enabled = True
+    quantizer_cls.forward = forward_if_enabled
 
 
 def _span(tensor):

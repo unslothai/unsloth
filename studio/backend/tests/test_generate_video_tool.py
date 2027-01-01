@@ -359,7 +359,14 @@ def test_seed_is_offered_and_forwarded_only_when_the_request_has_the_field(
     monkeypatch.setattr(models_inference, "VideoJobCreateRequest", _Seeded if has_seed else _Plain)
     seen: list = []
 
-    async def _capture(body, subject, hf_token):
+    async def _capture(
+        body,
+        subject,
+        hf_token = None,
+        *,
+        reference = None,
+    ):
+        assert reference is None
         seen.append(body.model_dump(exclude_none = True))
         raise video_routes.HTTPException(status_code = 400, detail = {"error": {"message": "stop"}})
 
@@ -379,6 +386,55 @@ def test_seed_minus_one_draws_a_random_seed(tmp_path, backend, keepwarm):
 def test_a_fractional_seed_is_rejected_instead_of_rounded_to_random(tmp_path, backend, keepwarm):
     assert "Generated a video" not in _run(tmp_path, {"prompt": "x", "seed": -1.5})
     assert video_routes._jobs == {} and "seed" not in backend.last_generate_kwargs
+
+
+@pytest.mark.parametrize("source", ["made", "attached", "text"])
+def test_chat_start_picture_is_opt_in(tmp_path, backend, keepwarm, monkeypatch, source):
+    from core.inference import chat_media_swap as swap
+    from test_openai_videos_route import _reference_data_url, _reference_image_bytes
+
+    status = {**backend.status(), "supports_first_frame": True}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
+
+    def properties():
+        return tool.generate_video_schema(status)["function"]["parameters"]["properties"]
+
+    assert "first_frame" not in properties()
+    if source == "made":
+        name = "generated-image-0123abcd.png"
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / name).write_bytes(_reference_image_bytes("PNG"))
+        var, value = swap.last_made_picture, name
+    else:
+        var, value = swap.attached_pictures, (_reference_data_url("PNG", "image/png"),)
+    token = var.set(value)
+    try:
+        assert properties()["first_frame"]["enum"] == ["newest"]
+        status["supports_first_frame"] = False
+        assert "first_frame" not in properties()
+        status["supports_first_frame"] = True
+        args = {"prompt": "wind blows"}
+        if source != "text":
+            args["first_frame"] = "newest"
+        assert "Generated a video" in _run(tmp_path, args)
+        inputs = backend.last_generate_kwargs["_resolved_inputs"]
+        assert (inputs.first_frame is not None) == (source != "text")
+    finally:
+        var.reset(token)
+
+
+def test_missing_or_unsupported_chat_start_picture_does_not_draw_from_text(
+    tmp_path, backend, keepwarm, monkeypatch
+):
+    status = {**backend.status(), "supports_first_frame": False}
+    monkeypatch.setattr(media_chat_tools, "media_chat_status", lambda task: status)
+    args = {"prompt": "wind blows", "first_frame": "newest"}
+    assert _run(tmp_path, args).startswith("Error:")
+    status["supports_first_frame"] = True
+    assert _run(tmp_path, args).startswith("Error:")
+    assert _run(tmp_path, {**args, "first_frame": "file.png"}).startswith("Error:")
+    assert not backend.last_generate_kwargs and not video_routes._jobs
 
 
 def test_the_schema_names_the_tool_and_appends_the_prompt_hint(backend):

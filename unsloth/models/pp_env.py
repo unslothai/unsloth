@@ -506,26 +506,42 @@ def gather_replica(
 
 def _adapter_state(model):
     try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTunerLayer
     except ImportError:
         return None
+    state = None
     for module in model.modules():
         if isinstance(module, BaseTunerLayer):
-            return bool(module.disable_adapters), module.active_adapter
-    return None
+            state = bool(module.disable_adapters), module.active_adapter
+            # Trained tokens have no active adapter where the model's has none for them: LoRA layers know it.
+            if not isinstance(module, TrainableTokensLayer):
+                break
+    return state
 
 
 def _apply_adapter_state(root, state):
     # PEFT's private fields: enable_adapters / set_adapter also flip requires_grad on the adapters.
     if state is None:
         return
+    from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
     from peft.tuners.tuners_utils import BaseTunerLayer
+    from peft.utils.other import AuxiliaryTrainingWrapper
 
     disabled, active = state
+    names = [active] if isinstance(active, str) else list(active)
     for module in root.modules():
-        if isinstance(module, BaseTunerLayer):
-            module._disable_adapters = disabled
-            module._active_adapter = active
+        # modules_to_save and trained tokens: without one of these adapters they are the original module.
+        if isinstance(module, AuxiliaryTrainingWrapper):
+            own = [name for name in names if name in module._adapters]
+        elif isinstance(module, TrainableTokensLayer):
+            own = [name for name in names if name in module.trainable_tokens_delta]
+        elif isinstance(module, BaseTunerLayer):
+            own = active
+        else:
+            continue
+        module._disable_adapters = disabled
+        module._active_adapter = own
 
 
 def _note_trained(stage):
@@ -2740,7 +2756,9 @@ def pp_trainer_setup(trainer):
         trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
-        install(trainer, stage)
+
+        driver = install(trainer, stage)
+        trainer.__dict__["_unsloth_stages_share_batch"] = driver.replays
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
         how = "every step runs through the pipeline schedule"

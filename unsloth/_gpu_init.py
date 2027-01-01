@@ -631,6 +631,10 @@ fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
 fix_rocm_flash_backward_layout()
+from ._slow_half import float32_products_on_gtx16
+
+# Before the attention patch, which also takes the cards found here.
+float32_products_on_gtx16()
 from ._gtx10_attention import attend_in_float32_on_gtx10
 
 attend_in_float32_on_gtx10()

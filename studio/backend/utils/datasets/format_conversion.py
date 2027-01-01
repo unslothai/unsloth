@@ -11,6 +11,7 @@ from itertools import islice, repeat
 from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
+from .chat_media import may_rename_parts, part_media, pictures_as_image_parts
 from .iterable import is_streaming_dataset
 from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
@@ -374,35 +375,55 @@ def _with_system_column(messages, system):
     return messages
 
 
-def _rename_vision_batch(column, system_column, batch):
+def _rename_vision_batch(column, system_column, rename_parts, batch):
     systems = batch.get(system_column) or [None] * len(batch[column])
+    chats = map(_rename_turns, batch[column])
+    if rename_parts:
+        chats = map(rename_parts, chats)
     return {
         **batch,
-        column: [
-            _with_system_column(_rename_turns(convo), system)
-            for convo, system in zip(batch[column], systems)
-        ],
+        column: [_with_system_column(convo, system) for convo, system in zip(chats, systems)],
     }
 
 
-def name_vision_turns(rows, system_column = None):
+def name_vision_turns(
+    rows,
+    system_column = None,
+    own_pictures = False,
+):
     first = next(iter(rows), None) or {}
     # The vision collator reads the same two columns in this order.
     column = next((name for name in ("messages", "conversations") if name in first), None)
-    if column is None or not (system_column in first or _may_rename_turns(rows, column)):
+    rename_parts = pictures_as_image_parts if own_pictures else None
+    if column is None or not (
+        system_column in first
+        or _may_rename_turns(rows, column)
+        or (rename_parts and may_rename_parts(rows, column))
+    ):
         return rows
 
     def _named(row):
         turns = _rename_turns(row.get(column))
+        if rename_parts:
+            turns = rename_parts(turns)
         return {column: _with_system_column(turns, row.get(system_column))}
 
     if isinstance(rows, list):
         stored = rows.as_stored() if isinstance(rows, VisionRows) else rows
         return type(rows)([{**row, **_named(row)} for row in stored])
     if is_streaming_dataset(rows):
-        return rows.map(_named, features = getattr(rows, "features", None))
+        from utils.account_context import current_account, run_as
+
+        account = current_account()
+
+        def _named_own(row):
+            run_as(account, require_own_message_images, [row])
+            return _named(row)
+
+        named = _named_own if own_pictures else _named
+        return rows.map(named, features = getattr(rows, "features", None))
     # Rename as rows are read: a list would hold every image, map would re-encode them. Only shown columns.
-    rename = functools.partial(_rename_vision_batch, column, system_column)
+    rename = functools.partial(_rename_vision_batch, column, system_column, rename_parts)
     return rows.with_transform(rename, columns = list(first))
 
 
@@ -1576,6 +1597,9 @@ def require_own_message_images(rows, videos_checked = False) -> None:
                 for part in content if isinstance(content, list) else []:
                     if not isinstance(part, dict):
                         continue
+                    found = part_media(part)
+                    if found and found[0] == "image":
+                        values.append(("image", found[1]))
                     checked = (
                         videos_checked and column == "messages" and part.get("type") == "video"
                     )

@@ -406,7 +406,10 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
         assert _env(plans[key], KV_LEND) == ("8192" if keeps else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
         kept = [_env(plans[key], name) for name in KV_LEND_KEEPS]
-        assert kept == (["2", "1", "1", "8192"] if keeps else [None] * 4), key
+        want = ["2", "1", "1", "8192"] if keeps else [None] * 4
+        if key == "ink16":  # its larger start stays, the cache comes back
+            want = ["2", "1", "1", None]
+        assert kept == want, key
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:

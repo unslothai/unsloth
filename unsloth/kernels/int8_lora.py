@@ -14,6 +14,7 @@ from typing import Optional
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
 from ..rocm_build import is_rocm_torch
 from . import fp8_lora as _fp8
 from .fp8_lora import (
@@ -1169,8 +1170,9 @@ def _dgrad_chunk_rows(
 def _free_device_bytes(device):
     """Driver free memory plus the caching allocator's unused memory, within its memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     # Studio caps the allocator via set_per_process_memory_fraction; older torch may lack the getter.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
@@ -1178,7 +1180,7 @@ def _free_device_bytes(device):
     except Exception:
         fraction = 1.0
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return usable
 
 
@@ -1385,15 +1387,22 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
         )
 
 
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
+
+
 @functools.lru_cache(maxsize = None)
 def _sm_count(index):
     return torch.cuda.get_device_properties(index).multi_processor_count
 
 
 def _tma_tail(tiles, device) -> bool:
-    """Tile counts at which TMA makes the product up to 5% slower, measured on one card, an RTX 5060 Ti (36 SMs): 176 and
-    320. There about one tile per SM is left after one or two full rounds of four. Other sm_120 cards: by their SM count."""
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was 4 to 8% faster at the four
+    counts measured in those two bands (816, 880, 1,472, 1,552) and slower at none of the 57 counts measured from 144 to
+    3,552. Cards between the two are not measured and keep the rule."""
     sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
     rounds, left = divmod(tiles, 4 * sms)
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
 
