@@ -60,6 +60,8 @@ def _spark_gpu_memory(
 
     import sys as _sys
 
+    # On Windows the test machine's own commit limit would cap the row.
+    monkeypatch.setattr(_sys, "platform", "linux")
     for mask in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
         monkeypatch.delenv(mask, raising = False)
     monkeypatch.setitem(_sys.modules, "torch", _spark_torch(driver_free_mib, total_mib))
@@ -107,7 +109,6 @@ def test_a_spark_without_pytorch_gets_the_same_row(monkeypatch, available_mib, c
     for cache in ("_INTEGRATED_CUDA_IDS", "_INTEGRATED_CUDA_POOL_MIB"):
         monkeypatch.setattr(LlamaCppBackend, cache, {})
     monkeypatch.setitem(_sys.modules, "torch", None)
-    monkeypatch.setattr(_sys, "platform", "linux")
     monkeypatch.setattr(tegra, "is_tegra", lambda: False)
     monkeypatch.setattr(nvidia, "query_rows", lambda *a, **k: [["0", "[N/A]", "[N/A]", "GPU-x"]])
     monkeypatch.setattr(
