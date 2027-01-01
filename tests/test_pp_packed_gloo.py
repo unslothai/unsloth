@@ -14,6 +14,7 @@ MODES = {
 
 
 def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
+    """The batch of a user's own collator: no row after the first may be left out."""
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("llama", str(tmp_path / "model"))
