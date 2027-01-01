@@ -164,7 +164,6 @@ def test_cast_per_shard_writes_what_the_eager_cast_wrote(tmp_path, model_dtype, 
     for key, value in written.items():
         assert value.dtype == expected[key].dtype, key
         assert torch.equal(value, expected[key]), key
-    # dtype = "auto", the default of Transformers 5, loads in the dtype that the config names.
     auto = transformers.AutoModelForCausalLM.from_pretrained(tmp_path, dtype = "auto")
     assert {p.dtype for p in auto.parameters()} == {expected["model.embed_tokens.weight"].dtype}
     index = json.loads((tmp_path / "model.safetensors.index.json").read_text())
@@ -237,11 +236,11 @@ def test_the_config_names_the_dtype_to_load_in(tmp_path, monkeypatch, case, targ
     model.config.vision_config = {"dtype": "float32", "depth": 2}
     quantized = {"quant_method": "other", "dtype": "float32"}
     model.config.quantization_config = dict(quantized)
-    if case.startswith("inner"):  # Transformers 4.57 reads only the list of the outer model
+    if case.startswith("inner"):
         model.model._keep_in_fp32_modules = ["q_proj"]
     elif case.startswith("_keep"):
         setattr(model, case, ["q_proj"])
-    elif case == "A_log":  # Transformers would load it in 16 bits
+    elif case == "A_log":
         model.model.layers[0].A_log = torch.nn.Parameter(torch.ones(4))
     elif case != "plain":
         setattr(model, case, True)

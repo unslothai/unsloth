@@ -5248,7 +5248,7 @@ def _push_lfm3_audio_release_config(
 
 
 def _stamp_saved_config_dtype(save_directory, dtype):
-    # The saved config names the live model's dtype, and dtype = "auto" loads the cast tensors in that.
+    # Make the config name the cast dtype, so dtype = "auto" loads the cast tensors in it.
     path = os.path.join(save_directory, "config.json")
     if not os.path.exists(path):
         return
@@ -5281,13 +5281,12 @@ def _stamp_saved_config_dtype(save_directory, dtype):
 
 
 def _dtype_to_load_a_save_in(model, state_dict, dtype):
-    """The dtype the config of a 16-bit save should name, or None if the model must load wider than its files."""
     if dtype == torch.float16 and (
         getattr(model, "_unsloth_forced_float32", False)
         or getattr(model, "_unsloth_user_float32", False)
     ):
         return None  # it may overflow in float16
-    # Transformers loads these in float32 by itself. Only the outer model's lists: 4.57 ignores those of its parts.
+    # Transformers keeps these in float32 itself; 4.57 reads only the outer model's lists.
     names = set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
     if dtype == torch.float16:
         names.update(getattr(model, "_keep_in_fp32_modules", None) or ())
