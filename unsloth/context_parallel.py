@@ -1101,15 +1101,17 @@ def _decoder_layer_pre_forward_hook(_module, module_args, module_kwargs):
     return module_args, module_kwargs
 
 
-def leave_flex_attention(model) -> bool:
-    """The loader prefers flex attention for some models (Gemma 2 and 3), whose block masks do not fit head shards."""
+def leave_flex_attention(model) -> str:
+    """Returns the attention taken instead, if any. The loader prefers flex for some models (Gemma 2 and 3), whose
+    block masks do not fit head shards."""
     from transformers import PretrainedConfig
 
     from .models._utils import attention_used_in_training
 
-    configs, outer, sdpa = {}, {}, True
+    configs, outer, sdpa, new = {}, {}, True, ""
     for name, module in model.named_modules():
-        sdpa = sdpa and getattr(module, "_supports_sdpa", True) is not False
+        if not _in_media_tower(name) and getattr(module, "_supports_sdpa", True) is False:
+            sdpa = False
         if isinstance(getattr(module, "config", None), PretrainedConfig):
             outer[id(module.config)] = module.config
         if not name.endswith("self_attn") or _in_media_tower(name):
@@ -1125,13 +1127,13 @@ def leave_flex_attention(model) -> bool:
             configs[id(config)] = config
     for config in configs.values():
         softcapped = getattr(config, "attn_logit_softcapping", None) is not None
-        config._attn_implementation = new = "sdpa" if sdpa and not softcapped else "eager"
+        new = "sdpa" if sdpa and not softcapped else "eager"
+        config._attn_implementation = new
         for owner in outer.values():
             if owner is not config and any(part is config for part in vars(owner).values()):
-                owner._attn_implementation = {
-                    "": new
-                }  # a dict leaves the towers' configs as they are
-    return bool(configs)
+                # A dict leaves the towers' configs as they are.
+                owner._attn_implementation = {"": new}
+    return new
 
 
 class ContextParallelManager:

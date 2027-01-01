@@ -3662,8 +3662,10 @@ def check_layout(
             import os
 
             from .context_parallel import leave_flex_attention
-            if leave_flex_attention(model) and int(os.environ.get("RANK", "0") or 0) == 0:
-                print("Unsloth: context parallel runs this model without flex attention.")
+
+            attention = leave_flex_attention(model)
+            if attention and int(os.environ.get("RANK", "0") or 0) == 0:
+                print(f"Unsloth: context parallel runs this model with {attention} attention.")
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,
