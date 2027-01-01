@@ -14,9 +14,9 @@ logger = logging.getLogger("unsloth")
 
 
 def _reads_pictures(collator):
-    """Looks through wrappers, which can be nested: length buckets wrap the user's own collator again."""
+    """Length buckets wrap the user's own wrapper again. The bound ends proxies that make up every attribute."""
     todo, seen = [collator], []
-    while todo:
+    while todo and len(seen) < 32:
         collator = todo.pop()
         if collator is None or any(collator is other for other in seen):
             continue

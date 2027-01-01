@@ -166,6 +166,14 @@ def test_a_wrapper_that_holds_itself_is_read_once():
     assert not streamed_pictures._reads_pictures(loop)
 
 
+def test_a_proxy_that_makes_up_every_attribute_ends():
+    class Proxy:
+        def __getattr__(self, name):
+            return Proxy()
+
+    assert not streamed_pictures._reads_pictures(Proxy())
+
+
 def test_asking_for_dispatch_is_refused_with_a_message(tmp_path, caplog):
     trainer = make(DataCollatorForVisionThings(), tmp_path, dispatch = True)
     with caplog.at_level("WARNING", logger = "unsloth"):
