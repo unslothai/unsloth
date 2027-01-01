@@ -12619,7 +12619,7 @@ def gold_trainer_compute_loss(function_name, function):
     )
     if n != 1:
         return function
-    # TRL < 1.7 cuts every row at the longest prompt: the others lose the first tokens of a longer answer.
+    # TRL < 1.7 cuts every row at the longest prompt: shorter prompts lose their first answer tokens.
     renamed = renamed.replace(
         'prompt_lengths = inputs["prompts"].shape[1]',
         'prompt_lengths = max(1, int((inputs["labels"] != -100).any(0).int().argmax()))',

@@ -122,7 +122,6 @@ def test_evaluation_with_a_count_does_not_use_the_last_update(teacher_tokenizer)
 
 
 def test_a_short_prompt_beside_a_long_one_keeps_its_whole_answer():
-    # TRL < 1.7 reads each row from the end of the longest prompt on.
     cut = TRL_LOSS.replace(
         'loss = inputs["value"][:, 1:][inputs["labels"][:, 1:] != -100].mean() * model',
         'prompt_lengths = inputs["prompts"].shape[1]\n'
