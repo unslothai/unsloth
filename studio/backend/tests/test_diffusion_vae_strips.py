@@ -107,6 +107,7 @@ def test_strip_decode_matches_stock_fp32(torch_kernels, monkeypatch, cfg, size, 
 @pytest.mark.parametrize("when", ["in the middle block", "between two strip stages"])
 @pytest.mark.parametrize("way", ["always on", "tile planner"])
 def test_a_stop_ends_the_strips_and_leaves_them_on(torch_kernels, monkeypatch, when, way):
+    from core.inference import diffusion_vae_tiling as vt
     from core.inference.stop_pacing import StopRequested, stop_before_calls
 
     monkeypatch.setattr(S, "_call_ok", lambda decoder, z: True)
@@ -123,7 +124,10 @@ def test_a_stop_ends_the_strips_and_leaves_them_on(torch_kernels, monkeypatch, w
         assert S.install(vae)
         draw = lambda: decoder(z)  # noqa: E731
     else:
-        draw = lambda: S.full_map_decode(vae, z)  # noqa: E731
+        monkeypatch.setenv(S.SELF_CHECK_ENV, "0")
+        monkeypatch.setattr(vt, "_free_mib", lambda v, latent: (1e6, 1.0))
+        monkeypatch.setattr(vt, "_stock_whole_first", lambda latent: False)
+        draw = lambda: vt.full_map_decode(vae, z, False)[0]  # noqa: E731
     asked, stages, real = [], [], S._resnet
 
     def check():
@@ -155,6 +159,20 @@ def test_a_stop_ends_the_strips_and_leaves_them_on(torch_kernels, monkeypatch, w
             first.remove()
         stages.clear()
         assert torch.equal(draw(), want) and len(stages) == whole
+
+
+def test_a_stop_is_no_verdict_of_the_self_check(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    def stopped(*_a):
+        raise StopRequested("stop")
+
+    monkeypatch.delenv(S.SELF_CHECK_ENV, raising = False)
+    monkeypatch.setattr(S, "_SELF_CHECK", {})
+    monkeypatch.setattr(S, "_self_check_run", stopped)
+    with pytest.raises(StopRequested):
+        S.strips_verified(_vae(CONFIGS[0]), torch.randn(1, 8, 4, 4))
+    assert S._SELF_CHECK == {}
 
 
 def test_halving_block_writes_inside_its_input(torch_kernels, monkeypatch):

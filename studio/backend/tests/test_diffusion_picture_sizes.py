@@ -486,11 +486,15 @@ def test_a_lora_picture_does_not_wait_for_the_whole_compile(unet, monkeypatch, b
 
 @pytest.mark.parametrize("held", [(), (("old", "old", 1.0),)])
 def test_a_refused_lora_leaves_the_model_compiled(monkeypatch, held):
+    torch._dynamo.reset()  # or the other case's graphs are reused
     unet = _tiny_unet()
     engine, _log = _engine(monkeypatch, "cuda")
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.05")
+    built: list = []
     monkeypatch.setattr(
-        torch._TorchCompileInductorWrapper, "__call__", lambda self, graph, _i: graph
+        torch._TorchCompileInductorWrapper,
+        "__call__",
+        lambda self, graph, _i: built.append(1) or graph,
     )
     monkeypatch.setattr(
         autoopt,
@@ -529,7 +533,8 @@ def test_a_refused_lora_leaves_the_model_compiled(monkeypatch, held):
     state = engine._state
     assert _wait(lambda: state.bg_compile.state == "done"), state.bg_compile.error
     plain, optims, entry = draw(), state.speed_optims, dict(state.resolved["speed_mode"])
-    assert "compiled" in optims
+    assert "compiled" in optims and built
+    graphs = len(built)
     if held:
         draw([("old", 1.0)])
         assert "compiled" not in state.speed_optims
@@ -538,6 +543,8 @@ def test_a_refused_lora_leaves_the_model_compiled(monkeypatch, held):
     assert set(state.speed_optims) == set(optims) and state.resolved["speed_mode"] == entry
     assert not dmod.lora_uncompiled.paused(state)
     assert torch.allclose(draw(), plain, atol = 1e-4)
+    assert _wait(lambda: not state.bg_compile.pending()), state.bg_compile.error
+    assert torch.allclose(draw(), plain, atol = 1e-4) and len(built) == graphs
     engine.unload()
 
 

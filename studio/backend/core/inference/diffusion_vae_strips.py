@@ -1008,6 +1008,8 @@ def strips_verified(
         err, scale = _self_check_run(decoder, z)
         ok = err <= 0.05 * scale + 1e-3
         detail = f"max error {err:.3g} vs output scale {scale:.3g}"
+    except StopRequested:
+        raise
     except Exception as exc:  # noqa: BLE001
         if fused._is_oom(exc):
             return True  # no verdict under memory pressure: decode as before, check next time
