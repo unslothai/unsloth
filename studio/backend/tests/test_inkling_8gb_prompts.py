@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 
 import _launch_plan_harness as H
@@ -87,7 +88,11 @@ SAME = {
             ("-np", "2"),
             ("--fit-target", "1024"),
             ("-ngl", "20"),
-            ("--no-mmproj",),
+            ("-np", "1"),
+            ("-ctxcp", "8"),
+            ("-t", "8"),
+            ("--mlock",),
+            ("--no-mmproj", "-c", "32768"),
             ("--cache-ram", "2048"),
             ("--spec-type", "none"),
         )
@@ -111,6 +116,10 @@ SAME = {
             ("LLAMA_ARG_FIT_TARGET", "1024"),
             ("LLAMA_ARG_SPEC_TYPE", "none"),
             ("LLAMA_ARG_UBATCH", "2048"),
+            ("LLAMA_ARG_CACHE_RAM", "4096"),
+            ("LLAMA_ARG_CTX_CHECKPOINTS", "8"),
+            ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "300"),
+            ("GGML_CUDA_GRAPH_RESERVE_MIB", "512"),
         )
     },
 }
@@ -123,6 +132,9 @@ FASTER = {
     "auto_ubatch_set": _card(n_ubatch = 2048),
     # The same context with and without pictures.
     "no_pictures": _card(disable_vision = True),
+    "no_pictures_argument": _card(extra_args = ["--no-mmproj"]),
+    "no_pictures_variable": _card(env = {"LLAMA_ARG_MMPROJ_AUTO": "0"}),
+    "temperature": _card(extra_args = ["--temp", "0.5"]),
     "rtx_3070": _card("NVIDIA GeForce RTX 3070", "8.6", width = 16),
     "rtx_4060_ti": _card("NVIDIA GeForce RTX 4060 Ti"),
     "rtx_5060": _card("NVIDIA GeForce RTX 5060", "12.0"),
@@ -192,3 +204,22 @@ def test_after_a_failed_start_comes_the_former_second_start(plans, name):
     assert H.flag(now["first_argv"], "--ubatch-size") == "2048"
     assert old["first_argv"] != old["argv"]
     assert H.summary(now) == H.summary(old) and now["env_added"] == old["env_added"]
+
+
+# A new setting of a load fails this test: add it to _PLANNED_SETTINGS, or here if it plans nothing.
+PLANS_NOTHING = """
+    model_identifier gguf_path verified_gguf hf_repo hf_variant hf_token engram_precision audio_codec_path
+    mmproj_path mtp_draft_path dspark_draft_path dflash_draft_path is_vision disable_vision
+    gpu_ids gpu_ids_are_vulkan_ordinals gpu_layers preserve_multi_gpu_on_layer refuse_partial_gpu_fit cpu_fallback
+    chat_template_override reasoning_budget reasoning_budget_message open_chat_tokens max_seq_length_auto_derived
+    extra_args_inherited compare_mtp_draft force_reload
+"""
+BY_NAME = """
+    n_ctx n_cpu_moe tensor_parallel gpu_memory_mode speculative_type n_parallel n_parallel_from_default extra_args
+"""
+
+
+def test_the_rule_for_settings_made_by_hand_knows_every_setting():
+    from core.inference import llama_cpp
+    names = {field.name for field in dataclasses.fields(llama_cpp.GgufLoadIntent)}
+    assert names == {*llama_cpp._PLANNED_SETTINGS, *BY_NAME.split(), *PLANS_NOTHING.split()}

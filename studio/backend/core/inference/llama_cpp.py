@@ -211,6 +211,7 @@ from core.inference.llama_server_args import (
     args_beside_auto,
     args_beside_autos_memory,
     args_repeat,
+    args_set_a_launch,
     args_set_by_hand,
     args_that_plan,
     ctx_checkpoints_within_host_budget,
@@ -8309,6 +8310,63 @@ def _settings_as_auto(intent: GgufLoadIntent) -> bool:
         and not _extra_args_set_any_flag(
             intent.extra_args, _CTX_OVERRIDE_FLAGS | _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
         )
+    )
+
+
+# The settings that plan a launch. Where it runs (gpu_ids) and pictures switched off are not among them.
+_PLANNED_SETTINGS = (
+    "gguf_lora_path",
+    "cache_type_kv",
+    "spec_draft_n_max",
+    "tensor_split",
+    "n_threads",
+    "n_batch",
+    "n_ubatch",
+    "load_mode",
+    "spec_draft_cache_type",
+    "ctx_checkpoints",
+    "cache_ram",
+)
+_VARIABLES_BESIDE_A_PLAN = (
+    "LLAMA_SERVER_PATH",
+    "LLAMA_CACHE",
+    "LLAMA_ARG_MMPROJ_AUTO",
+    "LLAMA_ARG_NO_MMPROJ_AUTO",
+)
+
+
+def launch_set_by_hand(
+    intent: GgufLoadIntent,
+    env: Mapping[str, str],
+    *,
+    own: Optional[Mapping[str, int]] = None,
+    beside: Collection[str] = (),
+) -> bool:
+    """Whether the user set any part of the launch, in the settings, as an argument or as a variable: for launches that
+    were only timed as Auto plans them.
+
+    ``own``: settings that Auto's launch has too (n_ubatch, n_parallel). ``beside``: variables to leave out."""
+    own = own or {}
+    settings = {name: getattr(intent, name) for name in _PLANNED_SETTINGS}
+    settings["load_mode"] = _normalized_load_mode(intent.load_mode)
+    settings["n_parallel"] = None if intent.n_parallel_from_default else intent.n_parallel
+    return bool(
+        intent.n_ctx
+        or intent.n_cpu_moe
+        or intent.tensor_parallel
+        or intent.gpu_memory_mode != "auto"
+        or (_canonicalize_spec_mode(intent.speculative_type) or "auto") != "auto"
+        or any(value is not None and value != own.get(name) for name, value in settings.items())
+        or args_set_a_launch(intent.extra_args)
+        or any(_plans_a_launch(name) for name in env if name not in beside)
+    )
+
+
+@functools.lru_cache(maxsize = 4096)
+def _plans_a_launch(variable: str) -> bool:
+    return variable not in _VARIABLES_BESIDE_A_PLAN and (
+        variable.startswith(("LLAMA_", "GGML_", "UNSLOTH_MOE_", "UNSLOTH_KV_"))
+        or any(variable == row.switch for row in _PIN_OPT_INS)
     )
 
 
@@ -22016,43 +22074,6 @@ def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
 
 
 _INKLING2_8GB_GROUPS_SWITCH = "UNSLOTH_INKLING_8GB_PROMPT_GROUPS"
-
-
-def _inkling2_8gb_nothing_set(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
-    """Only Auto's launch was timed: any setting, argument or variable set by hand keeps the former one."""
-    unset = (
-        "cache_type_kv",
-        "n_batch",
-        "spec_draft_n_max",
-        "spec_draft_cache_type",
-        "ctx_checkpoints",
-        "cache_ram",
-        "tensor_split",
-        "n_threads",
-        "gguf_lora_path",
-    )
-    return (
-        not intent.n_ctx
-        # A number equal to Auto's own counts as Auto's.
-        and intent.n_ubatch in (None, _MOE_SPILL_N_UBATCH)
-        and (intent.n_parallel_from_default or intent.n_parallel == 1)
-        and all(getattr(intent, name) is None for name in unset)
-        and _normalized_load_mode(intent.load_mode) is None
-        and (_canonicalize_spec_mode(intent.speculative_type) or "auto") == "auto"
-        and intent.gpu_memory_mode == "auto"
-        and not intent.n_cpu_moe
-        and not args_set_by_hand(intent.extra_args)
-        and not any(map(_steers_a_launch, env))
-    )
-
-
-@functools.lru_cache(maxsize = 4096)
-def _steers_a_launch(name: str) -> bool:
-    if name in ("LLAMA_SERVER_PATH", "LLAMA_CACHE", _INKLING2_8GB_GROUPS_SWITCH):
-        return False
-    return name.startswith(("LLAMA_", "GGML_", "UNSLOTH_MOE_", "UNSLOTH_KV_")) or any(
-        name == row.switch for row in _PIN_OPT_INS
-    )
 
 
 def _inkling2_8gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -71087,7 +71108,12 @@ class LlamaCppBackend:
                                 # The chat memory that the cache borrows is not in that share. Not where Auto's launch is
                                 # only compared with values set by hand.
                                 _mask_pays = _inkling_8gb = (
-                                    _inkling2_8gb_nothing_set(intent, os.environ)
+                                    not launch_set_by_hand(
+                                        intent,
+                                        os.environ,
+                                        own = {"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1},
+                                        beside = (_INKLING2_8GB_GROUPS_SWITCH,),
+                                    )
                                     and not self._gpu_oom_headroom_mib(intent)
                                     # Not a 16 GB card of the same name that is half in use.
                                     and len(gpus) == 1
