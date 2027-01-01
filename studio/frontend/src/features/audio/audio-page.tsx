@@ -204,7 +204,7 @@ import { useExampleElsewhere } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { StoryStage, type StoryWay } from "./story/story-stage";
 import { useStoryNews } from "./story/story-news";
-import { openEpisode, storyModelIs } from "./story/story-run";
+import { openEpisode, storyModelIs, useStoryDesk } from "./story/story-run";
 import { storyWayFor } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
 import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
@@ -1058,12 +1058,17 @@ export function AudioPage({
     [transitionWorkflow, runBusy, handleSendToConvert, takeTranscribeSource, ttsWorkflow, arrive],
   );
   const writeInCreate = useCallback(
-    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) =>
+    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) => {
+      const desk = useStoryDesk.getState();
       replaceText({
         before,
         text,
-        put: (words) => setPrompt(words, "speak"),
-      }),
+        put: (words) => {
+          if (words === before) useStoryDesk.setState(desk);
+          setPrompt(words, "speak");
+        },
+      });
+    },
     [setPrompt],
   );
   const sendTranscriptHandlersFor = useCallback(

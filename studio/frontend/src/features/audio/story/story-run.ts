@@ -488,7 +488,7 @@ export function deskFor(text: string) {
 
 export function openEpisode(text: string, id: string | null) {
   deskFor(text);
-  useStoryDesk.setState({ episode: id === null ? null : { id, swaps: {} } });
+  useStoryDesk.setState(id === null ? { episode: null } : { episode: { id, swaps: {} }, voices: {} });
 }
 
 export function backToStory(): string | null {

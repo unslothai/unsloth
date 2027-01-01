@@ -705,3 +705,23 @@ test("History casts the opened episode, also after Speak, and Undo restores the 
   await useAgain(page, { ...episode, role: "long" });
   assert.equal(cast(), null);
 });
+
+test("Undo after opening another version of an episode brings back the first one's voices", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  const desk = page.story.useStoryDesk;
+  const undo = () => page.act(() => page.world.actions.filter(({ label }) => label === "Undo").at(-1)?.onClick());
+  const first = "Iris: Hello and welcome back.\nLily: Hi.";
+  const second = "Iris: Hello and welcome back.\nLily: Hey.";
+  await page.type(first);
+  await useAgain(page, { id: "b", role: "talk", prompt: second });
+  await undo();
+  assert.equal(desk.getState().episode, null);
+  await useAgain(page, { id: "a", role: "talk", prompt: first });
+  const swapped = { id: "a", swaps: { iris: "anna" } };
+  desk.setState({ episode: swapped });
+  await useAgain(page, { id: "b", role: "talk", prompt: second });
+  assert.equal(desk.getState().episode?.id, "b");
+  await undo();
+  assert.equal(page.find("StoryStage")[0].props.text, first);
+  assert.deepEqual(desk.getState().episode, swapped);
+});

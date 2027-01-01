@@ -40,6 +40,7 @@ let detail: object | null = null;
 let clips: object[] = [];
 const uploaded = { id: "local", name: "Local voice", tags: [] };
 let saved: (typeof uploaded)[] = [];
+let loaded = true;
 let requests: { options: { voice?: string }; text: string }[] = [];
 let failing: (text: string) => string | null = () => null;
 let toasts: { title: string; description?: string; action?: { label: string; onClick: () => void } }[] = [];
@@ -118,7 +119,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "../records/clock": { useElapsed: () => 0 },
     "../text-language": { languageOf },
     "../stores/audio-voices-store": {
-      useAudioVoicesStore: Object.assign((select: (state: object) => unknown) => select({ voices: saved, loaded: true, error: null }), {
+      useAudioVoicesStore: Object.assign((select: (state: object) => unknown) => select({ voices: saved, loaded, error: null }), {
         getState: () => ({
           refresh: async () => undefined,
           save: async () => {
@@ -266,11 +267,12 @@ test("adding a speaker does not also submit the draft line", async () => {
 
 beforeEach(() => {
   run.startOver();
-  run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
+  run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {}, episode: null });
   requests = [];
   detail = null;
   clips = [];
   saved = [];
+  loaded = true;
   failing = () => null;
   toasts = [];
   went = [];
@@ -604,4 +606,45 @@ test("returning to a stopped reading leaves the History cast behind until Undo",
   toasts.at(-1)?.action?.onClick();
   await view.settle();
   assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
+});
+
+const CAST = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
+const EPISODE = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines: CAST } };
+
+test("a voice swapped before a saved podcast has loaded stays", async () => {
+  for (const waiting of ["clip", "lines", "voices"]) {
+    let arrive!: (clip: object) => void;
+    detail = new Promise<object>((resolve) => (arrive = resolve));
+    loaded = waiting !== "voices";
+    const { view, voices } = await page(SHOW, waiting === "lines" ? { ...EPISODE, settings: { lines: null } } : EPISODE, true);
+    if (waiting === "clip") clips = [];
+    await view.settle();
+    view.find("CastMember")[0].props.onPick(ready[2]);
+    await view.settle();
+    arrive(EPISODE);
+    loaded = true;
+    await view.settle();
+    assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Heart" }, waiting);
+    view.close();
+  }
+});
+
+test("a speaker added to a saved podcast keeps their voice when another joins before them", async () => {
+  const { view, voices, write } = await page(SHOW, EPISODE);
+  await write(`${SHOW}\nTom: Hi.`);
+  assert.equal(voices().Tom, "Adam");
+  await write(`${SHOW.replace("\n", "\nJohn: Hey.\n")}\nTom: Hi.`);
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart", John: "Leo", Tom: "Adam" });
+  view.close();
+});
+
+test("voices shown while a saved podcast loads are not kept for it", async () => {
+  let arrive!: (clip: object) => void;
+  detail = new Promise<object>((resolve) => (arrive = resolve));
+  const { view, voices } = await page(SHOW, { ...EPISODE, settings: { lines: null } });
+  assert.deepEqual(voices(), { "Host 1": "Heart", "Host 2": "Bella" });
+  arrive({ ...EPISODE, settings: { lines: [CAST[0], { speaker: "Host 2", voice: "Gone" }] } });
+  await view.settle();
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart" });
+  view.close();
 });

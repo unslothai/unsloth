@@ -261,6 +261,7 @@ export function StoryStage({
     () => recordedVoices(clip?.settings?.lines, saved, host.ready),
     [clip, saved, host.ready],
   );
+  const restoring = episode !== null && (!clip || clip.settings?.lines === null);
   const revising = !!clip && clip.model === host.model && (!host.clones || voicesKnown);
   const checkCast = clip && host.model && !running && (
     !revising || !recorded.size || everyone.some(({ id, name }) => recorded.get(name) === null && !swaps?.[id])
@@ -324,7 +325,7 @@ export function StoryStage({
   const pick = (one: StoryCharacter, id: string) =>
     useStoryDesk.setState(({ picks: had, episode }) => ({
       picks: { ...had, [one.id]: id },
-      episode: episode && revising ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
+      episode: episode && (!clip || clip.model === host.model) ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
     }));
   const addVoice = async (file: File | undefined) => {
     const one = adding.current;
@@ -399,8 +400,8 @@ export function StoryStage({
   const tight = size.width < 1100;
   useEffect(() => {
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
-    if (!writing && !swaps) keepVoices(cast.voices);
-  }, [cast, kept, writing, host.model, voicesKnown, read, page, swaps]);
+    if (!writing && !restoring) keepVoices(cast.voices);
+  }, [cast, kept, writing, host.model, voicesKnown, read, page, restoring]);
   const ours = run.job?.text === page;
   const now = ours && run.now ? run.now.line : null;
   const failed = useMemo(() => {
