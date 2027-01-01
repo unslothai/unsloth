@@ -24699,6 +24699,18 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
+    # Without these, one chat that fills the context leaves the expert cache small until the next start.
+    _PinOptIn(
+        _KV_LEND_KEEP_ENV,
+        "UNSLOTH_KV_LEND_KEEP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        value = _KV_LEND_KEEP_SETS[1][1],
+        when = _kv_lend_carry_launch,
+        free_mib = _KV_LEND_FREE_MIB_16,
+        sets = _KV_LEND_KEEP_SETS[2:4],
+        markers = (_KV_LEND_KEEP_MARKER,),
+    ),
     # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_CHAIN",

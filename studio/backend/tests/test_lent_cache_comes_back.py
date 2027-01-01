@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Inkling 2 on a 16 GB NVIDIA card: a chat that filled the context gives its graphics memory back."""
+
+from pathlib import Path
+
+import pytest
+
+import core.inference.llama_cpp as lc
+
+FREE16 = (15909,)
+RETURNS = {
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+}
+LENDS = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+SWITCH = "UNSLOTH_KV_LEND_KEEP"
+
+
+def _build(path: Path, keeps = True) -> str:
+    path.mkdir(exist_ok = True)
+    parts = [b"LLAMA_KV_LEND", lc._KV_LEND_FREE_KEEP_MARKER]
+    parts += [b"LLAMA_KV_LEND_KEEP", lc._KV_LEND_KEEP_MARKER] if keeps else []
+    data = b"\x7fELF" + b"\0" * 32 + b"".join(p + b"\0" for p in parts) + b"\0" * 32
+    for name in ("libllama.so", "llama.dll"):
+        (path / name).write_bytes(data)
+    (path / "llama-server").write_bytes(b"\x7fELF" + b"\0" * 64)
+    return str(path / "llama-server")
+
+
+def _env(
+    binary,
+    *,
+    arch = "inkling2",
+    backend = "cuda",
+    free = FREE16,
+    env = None,
+):
+    env = dict(env or {})
+    args = ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "-c", "207360", "--moe-cache-mib", "auto"]
+    lc._pin_opt_in_env(
+        [binary, *args],
+        env,
+        architecture = arch,
+        backend = backend,
+        n_gpus = 1,
+        gpu_free_mib = free,
+    )
+    return {k: v for k, v in env.items() if k in {**RETURNS, **LENDS}}
+
+
+@pytest.fixture(autouse = True)
+def _plain(monkeypatch):
+    for name in ("UNSLOTH_KV_LEND", SWITCH):
+        monkeypatch.delenv(name, raising = False)
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_gets_its_cache_back(tmp_path, arch):
+    assert _env(_build(tmp_path), arch = arch) == {**LENDS, **RETURNS}
+
+
+@pytest.mark.parametrize(
+    "kw", [{"free": (24000,)}, {"free": (12000,)}, {"backend": "rocm"}, {"backend": "vulkan"}]
+)
+def test_launches_that_lend_nothing_stay(tmp_path, kw):
+    assert _env(_build(tmp_path), **kw) == {}
+
+
+def test_older_builds_and_the_switches(tmp_path, monkeypatch):
+    assert _env(_build(tmp_path / "old", keeps = False)) == LENDS
+    binary = _build(tmp_path / "new")
+    monkeypatch.setenv(SWITCH, "off")
+    assert _env(binary) == LENDS
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setenv("UNSLOTH_KV_LEND", "off")
+    assert _env(binary) == {}
+
+
+def test_values_set_by_hand_stay(tmp_path):
+    binary = _build(tmp_path)
+    assert _env(binary, env = {"LLAMA_KV_LEND_KEEP": "0"}) == {**LENDS, "LLAMA_KV_LEND_KEEP": "0"}
+    assert _env(binary, env = {"LLAMA_KV_LEND": "0"}) == {"LLAMA_KV_LEND": "0"}
