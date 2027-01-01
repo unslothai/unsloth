@@ -34,6 +34,7 @@ ALL = (
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_SPEC_TREE_N",
     "LLAMA_SPEC_TREE_N",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_MOE_CACHE_MAP_FIT",
     "LLAMA_DEV_TOPK_NUCLEUS",
@@ -857,8 +858,52 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
         folder = tmp_path / str(i)
         folder.mkdir()
         assert _run(_build(folder, dict(libs)), args, **card) == off
+    # RTX 50, 32 GB, whole model on the card: timed with one and four slots and a build that drafts every row.
+    rtx50 = {
+        **card,
+        "cuda_sm": 120,
+        "cuda_name": "NVIDIA GeForce RTX 5090",
+        "gpu_free_mib": [31261],
+    }
+    alone = args.copy()
+    alone[alone.index("--parallel") + 1] = "1"
+    alone[alone.index("--spec-draft-n-ubatch") + 1] = "64"
+    alone.remove("--kv-unified")
+    want = ([tree], {tree: "32", compact: "1"})
+    assert _run(repaired, alone, **rtx50) == want
+    assert (
+        _run(binary, alone, **rtx50) == off
+    )  # a build whose trees read rows that were not drafted
+    assert _run(repaired, args, **rtx50) == want
+    pictures = ["--mmproj", "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf"]
+    assert _run(repaired, args + pictures, **rtx50) == want
+    assert _run(repaired, alone + pictures, **rtx50) == off  # not timed
+    two = args.copy()
+    two[two.index("--parallel") + 1] = "2"
+    two[two.index("--spec-draft-n-ubatch") + 1] = "64"
+    assert _run(repaired, two, **rtx50) == off
+    for change in (
+        dict(gpu_free_mib = [23851]),
+        dict(gpu_free_mib = None),
+        dict(cuda_sm = 121),
+        dict(cuda_name = "NVIDIA RTX PRO 4500 Blackwell"),
+        dict(n_gpus = 2),
+        dict(weights_on_cpu = True),
+    ):
+        assert _run(repaired, alone, **{**rtx50, **change}) == off
+    for extra in (["--spec-draft-n-max", "10"], ["--fit", "on"], ["--cache-type-k", "q8_0"]):
+        assert _run(repaired, alone + extra, **rtx50) == off
+    typed = [arg.removeprefix("ngram-mod,") for arg in alone]  # a drafter type typed by hand
+    assert "draft-dflash" in typed and _run(repaired, typed, **rtx50) == off
+    with monkeypatch.context() as windows:
+        windows.setattr(lc.sys, "platform", "win32")
+        assert _run(repaired, alone, **rtx50) == off
+    with monkeypatch.context() as wsl:
+        wsl.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(repaired, args, **rtx50) == off
     monkeypatch.setenv("UNSLOTH_MUSE_DFLASH_TREE", "off")
     assert _run(binary, args, **card) == off
+    assert _run(repaired, alone, **rtx50) == off
 
 
 def test_muse_dflash2_gets_mmq_few_multi(tmp_path):
