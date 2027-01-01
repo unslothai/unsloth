@@ -959,11 +959,43 @@ def _gguf_dense_load_saveable(model):
             model._weight_conversions = []
 
 
-def base_changed_since_load(model):
-    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
+_NO_BASE_WEIGHT = re.compile(
+    r"\.lora_|\.modules_to_save\.|\.original_module\.|\.trainable_tokens_|\.token_adapter\.|_unsloth_mtp_head\."
+)
+
+
+def _trained_beside_the_lora(model, merge_writes_layers = False):
+    """Names of base weights that train together with a LoRA; without those the merge of unsloth_zoo writes, if asked."""
+    if not isinstance(model, PeftModel):
+        return []
+    from ._loaded_weights import is_torchao_weight, weights_the_merge_leaves_out
+
+    if merge_writes_layers:
+        try:
+            return weights_the_merge_leaves_out(model)
+        except ImportError:
+            pass
+
+    configs = [model.peft_config.get(a) for a in getattr(model, "active_adapters", None) or ()]
+    biases = {getattr(config, "bias", "none") for config in configs} - {"none", None}
+    return [
+        name
+        for name, param in model.get_base_model().named_parameters()
+        if param.requires_grad
+        and param.is_floating_point()
+        and not is_torchao_weight(param)
+        and not _NO_BASE_WEIGHT.search(f".{name}")
+        and not (biases and name.endswith("bias"))
+    ]
+
+
+def base_changed_since_load(model, merge_writes_layers = True):
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was finetuned."""
     base = model.get_base_model() if isinstance(model, PeftModel) else model
-    return getattr(base, "_unsloth_peft_merged", False) or getattr(
-        base, "_unsloth_full_finetuning", False
+    return (
+        getattr(base, "_unsloth_peft_merged", False)
+        or getattr(base, "_unsloth_full_finetuning", False)
+        or bool(_trained_beside_the_lora(model, merge_writes_layers))
     )
 
 
@@ -5487,7 +5519,11 @@ def _converter_weight_files(folder):
     return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
 
 
-def _gguf_reused_checkpoint_dir(model, state_dict = None):
+def _gguf_reused_checkpoint_dir(
+    model,
+    state_dict = None,
+    compare = True,
+):
     """Folder to convert instead of saving, or None when the model's weights may differ from the loaded ones."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return None
@@ -5533,7 +5569,9 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
             "mixed-precision",
         ) or checkpoint_folder_quant_method(folder) in ("bitsandbytes", "torchao"):
             return None
-        return folder
+        from unsloth._loaded_weights import trained_since_load
+
+        return None if compare and trained_since_load(model, folder) else folder
     except Exception:
         return None
 
@@ -5592,9 +5630,10 @@ def _staged_checkpoint_copy_bytes(
     """Bytes that staging must copy because neither a hard link nor a symlink works; zero when unmeasurable."""
     import tempfile
     try:
-        if not _gguf_reuses_loaded_checkpoint(model, state_dict):
+        source = _gguf_reused_checkpoint_dir(model, state_dict, compare = False)
+        if source is None:
             return 0
-        source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
+        source = os.path.abspath(source)
         from unsloth._loaded_weights import loaded_weights
 
         unused = (loaded_weights(model, source) or ((), None, ()))[2]
@@ -5937,7 +5976,9 @@ def _preflight_gguf_disk(
         except Exception:
             need_sibling = 0
         # The staged copy lands in the `_gguf` sibling, so it is charged to both figures.
-        staged_copy = _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        staged_copy = (
+            0 if needs_merge else _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        )
         need += staged_copy
         need_with_cache += staged_copy
         if need_sibling > 0:
@@ -6745,9 +6786,11 @@ def unsloth_save_pretrained_gguf(
                 # This is the user's own checkpoint, so it must never be reclaimed to free disk.
                 merge_is_disposable = False
             elif (
-                (quantized_format is not None or torchao_weights)
+                (quantized_format is not None or bnb_weights or torchao_weights)
                 and state_dict is None
-                and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
+                and write_base_checkpoint_16bit(
+                    self, tokenizer, save_directory, token = token, local_only = True
+                )
             ):
                 print(
                     "Unsloth: Model is not a PEFT model. Wrote its quantized checkpoint as 16-bit."
@@ -7527,7 +7570,7 @@ def _inkling2_writer_saves(model):
 
     if is_gguf_packed_model(model):
         return False
-    if base_changed_since_load(model):
+    if base_changed_since_load(model, merge_writes_layers = False):
         raise RuntimeError(
             "Unsloth: this Inkling 2 export reads the original checkpoint, but the base changed since it was loaded. "
             "Nothing was written. Call `model.merge_and_unload()`, then `save_pretrained_merged` on what it returns."
