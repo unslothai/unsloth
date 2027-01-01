@@ -9221,29 +9221,31 @@ def _note_idle_hooks(layers):
             layer.__dict__["_unsloth_idle_hooks"] = idle
 
 
+_HOOK_SLOTS = ("forward", "_old_forward", "_hf_hook")
+
+
 def _take_idle_hooks_out(layer):
-    """The compiled call sees the plain forwards; _put_idle_hooks_back restores the hooked ones."""
+    """The compiled call sees modules that were never hooked; _put_idle_hooks_back restores the hooked ones."""
     taken = []
     for module, hook in layer.__dict__.get("_unsloth_idle_hooks", ()):
         slots = module.__dict__
-        hooked, plain = slots.get("forward"), slots.get("_old_forward")
+        plain = slots.get("_old_forward")
         if (
             slots.get("_hf_hook") is not hook
-            or type(hooked) is not functools.partial
+            or type(slots.get("forward")) is not functools.partial
             or plain is None
         ):
             continue
-        taken.append((slots, hooked))
-        if getattr(plain, "__func__", None) is type(module).forward:
-            del slots["forward"]
-        else:
+        # All three go: PEFT layers add the LoRA first only if their base shows no hook, or a whole one.
+        taken.append((slots, {name: slots.pop(name) for name in _HOOK_SLOTS}))
+        if getattr(plain, "__func__", None) is not type(module).forward:
             slots["forward"] = plain
     return taken
 
 
 def _put_idle_hooks_back(taken):
     for slots, hooked in taken:
-        slots["forward"] = hooked
+        slots.update(hooked)
 
 
 def disable_block_compile(model):

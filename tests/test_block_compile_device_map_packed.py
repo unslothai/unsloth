@@ -31,6 +31,9 @@ def _block_env(monkeypatch):
         monkeypatch.delenv(key, raising = False)
 
 
+_COMPILE = torch.compile
+
+
 class _Attention(torch.nn.Module):
     def __init__(self):
         super().__init__()
@@ -170,7 +173,11 @@ def old_dynamo(monkeypatch):
 
 
 def _forwards(layer):
-    return {name: module.__dict__.get("forward") for name, module in layer.named_modules()}
+    slots = ("forward", "_old_forward", "_hf_hook")
+    return {
+        name: tuple(module.__dict__.get(slot) for slot in slots)
+        for name, module in layer.named_modules()
+    }
 
 
 def test_only_hooks_with_nothing_to_move_leave_a_compiled_call(frames, old_dynamo):
@@ -182,11 +189,12 @@ def test_only_hooks_with_nothing_to_move_leave_a_compiled_call(frames, old_dynam
     taken = M._take_idle_hooks_out(layer)
     inside = _forwards(layer)
     M._put_idle_hooks_back(taken)
-    assert {name for name in before if inside[name] is not before[name]} == {
+    assert {name for name in before if inside[name] != before[name]} == {
         "self_attn",
         "self_attn.proj",
     }
-    assert _forwards(layer) == before and all(before.values())
+    assert inside["self_attn"] == inside["self_attn.proj"] == (None, None, None)
+    assert _forwards(layer) == before and all(map(all, before.values()))
     # Another card, a key the layer's hook leaves to them, or a hook that was exchanged later: they stay.
     other.self_attn._hf_hook.execution_device = "cuda:1"
     other.norm._hf_hook.skip_keys = None
@@ -203,3 +211,57 @@ def test_the_hooked_forwards_are_back_after_a_failed_call(frames, old_dynamo):
     with pytest.raises(Exception):
         layer(torch.randn(1, 4, 7))
     assert _forwards(layer) == before
+
+
+@pytest.mark.skipif(
+    tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10),
+    reason = "torch < 2.10 keeps PEFT's order under compile",
+)
+@pytest.mark.parametrize("reentrant", [None, True, False], ids = ["kept", "reentrant", "early_stop"])
+def test_every_lora_of_a_split_model_is_still_added_first(frames, monkeypatch, reentrant):
+    peft = pytest.importorskip("peft")
+    pytest.importorskip("unsloth")
+    from peft.tuners.lora.layer import Linear as LoraLinear
+    from torch.utils.checkpoint import checkpoint
+    from unsloth_zoo.compiler import patch_lora_forwards
+
+    monkeypatch.setattr(LoraLinear, "forward", LoraLinear.forward)
+    patch_lora_forwards({})
+    monkeypatch.setattr(torch, "__version__", "2.13.0")
+    graphs = []
+
+    def backend(graph, _):
+        graphs.append(sum("addmm" in str(node.target) for node in graph.graph.nodes))
+        return graph
+
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: _COMPILE(fn, backend = backend))
+
+    def outputs(split):
+        # No guard tells the two models apart: the second would run the graph of the first.
+        torch._dynamo.reset()
+        graphs.clear()
+        torch.manual_seed(0)
+        model = _split_model("past_key_values") if split else _Model().train()
+        config = peft.LoraConfig(r = 4, target_modules = ["proj"], init_lora_weights = "gaussian")
+        model = peft.get_peft_model(model, config, autocast_adapter_dtype = False)
+        model.to(torch.bfloat16)
+        layers = model.base_model.model.layers
+        for layer in layers:
+            torch.nn.init.normal_(layer.self_attn.proj.lora_B["default"].weight, std = 1e-3)
+        _install(model)
+        before = [_forwards(layer) for layer in layers]
+        x = hidden = torch.randn(2, 16, 8, dtype = torch.bfloat16, requires_grad = True)
+        for layer in layers:
+            hidden = (
+                layer(hidden)
+                if reentrant is None
+                else checkpoint(layer, hidden, use_reentrant = reentrant)
+            )
+        hidden.float().sum().backward()
+        assert [_forwards(layer) for layer in layers] == before
+        # Two per layer: the LoRA term, then the base product onto it.
+        assert set(graphs) == {2}
+        return hidden.detach(), x.grad
+
+    one_card, split = outputs(False), outputs(True)
+    assert all(map(torch.equal, one_card, split))
