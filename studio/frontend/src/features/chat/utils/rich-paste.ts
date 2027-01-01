@@ -15,6 +15,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean; strike?: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
+  before?: string;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
 };
@@ -30,6 +31,7 @@ const BLOCK = new Set([
   "P", "DIV", "SECTION", "ARTICLE", "MAIN", "ASIDE",
   "FIGURE", "FIGCAPTION", "DL", "DT", "DD", "BODY", "HTML", "CAPTION",
 ]);
+const INLINE = new Set(["SPAN", "A", "B", "STRONG", "I", "EM", "U", "S", "DEL", "STRIKE", "INS", "MARK", "SMALL", "FONT", "BDI"]);
 const SCOPE = new Set(["ARTICLE", "ASIDE", "MAIN", "SECTION"]);
 const INDENT = "\u0001";
 const FENCE_OPEN = "\u0002";
@@ -104,16 +106,18 @@ const raisedDigits = (digits: string) =>
   digits.replace(/./g, (c) => "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"["0123456789+-−".indexOf(c)]);
 
 function inlineParts(parts: PasteNode[], ctx: Ctx): string {
-  const values = parts.map((part) => convert(part, ctx));
-  if (!parts.some((part) => part.nodeName.toUpperCase() === "SUP")) return values.join("");
+  const values: string[] = [];
   let before = "";
   for (const [i, part] of parts.entries()) {
-    const value = values[i];
+    const tag = part.nodeName.toUpperCase();
+    const context = ((ctx.before ?? "") + before).slice(-SUPERSCRIPT_BASE_CHARS);
+    const value = convert(part, { ...ctx, before: INLINE.has(tag) ? context : "" });
+    values.push(value);
     if (
-      part.nodeName.toUpperCase() === "SUP" && /^[+−-]?\d+$/.test(value) &&
+      before && tag === "SUP" && /^[+−-]?\d+$/.test(value) &&
       !isNoteReference(attr(part, "class"), attr(part, "role")) &&
       !elements(part).some((child) => child.nodeName.toUpperCase() === "A") &&
-      raiseSuperscript(before, value) !== value
+      raiseSuperscript(context, value) !== value
     ) {
       // Preserve the raised digits themselves: even a chapter note can look like a power.
       values[i] = raisedDigits(value);
