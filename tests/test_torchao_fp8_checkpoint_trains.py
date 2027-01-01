@@ -197,7 +197,6 @@ def test_a_hooked_layer_converted_to_16bit_leaves_the_fp8_forward(no_hardware_ch
 
 @MODES
 def test_a_float16_model_gets_float16_weights(tmp_path, no_hardware_check, fresh_allow_list, mode):
-    """A T4 has no bf16, but torchao saved its FP8 weights to unpack to it."""
     from transformers import Qwen3ForCausalLM
 
     checkpoint = _checkpoint(tmp_path, mode)
@@ -245,7 +244,6 @@ def test_a_shared_float16_weight_stays_one(no_hardware_check, mode):
 
 @MODES
 def test_a_float16_model_saves_what_it_loaded(no_hardware_check, mode):
-    """A GPU with bf16 opens the saved file with every other weight in bf16."""
     import copy
 
     model = _float16_model(mode)

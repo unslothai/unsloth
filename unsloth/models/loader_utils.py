@@ -4518,7 +4518,6 @@ _float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_
 
 
 def _float8_tensor_as(weight, dtype):
-    """The same FP8 codes and scales, unpacked to `dtype`."""
     from ..kernels.utils import Float8Tensor
 
     data = getattr(weight, "data", weight)
@@ -4543,7 +4542,7 @@ def _load_float8_in_its_dtype(module, state_dict, prefix, *_args):
 
 
 def _float8_tensors_in_float16(model):
-    """torchao unpacks to the dtype it saved, bf16: on a GPU without bf16 the rest of the model is in float16."""
+    """Unpack torchao's bf16 FP8 weights to float16 when the rest of the model is float16 and has no bf16."""
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import _is_torchao
 
