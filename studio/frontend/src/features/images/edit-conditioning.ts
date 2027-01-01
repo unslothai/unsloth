@@ -128,9 +128,7 @@ export interface Canvas extends Size {
   portrait: boolean;
 }
 
-/** `from` is the size the page changed by itself, and applies while the form still shows `shown`. */
 export interface SizeChange {
-  /** The build that Reference was last sized for. */
   key: string | null;
   from?: Canvas;
   shown?: Size;
@@ -144,7 +142,6 @@ export function ownCanvas(now: Canvas, change: SizeChange | null | undefined): C
   return from && shown && shown.width === now.width && shown.height === now.height ? from : now;
 }
 
-/** The size for the model and tool now open, always worked out from the size before the page changed it. */
 export function sizeForModel(
   now: Canvas,
   change: SizeChange | null,

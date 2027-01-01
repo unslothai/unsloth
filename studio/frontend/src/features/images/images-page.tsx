@@ -2761,7 +2761,7 @@ export function ImagesPage({
     }),
     [familyNegative],
   );
-  // The page reopens in Create, so it keeps the size from before Reference raised it.
+  // Reopening in Create keeps the size from before Reference raised it.
   const keptParams = useMemo(
     () => ({ ...imagePresetParams, width: ownSize.width, height: ownSize.height }),
     [imagePresetParams, ownSize.width, ownSize.height],
@@ -6250,10 +6250,8 @@ export function ImagesPage({
     external || status?.loaded ? `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}` : null;
   const refit = limitsKey !== null && limitsKey !== fittedLimits;
   if (refit) setFittedLimits(limitsKey);
-  // Every tool shares Width and Height: what Reference or a model's limits changed goes back on leaving them.
   const openModel = external ? `connected:${externalModelId}` : buildKey;
   const resized = sizeForModel({ width, height, aspect, portrait }, sizeChange, {
-    // Reference stays as it is while no model is loaded.
     key: workflow === "reference" ? (openModel ?? sizeChange?.key ?? null) : null,
     refit,
     editOutputResolution: conditioning?.edit_output_resolution,

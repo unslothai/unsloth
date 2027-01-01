@@ -232,7 +232,6 @@ test("a picked model's own size replaces an automatic size, and only its saved s
   assert.deepEqual(pick(true, null), []);
   assert.deepEqual(pick(true, { steps: 2, guidance: 0 }), []);
   assert.deepEqual(pick(true, { steps: 2, guidance: 0, width: 640, height: 448 }), [640, 448]);
-  // The size that the model before asked for does not stay behind.
   const repo = "black-forest-labs/FLUX.2-klein-4B";
   const page = { width: 2048, height: 2048, fromLoad: false };
   assert.deepEqual(pick(false, null, { repo, page }), [1024, 1024]);

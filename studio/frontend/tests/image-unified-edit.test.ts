@@ -227,7 +227,6 @@ test("Reference raises a size below the family's edit resolution once, keeping t
 
 type Open = Parameters<typeof sizeForModel>[2];
 
-/** The form and the page's own pass over it, as each render of the page makes it. */
 function sizes(start: [number, number]) {
   let form = { width: start[0], height: start[1], aspect: "own", portrait: false };
   let change: SizeChange | null = null;
@@ -287,7 +286,6 @@ test("a size picked by hand in Reference is raised by no other model, and Create
   for (const [model, reference] of [[QWEN, true], [TURBO, true], [KLEIN, true], [QWEN, true], [QWEN, false], [QWEN, true]] as const) {
     assert.deepEqual(page.open(model, reference), [768, 768], `${model.name} ${reference}`);
   }
-  // The very size of the raise, picked by hand.
   const same = sizes([1024, 1024]);
   same.open(QWEN, true);
   same.byHand(2048, 2048, true);

@@ -45,7 +45,6 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   kind: MediaGenerationKind;
   defaultParams: Params;
   currentParams: Params;
-  /** What a reopened page gets, when that differs from what the form shows. */
   keptParams?: Params;
   applyParams: (params: Params) => Params;
   normalizeParams?: (params: Params) => unknown;
