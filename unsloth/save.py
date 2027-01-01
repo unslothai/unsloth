@@ -5494,7 +5494,11 @@ def _converter_weight_files(folder):
     return safetensors or {n for n in names if n.startswith("pytorch_model") and n.endswith(".bin")}
 
 
-def _gguf_reused_checkpoint_dir(model, state_dict = None):
+def _gguf_reused_checkpoint_dir(
+    model,
+    state_dict = None,
+    compare = True,
+):
     """Folder to convert instead of saving, or None when the model's weights may differ from the loaded ones."""
     if isinstance(model, (PeftModel, PeftModelForCausalLM)):
         return None
@@ -5542,7 +5546,7 @@ def _gguf_reused_checkpoint_dir(model, state_dict = None):
             return None
         from unsloth._loaded_weights import trained_since_load
 
-        return None if trained_since_load(model, folder) else folder
+        return None if compare and trained_since_load(model, folder) else folder
     except Exception:
         return None
 
@@ -5601,9 +5605,10 @@ def _staged_checkpoint_copy_bytes(
     """Bytes that staging must copy because neither a hard link nor a symlink works; zero when unmeasurable."""
     import tempfile
     try:
-        if not _gguf_reuses_loaded_checkpoint(model, state_dict):
+        source = _gguf_reused_checkpoint_dir(model, state_dict, compare = False)
+        if source is None:
             return 0
-        source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
+        source = os.path.abspath(source)
         from unsloth._loaded_weights import loaded_weights
 
         unused = (loaded_weights(model, source) or ((), None, ()))[2]
@@ -5946,7 +5951,9 @@ def _preflight_gguf_disk(
         except Exception:
             need_sibling = 0
         # The staged copy lands in the `_gguf` sibling, so it is charged to both figures.
-        staged_copy = _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        staged_copy = (
+            0 if needs_merge else _staged_checkpoint_copy_bytes(model, save_directory, state_dict)
+        )
         need += staged_copy
         need_with_cache += staged_copy
         if need_sibling > 0:

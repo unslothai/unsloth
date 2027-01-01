@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import copy
+import json
 import os
 
 import pytest
@@ -105,6 +106,69 @@ def test_a_large_matrix_is_sampled(tmp_path):
     assert not files.trained_since_load(model, str(tmp_path))
     with torch.no_grad():
         model.big.add_(1e-3)
+    assert files.trained_since_load(model, str(tmp_path))
+
+
+def test_experts_are_sampled_and_not_read_whole():
+    expert, experts = (768, 2048), 18432
+    rows = files._rows_to_compare(expert, False, experts)
+    assert 0 < sum(stop - start for start, stop in rows) <= expert[0] // 16
+    assert files._rows_to_compare(expert, False) == [(0, 768)]
+
+
+def test_a_checkpoint_without_the_model_prefix_is_found(tmp_path):
+    model = _loaded(tmp_path)
+    path = tmp_path / "model.safetensors"
+    tensors = {n.removeprefix("model."): w for n, w in load_file(path).items()}
+    save_file(tensors, path, metadata = {"format": "pt"})
+    assert not files.trained_since_load(model, str(tmp_path))
+    with torch.no_grad():
+        model.model.norm.weight.mul_(1.5)
+    assert files.trained_since_load(model, str(tmp_path))
+
+
+def test_shards_that_only_the_index_names_are_read(tmp_path):
+    model = _loaded(tmp_path)
+    shard = "weights-1.safetensors"
+    os.rename(tmp_path / "model.safetensors", tmp_path / shard)
+    index = {"weight_map": dict.fromkeys(load_file(tmp_path / shard), shard)}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
+    assert not files.trained_since_load(model, str(tmp_path))
+    with torch.no_grad():
+        model.model.norm.weight.mul_(1.5)
+    assert files.trained_since_load(model, str(tmp_path))
+
+
+def test_only_the_sampled_rows_are_read_from_disk(tmp_path):
+    save_file({"big": torch.zeros(3000, 1000)}, tmp_path / "model.safetensors")
+    saved = files._SavedWeights(str(tmp_path), ["model.safetensors"])
+    (handle,), read = saved.files, []
+    saved.of["big"].file = type(
+        "File",
+        (),
+        {
+            "seek": handle.seek,
+            "readinto": lambda _, raw: read.append(len(raw)) or handle.readinto(raw),
+        },
+    )()
+    assert not files._differs(torch.zeros(3000, 1000), "big", saved, False, 1)
+    saved.close()
+    assert 0 < sum(read) < 3000 * 1000 * 4 // 5
+
+
+def test_a_bin_checkpoint_and_a_scalar_are_compared(tmp_path):
+    model = torch.nn.Module()
+    model.config = transformers.LlamaConfig(**TEXT)
+    model.gate = torch.nn.Parameter(torch.tensor(0.5))
+    model.weight = torch.nn.Parameter(torch.randn(4, 3))
+    torch.save(dict(model.state_dict()), tmp_path / "pytorch_model.bin")
+    assert not files.trained_since_load(model, str(tmp_path))
+    save_file({n: w.clone() for n, w in model.state_dict().items()}, tmp_path / "model.safetensors")
+    assert not files.trained_since_load(model, str(tmp_path))
+    with torch.no_grad():
+        model.gate.add_(1)
+    assert files.trained_since_load(model, str(tmp_path))
+    os.remove(tmp_path / "model.safetensors")
     assert files.trained_since_load(model, str(tmp_path))
 
 
