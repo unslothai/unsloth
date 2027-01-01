@@ -118,9 +118,10 @@ def test_a_small_model_on_a_large_card_starts_again_as_it_was(free, passes):
     backend._gpu_oom_plan_free_mib = free
     backend._get_gguf_size_bytes = lambda _path: 4096 * 1024**2
     assert _keeps_more(backend, _fixed(65536)) is passes
-    # A plan after it is not let off: it has to keep more.
-    backend._gpu_oom_try = llama_cpp._OomTry(slots = 1)
-    assert not _keeps_more(backend, _fixed(65536))
+    # A plan after it, and the crash of such a plan, are not let off: the restart has to keep more.
+    for wanted in (llama_cpp._OomTry(slots = 1), llama_cpp._OomTry(least_ctx = 32768)):
+        backend._gpu_oom_try = wanted
+        assert not _keeps_more(backend, _fixed(65536))
 
 
 def test_the_drafter_is_sized_by_its_own_micro_batch(tmp_path):

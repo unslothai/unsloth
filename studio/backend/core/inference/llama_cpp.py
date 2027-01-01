@@ -85036,10 +85036,12 @@ class LlamaCppBackend:
         """MiB that ``launch`` leaves free beyond ``crashed``; None if only a comparison of the arguments can tell."""
         fixed = [_fit_is_off(argv, env) for argv, env in (crashed, launch)]
         if all(fixed):
-            left = None if self._gpu_oom_plans_again() else self._whole_model_left_mib(launch)
-            if (left or 0) >= _GPU_OOM_LEFT_ENOUGH_MIB:
-                # A shorter context would not help.
-                return math.inf
+            wanted = getattr(self, "_gpu_oom_try", None) or _OomTry()
+            if not wanted.least_ctx and not self._gpu_oom_plans_again():
+                left = self._whole_model_left_mib(launch)
+                if (left or 0) >= _GPU_OOM_LEFT_ENOUGH_MIB:
+                    # A shorter context would not help.
+                    return math.inf
             if _weights_placement(*crashed) != _weights_placement(*launch):
                 return None
             used = [self._fixed_launch_mib(argv, env) for argv, env in (crashed, launch)]
