@@ -61357,7 +61357,7 @@ class LlamaCppBackend:
                             and use_fit
                             and gpu_memory_mode == "auto"
                             and not tensor_parallel
-                            and not extra_args
+                            and not args_that_plan(extra_args)
                             and not intent.gguf_lora_path
                             and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
                             and self._metal_placement_unset(
@@ -61428,7 +61428,7 @@ class LlamaCppBackend:
                                     )
 
                                     @functools.lru_cache(maxsize = 16)
-                                    def price(c):
+                                    def metal_price(c):
                                         state = self._estimate_kv_cache_bytes(
                                             c,
                                             kv,
@@ -61453,12 +61453,12 @@ class LlamaCppBackend:
                                         n_parallel = n,
                                         total_host_bytes = total * mib or None,
                                     )
-                                    return price, count, per / mib
+                                    return metal_price, count, per / mib
 
                                 def split():
                                     # Probe just below the transition to all weights fitting.
-                                    price, _, _ = layout(n_parallel, False)
-                                    need = lambda c: price(c) * mib - base
+                                    kv_price, _, _ = layout(n_parallel, False)
+                                    need = lambda c: kv_price(c) * mib - base
                                     return self._apple_spilled_moe_ctx(
                                         model_path,
                                         floor = _FIT_MIN_CTX,
