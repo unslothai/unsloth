@@ -567,6 +567,7 @@ from routes import (
     video_router,
     video_openai_router,
     youtube_router,
+    three_d_router,
 )
 import routes.browser as _browser_routes
 from routes.llama import router as llama_router
@@ -2435,6 +2436,7 @@ app.include_router(video_router, prefix = "/api/inference", tags = ["inference"]
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(three_d_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(audio_tools_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 

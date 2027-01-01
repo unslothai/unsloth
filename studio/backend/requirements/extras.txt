@@ -84,3 +84,23 @@ websockets>=15.0.1
 # Claude Agent connection. Always built from its 0.4 MB sdist (SDIST_ONLY_PACKAGES): every wheel
 # bundles a ~150 MB copy of the Claude Code CLI, and Studio only ever runs the user's own `claude`.
 claude-agent-sdk==0.2.178; python_version >= "3.10"
+
+# Image-to-3D (Stable Fast 3D) runtime deps, imported lazily by core/inference/three_d.py.
+# 5.x requires >=3.10; 4.9.0 is the last release accepting 3.9.
+trimesh==5.2.3; python_version >= "3.10"
+trimesh==4.9.0; python_version < "3.10"
+# 0.3.8+ requires >=3.11, 0.3.7 is the last accepting 3.10, 0.2.9 the last accepting 3.9.
+jaxtyping==0.3.11; python_version >= "3.11"
+jaxtyping==0.3.7; python_version == "3.10"
+jaxtyping==0.2.9; python_version < "3.10"
+# 3.3.0 is the last release before the timm>=1.0.30 bump; this file pins timm==1.0.28.
+open_clip_torch==3.3.0
+# 0.3.1+ drops cp39 wheels.
+gpytoolbox==0.3.8; python_version >= "3.10"
+gpytoolbox==0.3.0; python_version < "3.10"
+pynanoinstantmeshes==0.0.3
+# 2.0.70+ requires >=3.11, 2.0.69+ requires >=3.10, 2.0.61 is the last accepting 3.9.
+# The [cpu] extra carries onnxruntime, which rembg imports at module load.
+rembg[cpu]==2.0.90; python_version >= "3.11"
+rembg[cpu]==2.0.69; python_version == "3.10"
+rembg[cpu]==2.0.61; python_version < "3.10"
