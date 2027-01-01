@@ -4969,9 +4969,10 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
-            elif _is_int8(input_dict[key]):
-                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
-                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
+            elif _is_int8(input_dict[key]) or _scaled_in_blocks(input_dict[f"{stem}weight_scale"]):
+                # transformers up to 5.27 joins experts in packed 4 bits or in FP8 with a scale per row. INT8 ones are
+                # dropped and FP8 ones with a scale per block are multiplied as if it was one per row: both stop.
+                plain[key] = _scaled_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -5001,6 +5002,11 @@ def _is_int8(value):
     import torch
     first = value[0] if isinstance(value, (list, tuple)) and value else value
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _scaled_in_blocks(scale):
+    first = scale[0] if isinstance(scale, (list, tuple)) and scale else scale
+    return getattr(first, "ndim", 0) == 2 and first.shape[1] > 1
 
 
 def _with_the_experts_scheme(op, input_dict, args, kwargs):
@@ -5077,9 +5083,7 @@ def _belongs_to_decoded(key, plain, input_dict):
     weight = f"{stem}.weight"
     if not kind.startswith("weight_"):
         return False
-    return f"{stem}.weight_packed" in plain or (
-        weight in plain and _is_int8(input_dict.get(weight))
-    )
+    return f"{stem}.weight_packed" in plain or (weight in plain and f"{weight}_scale" in input_dict)
 
 
 def _first_dtype(value):
@@ -5132,8 +5136,8 @@ def _unpacked_experts(op, input_dict, stem, kwargs):
     return out
 
 
-def _int8_experts(op, input_dict, stem, kwargs):
-    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+def _scaled_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored as INT8 or FP8 codes with scales, in the dtype of the stack they are joined into."""
     from compressed_tensors.compressors import BaseCompressor
     from transformers.integrations.compressed_tensors import get_experts_scheme
 
