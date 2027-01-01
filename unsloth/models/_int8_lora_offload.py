@@ -70,14 +70,14 @@ def more_layers(swapper, layers, wanted, free):
 
 
 def swap_indices(auto_swap_indices, layers, wanted, prefetch_depth, **free):
-    """auto_swap_indices, inside the planner view."""
+    """Run `auto_swap_indices` inside the planner view."""
 
     def plan(less):
         if not less:
             return auto_swap_indices(layers, wanted, prefetch_depth, **free)
         from unsloth_zoo.block_swap import _free_device_bytes
 
-        # A GPU left out is measured by the planner itself, as all are without `free`.
+        # Devices missing from `left` are measured by the planner itself.
         known = free.get("free_bytes") or {device: _free_device_bytes(device) for device in less}
         left = {device: n - less.get(device, 0) for device, n in known.items()}
         return auto_swap_indices(layers, wanted, prefetch_depth, free_bytes = left)
@@ -124,7 +124,7 @@ def _free_pinned_copies():
 
 
 def codes_again(model, codes):
-    """Codes for layers back on the GPU; without memory for them, those layers train in 16 bit."""
+    """Layers left without memory for their codes train in 16 bit."""
     from ..kernels.fp8_lora import detach_fp8_lora_base
     from ..out_of_memory import out_of_memory_errors
     from .float8_training import _frozen_base_lora_forward
@@ -161,7 +161,7 @@ def without_codes(
     picks,
     home = None,
 ):
-    """Layers that go to RAM train in 16 bit, so their codes go first; one that stays gets them back."""
+    """Layers that go to RAM train in 16 bit, so their codes go first."""
     owner = _owner(model)
     bases = owner.__dict__.get("_unsloth_fp8_lora_bases") or ()
     inside = {id(module) for i in picks for module in layers[i].modules()} if bases else ()

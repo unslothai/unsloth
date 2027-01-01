@@ -115,7 +115,6 @@ def test_each_gpu_counts_only_its_own_layers():
                         room[device] += WEIGHT + EXPERTS
             return picks, room
 
-    # GPU 0 needs one layer, GPU 1 none.
     found = offload.more_layers(Swap(), model.layers, CODES, {GPU: 0, other: CODES})
     assert found == ([2], {GPU: CODES + EXPERTS, other: CODES})
 
