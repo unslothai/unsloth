@@ -86,6 +86,11 @@ export const es = {
     lensShrink: "Reducir",
   },
 
+  savedFile: {
+    copy: "Copia guardada en {folder}",
+    named: "{name} guardado en {folder}",
+    many: "{count} archivos guardados en {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir en el navegador de Unsloth",
     openExternal: "Abrir en el navegador externo",
@@ -1150,6 +1155,13 @@ export const es = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes van lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ir rápido.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Descárgalo de la memoria y la próxima imagen volverá a ir rápido.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2717,9 +2729,7 @@ export const es = {
       downloadAllLogs: "Descargar todos los registros (.zip)",
       downloadingAllLogs: "Empaquetando los registros...",
       exportMaskedNote: "Las credenciales se enmascaran en los archivos exportados. Los registros muy grandes conservan solo sus líneas más recientes y algunos pueden quedar fuera por completo; consulta EXPORT_WARNINGS.txt en el archivo.",
-      downloadedTo: "Guardado en {path}",
       downloadedToBrowser: "Descarga iniciada.",
-      showInFolder: "Mostrar en la carpeta",
       openLogsFolder: "Abrir la carpeta de registros",
       openLogsFolderFailed: "No se pudo abrir la carpeta de registros.",
       exportFailed: "No se pudieron descargar los registros.",
@@ -8649,7 +8659,7 @@ export const es = {
       mtpPartialOffload:
         "Con MTP activado, parte de este modelo tendría que ejecutarse en la CPU, donde el estado adicional de MTP cuesta más de lo que se gana con el borrador, así que Automático lo desactivó para esta carga. Deja espacio en la GPU para todas las capas para recuperarlo, o elige MTP en Configuración para forzarlo.",
       drafterNoVram:
-        "Este modelo cabe en la VRAM, pero su drafter {drafter} no, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
+        "En la VRAM no hay espacio para el drafter {drafter} junto a este modelo y su contexto, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
       drafterMoeSpill:
         "Parte de los expertos de este modelo ya se ejecutan desde la RAM del sistema, y la VRAM del drafter {drafter} movería allí aún más, lo que haría la decodificación más lenta que sin él. Automático desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo.",
       runtimeError:

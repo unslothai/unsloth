@@ -86,6 +86,11 @@ export const ptBR = {
     lensShrink: "Reduzir",
   },
 
+  savedFile: {
+    copy: "Cópia salva em {folder}",
+    named: "{name} salvo em {folder}",
+    many: "{count} arquivos salvos em {folder}",
+  },
   linkMenu: {
     openInBrowser: "Abrir no navegador do Unsloth",
     openExternal: "Abrir no navegador externo",
@@ -1149,6 +1154,13 @@ export const ptBR = {
       "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
     reloadDescription:
       "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
+    pictureTitle: "As imagens estão lentas agora",
+    pictureDescription:
+      "Outro programa está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Feche-o e a próxima imagem voltará a ser rápida.",
+    pictureOwnDescription:
+      "Outro modelo do Unsloth está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Descarregue-o e a próxima imagem voltará a ser rápida.",
+    pictureNoRoomDescription:
+      "A parte deste modelo que lê imagens não cabe na placa de vídeo ao lado do modelo: faltam {mib} MiB. O processador lê as imagens.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2713,9 +2725,7 @@ export const ptBR = {
       downloadAllLogs: "Baixar todos os logs (.zip)",
       downloadingAllLogs: "Compactando os logs...",
       exportMaskedNote: "As credenciais são mascaradas nos arquivos exportados. Logs muito grandes mantêm apenas as linhas mais recentes, e alguns podem ficar de fora por completo; veja EXPORT_WARNINGS.txt no arquivo.",
-      downloadedTo: "Salvo em {path}",
       downloadedToBrowser: "Download iniciado.",
-      showInFolder: "Mostrar na pasta",
       openLogsFolder: "Abrir a pasta de logs",
       openLogsFolderFailed: "Não foi possível abrir a pasta de logs.",
       exportFailed: "Não foi possível baixar os logs.",
@@ -8602,7 +8612,7 @@ export const ptBR = {
       mtpPartialOffload:
         "Com o MTP ativado, parte deste modelo teria que rodar na CPU, onde o estado extra do MTP custa mais do que o rascunho recupera, então o Automático o desativou neste carregamento. Libere espaço na GPU para todas as camadas para tê-lo de volta ou escolha MTP em Configurações para forçá-lo.",
       drafterNoVram:
-        "Este modelo cabe na VRAM, mas o drafter {drafter} dele não, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
+        "A VRAM não tem espaço para o drafter {drafter} junto com este modelo e o contexto dele, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
       drafterMoeSpill:
         "Parte dos especialistas deste modelo já roda a partir da RAM do sistema, e a VRAM do drafter {drafter} moveria ainda mais deles para lá, o que deixaria a decodificação mais lenta do que sem ele. O Automático desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo.",
       runtimeError:

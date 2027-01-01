@@ -86,6 +86,11 @@ export const fr = {
     lensShrink: "Réduire",
   },
 
+  savedFile: {
+    copy: "Copie enregistrée dans {folder}",
+    named: "{name} enregistré dans {folder}",
+    many: "{count} fichiers enregistrés dans {folder}",
+  },
   linkMenu: {
     openInBrowser: "Ouvrir dans le navigateur Unsloth",
     openExternal: "Ouvrir dans le navigateur externe",
@@ -1150,6 +1155,13 @@ export const fr = {
       "Un autre modèle d'Unsloth, par exemple le modèle vocal, utilise la mémoire de la carte graphique. Déchargez-le ou exécutez-le sur le processeur, puis rechargez le modèle de chat.",
     reloadDescription:
       "La mémoire de la carte graphique est de nouveau libre, mais une partie du modèle est encore dans la mémoire vive. Rechargez le modèle pour retrouver toute la vitesse.",
+    pictureTitle: "Les images sont lentes en ce moment",
+    pictureDescription:
+      "Un autre programme utilise la mémoire de la carte graphique : il y manque {mib} Mio pour lire les images. Fermez-le et la prochaine image sera de nouveau rapide.",
+    pictureOwnDescription:
+      "Un autre modèle d'Unsloth utilise la mémoire de la carte graphique : il y manque {mib} Mio pour lire les images. Déchargez-le et la prochaine image sera de nouveau rapide.",
+    pictureNoRoomDescription:
+      "La partie de ce modèle qui lit les images ne tient pas sur la carte graphique à côté du modèle : il manque {mib} Mio. C'est le processeur qui lit les images.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2721,9 +2733,7 @@ export const fr = {
       downloadAllLogs: "Télécharger tous les journaux (.zip)",
       downloadingAllLogs: "Préparation de l'archive...",
       exportMaskedNote: "Les identifiants sont masqués dans les fichiers exportés. Les journaux très volumineux ne conservent que leurs lignes les plus récentes, et certains peuvent être omis entièrement ; voir EXPORT_WARNINGS.txt dans l'archive.",
-      downloadedTo: "Enregistré dans {path}",
       downloadedToBrowser: "Téléchargement lancé.",
-      showInFolder: "Afficher dans le dossier",
       openLogsFolder: "Ouvrir le dossier des journaux",
       openLogsFolderFailed: "Le dossier des journaux n'a pas pu être ouvert.",
       exportFailed: "Les journaux n'ont pas pu être téléchargés.",
@@ -8669,7 +8679,7 @@ export const fr = {
       mtpPartialOffload:
         "Avec MTP activé, une partie de ce modèle devrait s'exécuter sur le CPU, où l'état supplémentaire de MTP coûte plus que ce que le brouillon fait gagner. Auto l'a donc désactivé pour ce chargement. Libérez assez de place sur le GPU pour toutes les couches pour le retrouver, ou choisissez MTP dans les Paramètres pour le forcer.",
       drafterNoVram:
-        "Ce modèle tient dans la VRAM, mais pas son drafter {drafter}. Auto a donc conservé votre fenêtre de contexte et désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer, avec un contexte plus petit.",
+        "La VRAM n'a pas de place pour le drafter {drafter} à côté de ce modèle et de son contexte. Auto a donc conservé votre fenêtre de contexte et désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer, avec un contexte plus petit.",
       drafterMoeSpill:
         "Une partie des experts de ce modèle s'exécute déjà depuis la RAM système, et la VRAM du drafter {drafter} en déplacerait davantage, ce qui rendrait le décodage plus lent que sans lui. Auto a désactivé {drafter} pour ce chargement. Choisissez {drafter} dans les Paramètres pour le forcer.",
       runtimeError:

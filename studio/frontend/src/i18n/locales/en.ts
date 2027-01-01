@@ -83,6 +83,11 @@ export const en = {
     lensShrink: "Shrink",
   },
 
+  savedFile: {
+    copy: "Saved a copy to {folder}",
+    named: "Saved {name} to {folder}",
+    many: "Saved {count} files to {folder}",
+  },
   linkMenu: {
     openInBrowser: "Open in Unsloth browser",
     openExternal: "Open in external browser",
@@ -1152,6 +1157,13 @@ export const en = {
       "Another Unsloth model, such as the voice model, is using the graphics card's memory. Unload it or run it on the CPU, then load the chat model again.",
     reloadDescription:
       "The graphics card's memory is free again, but part of the model is still in system RAM. Load the model again to get the full speed back.",
+    pictureTitle: "Pictures are slow now",
+    pictureDescription:
+      "Another program is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Close it and the next picture is fast again.",
+    pictureOwnDescription:
+      "Another Unsloth model is using the graphics card's memory, so {mib} MiB are missing to read pictures there. Unload it and the next picture is fast again.",
+    pictureNoRoomDescription:
+      "The part of this model that reads pictures does not fit on the graphics card beside the model: {mib} MiB are missing. The processor reads them instead.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2716,9 +2728,7 @@ export const en = {
       downloadAllLogs: "Download all logs (.zip)",
       downloadingAllLogs: "Packing logs...",
       exportMaskedNote: "Credentials are masked in the exported files. Very large logs keep only their most recent lines, and some logs may be left out entirely; see EXPORT_WARNINGS.txt in the archive.",
-      downloadedTo: "Saved to {path}",
       downloadedToBrowser: "Download started.",
-      showInFolder: "Show in folder",
       openLogsFolder: "Open logs folder",
       openLogsFolderFailed: "Could not open the logs folder.",
       exportFailed: "Could not download the logs.",
@@ -8625,7 +8635,7 @@ export const en = {
       mtpPartialOffload:
         "With MTP on, part of this model would have to run on the CPU, where MTP's extra state costs more than the drafting wins back, so Auto turned it off for this load. Give the GPU room for every layer to get it back, or choose MTP in Settings to force it.",
       drafterNoVram:
-        "This model fits in VRAM but its {drafter} drafter does not, so Auto kept your context window and turned {drafter} off for this load. Choose {drafter} in Settings to force it, at a smaller context.",
+        "VRAM has no room for the {drafter} drafter beside this model and its context, so Auto kept your context window and turned {drafter} off for this load. Choose {drafter} in Settings to force it, at a smaller context.",
       drafterMoeSpill:
         "Part of this model's experts already run from system RAM, and the {drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned {drafter} off for this load. Choose {drafter} in Settings to force it.",
       runtimeError:

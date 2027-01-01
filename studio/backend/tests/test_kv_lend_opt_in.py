@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -528,14 +530,35 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
     ]
+    flashnext = rows.pop(10)
+    assert flashnext.when is lc._flashnext_lends and flashnext.cuda_sms == {89}
+    assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
+    assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
+    assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
+    rtx5090 = rows.pop(10)
+    assert rtx5090 == dataclasses.replace(
+        flashnext, free_mib = rtx5090.free_mib, cuda_sms = frozenset({120})
+    )
+    nemochonk_16gb = rows.pop()
+    assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
+    assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
+    assert nemochonk_16gb.when is lc._nemochonk_lends_16gb
+    assert nemochonk_16gb.sets == lc._KV_LEND_KEEP_SETS[:-1]
+    assert nemochonk_16gb.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
+    small = rows.pop(11)
+    assert small.when is lc._qwen4_8gb_lends and small.cuda_sms == {89, 120}
     windows, q4_k_m = rows.pop(14), rows.pop(14)
     assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
@@ -557,7 +580,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
     assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
-    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
+    assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "40960"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)
     assert rtx30.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
     when = {
@@ -740,3 +763,108 @@ def test_a_release_without_the_repair_still_gets_it(tmp_path):
         assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
         assert was[PRESERVE] == "0"
         assert new[cell][2] == older[cell][2]
+
+
+def test_a_plan_without_the_expert_cache_is_made_again_with_the_larger_micro_batch():
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            seen.append(getattr(lc._LENT_CONTEXT_PLAN, "no_nemochonk", False))
+            if not seen[-1]:
+                raise lc._LentContextPlan(nemochonk = lc._FORMER_LAUNCH)
+            return "started"
+
+    assert _Backend().load(None) == "started"
+    assert seen == [False, True] and lc._LENT_CONTEXT_PLAN.no_nemochonk is False
+
+
+def test_what_the_smaller_micro_batch_of_nemochonk_must_bring():
+    lent = {"LLAMA_KV_LEND": "20480"}
+    cmd = ["llama-server", "--moe-cache-mib", "auto"]
+    assert lc._nemochonk_launch_pays(cmd, lent)
+    assert not lc._nemochonk_launch_pays(cmd, {})
+    assert not lc._nemochonk_launch_pays([*cmd, "--moe-cache-mib", "3840"], lent)
+
+
+def _planned(
+    former,
+    longer,
+    own_cache_ram = False,
+):
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            was = lc._LENT_CONTEXT_PLAN.no_nemochonk if seen else False
+            ctx, cache = (
+                former if was else longer(getattr(lc._LENT_CONTEXT_PLAN, "nemochonk_ctx", 0))
+            )
+            seen.append(ctx)
+            cmd = [
+                "llama-server",
+                "-c",
+                str(ctx),
+                "--cache-ram",
+                str(cache),
+                "--moe-cache-mib",
+                "auto",
+            ]
+            again = lc._nemochonk_plan_again(
+                cmd, {"LLAMA_KV_LEND": "20480"}, not was, own_cache_ram
+            )
+            if again is not None:
+                raise again
+            return ctx, cache
+
+    return _Backend().load(None), seen
+
+
+def test_the_longer_context_of_one_chat_gives_way_for_saved_chats():
+    def longer(at_full, step = 150):
+        return lambda limit: (
+            limit or 291072,
+            at_full + (291072 - (limit or 291072)) // 31744 * step,
+        )
+
+    assert _planned((37120, 4000), longer(1024)) == ((291072, 1024), [291072])
+    assert _planned((37120, 2287), longer(1010))[0] == (259328, 1160)
+    assert _planned((37120, 1818), longer(424))[0] == (164096, 1024)
+    assert _planned((37120, 1818), longer(423))[0] == (37120, 1818)
+    assert _planned((37120, 700), longer(700))[0] == (291072, 700)
+    assert _planned((37120, 0), longer(0))[0] == (291072, 0)
+    assert _planned((131072, 3000), lambda _limit: (131072, 500))[0] == (131072, 3000)
+    assert _planned((37120, 0), longer(0), own_cache_ram = True) == ((291072, 0), [291072])
+
+
+def test_one_chat_on_a_24gb_card_keeps_its_launch_without_the_short_drafter_head():
+    cmd = ["llama-server", "-c", "441344", "--moe-cache-mib", "auto"]
+    lends = {"LLAMA_KV_LEND": "20480"}
+    head, back = {"LLAMA_MTP_DRAFT_HEAD_NEMOCHONK": "1"}, {"LLAMA_KV_LEND_KEEP": "2"}
+    for parts, stays in (
+        ({}, False),
+        (head, False),
+        (back, False),
+        ({**head, "LLAMA_KV_LEND_KEEP": "0"}, False),
+        ({**head, **back}, True),
+    ):
+        again = lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False, True)
+        assert (again is None) is stays, parts
+        assert lc._nemochonk_plan_again(cmd, {**lends, **parts}, True, False) is None
+    assert again is None

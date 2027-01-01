@@ -2695,7 +2695,7 @@ def _adapt_for_mlx_vlm(
         images = []
         videos = []
         messages = []
-        for msg in item.get("messages", []):
+        for msg in item.get("messages", item.get("conversations", [])):
             content = msg.get("content", "")
             if isinstance(content, list):
                 new_content = []
@@ -3917,6 +3917,16 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            from utils.datasets.chat_media import left_out_media
+            from utils.models import is_vision_model
+
+            problem = None
+            if format_type != "raw":
+                problem = left_out_media(dataset) or left_out_media(
+                    eval_dataset, "evaluation dataset"
+                )
+            if problem and is_vision_model(model_name, hf_token = hf_token):
+                raise ValueError(problem)
             # The MLX loader leaves the template of the Hub file as it is.
             from utils.datasets.chat_templates import with_loader_repairs
 
@@ -4027,6 +4037,14 @@ def _run_mlx_training(
         eval_dataset = prepare_pretokenized_dataset(
             eval_dataset, max_seq_length = None, vocab_size = _mlx_vocab_size(model), mlx = True
         )
+
+    if not is_vlm:
+        from utils.datasets.format_detection import without_columns_read_before_text
+
+        raw = format_type == "raw" or dataset_final_format == "raw_text"
+        masks = not raw and config.get("train_on_completions", False)
+        dataset = without_columns_read_before_text(dataset, masks)
+        eval_dataset = without_columns_read_before_text(eval_dataset, masks)
 
     requested_max_steps = config.get("max_steps", 0) or 0
     num_epochs = config.get("num_epochs", 3)
@@ -4632,6 +4650,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
+    # Studio reports how many rows masking drops, so it needs all of them; large sets would otherwise be tokenized while training.
+    os.environ.setdefault("UNSLOTH_PREPARE_ALL_ROWS", "1")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)
     _apply_block_cuda_graphs(config)
@@ -4646,6 +4666,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     guard_hub_data_files()
     guard_dataset_media()
     allow_dataset_repos(config.get("hf_dataset"))
+
+    from utils.datasets.remote_images import drop_refused_opt_in
+
+    drop_refused_opt_in()
 
     if not config.get("allow_ambient", True):
         from hub.utils.hf_tokens import apply_token_to_child_env, hf_token_arg, is_anonymous

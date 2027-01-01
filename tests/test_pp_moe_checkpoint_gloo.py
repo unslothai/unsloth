@@ -444,7 +444,8 @@ def test_what_no_run_covers_stays_refused():
         {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
         {"family": "glm4_moe"},
-        {"mode": "full"},
+        {"mode": "full", "pp": 4},
+        {"mode": "full", "family": "mixtral"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
     ):
@@ -663,23 +664,24 @@ def _begin(
 
 
 @pytest.mark.parametrize(
-    "kind,layout,least",
+    "kind,layout,saved",
     [
-        ("dpo", {}, 150),
-        ("kto", {}, 150),
-        ("orpo", {}, 150),
-        ("grpo", {}, 500),
-        ("other_rl", {}, 500),
-        ("sft", {"pp": 4}, 150),
-        ("sft", {"dp": 2}, 150),
-        ("sft", {"family": "gemma4", "dp": 2, "fsdp2": True}, 150),
-        ("sft", {"family": "gemma4", "tp": 2}, 150),
-        ("sft", {"dp": 2, "ep": 2}, 150),
-        ("grpo", {"family": "gemma4", "tp": 2}, 500),
-        ("grpo", {"dp": 2, "ep": 2}, 500),
+        ("dpo", {}, 10000),
+        ("kto", {}, 10000),
+        ("orpo", {}, 10000),
+        ("grpo", {}, 15000),
+        ("other_rl", {}, 15000),
+        ("sft", {"pp": 4}, 5000),
+        ("sft", {"dp": 2}, 5000),
+        ("sft", {"family": "gemma4", "dp": 2, "fsdp2": True}, 5000),
+        ("sft", {"family": "gemma4", "tp": 2}, 5000),
+        ("sft", {"dp": 2, "ep": 2}, 5000),
+        ("grpo", {"family": "gemma4", "tp": 2}, 15000),
+        ("grpo", {"dp": 2, "ep": 2}, 15000),
     ],
 )
-def test_only_runs_with_enough_steps_ahead_compile(kind, layout, least, monkeypatch, capsys):
+def test_only_runs_with_enough_steps_ahead_compile(kind, layout, saved, monkeypatch, capsys):
+    least = saved // 2  # the model has two layers
     # (max_steps, steps of the checkpoint it resumes from, compiles)
     for steps, done, compiles in (
         (60, 0, False),
@@ -698,6 +700,13 @@ def test_only_runs_with_enough_steps_ahead_compile(kind, layout, least, monkeypa
     assert not _begin(monkeypatch, trainer, model, 10**6, others = 0), "another rank stays eager"
 
 
+def test_models_with_more_layers_compile_from_fewer_steps():
+    from unsloth.parallel_capabilities import compile_from_steps
+    table = {"sft": (1250, 417, 105), "dpo": (2500, 834, 209), "grpo": (3750, 1250, 313)}
+    for kind, steps in table.items():
+        assert tuple(compile_from_steps(kind, layers) for layers in (4, 12, 48)) == steps, kind
+
+
 def test_the_switches_and_padded_sft_do_not_count_steps(monkeypatch):
     for kind in ("sft", "dpo", "grpo"):
         trainer, model = _settled(monkeypatch, kind, "1")
@@ -711,7 +720,7 @@ def test_the_switches_and_padded_sft_do_not_count_steps(monkeypatch):
 def test_a_later_run_decides_for_itself(monkeypatch):
     trainer, model = _settled(monkeypatch, "dpo")
     assert not _begin(monkeypatch, trainer, model, 60)
-    assert _begin(monkeypatch, trainer, model, 150)
+    assert _begin(monkeypatch, trainer, model, 5000)
     assert _begin(monkeypatch, trainer, model, 60), "compiled already: nothing left to pay"
 
 

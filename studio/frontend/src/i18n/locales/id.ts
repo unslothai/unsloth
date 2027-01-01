@@ -85,6 +85,11 @@ export const id = {
     lensMagnify: "Perbesar",
     lensShrink: "Perkecil",
   },
+  savedFile: {
+    copy: "Salinan disimpan ke {folder}",
+    named: "{name} disimpan ke {folder}",
+    many: "{count} file disimpan ke {folder}",
+  },
   linkMenu: {
     openInBrowser: "Buka di browser Unsloth",
     openExternal: "Buka di browser eksternal",
@@ -1245,6 +1250,13 @@ export const id = {
       "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
     reloadDescription:
       "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
+    pictureTitle: "Gambar sedang lambat",
+    pictureDescription:
+      "Program lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Tutup program itu dan gambar berikutnya akan cepat lagi.",
+    pictureOwnDescription:
+      "Model Unsloth lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Keluarkan model itu dari memori dan gambar berikutnya akan cepat lagi.",
+    pictureNoRoomDescription:
+      "Bagian model ini yang membaca gambar tidak muat di kartu grafis di samping modelnya: kurang {mib} MiB. Prosesor yang membacanya.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -2876,9 +2888,7 @@ export const id = {
       downloadingAllLogs: "Mengemas log...",
       exportMaskedNote:
         "Kredensial disamarkan di file yang diekspor. Log yang sangat besar hanya menyimpan baris terbarunya, dan beberapa log mungkin tidak disertakan sama sekali; lihat EXPORT_WARNINGS.txt di arsip.",
-      downloadedTo: "Disimpan ke {path}",
       downloadedToBrowser: "Unduhan dimulai.",
-      showInFolder: "Tampilkan di folder",
       openLogsFolder: "Buka folder log",
       openLogsFolderFailed: "Tidak dapat membuka folder log.",
       exportFailed: "Tidak dapat mengunduh log.",
@@ -8965,7 +8975,7 @@ export const id = {
       mtpPartialOffload:
         "Dengan MTP aktif, sebagian model ini harus berjalan di CPU, dan di sana state tambahan MTP lebih membebani daripada keuntungan yang didapat dari drafting, sehingga Otomatis menonaktifkannya untuk pemuatan ini. Sediakan ruang di GPU untuk semua lapisan agar MTP aktif kembali, atau pilih MTP di Pengaturan untuk memaksanya.",
       drafterNoVram:
-        "Model ini muat di VRAM, tetapi drafter {drafter}-nya tidak, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
+        "VRAM tidak punya ruang untuk drafter {drafter} di samping model ini dan konteksnya, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
       drafterMoeSpill:
         "Sebagian expert model ini sudah berjalan dari RAM sistem, dan VRAM untuk drafter {drafter} akan memindahkan lebih banyak expert ke sana, sehingga decoding menjadi lebih lambat daripada tanpa drafter. Otomatis menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya.",
       runtimeError:
