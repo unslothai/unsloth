@@ -8555,6 +8555,10 @@ class _LentContextPlan(Exception):
 _METAL_CONTEXT_PLAN = threading.local()
 
 
+class _LongMetalContextFailed(Exception):
+    """The first start above 65,536 tokens failed: plan today's launch before any retry takes the drafter or pictures."""
+
+
 def _plan_again_without_metal_context(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -8572,7 +8576,7 @@ def _plan_again_without_metal_context(load: Callable):
             )
 
         with self._serial_load_lock:
-            plans.used = plans.off = False
+            plans.used = plans.off = plans.long = False
             try:
                 try:
                     loaded = load(self, intent, load_cancel_event = load_cancel_event)
@@ -8580,14 +8584,18 @@ def _plan_again_without_metal_context(load: Callable):
                         return loaded
                 except (_AsAutoPlan, _AsAutoFacts, _AssumedLimitPlan):
                     raise
+                except _LongMetalContextFailed:
+                    if not _again():
+                        return False
                 except Exception as exc:
                     if not _again():
                         raise
                     logger.info("The longer Metal context did not start: %s", exc)
-                plans.used, plans.off = False, True
+                plans.used = plans.long = False
+                plans.off = True
                 return load(self, intent, load_cancel_event = load_cancel_event)
             finally:
-                plans.used = plans.off = False
+                plans.used = plans.off = plans.long = False
 
     return wrapped
 
@@ -9916,6 +9924,44 @@ def _metal_short_context(
 def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
     if qwen4_measured and _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off":
         return _QWEN4_KV_STEP_AUTO_TARGET_CTX
+    return _APPLE_AUTO_CTX
+
+
+_METAL_LONG_CTX = os.environ.get("UNSLOTH_METAL_LONG_CTX") != "0"
+
+# (architecture, layers, drafter): GiB for 131,072 and 262,144 (0: never), MiB per further 65,536, unpriced work MiB. Filled on an M5 Max.
+_APPLE_LONG_CTX = {
+    ("gemma4", 30, "mtp"): (48, 64, 3712, 3072),
+    ("nemochonk", 40, "none"): (64, 64, 896, 0),
+}
+
+
+def _apple_long_ctx(
+    profile: tuple,
+    ceiling: int,
+    price: Callable[[int], float],
+    *,
+    total: int,
+    available: int,
+    budget: int,
+    host: float,
+    pressure: Optional[int],
+) -> int:
+    first, four, step, unpriced = _APPLE_LONG_CTX.get(profile, (0, 0, 0, 0))
+    # Pressure above 1 means macOS is short of memory now; used swap does not, as macOS keeps old pages there for days.
+    if not first or total < first * 1024 or pressure != 1 or min(available, budget) <= 0:
+        return _APPLE_AUTO_CTX
+    base = price(_APPLE_AUTO_CTX)
+    for scale in (4, 2):
+        ctx = scale * _APPLE_AUTO_CTX
+        if ctx > ceiling or (scale == 4 and not 0 < four * 1024 <= total):
+            continue
+        growth = price(ctx) - base
+        if base <= 0 or growth <= 0:
+            continue
+        peak = base + unpriced + max(growth, step * (scale - 1)) + 2048
+        if peak <= 0.85 * budget and peak + host <= available - max(8192, 0.2 * total):
+            return ctx
     return _APPLE_AUTO_CTX
 
 
@@ -61988,6 +62034,140 @@ class LlamaCppBackend:
                             ):
                                 max_available_ctx = _vram_fit_ctx
                                 effective_ctx = min(effective_ctx, _vram_fit_ctx)
+                        if (
+                            _METAL_LONG_CTX
+                            and not getattr(_METAL_CONTEXT_PLAN, "off", False)
+                            and effective_ctx == _APPLE_AUTO_CTX
+                            and _score_table_plan is None
+                            and not explicit_ctx
+                            and intent.n_ctx == 0
+                            and ctx_override is None
+                            and not args_that_plan(extra_args)
+                            and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                            and not intent.gguf_lora_path
+                            and _vram_fit_ctx
+                            and _apple_measured_ceiling
+                            and _apple_wired
+                            and use_fit
+                            and gpu_memory_mode == "auto"
+                            and not _arch_gate_forced_cpu
+                            and not _placement_unpriced
+                            and self._metal_placement_unset(
+                                extra_args, os.environ, layers_fixed = _caller_owns_budget
+                            )
+                            and n_parallel == intent.n_parallel == 4
+                            and intent.n_parallel_from_default
+                            and planned_kv_unified
+                            and planned_flash_attn
+                            and not swa_full
+                            and not _user_named_batch
+                            and intent.n_batch is None
+                            and intent.n_ubatch is None
+                            and (_effective_ubatch or self._DEFAULT_N_UBATCH) <= 1120
+                            and not load_mode
+                            and cache_ram is None
+                            and not _extra_args_set_any_flag(extra_args, _CACHE_RAM_FLAGS)
+                            and _auto_ckpt_count()
+                            and not cache_type_kv
+                            and not intent.spec_draft_cache_type
+                            and not intent.spec_draft_n_max
+                            and intent.speculative_type in (None, "auto")
+                            and _spec_canon_requested == "auto"
+                            and not _flat_mtp_reserve
+                            and not _draft_share_unknown
+                            and not _spec_dropped_no_vram
+                            and not _spec_dropped_moe_spill
+                        ):
+                            try:
+                                _long_draft = "none"
+                                if _mtp_will_engage or _mtp_reserves_gpu:
+                                    _long_draft = "mtp" if _engaged_is_mtp else _mtp_effective
+                                    if not _mtp_reserves_gpu or _mtp_bytes(effective_ctx) <= 0:
+                                        _long_draft = None
+                                _long_profile = (self._architecture, self._n_layers, _long_draft)
+                                if _long_profile in _APPLE_LONG_CTX:
+                                    import psutil
+                                    from utils.hardware.hardware import (
+                                        _metal_recommended_working_set_bytes,
+                                    )
+
+                                    _mib = 1024**2
+                                    _long_vm = psutil.virtual_memory()
+                                    _long_avail = (
+                                        min(
+                                            _long_vm.available // _mib,
+                                            self._host_ram_budget_mib() or 0,
+                                        )
+                                        - _metal_media_unallocated_mib
+                                        - math.ceil(_apple_idle_models_bytes() / _mib)
+                                    )
+                                    _long_point = self._ctx_checkpoint_bytes(
+                                        cache_type_kv,
+                                        swa_full = swa_full,
+                                        flash_attn = planned_flash_attn,
+                                    )
+                                    _long_saved = (
+                                        _long_point
+                                        * n_parallel
+                                        * effective_ctx_checkpoints_for_caps(
+                                            server_caps,
+                                            extra_args,
+                                            ctx_checkpoints,
+                                            per_checkpoint_bytes = _long_point,
+                                            n_parallel = n_parallel,
+                                            total_host_bytes = (self._host_memory_capacity_mib() or 0)
+                                            * _mib
+                                            or None,
+                                        )
+                                    )
+                                    _long_budget = min(
+                                        _apple_resident_budget_mib,
+                                        _apple_wired_left_mib(_apple_wired_headroom_bytes() or 0),
+                                        int(
+                                            _APPLE_UNIFIED_MEMORY_FRACTION
+                                            * min(
+                                                _metal_recommended_working_set_bytes() // _mib,
+                                                _long_avail,
+                                            )
+                                        ),
+                                    )
+                                    effective_ctx = (
+                                        _apple_long_ctx(
+                                            _long_profile,
+                                            min(
+                                                _vram_fit_ctx,
+                                                max_available_ctx,
+                                                native_ctx_for_cap,
+                                                _pooled_auto_cap or max_available_ctx,
+                                                _as_auto_cap or max_available_ctx,
+                                            ),
+                                            lambda c: _apple_footprint_mib(c, _fit_ctx_checkpoints),
+                                            total = _long_vm.total // _mib,
+                                            available = _long_avail,
+                                            budget = _long_budget,
+                                            host = (
+                                                _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                                + _LLAMA_SERVER_HOST_MIB
+                                                + (_apple_host_embd + _long_saved) / _mib
+                                            ),
+                                            pressure = _apple_sysctl(
+                                                "kern.memorystatus_vm_pressure_level"
+                                            ),
+                                        )
+                                        if _long_saved > 0
+                                        else effective_ctx
+                                    )
+                                    if effective_ctx > _APPLE_AUTO_CTX:
+                                        _METAL_CONTEXT_PLAN.used = _METAL_CONTEXT_PLAN.long = True
+                                        logger.info(
+                                            "Auto context: %d tokens for all chats together, %d MiB of memory are free",
+                                            effective_ctx,
+                                            _long_avail,
+                                        )
+                            except Exception:
+                                logger.debug(
+                                    "Free memory not read, the Auto context stays", exc_info = True
+                                )
                         _metal_full_offload_pinned = bool(
                             _apple_measured_ceiling is not None
                             and (
@@ -74649,6 +74829,15 @@ class LlamaCppBackend:
                             return True
                         if getattr(self, "_health_wait_cancelled", False):
                             return False
+                        if getattr(_METAL_CONTEXT_PLAN, "long", False) and not _load_cancelled():
+                            logger.warning(
+                                "llama-server did not start with %d tokens of context; starting it with %d. Log: %s",
+                                effective_ctx,
+                                _APPLE_AUTO_CTX,
+                                self._llama_log_path,
+                            )
+                            self._kill_process()
+                            raise _LongMetalContextFailed
                         # Only a start right after the switch proves that it was the cure.
                         _did_lookup_retry = False
                         if _grow_plain:
