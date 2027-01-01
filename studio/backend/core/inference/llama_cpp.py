@@ -62361,7 +62361,6 @@ class LlamaCppBackend:
                                         ),
                                         layout = layout,
                                         split = split if _METAL_CONTEXT_SPLIT else None,
-                                        # Settings made by hand keep the launch they had.
                                         points = _METAL_LONG_REPLY_POINTS
                                         if intent.n_parallel_from_default
                                         and intent.speculative_type in (None, "auto")

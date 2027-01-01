@@ -202,7 +202,6 @@ def test_selection_order_and_reserves():
     assert choose(budget = 10).ctx == 8192
 
 
-# Gemma 4 12B: MiB at 32,768 tokens per chat count and K/V type; a snapshot of one chat takes 320 (Q8: 170).
 def _gemma_12b(n, q):
     need = {1: (8927, 8349), 2: (9320, 8593), 4: (10108, 9080)}[n][q]
     return (lambda c: need - (32768 - c) * (0.02 if q else 0.04)), 2, 170 if q else 320
