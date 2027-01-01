@@ -17651,7 +17651,8 @@ def _ct_name_layers_once(model, config, moved):
                     skipped = [t[3:] for t in owned]
                 else:
                     skipped = [re.escape(name) + "$" for name in sorted(taken)]
-                scheme.targets[index] = f"re:(?!{'|'.join(skipped)}){target[3:]}"
+                # The group: in `a|b` the lookahead would belong to `a` alone.
+                scheme.targets[index] = f"re:(?!{'|'.join(skipped)})(?:{target[3:]})"
 
 
 def _ct_ignored_under_another_name(model, config):

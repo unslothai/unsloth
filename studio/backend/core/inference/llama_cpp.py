@@ -22561,12 +22561,10 @@ def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 _INKLING2_16GB_LEND_CELLS = 2 * _KV_LEND_CELLS
 
 
-def _inkling2_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """The launch that was timed: UD-Q3_K_XL with the DSpark drafter, two chats and 8-bit K/V. Linux keeps
-    1,536 MiB less free there, which was not measured with lent memory."""
+def _inkling2_16gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launch that was timed: UD-Q3_K_XL with the DSpark drafter, two chats and 8-bit K/V."""
     return (
         _is_measured_file(last_flag_text(cmd, ("-m", "--model")), "inkling-2-mini-ud-q3_k_xl")
-        and _x86_64_windows()
         and _argv_moe_cache_auto(cmd)
         and _kv_lend_keep_pinned_launch(cmd, env)
         and int(
@@ -22583,6 +22581,22 @@ def _inkling2_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
         and _extra_args_spec_draft_n_max(cmd) == 2
         and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
+    )
+
+
+def _inkling2_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _x86_64_windows() and _inkling2_16gb_launch(cmd, env)
+
+
+def _inkling2_16gb_linux_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Linux keeps 1,536 MiB less free than Windows: never without the larger reserve that belongs to it."""
+    return (
+        _x86_64_linux()
+        and not _is_wsl()
+        and _moe_switch(_MEASURED_RESERVE_SWITCH) != "off"
+        and 131072 < _int_or_zero(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))) <= 163840
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "640"
+        and _inkling2_16gb_launch(cmd, env)
     )
 
 
@@ -24018,8 +24032,10 @@ def _qwen4_long_chats_argv(
     return out
 
 
-# An RTX 5080 beside a desktop fell to 211 MiB free with 640, and to 237 with a context of only 40,960 tokens.
+# An RTX 5080 beside a desktop fell to 218 MiB free with 640 while it read long prompts; 736 left 314.
 _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB = 736
+# With lent chat memory, which a full chat takes back: 790 left 294 MiB, 234 in short dips.
+_INKLING2_16GB_LENT_FIT_TARGET_MIB = 790
 # RTX 30, 40 and 50 start this launch alike; only the RTX 5080 was measured.
 _INKLING2_16GB_DESKTOP_SMS = frozenset({86, 89, 120})
 
@@ -24030,6 +24046,7 @@ def _inkling2_16gb_desktop_argv(
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
     sm: Callable[[], Optional[int]],
+    lent: bool = False,
 ) -> Optional[list[str]]:
     """Inkling 2 Mini UD-Q3_K_XL with its DSpark drafter on a 16 GB card beside a desktop.
 
@@ -24047,6 +24064,7 @@ def _inkling2_16gb_desktop_argv(
         or _accumulated_spec_types(cmd, env) != {"draft-dspark"}
         or _last_flag_value(cmd, frozenset(flags)) != "640"
         or _lends_kv(env)
+        and not lent
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
         or sm() not in _INKLING2_16GB_DESKTOP_SMS  # last: runs nvidia-smi
@@ -24054,7 +24072,9 @@ def _inkling2_16gb_desktop_argv(
         return None
     out = list(cmd)
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
-        _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB
+        _INKLING2_16GB_LENT_FIT_TARGET_MIB
+        if _lends_kv(env)
+        else _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB
     )
     return out
 
@@ -26022,6 +26042,25 @@ _PIN_OPT_INS = (
         ),
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
         cuda_sms = frozenset({120}),  # RTX 40 was not measured under Windows
+    ),
+    # Linux, RTX 5080 beside a desktop: writing 1.1x to 1.2x, prompts 1.06x to 1.48x with the larger reserve.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_16gb_linux_lends,
+        value = str(_INKLING2_16GB_LEND_CELLS),
+        free_mib = _FREE_MIB_16_HELD,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (
+            *(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
+            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_CELLS)),
+        ),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+        cuda_sms = frozenset({120}),
+        measured_card_only = True,
+        min_link_gbps = _PCIE_4_X8_GBPS,
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
@@ -31459,6 +31498,7 @@ class LlamaCppBackend:
         self._inkling2_12gb_is_auto: bool = False
         self._inkling2_16gb_is_auto: bool = False
         self._inkling2_12gb_lent: bool = False
+        self._inkling2_16gb_linux_lent: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         # Memory the plan leaves unused: (GPU, RAM behind a GPU that shares it); None when the plan spills experts.
@@ -55590,7 +55630,11 @@ class LlamaCppBackend:
                 and 15 * 1024 < _total[0] <= 17 * 1024
                 and "Laptop" not in (_pin_cuda_name() or "Laptop")
             ):
-                rows = tuple(r for r in rows if r.when is not _inkling2_16gb_lends)
+                rows = tuple(
+                    r
+                    for r in rows
+                    if r.when not in (_inkling2_16gb_lends, _inkling2_16gb_linux_lends)
+                )
         if _arch in _INKLING2_ARCHS and getattr(self, "_kv_type_picked", False):
             # A picked f16 is not in the command.
             autos_f16 = (
@@ -55847,10 +55891,12 @@ class LlamaCppBackend:
             table_in_ram = functools.partial(self._lookup_table_in_ram, cmd, env),
             cuda_name = _pin_cuda_name,
         )
-        if "LLAMA_KV_LEND" in _set and any(
-            r.when in (_inkling2_12gb_lends, _inkling2_16gb_lends) for r in rows
-        ):
-            self._inkling2_12gb_lent = _arch in _INKLING2_ARCHS
+        if "LLAMA_KV_LEND" in _set and _arch in _INKLING2_ARCHS:
+            _whens = {r.when for r in rows}
+            if _whens & {_inkling2_12gb_lends, _inkling2_16gb_lends, _inkling2_16gb_linux_lends}:
+                self._inkling2_12gb_lent = True
+            if _inkling2_16gb_linux_lends in _whens:
+                self._inkling2_16gb_linux_lent = True
         if (
             getattr(self, "_nemochonk_rocm_cache", False)
             and _arch in _NEMOCHONK_ARCHS
@@ -56344,7 +56390,9 @@ class LlamaCppBackend:
                 sm = functools.partial(self._single_cuda_gpu_sm, cards[0])
                 raised = _prompt_free_floor_argv(
                     cmd, env, arch, free_mib, sm = sm
-                ) or _inkling2_16gb_desktop_argv(cmd, env, arch, free_mib, sm)
+                ) or _inkling2_16gb_desktop_argv(
+                    cmd, env, arch, free_mib, sm, getattr(self, "_inkling2_16gb_linux_lent", False)
+                )
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
             if not self._typed_fit_target_stays(raised or cmd, env):
                 if not _card24_reserve_mib(
@@ -58097,7 +58145,7 @@ class LlamaCppBackend:
                 and _moe_switch("UNSLOTH_MOE_PROMPT_JOIN") != "on"
                 and launch_set_by_hand(intent, os.environ, beside = ("UNSLOTH_MOE_PROMPT_JOIN",))
             )
-            self._inkling2_12gb_lent = False
+            self._inkling2_12gb_lent = self._inkling2_16gb_linux_lent = False
             self._inkling2_12gb_is_auto, self._inkling2_16gb_is_auto = (
                 not (
                     launch_set_by_hand(intent, os.environ, own = own)

@@ -2303,8 +2303,12 @@ def _codes_in_place_of_the_master(weight) -> Int8LoRABaseState:
         raise
 
 
-def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABaseState:
-    """Quantize the frozen nn.Linear `module` once and route its GEMMs through the rotated int8 kernels."""
+def attach_int8_lora_base(
+    module,
+    offload: Optional[bool] = None,
+    device = None,
+) -> Int8LoRABaseState:
+    """`device`: a weight that is in host RAM stays there, and only its codes go to that GPU."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")
@@ -2317,7 +2321,7 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         try:
             state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
             if state is None:
-                state = Int8LoRABaseState(module.weight)
+                state = Int8LoRABaseState(module.weight, device)
         except out_of_memory_errors():
             if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
                 raise

@@ -2,8 +2,47 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import contextlib
+import functools
 
 import torch
+
+
+class LayersLeftInRam(RuntimeError):
+    """Layers whose weights the GPU could not take back: the model cannot run."""
+
+
+def _no_room_for(n):
+    return LayersLeftInRam(
+        f"Unsloth: the GPU has no room to take {n} layers back from host RAM. Lower "
+        "per_device_train_batch_size or max_seq_length, or offload more layers."
+    )
+
+
+def _tensors_of(weight):
+    flatten = getattr(weight, "__tensor_flatten__", None)
+    return [getattr(weight, name) for name in flatten()[0]] if flatten is not None else [weight]
+
+
+def grow_swap(swapper, layers, picks):
+    before = {
+        i: [(t, t.device.type) for p in layers[i].parameters() for t in _tensors_of(p) if t.numel()]
+        for i in picks
+    }
+    try:
+        return swapper.extend(layers, picks)
+    except Exception as error:
+        served = set(swapper.indices)
+        lost = [
+            i
+            for i, tensors in before.items()
+            if i not in served
+            and any(
+                not t.numel() or (was != "cpu" and t.device.type == "cpu") for t, was in tensors
+            )
+        ]
+        if lost:
+            raise _no_room_for(len(lost)) from error
+        raise
 
 
 def _codes_on_gpu(module):
@@ -154,6 +193,32 @@ def codes_again(model, codes):
         )
 
 
+def _on_the_gpu_again(model, code, in_ram):
+    from ..out_of_memory import out_of_memory_errors
+
+    module = code[1]
+    device = in_ram.get(id(module))
+    # The swap leaves an empty tensor on the GPU in place of a weight it took.
+    if device is not None and module.weight.device != device:
+        try:
+            _move(module.weight, device)
+        except out_of_memory_errors():
+            return _codes_from_ram(model, code, device)
+    if module.weight.numel():
+        codes_again(model, [code])
+    return True
+
+
+def _codes_from_ram(model, code, device):
+    from ..kernels import int8_lora
+
+    index, module, attach, _ = code
+    torch.cuda.empty_cache()
+    if attach is int8_lora.attach_int8_lora_base and not _turned_off(_owner(model)):
+        codes_again(model, [(index, module, functools.partial(attach, device = device), True)])
+    return "_unsloth_fp8_lora" in module.__dict__
+
+
 @contextlib.contextmanager
 def without_codes(
     model,
@@ -191,13 +256,12 @@ def without_codes(
             m for m in bases if "_unsloth_fp8_lora" in m.__dict__
         )
         # One by one: the GPU has room for their codes, not for all their 16-bit weights.
+        full = []
         for code in codes:
-            module = code[1]
-            device = in_ram.get(id(module))
-            # The swap leaves an empty tensor on the GPU in place of a weight it took.
-            if device is not None and module.weight.device != device:
-                _move(module.weight, device)
-            if module.weight.numel():
-                codes_again(model, [code])
+            if not _on_the_gpu_again(model, code, in_ram):
+                full.append(code)
+        full = [code for code in full if not _on_the_gpu_again(model, code, in_ram)]
         if in_ram:
             _free_pinned_copies()
+        if full:
+            raise _no_room_for(len(full))
