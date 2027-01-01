@@ -127,11 +127,12 @@ def _start(script, args, env, folder, log):
         ("gemma4", True),
         ("gpt_oss", False),
         ("qwen3_vl", False),
+        ("qwen3_5", False),
     ],
 )
 def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
-    if family == "gemma4":
-        pytest.importorskip("transformers.models.gemma4")
+    if family in ("gemma4", "qwen3_5"):
+        pytest.importorskip(f"transformers.models.{family}")
     path = str(tmp_path / "model")
     _gpt_oss(path) if family == "gpt_oss" else shared.checkpoint(family, path)
     more = dict(
