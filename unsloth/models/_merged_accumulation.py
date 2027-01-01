@@ -1017,6 +1017,10 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
         state["joined"] = False
     if found is not None:
         _spread_router_metric(trainer, len(group))
+    earlier = trainer.__dict__.get("_unsloth_earlier_micro_batches")
+    if earlier is not None:
+        # After an out of memory they run again apart: same loss and gradients, without the joined batch's settings.
+        earlier[1][-1:] = [((model, sample, items, *args), kwargs) for sample in group]
     return loss
 
 

@@ -16321,6 +16321,8 @@ def _step_state(trainer):
 def _restore_step_state(trainer, state):
     metrics, cpu, cuda, buffers = state
     trainer.__dict__.update(metrics)
+    # The next try fills copies: a later micro-batch may still need this state.
+    trainer.__dict__.update(_step_state(trainer)[0])
     torch.set_rng_state(cpu)
     if cuda is not None:
         torch.cuda.set_rng_state_all(cuda)
@@ -16388,7 +16390,14 @@ def _copied_layers_after_oom(trainer, marks, earlier):
         # This micro-batch may have added to the gradients of the ones before it: all of them run again.
         _drop_partial_grads(trainer.model, {})
         freed = "step"
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            # Nothing to set aside: a second failure drops what this try added too.
+            trainer.__dict__[varlen_pack.ADDS_TO_GRADS] = False
     _checkpoint_calls_start_over(recount = True)
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+    if isinstance(planner, _AutoCheckpointSkip):
+        planner.step_aborted()
     return freed
 
 
@@ -16427,7 +16436,9 @@ def _copied_layers_to_ram(trainer, inputs):
     if again:
         step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
         tokens = _input_tokens(inputs)
-        plan.update(done = False, after = step + 1, seen = tokens if tokens > 0 else -1, oom_seen = True)
+        # Not before the step that the run itself waits for: an earlier peak lacks the optimizer state.
+        after = max(step + 1, plan.get("after") or 0)
+        plan.update(done = False, after = after, seen = tokens if tokens > 0 else -1, oom_seen = True)
         # The failed attempt filled the card: its peak says nothing about this step.
         for device in _layer_devices(find_decoder_layers(trainer.model)):
             torch.cuda.reset_peak_memory_stats(device)
