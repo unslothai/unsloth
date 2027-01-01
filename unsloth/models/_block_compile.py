@@ -1030,17 +1030,16 @@ def _new_auto_state():
 
 
 def _new_clock():
-    """Seconds of whole training passes: before graphs ("plain", per shape), then passes that replay graphs ("graphs",
-    as a share of those) and passes whose layers all run without them ("beside", seconds more than those, per shape).
-    """
+    """Seconds of whole training passes before graphs ("plain", per shape). Then passes that replay graphs ("graphs":
+    their share of those) or whose layers all run without them ("beside"), and per shape how many seconds "more"."""
     return {
         "open": None,
         "marks": deque(),
         "uses": {},
         "plain": {},
         "graphs": [],
-        "beside": {},
-        "before": {"graphs": [], "beside": []},  # seconds each of these passes took before graphs
+        "more": {"graphs": {}, "beside": {}},
+        "before": {"graphs": 0.0, "beside": 0.0},  # seconds all these passes took before graphs
         "replayed": False,
         "done": False,
     }
@@ -3496,38 +3495,38 @@ def training_pass_ended():
             if graphs:
                 if shape in clock["plain"]:
                     before = statistics.median(clock["plain"][shape])
-                    clock["before"][graphs].append(before)
+                    clock["before"][graphs] += before
+                    clock["more"][graphs].setdefault(shape, []).append(seconds - before)
                     if graphs == "graphs":
                         clock["graphs"].append(seconds / before)
-                    else:
-                        clock["beside"].setdefault(shape, []).append(seconds - before)
             else:
                 clock["plain"].setdefault(shape, []).append(seconds)
     except Exception:
         clock["done"] = True
         return
-    replayed, beside = clock["graphs"], clock["beside"].values()
-    if len(replayed) < _GAIN_PASSES and len(replayed) + sum(map(len, beside)) < 4 * _GAIN_PASSES:
+    replayed, beside = clock["graphs"], clock["more"]["beside"]
+    timed = len(replayed) + sum(map(len, beside.values()))
+    if len(replayed) < _GAIN_PASSES and timed < 4 * _GAIN_PASSES:
         return
     clock["done"] = True
-    cut = len(replayed) // 6  # a busy host slows a pass now and then
-    timed = sorted(zip(replayed, clock["before"]["graphs"]))[cut : len(replayed) - cut]
-    weights = [
-        before if beside else 1.0 for _, before in timed
-    ]  # losses are seconds, so are the savings then
-    share = (
-        math.fsum(of * w for (of, _), w in zip(timed, weights)) / math.fsum(weights)
-        if timed
-        else 1.0
-    )
-    # Passes beside the graphs gain nothing, but the pool may leave the longest ones fewer kept layers.
-    lost = max(0.0, sum(len(more) * statistics.median_low(more) for more in beside))
-    short, long = map(sum, clock["before"].values())
+    short, long = clock["before"]["graphs"], clock["before"]["beside"]
+    if beside:
+        # Passes beside the graphs gain nothing, but the pool may leave the longest ones fewer kept layers.
+        share = 1 + _seconds_more(clock["more"]["graphs"]) / (short or 1.0)
+        lost = max(0.0, _seconds_more(beside))
+    else:
+        cut = _GAIN_PASSES // 6  # a busy host slows a pass now and then
+        share, lost = statistics.fmean(sorted(replayed)[cut:-cut]), 0.0
     steps = (share * short + long + lost) / (short + long)
     if share + lost / (short or 1.0) > _GAIN_SHARE:
         _graphs_off("no gain", _NO_GAIN_NOTE.format(steps))
     else:
         _auto_note(f"Unsloth: with CUDA graphs training steps take {steps:.0%} of their time.")
+
+
+def _seconds_more(passes):
+    """A shape's median leaves out the passes a busy host slowed."""
+    return sum(len(more) * statistics.median_low(more) for more in passes.values())
 
 
 def _plain_passes_missing(auto, needed = _GAIN_PLAIN):

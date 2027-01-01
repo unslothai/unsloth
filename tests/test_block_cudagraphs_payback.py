@@ -909,10 +909,10 @@ def test_batches_too_long_for_graphs_do_not_count_as_passes_with_them(
     assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
     assert all(round(share, 6) == with_graphs for share in clock["graphs"])
     if kept < 28:
-        assert not clock["beside"] and len(clock["graphs"]) == bc._GAIN_PASSES
+        assert not clock["more"]["beside"] and len(clock["graphs"]) == bc._GAIN_PASSES
         return
-    assert sum(map(len, clock["beside"].values())) > len(clock["graphs"]) > 2
-    for shape, more in clock["beside"].items():
+    assert sum(map(len, clock["more"]["beside"].values())) > len(clock["graphs"]) > 2
+    for shape, more in clock["more"]["beside"].items():
         before = 0.1 + shape[0] * shape[1] * 1e-6
         assert all(round(seconds / before, 6) == round(beside - 1, 6) for seconds in more)
 
@@ -971,15 +971,23 @@ def test_only_the_longest_batches_lose_kept_layers(
     assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
 
 
-@pytest.mark.parametrize("beside, stays", [(0, True), (36, False)])
-def test_savings_count_in_seconds_beside_losses(monkeypatch, beside, stays):
+@pytest.mark.parametrize(
+    "short, middle, beside, slower, stays",
+    [
+        (6, 6, 0, 1.0, True),  # every batch replays graphs: the mean of the shares
+        (6, 6, 36, 1.005, False),
+        (10, 2, 12, 1.05, False),
+        (10, 2, 12, 1.0, True),
+    ],
+)
+def test_savings_count_in_seconds_beside_losses(monkeypatch, short, middle, beside, slower, stays):
     _fake_pool(monkeypatch)
     monkeypatch.setattr(bc, "_gpu_mark", lambda device: 0.0)
     monkeypatch.setattr(bc, "_gpu_seconds", lambda start, end: end - start)
     clock = bc._CUDAGRAPH_STATE["auto"]["clock"]
     clock["plain"] = {"short": [0.1], "middle": [1.0], "long": [2.0]}
-    passes = [("long", "beside", 2.01)] * beside
-    _judge(clock, passes + [("short", "graphs", 0.05), ("middle", "graphs", 1.0)] * 6)
+    passes = [("short", "graphs", 0.05)] * short + [("middle", "graphs", 1.0)] * middle
+    _judge(clock, passes + [("long", "beside", 2 * slower)] * beside)
     assert clock["done"] and bc._CUDAGRAPH_STATE["off"] == (None if stays else "no gain")
 
 
