@@ -11538,12 +11538,26 @@ def _classifier_auto_class(model):
 def _reload_classes(model, tokenizer, auto_model, auto_processor):
     import transformers
 
+    # A text model whose config also describes the vision part of its release, as DeepSeek-V4.1's.
+    config, causal = type(getattr(model, "config", None)), transformers.AutoModelForCausalLM
+    if (
+        auto_model is not causal
+        and config not in getattr(auto_model, "_model_mapping", (config,))
+        and config in causal._model_mapping
+    ):
+        auto_model, auto_processor = causal, transformers.AutoTokenizer
     name = _classifier_auto_class(model)
     if name is None:
         return auto_model, auto_processor
     if not isinstance(tokenizer, ProcessorMixin):
         auto_processor = transformers.AutoTokenizer
     return getattr(transformers, name), auto_processor
+
+
+def _torchao_reload_device_map():
+    """Without a card "auto" may put layers on the disk when RAM is short, and Transformers quantizes those on a card."""
+    accelerator = getattr(torch, "accelerator", torch.cuda)
+    return "auto" if accelerator.is_available() else "cpu"
 
 
 def _torchao_reload_config(model, quant_type):
@@ -11662,7 +11676,7 @@ def _unsloth_save_torchao_with_given_config(
             with sync_load_when_quantizing(quantization_config, None):
                 quantized_model = auto_model.from_pretrained(
                     staging,
-                    device_map = "auto",
+                    device_map = _torchao_reload_device_map(),
                     quantization_config = quantization_config,
                     **kwargs,
                 )
@@ -12559,7 +12573,7 @@ def _unsloth_save_torchao(
         with sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
-                device_map = "auto",
+                device_map = _torchao_reload_device_map(),
                 quantization_config = _reload_qconfig,
                 trust_remote_code = model_trust,
                 **dtype_kw,
