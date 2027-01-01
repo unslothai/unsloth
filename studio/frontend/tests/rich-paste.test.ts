@@ -512,6 +512,20 @@ test("preserved whitespace hides no task box and stays in an ordinary item", () 
   );
 });
 
+test("a list, code block or table under a box with no label stays its own block", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const body = el("body", el("ul",
+    el("li", el("input", box), el("ul", el("li", el("input", { ...box, checked: "" }), " Subtask"))),
+    el("li", el("input", box), el("ol", el("li", "First"))),
+    el("li", el("input", box), el("pre", "npm test")),
+    el("li", el("input", box), el("table", el("tr", el("th", "Day")), el("tr", el("td", "Monday")))),
+  ));
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    "- [ ]\n  - [x] Subtask\n- [ ]\n  1. First\n- [ ]\n  ```\n  npm test\n  ```\n- [ ]\n  | Day |\n  | --- |\n  | Monday |",
+  );
+});
+
 test("form controls and hidden or trailing inputs are not task markers", () => {
   const box = { type: "checkbox", disabled: "", checked: "" };
   const body = el("body", el("ol",

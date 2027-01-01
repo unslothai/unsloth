@@ -154,7 +154,8 @@ function trimLineEnd(line: string): string {
   return line.slice(0, end);
 }
 
-const TASK = new RegExp(`(^|\\n)([ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*)([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
+const STARTS_BLOCK = `${FENCE_OPEN}${CODE_BLOCK}|(?:[-|>]|#+|\\d+\\.) `;
+const TASK = new RegExp(`(^|\\n)([ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*)([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]|${STARTS_BLOCK}))?`, "g");
 const BLANK = `(?:\\s|${FENCE_OPEN}\\s*${FENCE_CLOSE})`;
 const TASK_START = new RegExp(`^${BLANK}*[${STRIKE}${BOLD}${ITALIC}]*[${DONE}${TODO}]`);
 const BLANK_ENDS = new RegExp(`^${BLANK}+|${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`, "g");
