@@ -506,7 +506,11 @@ def _no_dense_on(index: Any) -> bool:
         except Exception:  # noqa: BLE001 -- an unknown card races
             hit = False
         _NO_DENSE[index] = hit
-    return hit
+    if not hit:
+        return False
+    from .diffusion_int8_gemm import _DEVICE_CFG
+
+    return _DEVICE_CFG.get(index) is not None  # a failed launch clears it
 
 
 def _rotq_on(index: Any) -> bool:
@@ -815,7 +819,9 @@ def grouped_linear_class():
         def _routes(self, x: Any) -> tuple:
             bf16 = x.dtype == torch.bfloat16
             routes = [("int8", self._int8)]
-            if not (bf16 and self._tuned and _no_dense_on(x.device.index)):
+            # the tuned GEMM takes output widths in 16s; others run torch._int_mm
+            tuned = bf16 and self._tuned and self.out_features % 16 == 0
+            if not (tuned and _no_dense_on(x.device.index)):
                 routes.append(("dense", self._dense))
             if bf16:
                 if self._fused_ok and self._rotq and self._fused_covers(x):
@@ -908,6 +914,12 @@ def grouped_linear_class():
                 self._placed(x)
                 errors: dict = {}
                 routes = self._routes(x)
+                if "dense" not in dict(routes):
+                    try:
+                        self._int8(x)  # a tuned GEMM that fails here brings dense back
+                        routes = self._routes(x)
+                    except Exception:  # noqa: BLE001
+                        routes += (("dense", self._dense),)
                 if len(routes) == 1:
                     _RACE[key] = routes[0][0]
                     return _RACE[key]
