@@ -48,14 +48,6 @@ _DESCRIPTION = (
 )
 
 
-_FIRST_FRAME = {
-    "type": "string",
-    "enum": ["newest"],
-    "description": "newest starts the clip on the last picture of this chat, such as the photo the user attached. "
-    "Needed to animate that picture or to make a video of it. Leave it out for a clip of something else.",
-}
-
-
 def _seed_supported() -> bool:
     from models.inference import VideoJobCreateRequest
     return "seed" in VideoJobCreateRequest.model_fields
@@ -68,8 +60,6 @@ def _number_text(value: Any) -> str:
 
 
 def generate_video_schema(status: dict) -> dict:
-    from core.inference.generate_image_tool import _newest_picture
-
     description = _DESCRIPTION
     defaults = (status or {}).get("defaults") or {}
     durations = [_number_text(d) for d in defaults.get("duration_presets") or []]
@@ -78,21 +68,28 @@ def generate_video_schema(status: dict) -> dict:
         description += f" This model offers clips of {', '.join(durations)} seconds."
     if sizes:
         description += f" Its sizes include {', '.join(sizes[:4])}."
-    offer_frame = bool((status or {}).get("supports_first_frame")) and _newest_picture() is not None
-    if offer_frame:
-        description += (
-            " When the user wants a picture of this chat animated, a photo they attached or one made here, "
-            'set first_frame to "newest": the clip then starts on that very picture.'
-        )
+    offer_frame = False
+    if (status or {}).get("supports_first_frame"):
+        from core.inference.generate_image_tool import _newest_picture
+        offer_frame = _newest_picture() is not None
+        if offer_frame:
+            description += (
+                ' To animate the latest picture in this chat, set first_frame to "newest".'
+            )
     if (status or {}).get("prompt_hint"):
         description += " " + str(status["prompt_hint"])
     properties: dict = {
         "prompt": {"type": "string", "description": "Full description of the clip to render"},
-        **({"first_frame": dict(_FIRST_FRAME)} if offer_frame else {}),
         "seconds": {"type": "number", "description": "Clip length in seconds (optional)"},
         "width": {"type": "integer", "description": "Width in pixels (optional, with height)"},
         "height": {"type": "integer", "description": "Height in pixels (optional, with width)"},
     }
+    if offer_frame:
+        properties["first_frame"] = {
+            "type": "string",
+            "enum": ["newest"],
+            "description": "Start on the latest picture. Omit for a new clip from text alone.",
+        }
     if _seed_supported():
         properties["seed"] = {"type": "integer", "description": "Seed to repeat a clip (optional)"}
     return {
