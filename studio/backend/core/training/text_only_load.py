@@ -137,7 +137,6 @@ def name_layers_as_full_model(folder: str, model_type: str = "") -> bool:
         save_file(renamed, str(new_weights), metadata = metadata)
         new_config.write_text(json.dumps(config, indent = 2), encoding = "utf-8")
         if record is not None:
-            # The same LoRA under other names.
             record = json.dumps({**record, "sha256": _sha256(new_weights)})
             new_record.write_text(record, encoding = "utf-8")
         os.replace(new_weights, weights)
