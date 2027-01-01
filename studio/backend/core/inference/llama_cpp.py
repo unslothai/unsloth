@@ -20278,7 +20278,6 @@ def _nemochonk_card24_fit_target_argv(
 
 # RTX 5080, context full: 512 left 147 MiB free, 768 alone 163, 768 with the drafter ubatch and the grow floor 305.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
-# One chat, context full: 264 MiB free without the picture encoder, which keeps about 110 MiB after the first picture.
 _NEMOCHONK_CARD16_PICTURE_MIB = 160
 
 
@@ -20369,7 +20368,6 @@ def _nemochonk_card16_fit_target_argv(
 
 # On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
 _NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
-# The picture encoder keeps about 110 MiB after the first picture: 321 MiB were left with a full context.
 _NEMOCHONK_WIN16_PICTURE_MIB = 224
 _NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
 _NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
