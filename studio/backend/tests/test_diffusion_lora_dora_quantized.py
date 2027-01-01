@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import copy
 import functools
+import importlib.util
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -294,10 +296,18 @@ def test_it_stays_in_front_of_unsloths_own_dora_patch(monkeypatch, core_first):
     assert calls
 
 
+def _unsloths_own_patch():
+    # By its path: the package needs unsloth_zoo.
+    path = Path(__file__).resolve().parents[3] / "unsloth/kernels/dora.py"
+    spec = importlib.util.spec_from_file_location("unsloths_own_dora", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.mark.parametrize("build", ["int8", "rotated int8"])
 def test_a_chat_model_loaded_later_leaves_the_picture_layers_alone(monkeypatch, build):
-    """It imports unsloth, whose DoRA patch then lies over the one of the pictures."""
-    core = pytest.importorskip("unsloth.kernels.dora")
+    core = _unsloths_own_patch()
     from peft.tuners.lora import dora as peft_dora
 
     DoraLinearLayer = peft_dora.DoraLinearLayer
@@ -318,7 +328,26 @@ def test_a_chat_model_loaded_later_leaves_the_picture_layers_alone(monkeypatch, 
     assert torch.equal(layer(x), off)
     layer.scaling["default"] = on
     assert torch.equal(layer(x), want)
+    compiled = torch.compile(layer, backend = "eager", fullgraph = True)
+    torch.testing.assert_close(compiled(x), want)
     assert not unpacked
+
+
+def test_a_plain_picture_layer_gets_unsloths_faster_norm_after_a_chat_model(monkeypatch):
+    core = _unsloths_own_patch()
+    from peft.tuners.lora.dora import DoraLinearLayer
+
+    forward = DoraLinearLayer.forward
+    monkeypatch.setattr(DoraLinearLayer, "forward", getattr(forward, "_unsloth_original", forward))
+    dora.install()
+    weight = _weight().to(torch.bfloat16)
+    layer = _attach(_dense(weight), weight.float(), True).to(torch.bfloat16)
+    assert "unsloth_dora_parts" in layer.lora_magnitude_vector["default"]._buffers
+    assert core.patch_peft_dora_factored_norm()
+    before = dict(core.STATS)
+    layer(_x().to(torch.bfloat16))
+    assert core.STATS["factored"] == before["factored"] + 1
+    assert core.STATS["fallback"] == before["fallback"]
 
 
 @pytest.mark.parametrize("tensor", [False, True])

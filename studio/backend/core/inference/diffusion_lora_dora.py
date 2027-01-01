@@ -60,6 +60,14 @@ def _reader(original: Any) -> Any:
     return dequantize_module_weight
 
 
+def _takes_layer(layer: Any, base_layer: Any, base_result: Any) -> bool:
+    return (
+        layer._buffers.get(_PARTS) is not None
+        and base_result is not None
+        and not _stored_plainly(base_layer)
+    )
+
+
 def _forward(original: Any) -> Any:
     import torch
 
@@ -75,8 +83,7 @@ def _forward(original: Any) -> Any:
         base_result: Any = None,
         **kwargs: Any,
     ) -> Any:
-        parts = self._buffers.get(_PARTS)
-        if parts is None or base_result is None or _stored_plainly(base_layer):
+        if not _takes_layer(self, base_layer, base_result):
             return original(
                 self,
                 x,
@@ -87,7 +94,7 @@ def _forward(original: Any) -> Any:
                 base_result = base_result,
                 **kwargs,
             )
-        parts = parts.view(torch.float32)
+        parts = self._buffers[_PARTS].view(torch.float32)
         square = parts[0] + scaling * (2 * parts[1] + scaling * parts[2])
         ratio = self.weight.to(torch.float32) / square.clamp_min(1e-12).sqrt()
         gain = (ratio - 1) * (scaling != 0)  # strength 0 turns the magnitude rescale off too
@@ -97,6 +104,7 @@ def _forward(original: Any) -> Any:
         return gain.to(base.dtype) * base + ratio.to(added.dtype) * added
 
     forward._unsloth_original = original
+    forward._unsloth_takes_layer = _takes_layer
     setattr(forward, _PATCHED, forward)
     return forward
 

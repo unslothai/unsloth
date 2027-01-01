@@ -60082,9 +60082,7 @@ async def _refuse_loras_in_time(
     fam: Any,
     allow_network: bool = True,
 ) -> None:
-    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then.
-
-    Without ``allow_network`` only files that are here are read."""
+    """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
     from core.inference.diffusion_lora import cache_only_loras
     try:
         with nullcontext() if allow_network else cache_only_loras():

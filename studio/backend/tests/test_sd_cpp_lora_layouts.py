@@ -1236,6 +1236,32 @@ def test_a_load_from_the_cache_asks_the_hub_nothing_about_its_loras(monkeypatch,
     assert not asked
 
 
+def test_a_lora_on_the_disk_is_still_checked_and_a_missing_one_named_without_the_hub(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    from routes import inference
+
+    path = tmp_path / "other.safetensors"
+    save_file({"transformer_blocks.0.attn.to_q.dora_scale": np.zeros((4, 1), np.float32)}, path)
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [str(path)])
+    request = SimpleNamespace(
+        loras = [SimpleNamespace(id = "someone/a-lora:other.safetensors", weight = 1.0)],
+        hf_token = None,
+        model_path = str(tmp_path),
+        gguf_filename = "klein-Q4_K_M.gguf",
+    )
+    fam, refuse = SimpleNamespace(name = "flux.2-klein"), inference._refuse_sd_cpp_loras
+    with pytest.raises(inference.HTTPException, match = "other.safetensors is a DoRA"):
+        asyncio.run(inference._refuse_loras_in_time(refuse, request, fam, False))
+    with dl.cache_only_loras(), pytest.raises(dl.LoraSelectionError, match = "not downloaded"):
+        dl.resolve_specs([("someone/not-here:a.safetensors", 1.0)], family = "flux.2-klein")
+
+
 def test_a_silent_hub_does_not_hold_up_the_load(monkeypatch):
     import asyncio
     import threading
