@@ -37,21 +37,30 @@ def _filled(dataset, column):
         )
 
 
+def _any_named(batches, names):
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    for messages in batches:
+        kinds = pc.struct_field(_flat(pc.struct_field(messages, "content")), "type")
+        if pc.any(pc.is_in(kinds, value_set = pa.array(names, kinds.type))).as_py():
+            return True
+    return False
+
+
 def _parts_hold_pictures(
     dataset,
     column,
     names = _PARTS,
 ):
     try:
-        import pyarrow as pa
-        import pyarrow.compute as pc
-        for messages in _batches(dataset, column):
-            kinds = pc.struct_field(_flat(pc.struct_field(messages, "content")), "type")
-            if pc.any(pc.is_in(kinds, value_set = pa.array(names, kinds.type))).as_py():
-                return True
+        # The stored table first: reading through the indices of a shuffle copies every text.
+        table = getattr(dataset, "data", None)
+        if table is not None and not _any_named(map(_flat, table.column(column).chunks), names):
+            return False
+        return _any_named(_batches(dataset, column), names)
     except Exception:  # not a column of messages made of parts
-        pass
-    return False
+        return False
 
 
 def _named_in_messages(
@@ -85,17 +94,29 @@ def _is_vision_model(model):
     return getattr(getattr(model, "config", None), "vision_config", None) is not None
 
 
-def warn_unread_pictures(model, data_collator, *datasets):
+def _is_first_rank():
+    import torch.distributed as dist
+    return not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
+
+
+def warn_unread_pictures(model, data_collator, train_dataset, *others):
     """For SFTTrainer: without a vision collator, chats that hold their own pictures train as text."""
     if not _is_vision_model(model) or not (
         data_collator is None or type(data_collator).__name__ in _TEXT_COLLATORS
     ):
         return
-    for part in _parts_of(datasets):
-        columns = getattr(part, "column_names", None) or ()
-        # TRL takes its own vision collator for these columns. A stream is not read ahead.
-        if not hasattr(part, "__len__") or any(c in columns for c in _COLUMNS):
+    # A stream is not read ahead.
+    if not hasattr(train_dataset, "__len__") or not _is_first_rank():
+        return
+    from .models._utils import _unsloth_dataset_column_names
+
+    # TRL takes its own vision collator when the training rows have one of these.
+    if not {"image", "images"}.isdisjoint(_unsloth_dataset_column_names(train_dataset)):
+        return
+    for part in _parts_of((train_dataset, *others)):
+        if not hasattr(part, "__len__"):
             continue
+        columns = getattr(part, "column_names", None) or ()
         texts = ("messages", "conversations", *_TEXTS)
         where = _named_in_messages(part, columns, texts, _PARTS + _SOUND_PARTS + ("input_image",))
         if where is not None:
