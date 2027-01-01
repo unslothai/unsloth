@@ -32,6 +32,13 @@ Checksums = Callable[[str, str, Sequence[str]], Mapping[str, str]]
 Allowed = Callable[[str], Optional[str]]
 
 
+class HubFile(NamedTuple):
+    size: int
+    sha256: str
+    # None: the Hub was not asked. Empty: not stored as Xet.
+    xet_hash: Optional[str] = None
+
+
 class Copy(NamedTuple):
     path: Path
     repo_id: str
@@ -297,10 +304,10 @@ def link_files_of_other_models(
 
 _HUB_ANSWER_SECONDS = 600.0
 _WINDOW_WAIT_SECONDS = 3.0
-_hub_files: dict[tuple, tuple[float, dict[str, tuple[int, str]]]] = {}
+_hub_files: dict[tuple, tuple[float, dict[str, HubFile]]] = {}
 
 
-def _sizes_and_checksums(repo_id: str, names: Sequence[str], token) -> dict[str, tuple[int, str]]:
+def _sizes_and_checksums(repo_id: str, names: Sequence[str], token) -> dict[str, HubFile]:
     """What the Hub says of these files, asked once for all windows of the next minutes."""
     from huggingface_hub import HfApi, constants
 
@@ -312,7 +319,8 @@ def _sizes_and_checksums(repo_id: str, names: Sequence[str], token) -> dict[str,
     for info in HfApi(token = token).get_paths_info(repo_id, list(names)):
         lfs = getattr(info, "lfs", None)
         if lfs is not None and digest_kind(lfs.sha256) == "sha256":
-            files[info.path] = (int(info.size or 0), lfs.sha256)
+            xet_hash = getattr(info, "xet_hash", None) or ""
+            files[info.path] = HubFile(int(info.size or 0), lfs.sha256, xet_hash)
     while len(_hub_files) >= 64:
         _hub_files.pop(next(iter(_hub_files)), None)
     _hub_files[key] = (time.monotonic(), files)
@@ -320,31 +328,56 @@ def _sizes_and_checksums(repo_id: str, names: Sequence[str], token) -> dict[str,
 
 
 def files_to_share(root: Path) -> dict[int, list[Copy]]:
-    """The files on this PC that a download into this cache can link to; empty where symlinks do that."""
+    """The files on this PC that a download into this cache can link to; with symlinks only their sizes."""
     from huggingface_hub.file_download import are_symlinks_supported
+    from hub.utils.common_store import stored_sizes
 
-    if not root.is_dir() or are_symlinks_supported(root):
+    if not root.is_dir():
         return {}
+    if are_symlinks_supported(root):
+        return {size: [] for size in stored_sizes(root)}
     return copies_by_size(_hub_caches(root))
 
 
+def _bytes_in_the_common_store(
+    repo_id: str, files: Mapping[str, HubFile], sizes: Iterable[int], root: Path, token
+) -> dict[str, int]:
+    from hub.utils.common_store import is_stored
+
+    blobs = snapshot_reuse.repo_cache_dir("model", repo_id, root) / "blobs"
+    wanted = {
+        path: file
+        for path, file in files.items()
+        if file.size in sizes and not (blobs / file.sha256).exists()
+    }
+    unknown = [path for path, file in wanted.items() if file.xet_hash is None]
+    if unknown:
+        wanted.update(_sizes_and_checksums(repo_id, unknown, token))
+    return {
+        path: file.size
+        for path, file in wanted.items()
+        if file.sha256 == files[path].sha256
+        and file.xet_hash
+        and is_stored(file.xet_hash, file.size, root)
+    }
+
+
 def bytes_on_this_pc(
-    repo_id: str,
-    files: Mapping[str, tuple[int, str]],
-    on_disk: Mapping[int, list[Copy]],
-    root: Path,
-    token,
+    repo_id: str, files: Mapping[str, HubFile], on_disk: Mapping[int, list[Copy]], root: Path, token
 ) -> dict[str, int]:
     """Size per path of the files that a download links instead of fetching.
 
     Only a number to show: no file is read. The download proves the bytes, and checks the free room after that.
     """
+    from huggingface_hub.file_download import are_symlinks_supported
     from utils.paths.path_utils import file_contents_available_locally
 
+    if are_symlinks_supported(root):
+        return _bytes_in_the_common_store(repo_id, files, on_disk, root, token)
     mine = repo_id.lower()
     wanted = {}
     copies = {}
-    for path, (size, sha) in files.items():
+    for path, (size, sha, _xet) in files.items():
         group = on_disk.get(size, ())
         if any(copy.repo_id.lower() != mine for copy in group):
             wanted[path], copies[size] = (size, sha), group
@@ -441,7 +474,9 @@ def shared_expected_files(
 ) -> dict[str, int]:
     """Size per path of the planned files that are linked, not fetched, into this cache."""
     files = {
-        item.path: (int(item.size or 0), item.sha256) for item in expected_files if item.sha256
+        item.path: HubFile(int(item.size or 0), item.sha256)
+        for item in expected_files
+        if item.sha256
     }
 
     def work(root: Path, token) -> dict[str, int]:
@@ -465,7 +500,9 @@ def shared_repo_bytes(repo_id: str, token = None) -> tuple[int, int]:
         info = HfApi(token = token).model_info(repo_id, files_metadata = True)
         siblings = snapshot_download_siblings(info.siblings)
         files = {
-            s.rfilename: (int(s.size or 0), sha) for s in siblings if (sha := sibling_sha256(s))
+            s.rfilename: HubFile(int(s.size or 0), sha)
+            for s in siblings
+            if (sha := sibling_sha256(s))
         }
         linked = sum(bytes_on_this_pc(repo_id, files, on_disk, root, token).values())
         return (linked, sum(int(s.size or 0) for s in siblings) - linked) if linked else (0, 0)
