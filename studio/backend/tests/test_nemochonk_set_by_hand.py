@@ -22,7 +22,6 @@ AUTO = {"model_identifier": "x", "n_ctx": 0, "n_parallel": 4, "n_parallel_from_d
         {},
         {"load_mode": "auto", "speculative_type": "auto"},
         {"speculative_type": "default"},
-        {"extra_args": ("--cache-ram", "2048")},
         {"extra_args": ("--temp", "0.7")},
     ],
 )
@@ -38,6 +37,9 @@ def test_auto_is_not_set_by_hand(asked):
         {"n_parallel": 1, "n_parallel_from_default": False},
         {"n_ubatch": 1024},
         {"n_batch": 2048},
+        {"cache_ram": 4096},
+        {"cache_ram": 0},
+        {"ctx_checkpoints": 4},
         {"cache_type_kv": "q8_0"},
         {"cache_type_kv": "f16"},
         {"load_mode": "none"},
@@ -60,6 +62,8 @@ def test_auto_is_not_set_by_hand(asked):
                 "--spec-type none",
                 "--moe-cache-mib 2048",
                 "--no-mmap",
+                "--cache-ram 4096",
+                "-cram 4096",
             )
         ),
     ],
@@ -80,6 +84,9 @@ def test_a_flag_or_a_choice_in_the_panel_is_set_by_hand(asked):
         ("LLAMA_ARG_N_GPU_LAYERS", "20"),
         ("LLAMA_ARG_SPEC_TYPE", "none"),
         ("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "256"),
+        ("LLAMA_ARG_MOE_CACHE_MIB", "2048"),
+        ("LLAMA_ARG_CACHE_RAM", "4096"),
+        ("LLAMA_ARG_LOAD_MODE", "mmap"),
         # The values these launches set themselves, also the same number.
         ("LLAMA_KV_LEND", "20480"),
         ("LLAMA_KV_LEND", "0"),

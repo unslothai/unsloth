@@ -28346,6 +28346,10 @@ def _nemochonk_set_by_hand(intent: "GgufLoadIntent", env: Mapping[str, str]) -> 
     chosen in the panel, keeps its launch, also in the plan it is compared with."""
     return bool(
         args_that_plan(intent.extra_args)
+        # A cache for saved chats set by hand can take the RAM that the expert cache needs.
+        or _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
+        or intent.cache_ram is not None
+        or intent.ctx_checkpoints is not None
         or intent.n_ctx
         or intent.n_batch
         or intent.n_ubatch
@@ -28361,6 +28365,17 @@ def _nemochonk_set_by_hand(intent: "GgufLoadIntent", env: Mapping[str, str]) -> 
                 *_SMALL_MTP_STAND_DOWN_ENV_VARS,
                 "LLAMA_ARG_SPEC_TYPE",
                 "LLAMA_ARG_SPEC_DRAFT_N_UBATCH",
+                "LLAMA_ARG_SPEC_DRAFT_N_MAX",
+                "LLAMA_ARG_SPEC_DRAFT_P_MIN",
+                "LLAMA_ARG_SPEC_DRAFT_SAMPLING",
+                "LLAMA_ARG_MOE_CACHE_MIB",
+                "LLAMA_ARG_MOE_CACHE_CPU_SHARE",
+                "LLAMA_ARG_CACHE_RAM",
+                "LLAMA_ARG_CTX_CHECKPOINTS",
+                "LLAMA_ARG_LOAD_MODE",
+                "LLAMA_ARG_NO_MMAP",
+                "LLAMA_ARG_MMPROJ_OFFLOAD",
+                "LLAMA_ARG_NO_MMPROJ_OFFLOAD",
                 "LLAMA_KV_LEND",
                 _SHARE_COMPUTE_BUFFERS_ENV,
                 "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB",
