@@ -240,7 +240,7 @@ def test_a_trained_part_of_a_fused_weight_is_kept(tmp_path, lora, trained):
         return tensors
 
     save_file(fuse(load_file(path)), path, metadata = {"format": "pt"})
-    chunk = loading.WeightConverter("norms.weight", list(NORMS), [loading.Chunk(dim = 0)])
+    chunk = loading.WeightConverter("norms.weight", list(NORMS), operations = [loading.Chunk(dim = 0)])
     model._weight_conversions = [chunk]
     for parameter in model.parameters():
         if parameter.is_floating_point() and not lora:
