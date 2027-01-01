@@ -164,3 +164,42 @@ test("a switch drops a pending result and ends Stop retries", { timeout: 5000 },
   assert.equal(store.getState().endSession(), false);
   assert.equal(store.getState().phase, "idle");
 });
+
+for (const ownsRun of [true, false]) {
+  test(`Evals Stop recovers from one 503 while polling stays active (ownsRun=${ownsRun})`,
+    { timeout: 5000 }, async () => {
+      let attempts = 0;
+      const api = loadWithStubs<typeof import("../src/features/benchmark/api/benchmark-api.ts")>(
+        new URL("../src/features/benchmark/api/benchmark-api.ts", import.meta.url),
+        {
+          "@/features/benchmarks/lib/benchmark-account": {
+            requireBenchmarkAccount() {},
+            benchmarkFetch: async (url: string, init: RequestInit) => {
+              assert.equal(url, "/api/benchmarks/evals/cancel");
+              assert.equal(init.method, "POST");
+              if (++attempts === 1) return new Response("Unavailable", { status: 503 });
+              return Response.json({ success: true, details: { cancelled: true } });
+            },
+          },
+          "@/lib/format-fastapi-error": { readFastApiError: (res: Response) => res.text() },
+          "@/lib/native-files": {}, "@/lib/sse-parser": {},
+        },
+      );
+      const store = await setup({ cancelBenchmark: api.cancelBenchmark });
+      store.setState({ ownsRun, isRunning: true, phase: "running" });
+      const { applyBackendStatus, requestCancel } = store.getState();
+      const first = requestCancel();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(attempts, 1);
+      applyBackendStatus({ is_benchmark_active: true, can_cancel: true });
+      await first;
+      assert.equal(store.getState().isRunning, true);
+      if (!ownsRun) {
+        assert.equal(store.getState().canCancel, true);
+        assert.equal(store.getState().cancelRequested, false);
+        await requestCancel();
+      }
+      assert.equal(attempts, 2);
+      assert.equal(store.getState().cancelRequested, true);
+    });
+}

@@ -195,6 +195,21 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         }
       },
       deleteRun: async (id) => {
+        const target = get().runs.find((r) => r.id === id);
+        if (!target) return;
+        set({ error: null });
+        let error: string | null = null;
+        try {
+          await deleteBenchRun(id);
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+        // History may have been reset or refreshed during the request.
+        if (!get().runs.some((r) => r.id === id && r.createdAt === target.createdAt)) return;
+        if (error !== null) {
+          set({ error });
+          return;
+        }
         set((s) => {
           const loaded = { ...s.loaded };
           delete loaded[id];
@@ -204,11 +219,6 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             selectedRunId: s.selectedRunId === id ? null : s.selectedRunId,
           };
         });
-        try {
-          await deleteBenchRun(id);
-        } catch (err) {
-          set({ error: err instanceof Error ? err.message : String(err) });
-        }
       },
       start: async () => {
         if (get().live || starting) return;
