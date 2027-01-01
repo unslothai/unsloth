@@ -62548,7 +62548,7 @@ def _photo_is_a_reference(
         return True
     if request.mask_image is not None or (request.upscale or 0) > 1:
         return False
-    # Where the engine can also redraw a photo: sd.cpp does so by default, PyTorch only with a strength.
+    # sd.cpp redraws a photo by default; PyTorch only with a strength.
     redraws = "img2img" in workflows and (native or request.strength is not None)
     return "reference" in workflows and (bool(request.reference_images) or not redraws)
 

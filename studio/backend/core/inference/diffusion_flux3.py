@@ -856,7 +856,6 @@ class _Flux3KleinPipelineMixin:
         upscaling: bool = False,
         extending: bool = False,
     ):
-        """With ``strength``, ``image`` is the picture to redraw (inside ``mask_image``, when given), not a reference."""
         self._interrupt = False
         mp = self.modular_pipeline()
         redraw = None

@@ -10,7 +10,6 @@ from .diffusion_hires import RULE_FLOW, steps_run, upscale_schedule
 
 DEFAULT_STRENGTH = {"img2img": 0.75, "inpaint": 0.8, "upscale": 0.35}
 
-# The page fills the new area with the stretched border; the user's words describe the scene, not this.
 EXTEND_TASK = (
     "Replace the streaks at the edges with a natural continuation of the scene, as if the camera had "
     "seen more of it. "
@@ -35,7 +34,7 @@ def mask_tokens(mask: Any) -> Any:
 
 
 def extend_reference_size(width: int, height: int) -> tuple[int, int]:
-    """Half the sides: at full size the model copies the stretched border more often, and takes twice as long."""
+    """Half the sides: at full size the model copies the stretched border more and takes twice as long."""
     return tuple(max(64, round(side / 2 / TOKEN) * TOKEN) for side in (width, height))
 
 
