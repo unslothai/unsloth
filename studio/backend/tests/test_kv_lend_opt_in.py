@@ -532,7 +532,9 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (14336, 15360)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (21760, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (29696, 33792)),
+        (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (22528, 24576)),
         (lc._QWEN4_ARCHS, frozenset({"cuda"}), (7168, 8192)),
@@ -542,6 +544,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (17408, 22528)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (24576, 30720)),
     ]
@@ -558,10 +561,10 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert flashnext.switch == SWITCH and flashnext.value == "20480" and flashnext.single_gpu
     assert flashnext.drops == ((SHARE, "1"),) and flashnext.min_link_gbps == 31.0
     assert flashnext.sets == (*lc._KV_LEND_KEEP_SETS, ("LLAMA_KV_LEND_REPLY_ROOM", "1024"))
-    for _ in range(2):
-        rtx50 = rows.pop(10)
-        assert rtx50 == dataclasses.replace(
-            flashnext, free_mib = rtx50.free_mib, cuda_sms = frozenset({120})
+    for sm in (86, 120, 89, 120):
+        other = rows.pop(10)
+        assert other == dataclasses.replace(
+            flashnext, free_mib = other.free_mib, cuda_sms = frozenset({sm})
         )
     nemochonk_32gb, nemochonk_16gb = rows.pop(), rows.pop()
     assert nemochonk_32gb == dataclasses.replace(
@@ -574,6 +577,10 @@ def test_every_lend_row_keeps_the_shared_conditions():
     assert nemochonk_16gb.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
     small = rows.pop(11)
     assert small.when is lc._qwen4_8gb_lends and small.cuda_sms == {89, 120}
+    nemochonk_held = rows.pop()
+    assert nemochonk_held == dataclasses.replace(
+        rows[-1], free_mib = (17408, 22528), when = lc._nemochonk_lends_24gb_held
+    )
     windows, q4_k_m = rows.pop(14), rows.pop(14)
     assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}

@@ -180,7 +180,9 @@ def test_on_a_card(fresh, reads, kind, K, rows):
         (6, 40, 4096, 512, 86, False),
         (6, 40, 4096, 512, 120, True),
         (2, 80, 4096, 512, 86, True),
-        (29, 10, 4096, 512, 89, False),
+        (29, 10, 4096, 512, 89, True),
+        (29, 40, 4096, 512, 89, False),
+        (22, 10, 4096, 512, 89, True),
         (21, 10, 4096, 512, 86, True),
         (29, 10, 4096, 512, 86, True),
         (16, 12, 4096, 8, 86, True),
@@ -197,6 +199,7 @@ def test_it_takes_what_it_does_faster(monkeypatch, kind, rows, K, experts, capab
     monkeypatch.setattr(P, "_FAILED", [])
     monkeypatch.setattr(P, "_ENV", "1")
     monkeypatch.setattr(C, "arch", lambda index: capability)
+    monkeypatch.setattr(C, "processors", lambda index: 34)
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(P.E, "is_rocm_torch", lambda _: False)
     x = H.aligned(torch.empty(rows, K, dtype = torch.bfloat16))
@@ -205,18 +208,52 @@ def test_it_takes_what_it_does_faster(monkeypatch, kind, rows, K, experts, capab
     assert P.takes(x, kind, (experts, 1024, K)) is False
 
 
+@pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
+@pytest.mark.parametrize("kind, rows", [(22, 1), (22, 12), (29, 1), (29, 24)])
+@pytest.mark.parametrize("processors, taken", [(34, True), (84, True), (85, False), (128, False)])
+def test_long_rows_on_rtx_40_in_a_chain_of_layers(
+    fresh, monkeypatch, tmp_path, kind, rows, processors, taken
+):
+    H.install(monkeypatch, tmp_path, C)
+    monkeypatch.setattr(P, "_ENV", "1")
+    monkeypatch.setattr(C, "arch", lambda index: 89)
+    monkeypatch.setattr(C, "processors", lambda index: processors)
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(P.E, "is_rocm_torch", lambda _: False)
+    ready, wide = P.E._ready, []
+    monkeypatch.setattr(
+        P.E,
+        "_ready",
+        lambda i, name, defines, *a: wide.append(defines["WIDE"]) or ready(i, name, defines, *a),
+    )
+    n, K = 32, 3072
+    counts = torch.bincount(torch.arange(rows), minlength = n).int()
+    x = H.aligned(torch.randn(rows, K).to(torch.bfloat16))
+    for layer in range(3):
+        assert P.takes(x, kind, (n, K, K)) is taken
+        if taken:
+            packed = H.aligned(random_packed(kind, n * K, K, seed = layer, special = False))
+            out = H.aligned(torch.empty(rows, K, dtype = x.dtype))
+            assert P.grouped_rows(x, packed, kind, (n, K, K), counts, None, out), P._FAILED
+            x = H.aligned(out / out.float().std().to(out.dtype))
+    assert wide == [True] * (6 if taken else 0)
+
+
 @pytest.mark.parametrize(
     "rows, processors, share",
     [(1, 28, 1), (12, 28, 1), (16, 28, 2), (16, 82, 1), (24, 82, 1), (32, 28, 4)]
     + [(32, 82, 0), (48, 82, 0), (64, 82, 4), (64, 84, 4), (512, 82, 4)],
 )
 def test_rows_share_a_block_where_enough_blocks_are_left(rows, processors, share):
-    assert P._share(rows, processors) == share
+    for capability in (86, 89):
+        assert P._share(rows, processors, 19, capability) == share
+    assert P._share(rows, processors, 16, 120) == (1 if rows <= 24 else share)
+    assert P._share(rows, processors, 19, 120) == (1 if rows <= 24 else 0)
 
 
 @pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
 @pytest.mark.parametrize(
-    "cards, processors, wide", [({120}, 28, 1), ({120}, 82, 0), (set(), 28, 0)]
+    "cards, processors, wide", [({120}, 28, 1), ({120}, 82, 0), ({120}, 170, 0), (set(), 28, 0)]
 )
 def test_which_way_the_blocks_are_read(fresh, monkeypatch, tmp_path, cards, processors, wide):
     H.install(monkeypatch, tmp_path, C)
