@@ -340,3 +340,46 @@ def test_source_dir_uses_local_dirs_and_never_asks_the_hub_for_a_path(tmp_path, 
     (tmp_path / "ns" / "repo").write_text("")
     assert convert._source_dir("ns/repo") == str(tmp_path / "hub")
     assert asked[-1] == "ns/repo"
+
+
+@pytest.mark.parametrize("prefix", ["", "model."])
+@pytest.mark.parametrize("one_scale_per", ["row", "tensor"])
+def test_experts_of_an_fp8_export_are_multiplied_by_their_scales(
+    tmp_path, cache_root, prefix, one_scale_per
+):
+    """save_method = "fp8" names the scales `weight_scale`. Older transformers then got the bare FP8 numbers."""
+    src = tmp_path / "export"
+    os.makedirs(src)
+    with open(src / "config.json", "w") as f:
+        json.dump({"model_type": "deepseek_v41", "hidden_size": 4}, f)
+    generator, want, stored = torch.Generator().manual_seed(0), {}, {}
+    for expert in range(2):
+        for which, shape in (("w1", (6, 4)), ("w3", (6, 4)), ("w2", (4, 6))):
+            weight = torch.randn(shape, generator = generator)
+            per_row = one_scale_per == "row"
+            scale = (
+                weight.abs().amax(1, keepdim = True) if per_row else weight.abs().max()[None]
+            ) / 448
+            scale = scale.to(torch.bfloat16)
+            codes = (weight / scale.float()).to(torch.float8_e4m3fn)
+            want[expert, which] = (codes.float() * scale.float()).to(torch.bfloat16)
+            name = f"{prefix}layers.0.ffn.experts.{expert}.{which}.weight"
+            stored.update({name: codes, name + "_scale": scale})
+    safetensors_torch.save_file(stored, str(src / "model.safetensors"))
+
+    made = convert.convert_released_checkpoint(str(src))
+    tensors = _read_converted(made)
+
+    experts = "model.layers.0.mlp.experts."
+    assert set(tensors) == {experts + "gate_up_proj", experts + "down_proj"}
+    for expert in range(2):
+        gate_up = torch.cat([want[expert, "w1"], want[expert, "w3"]])
+        assert torch.equal(tensors[experts + "gate_up_proj"][expert], gate_up)
+        assert torch.equal(tensors[experts + "down_proj"][expert], want[expert, "w2"])
+
+    marker = os.path.join(made, ".unsloth_converted")
+    finished = os.stat(marker).st_mtime_ns
+    assert convert.convert_released_checkpoint(str(src)) == made
+    assert os.stat(marker).st_mtime_ns == finished  # used again
+    open(marker, "w").close()  # as an earlier version left it, with the bare numbers in the copy
+    assert convert.convert_released_checkpoint(str(src)) == made and os.path.getsize(marker) > 0
