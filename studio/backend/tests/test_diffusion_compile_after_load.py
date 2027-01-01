@@ -510,6 +510,13 @@ def test_the_decode_has_the_size_the_page_starts_with(install):
     install.b.after_load_pass(state)
     asked = next(e for e in install.b.log if isinstance(e, dict))
     assert (asked["width"], asked["height"], asked["steps"]) == (512, 512, 2)
+    for kind, source, side in (
+        ("pipeline", "explicit", 512),
+        ("pipeline", "auto", 1024),
+        ("gguf", "explicit", 1024),
+    ):
+        state.kind, state.resolved = kind, {"transformer_quant": {"source": source}}
+        assert d._first_picture_size(state) == side
     state.family = types.SimpleNamespace(name = "flux.3-klein")
     assert d._first_picture_size(state) == 1024
 

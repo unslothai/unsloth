@@ -885,7 +885,9 @@ def grouped_linear_class():
                 errors: dict = {}
                 for route, run in self._routes(x):
                     try:
-                        run(x)  # warm-up (and the compiled linear's first build)
+                        # warm-up (and the compiled linear's first build)
+                        if run(x) is None:  # cuBLAS refuses this shape: nothing was computed
+                            continue
                         start = torch.cuda.Event(enable_timing = True)
                         end = torch.cuda.Event(enable_timing = True)
                         start.record()

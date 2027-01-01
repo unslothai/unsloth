@@ -424,7 +424,7 @@ def test_a_lora_picture_does_not_wait_for_the_whole_compile(unet, monkeypatch, b
     pipe = _SdxlPipe(unet)
 
     def attach(state, loras, cancel):
-        pipe._unsloth_loras = tuple(loras or ())
+        pipe._unsloth_loras = tuple((name, name, weight) for name, weight in loras or ())
 
     monkeypatch.setattr(engine, "_apply_loras_with_tp_view", attach)
     engine._state = dmod._LoadState(
@@ -480,6 +480,63 @@ def test_a_lora_picture_does_not_wait_for_the_whole_compile(unet, monkeypatch, b
     assert again is not None and again is not job
     assert _wait(lambda: again.state == "done"), again.error
     assert len(compiled) > 1
+    assert torch.allclose(draw(), plain, atol = 1e-4)
+    engine.unload()
+
+
+@pytest.mark.parametrize("held", [(), (("old", "old", 1.0),)])
+def test_a_refused_lora_leaves_the_model_compiled(monkeypatch, held):
+    unet = _tiny_unet()
+    engine, _log = _engine(monkeypatch, "cuda")
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.05")
+    monkeypatch.setattr(
+        torch._TorchCompileInductorWrapper, "__call__", lambda self, graph, _i: graph
+    )
+    monkeypatch.setattr(
+        autoopt,
+        "run_speed_layer",
+        lambda *a, **k: {"compiled": ds._compile_repeated_blocks(SimpleNamespace(unet = unet), LOG)},
+    )
+    monkeypatch.setattr(engine, "_loras_run_beside_the_model", lambda state: True)
+    pipe = _SdxlPipe(unet)
+
+    def attach(state, loras, cancel):
+        if loras and loras[0][0] == "bad":
+            pipe._unsloth_loras = ()
+            raise dmod.LoraSelectionError("made for another model")
+        pipe._unsloth_loras = tuple((name, name, weight) for name, weight in loras or ())
+
+    monkeypatch.setattr(engine, "_apply_loras_with_tp_view", attach)
+    engine._state = dmod._LoadState(
+        pipe,
+        detect_family("stabilityai/stable-diffusion-xl-base-1.0"),
+        "r",
+        "b",
+        "cpu",
+        "bfloat16",
+        False,
+        kind = "pipeline",
+        speed_deferred = True,
+        resolved = {"speed_mode": {"value": "off", "source": "auto"}},
+    )
+
+    def draw(loras = None):
+        engine.generate(prompt = "x", width = 512, height = 512, steps = 1, seed = 1, loras = loras)
+        return pipe.outputs[-1]
+
+    for _ in range(3):
+        draw()
+    state = engine._state
+    assert _wait(lambda: state.bg_compile.state == "done"), state.bg_compile.error
+    plain, optims, entry = draw(), state.speed_optims, dict(state.resolved["speed_mode"])
+    assert "compiled" in optims
+    if held:
+        draw([("old", 1.0)])
+        assert "compiled" not in state.speed_optims
+    with pytest.raises(dmod.LoraSelectionError):
+        draw([("bad", 1.0)])
+    assert set(state.speed_optims) == set(optims) and state.resolved["speed_mode"] == entry
+    assert not dmod.lora_uncompiled.paused(state)
     assert torch.allclose(draw(), plain, atol = 1e-4)
     engine.unload()
 

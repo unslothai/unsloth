@@ -129,6 +129,9 @@ class WorkerPool(SubprocPool):
         while self._look is look and timer.last_called is None and not timer.exit:
             busy = getattr(self, "pending_jobs", None) or getattr(self, "pending_futures", None)
             if not busy and (left <= 0 or ram_is_short()):
+                # Asking for the RAM takes time: a job sent meanwhile would run beside the next workers.
+                if timer.last_called is not None or self._look is not look or timer.exit:
+                    return
                 with contextlib.suppress(RuntimeError, OSError):
                     self.quiesce()
                 return
