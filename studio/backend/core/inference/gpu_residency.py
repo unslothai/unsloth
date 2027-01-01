@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import sys
 import threading
@@ -543,10 +544,9 @@ def _listed_weights(request: Any, fam: Any, kind: str, repo: str, base: str) -> 
         _modular_companions,
     )
     from core.inference.diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME
-    from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME
 
-    # One of their text encoders comes from elsewhere, so this listing would be too small.
-    if getattr(fam, "name", None) in (HIDREAM_FAMILY_NAME, MINIMAX_H3_IMAGE_FAMILY_NAME):
+    # Its text encoder comes from another repo, so this listing would be too small.
+    if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
         return {}
     if not _may_ask_hub(request, base):
         return {}
@@ -917,6 +917,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         resolve_base_repo,
     )
     from core.inference.diffusion_gguf_pipeline import whole_pipeline_gguf_resident_mib
+    from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME, HIDREAM_LLAMA_BF16_BYTES
     from core.inference.diffusion_memory import (
         estimate_gguf_resident_mib,
         estimate_image_runtime_mib,
@@ -1122,6 +1123,13 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
                     "companion_mib": companions // mib,
                     "text_encoder_mib": min(encoders, companions) // mib,
                 }
+    if fam.name == HIDREAM_FAMILY_NAME:
+        # Its Llama encoder lies in a repo of its own. Full size: a quantized one is smaller.
+        llama = HIDREAM_LLAMA_BF16_BYTES // mib
+        weights = (weights or 0) + llama
+        if extra:
+            extra["companion_mib"] += llama
+            extra["text_encoder_mib"] += llama
     hint = _image_variant_hint(fam.name, name, repo, base)
     flat = estimate_image_runtime_mib(width = None, height = None, family = hint)
     activation = _measured_image_activation(fam, gpu_ordinal)
@@ -1296,10 +1304,21 @@ def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             return None
         price = estimate_gguf_resident_mib if kind == "gguf" else estimate_safetensors_dense_mib
         weights = sum(price(s) for s in sizes) + int((components[1] + components[2]) * gb)
-    preset = fam.resolution_presets[0]
-    return weights, estimate_video_runtime_mib(
-        width = preset[0], height = preset[1], num_frames = fam.default_num_frames
-    )
+    width, height, frames = _largest_offered_clip(fam)
+    return weights, estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
+
+
+def _largest_offered_clip(fam: Any) -> tuple[int, int, int]:
+    """The largest size and longest duration the Video page lists, at the family's own frame rate."""
+    width, height = max(fam.resolution_presets, key = lambda size: size[0] * size[1])
+    frames = int(fam.default_num_frames)
+    seconds = max(getattr(fam, "duration_presets", None) or (0,))
+    if seconds:
+        # As the page rounds it (videoDurationOptions).
+        step, offset = max(1, fam.frame_step), max(1, fam.frame_offset)
+        listed = max(1, int((seconds * fam.default_fps - offset) / step + 0.5)) * step + offset
+        frames = max(frames, min(listed, fam.max_num_frames or listed))
+    return width, height, frames
 
 
 def _on_metal() -> bool:
@@ -1562,6 +1581,21 @@ def _ordinal_for_physical(gpu: int) -> int:
         return gpu
 
 
+def _fit_margin_mib(kind: Optional[str], row: dict) -> int:
+    """On a card of its own, what the model's own loader keeps free when it is alone there."""
+    total = row.get("total_mib")
+    if not total or row.get("metal") or row.get("apu_pool"):
+        return FIT_MARGIN_MIB
+    if kind == "video":
+        from core.inference.diffusion_memory import discrete_reserve_mib
+        return max(FIT_MARGIN_MIB, discrete_reserve_mib(total))
+    if kind is None and sys.platform == "win32":
+        # A full card spills into shared memory without an error.
+        from core.inference.llama_cpp import _windows_sysmem_fit_margin_mib
+        return max(FIT_MARGIN_MIB, int(_windows_sysmem_fit_margin_mib(total)))
+    return FIT_MARGIN_MIB
+
+
 def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict]:
     if not need_mib:
         return False, {"reason": "estimate_unavailable"}
@@ -1596,7 +1630,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if own is not None and gpu in own:
             free += _weights_on_card_mib(owner, own, gpu)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
-        short = mib + FIT_MARGIN_MIB - free
+        short = mib + _fit_margin_mib(kind, row) - free
         if kind in ("image", "video") and row.get("apu_pool"):
             from core.inference.diffusion_memory import (
                 DEFAULT_BASE_OVERHEAD_MIB,
@@ -2050,33 +2084,112 @@ def note_picture_card(ordinal: Optional[int], cancel: Any = None) -> None:
 
 
 def unload_chat_for_picture(cancel: Any = None) -> bool:
-    """When they fit, without PyTorch: a picture ran out of memory beside an idle chat model, which makes room."""
-    from core.inference.load_policy import LoadPolicy, current_load_policy
+    """Without PyTorch; the PyTorch engines go through chat_makes_room."""
     from core.inference.torch_free import torch_absent
+    return torch_absent() and unload_chat_for_media(arb.DIFFUSION, cancel)
+
+
+# A reply that runs beside a clip (the chat may have asked for it) gets this long to end.
+_CHAT_REPLY_WAIT_S = 60.0
+
+
+def _wait_for_chat_reply(cancel: Any) -> None:
+    import time
+    from state import active_generations
+
+    deadline = time.monotonic() + _CHAT_REPLY_WAIT_S
+    while active_generations.count() and time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            return
+        time.sleep(0.25)
+
+
+def unload_chat_for_media(owner: str, cancel: Any = None) -> bool:
+    """When they fit: a picture or clip ran out of memory beside an idle chat model, which makes room."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
     from state import active_generations
     from utils.account_context import current_account_id
 
-    if (
-        not torch_absent()
-        or current_policy() != "fit"
-        or current_load_policy() is not LoadPolicy.ANY
-    ):
+    if current_policy() != "fit" or current_load_policy() is not LoadPolicy.ANY:
         return False
+    if owner == arb.VIDEO and arb.CHAT in arb._view():
+        # Never for a picture: the reply may be waiting for it.
+        _wait_for_chat_reply(cancel)
     _lock_unless_cancelled(cancel)
     try:
         arb._sync_from_view()
         view = arb._view()
-        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(arb.DIFFUSION)):
+        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(owner)):
             return False
         if active_generations.count() or chat_load_in_flight():
             return False
         _evict_resident(arb.CHAT, current_account_id(), None, [])
         return True
     except Exception as exc:  # noqa: BLE001 - the picture's own error is the one to show
-        logger.warning("gpu_residency: could not unload the chat model for a picture: %s", exc)
+        logger.warning("gpu_residency: could not unload the chat model for %s: %s", owner, exc)
         return False
     finally:
         arb._lock.release()
+
+
+def _short_of_card_memory(exc: BaseException) -> bool:
+    from core.inference.diffusion_batched import is_host_memory_error, is_oom_error
+    from core.inference.diffusion_memory import ImageActivationShortfallError
+    from core.inference.video_batch import ClipDoesNotFit
+
+    if isinstance(exc, (ImageActivationShortfallError, ClipDoesNotFit)):
+        return True
+    return is_oom_error(exc) and not is_host_memory_error(exc)
+
+
+def _retried_smaller_elsewhere(kwargs: dict) -> bool:
+    """A batch its caller splits, a speed comparison, or one pass inside a larger render."""
+    from core.inference.diffusion_batch_idle_race import racing
+    from core.inference.diffusion_batched import oom_split_blocked
+    from core.inference.diffusion_bg_compile import auxiliary
+
+    if kwargs.get("_batch") is not None or kwargs.get("_hires_pass") is not None:
+        return True
+    return racing() or oom_split_blocked() or auxiliary() or _comparing_speed.get()
+
+
+_comparing_speed: ContextVar[bool] = ContextVar("gpu_residency_comparing_speed", default = False)
+
+
+def chat_makes_room(owner: str):
+    """A render too large for the room beside an idle chat model starts once more without that model."""
+
+    def decorate(render):
+        @functools.wraps(render)
+        def wrapper(self, *args, **kwargs):
+            try:
+                return render(self, *args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - raised again unless the chat model made room
+                cancel = kwargs.get("cancel_event")
+                if (
+                    not _short_of_card_memory(exc)
+                    or _retried_smaller_elsewhere(kwargs)
+                    or (cancel is not None and cancel.is_set())
+                    or not unload_chat_for_media(owner, cancel)
+                ):
+                    raise
+                reason = str(exc)[:300]
+            # Outside the handler, so the first try's tensors are freed.
+            logger.warning(
+                "The %s ran out of graphics memory beside a chat model; the chat model was unloaded and the %s "
+                "starts again. Details: %s",
+                _MEDIA_KIND[owner],
+                _MEDIA_KIND[owner],
+                reason,
+            )
+            from utils.hardware import clear_gpu_cache
+
+            clear_gpu_cache()
+            return render(self, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 def refuse_unless_fits(

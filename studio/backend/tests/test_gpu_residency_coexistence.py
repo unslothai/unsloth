@@ -338,8 +338,8 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         for repo, broken in (
             (repo, False),
             (repo, True),
-            # An encoder of this one lies in another repo: the listing alone is too small.
-            ("unsloth/HiDream-I1-Full", False),
+            # Its text encoder lies in another repo: the listing alone is too small.
+            ("MiniMaxAI/MiniMax-H3-Image", False),
         ):
             with (
                 self._hub_repo({}, ref = False),
@@ -347,11 +347,41 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
                 patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = False),
             ):
                 need = self._image(1, request = _image_request(repo, None))
-            if broken or "HiDream" in repo:
+            if broken or "H3-Image" in repo:
                 self.assertIsNone(need)
             else:
                 # Its transformer is stored at twice the width it loads at.
                 self.assertEqual(need.weights_mib, 5500 + 7000 + 200)
+
+    def test_hidream_counts_the_encoder_of_its_second_repo(self):
+        from core.inference.diffusion_hidream import HIDREAM_LLAMA_BF16_BYTES
+
+        def listing(repo_id, name, base, token, *, file_sizes_out, **_k):
+            file_sizes_out[base] = {"transformer/model.safetensors": 30000 * MIB}
+            return 0, []
+
+        with (
+            self._hub_repo({}, ref = False),
+            patch.object(DiffusionBackend, "_estimate_download_bytes", staticmethod(listing)),
+            patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = False),
+        ):
+            need = self._image(1, request = _image_request("unsloth/HiDream-I1-Full", None))
+        self.assertEqual(need.weights_mib, 30000 + HIDREAM_LLAMA_BF16_BYTES // MIB)
+
+    def test_a_clip_is_priced_at_the_largest_one_the_page_lists(self):
+        from core.inference import video_families
+
+        for fam in video_families._FAMILIES:
+            width, height, frames = gr._largest_offered_clip(fam)
+            with self.subTest(fam.name):
+                self.assertGreaterEqual(frames, fam.default_num_frames)
+                self.assertLessEqual(frames, fam.max_num_frames or frames)
+                for seconds in fam.duration_presets:
+                    self.assertGreater(frames + fam.frame_step, seconds * fam.default_fps)
+                for size in fam.resolution_presets:
+                    self.assertGreaterEqual(width * height, size[0] * size[1])
+        wan = next(f for f in video_families._FAMILIES if f.name == "wan2.1-t2v-14b")
+        self.assertEqual(gr._largest_offered_clip(wan), (1280, 720, 81))
 
     def test_unknown_family_is_unknown(self):
         with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = None):
@@ -488,6 +518,98 @@ class _ArbiterResetMixin:
 FREE_80_20 = 80 * 1024 - 20 * 1024  # free MiB on an 80 GB card with 20 GB used
 
 
+class TestChatMakesRoom(_ArbiterResetMixin, unittest.TestCase):
+    """A render that runs out of memory beside a chat model must not fail where it drew before."""
+
+    def setUp(self):
+        super().setUp()
+        self.tries, self.evicted = [], []
+        self._resident(arb.CHAT, {0})
+        self._resident(arb.VIDEO, {0}, _need({0: 5000}))
+
+    def _render(
+        self,
+        *errors,
+        policy = "fit",
+        running = 0,
+        owner = arb.VIDEO,
+        **kwargs,
+    ):
+        from core.inference.load_policy import LoadPolicy
+
+        errors = list(errors)
+
+        @gr.chat_makes_room(owner)
+        def render(engine, **kw):
+            self.tries.append(kw)
+            if errors:
+                raise errors.pop(0)
+            return "clip"
+
+        with (
+            patch.object(gr, "current_policy", return_value = policy),
+            patch.object(gr, "_CHAT_REPLY_WAIT_S", 0),
+            patch.object(gr, "chat_load_in_flight", return_value = False),
+            patch.object(gr, "_evict_resident", lambda name, *a: self.evicted.append(name)),
+            patch.object(arb, "_sync_from_view"),
+            patch("core.inference.load_policy.current_load_policy", return_value = LoadPolicy.ANY),
+            patch("state.active_generations.count", return_value = running),
+            patch("utils.hardware.clear_gpu_cache"),
+        ):
+            return render(object(), **kwargs)
+
+    def test_the_idle_chat_model_goes_and_the_render_starts_once_more(self):
+        from core.inference.diffusion_memory import ImageActivationShortfallError
+        from core.inference.video_batch import ClipDoesNotFit
+        for error in (
+            RuntimeError("HIP out of memory. Tried to allocate 2.00 GiB"),
+            ClipDoesNotFit("this clip needs 9 GB"),
+            ImageActivationShortfallError("this picture needs 9 GB"),
+        ):
+            self.tries, self.evicted = [], []
+            self.assertEqual(self._render(error, seed = 1), "clip")
+            self.assertEqual((self.evicted, self.tries), ([arb.CHAT], [{"seed": 1}] * 2))
+
+    def test_a_second_failure_is_shown(self):
+        short = lambda: RuntimeError("CUDA out of memory")
+        with self.assertRaisesRegex(RuntimeError, "out of memory"):
+            self._render(short(), short(), short())
+        self.assertEqual(len(self.tries), 2)
+
+    def test_the_chat_model_stays_where_it_must(self):
+        import threading
+
+        stopped = threading.Event()
+        stopped.set()
+        for error, kwargs in (
+            (ValueError("bad seed"), {}),
+            (RuntimeError("CUDA out of memory"), {"policy": "always"}),
+            (RuntimeError("CUDA out of memory"), {"policy": "off"}),
+            (RuntimeError("CUDA out of memory"), {"running": 1}),
+            (RuntimeError("CUDA out of memory"), {"cancel_event": stopped}),
+            (RuntimeError("CUDA out of memory"), {"_batch": object()}),
+        ):
+            with self.subTest(kwargs), self.assertRaises(type(error)):
+                self.tries = []
+                self._render(error, **kwargs)
+            self.assertEqual((self.evicted, len(self.tries)), ([], 1))
+
+    def test_both_engines_start_again(self):
+        from core.inference.video import VideoBackend
+        for engine, owner, asked in (
+            (VideoBackend, arb.VIDEO, {"prompt": "a river"}),
+            (DiffusionBackend, arb.DIFFUSION, {"prompt": "a boat"}),
+        ):
+            with (
+                self.subTest(owner),
+                patch.object(gr, "unload_chat_for_media", return_value = False) as unload,
+                patch.object(gr, "_short_of_card_memory", return_value = True),
+                self.assertRaises(Exception),
+            ):
+                engine().generate(**asked)  # no model is loaded
+            self.assertEqual(unload.call_args.args[0], owner)
+
+
 class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
     def _check(
         self,
@@ -538,12 +660,42 @@ class TestCanLoadAlongside(_ArbiterResetMixin, unittest.TestCase):
         self.assertEqual(self._check(need, util = _util((0, 0, 0.0)))[1]["reason"], "unified_memory")
 
     def test_margin_boundary(self):
-        fits, info = self._check(_need({0: FREE_80_20 - gr.FIT_MARGIN_MIB}))
-        self.assertTrue(fits)
-        self.assertEqual(info["reason"], "fits")
-        fits, info = self._check(_need({0: FREE_80_20 - gr.FIT_MARGIN_MIB + 1}))
-        self.assertFalse(fits)
-        self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
+        """A video keeps free what its loader keeps when it is alone; a chat model on Windows too."""
+        from core.inference.diffusion_memory import discrete_reserve_mib
+
+        alone = discrete_reserve_mib(80 * 1024)
+        self.assertGreater(alone, gr.FIT_MARGIN_MIB)
+        chat = lambda mib: {0: mib}
+        for platform, owner, need, margin in (
+            ("linux", arb.VIDEO, lambda mib: _need({0: mib}), alone),
+            ("win32", arb.VIDEO, lambda mib: _need({0: mib}), alone),
+            ("linux", arb.CHAT, chat, gr.FIT_MARGIN_MIB),
+            ("win32", arb.CHAT, chat, 2048),
+        ):
+            with self.subTest(platform = platform, owner = owner), patch("sys.platform", platform):
+                fits, info = self._check(need(FREE_80_20 - margin), owner = owner)
+                self.assertTrue(fits)
+                self.assertEqual(info["reason"], "fits")
+                fits, info = self._check(need(FREE_80_20 - margin + 1), owner = owner)
+                self.assertFalse(fits)
+                self.assertEqual((info["reason"], info["short_mib"]), ("short", {0: 1}))
+
+    def test_a_24_gb_card_weighs_the_chat_model_in_both_orders(self):
+        """Z-Image Q4: 11.4 GB of weights, 6.8 GB of room to draw. 0.9 GB is the desktop's."""
+        weights, room, desktop = int(11.4 * 1024), int(6.8 * 1024), 0.9
+        picture = _need({0: weights + room}, weights = weights, headroom = room, kind = "image")
+        keeps = patch(
+            "core.inference.diffusion_memory.plan_keeps_transformer_resident", return_value = True
+        )
+        for chat_gb, stays in ((3.5, True), (4.5, False)):
+            with self.subTest(chat_gb), keeps, _parent_ids((0,)):
+                arb._residents, arb._media_needs = {}, {}
+                used = _util((0, 24.0, desktop + chat_gb))
+                first_chat = self._check(picture, owner = arb.DIFFUSION, util = used)
+                self._resident(arb.DIFFUSION, {0}, picture)
+                used = _util((0, 24.0, desktop + 11.4))
+                first_picture = self._check({0: int(chat_gb * 1024)}, owner = arb.CHAT, util = used)
+            self.assertEqual((first_chat[0], first_picture[0]), (stays, stays))
 
     def test_one_short_gpu_fails_the_whole_load(self):
         util = _util((0, 80.0, 20.0), (1, 24.0, 20.0))
