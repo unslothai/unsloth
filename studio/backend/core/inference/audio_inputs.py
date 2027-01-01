@@ -16,7 +16,8 @@ import time
 import uuid
 import wave
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, AsyncIterable, Optional
 
@@ -55,6 +56,9 @@ _STALE_TMP_SECONDS = 60 * 60
 _IN_USE_SECONDS = 60 * 60
 # Between "this working copy is there" and its new time, the sweep must not take it.
 _COPY_LOCK = threading.Lock()
+# Working copies that a second run took before the first one saved its transcript.
+_SHARED: set[Path] = set()
+_MAKING: set[Path] = set()
 
 
 def transcribe_max_seconds() -> int:
@@ -341,7 +345,8 @@ def _transcode(
             out = None
         if not frames:
             raise AudioInputError(400, "This file has no audio in it.")
-        os.replace(tmp, dst)
+        with _COPY_LOCK:
+            os.replace(tmp, dst)
     finally:
         if out is not None:
             out.close()
@@ -689,6 +694,7 @@ def _remove(directory: Path, input_id: str) -> bool:
     wav = directory / f"{input_id}.wav"
     existed = wav.is_file()
     for path in (wav, *_derived(directory, input_id)):
+        _SHARED.discard(path)
         try:
             path.unlink(missing_ok = True)
         except OSError as exc:
@@ -714,67 +720,98 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+def _stat(path: Path) -> tuple[int, float]:
+    try:
+        info = path.stat()
+    except OSError:
+        return 0, 0.0
+    return info.st_size, info.st_mtime
+
+
 @dataclass
 class _Recording:
-    """An input that a saved transcript plays."""
+    """An input that a saved transcript plays. Each copy is read from the disk once."""
 
     id: str
+    touched: float
     bytes: int
-    copies: list[Path]
-    # A working copy used after this time may still be read by a run.
-    used_since: float
+    now: float
+    longest_run: float
+    held: int = 0  # bytes of the copies that must stay for now
+    used: bool = False
+    idle: list[tuple[Path, int]] = field(default_factory = list)
 
-    def in_use(self, copy: Path) -> bool:
-        return _mtime(copy) > self.used_since
-
+    @property
     def size(self) -> int:
-        return self.bytes + sum(map(_size, self.copies))
+        return self.bytes + self.held + sum(size for _, size in self.idle)
 
-    def least(self) -> int:
-        return self.bytes + sum(_size(c) for c in self.copies if self.in_use(c))
+    def add(self, copy: Path) -> None:
+        size, mtime = _stat(copy)
+        if self.in_use(copy, mtime):
+            self.used = True
+            self.held += size
+        elif copy.name == f"{self.id}.voice.wav":
+            # At most 31 seconds, and Convert reads it only after its model has loaded.
+            self.held += size
+        else:
+            self.idle.append((copy, size))
 
-    def drop_copy(self, copy: Path) -> int:
-        """The bytes this freed. Windows refuses a file that is open."""
-        with _COPY_LOCK:
-            size = _size(copy)
-            if self.in_use(copy):
-                return 0
-            try:
-                copy.unlink(missing_ok = True)
-            except OSError:
-                return 0
-        return size
+    def in_use(self, copy: Path, mtime: float) -> bool:
+        """Saving the transcript sets ``touched``, so an older copy has done its work."""
+        if not self.now - self.longest_run < mtime <= self.now + _IN_USE_SECONDS:
+            return False
+        return mtime > self.touched or self.touched > self.now or copy in _SHARED
+
+    def taken_again(self) -> bool:
+        return any(self.in_use(copy, _mtime(copy)) for copy, _ in self.idle)
+
+
+def _unlink_copy(copy: Path, in_use: Callable[[float], bool]) -> bool:
+    with _COPY_LOCK:
+        if in_use(_mtime(copy)):
+            return False
+        try:
+            copy.unlink(missing_ok = True)
+        except OSError:  # Windows refuses a file that is open
+            return False
+        _SHARED.discard(copy)
+    return True
 
 
 def _sweep_recordings(
     directory: Path, recordings: list[_Recording], byte_cap: int, keep: Optional[str]
-) -> tuple[int, int]:
-    """(removed, bytes left), newest first. A working copy can be made again, a recording cannot."""
+) -> tuple[int, list[_Recording]]:
+    """(removed, those that stay), newest first. A copy never costs a recording that fits without it."""
     stay: list[_Recording] = []
     over: list[_Recording] = []
     total = 0
     for recording in recordings:
-        size = recording.size()
-        if total and total + size > byte_cap and recording.id != keep:
+        if total and total + recording.size > byte_cap and recording.id != keep:
             over.append(recording)
             continue
         stay.append(recording)
-        total += size
+        total += recording.size
     removed = 0
-    least = sum(recording.least() for recording in stay)
+    alone = sum(recording.bytes for recording in stay)
     for recording in over:
-        used = any(map(recording.in_use, recording.copies))
-        if used or least + recording.least() <= byte_cap:
-            stay.append(recording)
-            least += recording.least()
-            total += recording.size()
-        else:
-            removed += _remove(directory, recording.id)
-    for recording in reversed(stay):
-        for copy in recording.copies:
-            if total > byte_cap:
-                total -= recording.drop_copy(copy)
-    return removed, total
+        with _COPY_LOCK:
+            fits = alone + recording.bytes <= byte_cap
+            if not (fits or recording.used or recording.taken_again()):
+                removed += _remove(directory, recording.id)
+                continue
+        stay.append(recording)
+        alone += recording.bytes
+    return removed, stay
+
+
+def _drop_idle_copies(recordings: list[_Recording], byte_cap: int) -> None:
+    total = sum(recording.size for recording in recordings)
+    for recording in reversed(recordings):
+        for copy, size in recording.idle:
+            if total <= byte_cap:
+                return
+            if _unlink_copy(copy, partial(recording.in_use, copy)):
+                total -= size
 
 
 def sweep(
@@ -790,7 +827,7 @@ def sweep(
         now = _now()
         removed = 0
         live: list[tuple[float, str, int]] = []
-        recordings: list[tuple[float, _Recording]] = []
+        recordings: list[_Recording] = []
         derived = _derived_index(directory)
         for sidecar in directory.glob("*.json"):
             input_id = sidecar.stem
@@ -805,27 +842,32 @@ def sweep(
             if kept:
                 for copy in copies:
                     if _mtime(copy) + ttl <= now:
-                        with contextlib.suppress(OSError):
-                            copy.unlink(missing_ok = True)
+                        _unlink_copy(copy, lambda mtime: mtime + ttl > now)
             touched, size = _touched(meta), _size(directory / f"{input_id}.wav")
             if kept:
-                # Saving the transcript set the time, so an older copy has done its work.
                 longest_run = _IN_USE_SECONDS + _seconds(meta)
-                used_since = max(touched, now - longest_run)
-                recordings.append((touched, _Recording(input_id, size, copies, used_since)))
+                recording = _Recording(input_id, touched, size, now, longest_run)
+                for copy in copies:
+                    recording.add(copy)
+                recordings.append(recording)
             else:
                 live.append((touched, input_id, size + sum(map(_size, copies))))
-        recordings.sort(key = lambda row: (row[0], row[1].id), reverse = True)
-        gone, held = _sweep_recordings(directory, [r for _, r in recordings], byte_cap, keep)
+        recordings.sort(key = lambda r: (r.touched, r.id), reverse = True)
+        gone, recordings = _sweep_recordings(directory, recordings, byte_cap, keep)
         removed += gone
+        held = sum(recording.bytes + recording.held for recording in recordings)
         live.sort(reverse = True)
-        running = 0
+        running = room = 0
         for touched, input_id, size in live:
-            used = running if now - touched < _IN_USE_SECONDS else running + held
+            idle = now - touched >= _IN_USE_SECONDS
+            used = running + held if idle else running
             if running and used + size > byte_cap and input_id != keep:
                 removed += _remove(directory, input_id)
                 continue
             running += size
+            if idle:
+                room = running
+        _drop_idle_copies(recordings, byte_cap - room)
         for path in directory.iterdir():
             name = path.name
             age = now - _mtime(path)
@@ -934,6 +976,11 @@ def resolve_voice(ref: dict[str, Any]) -> Source:
     return replace(source, path = dense)
 
 
+def _unsaved_run(source: Source, used: float) -> bool:
+    meta = _read_sidecar(_sidecar(source.path.parent, source.id)) or {}
+    return used > _touched(meta)
+
+
 def prepared_path(
     source: Source,
     rate: int,
@@ -947,18 +994,28 @@ def prepared_path(
     stem = source.path.stem if source.kind == "input" else f"{prefix}{source.id}"
     dst = inputs_dir() / f"{stem}.{int(rate)}.{layout}{cap}.wav"
     with _COPY_LOCK:
-        if dst.is_file() and _mtime(dst) >= _mtime(source.path):
-            os.utime(dst)
-            return dst
-    transcode(
-        source.path,
-        dst,
-        rate = rate,
-        mono = not stereo,
-        stereo = stereo,
-        max_seconds = max_seconds,
-        cut = True,
-    )
+        used = _mtime(dst)
+        if dst.is_file() and used >= _mtime(source.path):
+            if source.kind == "input" and _unsaved_run(source, used):
+                _SHARED.add(dst)
+            # Another Studio on this folder has its own lock and may just have taken the copy.
+            with contextlib.suppress(OSError):
+                os.utime(dst)
+                return dst
+        (_SHARED if dst in _MAKING else _MAKING).add(dst)
+    try:
+        transcode(
+            source.path,
+            dst,
+            rate = rate,
+            mono = not stereo,
+            stereo = stereo,
+            max_seconds = max_seconds,
+            cut = True,
+        )
+    finally:
+        with _COPY_LOCK:
+            _MAKING.discard(dst)
     if source.kind != "input":
         # Cloning from history or a saved voice may never upload, so expired copies go here too.
         sweep()
