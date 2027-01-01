@@ -3658,6 +3658,12 @@ def check_layout(
     size = cp if cp is not None else getattr(layout, "cp", 1)
     if size > 1:
         cp_backend = _settled_cp_backend(layout, model, args, size, cp_backend)
+        if cp_backend == "ulysses" and hasattr(model, "named_modules"):
+            import os
+
+            from .context_parallel import leave_flex_attention
+            if leave_flex_attention(model) and int(os.environ.get("RANK", "0") or 0) == 0:
+                print("Unsloth: context parallel runs this model without flex attention.")
     check(
         query_from(layout, trainer_cls, model, args, cp, cp_backend, optimizer, peft_config),
         cells = cells,

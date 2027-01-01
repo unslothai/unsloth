@@ -453,6 +453,7 @@ from .utils.ulysses_qwen4 import (
 from .utils.ulysses_hybrid import (
     GATED_DELTA_ATTENTION_CLASSES,
     check_ulysses_mixer_heads,
+    hf_attention_forward,
     install_hf_attention_wrapper,
     is_hf_registry_attention,
     is_ulysses_gated_delta,
@@ -1100,6 +1101,39 @@ def _decoder_layer_pre_forward_hook(_module, module_args, module_kwargs):
     return module_args, module_kwargs
 
 
+def leave_flex_attention(model) -> bool:
+    """The loader prefers flex attention for some models (Gemma 2 and 3), whose block masks do not fit head shards."""
+    from transformers import PretrainedConfig
+
+    from .models._utils import attention_used_in_training
+
+    configs, outer, sdpa = {}, {}, True
+    for name, module in model.named_modules():
+        sdpa = sdpa and getattr(module, "_supports_sdpa", True) is not False
+        if isinstance(getattr(module, "config", None), PretrainedConfig):
+            outer[id(module.config)] = module.config
+        if not name.endswith("self_attn") or _in_media_tower(name):
+            continue
+        config = getattr(module, "config", None)
+        runs = implementation = getattr(config, "_attn_implementation", None)
+        if implementation == "eager" and hf_attention_forward(module) is not type(module).forward:
+            # Our own forward runs sdpa for Gemma 3 where its config says eager; transformers' forward would not.
+            runs = attention_used_in_training(getattr(config, "model_type", ""), implementation)
+        if is_hf_registry_attention(module) and (
+            implementation == "flex_attention" or (implementation, runs) == ("eager", "sdpa")
+        ):
+            configs[id(config)] = config
+    for config in configs.values():
+        softcapped = getattr(config, "attn_logit_softcapping", None) is not None
+        config._attn_implementation = new = "sdpa" if sdpa and not softcapped else "eager"
+        for owner in outer.values():
+            if owner is not config and any(part is config for part in vars(owner).values()):
+                owner._attn_implementation = {
+                    "": new
+                }  # a dict leaves the towers' configs as they are
+    return bool(configs)
+
+
 class ContextParallelManager:
     backend = "ring"
     rotate_method = "allgather"
@@ -1194,6 +1228,8 @@ class ContextParallelManager:
                     wrap_inkling2_conv_forward(module, get_cp_manager)
             # Fast forwards exchange inside run_attention; other HF layers run their attention after the exchange.
             generic = not _uses_unsloth_attention(model)
+            if generic:
+                leave_flex_attention(model)
             for name, module in model.named_modules() if generic else ():
                 if _in_media_tower(name):
                     continue
