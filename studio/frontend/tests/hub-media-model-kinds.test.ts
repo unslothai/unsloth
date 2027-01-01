@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
@@ -142,6 +143,26 @@ test("a refusal sent as an HTTP 409 has the same title, and other HTTP errors st
   assert.deepEqual([refused.whole, refused.toasts], [0, ["This model cannot run on this PC"]]);
   const failed = await askFor(new LoadRequestError("Bad gateway", 502, {}));
   assert.deepEqual([failed.whole, failed.toasts], [0, ["Could not check required files"]]);
+});
+
+test("a PC without a usable GPU is told so in the title, although the server sends HTTP 400", async () => {
+  const reasons = [
+    "This device has no GPU PyTorch can use, so Krea 2 runs only as a GGUF on the native engine (sd.cpp).",
+    "This device has no GPU PyTorch can use, so ltx-2.5 loads only as a GGUF here.",
+    "MiniMax-H3-Image needs an NVIDIA or AMD GPU and cannot run on the CPU yet: its 33B image model and 33B",
+  ];
+  for (const reason of reasons) {
+    const model = await askFor(new LoadRequestError(reason, 400, {}));
+    assert.deepEqual([model.whole, model.toasts], [0, ["This model cannot run on this PC"]]);
+    const file = await askFor(new LoadRequestError(reason, 400, {}), undefined, "model-FP8.safetensors");
+    assert.deepEqual(file.toasts, ["This file cannot run on this PC"]);
+  }
+  const wrong = await askFor(new LoadRequestError("A model file with this name does not exist.", 400, {}));
+  assert.deepEqual(wrong.toasts, ["Could not check required files"]);
+  const server = ["diffusion_engine_router", "video", "diffusion_minimax_h3_image"].map((name) =>
+    readFileSync(new URL(`../../backend/core/inference/${name}.py`, import.meta.url), "utf8"),
+  );
+  for (const [i, reason] of reasons.entries()) assert.ok(server[i].includes(reason.slice(0, 42)), reason);
 });
 
 test("any other refusal is still shown and downloads nothing", async () => {

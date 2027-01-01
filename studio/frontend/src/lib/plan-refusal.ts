@@ -12,14 +12,17 @@ export interface PlanRefusal {
 // Mirrors diffusion_engine_router.NO_ENGINE_PACKAGE_CODE.
 const NO_ENGINE_PACKAGE = "no-engine-package";
 const FULL_REPOSITORY_ONLY = /^Unsloth cannot run .+ from a GGUF or a single file\./;
+// Sent as HTTP 400, like a mistake in the request: diffusion_engine_router, video and diffusion_minimax_h3_image.
+const NO_USABLE_GPU = /^(?:This device has no GPU PyTorch can use|MiniMax-H3-Image needs an NVIDIA or AMD GPU)\b/;
 // The server's memory refusals that hold only while other programs run.
 const SHORT_FOR_NOW = /\bClose other (?:programs|applications)\b/;
 
 export function planRefusal(error: unknown): PlanRefusal | null {
   if (!(error instanceof Error)) return null;
   // The plan routes answer 409 when a check before the plan refuses the model.
-  const refused = error instanceof LoadRequestError && error.status === 409;
-  return refused || FULL_REPOSITORY_ONLY.test(error.message) ? { incompatible_reason: error.message } : null;
+  const conflict = error instanceof LoadRequestError && error.status === 409;
+  const refused = conflict || FULL_REPOSITORY_ONLY.test(error.message) || NO_USABLE_GPU.test(error.message);
+  return refused ? { incompatible_reason: error.message } : null;
 }
 
 export function refusesTheFile({ incompatible_reason: reason, incompatible_code: code }: PlanRefusal): boolean {
