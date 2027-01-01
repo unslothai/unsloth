@@ -168,14 +168,12 @@ def _marker_path(job: dict) -> Optional[str]:
 
     import torch
 
+    from .diffusion_probe_cache import _triton_version
+
     root = _triton_cache_dir()
     if not root:
         return None
-    try:
-        from importlib.metadata import version
-        triton_version = version("triton")
-    except Exception:  # noqa: BLE001
-        triton_version = None
+    triton_version = _triton_version()
     toolkit = None
     if job.get("owner") == "download":
         from torch.utils.cpp_extension import CUDA_HOME
