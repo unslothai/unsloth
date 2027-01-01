@@ -712,6 +712,10 @@ try:
 except Exception:
     def _unsloth_release_traceback_locals(error): pass
 try:
+    from unsloth.out_of_memory import is_out_of_memory as _unsloth_is_out_of_memory
+except Exception:
+    def _unsloth_is_out_of_memory(error): return isinstance(error, torch.OutOfMemoryError)
+try:
     from unsloth.models._utils import _unsloth_dataset_column_names
 except Exception:
     def _unsloth_dataset_column_names(dataset): return dataset.column_names
@@ -788,7 +792,7 @@ def prepare_for_training_mode(f):
                 try:
                     # A notebook keeps the traceback, and its frames the stopped step's activations. Other errors
                     # keep their variables for a debugger until the next train().
-                    if isinstance(error, (KeyboardInterrupt, torch.OutOfMemoryError)):
+                    if isinstance(error, KeyboardInterrupt) or _unsloth_is_out_of_memory(error):
                         _unsloth_release_traceback_locals(error)
                     reset_unsloth_gradient_checkpointing_buffers()
                     break
