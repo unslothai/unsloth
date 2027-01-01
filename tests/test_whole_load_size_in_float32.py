@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A 16-bit checkpoint loaded as float32 takes twice its file size, so it is split over the GPUs sooner."""
-
 import json
 import os
 from types import SimpleNamespace
@@ -16,7 +14,7 @@ import unsloth  # noqa: F401
 from unsloth import import_fixes
 from unsloth.models import tp_native
 
-HALF, FULL, CODES = 1 << 20, 1 << 18, 1 << 19  # bytes
+HALF, FULL, CODES = 1 << 20, 1 << 18, 1 << 19
 
 
 @pytest.fixture
@@ -73,7 +71,7 @@ def test_a_float32_load_larger_than_the_gpu_is_split(checkpoint, monkeypatch, dt
     assert _split(monkeypatch, name, free, dtype = dtype) is split
 
 
-LAYER = 4 * (1 << 16)  # bytes of one layer's experts in 16-bit
+LAYER = 4 * (1 << 16)
 
 
 def _experts(
