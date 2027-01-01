@@ -162,6 +162,24 @@ test("older assistant turns keep their inlined tool call and reasoning as real p
   assert.deepEqual(body, { type: "text", text: "It is 21 degrees." });
 });
 
+test("escaped thinking and doubly encoded tool arguments are decoded", () => {
+  // As Open WebUI 0.7.2 stores them: html.escape("> ...") and html.escape(json.dumps(arguments)).
+  const content =
+    '<details type="reasoning" done="true" duration="2">\n<summary>Thought for 2 seconds</summary>\n' +
+    "&gt; x &lt; 5 &amp;&amp; y\n&gt; \n&gt; List&lt;int&gt;\n</details>\n" +
+    '<details type="tool_calls" done="true" id="c1" name="search" ' +
+    'arguments="&quot;{\\&quot;count\\&quot;: 3}&quot;" result="&quot;ok&quot;">\n' +
+    "<summary>Tool Executed</summary>\n</details>\nDone.";
+  const conversation = openWebUIRecordToConversation(
+    recordOf([{ id: "a", parentId: null, role: "assistant", content, timestamp: 1 }], "a"),
+    "fallback",
+  );
+  assert.ok(conversation);
+  const [reasoning, toolCall] = parts(conversation, 0);
+  assert.equal(reasoning.text, "x < 5 && y\n\nList<int>");
+  assert.deepEqual(toolCall.args, { count: 3 });
+});
+
 test("a tool result that contains a code fence is still lifted into a tool-call part", () => {
   const content =
     "Here is what the tool said.\n" +
