@@ -51,7 +51,6 @@ SDXL_LIKE = {
 @pytest.fixture
 def no_overrides(monkeypatch):
     import core.inference.diffusion_comfy_components as comps
-
     monkeypatch.setattr(comps, "active_component_overrides", lambda: None)
 
 
@@ -249,9 +248,7 @@ def test_pipeline_plan_passes_the_unet_folder_for_a_unet_family(monkeypatch):
 def test_small_cards_place_sdxl_the_same_with_the_split(gib, calibrated, mode):
     """Up to 12 GiB the corrected split leaves SDXL's placement as it was (companion None / whole model)."""
     act = calibrated_image_activation("sdxl") if calibrated else None
-    target = types.SimpleNamespace(
-        device = "cuda", backend = "cuda", supports_model_cpu_offload = True
-    )
+    target = types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True)
     memory = DeviceMemory("cuda", "cuda", "discrete_vram", gib * 1024 - 1_229, gib * 1024)
 
     def place(companion, te):
