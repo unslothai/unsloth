@@ -61,7 +61,7 @@ def native_key(name):
     """Released tensor name to state-dict name; None for tensors the text model does not hold."""
     if _DROPPED.match(name):
         return None
-    if name == "head.weight":
+    if name in ("head.weight", "lm_head.weight"):
         return "lm_head.weight"
     for pattern, target in _RENAMES:
         name = re.sub(pattern, target, name)
@@ -153,6 +153,11 @@ def _checked_shard(name):
             f"Unsloth: DeepSeek-V4.1 checkpoint index names an unsafe shard path {name!r}"
         )
     return name
+
+
+def _released_name(name):
+    """transformers 5 saves a loaded release under its own names with the prefix of the model, except for `head`."""
+    return name.removeprefix("model.")
 
 
 def _read_index(src):
@@ -339,14 +344,16 @@ def _convert_into(src, tmp, dst):
     from safetensors import safe_open
     from safetensors.torch import save_file
 
-    weight_map = _read_index(src)
+    index = _read_index(src)
+    stored_as = {_released_name(name): name for name in index}
+    weight_map = {name: index[stored] for name, stored in stored_as.items()}
     handles = {}
 
     def get(name):
         f = weight_map[name]
         if f not in handles:
             handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
-        return handles[f].get_tensor(name)
+        return handles[f].get_tensor(stored_as[name])
 
     nvfp4 = _has_nvfp4_experts(weight_map)
     if nvfp4:
@@ -355,7 +362,9 @@ def _convert_into(src, tmp, dst):
         for f in set(weight_map.values()) - set(handles):
             handles[f] = safe_open(os.path.join(src, _checked_shard(f)), "pt")
         stored, read = (
-            as_mxfp4_experts({n: handles[f].get_slice(n) for n, f in weight_map.items()}),
+            as_mxfp4_experts(
+                {n: handles[f].get_slice(stored_as[n]) for n, f in weight_map.items()}
+            ),
             get,
         )
         weight_map = dict.fromkeys(stored) | {n: f for n, f in weight_map.items() if n in stored}
@@ -369,7 +378,8 @@ def _convert_into(src, tmp, dst):
         for n in weight_map
     )
     print(
-        "Unsloth: converting the released DeepSeek-V4.1 checkpoint once into Unsloth's layout"
+        f"Unsloth: converting {'the released DeepSeek-V4.1 checkpoint' if index.keys() == weight_map.keys() else src} "
+        "once into Unsloth's layout"
         + (
             "; fp4 experts stay MXFP4-packed, fp8 linears become bf16"
             if pack_fp4 and has_fp4
@@ -403,7 +413,7 @@ def _convert_into(src, tmp, dst):
                         w = _dequant_fp4(w, get(scale_name))
                     elif w.dtype == torch.float8_e4m3fn and scale_name in weight_map:
                         w = _dequant_fp8(w, get(scale_name))
-                    experts.setdefault(layer, {})[(e, which)] = w.to(torch.bfloat16)
+                    experts.setdefault(layer, {})[(e, which)] = w
                     continue
                 key = native_key(name)
                 if key is None:
@@ -453,7 +463,8 @@ def _convert_into(src, tmp, dst):
         json.dump({"metadata": {}, "weight_map": new_map}, f)
     with open(os.path.join(src, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
-    config.pop("quantization_config", None)
+    if (config.get("quantization_config") or {}).get("quant_method") != "bitsandbytes":
+        config.pop("quantization_config", None)
     if packed_experts:
         config["unsloth_experts_format"] = "mxfp4"
         if isinstance(config.get("text_config"), dict):

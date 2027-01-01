@@ -353,7 +353,10 @@ def _released_state_dict(model):
     return out
 
 
-def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prefix", ["", "model."], ids = ["released", "saved_by_transformers_5"])
+def test_released_layout_converts_to_the_native_layout_on_any_transformers(
+    tmp_path, monkeypatch, prefix
+):
     from safetensors.torch import save_file
     from unsloth.models.deepseek_v41 import convert
 
@@ -366,6 +369,9 @@ def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_p
     for name in released:
         if not name.startswith("mtp.") and ".experts." not in name and ".engram.embed." not in name:
             assert convert.native_key(name) is not None
+    released = {
+        (name if name == "head.weight" else prefix + name): t for name, t in released.items()
+    }
     save_file(released, os.path.join(src, "model.safetensors"))
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
     monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
@@ -380,6 +386,27 @@ def test_released_layout_converts_to_the_native_layout_on_any_transformers(tmp_p
     stamp = os.listdir(tmp_path / "converted")
     dsv41.DeepseekV41ForCausalLM.from_pretrained(src, dtype = torch.float32)
     assert os.listdir(tmp_path / "converted") == stamp
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_a_save_by_transformers_5_loads_where_the_release_has_to_be_converted(
+    tmp_path, monkeypatch, dtype
+):
+    from safetensors import safe_open
+    from unsloth.models import deepseek_v41 as package
+
+    if not dsv41.has_core_model_loading() or not package._register_conversions():
+        pytest.skip("only transformers 5 saves the released names")
+    model = _tiny_model().to(dtype).eval()
+    model.save_pretrained(tmp_path / "saved")
+    with safe_open(tmp_path / "saved" / "model.safetensors", "pt") as f:
+        assert any(name.endswith(".attn.wq_a.weight") for name in f.keys())
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    loaded = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path / "saved", dtype = dtype)
+    want, got = dict(model.named_parameters()), dict(loaded.named_parameters())
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[name], want[name]) for name in want)
 
 
 def test_the_declared_released_renames_reach_every_module_name():

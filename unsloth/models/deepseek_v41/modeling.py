@@ -1697,7 +1697,14 @@ _ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
 
 
 def _released_layout(names):
-    return bool(names) and ("embed.weight" in names or any(n.startswith("layers.") for n in names))
+    if not names or "embed.weight" in names or any(n.startswith("layers.") for n in names):
+        return bool(names)
+    # A save by transformers 5 gives the released names back behind the prefix of the model. Before 5.27 it keeps the
+    # names of the embeddings and the head, and every transformers 5 reads such a save by itself.
+    if "model.embed.weight" in names:
+        return True
+    saved = re.compile(r"model\.layers\.\d+\.(attn|ffn)\.")
+    return not has_core_model_loading() and any(map(saved.match, names))
 
 
 _ENGRAM_FULL_SAVE = [0]
