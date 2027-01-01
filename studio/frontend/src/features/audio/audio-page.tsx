@@ -1115,11 +1115,25 @@ export function AudioPage({
   );
   const restoreRecipe = useRef<((clip: AudioGalleryClip) => void) | null>(null);
   const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
+  const textAgain = useRef(0);
   const handleUseTextAgain = useCallback(
     async (picked: AudioGalleryClip) => {
+      textAgain.current += 1;
+      let clip = picked;
       // History lists a long episode without its lines.
-      const whole = picked.settings?.lines === null ? await getAudioClip(picked.id).catch(() => null) : null;
-      const clip = whole ?? picked;
+      if (picked.settings?.lines === null) {
+        const here = () =>
+          JSON.stringify([
+            textAgain.current,
+            activeRef.current,
+            toolRef.current,
+            useVoicesPage.getState().open,
+            readLastPrompt(ttsDraftKey("prompt", "speak")),
+          ]);
+        const asked = here();
+        clip = (await getAudioClip(picked.id).catch(() => null)) ?? picked;
+        if (here() !== asked) return;
+      }
       const target = clipWorkflow(clip);
       if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;

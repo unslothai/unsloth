@@ -82,7 +82,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     loads: [] as Load[],
     download: null as null | { ids: string[]; finish: () => void; cancel: () => void },
     made: [] as { language?: string; model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
-    detail: null as object | null,
+    detail: null as object | Promise<object> | null,
     hold: false,
     release: () => {},
     lookup: null as Promise<void> | null,
