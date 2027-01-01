@@ -26,7 +26,6 @@ LLAMA_RESOURCE_CACHE_SWITCH_ENV = "UNSLOTH_LLAMA_RESOURCE_CACHE"
 LLAMA_RESOURCE_CACHE_ENV = "GPU_MAX_RESOURCE_CACHE_SIZE"
 LLAMA_RESOURCE_CACHE_MIB = "1024"
 LLAMA_RESOURCE_CACHE_FULL_CARD_MIB = "64"
-_SMALL_PC_BYTES = 40 * 1024**3
 _APU_ARCHES = frozenset({"gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
 
@@ -142,24 +141,16 @@ def apply_windows_rocm_copy_serialize_default(
         return None
 
 
-def _small_ram_apu_only() -> bool:
-    import psutil
-
-    ram = psutil.virtual_memory().total
-    if ram > _SMALL_PC_BYTES:
-        return False
+def _apu_only() -> bool:
+    """AMD's default keeps an eighth of the GPU's memory after it is freed: 12 GB with 96 GB for the GPU. Windows
+    counts that against RAM plus page file."""
     from utils.hardware.hardware import _windows_amd_adapter_records_by_luid
 
     cards = _windows_amd_adapter_records_by_luid()
-    set_aside = sum(int(card.get("dedicated_memory_bytes") or 0) for card in cards.values())
-    return (
-        bool(cards)
-        and ram + set_aside <= _SMALL_PC_BYTES
-        and all(card.get("gfx") in _APU_ARCHES for card in cards.values())
-    )
+    return bool(cards) and all(card.get("gfx") in _APU_ARCHES for card in cards.values())
 
 
-def apply_windows_rocm_small_ram_default(
+def apply_windows_rocm_apu_cache_default(
     environ: Optional[MutableMapping[str, str]] = None,
     *,
     platform: Optional[str] = None,
@@ -171,7 +162,7 @@ def apply_windows_rocm_small_ram_default(
             return None
         if not _is_rocm_torch((torch_version or _installed_torch_version)()):
             return None
-        if not _small_ram_apu_only():
+        if not _apu_only():
             return None
         env[GPU_RESOURCE_CACHE_ENV] = GPU_RESOURCE_CACHE_DEFAULT
         if env is os.environ:
@@ -216,7 +207,7 @@ def apply_windows_rocm_runtime_defaults(
             apply_windows_rocm_copy_serialize_default(
                 env, platform = platform, torch_version = torch_version
             ),
-            apply_windows_rocm_small_ram_default(
+            apply_windows_rocm_apu_cache_default(
                 env, platform = platform, torch_version = torch_version
             ),
         )

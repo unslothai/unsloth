@@ -46,13 +46,15 @@ def test_generated_init_still_parses_and_wraps_prepare_dataset():
     wrap = rewritten.index(
         "self._prepare_dataset = _unsloth_rank_zero_first_prepare(self._prepare_dataset)"
     )
-    assert wrap < rewritten.index("train_dataset = self._prepare_dataset(")
+    assert wrap < rewritten.index(
+        "train_dataset = _unsloth_prepare_rows_on_request(self, self._prepare_dataset)("
+    )
 
 
 def _run_injected_block(dataset_utils):
     _, replacement = _constants()
     block = re.sub(r"\\1", "", replacement).replace("\\n", "\n")
-    block = block[: block.index("train_dataset = self._prepare_dataset(")]
+    block = block[: block.index("from unsloth.models._rows_a_run_reads import")]
     calls = []
 
     class Trainer:

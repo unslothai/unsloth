@@ -1815,9 +1815,9 @@ mod tests {
             assert!(!seen.is_finished());
         }
         // No request here: a DNS-level ad blocker would fail the private-answer check instead.
-        crate::browser_adblock::browser_adblock_set(false);
+        crate::browser_adblock::browser_adblock_set(false, None);
         let blocked = crate::browser_adblock::blocks("pagead2.googlesyndication.com").await;
-        crate::browser_adblock::browser_adblock_set(true);
+        crate::browser_adblock::browser_adblock_set(true, None);
         assert!(!blocked);
     }
 

@@ -197,7 +197,7 @@ import {
   residentSpeculativeNeedsRepair,
   takesOnlyNewReasoningBudget,
 } from "../lib/resident-config-match";
-import { residentModelMatchesPick } from "../lib/resident-model-match";
+import { pickIsLoaded, residentModelMatchesPick } from "../lib/resident-model-match";
 import {
   loadedContextForParams,
   mergeBackendRecommendedInference,
@@ -1618,6 +1618,8 @@ export function useChatModelRuntime() {
         selectedCheckpoint === modelId &&
         nativePathToken === useChatRuntimeStore.getState().activeNativePathToken;
       let budgetOnly: "running" | "idle" | null = null;
+      // undefined = not asked (a dropped file), null = no answer.
+      let pickStatus: InferenceStatusResponse | null | undefined;
       if (!nativePathToken || (forceReload && reopensNativeFile)) {
         // A quant loaded beside its repo's other quant answers only to its own name.
         const readPickStatus = () =>
@@ -1630,6 +1632,7 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
+        pickStatus = residentStatus;
         const pickedGpuIds = pendingConfig?.selectedGpuIds;
         if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
@@ -1858,13 +1861,19 @@ export function useChatModelRuntime() {
       >;
       const { keepModelsLoaded, loadedModels: loadedNow, params: paramsNow } =
         useChatRuntimeStore.getState();
+      // Run settings force a reload even for a model that is not loaded yet.
+      const reloadsLoaded =
+        forceReload &&
+        (reopensNativeFile ||
+          pickStatus === null ||
+          pickIsLoaded(pickStatus, loadedNow, { id: modelId, loadPath, ggufVariant }));
       // vLLM and SGLang always replace loaded models, so keep the running-chat prompt.
       let keepsOthers =
-        keepModelsLoaded && !forceReload && (paramsNow.engine ?? "auto") === "auto";
+        keepModelsLoaded && !reloadsLoaded && (paramsNow.engine ?? "auto") === "auto";
       let switchingNote = keepsOthers ? "Keeping the loaded models." : "Switching models.";
       // Reloading one of several stops only its chats. Check the reload target: the API page reloads any row.
       const touchesOnlySelected =
-        forceReload && !isExternalModelId(modelId) && loadedNow.length > 1;
+        reloadsLoaded && !isExternalModelId(modelId) && loadedNow.length > 1;
       try {
         stopDecision = keepsOthers || budgetOnly === "running"
           ? {
@@ -1874,7 +1883,7 @@ export function useChatModelRuntime() {
               preStreamRunTokens: [],
             }
           : await confirmStopRunningChatsIfNeeded(
-              forceReload ? "Applying these settings" : "Loading a different model",
+              reloadsLoaded ? "Applying these settings" : "Loading a different model",
               "reload",
               touchesOnlySelected
                 ? servedCheckpoint(loadedNow, modelId, ggufVariant)
