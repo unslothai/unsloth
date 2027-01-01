@@ -139,7 +139,6 @@ _TRITON_KEY_THREAD: Optional[threading.Thread] = None
 
 
 def start_triton_key(logger: Any = None) -> bool:
-    """Read Triton's files for the key beside other work: about 2 s that a load's first kernel would wait for."""
     global _TRITON_KEY_THREAD
     if not prewarm_enabled() or _triton_key_fn() is None:
         return False
@@ -155,7 +154,7 @@ def start_triton_key(logger: Any = None) -> bool:
 
 
 def join_triton_key(timeout: float = 30.0) -> None:
-    """Triton's own cache lets two threads read the same files side by side."""
+    """Wait for the key thread, outside the lock: the key thread calls this too and takes the same lock."""
     with _PREWARM_LOCK:
         thread = _TRITON_KEY_THREAD
     if thread is not None and thread is not threading.current_thread():
