@@ -733,7 +733,7 @@ def test_dictation_starts_on_the_cpu_when_the_vulkan_build_finds_no_gpu(fake, si
 def test_a_chat_model_moves_dictation_to_the_cpu_only_on_the_same_vendors_card(
     fake, side, monkeypatch, off_torch_gpu
 ):
-    monkeypatch.setattr("core.inference.audio_device.stt_auto_yields_gpu", lambda *a: True)
+    monkeypatch.setattr("core.inference.audio_device.stt_auto_yields_gpu", lambda *a, **k: True)
     monkeypatch.setattr(stt, "runs_off_torch_gpu", lambda: off_torch_gpu)
     side.transcribe(wav_bytes(), QWEN3, "en")
     assert [s["backend"] for s in fake.starts] == ["cuda" if off_torch_gpu else "cpu"]

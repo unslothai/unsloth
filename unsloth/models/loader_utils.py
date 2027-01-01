@@ -8586,8 +8586,9 @@ def _release_traceback_locals(error):
 
 
 def _compiler_leftovers(frame):
-    """The closure cells and `locals` copy that a stopped torch.compile leaves holding the layer's input; the tensor itself stays."""
-    if not str(frame.f_globals.get("__name__", "")).startswith("torch._dynamo."):
+    module = str(frame.f_globals.get("__name__", ""))
+    ours = module.startswith(("unsloth.", "unsloth_zoo."))
+    if not ours and not module.startswith("torch._dynamo."):
         return [], {}
     held, code = frame.f_locals, frame.f_code
     values = {id(value) for value in held.values()}
@@ -8596,7 +8597,25 @@ def _compiler_leftovers(frame):
     ]
     copy = held.get("locals") if code.co_name == "_compile" else None
     # The enclosing functions' cells come last, and torch may call those again.
-    return cells[: len(code.co_cellvars)], copy if type(copy) is dict else {}
+    cells = cells[: len(code.co_cellvars)]
+    if ours:
+        cells = [c for c in cells if _holds_a_graph(c)]
+    return cells, copy if type(copy) is dict else {}
+
+
+def _holds_a_graph(value, depth = 3):
+    if type(value) is types.CellType:
+        try:
+            value = value.cell_contents
+        except ValueError:
+            return False
+    if isinstance(value, torch.Tensor):
+        return value.requires_grad and not isinstance(value, torch.nn.Parameter)
+    if type(value) is dict:
+        value = value.values()
+    elif type(value) not in (list, tuple):
+        return False
+    return depth > 0 and len(value) < 256 and any(_holds_a_graph(v, depth - 1) for v in value)
 
 
 def _empty_cells(cells):

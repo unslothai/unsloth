@@ -2300,9 +2300,9 @@ class _InferenceRuntimeFields(BaseModel):
             "re-enable it (show the update affordance); 'runtime_error' -> the "
             "current build could not run it; 'drafter_not_found' -> the model's "
             "separate MTP or DSpark drafter could not be resolved; "
-            "'drafter_no_vram' -> an Auto-mode fit downgrade: the model pins on "
-            "GPU but the drafter's reserve does not, and Auto keeps the context "
-            "rather than shrink it; select the drafter in Settings to force it. "
+            "'drafter_no_vram' -> an Auto-mode fit downgrade: the drafter's reserve "
+            "does not fit beside the model and its context, and Auto keeps the "
+            "context rather than shrink it; select the drafter in Settings to force it. "
             "'drafter_moe_spill' -> an Auto-mode policy downgrade: Inkling 2 Mini "
             "spills so many experts to system RAM that its DSpark sidecar decodes "
             "slower than no drafter, and the sidecar's reserve would spill more; "
@@ -9411,6 +9411,12 @@ class VideoGenerateRequest(BaseModel):
         "value requires Diffusers or a stable-diffusion.cpp build with --audio-flow-shift. "
         "null keeps the released value.",
     )
+    sampler: Optional[Literal["unipc", "euler"]] = Field(
+        None,
+        description = "Wan on the stable-diffusion.cpp engine: how the clip is sampled. null = UniPC, the sampler "
+        "the makers ship, where the engine has it and the clip runs with guidance; else Euler. An engine without "
+        "UniPC uses Euler, the other models and engines ignore this.",
+    )
     reference_image_size: Optional[Literal["match", "max"]] = Field(
         None,
         description = "How reference images are sized: match (default) scales each down to the "
@@ -9496,6 +9502,11 @@ class GalleryVideo(BaseModel):
     )
     audio_flow_shift: Optional[float] = Field(
         None, description = "Audio-schedule sigma shift used, for families that expose it"
+    )
+    sampler: Optional[str] = Field(
+        None,
+        description = "Sampler of a Wan clip made by the stable-diffusion.cpp engine: unipc | euler. "
+        "Absent on clips saved before the choice existed (those used euler) and on clips made elsewhere.",
     )
     seed: Optional[int] = Field(
         None, description = "Seed used; null when a connection's model takes none"
