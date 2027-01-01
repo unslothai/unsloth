@@ -970,7 +970,7 @@ def _run_server(
     try:
         flags = slot.render_flags if slot.is_alive() else None
         flags = tuple(runtime.offload_flags) if flags is None else flags
-        for _attempt in range(3):
+        for _attempt in range(4):
             if not slot.is_alive():
                 flags = _mapped_when_ram_short(runtime, flags, device, cancel)
             server = None
@@ -1017,6 +1017,10 @@ def _run_server(
                         resent = True
                         restart()
                         continue
+                if slot.lift_room_limit(error):
+                    logger.warning("video.native_room_limit: without it: %s", error[:300])
+                    restart()
+                    continue
                 retry = None
                 if metal_te_cpu_rung(flags, error):
                     retry = flags

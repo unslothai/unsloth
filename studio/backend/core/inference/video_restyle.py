@@ -752,7 +752,11 @@ class RestyleRunner:
 
         return _tree_reader(find_sd_server_binary(), self._cancel, "cancelled")
 
-    def _ensure_server(self, files: SdCppModelFiles) -> Any:
+    def _ensure_server(
+        self,
+        files: SdCppModelFiles,
+        limit_to_room: bool = True,
+    ) -> Any:
         if self._server is not None and self._server_files == files and self._server.is_alive():
             return self._server
         self.unload()
@@ -778,6 +782,7 @@ class RestyleRunner:
             if is_managed_binary(binary):
                 # A resident server pins Studio's managed sd.cpp tree: an upgrade waits (is_alive).
                 register_tree_holder(self)
+        server.limit_to_room = limit_to_room
         self._update(phase = "loading")
         self._loading = server
         try:
@@ -834,22 +839,25 @@ class RestyleRunner:
             try:
                 avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             except RuntimeError as exc:
-                from core.inference.sd_cpp_args import metal_te_cpu_rung
+                from core.inference.sd_cpp_args import is_vram_refusal_text, metal_te_cpu_rung
 
+                limited = bool(getattr(server, "room_cap", None)) and is_vram_refusal_text(str(exc))
                 # The text encoder on Metal hit an op ggml-metal cannot run: once more with it on the CPU.
-                if (
-                    self._cancel.is_set()
-                    or server.is_alive()
-                    or not metal_te_cpu_rung((), str(exc))
+                if self._cancel.is_set() or not (
+                    limited or (not server.is_alive() and metal_te_cpu_rung((), str(exc)))
                 ):
                     raise
                 logger.warning(
-                    "restyle: sd-server aborted on an op Metal cannot run; restarting it with the text "
-                    "encoder on the CPU: %s",
+                    "restyle: starting sd-server again %s: %s",
+                    "without a limit for other programs"
+                    if limited
+                    else "with the text encoder on the CPU, as Metal cannot run one of its ops",
                     str(exc)[:300],
                 )
                 first.clear()
-                server = self._ensure_server(job["files"])
+                if limited:
+                    self.unload()
+                server = self._ensure_server(job["files"], limit_to_room = not limited)
                 self._update(phase = "generate")
                 avi = server.vid_gen(payload, on_step = on_line, cancel_event = self._cancel)
             lease.close()
