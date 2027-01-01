@@ -122,6 +122,8 @@ test("a whole-paragraph selection is read from its text, not from the next block
 
 type QuoteNode = { data: string; href?: string; hidden?: boolean; editable?: boolean };
 
+let charsRead = 0;
+
 // Each piece represents one text node, possibly nested inside a link.
 function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = false) {
   let swapped = false;
@@ -155,13 +157,18 @@ function pressQuoteButtons(pieces: QuoteNode[], endOffset?: number, formula = fa
     setStartBefore(link: { index: number }) {
       this.startContainer = nodes[link.index];
     },
+    setStartAfter(link: { index: number }) {
+      this.startContainer = nodes[link.index + 1] ?? { index: nodes.length };
+    },
     compareBoundaryPoints: (_how: number, other: unknown) => (other === range ? 0 : 1),
     cloneRange() { return { ...this }; },
     toString() {
-      return pieces.map(({ data, hidden }, i) => {
+      const shown = pieces.map(({ data, hidden }, i) => {
         if (hidden || i < this.startContainer.index || i > this.endContainer.index) return "";
         return i === this.endContainer.index ? data.slice(0, this.endOffset) : data;
       }).join("");
+      charsRead += shown.length;
+      return shown;
     },
   };
   const moved = { ...range, toString: () => "another" };
@@ -278,6 +285,18 @@ test("both chat actions identify the chosen link while speech keeps just the lab
   assert.deepEqual(pressQuoteButtons([guide, { data: " or " }, sheet]), [
     both, both, "Download or Download",
   ]);
+});
+
+test("a selection of many links is not read again from its start for every link", () => {
+  const links = Array.from({ length: 300 }, (_, i) => ({ data: `Doc ${i}`, href: `https://example.test/${i}` }));
+  const pieces = links.flatMap((link) => [link, { data: " and " }]);
+  const plain = links.map(({ data }) => `${data} and`).join(" ");
+  charsRead = 0;
+  const [chat, side, speech] = pressQuoteButtons(pieces);
+  assert.equal(chat, links.map(({ data, href }) => `${data} (${href}) and`).join(" "));
+  assert.equal(side, chat);
+  assert.equal(speech, plain);
+  assert.ok(charsRead < plain.length * 20, `read ${charsRead} characters of ${plain.length}`);
 });
 
 test("quotes skip adjacent, invisible, editable, literal and non-web links", () => {

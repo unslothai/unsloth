@@ -110,22 +110,29 @@ function withLinkTargets(selection: Selection, text: string): string {
     }
   }
 
-  // Insert from the end so earlier offsets still refer to the original text.
-  for (const link of [...links].reverse()) {
-    const href = link.getAttribute("href")?.trim();
-    if (!href || !/^https?:\/\/\S+$/i.test(href)) continue;
-    const part = range.cloneRange();
-    if (!link.contains(part.endContainer)) part.setEndAfter(link);
+  const read = (part: Range) => {
     selection.removeAllRanges();
     selection.addRange(part);
-    const prefix = normalizeQuoteText(selection.toString());
+    return normalizeQuoteText(selection.toString());
+  };
+  // Each piece starts after the last link: rereading all of it froze long lists.
+  const rest = range.cloneRange();
+  let quote = "";
+  for (const link of links) {
+    const href = link.getAttribute("href")?.trim();
+    if (!href || !/^https?:\/\/\S+$/i.test(href)) continue;
+    const part = rest.cloneRange();
+    if (!link.contains(part.endContainer)) part.setEndAfter(link);
+    const piece = read(part);
     if (!link.contains(part.startContainer)) part.setStartBefore(link);
-    const label = normalizeQuoteText(selection.toString());
-    if (label && label !== href && prefix.endsWith(label) && text.startsWith(prefix)) {
-      text = `${prefix} (${href})${text.slice(prefix.length)}`;
-    }
+    const label = read(part);
+    const at = text.length - text.trimStart().length;
+    if (!label || !piece.endsWith(label) || !text.startsWith(piece, at)) continue;
+    quote += text.slice(0, at + piece.length) + (label === href ? "" : ` (${href})`);
+    text = text.slice(at + piece.length);
+    rest.setStartAfter(link);
   }
-  return text;
+  return quote + text;
 }
 
 // Only when a button is pressed: swapping formulas moves the selection for a moment.
