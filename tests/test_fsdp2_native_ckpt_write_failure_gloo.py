@@ -266,7 +266,7 @@ def _case_scheduler_fail(
         args = types.SimpleNamespace(should_save = rank == 0),
         is_fsdp_enabled = False,
     )
-    if sharded:  # an older run's optimizer.pt
+    if sharded:
         native.native_save_optimizer(
             model, opt, os.path.join(ckpt, "optimizer.pt"), should_save = rank == 0
         )
@@ -546,7 +546,6 @@ def test_scheduler_write_failure_raises_everywhere(tmp_path):
 
 
 def test_interrupted_sharded_save_leaves_no_older_optimizer_pt(tmp_path):
-    """Resume takes optimizer.pt when both formats are there."""
     pytest.importorskip("transformers")
     results = _run("sharded_scheduler_fail", str(tmp_path))
     _assert_all_raised(results, "sharded_scheduler_fail")

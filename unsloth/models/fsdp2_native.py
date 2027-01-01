@@ -5979,8 +5979,7 @@ def _commit_dcp_dir(
     directory,
     replaces = None,
 ):
-    """One complete copy exists at every point; a missing `temp` means a writer on this filesystem swapped it.
-    A resume prefers `replaces` (optimizer.pt) to any directory, so it goes when only `temp` is left to find."""
+    """Keeps one complete copy; `replaces` (optimizer.pt) goes first, since resume prefers it."""
     if not os.path.isdir(temp):
         return
     _write_dcp_inventory(temp)
@@ -6050,8 +6049,6 @@ def native_save_optimizer_sharded(
     step = None,
     replaces = None,
 ):
-    """Collective: writes only this rank's shards; every rank must see the same directory (shared storage).
-    `replaces`: the full optimizer.pt, removed in the swap."""
     import torch.distributed as dist
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
@@ -7079,8 +7076,6 @@ def checkpoint_state_by_name(
     checkpoint,
     collective = True,
 ):
-    """Checkpoint weights keyed by root's names, as full CPU tensors; raises if a trainable parameter has none.
-    collective = False: only reads, for a rank whose peers may not call it; no lora_B layout is returned."""
     adapters = []
     active = getattr(root, "active_adapters", None)
     if isinstance(active, (list, tuple)):

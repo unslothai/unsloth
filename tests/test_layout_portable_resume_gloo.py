@@ -120,7 +120,7 @@ def _case(
 
     parallel = os.environ.get("UNSLOTH_PARALLEL", "")
     base_trainer = transformers.Trainer
-    if "cp=" in parallel:  # context parallel hooks into TRL's trainers only
+    if "cp=" in parallel:
         trl = pytest.importorskip("trl")
         base_trainer = trl.SFTTrainer
 
@@ -518,7 +518,6 @@ def _without_optimizer(tmp, src, name):
 def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
     layout, later, refs, monkeypatch
 ):
-    """The older run saves first, a run on other rows saves the same folder again, then `layout` resumes it."""
     if layout == "fsdp2":
         if later != "one":
             pytest.skip("the sharded optimizer has no weights to compare with")
@@ -545,7 +544,7 @@ def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
         **run,
     )
     assert os.path.isdir(os.path.join(folder, ranks)), os.listdir(folder)
-    if later == "one":  # the later run's files are also what one GPU resumes and what "best" means
+    if later == "one":
         alone = _run(tmp, "one", out = f"{out}_one", data_seed = 7, resume_from = folder, **run)
         _close(alone, want, f"one over {layout}")
         best = _run(tmp, layout, out = f"{out}_best", resume_from = folder, best = folder, **run)
@@ -554,9 +553,7 @@ def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
         for key, value in load_file(os.path.join(folder, "adapter_model.safetensors")).items():
             assert torch.equal(best["adapter"][key], value), key
     got = _run(tmp, layout, out = f"{out}_resumed", data_seed = 7, resume_from = folder, **run)
-    if (
-        later == "one_weights_only"
-    ):  # the folder has no newer optimizer; its weights are the later run's
+    if later == "one_weights_only":
         assert got["calls"]["weights"] == 1, got["calls"]
         assert got["losses"][2] == pytest.approx(want["losses"][2], rel = 1e-5)
         return
@@ -604,7 +601,7 @@ def test_a_checkpoint_of_one_run_resumes_from_its_rank_files(case, refs):
 
 @pytest.mark.parametrize("layout", ["tp2", "ep2"])
 def test_a_rank_without_its_file_and_a_rank_that_compares_agree(layout, refs):
-    """MoE expert LoRA: reading the folder's adapter must not vote while the other rank is already voting."""
+    """MoE expert LoRA: reading the folder's adapter must not vote while the other rank votes."""
     _needs_pipelining([layout])
     tmp, ckpt, ref = refs("olmoe")
     run = dict(ckpt = ckpt, family = "olmoe")
