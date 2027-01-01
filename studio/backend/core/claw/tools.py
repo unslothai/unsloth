@@ -664,8 +664,29 @@ def _size_error(raw: Any, size: int) -> Optional[str]:
     return None
 
 
+def _named_file(args: dict) -> Any:
+    return _first(args, "path", "file", "filename", "file_path", "media", "image")
+
+
+def sends_private_file(args: dict, workspace: Optional[str]) -> bool:
+    """Whether send_file would send a key, a password file or the like: reading one in the terminal asks too."""
+    from core.inference.tools import _references_sensitive_path
+
+    raw = _named_file(args)
+    for item in raw if isinstance(raw, list) else [raw]:
+        text = str(item or "").strip().strip("'\"").removeprefix("sandbox:/")
+        real = Path(os.path.realpath(os.path.join(workspace or "", os.path.expanduser(text))))
+        # What is in the workspace, the agent can read anyway.
+        inside = workspace and real.is_relative_to(os.path.realpath(workspace))
+        if text and not inside and _references_sensitive_path(str(real)):
+            return True
+    return False
+
+
 def _send_file(context: ClawContext, args: dict) -> str:
-    raw = _first(args, "path", "file", "filename", "file_path", "media", "image")
+    from core.inference.tools import _STUDIO_CREDENTIAL_BLOCKED, _references_studio_credential
+
+    raw = _named_file(args)
     if isinstance(raw, list):
         results = [
             _send_file(context, {**args, "path": item, "file": None, "media": None}) for item in raw
@@ -677,6 +698,9 @@ def _send_file(context: ClawContext, args: dict) -> str:
     path, error = _resolve(context, str(raw))
     if path is None:
         return error
+    # As in edit_file: also where a link leads, and whatever the access mode.
+    if any(_references_studio_credential(str(name)) for name in (raw, path, path.resolve())):
+        return _STUDIO_CREDENTIAL_BLOCKED
     size_error = _size_error(raw, path.stat().st_size)
     if size_error:
         return size_error

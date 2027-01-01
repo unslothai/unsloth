@@ -33,6 +33,7 @@ from core.claw import (
     workspace,
 )
 from core.claw import files as claw_files
+from core.claw.approvals import claw_confirmation_rule
 from core.inference import file_history
 from core.inference import tools as studio_tools
 from storage import studio_db
@@ -888,3 +889,45 @@ def test_a_memory_note_repeats_a_heading_that_two_people_have():
     after = {"MEMORY.md": part.format("Alice", "Rome") + part.format("Bob", "Bern")}
     _, now = memory_view._changes(before, after).split("Now in MEMORY.md:\n")
     assert now == "## Alice\n### Home\n- Rome\n## Bob\n### Home\n- Bern"
+
+
+@pytest.mark.parametrize("full_access", [True, False])
+@pytest.mark.parametrize("how", ["named", "linked", "listed"])
+def test_send_file_never_sends_studios_own_credentials(ws, full_access, how):
+    from utils.paths.storage_roots import studio_root
+
+    token = claw_config.save_token("123:abc")
+    password = studio_root() / "auth" / ".bootstrap_password"
+    password.parent.mkdir(parents = True, exist_ok = True)
+    password.write_text("secret words")
+    (ws / "notes.txt").write_text("fine")
+    context = tools.ClawContext("chat", str(ws), full_access, "UTC")
+    active = tools.activate(context)
+    try:
+        for secret in (token, password):
+            path = str(secret)
+            if how == "linked":
+                (ws / f"link-{secret.name}").symlink_to(secret)
+                path = f"link-{secret.name}"
+            said = tools.execute("send_file", {"path": [path] if how == "listed" else path})
+            assert ("Blocked for safety" in said) if full_access else ("Error" in said)
+            assert "secret words" not in said and "123:abc" not in said
+        assert context.files == [] and list((ws / "out").iterdir()) == []
+        assert not list((claw_config.claw_home() / tools.SENT_DIR).glob("*"))
+        assert tools.execute("send_file", {"path": "notes.txt"}).startswith("Queued")
+    finally:
+        tools.deactivate(active)
+
+
+@pytest.mark.parametrize("mode, asked", [("risky", True), ("all", True), ("never", False)])
+def test_sending_a_private_file_asks_first(ws, tmp_path, mode, asked):
+    key, photo = tmp_path / ".ssh" / "id_rsa", tmp_path / "photo.png"
+    for file in (key, photo, ws / ".env"):
+        file.parent.mkdir(exist_ok = True)
+        file.write_text("x")
+    (ws / "link").symlink_to(key)
+    rule = claw_confirmation_rule(mode, True, str(ws))
+    for path in (str(key), "link", [str(photo), str(key)]):
+        assert bool(rule("send_file", {"path": path})) == asked
+    for path in (str(photo), ".env"):
+        assert not rule("send_file", {"path": path})

@@ -172,6 +172,7 @@ def claw_confirmation_rule(
     copies_outside: Callable[[str], bool] = lambda text: False,
 ) -> Callable[[str, Any], Optional[bool]]:
     from core.claw.studio_tools import STOP_TRAINING
+    from core.claw.tools import sends_private_file
     from core.inference.mcp_permissions import needs_approval
     from core.inference.tools import is_always_safe_tool, is_high_risk_tool_call
 
@@ -191,6 +192,8 @@ def claw_confirmation_rule(
             )
         if _saves_for_later(name, args):
             return mode == "all"
+        if name == "send_file" and sends_private_file(args, workspace_dir):
+            return True
         if is_always_safe_tool(name):
             return False
         if name == "studio":
