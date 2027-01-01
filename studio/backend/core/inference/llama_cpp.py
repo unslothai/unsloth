@@ -52424,7 +52424,7 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
-        if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_reserve_by_user(user_args):
+        if _arch in _NEMOCHONK_ARCHS and self._nemochonk_card16_room_by_user(user_args):
             lent = (
                 _nemochonk_lends_16gb,
                 _nemochonk_prompts_lend_16gb,
@@ -52996,12 +52996,15 @@ class LlamaCppBackend:
             return False
         return _GGML_TYPE_IQ4_XS in types and types <= _QWEN4_SPILL_EXPERT_TYPES
 
-    def _nemochonk_card16_reserve_by_user(self, user_args: Optional[Sequence[str]]) -> bool:
+    def _nemochonk_card16_room_by_user(self, user_args: Optional[Sequence[str]]) -> bool:
         """Lending was timed only with the reserve, drafter buffer and floor of an automatic launch."""
         return (
             _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
             or getattr(self, "_as_auto_fit_target", None) is not None
             or fit_target_margin_in(user_args or (), os.environ) is not None
+            or getattr(self, "_as_auto_draft_ubatch", False)
+            or _extra_args_set_any_flag(user_args, {"--spec-draft-n-ubatch"})
+            or bool(os.environ.get("LLAMA_ARG_SPEC_DRAFT_N_UBATCH"))
         )
 
     def _typed_fit_target_stays(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -53473,6 +53476,9 @@ class LlamaCppBackend:
             extra_args, _as_auto_switches = args_beside_auto(extra_args)
         self._as_auto_fit_target = (
             fit_target_margin_in(_as_auto_try.extra_args, None) if _as_auto_trial else None
+        )
+        self._as_auto_draft_ubatch = _as_auto_trial and _extra_args_set_any_flag(
+            _as_auto_try.extra_args, {"--spec-draft-n-ubatch"}
         )
         if n_threads is None:
             n_threads = _restricted_cpu_default_threads(extra_args)
@@ -62662,7 +62668,7 @@ class LlamaCppBackend:
                             model_path,
                             _mtp_draft_for_budget,
                         )
-                        and not self._nemochonk_card16_reserve_by_user(extra_args)
+                        and not self._nemochonk_card16_room_by_user(extra_args)
                         and not getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
                         and not _AS_AUTO_PLAN.no_nemochonk
                     ):

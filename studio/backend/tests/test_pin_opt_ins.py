@@ -2007,7 +2007,7 @@ def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, mo
     assert not run()
 
 
-def test_nemochonk_on_16gb_lends_nothing_beside_a_reserve_of_the_user(tmp_path, monkeypatch):
+def test_nemochonk_on_16gb_lends_nothing_beside_a_memory_setting_of_the_user(tmp_path, monkeypatch):
     names = ("LLAMA_KV_LEND", "LLAMA_MOE_PROMPT_LEND", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK")
     markers = ("KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")
     markers += ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "LLAMA_MTP_DRAFT_HEAD_EXTRA")
@@ -2020,6 +2020,7 @@ def test_nemochonk_on_16gb_lends_nothing_beside_a_reserve_of_the_user(tmp_path, 
         typed = (),
         as_auto = None,
         target = None,
+        as_auto_draft = False,
     ):
         backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
         backend._architecture = "nemochonk"
@@ -2027,11 +2028,13 @@ def test_nemochonk_on_16gb_lends_nothing_beside_a_reserve_of_the_user(tmp_path, 
         backend._detected_gpu_free_mib, backend._detected_gpu_total_mib = (15700,), (16303,)
         backend._single_cuda_gpu_sm = lambda _gpu: 120
         backend._as_auto_fit_target = as_auto
-        cmd = [*plan, "--fit-target", str(target or (typed or (0, 512))[1])]
+        backend._as_auto_draft_ubatch = as_auto_draft
+        cmd = [*plan, "--fit-target", str(target or 512), *typed]
         env = backend._pin_opt_in_spawn_env(cmd, {}, (0,), user_args = list(typed)) or {}
         return tuple(name in env for name in names)
 
-    monkeypatch.delenv("LLAMA_ARG_FIT_TARGET", raising = False)
+    for name in ("LLAMA_ARG_FIT_TARGET", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH"):
+        monkeypatch.delenv(name, raising = False)
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
@@ -2052,6 +2055,14 @@ def test_nemochonk_on_16gb_lends_nothing_beside_a_reserve_of_the_user(tmp_path, 
     monkeypatch.setenv("LLAMA_ARG_FIT_TARGET", "768")
     assert run() == nothing
     monkeypatch.delenv("LLAMA_ARG_FIT_TARGET")
+    flag = "--spec-draft-n-ubatch"
+    for typed in ([flag, "512"], [f"{flag}=256"], ["--spec_draft_n_ubatch", "128"]):
+        assert run(typed) == nothing, typed
+    assert run(as_auto_draft = True) == nothing
+    monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", "512")
+    assert run() == nothing
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH")
+    assert run() == everything
     monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
     assert run() == nothing
 
