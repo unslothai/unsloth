@@ -185,6 +185,12 @@ def test_on_a_card(fresh, reads, kind, K, rows):
         (29, 10, 4096, 512, 89, False),
         (21, 10, 4096, 512, 86, True),
         (29, 10, 4096, 512, 86, True),
+        # A short prompt on a model with few experts is a grouped product, one written token is not.
+        (16, 12, 4096, 8, 86, True),
+        (16, 13, 4096, 8, 86, False),
+        (16, 96, 4096, 8, 86, False),
+        (19, 128, 5120, 16, 86, False),
+        (10, 512, 2880, 32, 86, False),
         (11, 8, 2816, 128, 86, True),
         (29, 80, 4096, 512, 89, True),
         (1000, 20, 2048, 256, 120, False),
