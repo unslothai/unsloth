@@ -145,7 +145,6 @@ def keep_or_default_whisper_prefix(processor):
 
 
 def whisper_language_and_task(processor, generation_config = None):
-    """Language and task from the tokenizer, else from generation_config(), a function that loads the config."""
     tokenizer = getattr(processor, "tokenizer", None)
     language = task = None
     if hasattr(tokenizer, "set_prefix_tokens") and tokenizer.eos_token_id != 50256:
@@ -175,7 +174,7 @@ def whisper_language_and_task(processor, generation_config = None):
 
 
 def whisper_language_and_task_of_run(checkpoint):
-    """Checkpoints without tokenizer_config.json come from versions that always trained English / transcribe."""
+    """Older checkpoints without tokenizer_config.json always trained English / transcribe."""
     if not (Path(checkpoint) / "tokenizer_config.json").is_file():
         return "English", "transcribe"
     from transformers import AutoProcessor

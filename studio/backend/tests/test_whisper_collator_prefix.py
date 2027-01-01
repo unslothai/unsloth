@@ -298,7 +298,6 @@ def test_a_resumed_run_keeps_its_labels(tmp_path, monkeypatch):
     model = _whisper(tmp_path / "model", prefix = ("Chinese", "translate"))
     checkpoint = tmp_path / "checkpoint-5"
     checkpoint.mkdir()
-    # Earlier versions trained this model in English and kept no tokenizer in a LoRA checkpoint.
     assert _first_labels(monkeypatch, model, checkpoint) == ["<|en|>", "<|transcribe|>"]
     _whisper(checkpoint, prefix = ("English", "transcribe"))
     assert _first_labels(monkeypatch, model, checkpoint) == ["<|en|>", "<|transcribe|>"]
@@ -312,7 +311,6 @@ def test_a_resumed_run_keeps_its_labels(tmp_path, monkeypatch):
 def test_a_vocab_with_holes_keeps_the_prefix_it_is_loaded_with(
     tmp_path, monkeypatch, generation, prefix
 ):
-    """CrisperWhisper: Transformers 4.57 finds no token at the ids of its language and task."""
     from transformers import WhisperTokenizerFast
 
     model = _whisper(tmp_path / "model", generation = generation)

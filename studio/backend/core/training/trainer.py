@@ -377,7 +377,7 @@ _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
 def _save_whole_processor(trainer, processor):
-    """Saves the processor into each checkpoint. Not processing_class: Trainer would rewrite config special tokens."""
+    """Not processing_class: Trainer would rewrite config special tokens."""
     save = trainer._save
 
     def save_with_processor(output_dir = None, state_dict = None):
@@ -1127,8 +1127,7 @@ class UnslothTrainer:
                         load_processor(),
                         partial(GenerationConfig.from_pretrained, lookup_name, **hub),
                     )
-                # Labels are encoded before load_model, which gives FastModel the same prefix. Loaded with it, as
-                # CrisperWhisper keeps the prefix it is loaded with.
+                # Labels are encoded before load_model: match FastModel's prefix (CrisperWhisper keeps it).
                 language, task = self._whisper_prefix
                 self.tokenizer = load_processor(language = language, task = task)
                 _reset_english_only_whisper_prefix(self.tokenizer)
