@@ -18,7 +18,7 @@ torch = pytest.importorskip("torch")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _ADAMW = """
-import copy, functools, gc, importlib.util, os, sys, types, weakref
+import copy, gc, importlib.util, os, sys, types, weakref
 
 repo, how, bits = sys.argv[1], sys.argv[2], sys.argv[3]
 sys.path[:0] = [repo, os.path.join(repo, "tests", "_shared")]
@@ -65,20 +65,101 @@ print("OK")
 """
 
 
-@pytest.mark.parametrize("bits", ["8", "32"])
-@pytest.mark.parametrize("how", ["same", "another_optimizer"])
-def test_loading_adamw_state_frees_the_moments_of_the_launch_plans(how, bits):
+def _run(script, *args):
     env = dict(
         os.environ, UNSLOTH_BNB_SHIM = "1", UNSLOTH_BNB_SHIM_QUIET = "1", CUDA_VISIBLE_DEVICES = ""
     )
     proc = subprocess.run(
-        [sys.executable, "-c", _ADAMW, REPO, how, bits],
+        [sys.executable, "-c", script, REPO, *args],
         capture_output = True,
         text = True,
         env = env,
         timeout = 300,
     )
     assert proc.returncode == 0 and "OK" in proc.stdout, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("bits", ["8", "32"])
+@pytest.mark.parametrize("how", ["same", "another_optimizer"])
+def test_loading_adamw_state_frees_the_moments_of_the_launch_plans(how, bits):
+    _run(_ADAMW, how, bits)
+
+
+_LAUNCH = (
+    _ADAMW.split("weight = ")[0]
+    + """
+native, on_gpu, built, launched = torch.Tensor.device, [False], [], []
+torch.Tensor.device = property(
+    lambda t: torch.device("cuda", 0) if on_gpu[0] else native.__get__(t)
+)
+
+
+class Plan:
+    def __init__(self, params, states, groups, eight):
+        self.params, self.dtype = params, params[0].dtype
+        built.append(len(params))
+
+    def set_grads(self, grads):
+        pass
+
+    def set_seeds(self, seeds):
+        pass
+
+    def launch(self, *args, **kwargs):
+        on_gpu[0] = False
+        for i, p in enumerate(self.params):
+            owner[0].update_step(owner[0].param_groups[0], p, 0, i)
+            owner[0].state[p]["step"] -= 1  # _multi_tensor_launch counts it
+        on_gpu[0] = True
+        launched.append(len(self.params))
+
+
+fake = types.SimpleNamespace(MultiTensorPlan = Plan, bump_versions = lambda params: None)
+O._bf16_triton_ok = lambda device: True
+
+
+def run(fast, dtype):
+    O._triton_kernels = lambda device: fake if device.type == "cuda" else None
+    torch.manual_seed(0)
+    weights = [torch.nn.Parameter(torch.randn(64, 32, dtype = dtype)) for _ in range(8)]
+    opt = (bnb.optim.AdamW8bit if bits == "8" else bnb.optim.AdamW)(weights, lr = 1e-2)
+    owner[:] = [opt]
+
+    def step():
+        for p in weights:
+            p.grad = torch.randn(p.shape, dtype = dtype)
+        on_gpu[0] = fast and bool(opt.state)
+        opt.step()
+        on_gpu[0] = False
+
+    for _ in range(3):
+        step()
+    saved = copy.deepcopy(opt.state_dict())
+    opt.load_state_dict(saved)
+    for _ in range(3):
+        step()
+    try:
+        opt.load_state_dict({**saved, "param_groups": saved["param_groups"] * 2})
+    except ValueError:
+        step()
+    return [p.detach() for p in weights]
+
+
+owner = []
+for dtype in (torch.float32, torch.bfloat16, torch.float16):
+    built.clear(), launched.clear()
+    fast = run(True, dtype)
+    assert (built, launched) == ([8, 8], [8] * 6), (dtype, built, launched)
+    assert all(torch.equal(a, b) for a, b in zip(fast, run(False, dtype)))
+    assert launched == [8] * 6
+print("OK")
+"""
+)
+
+
+@pytest.mark.parametrize("bits", ["8", "32"])
+def test_one_launch_steps_all_weights_again_after_a_load(bits):
+    _run(_LAUNCH, "", bits)
 
 
 def _muon():
@@ -91,7 +172,7 @@ def _muon():
     return muon
 
 
-def test_loading_muon_state_frees_the_momentum_of_the_graphs():
+def test_loading_muon_state_frees_the_momentum_of_the_graphs(monkeypatch):
     muon = _muon()
     weight = torch.nn.Parameter(torch.randn(32, 16))
     opt = muon.UnslothMuon([{"params": [weight], "use_muon": True}], lr = 0.02)
@@ -100,12 +181,20 @@ def test_loading_muon_state_frees_the_momentum_of_the_graphs():
     momentum = opt.state[weight]["momentum_buffer"]
     plan = muon._GraphPlan(key = None)
     plan.segments = [{"bufs": [momentum]}]  # as _GraphPlan.build keeps them
+    plan.graph, plan.buffer = True, torch.zeros(1)
     opt.__dict__["_muon_graphs"] = {(id(weight),): plan}
     old = weakref.ref(momentum)
     saved = copy.deepcopy(opt.state_dict())
     del momentum, plan
+    # A replay may still be running: wait for it while its buffers are alive.
+    waits = []
+    monkeypatch.setattr(
+        torch.cuda,
+        "synchronize",
+        lambda device: waits.append(opt.state[weight]["momentum_buffer"] is old()),
+    )
     opt.load_state_dict(saved)
     gc.collect()
-    assert old() is None
+    assert old() is None and waits == [True]
     assert torch.equal(opt.state[weight]["momentum_buffer"], saved["state"][0]["momentum_buffer"])
     opt.step()
