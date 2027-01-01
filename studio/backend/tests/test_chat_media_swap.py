@@ -575,6 +575,37 @@ def test_the_swap_offers_what_the_model_it_would_load_can_do(monkeypatch, model,
 
 
 @pytest.mark.parametrize(
+    "file, build, native, edits",
+    [
+        ("flux-2-klein-4b-Q4_K_M.gguf", None, True, False),
+        ("flux-2-klein-4b-Q4_K_M.gguf", None, False, True),
+        ("flux-2-klein-4b-Q4_K_M.gguf", "diffusers", True, True),
+        ("flux-2-klein-4b-Q4_K_M.gguf", "sd_cpp", False, False),
+        ("flux-3-image-klein-Q4_K_M.gguf", None, True, True),
+        ("z-image-turbo-Q4_K_M.gguf", None, True, False),
+    ],
+)
+def test_a_swap_is_not_made_for_an_edit_its_engine_cannot_do(
+    monkeypatch, file, build, native, edits
+):
+    """The chat model was unloaded and the image model loaded, only to say that it cannot edit."""
+    from core.inference import diffusion_engine_router, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    pick = MediaModelPick(file, file, file, "gguf")
+    monkeypatch.setattr(swap, "named_image_model", lambda: file)
+    monkeypatch.setattr(swap, "resolve_swap_pick", lambda name: pick)
+    monkeypatch.setattr(diffusion_engine_router, "native_binary_installed", lambda **_: True)
+    engine = "sd_cpp" if native else "diffusers"
+    monkeypatch.setattr(media_locality, "predicted_engine", lambda *a, **k: engine)
+    chosen = swap.request_image_build.set(build)
+    try:
+        assert media_chat_tools.edits_after_swap() is edits
+    finally:
+        swap.request_image_build.reset(chosen)
+
+
+@pytest.mark.parametrize(
     "workflows", [["edit"], ["txt2img"], ["txt2img", "edit"], ["txt2img", "reference"]]
 )
 def test_a_chat_with_a_picture_gets_a_tool_of_its_own_for_changing_it(monkeypatch, workflows):

@@ -71,6 +71,36 @@ def _workflows_after_swap() -> list[str]:
     return _family_workflows(family) if family else ["txt2img", "edit"]
 
 
+def edits_after_swap() -> bool:
+    """Whether the model a swap would load can change a picture with the engine that opens it."""
+    from core.inference.chat_media_swap import (
+        named_image_model,
+        request_image_build,
+        resolve_swap_pick,
+    )
+    from core.inference.generate_image_tool import edit_workflow
+    from core.inference.media_locality import (
+        detected_image_family,
+        normalized_pick,
+        predicted_engine,
+    )
+    from core.inference.openai_image_edits import can_edit
+
+    if edit_workflow(_workflows_after_swap()) is None:
+        return False
+    name = named_image_model()
+    pick = resolve_swap_pick(name) if name else None
+    if pick is None or (family := detected_image_family(pick := normalized_pick(pick))) is None:
+        return True
+    build = request_image_build.get()
+    try:
+        engine = build if build in ("diffusers", "sd_cpp") else predicted_engine(pick, family)
+    except ValueError:
+        # No engine here loads it; the swap says why.
+        return True
+    return can_edit(engine, family)
+
+
 def offered_media_chat_tools(enabled_tools) -> list[dict]:
     from core.inference.chat_media_swap import (
         chat_can_swap,
