@@ -105,8 +105,9 @@ def _scenario(
             bc.pipeline_step_begins(stage)
         length = bc.pipeline_row_length(lengths[i] if lengths else 100)
         rows.append(length)
-        with bc.pipeline_schedule_step(stage, micro_batches):
-            hidden = [torch.randn(1, length, 8, requires_grad = True) for _ in range(micro_batches)]
+        count = micro_batches[i] if isinstance(micro_batches, list) else micro_batches
+        with bc.pipeline_schedule_step(stage, count):
+            hidden = [torch.randn(1, length, 8, requires_grad = True) for _ in range(count)]
             for out in [stage.model(h) for h in hidden]:
                 out.sum().backward()
         tags.append(sorted(set(calls)))
@@ -142,6 +143,10 @@ def _worker(rank, port, out):
     )
     res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 6e-3 if rank else 3e-3, gpu = 2e-3)
     res["micro_batches"] = _scenario(bc, "micro_batches", micro_batches = 4)
+    res["mostly_split"] = _scenario(
+        bc, "mostly_split", steps = 30, micro_batches = [1, 2, 2, 2, 1, 2, 2, 2, 2, 2] * 3
+    )
+    res["half_split"] = _scenario(bc, "half_split", steps = 30, micro_batches = [2, 1] * 15)
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
     res["no_blocks"] = _scenario(bc, "no_blocks", odd = "no blocks" if rank else None)
     res["error"] = _scenario(bc, "error", odd = "error" if rank else None)
@@ -211,6 +216,15 @@ def test_a_resumed_run_counts_the_steps_that_are_left():
 def test_several_micro_batches_run_without_graphs(ranks):
     for res in ranks:
         assert res["micro_batches"]["steps"] == [["plain"]] * 12, res["micro_batches"]
+
+
+def test_stages_that_mostly_split_their_steps_soon_stop_padding(ranks):
+    for res in ranks:
+        split, half = res["mostly_split"], res["half_split"]
+        assert split["phase"] == "off" and "several micro-batches" in split["why"], split
+        assert split["rows"] == [100] + [112] * 16 + [100] * 13, split["rows"]
+        assert half["phase"] == "on" and half["rows"][-1] == 112, half
+        assert half["steps"][-2:] == [["plain"], ["graphs"]], half["steps"]
 
 
 def test_the_stages_make_the_same_rows_when_one_gives_up_late(ranks):

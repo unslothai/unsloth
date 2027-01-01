@@ -3860,6 +3860,7 @@ def _auto_fsdp2_step(root, compiling):
 
 # Launch/GPU on 2 RTX 3060s: 1.9 gained nothing (stages keep weights decoded; graphs decode again); 3+ cut a step 28-40%.
 _PIPELINE_RATIO = 2.5
+_PIPELINE_SPLIT_STEPS = 12
 
 
 def _pipeline_session():
@@ -3915,6 +3916,12 @@ def _pipeline_low_memory(device):
     return f"{free / 2**30:.1f} GiB free" if free < _graph_memory_need(total) else None
 
 
+def _pipeline_steps_split(session):
+    """Steps of several micro-batches record nothing: where they are most, asking on only pads the other rows and votes."""
+    split = session["split"]
+    return split >= _PIPELINE_SPLIT_STEPS and split > 3 * session["whole"]
+
+
 def _pipeline_enroll(stage):
     import torch.distributed as dist
 
@@ -3950,6 +3957,8 @@ def _pipeline_enroll(stage):
         "switching": False,
         "active": 0,
         "ran": False,
+        "whole": 0,
+        "split": 0,
     }
     _AUTO_DDP_SESSIONS[stage] = session
     auto["ddp"] = session
@@ -3985,6 +3994,8 @@ def pipeline_step_begins(stage, trainer = None):
         live = auto is session["auto"] and auto["ddp"] is session
         if live and session["count"] > 1 and auto["phase"] == "probe" and not auto["decision"]:
             why = _pipeline_low_memory(session["cuda"])
+            if why is None and _pipeline_steps_split(session):
+                why = "most steps run several micro-batches"
             if why is not None:
                 _auto_ddp_veto(auto, why)
         _auto_ddp_agree(session["auto"], session, stage, live)
@@ -3996,6 +4007,7 @@ def pipeline_schedule_step(stage, micro_batches):
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
+        session["whole" if micro_batches == 1 else "split"] += 1
     if (
         session is None
         or session is not _pipeline_session()
