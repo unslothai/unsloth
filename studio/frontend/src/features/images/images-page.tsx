@@ -134,6 +134,7 @@ import {
   useNvfp4DiffusionKnown,
 } from "@/hooks/use-host-class";
 import { reseedAction } from "@/lib/failed-load-reseed";
+import { remainingSeed } from "@/lib/remaining-seed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
@@ -4070,6 +4071,12 @@ export function ImagesPage({
           });
         }
         showSlowerNotice("Pictures take longer on this computer", loaded);
+        if (loaded.weights_notice) {
+          toast.warning("The model's own files are used", {
+            description: loaded.weights_notice,
+            duration: 15000,
+          });
+        }
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
@@ -6858,9 +6865,22 @@ export function ImagesPage({
     saveLastPrompt(`images:${workflow}`, prompt);
     usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
+      let taken = 0;
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i), modelShown)).id);
+        for (; taken < runs; taken++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(taken), modelShown)).id);
       } catch (err) {
+        if (taken > 0 && !vary) {
+          const left = runs - taken;
+          setCount(left);
+          setSeed((now) => remainingSeed(now, seed, varying ? baseSeed : baseSeed + taken * batchSize));
+          if (baseVariationSeed !== null) {
+            const next = (baseVariationSeed + taken * batchSize) % 2 ** 32;
+            setSdChoice((now) => ({ ...now, variationSeed: remainingSeed(now.variationSeed, sdChoice.variationSeed, next) }));
+          }
+          toast.info(
+            `${taken * batchSize} of ${runs * batchSize} images were queued. The number of images is now set to the ${left * batchSize} that ${left * batchSize === 1 ? "is" : "are"} left.`,
+          );
+        }
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
         void refreshStatus();
       }

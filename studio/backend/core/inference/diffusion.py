@@ -591,6 +591,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_own_weights import own_weights_notice
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
@@ -1167,10 +1168,9 @@ def _te_bf16_auto_disk_shortfall(
 ) -> Optional[str]:
     """Why the bf16 encoder would overfill the disk, else None; unknown sizes and failures never decline it."""
     try:
-        import shutil
-
         from huggingface_hub import HfApi
 
+        from .diffusion_auto_policy import free_disk_bytes
         from .diffusion_dense_twins import _cached_file, dense_twin_folder
 
         info = hub_reachability.model_info(HfApi(), fetch_repo, files_metadata = True, token = hf_token)
@@ -1197,7 +1197,7 @@ def _te_bf16_auto_disk_shortfall(
                     missing += int(getattr(sibling, "size", 0) or 0)
         if missing <= 0:
             return None
-        free = int(shutil.disk_usage(root).free)
+        free = free_disk_bytes(root)
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.text_encoder_quant: bf16 disk check skipped: %r", exc)
         return None
@@ -2765,6 +2765,11 @@ class _LoadState:
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
+    weights_notice: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.weights_notice is None:
+            object.__setattr__(self, "weights_notice", own_weights_notice(self))
 
 
 @dataclass
@@ -11545,6 +11550,36 @@ class DiffusionBackend:
                             rungs.extend(below[below.index(scheme) + 1 :])
                     except Exception:  # noqa: BLE001 -- no lower rungs is just "no retry"
                         pass
+
+                def _rung_source(rung: str) -> Any:
+                    source = denoiser_prequant_source(
+                        fam,
+                        rung,
+                        base_repo = base,
+                        path_override = transformer_prequant_path,
+                        local_files_only = local_files_only,
+                        cache_dir = hub_cache_dir(),
+                    )
+                    if source is None:
+                        return None
+                    if rung != scheme and _is_local_cache_entry(source):
+                        # Cache seeds only auto's pick: one explicit int8 load must not turn later auto loads into int8.
+                        return None
+                    # The loader refuses a forced fp8 accumulate the artifact does not bake, after the plan dropped the shards.
+                    if _prequant_bakes_auto_accumulate(source) and hosted_fast_accum_conflict(
+                        rung, fast_accum
+                    ):
+                        return None
+                    return source
+
+                def _rung_on_disk(rung: str) -> bool:
+                    from .diffusion_prequant import prequant_checkpoint_cached
+                    source = _rung_source(rung)
+                    return source is not None and (
+                        getattr(source, "kind", None) == "path"
+                        or prequant_checkpoint_cached(source, cache_dir = hub_cache_dir())
+                    )
+
                 declined = False
                 # An offloaded quantised rung beats bf16 shards; a later resident rung beats both.
                 offloaded_rung: Optional[str] = None
@@ -11561,23 +11596,7 @@ class DiffusionBackend:
                         is not None
                     ):
                         continue
-                    source = denoiser_prequant_source(
-                        fam,
-                        rung,
-                        base_repo = base,
-                        path_override = transformer_prequant_path,
-                        local_files_only = local_files_only,
-                        cache_dir = hub_cache_dir(),
-                    )
-                    if source is None:
-                        continue
-                    if rung != scheme and _is_local_cache_entry(source):
-                        # Cache seeds only auto's pick: one explicit int8 load must not turn later auto loads into int8.
-                        continue
-                    # The loader refuses a forced fp8 accumulate the artifact does not bake, after the plan dropped the shards.
-                    if _prequant_bakes_auto_accumulate(source) and hosted_fast_accum_conflict(
-                        rung, fast_accum
-                    ):
+                    if _rung_source(rung) is None:
                         continue
                     candidate = resolve_dense_quant_candidate(
                         fam = fam,
@@ -11586,6 +11605,10 @@ class DiffusionBackend:
                         base_repo = base,
                         prequant_path = transformer_prequant_path,
                         force_dense = False,
+                        other_on_disk = lambda rung = rung: (
+                            self._released_transformer_on_disk(fetch_base, base, repo_id)
+                            or any(map(_rung_on_disk, rungs[rungs.index(rung) + 1 :]))
+                        ),
                         logger = None,
                     )
                     if candidate is None or not candidate.prequant:
@@ -23270,7 +23293,7 @@ class DiffusionBackend:
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur.
                         if kept_pil is not None:
-                            soft_overlay = (kept_pil, mask_pil)
+                            soft_overlay = (kept_pil, mask_pil, kept_mask)
                             put_back = (
                                 overlay_with_mask
                                 if inpaint_padding_applied is None
@@ -26481,6 +26504,7 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "weights_notice": getattr(state, "weights_notice", None),
             **slower_status(),
             "generation_defaults": _state_generation_defaults(state),
             "generation_defaults_from_header": _defaults_correct_the_name(state),

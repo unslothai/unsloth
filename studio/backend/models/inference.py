@@ -7167,8 +7167,10 @@ class DiffusionDownloadPlanEntry(BaseModel):
         "also pull the packaged root single, transformer/ shards and fp16 twins the loader "
         "never opens (tens of GB on a FLUX repo).",
     )
-    bytes: int = Field(
-        0, description = "Declared size of the files still missing from cache, 0 when unknown"
+    bytes: int = Field(0, description = "Size of the files still to download, 0 when unknown")
+    shared_bytes: int = Field(
+        0,
+        description = "Size of the files that another model on this PC has; not in bytes, because they are linked",
     )
     gguf_filename: Optional[str] = Field(
         None, description = "Set when this entry is the single-file GGUF checkpoint"
@@ -7843,6 +7845,10 @@ class DiffusionStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,
@@ -10086,6 +10092,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    weights_notice: Optional[str] = Field(
+        None,
+        description = "Why a local folder's own weights are used instead of the smaller hosted file (null when there is nothing to tell)",
     )
     slower_notice: Optional[str] = Field(
         None,
