@@ -14,7 +14,6 @@ MODES = {
 
 
 def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
-    """The batch of a user's own collator: no row after the first may be left out."""
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip("trl")
     checkpoint("llama", str(tmp_path / "model"))
@@ -26,7 +25,6 @@ def test_rows_that_share_one_row_of_positions_all_train(tmp_path):
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     for res in (one, *two):
         assert all(s["position_ids"] == (1, 16) for s in res["seen"])
-        # Training has 4 rows per batch, evaluation 2 and then 1.
         assert {s["input_ids"] for s in res["seen"]} == {(4, 16), (2, 16), (1, 16)}
     same_training(two, one)
 
