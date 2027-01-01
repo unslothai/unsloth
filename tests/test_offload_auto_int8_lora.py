@@ -177,6 +177,43 @@ def test_an_error_puts_the_weights_back(moved):
     assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 6
 
 
+def test_after_an_error_each_layer_gets_its_codes_before_the_next_weight_returns(monkeypatch):
+    log = []
+    monkeypatch.setattr(offload, "_move", lambda weight, device: log.append(("weight", id(weight))))
+    monkeypatch.setattr(
+        int8_lora,
+        "attach_int8_lora_base",
+        lambda module, offload = None: log.append(("codes", id(module.weight))),
+    )
+    model = _model()
+    with pytest.raises(RuntimeError, match = "no RAM"):
+        with offload.without_codes(model, model.layers, [3, 4, 5], GPU):
+            raise RuntimeError("no RAM")
+    weights = [id(model.layers[i].linear.weight) for i in (3, 4, 5)]
+    assert log == [(what, w) for w in weights for what in ("weight", "codes")]
+
+
+def test_layers_return_in_16_bit_to_a_run_that_left_int8(made):
+    model = _model()
+    codes = offload.codes_in(model.layers, [5])
+    with offload.without_codes(model, model.layers, [5], GPU):
+        model.layers[5].linear.weight.data = torch.empty(0, dtype = torch.bfloat16)
+    model.__dict__.update(_unsloth_fp8_lora_bases = (), _unsloth_int8_lora_auto_small_batch = 64)
+    offload.codes_again(model, codes)
+    assert made == [] and model.__dict__["_unsloth_fp8_lora_bases"] == ()
+
+
+@pytest.mark.parametrize("picks,freed", [([5], 1), ([], 0)])
+def test_the_old_copies_in_ram_are_freed_after_a_move(monkeypatch, picks, freed):
+    calls = []
+    monkeypatch.setattr(offload, "_free_pinned_copies", lambda: calls.append(1))
+    model = _model()
+    with offload.without_codes(model, model.layers, picks, GPU):
+        for i in picks:
+            model.layers[i].linear.weight.data = torch.empty(0, dtype = torch.bfloat16)
+    assert len(calls) == freed
+
+
 def test_a_layer_of_another_gpu_goes_through_its_own(moved, monkeypatch):
     # The swap would take a weight in RAM for one of its own GPU.
     restored = []

@@ -94,6 +94,22 @@ def codes_in(layers, picks):
     return found
 
 
+def _turned_off(owner):
+    """The run left its int8 base after the move, as settle_int8_lora_auto does at the first step of small batches."""
+    from .float8_training import INT8_LORA_NF4_OFF
+    return (
+        owner.__dict__.get("_unsloth_int8_lora_auto_small_batch") is not None
+        or getattr(owner, "_unsloth_int8_lora_nf4", None) == INT8_LORA_NF4_OFF
+    )
+
+
+def _free_pinned_copies():
+    """torch keeps the 16-bit copies page-locked after the swap took their weights."""
+    empty = getattr(torch._C, "_host_emptyCache", None)
+    if empty is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+        empty()
+
+
 def codes_again(model, codes):
     """For layers that are on the GPU after all. Without the memory for it they train in 16 bit."""
     from ..kernels.fp8_lora import detach_fp8_lora_base
@@ -101,6 +117,8 @@ def codes_again(model, codes):
     from .float8_training import _frozen_base_lora_forward
 
     owner = _owner(model)
+    if _turned_off(owner):
+        return
     try:
         for _, module, attach, offloaded in codes:
             state = module.__dict__.get("_unsloth_fp8_lora")
@@ -142,7 +160,7 @@ def without_codes(
 
     if home is None:
         home = torch.device("cuda", torch.cuda.current_device())
-    in_ram, codes = [], [c for c in codes_in(layers, picks) if any(c[1] is m for m in moving)]
+    in_ram, codes = {}, [c for c in codes_in(layers, picks) if any(c[1] is m for m in moving)]
     try:
         for module in moving:
             state = module.__dict__["_unsloth_fp8_lora"]
@@ -150,16 +168,23 @@ def without_codes(
             if state.offloaded and state.device == home and not nf4:
                 # Straight from RAM into the swap: a tight GPU may not hold all of them at once.
                 state.offloaded = False
-                in_ram.append((module, state.device))
+                in_ram[id(module)] = state.device
             detach_fp8_lora_base(module)
             module.__dict__.pop("_unsloth_fused_lora_forward", None)
+            del state  # it holds the codes
         yield
     finally:
         owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(
             m for m in bases if "_unsloth_fp8_lora" in m.__dict__
         )
-        for module, device in in_ram:
+        # One by one: the GPU has room for their codes, not for all of their 16-bit weights.
+        for code in codes:
+            module = code[1]
+            device = in_ram.get(id(module))
             # The swap leaves an empty tensor on the GPU in place of a weight it took.
-            if module.weight.device != device:
+            if device is not None and module.weight.device != device:
                 _move(module.weight, device)
-        codes_again(model, [c for c in codes if c[1].weight.numel()])
+            if module.weight.numel():
+                codes_again(model, [code])
+        if in_ram:
+            _free_pinned_copies()
