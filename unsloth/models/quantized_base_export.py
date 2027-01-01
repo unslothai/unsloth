@@ -273,7 +273,15 @@ def _unchanged_checkpoint_folder(model, token = None):
                 return None
     except Exception:
         return None
-    return None if _vocab_resized_since_load(model, folder) else folder
+    if _vocab_resized_since_load(model, folder):
+        return None
+    from unsloth._loaded_weights import trained_since_load, weights_the_merge_leaves_out
+
+    try:
+        only = weights_the_merge_leaves_out(model)
+    except ImportError:
+        only = None
+    return None if trained_since_load(model, folder, only) else folder
 
 
 def _zoo_decodes(folder):
@@ -291,12 +299,22 @@ def _zoo_decodes(folder):
     return True
 
 
+def _bnb_source_is_missing(model, folder, local_only):
+    """The merge reads safetensors only, and downloads what is missing; weights in memory can be decoded instead."""
+    from unsloth_zoo.saving_utils import _local_snapshot_is_complete
+
+    if not has_bnb_weights(model) or _local_snapshot_is_complete(folder):
+        return False
+    return local_only or not any(name.endswith(".safetensors") for name in os.listdir(folder))
+
+
 def write_base_checkpoint_16bit(
     model,
     tokenizer,
     save_directory,
     token = None,
     dtype = None,
+    local_only = False,
 ):
     if dtype is not None:
         return False
@@ -306,6 +324,8 @@ def write_base_checkpoint_16bit(
         return False
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
+        return False
+    if _bnb_source_is_missing(model, folder, local_only):
         return False
     from .loader_utils import checkpoint_folder_quant_method, fp8_source_checkpoint
 

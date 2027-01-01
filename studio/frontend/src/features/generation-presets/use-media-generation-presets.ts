@@ -100,6 +100,7 @@ export function useMediaGenerationPresets<Params extends object>({
   // Bumped by every form takeover so late writes do not move a newer selection.
   const formClaim = useRef(0);
   const committedRecipeClaim = useRef(0);
+  const unlistedName = useRef<string | null>(null);
   const defaultParamsRef = useRef(defaultParams);
   const applyParamsRef = useRef(applyParams);
   const paramsKeyRef = useRef(paramsKey);
@@ -370,11 +371,13 @@ export function useMediaGenerationPresets<Params extends object>({
         name,
         params: currentParamsRef.current,
       };
+      const replacing = overwriting || unlistedName.current === name;
+      unlistedName.current = null;
       const previousClaim = formClaim.current;
       const claim = claimForm(formClaim);
       try {
         const copy = trimmed === DEFAULT_PRESET_NAME;
-        const saved = await upsertMediaGenerationPreset(kind, preset, copy);
+        const saved = await upsertMediaGenerationPreset(kind, preset, copy, !copy && !replacing);
         if (saved.name) {
           name = saved.name;
           preset.name = name;
@@ -383,6 +386,14 @@ export function useMediaGenerationPresets<Params extends object>({
         // A refused write took nothing over, so release its claim.
         if (formClaim.current === claim) formClaim.current = previousClaim;
         toast.error(refusalMessage(error, `Could not save ${kind} preset`));
+        if (error instanceof PresetWriteRefused) {
+          const stored = await getMediaGenerationPresetSettings<Params>(kind).catch(() => null);
+          const listed = stored?.customPresets;
+          if (listed) {
+            setCustomPresets(listed);
+            if (listed.length < 100 && !listed.some((row) => row.name === name)) unlistedName.current = name;
+          }
+        }
         return null;
       }
       setCustomPresets((current) => [
