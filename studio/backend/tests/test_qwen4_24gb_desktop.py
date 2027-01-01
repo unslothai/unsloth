@@ -88,8 +88,7 @@ def plans(tmp_path_factory):
         profiles.update({f"{n}_{k}": card(n, 19400, **v) for k, v in shared.items()})
     profiles["3090_q8"] = card("3090", 24116)
     small = {"cuda_card": ("NVIDIA RTX A4500", "8.6"), "total_mib": 20470, "width": 16}
-    for free in (16900, 20070):
-        profiles[f"a4500_mtp_{free}"] = {**small, "free_mib": free}
+    profiles["a4500_mtp_20070"] = {**small, "free_mib": 20070}
     cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
     ids = {k: cell.format("linux", "q4kxl", k) for k in profiles}
     ids["win"] = cell.format("win", "q4kxl", "4090_22200")
@@ -170,12 +169,9 @@ def test_a_card_that_others_use_keeps_memory_free_beside_long_prompts(plans, n):
     assert got("mtp_target") == ("800", None, None)
 
 
-def test_an_idle_20gb_card_keeps_memory_free_beside_long_prompts(plans):
-    row, less = plans["a4500_mtp_20070"], plans["a4500_mtp_16900"]
-    assert H.flag(row[2], "--spec-type") == "draft-mtp"
-    assert H.flag(row[2], "--fit-target") == "960"
-    assert (_env(row)[FLOOR], _env(row)[RETRY]) == ("304", "1")
-    assert H.flag(less[2], "--fit-target") == "960" and _env(less)[FLOOR] == "304"
+def test_a_20gb_card_keeps_its_launch(plans):
+    row = plans["a4500_mtp_20070"]
+    assert H.flag(row[2], "--fit-target") == "614" and FLOOR not in _env(row)
 
 
 def test_the_largest_file_keeps_memory_free_on_a_whole_card(plans):
@@ -396,8 +392,15 @@ def test_every_qwen4_file_keeps_memory_free(monkeypatch, quant, draft, ubatch, r
         cmd += ["--spec-type", draft, "--ubatch-size", ubatch]
         return lc._card24_shared_room(cmd, env, "qwen4exp", [total], [free])
 
-    assert got() == got(20470, 20070) == room
-    assert got(target = "1500") is got(16380) is got(32607) is got(free = 12000) is None
+    assert got() == got(23034, 22500) == room
+    assert (
+        got(target = "1500")
+        is got(20470, 20070)
+        is got(16380)
+        is got(32607)
+        is got(free = 12000)
+        is None
+    )
     assert got(GGML_CUDA_GRAPH_RESERVE_MIB = "224") is None
     for name in ("POOL", "GROW_FLOOR"):
         with monkeypatch.context() as typed:

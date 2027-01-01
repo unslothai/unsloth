@@ -19529,7 +19529,8 @@ def _card24_fit_target_argv(
 
 # llama.cpp's prompt groups grew until 122 to 128 MiB were free (RTX 3090 with 19,400 and 20,800 MiB free, RTX A4500).
 # By drafter and micro-batch: grow floor, fit target, lend retry. A floor turns the retry off: 8K prompts 0.88x with MTP.
-_CARD24_SHARED_TOTAL_MIB = (19 * 1024, 25 * 1024)
+# A 20 GB card had the same 127 MiB, but there the larger room cost speed in some cells (RTX 4000 Ada).
+_CARD24_SHARED_TOTAL_MIB = (22 * 1024, 25 * 1024)
 _CARD24_SHARED_FREE_MIB = (12 * 1024, 25 * 1024)
 _CARD24_SHARED_FILES = "qwen4-35b-a3b"
 _CARD24_MTP_ROOM = (304, 960, True)
@@ -19544,7 +19545,7 @@ def _card24_shared_room(
     total_mib: Optional[Sequence[int]],
     free_mib: Optional[Sequence[int]],
 ) -> Optional[tuple[int, int, bool]]:
-    """Grow floor, fit target and lend retry of a Qwen4 launch on a 20 or 24 GB card that has no floor of its own."""
+    """Grow floor, fit target and lend retry of a Qwen4 launch on a 24 GB card that has no floor of its own."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     low, high = _CARD24_SHARED_FREE_MIB
     drafts = [t for t in _accumulated_spec_types(cmd, env) if t.startswith("draft-")]
