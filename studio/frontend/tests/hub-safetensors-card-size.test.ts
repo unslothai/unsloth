@@ -13,7 +13,7 @@ import { type StubElement, loadWithStubs } from "./helpers/module-stubs.ts";
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
 const { createElement, Fragment } = await import("react");
 const jsx = await import("react/jsx-runtime");
-const { formatDownloadBytes } = await import("../src/features/hub/download-manager/required-assets.ts");
+const { formatDownloadBytes, sharedFilesNote } = await import("../src/features/hub/download-manager/required-assets.ts");
 const { catalogPageFor, loadSpecFor, VIDEO_CATALOG } = await import("../src/features/model-picker/components/model-selector/model-catalog.ts");
 const { formatBytes } = await import("../src/features/hub/lib/format.ts");
 
@@ -24,7 +24,7 @@ const noop = () => undefined;
 
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
-function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>) {
+function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>, shared: object | null = null) {
   const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
@@ -43,6 +43,7 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
       "../lib/sdxl-checkpoints": parts,
       "../download-manager/required-assets": {
         formatDownloadBytes,
+        sharedFilesNote,
         imageCheckpointSelection: () => ({ active: undefined, selected: undefined }),
       },
       "./media-download-choices": {
@@ -68,6 +69,7 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
         useRepoDownload: () => ({ progress: null, cancelling: false, repoPeerActive: false }),
       },
       "../hooks/use-online-status": { useOnlineStatus: () => true },
+      "../hooks/use-shared-bytes": { useSharedBytes: (repoId: string | null) => (repoId ? shared : null) },
       "../inventory": parts,
       "@/features/model-picker/components/model-selector/model-catalog": {
         groupForRepoId: () => ({}),
@@ -197,6 +199,15 @@ test("with an empty plan, and for a chat model, the repository is what Download 
     assert.equal(text, `Safetensors ${size} Download`);
     assert.equal(seen.choices, undefined);
   }
+});
+
+test("a chat model's card leaves out the files that another model on this PC has", () => {
+  const shared = { sharedBytes: 200e9, downloadBytes: 4e9 };
+  assert.equal(card({}, undefined, undefined, shared).text, "Safetensors 4.0 GB Download");
+  assert.match(card({ isDownloaded: true }, undefined, undefined, shared).text, /204 GB/);
+  // A plan has them left out already.
+  const planned = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 5e9 }, undefined, shared);
+  assert.equal(planned.text, "Safetensors 5.0 GB Download");
 });
 
 test("a built-in model whose Hub card names no task still downloads for its page", () => {

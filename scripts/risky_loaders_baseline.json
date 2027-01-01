@@ -107,6 +107,14 @@
       "reason": "Iterates the fixed _UNREGISTERED_BLOCK_METADATA table of diffusers block classes."
     },
     {
+      "file": "studio/backend/core/inference/diffusion_compile_workers.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "8a43c55c018acccf",
+      "count": 1,
+      "reason": "Module name comes from _PRELOAD, a fixed tuple of torch and triton modules in this file, not from a model, request or download."
+    },
+    {
       "file": "studio/backend/core/inference/diffusion_digest_gates.py",
       "rule": "dynamic-import",
       "sink": "import_module",

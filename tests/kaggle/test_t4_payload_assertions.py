@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import sys
@@ -273,7 +274,7 @@ def test_the_key_oracle_reports_a_failure_rather_than_raising():
     assert "keys" not in out and out["error"]
 
 
-def test_an_adapter_peft_would_ignore_on_reload_does_not_pass(tmp_path):
+def test_an_adapter_peft_would_ignore_on_reload_does_not_pass(tmp_path, monkeypatch):
     pytest.importorskip("peft")
     pytest.importorskip("transformers")
     pytest.importorskip("safetensors")
@@ -320,6 +321,10 @@ def test_an_adapter_peft_would_ignore_on_reload_does_not_pass(tmp_path):
     assert failures, "the leg would have passed an adapter that reloads to the base model"
     assert "ignores them silently" in " ".join(failures)
 
+    # PEFT without Unsloth, which another test may have imported and which finds the place of these keys.
+    peft_model = sys.modules[PeftModel.__module__]
+    load = inspect.unwrap(peft_model.set_peft_model_state_dict)
+    monkeypatch.setattr(peft_model, "set_peft_model_state_dict", load)
     # Explicit: PEFT's infer_device() believes tests/_zoo_aggressive_cuda_spoof.py.
     reloaded = PeftModel.from_pretrained(_base(), str(tmp_path), torch_device = "cpu")
     b_matrices = [p for n, p in reloaded.named_parameters() if "lora_B" in n]
