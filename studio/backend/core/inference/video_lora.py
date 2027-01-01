@@ -579,12 +579,20 @@ def ltx_size(
     gguf_filename: Optional[str] = None,
     display_repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """None where the names do not tell: many LTX-2.3 files are named after LTX-2, so that counts for our sources only."""
+    """Only our own repos' names count as LTX-2 (19B): many LTX-2.3 files are named after LTX-2."""
     from .video_families import LTX2_FAMILY, LTX25_FAMILY, ltx_pick_version
 
     family = getattr(fam, "name", None)
     if family == LTX25_FAMILY:
         return LTX_22B
+    if family == LTX2_FAMILY:
+        from .diffusion_content import local_pick_file
+        local = local_pick_file(repo_id, gguf_filename)
+        if local and local.lower().endswith(".gguf"):
+            from .video_ltx2 import ltx_table_rows
+            size = {6: LTX_19B, 9: LTX_22B}.get(ltx_table_rows(local))
+            if size:
+                return size
     found = ltx_pick_version(repo_id, gguf_filename, display_repo_id)
     if family != LTX2_FAMILY or found is None:
         return None
