@@ -323,16 +323,17 @@ class _UncachedReformatters(threading.local):
 
 _forks_in_flight = 0
 _thread_scalers: Optional[threading.local] = None
+_held_scalers: list = []
 
 
-def _free_cached_scalers(cache: threading.local) -> None:
-    """Free every thread's scaler. PyAV 19.2+ keeps its own reference to the cache, so replacing it in
-    the module frees nothing there."""
+def _hold_cached_scalers(cache: threading.local) -> None:
+    """Empty the cache itself: PyAV 19.2+ keeps its own reference, so replacing it is not enough.
+    Freeing releases the GIL, which would let another thread cache a new scaler before the fork."""
     for per_thread in gc.get_referents(cache):
         if isinstance(per_thread, dict):
             for values in list(per_thread.values()):
-                if isinstance(values, dict):
-                    values.pop("reformatter", None)
+                if isinstance(values, dict) and "reformatter" in values:
+                    _held_scalers.append(values.pop("reformatter", None))
 
 
 def _suspend_native_caches() -> None:
@@ -346,7 +347,9 @@ def _suspend_native_caches() -> None:
             _thread_scalers = cache
             frame._thread_local = _UncachedReformatters()
         if _thread_scalers is not None:
-            _free_cached_scalers(_thread_scalers)
+            with contextlib.suppress(ImportError):
+                import ctypes  # noqa: F401 - loaded here for the child
+            _hold_cached_scalers(_thread_scalers)
     except Exception:  # noqa: BLE001 - a fork hook must not get in the fork's way
         pass
 
@@ -363,16 +366,26 @@ def _resume_native_caches() -> None:
 
 
 def _resume_native_caches_in_parent() -> None:
-    global _forks_in_flight
+    global _forks_in_flight, _held_scalers
     _forks_in_flight = max(0, _forks_in_flight - 1)
     if _forks_in_flight == 0:
         _resume_native_caches()
+        _held_scalers = []
 
 
 def _resume_native_caches_in_child() -> None:
-    global _forks_in_flight
+    global _forks_in_flight, _held_scalers
     _forks_in_flight = 0
     _resume_native_caches()
+    if _held_scalers:
+        try:
+            import ctypes
+
+            # Never freed here, not even at exit: that waits for threads the child lacks.
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(_held_scalers))
+        except Exception:  # noqa: BLE001
+            return
+        _held_scalers = []
 
 
 # Registered at import to cover every fork, including os.fork and those with their own preexec_fn.
