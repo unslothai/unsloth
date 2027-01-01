@@ -43000,6 +43000,8 @@ class LlamaCppBackend:
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
     _cache_ram_before_states: tuple[str, str] = ("", "")
+    # The saved states flag that this cache pays for, and the one before that.
+    _states_paid_by_cache: tuple[list[str], list[str]] = ([], [])
 
     def _retry_dropped_cache_ram_flags(self) -> list[str]:
         """Cache flags a retry drops with the fit's proof: only a raise above the default; lowered or "auto" stays."""
@@ -43014,6 +43016,18 @@ class LlamaCppBackend:
         except (TypeError, ValueError):
             raised = False
         return flags if raised else []
+
+    def _without_raised_cache_ram(self, cmd: Sequence[str]) -> list[str]:
+        """cmd for a second start: without the prompt cache size that only the fit's proof allowed. llama-server's own size comes back then,
+        so the saved states that this cache paid for go back to their number before that."""
+        flags = self._retry_dropped_cache_ram_flags()
+        out = _without_subsequence(list(cmd), flags)
+        paid, before = self._states_paid_by_cache
+        if paid and len(out) < len(cmd):
+            for i in range(len(out) - 1):
+                if out[i : i + 2] == paid:
+                    return [*out[:i], *before, *out[i + 2 :]]
+        return out
 
     # Load mode is none by request, though dio was fastest cold on large models; old builds cannot spell dio.
     _FIT_LOAD_MODE = "none"
@@ -53519,7 +53533,7 @@ class LlamaCppBackend:
         if replay is None:
             return None
         # The replay runs on no GPU, so llama.cpp's auto mmap comes back.
-        replay = _without_subsequence(replay, self._retry_dropped_cache_ram_flags())
+        replay = self._without_raised_cache_ram(replay)
         if self._fit_load_mode_flags:
             replay = _without_subsequence(replay, self._fit_load_mode_flags)
             logger.info(
@@ -53822,6 +53836,10 @@ class LlamaCppBackend:
             cmd[at] = str(cache_mib - need)
             self._sized_cache_ram_flags = [sized[0], cmd[at]]
             self._cache_ram_before_states = (cmd[at], sized[1])
+            self._states_paid_by_cache = (
+                [checkpoint_flags[0], str(needed)],
+                list(checkpoint_flags),
+            )
         logger.info(
             "Saved states: %d -> %d per chat, so that an edit of the last message does not read the whole chat "
             "again; the prompt cache gives the %d MiB (%s=0 skips it).",
@@ -69679,6 +69697,7 @@ class LlamaCppBackend:
                         )
                 # Priced against this placement only: every rung that drops the fit's load mode drops it too.
                 self._sized_cache_ram_flags = []
+                self._states_paid_by_cache = ([], [])
                 if _win_full_cache_ram is not None:
                     pass
                 elif _planned_cache_ram is not None:
@@ -74269,8 +74288,11 @@ class LlamaCppBackend:
                         )
                         / 1024**2,
                         checkpoint_flags = _auto_ckpt_emitted,
-                        # llama-server's own prompt cache gives way when RAM runs short.
-                        beside_default_cache = not _shared_gpu_ids,
+                        # llama-server's own prompt cache gives way when RAM runs short, except with ROCm on Windows.
+                        beside_default_cache = not _shared_gpu_ids
+                        and not (
+                            sys.platform == "win32" and self._llama_server_runs_on_rocm(binary)
+                        ),
                     )
                     if _states_kept is not None:
                         _auto_ctx_checkpoints = _states_kept
@@ -74379,7 +74401,7 @@ class LlamaCppBackend:
 
                 def _drop_fit_load_mode_for_no_flash(fa_cmd: list) -> list:
                     """On a --flash-attn off respawn, drops Unsloth's --load-mode; keep its tokens, the CPU fallback replays them."""
-                    fa_cmd = _without_subsequence(fa_cmd, self._retry_dropped_cache_ram_flags())
+                    fa_cmd = self._without_raised_cache_ram(fa_cmd)
                     if not self._fit_load_mode_flags:
                         return fa_cmd
                     stripped = _without_subsequence(fa_cmd, self._fit_load_mode_flags)
@@ -76509,9 +76531,7 @@ class LlamaCppBackend:
                                 "\n".join(self._stdout_lines[-200:]), env
                             )
                         ):
-                            _run = _without_subsequence(
-                                list(run_cmd), self._retry_dropped_cache_ram_flags()
-                            )
+                            _run = self._without_raised_cache_ram(run_cmd)
                             _run = _without_subsequence(_run, self._fit_load_mode_flags)
                             if (
                                 "--moe-cache-mib" in _run
@@ -76562,7 +76582,7 @@ class LlamaCppBackend:
                                 _run = _without_subsequence(_run, self._mixed_split_flags)
                                 self._auto_tensor_split_emitted = None
                             # The --fit off launch emitted no margin; the next spawn adds the reserve.
-                            _run = _without_subsequence(_run, self._retry_dropped_cache_ram_flags())
+                            _run = self._without_raised_cache_ram(_run)
                             if self._fit_load_mode_flags:
                                 _run = _without_subsequence(_run, self._fit_load_mode_flags)
                                 # Keep the record: it describes `cmd`, which later crash and CPU fallbacks respawn from.
@@ -77442,8 +77462,10 @@ class LlamaCppBackend:
                         # A --fit retry may have recorded a load mode that cmd never carried.
                         _fit_mode_left_cmd = bool(self._fit_load_mode_flags)
                         _dropped_cache_ram = self._retry_dropped_cache_ram_flags()
-                        cmd = _without_subsequence(cmd, _dropped_cache_ram)
+                        cmd = self._without_raised_cache_ram(cmd)
                         if _dropped_cache_ram:
+                            if _auto_ckpt_emitted == self._states_paid_by_cache[0]:
+                                _auto_ckpt_emitted = list(self._states_paid_by_cache[1])
                             self._sized_cache_ram_flags = []
                         if self._fit_load_mode_flags:
                             cmd = _without_subsequence(cmd, self._fit_load_mode_flags)
@@ -78150,9 +78172,7 @@ class LlamaCppBackend:
 
                         if _cpu_projector_cmd is not None:
                             # This retry moves the GPU-priced projector to host RAM, so strip only Unsloth's own flags, never a user's.
-                            _cpu_projector_cmd = _without_subsequence(
-                                _cpu_projector_cmd, self._retry_dropped_cache_ram_flags()
-                            )
+                            _cpu_projector_cmd = self._without_raised_cache_ram(_cpu_projector_cmd)
                             if self._fit_load_mode_flags:
                                 _stripped_cpu_projector_cmd = _without_subsequence(
                                     _cpu_projector_cmd, self._fit_load_mode_flags
