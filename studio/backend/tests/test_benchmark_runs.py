@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
@@ -679,6 +680,60 @@ def test_paused_sweep_cannot_measure_or_restore_over_a_new_chat_load(monkeypatch
     restore = client.post(path, json = {"kv": "q8_0"}, headers = headers)
     assert (stale.status_code, restore.status_code, served) == (409, 409, ["f16", "q4_0"])
     assert client.post("/v1/chat/completions").json() == {"measured": "q4_0"}
+
+
+@pytest.mark.parametrize("new_chat_load", [False, True])
+def test_a_restore_waiting_on_a_detached_load_respects_newer_chat_settings(
+    monkeypatch, new_chat_load
+):
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(benchmarks_routes, "_loads_waiting", {})
+    holder = "sweep-aaaaaaaa"
+    assert _client().post("/api/benchmarks/lease", json = {"holder": holder}).status_code == 200
+    served = []
+
+    async def endpoint(scope, receive, send):
+        served.append(scope["kv"])
+
+    async def respond(message):
+        if message["type"] == "http.response.start":
+            served.append(message["status"])
+
+    app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+
+    async def load(kv, tagged):
+        headers = [(b"authorization", b"Bearer t")]
+        if tagged:
+            headers.append((b"x-unsloth-bench-lease", holder.encode()))
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/inference/load",
+            "headers": headers,
+            "kv": kv,
+        }
+        await app(scope, None, respond)
+
+    async def main():
+        assert benchmarks_routes._admit_load(holder) == (True, None)
+        restore = asyncio.create_task(load("q8_0", True))
+        await asyncio.sleep(0)
+        assert benchmarks_routes._loads_waiting == {holder: 1}
+        # The detached work outlasts the closed tab's lease. Chat loads a new
+        # setting after that work finishes, before the queued restore wakes.
+        benchmarks_routes._lease["expires"] = 0
+        benchmarks_routes._load_done(holder)
+        if new_chat_load:
+            await load("q4_0", False)
+        await asyncio.wait_for(restore, 5)
+
+    asyncio.run(main())
+    assert served == (["q4_0", 409] if new_chat_load else ["q8_0"])
+    assert benchmarks_routes._loads_waiting == {}
+    assert benchmarks_routes._loads_in_flight == {}
 
 
 def test_deleting_an_expired_partial_retires_its_writer(monkeypatch):

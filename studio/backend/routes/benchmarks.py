@@ -34,6 +34,8 @@ _lease: Optional[dict[str, Any]] = None
 _loads_in_flight: dict[Optional[str], int] = {}
 # A sweep's loads waiting for its own previous work, which hold off a new lease too.
 _loads_waiting: dict[str, int] = {}
+# Even a completed Chat load supersedes a restore still waiting on detached work.
+_chat_load_epoch = 0
 # A sweep's own generations still running, by lease header.
 _generations_in_flight: dict[str, int] = {}
 # Chat turns being set up, before they register as a generation.
@@ -479,18 +481,25 @@ def _loads_pending(holder: Optional[str]) -> bool:
     )
 
 
-def _admit_load(holder: Optional[str]) -> tuple[Optional[bool], Optional[str]]:
+def _admit_load(
+    holder: Optional[str], *, chat_epoch: Optional[int] = None
+) -> tuple[Optional[bool], Optional[str]]:
     """A load reloads the one llama-server, so mid-sweep it would run the next rows under other
     settings, and mid-eval score another model. Checked and counted under one lock, so a lease
     can't slip in between. (False, why) when refused. (None, None): the holder's previous load is
     still running (a stopped variant left detached), so wait for it."""
+    global _chat_load_epoch
     with _lease_lock:
         refused = _swap_refusal(holder)
         if refused:
             return False, refused
+        if chat_epoch is not None and chat_epoch != _chat_load_epoch:
+            return False, "Another model load superseded the benchmark restore."
         if holder is not None and _loads_in_flight.get(holder):
             return None, None
         _forget_expired_sweep(holder)
+        if holder is None:
+            _chat_load_epoch += 1
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True, None
 
@@ -504,11 +513,12 @@ async def _admit_load_in_turn(holder: Optional[str]) -> Optional[str]:
     with _lease_lock:
         if refused := _swap_refusal(holder):
             return refused
+        chat_epoch = _chat_load_epoch
         _loads_waiting[holder] = _loads_waiting.get(holder, 0) + 1
     try:
         await _own_generations_done(holder)
         while True:
-            admitted, refused = _admit_load(holder)
+            admitted, refused = _admit_load(holder, chat_epoch = chat_epoch)
             if admitted is not None:
                 return refused
             await asyncio.sleep(0.1)
