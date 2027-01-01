@@ -371,6 +371,14 @@ def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeyp
     monkeypatch.setenv(gm.GGUF_MMAP_ENV, "0")  # the whole file is read into RAM either way
     gm.refuse_cast_without_ram(f16, torch.bfloat16)
     monkeypatch.delenv(gm.GGUF_MMAP_ENV)
+    free["room"] = (15, 5)
+    low = _sixteen_bit(tmp_path / "low-F16.gguf", T.F16)
+    gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    with pytest.raises(HostMemoryLoadError, match = "m-F16.gguf with low-F16.gguf needs"):
+        gm.refuse_cast_without_ram(f16, torch.bfloat16, low)
+    gm.refuse_cast_without_ram(f16, torch.float16, low)
+    free["room"] = (24, 0)
+    gm.refuse_cast_without_ram(f16, torch.bfloat16, low)
     for free["room"] in ((12, 0), (6, 6), None):  # swap counts; not Linux or unreadable: as before
         gm.refuse_cast_without_ram(f16, torch.bfloat16)
     # float32 takes twice the file

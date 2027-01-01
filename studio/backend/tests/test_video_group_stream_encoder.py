@@ -221,7 +221,8 @@ def test_the_encoder_stays_where_moving_it_does_not_help(monkeypatch, why):
     assert state.vram_floor_mib == 23
 
 
-def test_a_move_that_frees_nothing_is_undone(monkeypatch):
+@pytest.mark.parametrize("freed", ["nothing", "too little"])
+def test_a_move_that_does_not_help_is_undone(monkeypatch, freed):
     torch = pytest.importorskip("torch")
     from core.inference import diffusion_te_residency as residency
 
@@ -232,7 +233,14 @@ def test_a_move_that_frees_nothing_is_undone(monkeypatch):
     monkeypatch.setattr(residency.EncoderResidency, "restore", lambda self, why: undone.append(why))
     pipe = _pipe(torch)
     state = _state(pipe)
-    assert not V._stream_encoder_for_clip(state, "cuda:0", lambda *floors: True)
+    if freed == "too little":
+        floor = V._video_offload_vram_floor_mib
+        monkeypatch.setattr(
+            V,
+            "_video_offload_vram_floor_mib",
+            lambda *a, applied, **k: 20 if applied else floor(*a, applied = False, **k),
+        )
+    assert not V._stream_encoder_for_clip(state, "cuda:0", lambda peak, _decode: peak < 20)
     assert undone and (state.vram_floor_mib, state.vram_decode_floor_mib) == (23, 13)
     assert not hasattr(pipe, V._ENCODER_STREAMED_ATTR)
 
