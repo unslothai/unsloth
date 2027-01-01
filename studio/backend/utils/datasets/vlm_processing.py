@@ -6,6 +6,16 @@ from itertools import islice
 
 
 _QUESTION_COLUMNS = ("question", "query", "problem")
+INSTRUCTION_COLUMNS = (
+    "question",
+    "query",
+    "prompt",
+    "instruction",
+    "user_prompt",
+    "problem",
+    "input",
+    "inputs",
+)
 
 
 def empty_question_instruction(
@@ -31,19 +41,9 @@ def generate_smart_vlm_instruction(
     sample = next(iter(dataset))
     column_names = set(sample.keys())
 
-    question_columns = [
-        "question",
-        "query",
-        "prompt",
-        "instruction",
-        "user_prompt",
-        "problem",
-        "input",
-        "inputs",
-    ]
     columns = [col for col in sample if col not in (text_column, image_column)]
 
-    for name in question_columns:
+    for name in INSTRUCTION_COLUMNS:
         matches = ([name] if name in columns else []) + [
             col for col in columns if col != name and col.lower() == name
         ]

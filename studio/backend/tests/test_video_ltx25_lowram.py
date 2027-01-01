@@ -552,7 +552,11 @@ def test_the_ram_check_counts_the_dtype_the_gguf_is_loaded_at(host, monkeypatch,
     (tmp_path / name).write_bytes(b"GGUF" + bytes(64))
     counted = []
 
-    def check(_path, dtype):
+    def check(
+        _path,
+        dtype,
+        _partner = None,
+    ):
         counted.append(dtype)
         raise RuntimeError("far enough")
 

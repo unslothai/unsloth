@@ -6,7 +6,7 @@ import type { DatasetSource } from "@/types/training";
 import { useEffect, useRef } from "react";
 
 export function useLocalDatasetInventory(datasetSource: DatasetSource) {
-  const { localDatasets, refresh } = useDeviceInventorySources(
+  const { localDatasets, upToDate, refresh } = useDeviceInventorySources(
     ["localDatasets"],
     {
       enabled: datasetSource === "upload",
@@ -39,7 +39,9 @@ export function useLocalDatasetInventory(datasetSource: DatasetSource) {
 
   return {
     rows: localDatasets.rows,
+    // Rows of an older version lack a dataset that was just added.
     settled:
+      upToDate &&
       localDatasets.ready &&
       !localDatasets.loading &&
       localDatasets.error === null,

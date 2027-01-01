@@ -1503,7 +1503,6 @@ def load_comfy_quant_transformer(
 ) -> Any:
     """Build from a ComfyUI-quantized file; with ``finalize=False`` the caller applies small-M padding after placement."""
     import torch
-    from safetensors.torch import load_file
 
     from .diffusion_comfy_block import (
         build_runtime_linear,
@@ -1555,12 +1554,12 @@ def load_comfy_quant_transformer(
 
     # fp8 storage also keeps nvfp4 / mxfp8 layers without a native runtime packed.
     packed = bool(fp8_storage) and key_map is None and packed_block_enabled()
-    if keep_key is None:
-        state = load_file(str(path))
-    else:
-        from safetensors import safe_open
+    from .prequant_safetensors import load_tensors, open_tensors
 
-        with safe_open(str(path), framework = "pt", device = "cpu") as handle:
+    if keep_key is None:
+        state = load_tensors(str(path))
+    else:
+        with open_tensors(str(path)) as handle:
             state = {k: handle.get_tensor(k) for k in handle.keys() if keep_key(k)}
         stray = [n for n in scan.layers if n + ".weight" not in state]
         if stray:

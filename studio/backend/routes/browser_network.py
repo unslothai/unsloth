@@ -169,6 +169,7 @@ BROWSER_NETWORK_JS = r"""
             if (input instanceof Request) url = input.url;
             else if (typeof input === "string" || input instanceof URL) url = new URL(input, document.baseURI).href;
           } catch {}
+          if (url !== null && blocking?.refuses(url)) { done(); return Promise.reject(new TypeError("Failed to fetch")); }
           if (!ownSite(url)) return nativeFetch(input, init).finally(done);
           let request;
           try { request = new Request(input instanceof Request ? input : url, init); } catch (error) { done(); return Promise.reject(error); }
@@ -208,10 +209,12 @@ BROWSER_NETWORK_JS = r"""
             this._done?.();
             relayed.get(this)?.controller?.abort();
             relayed.delete(this);
-            super.open(...args);
             const url = args.length > 1 ? resolve(String(args[1])) : null;
+            const refused = url !== null && blocking?.refuses(url);
+            if (refused) args[1] = blocking.nowhere("xhr");
+            super.open(...args);
             const async = args.length < 3 || Boolean(args[2]);
-            if (async && ownSite(url) && (!cfg.anyOrigin || cfg.siteCookies === true)) relayed.set(this, { method: String(args[0]).toUpperCase(), url, headers: [] });
+            if (async && !refused && ownSite(url) && (!cfg.anyOrigin || cfg.siteCookies === true)) relayed.set(this, { method: String(args[0]).toUpperCase(), url, headers: [] });
           }
           setRequestHeader(name, value) {
             super.setRequestHeader(name, value);

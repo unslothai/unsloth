@@ -265,7 +265,7 @@ def _packed_lora(
 
     name = "tiny.gguf"
     if split:
-        total = 3 + _LAYERS * 9
+        total = 3 + _LAYERS * 9 + bool(source.get("experts")) + len(source.get("scales", ()))
         name = "tiny-00001-of-00002.gguf"
         _write_gguf(tmp_path / name, file_type, keep = _first_shard, shard = (0, 2, total), **source)
         _write_gguf(
@@ -1519,7 +1519,11 @@ def test_tensor_in_two_shards_takes_the_16bit_route(tmp_path, monkeypatch):
         return write(path, *args, keep = keep, shard = shard, **kwargs)
 
     monkeypatch.setitem(globals(), "_write_gguf", duplicate_norm)
-    model = _packed_lora(tmp_path, split = True)
+    try:
+        model = _packed_lora(tmp_path, split = True)
+    except ValueError as error:  # transformers >= 5.28 refuses such a file itself
+        assert "duplicate tensor names" in str(error)
+        return
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is None and "output_norm.weight more than once" in reason
 

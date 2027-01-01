@@ -23,6 +23,7 @@ values.set(
       datasetSource: "upload",
       datasetStreaming: true,
       evalSteps: 0.1,
+      uploadedEvalFile: "/datasets/uploads/persisted-eval.jsonl",
       uploadedFile: "/datasets/uploads/persisted.jsonl",
     },
     version: 20,
@@ -31,6 +32,7 @@ values.set(
 const location = { protocol: "http:" };
 const windowTarget = {
   addEventListener: () => undefined,
+  innerWidth: 1280,
   localStorage: storage,
   location,
   removeEventListener: () => undefined,
@@ -42,6 +44,7 @@ const documentTarget = {
   createTextNode: () => ({}),
   getElementsByTagName: () => [head],
   head,
+  querySelector: () => null,
   removeEventListener: () => undefined,
 };
 
@@ -69,6 +72,9 @@ const { useTrainingConfigStore } = await server.ssrLoadModule(
 const { buildTrainingStartPayload } = await server.ssrLoadModule(
   "/src/features/training/api/mappers.ts",
 );
+const { getDatasetStreamingBlockers } = await server.ssrLoadModule(
+  "/src/features/studio/sections/dataset-panel-helpers.ts",
+);
 const hydratedState = useTrainingConfigStore.getState();
 const hydratedDatasetState = {
   browseDatasetSelection: hydratedState.browseDatasetSelection,
@@ -85,14 +91,14 @@ function resetState(overrides: Record<string, unknown>): void {
   useTrainingConfigStore.setState(overrides);
 }
 
-test("hydration repairs persisted upload streaming without dropping evaluation", () => {
+test("hydration keeps persisted upload streaming and evaluation", () => {
   assert.deepEqual(hydratedDatasetState, {
     browseDatasetSelection: {
       source: "upload",
       uploadedFile: "/datasets/uploads/persisted.jsonl",
     },
     datasetSource: "upload",
-    datasetStreaming: false,
+    datasetStreaming: true,
     evalSteps: 0.1,
     uploadedFile: "/datasets/uploads/persisted.jsonl",
   });
@@ -276,21 +282,81 @@ test("S3 preserves and restores a prior uploaded selection", () => {
   assert.equal(restored.datasetStreaming, false);
 });
 
-test("reselecting a non-Hub source repairs stale streaming state", () => {
-  for (const datasetSource of ["upload", "s3"] as const) {
-    resetState({ datasetSource, datasetStreaming: true, evalSteps: 0.1 });
-    if (datasetSource === "upload") {
-      useTrainingConfigStore.getState().selectLocalDataset(null);
-    } else {
-      useTrainingConfigStore.getState().selectS3Source();
-    }
-    const state = useTrainingConfigStore.getState();
-    assert.equal(state.datasetStreaming, false);
-    assert.equal(state.evalSteps, 0.1);
-    state.setDatasetStreaming(true);
-    assert.equal(useTrainingConfigStore.getState().datasetStreaming, false);
-    assert.equal(useTrainingConfigStore.getState().evalSteps, 0.1);
-  }
+test("reselecting S3 repairs stale streaming state", () => {
+  resetState({
+    datasetSource: "s3",
+    datasetStreaming: true,
+    evalSteps: 0.1,
+  });
+  useTrainingConfigStore.getState().selectS3Source();
+  const state = useTrainingConfigStore.getState();
+  assert.equal(state.datasetStreaming, false);
+  assert.equal(state.evalSteps, 0.1);
+  state.setDatasetStreaming(true);
+  assert.equal(useTrainingConfigStore.getState().datasetStreaming, false);
+  assert.equal(useTrainingConfigStore.getState().evalSteps, 0.1);
+});
+
+test("a local dataset streams with the Hub rules and keeps its checked modality", () => {
+  resetState({
+    datasetSource: "upload",
+    datasetTotalRows: 9,
+    evalSteps: 0.1,
+    isDatasetImage: false,
+    maxSteps: 0,
+    trainOnCompletions: true,
+    uploadedFile: "/datasets/uploads/train.jsonl",
+  });
+  const store = () => useTrainingConfigStore.getState();
+  store().setDatasetStreaming(true);
+  assert.equal(store().datasetStreaming, false, "needs max steps");
+
+  useTrainingConfigStore.setState({ maxSteps: 10 });
+  store().setDatasetStreaming(true);
+  assert.equal(store().datasetStreaming, true);
+  assert.equal(store().trainOnCompletions, false);
+  assert.equal(store().evalSteps, 0, "needs its own eval file");
+  assert.equal(store().isDatasetImage, false);
+  assert.equal(store().datasetTotalRows, 9);
+
+  store().setUploadedEvalFile("/datasets/uploads/eval.jsonl");
+  assert.equal(store().datasetStreaming, true);
+  const payload = buildTrainingStartPayload(store(), null);
+  assert.equal(payload.hf_dataset, null);
+  assert.equal(payload.dataset_streaming, true);
+  assert.equal(payload.eval_steps, 0.1);
+  assert.deepEqual(payload.local_eval_datasets, [
+    "/datasets/uploads/eval.jsonl",
+  ]);
+
+  store().selectLocalDataset("/datasets/uploads/other.jsonl");
+  assert.equal(store().datasetStreaming, true);
+  store().setDatasetStreaming(false);
+  assert.equal(store().datasetStreaming, false);
+});
+
+test("streaming is blocked for S3, and for a local dataset only without an eval file", () => {
+  const blockers = (overrides: Record<string, unknown>) =>
+    getDatasetStreamingBlockers({
+      datasetEvalSplit: null,
+      datasetSource: "upload",
+      datasetSplit: null,
+      evalSteps: 0.1,
+      isAudioModel: false,
+      isDatasetAudio: false,
+      isDatasetImage: false,
+      isEmbeddingModel: false,
+      isVisionModel: false,
+      maxSteps: 10,
+      trainOnCompletions: false,
+      uploadedEvalFile: "/datasets/uploads/eval.jsonl",
+      ...overrides,
+    });
+  assert.deepEqual(blockers({}), []);
+  assert.deepEqual(blockers({ uploadedEvalFile: null }), ["evalSplit"]);
+  assert.deepEqual(blockers({ uploadedEvalFile: null, evalSteps: 0 }), []);
+  assert.deepEqual(blockers({ datasetSource: "s3", evalSteps: 0 }), ["source"]);
+  assert.deepEqual(blockers({ datasetSource: "huggingface" }), ["evalSplit"]);
 });
 
 test("every manual dataset draft edit advances the user edit revision", () => {

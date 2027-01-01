@@ -2139,6 +2139,7 @@ def _probe_checkpoint_configs(
     revision,
     load_in_fp8,
     user_config = None,
+    fast_inference = False,
 ):
     """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
     local_files_only = kwargs.get("local_files_only", False)
@@ -2253,6 +2254,10 @@ def _probe_checkpoint_configs(
     pin = None
     named = getattr(peft_config, "base_model_name_or_path", None)
     base = _modelscope_base_config(named)
+    if fast_inference and named:
+        # Reading the base's config below converts its weights.
+        from .nemochonk import raise_if_vllm_lacks_nemochonk
+        raise_if_vllm_lacks_nemochonk(base, token, None, cache_dir, local_files_only)
     if peft_config is not None and adapter_fp8_source is None:
         # PEFT's own field for the base; `revision` here names the adapter.
         pin = getattr(peft_config, "revision", None)
@@ -2524,19 +2529,6 @@ class FastLanguageModel(FastLlamaModel):
         )
 
         _unsloth_load_begins()
-        if not kwargs.get("gguf_file"):
-            from .nemochonk import resolve_nemochonk
-            resolved_name = resolve_nemochonk(
-                model_name,
-                token,
-                revision,
-                kwargs.get("cache_dir"),
-                kwargs.get("local_files_only"),
-                full_finetuning = full_finetuning,
-            )
-            if resolved_name != model_name:
-                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
-                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -2745,6 +2737,21 @@ class FastLanguageModel(FastLlamaModel):
                 fast_inference_requested, fast_inference, kwargs
             )
         raise_if_fast_inference_under_fsdp2(fast_inference)
+        # After the fallbacks above: a load that leaves vLLM must not be refused for it.
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
+            )
+            if resolved_name != model_name:
+                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
+                model_name, revision, use_exact_model_name = resolved_name, None, True
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
         if not ALLOW_BITSANDBYTES:
@@ -2951,6 +2958,7 @@ class FastLanguageModel(FastLlamaModel):
             modelscope_dir = modelscope_dir,
             revision = revision,
             load_in_fp8 = load_in_fp8,
+            fast_inference = fast_inference,
         )
         is_peft = peft_config is not None
         adapter_commit = revision
@@ -3565,18 +3573,6 @@ class FastModel(FastBaseModel):
         )
 
         _unsloth_load_begins()
-        if not kwargs.get("gguf_file"):
-            from .nemochonk import resolve_nemochonk
-            resolved_name = resolve_nemochonk(
-                model_name,
-                token,
-                revision,
-                kwargs.get("cache_dir"),
-                kwargs.get("local_files_only"),
-                full_finetuning = full_finetuning,
-            )
-            if resolved_name != model_name:
-                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3763,6 +3759,19 @@ class FastModel(FastBaseModel):
                         _drop_vllm_engine_kwargs(kwargs)
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
+            )
+            if resolved_name != model_name:
+                model_name, revision, use_exact_model_name = resolved_name, None, True
 
         inkling2_name, inkling2_revision = inkling2_resolver_target(
             model_name,
@@ -3988,6 +3997,7 @@ class FastModel(FastBaseModel):
                     revision = revision,
                     load_in_fp8 = load_in_fp8,
                     user_config = user_config,
+                    fast_inference = fast_inference,
                 )
             )
         except ValueError as error:
@@ -4359,6 +4369,9 @@ class FastModel(FastBaseModel):
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
             raise MistralFormatRedirect(None, model_name)
+        if fast_inference:
+            from ._vllm_registry import raise_if_vllm_cannot_load
+            raise_if_vllm_cannot_load(model_config)
 
         do_logging = os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1"
         if do_logging:

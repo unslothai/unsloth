@@ -77,7 +77,7 @@ def test_the_shell_guards():
         "if (event.source !== parent) return;",
         "event.source === page.contentWindow",
         'if (data && data.type === "unsloth:browser-command") page.contentWindow.postMessage(data, "*");',
-        "page.srcdoc = inject(data.html, base + script)",
+        "page.srcdoc = inject(blocking ? blocking.clean(data.html) : data.html, base + script)",
         'if (raw.startsWith("#"))',
         "navigator.userActivation?.isActive !== false",
         "if (title === lastTitle) return;",

@@ -638,9 +638,9 @@ def build_text_encoder(
 ) -> Any:
     """Build encoder_cls from config and load the ComfyUI file strictly on CPU; pipeline assembly places it."""
     import torch
-    from safetensors import safe_open
 
     from .diffusion_te_prequant import TE_PREQUANT_SCHEME_ATTR
+    from .prequant_safetensors import open_tensors
 
     name = os.path.basename(path)
     header, _ = read_safetensors_header(path)
@@ -655,7 +655,7 @@ def build_text_encoder(
     convrot_cls = None
     state: dict[str, Any] = {}
     kept_int8 = 0
-    with safe_open(path, framework = "pt", device = "cpu") as handle:
+    with open_tensors(path) as handle:
         for src, dst in mapping.mapping.items():
             raise_if_load_stopped()
             layer = layers.get(src[: -len(".weight")]) if src.endswith(".weight") else None
@@ -952,7 +952,7 @@ def build_vae(
     dtype: Any,
     logger: Any = None,
 ) -> Any:
-    from safetensors.torch import load_file
+    from .prequant_safetensors import load_tensors
 
     name = os.path.basename(path)
     header, _ = read_safetensors_header(path)
@@ -965,7 +965,7 @@ def build_vae(
         raise ComponentFileError(
             f"'{name}' is not a VAE this pipeline's {vae_cls.__name__} can load (detected {kind or 'unknown'})"
         )
-    raw = {k: v for k, v in load_file(path).items() if k not in _NON_WEIGHT_KEYS}
+    raw = {k: v for k, v in load_tensors(path).items() if k not in _NON_WEIGHT_KEYS}
     vae, converted, expected = _fit_vae(name, raw, kind, vae_cls, config)
     state = {}
     for key, tensor in converted.items():
@@ -1403,9 +1403,9 @@ def hub_repo_ids(
 
 
 def _refuse_damaged_file(path: str) -> None:
-    from .damaged_files import damaged_file_reason
+    from .damaged_files import damaged_file_reason, has_end_bytes
     reason = damaged_file_reason(path)
-    if reason:
+    if reason and not has_end_bytes(path):  # ``open_tensors`` reads those
         raise ComponentFileError(reason)
 
 
