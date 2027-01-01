@@ -290,13 +290,15 @@ def test_a_16gb_card_with_other_programs_keeps_a_long_context_without_the_drafte
         "timed": {**card, "constants": {"_SPILL_MTP_CACHE_12GB_MAX_BYTES": 2**40}},
         "larger": card,
     }
+    profiles["typed"] = {**profiles["timed"], "extra_args": ["--fit-target", "512"]}
+    profiles["typed larger"] = {**card, "extra_args": ["--fit-target", "512"]}
     cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v16|g4|r128|"
     (rows,) = H.plan_variants(
         tmp_path,
         [([cell + name for name in profiles], {}, {"LAUNCH_PLAN_RELEASE": "1"})],
         profiles = profiles,
     )
-    (timed, env), (larger, _) = (
+    (timed, env), (larger, _), (typed, _), (before_typed, _) = (
         (rows[cell + name][2], rows[cell + name][0]["env_added"]) for name in profiles
     )
     assert "--moe-cache-mib" in timed and "--model-draft" not in timed
@@ -306,6 +308,8 @@ def test_a_16gb_card_with_other_programs_keeps_a_long_context_without_the_drafte
     context, before = (int(H.flag(argv, "-c", "--ctx-size")) for argv in (timed, larger))
     assert context > 3 * before
     assert H.flag(larger, "--fit-target") != "768"
+    # A flag of the user's own: the launch stays as it was.
+    assert typed == before_typed
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")

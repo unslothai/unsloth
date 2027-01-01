@@ -64487,6 +64487,16 @@ class LlamaCppBackend:
                             self._spill_cache_16gb = (
                                 not _gm_card12
                                 and not _user_named_batch
+                                # Flags of the user's own keep their launch, also in the plan it is compared with.
+                                and not args_that_plan(intent.extra_args)
+                                and not any(
+                                    os.environ.get(name)
+                                    for name in (
+                                        *_FIT_CONTROL_ENV_VARS,
+                                        "LLAMA_ARG_CACHE_TYPE_K",
+                                        "LLAMA_ARG_CACHE_TYPE_V",
+                                    )
+                                )
                                 and 0 < gguf_size <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
                                 and _x86_64_linux()
                                 and not _is_wsl()
