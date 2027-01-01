@@ -150,6 +150,7 @@ from ..device_type import (
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import dtype_from_config
 from ..tiling import check_tiling_available, loader_tile_mlp
+from ..tokenizer_utils import _loads_a_lora
 
 transformers_version = Version(transformers_version)
 SUPPORTS_FOURBIT = transformers_version >= Version("4.37")
@@ -3217,7 +3218,7 @@ class FastLanguageModel(FastLlamaModel):
             print(f"Unsloth: Could not patch bitsandbytes for torch.compile - {e}")
 
         _allow_perblock_checkpoint(model_config)
-        model, tokenizer = dispatch_model.from_pretrained(
+        model, tokenizer = _loads_a_lora(is_peft)(dispatch_model.from_pretrained)(
             model_name = model_name,
             max_seq_length = max_seq_length,
             dtype = _get_dtype(dtype),
@@ -4801,7 +4802,7 @@ class FastModel(FastBaseModel):
         # Ahead of the text-only renames, which expect the usual names.
         if _nested_key_mapping:
             _merge_key_mapping(kwargs, _nested_key_mapping)
-        with _split_experts:
+        with _split_experts, _loads_a_lora(is_peft):
             model, tokenizer = FastBaseModel.from_pretrained(
                 model_name = model_name,
                 max_seq_length = max_seq_length,

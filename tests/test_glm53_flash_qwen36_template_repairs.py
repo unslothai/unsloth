@@ -187,6 +187,32 @@ def test_a_mac_lora_is_recognised_by_its_base(tmp_path):
         assert _render(glm.chat_template, picture) == _render(_template("glm right"), picture)
 
 
+def test_a_lora_on_the_tokenizer_of_its_base_keeps_how_it_learned():
+    """A LoRA saved without its tokenizer gets the one of the base, and a Hub name is no folder to look into."""
+    from types import SimpleNamespace
+
+    from unsloth._chat_template_repairs import repair_mlx_tokenizer
+
+    wrong, right = _template("glm wrong"), _template("glm right")
+    module = type("LoRALinear", (), {})()
+    for name in (GLM, "someone/GLM-5.3-Flash-lora"):
+        for lora in (True, False):
+            modules = [("q_proj", module)] if lora else []
+            mac = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
+            repair_mlx_tokenizer(SimpleNamespace(named_modules = lambda: modules), mac, name)
+            assert _render(mac.chat_template, THINKS) == _render(wrong if lora else right, THINKS)
+
+    tokenizer_utils = pytest.importorskip("unsloth.tokenizer_utils", exc_type = ImportError)
+    for lora in (True, False):
+        for name in (GLM, "someone/GLM-5.3-Flash-lora"):
+            tokenizer = SimpleNamespace(chat_template = wrong, name_or_path = name)
+            with tokenizer_utils._loads_a_lora(lora):
+                tokenizer_utils._repair_chat_template(tokenizer)
+            assert _render(tokenizer.chat_template, THINKS) == _render(
+                wrong if lora else right, THINKS
+            )
+
+
 class _Wrapper:
     """mlx-lm's TokenizerWrapper: reads and writes go to the tokenizer inside."""
 

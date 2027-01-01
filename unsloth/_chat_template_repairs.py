@@ -196,8 +196,10 @@ def repaired_model_template(
     template,
     name_or_path,
     loaded = None,
+    lora = False,
 ):
-    """Also the repairs that depend on the model. `loaded`: what was loaded, if the tokenizer has another name."""
+    """Also the repairs that depend on the model. `loaded`: what was loaded, if the tokenizer has another name.
+    `lora`: it is a LoRA, which the name does not tell on the Hub or if its tokenizer comes from the base."""
     template = repaired_chat_template(template)
     loaded = str(loaded or name_or_path or "")
     names = f"{name_or_path} {loaded}"
@@ -209,9 +211,8 @@ def repaired_model_template(
                 _GLM53_FLASH_SORTS, _GLM53_FLASH_KEEPS_RESULTS + _GLM53_FLASH_SORTS
             )
         # Earlier answers keep their reasoning, but a saved LoRA learned without it.
-        if _GLM53_FLASH.search(loaded) and not os.path.isfile(
-            os.path.join(loaded, "adapter_config.json")
-        ):
+        lora = lora or os.path.isfile(os.path.join(loaded, "adapter_config.json"))
+        if _GLM53_FLASH.search(loaded) and not lora:
             template = template.replace(
                 "(clear_thinking is defined and not clear_thinking)",
                 "(clear_thinking is not defined or not clear_thinking)",
@@ -226,6 +227,8 @@ def repaired_model_template(
 
 def repair_mlx_tokenizer(model, tokenizer, loaded):
     """For Macs: tokenizer_utils needs TRL and PEFT. There the tokenizer of a LoRA has the name of its base."""
+    modules = getattr(model, "named_modules", dict)()
+    lora = any("lora" in type(module).__name__.lower() for _, module in modules)
     # A text load returns only the tokenizer, but saves write the processor.
     for owner in (tokenizer, getattr(model, "_processor", None)):
         # mlx-lm's wrapper or a processor, and the tokenizer inside.
@@ -234,6 +237,6 @@ def repair_mlx_tokenizer(model, tokenizer, loaded):
         for obj in (owner, inner):
             template = getattr(obj, "chat_template", None)
             if isinstance(template, str):
-                repaired = repaired_model_template(template, name, loaded)
+                repaired = repaired_model_template(template, name, loaded, lora)
                 if repaired != template:
                     obj.chat_template = repaired

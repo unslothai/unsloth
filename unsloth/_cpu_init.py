@@ -1174,7 +1174,16 @@ def _cpu_from_pretrained(
         revision = kwargs.get("revision"),
     )
     if kwargs.get("fix_tokenizer", True):
-        tokenizer = _import_without_triton("tokenizer_utils")._repair_chat_template(tokenizer)
+        folder = os.path.join(
+            str(kwargs.get("model_name", args[0] if args else "")), where["subfolder"] or ""
+        )
+        # adapter_base is None for a folder.
+        lora = adapter_base is not None or os.path.isfile(
+            os.path.join(folder, "adapter_config.json")
+        )
+        tokenizer_utils = _import_without_triton("tokenizer_utils")
+        with tokenizer_utils._loads_a_lora(lora):
+            tokenizer = tokenizer_utils._repair_chat_template(tokenizer)
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)
