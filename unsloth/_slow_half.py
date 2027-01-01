@@ -33,6 +33,8 @@ FEW_ROWS = 2
 LEAST_WORK = 1 << 25
 # A batch of products with fewer rows, the attention of a generated token, is quick in float16.
 BATCH_ROWS = 16
+# The attention kernel of older PyTorch versions takes no larger batch.
+MOST_BATCHES = (1 << 16) - 1
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 # Card indices whose float16 products are slow.
@@ -130,24 +132,32 @@ def _any(out, start, a, b, beta, alpha, out_dtype):
     return _multiply(start, a, b, beta, alpha, out)
 
 
-def _checked(a, b, dims, name):
-    if a.dim() != dims or b.dim() != dims:
-        raise RuntimeError(f"{name}: expected {dims}D tensors, got {a.dim()}D and {b.dim()}D")
-    if a.shape[-1] != b.shape[-2] or a.shape[:-2] != b.shape[:-2]:
+def _checked(a, b, dims):
+    """Shape of the product; the errors read like PyTorch's own."""
+    left, right = tuple(a.shape), tuple(b.shape)
+    if len(left) != dims or len(right) != dims:
+        raise RuntimeError(f"expected {dims}D tensors, got {len(left)}D and {len(right)}D")
+    if left[-1] != right[-2] or left[:-2] != right[:-2]:
         raise RuntimeError(
-            f"{name}: mat1 and mat2 shapes cannot be multiplied ({tuple(a.shape)} and {tuple(b.shape)})"
+            "mat1 and mat2 shapes cannot be multiplied (%dx%d and %dx%d)" % (*left, *right)
+            if dims == 2
+            else "Expected size for first two dimensions of batch2 tensor to be: "
+            f"[{left[0]}, {left[2]}] but got: [{right[0]}, {right[1]}]."
         )
     if a.dtype != b.dtype:
         raise RuntimeError(
-            f"{name}: expected mat1 and mat2 to have the same dtype, but got: {a.dtype} != {b.dtype}"
+            f"expected mat1 and mat2 to have the same dtype, but got: {a.dtype} != {b.dtype}"
         )
-    return (*a.shape[:-1], b.shape[-1])
+    return (*left[:-1], right[-1])
 
 
-def _sized(out, shape):
+def _sized(out, shape, dtype):
+    if out.dtype != dtype:
+        raise RuntimeError(
+            f"Expected out tensor to have dtype {dtype}, but got {out.dtype} instead"
+        )
     if out.shape != shape:
         out.resize_(shape)
-    return out
 
 
 def _mm_out(
@@ -157,7 +167,7 @@ def _mm_out(
     *,
     out,
 ):
-    _sized(out, _checked(a, b, 2, "mm"))
+    _sized(out, _checked(a, b, 2), out_dtype or a.dtype)
     whole = out[None]
     _any(whole, whole, a[None], b[None], 0, 1, out_dtype)
     return out
@@ -168,11 +178,17 @@ def _mm(
     b,
     out_dtype = None,
 ):
-    if a.shape[0] == 1 and out_dtype is None and a.dtype == b.dtype and a.shape[1:] == b.shape[:1]:
+    if (
+        out_dtype is None
+        and b.dim() == 2
+        and a.shape[0] == 1
+        and a.dtype == b.dtype
+        and a.shape[1:] == b.shape[:1]
+    ):
         CALLS["stock"] += 1  # a generated token: hundreds of them, so the shortest way
         out = a.new_empty((1, 1, b.shape[1]))
         return _multiply(out, a[None], b[None], 0, 1, out)[0]
-    out = a.new_empty((1, *_checked(a, b, 2, "mm")), dtype = out_dtype)
+    out = a.new_empty((1, *_checked(a, b, 2)), dtype = out_dtype)
     return _any(out, out, a[None], b[None], 0, 1, out_dtype)[0]
 
 
@@ -193,7 +209,7 @@ def _bmm_out(
     ):
         CALLS["stock"] += 1  # the attention of a generated token, once or twice a layer
         return _multiply(out, a, b, 0, 1, out)
-    _sized(out, _checked(a, b, 3, "bmm"))
+    _sized(out, _checked(a, b, 3), out_dtype or a.dtype)
     _any(out, out, a, b, 0, 1, out_dtype)
     return out
 
@@ -203,7 +219,7 @@ def _bmm(
     b,
     out_dtype = None,
 ):
-    out = a.new_empty(_checked(a, b, 3, "bmm"), dtype = out_dtype)
+    out = a.new_empty(_checked(a, b, 3), dtype = out_dtype)
     return _any(out, out, a, b, 0, 1, out_dtype)
 
 
@@ -217,9 +233,10 @@ def _addmm_out(
     alpha = 1,
     out,
 ):
-    shape = _checked(a, b, 2, "addmm")
+    shape = _checked(a, b, 2)
     first = start.expand(shape)
-    _any(_sized(out, shape)[None], first[None], a[None], b[None], beta, alpha, out_dtype)
+    _sized(out, shape, out_dtype or a.dtype)
+    _any(out[None], first[None], a[None], b[None], beta, alpha, out_dtype)
     return out
 
 
@@ -232,7 +249,7 @@ def _addmm(
     beta = 1,
     alpha = 1,
 ):
-    out = a.new_empty(_checked(a, b, 2, "addmm"), dtype = out_dtype)
+    out = a.new_empty(_checked(a, b, 2), dtype = out_dtype)
     return _addmm_out(start, a, b, out_dtype, beta = beta, alpha = alpha, out = out)
 
 
@@ -244,13 +261,13 @@ def _addmm_(
     beta = 1,
     alpha = 1,
 ):
-    if start.shape != _checked(a, b, 2, "addmm_"):
+    if start.shape != _checked(a, b, 2):
         raise RuntimeError(f"addmm_: the output has shape {tuple(start.shape)}")
     return _addmm_out(start, a, b, beta = beta, alpha = alpha, out = start)
 
 
-def _baddbmm_shape(start, a, b, name):
-    shape = _checked(a, b, 3, name)
+def _baddbmm_shape(start, a, b):
+    shape = _checked(a, b, 3)
     return start if start.shape == shape else start.expand(shape)
 
 
@@ -263,7 +280,7 @@ def _baddbmm(
     beta = 1,
     alpha = 1,
 ):
-    first = _baddbmm_shape(start, a, b, "baddbmm")
+    first = _baddbmm_shape(start, a, b)
     out = a.new_empty(first.shape, dtype = out_dtype)
     return _any(out, first, a, b, beta, alpha, out_dtype)
 
@@ -276,13 +293,28 @@ def _baddbmm_(
     beta = 1,
     alpha = 1,
 ):
-    if start.shape != _checked(a, b, 3, "baddbmm_"):
+    if start.shape != _checked(a, b, 3):
         raise RuntimeError(f"baddbmm_: the output has shape {tuple(start.shape)}")
     return _any(start, start, a, b, beta, alpha, None)
 
 
-def _wide(half, tensors):
-    return [None if t is None else t.to(FULL) if half else t for t in tensors]
+def _wide_mask(mask):
+    """Float32 copy whose rows lie 16 apart, as the kernel demands; heads that share a mask share the copy."""
+    if mask is None:
+        return None
+    columns = mask.shape[-1]
+    once = mask[tuple(slice(0, 1) if step == 0 else slice(None) for step in mask.stride()[:-1])]
+    wide = once.new_zeros((*once.shape[:-1], -(-columns // 16) * 16), dtype = FULL)
+    wide[..., :columns] = once
+    return wide[..., :columns].expand(mask.shape)
+
+
+def _joined(pieces):
+    return [None if t[0] is None else torch.cat(t) for t in zip(*pieces)]
+
+
+def _float32_attention(query):
+    return query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
 
 
 def _attention(
@@ -297,24 +329,40 @@ def _attention(
     scale = None,
 ):
     """PyTorch's own steps for this operator; eager calls come here in float32 already (_gtx10_attention.py)."""
-    half = query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
-    CALLS["attention"] += half
-    q, k, v, bias = _wide(half, (query, key, value, attn_bias))
-    out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
-        q.transpose(1, 2),
-        k.transpose(1, 2),
-        v.transpose(1, 2),
-        bias,
-        None,
-        None,
-        None,
-        None,
-        dropout_p,
-        int(is_causal),
-        compute_log_sumexp,
-        scale = scale,
-    )
-    return out.to(query.dtype).transpose(1, 2), log_sumexp, seed, offset
+    rest = compute_log_sumexp, dropout_p, is_causal
+    tensors = query, key, value, attn_bias
+    if query.shape[0] > MOST_BATCHES and not dropout_p:
+        pieces = [
+            _attention(*(None if t is None else t[at] for t in tensors), *rest, scale = scale)
+            for at in _slices(query.shape[0], MOST_BATCHES)
+        ]
+        return *_joined([piece[:2] for piece in pieces]), *pieces[0][2:]
+
+    def run(q, k, v, bias):
+        out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
+            q.transpose(1, 2),
+            k.transpose(1, 2),
+            v.transpose(1, 2),
+            bias,
+            None,
+            None,
+            None,
+            None,
+            dropout_p,
+            int(is_causal),
+            compute_log_sumexp,
+            scale = scale,
+        )
+        return out.to(query.dtype).transpose(1, 2), log_sumexp, seed, offset
+
+    if _float32_attention(query):
+        try:
+            found = run(query.to(FULL), key.to(FULL), value.to(FULL), _wide_mask(attn_bias))
+            CALLS["attention"] += 1
+            return found
+        except torch.OutOfMemoryError:
+            CALLS["no_memory"] += 1
+    return run(*tensors)
 
 
 def _attention_backward(
@@ -335,30 +383,49 @@ def _attention_backward(
 ):
     if grad_out is None:
         return None, None, None, None
-    half = query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
-    CALLS["attention"] += half
-    grad, q, k, v, o, bias = _wide(half, (grad_out, query, key, value, out, attn_bias))
-    dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
-        grad.transpose(1, 2),
-        q.transpose(1, 2),
-        k.transpose(1, 2),
-        v.transpose(1, 2),
-        bias,
-        o.transpose(1, 2),
-        None,
-        None,
-        query.shape[2],
-        key.shape[2],
-        log_sumexp,
-        dropout_p,
-        philox_seed,
-        philox_offset,
-        int(is_causal),
-        grad_input_mask[3],
-        scale = scale,
-    )
-    grads = [t.to(query.dtype).transpose(1, 2) for t in (dq, dk, dv)]
-    return *grads, None if dbias is None else dbias.to(query.dtype)
+    tensors = grad_out, query, key, value, attn_bias, out, log_sumexp
+    rest = philox_seed, philox_offset, dropout_p, grad_input_mask, is_causal
+    if query.shape[0] > MOST_BATCHES and not dropout_p:
+        pieces = [
+            _attention_backward(
+                *(None if t is None else t[at] for t in tensors), *rest, scale = scale
+            )
+            for at in _slices(query.shape[0], MOST_BATCHES)
+        ]
+        return tuple(_joined(pieces))
+
+    def run(grad, q, k, v, bias, o):
+        dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
+            grad.transpose(1, 2),
+            q.transpose(1, 2),
+            k.transpose(1, 2),
+            v.transpose(1, 2),
+            bias,
+            o.transpose(1, 2),
+            None,
+            None,
+            query.shape[2],
+            key.shape[2],
+            log_sumexp,
+            dropout_p,
+            philox_seed,
+            philox_offset,
+            int(is_causal),
+            grad_input_mask[3],
+            scale = scale,
+        )
+        grads = [t.to(query.dtype).transpose(1, 2) for t in (dq, dk, dv)]
+        return *grads, None if dbias is None else dbias.to(query.dtype)
+
+    if _float32_attention(query):
+        try:
+            wide = (t.to(FULL) for t in (grad_out, query, key, value))
+            found = run(*wide, _wide_mask(attn_bias), out.to(FULL))
+            CALLS["attention"] += 1
+            return found
+        except torch.OutOfMemoryError:
+            CALLS["no_memory"] += 1
+    return run(*tensors[:6])
 
 
 def _convolve(out, *arguments):
@@ -484,6 +551,10 @@ def without_tensor_cores(index: int) -> bool:
     )
 
 
+def _slow(index: int) -> bool:
+    return without_tensor_cores(index) and _timed(index) >= _LEAD
+
+
 def _asked() -> str:
     return (os.environ.get(ENV) or "").strip().lower()
 
@@ -501,8 +572,9 @@ def float32_products_on_gtx16() -> bool:
         cards = range(torch.cuda.device_count())
         if asked in ("1", "on", "true", "yes"):
             SLOW.update(cards)
-        else:
-            SLOW.update(i for i in cards if without_tensor_cores(i) and _timed(i) >= _LEAD)
+        elif _slow(0):
+            # Python kernels answer for every visible card, so a quicker first card, where models load, goes without.
+            SLOW.update(i for i in cards if i == 0 or _slow(i))
         if not SLOW:
             return False
         register()

@@ -59,11 +59,20 @@ def test_every_other_card_is_neither_timed_nor_changed(monkeypatch, card):
     assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([], [], set(), set())
 
 
-def test_a_gtx16_is_timed_and_changed_beside_another_card(monkeypatch):
-    timed, registered = _cards(monkeypatch, ((8, 6), 28, 0.3), GTX_1660_TI)
+RTX_3060 = ((8, 6), 28, 0.3)
+
+
+def test_a_quicker_first_card_does_not_pay_for_a_gtx16_beside_it(monkeypatch):
+    timed, registered = _cards(monkeypatch, RTX_3060, GTX_1660_TI)
+    assert S.float32_products_on_gtx16() is False
+    assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([], [], set(), set())
+
+
+def test_a_gtx16_that_comes_first_is_changed_beside_other_cards(monkeypatch):
+    timed, registered = _cards(monkeypatch, GTX_1660_TI, RTX_3060, GTX_1660_TI)
     assert S.float32_products_on_gtx16() is True
-    assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([1], [True], {1}, {1})
-    assert not G._slow_card(0) and G._slow_card(1)
+    assert (timed, registered, S.SLOW, G.TIMED_SLOW) == ([0, 2], [True], {0, 2}, {0, 2})
+    assert not G._slow_card(1) and G._slow_card(2)
 
 
 def test_a_gtx16_that_is_quick_in_float16_keeps_it(monkeypatch):
@@ -134,7 +143,7 @@ def _results(dtype):
     yield random(5, 40, 30).baddbmm_(random(5, 40, 60), random(5, 60, 30), beta = 0.5)
     yield a[:3] @ b
     yield a[:1] @ b
-    yield a @ b[:, :1]
+    yield a @ b[:, :1].contiguous()  # with a stride, PyTorch 2.10 itself is wrong on the CPU
     yield a[:0] @ b
     yield a[:, :0] @ b[:0]
     x, w, c = (random(*s).requires_grad_() for s in ((2, 40, 200), (70, 200), (70,)))
@@ -358,13 +367,103 @@ def test_depthwise_convolutions_stay_float16(monkeypatch):
     assert seen == [HALF]
 
 
-def test_mistakes_still_raise(on_the_cpu):
+def _message(call):
+    with pytest.raises(RuntimeError) as error:
+        call()
+    return str(error.value).splitlines()[0]
+
+
+def test_mistakes_raise_the_errors_of_pytorch(on_the_cpu):
+    def ones(*size):
+        return torch.ones(*size, dtype = HALF)
+
+    calls = [
+        lambda: ones(20, 4) @ ones(3, 4),
+        lambda: ones(1, 4) @ ones(3, 4),
+        lambda: torch.bmm(ones(2, 20, 4), ones(2, 3, 4)),
+        lambda: torch.bmm(ones(2, 20, 4), ones(3, 4, 4)),
+    ]
+    expected = [_message(call) for call in calls]
     on_the_cpu()
-    for a, b in (
-        (torch.ones(20, 4), torch.ones(3, 4)),
-        (torch.ones(20, 4).half(), torch.ones(4, 4)),
+    assert [_message(call) for call in calls] == expected
+    for call in (
+        lambda: torch.mm(ones(1, 4), ones(4)),
+        lambda: torch.mm(ones(2, 3, 4), ones(4, 4)),
+        lambda: torch.bmm(ones(20, 4), ones(3, 4, 4)),
+        lambda: torch.mm(ones(20, 4), torch.ones(4, 4)),
+        lambda: torch.mm(ones(20, 4), ones(4, 4), out = torch.ones(20, 4)),
+        lambda: torch.zeros(3, 3).addmm_(torch.ones(20, 4), torch.ones(4, 4)),
     ):
-        with pytest.raises(RuntimeError, match = "shapes|dtype"):
-            a @ b
-    with pytest.raises(RuntimeError):
-        torch.zeros(3, 3).addmm_(torch.ones(20, 4), torch.ones(4, 4))
+        _message(call)
+
+
+@pytest.mark.parametrize("columns", [13, 16, 61])
+def test_rows_of_a_float32_mask_are_aligned_and_shared_by_the_heads(columns):
+    mask = torch.randn(2, 1, 20, columns, dtype = HALF)
+    for shape in ((2, 8, 20, columns), (2, 1, 20, columns)):
+        wide = S._wide_mask(mask.expand(shape))
+        assert wide.dtype == FULL and torch.equal(wide, mask.expand(shape).float())
+        # The kernel refuses strides that are no multiple of 16 bytes.
+        assert all(step % 4 == 0 for step in wide.stride()[:-1]) and wide.stride(-1) == 1
+        assert wide.untyped_storage().nbytes() == 4 * 2 * 20 * -(-columns // 16) * 16
+    assert S._wide_mask(None) is None
+    one_column = torch.ones(1, 1, 20, 1, dtype = HALF).expand(1, 1, 20, columns)
+    assert torch.equal(S._wide_mask(one_column), one_column.float())
+
+
+def _attention_stand_in(
+    monkeypatch,
+    *,
+    fails = False,
+    most = None,
+):
+    """(batch, dtype) of each call to the kernels, which stand in for those of CUDA."""
+    seen = []
+
+    def checked(q):
+        seen.append((q.shape[0], q.dtype))
+        if fails and q.dtype == FULL:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+
+    def forward(q, k, v, bias, *rest, scale):
+        checked(q)
+        extra = torch.zeros((), dtype = torch.int64)
+        return q * 2, q.sum(-1).transpose(1, 2).float(), extra, extra, 0, 0
+
+    def backward(grad, q, k, v, bias, out, a, b, m, n, log_sumexp, *rest, scale):
+        checked(q)
+        assert torch.equal(log_sumexp, q.sum(-1).transpose(1, 2).float()) or fails
+        return grad + out, k * 2, v * 2, None
+
+    ops = types.SimpleNamespace(
+        _efficient_attention_forward = forward, _efficient_attention_backward = backward
+    )
+    monkeypatch.setattr(S.torch, "ops", types.SimpleNamespace(aten = ops))
+    monkeypatch.setattr(S, "CALLS", dict.fromkeys(S.CALLS, 0))
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index} if fails else set())
+    if most:
+        monkeypatch.setattr(S, "MOST_BATCHES", most)
+    return seen
+
+
+def _there_and_back(q, k, v):
+    out, log_sumexp, seed, offset = S._attention(q, k, v, None, True)
+    mask = [True, True, True, False]
+    return out, S._attention_backward(out, q, k, v, None, out, log_sumexp, seed, offset, 0.0, mask)
+
+
+def test_attention_without_memory_is_made_in_float16(monkeypatch):
+    seen = _attention_stand_in(monkeypatch, fails = True)
+    q, k, v = (torch.randn(2, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
+    out, grads = _there_and_back(q, k, v)
+    assert seen == [(2, FULL), (2, HALF)] * 2 and S.CALLS["no_memory"] == 2
+    assert torch.equal(out, q * 2) and torch.equal(grads[0], q * 4) and grads[3] is None
+
+
+def test_a_batch_too_large_for_the_attention_kernel_is_split(monkeypatch):
+    seen = _attention_stand_in(monkeypatch, most = 3)
+    q, k, v = (torch.randn(7, 4, n, 8) for n in (10, 12, 12))
+    out, grads = _there_and_back(q, k, v)
+    assert seen == [(3, FULL), (3, FULL), (1, FULL)] * 2
+    assert torch.equal(out, q * 2) and torch.equal(grads[0], q * 4)
+    assert torch.equal(grads[2], v * 2) and grads[3] is None
