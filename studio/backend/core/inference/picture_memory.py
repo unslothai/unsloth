@@ -103,6 +103,7 @@ class PictureMemoryWatch:
         self._read_use = read_use
         self._base: Optional[CardUse] = None
         self.note: Optional[dict] = None
+        self._pictures = 0
 
     def _read(self) -> Optional[CardUse]:
         try:
@@ -129,23 +130,29 @@ class PictureMemoryWatch:
             return "no_room"
         others = max(0, now.others_dedicated - base.others_dedicated)
         own = max(0, now.own_dedicated - base.own_dedicated)
-        if others + own < missing * _MIB:
+        if max(others, own) < missing * _MIB:
             return "no_room"
         return "own" if own > others else "other"
 
     def on_line(self, line: str) -> None:
         if ENCODED in line:
+            self._pictures += 1
             self.note = None
             return
         missing = missing_mib(line, self._env)
         if missing is None:
             return
 
+        pictures = self._pictures
+
         def tell() -> None:
-            self.note = {
+            note = {
                 "missing_mib": missing,
                 "cause": self.cause(missing),
                 "server": self.proc.pid,
             }
+            # A later picture may have found room during the reading.
+            if pictures == self._pictures:
+                self.note = note
 
         self._in_background(tell)

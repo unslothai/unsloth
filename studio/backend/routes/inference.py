@@ -4047,6 +4047,7 @@ from models.inference import (
     LoadProgressResponse,
     UnloadResponse,
     InferenceStatusResponse,
+    PictureMemory,
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
@@ -28052,6 +28053,11 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                         response.gpu_memory_squeeze_cause = model_slots.in_slot(
                             other, _slot_memory_squeeze_cause
                         )
+                    shown = response.picture_memory
+                    if shown is None or not shown.missing_mib:
+                        pictures = model_slots.in_slot(other, _slot_picture_memory)
+                        if pictures or (shown is None and pictures is not None):
+                            response.picture_memory = PictureMemory(**pictures)
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -28178,6 +28184,10 @@ def _slot_memory_squeezed() -> Optional[bool]:
 
 def _slot_memory_squeeze_cause() -> Optional[str]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
+
+
+def _slot_picture_memory() -> Optional[dict]:
+    return getattr(get_llama_cpp_backend(), "picture_memory", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28376,7 +28386,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
-                picture_memory = getattr(llama_backend, "picture_memory", None),
+                picture_memory = _slot_picture_memory(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])

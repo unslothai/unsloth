@@ -56,6 +56,8 @@ def test_the_missing_memory_is_what_the_server_lacked():
         (_use(700), _use(700), "no_room"),
         (_use(700), _use(705, server = 14_400), "no_room"),
         (_use(1200), _use(700), "no_room"),
+        # Neither alone took the missing 13 MiB.
+        (_use(700), _use(710, own = 10), "no_room"),
         (None, _use(1200), "no_room"),
         (_use(700), None, "no_room"),
     ],
@@ -70,6 +72,16 @@ def test_a_picture_read_on_the_card_again_ends_the_note():
     watch = _watch(_use(700), _use(1200))
     watch.on_line(NO_ROOM)
     watch.on_line(ENCODED)
+    assert watch.note is None
+
+
+def test_a_slow_reading_does_not_bring_back_a_note_that_ended():
+    watch = _watch(_use(700), _use(1200))
+    waiting = []
+    watch._in_background = waiting.append
+    watch.on_line(NO_ROOM)
+    watch.on_line(ENCODED)
+    waiting.pop()()
     assert watch.note is None
 
 
