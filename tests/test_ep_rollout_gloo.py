@@ -59,6 +59,21 @@ class _Setup:
         self.blocks = self.tpn.moe_blocks_with_experts(self.model)
         self.items = ep_export._expert_items(self.model)
         self.shards = self._stacks()
+        params = (*self.ref.parameters(), *self.model.parameters())
+        self.built = [(p, p.detach().clone()) for p in params]
+
+    def spy_on_the_stacks(self):
+        call, equal, group = self.rollout._call, [], self.epn._mesh(self.model).get_group()
+
+        def spy(prior, args, kwargs, whole):
+            if whole:
+                fresh = [self.epn._gather_expert(p, group) for _, _, p in self.shards]
+                read = [m._parameters[n] for m, n, _ in self.shards]
+                equal.append(all(map(torch.equal, read, fresh)))
+            return call(prior, args, kwargs, whole)
+
+        self.rollout._call = spy
+        return equal
 
     def _stacks(self):
         return [(m, n, m._parameters[n]) for _, owners in self.items for m, n in owners]
@@ -73,6 +88,8 @@ class _Setup:
 
     def report(self, **found):
         with torch.no_grad():
+            for p, built in self.built:
+                p.copy_(built)
             logits = [m(input_ids = torch.arange(1, 6)[None]).logits for m in (self.ref, self.model)]
         back = all(m._parameters[n] is p for m, n, p in self.shards)
         marks = any(self.epn._EP_WHOLE in b.__dict__ for b in self.blocks)
@@ -201,6 +218,7 @@ def _case_state_of_the_moment(rank, world, inference):
     _decode_graphs.release = lambda *a, **k: released.append(
         all(m._parameters[n] is p for m, n, p in s.shards)
     ) or release(*a, **k)
+    equal = s.spy_on_the_stacks()
     exchanged, sharded = [], s.epn._ep_experts
     s.epn._ep_experts = lambda *a: exchanged.append(1) or sharded(*a)
     same, alive, tables, first = [], [], [], s.generate(s.ref)
@@ -230,7 +248,121 @@ def _case_state_of_the_moment(rank, world, inference):
         tables = tables,
         released = released,
         exchanged = len(exchanged),
+        equal = equal,
     )
+
+
+def _case_kept_experts(rank, world, event):
+    s = _Setup(rank, world, ep = 2 if world > 2 else None)
+    from unsloth.models import _decode_graphs
+
+    s.replica._keeps_whole = lambda *a: True
+    _decode_graphs.rl_generating = lambda: True
+    names = {id(p): n for n, p in s.model.named_parameters()}
+    for i, (p, _) in enumerate(s.items):
+        p.requires_grad_(i % 2 == 0)
+    whole = dict(s.ref.named_parameters())
+    leaves = {id(m): m for _, owners in s.items for m, _ in owners}
+
+    def cache(module, args, output):
+        for name, p in module._parameters.items():
+            if p is not None and "_unsloth_table_" + name not in module.__dict__:
+                module.__dict__["_unsloth_table_" + name] = [p.data.reshape(-1)]
+
+    def tables():
+        return {
+            (i, k): v[0].untyped_storage().data_ptr()
+            for i, m in enumerate(leaves.values())
+            for k, v in m.__dict__.items()
+            if k.startswith("_unsloth_table_")
+        }
+
+    hooks = [m.register_forward_hook(cache) for m in leaves.values()]
+    places, release, released = [], _decode_graphs.release, []
+    _decode_graphs.release = lambda *a, **k: released.append(len(places)) or release(*a, **k)
+    equal = s.spy_on_the_stacks()
+    call, same, errors, trains, hidden = s.rollout._call, [], [], [], []
+
+    def spy(prior, args, kwargs, whole):
+        out = call(prior, args, kwargs, whole)
+        if whole and len(places) == len(same) + len(errors):
+            places.append(([m._parameters[n].data_ptr() for m, n, _ in s.shards], tables()))
+        return out
+
+    s.rollout._call = spy
+    for step in range(5):
+        if step == 3:
+            if event == "lost" and rank == 1:
+                s.blocks[0].__dict__[s.rollout._KEPT].whole.clear()
+            elif event == "written":
+                for p, _ in s.items:
+                    with torch.no_grad():
+                        p.data.mul_(0.5)
+                        whole[names[id(p)]].mul_(0.5)
+            elif event == "raises" and rank == 1:
+                s.epn._join_shards, join = None, s.epn._join_shards
+            elif event == "checksum" and rank == 1:
+                prints, s.replica._prints = s.replica._prints, None
+            elif event == "export":
+                s.rollout.drop_kept(s.model)
+        want = s.generate(s.ref)
+        try:
+            with torch.inference_mode(event == "inference"):
+                same.append(torch.equal(s.generate(), want))
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        if event == "raises" and rank == 1 and step == 3:
+            s.epn._join_shards = join
+        if event == "checksum" and rank == 1 and step == 3:
+            s.replica._prints = prints
+        hidden.append(len(s.blocks[0].__dict__[s.replica._SEEN].whole))
+        with torch.no_grad():
+            s.model(input_ids = s.prompt[:, :3])
+            trains.append(tables())
+            for p, _ in s.items:
+                if p.requires_grad:
+                    p.mul_(1.5 + step)
+                    whole[names[id(p)]].mul_(1.5 + step)
+    for h in hooks:
+        h.remove()
+    s.rollout.drop_kept(s.model)
+    return s.report(
+        same = same,
+        errors = errors,
+        places = [a[0] == b[0] and a[1] == b[1] for a, b in zip(places, places[1:])],
+        tables = len(places[0][1]),
+        trains = all(t == trains[0] for t in trains) and len(trains[0]) > 0,
+        released = released,
+        equal = equal,
+        hidden = hidden,
+    )
+
+
+def _case_training_ends(rank, world):
+    s = _Setup(rank, world)
+    import types
+
+    from unsloth.models import _decode_graphs, _gc_train_scope
+
+    s.replica._keeps_whole = lambda *a: True
+    first, left = s.blocks[0].__dict__, []
+
+    class Trainer:
+        model = s.model
+
+        def train(self):
+            with _decode_graphs.rl_generation():
+                for _ in range(2):
+                    s.generate()
+            left.append(s.rollout._KEPT in first)
+
+    _gc_train_scope.patch_trainer_train_gc_scope(Trainer)
+    Trainer().train()
+    left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
+    Trainer.train.__wrapped__(Trainer())
+    _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = s.model))
+    left.append(s.rollout._KEPT in first or s.replica._SEEN in first)
+    return s.report(left = left, same = torch.equal(s.generate(), s.generate(s.ref)))
 
 
 def _worker(rank, world, tmp, case, kwargs):
@@ -278,12 +410,12 @@ def _spawn(
 
 def test_a_rank_without_memory_for_the_gather_keeps_every_rank_split():
     for r in _spawn("_case_gather_out_of_memory"):
-        assert r["same"] and r["stats"] == {"whole": 0, "split": 1}, r
+        assert r["same"] and r["stats"] == {"whole": 0, "split": 1, "kept": 0}, r
 
 
 def test_out_of_memory_in_generate_repeats_it_split_on_every_rank():
     for r in _spawn("_case_generate_fails", kind = "memory"):
-        assert r["same"] and r["again"] and r["stats"] == {"whole": 0, "split": 2}, r
+        assert r["same"] and r["again"] and r["stats"] == {"whole": 0, "split": 2, "kept": 0}, r
 
 
 @pytest.mark.parametrize("kind", ["error", "once"])
@@ -296,13 +428,91 @@ def test_an_error_in_generate_reaches_every_rank(kind):
 @pytest.mark.parametrize("why", ["replica", "cache", "offload"])
 def test_every_replica_takes_the_same_way(why):
     for r in _spawn("_case_votes", world = 4, why = why):
-        assert r["same"] and r["stats"] == {"whole": 0, "split": 1}, r
+        assert r["same"] and r["stats"] == {"whole": 0, "split": 1, "kept": 0}, r
 
 
 @pytest.mark.parametrize("inference", [False, True])
 def test_each_generation_reads_the_experts_of_the_moment(inference):
     for r in _spawn("_case_state_of_the_moment", inference = inference):
-        assert r["same"] and r["inner"] and r["stats"] == {"whole": 3, "split": 0}, r
+        assert r["same"] and r["inner"] and r["stats"] == {"whole": 3, "split": 0, "kept": 0}, r
         assert r["alive"] == r["tables"] == [0, 0, 0], r
         assert r["released"] == [True] * 3, r
         assert r["exchanged"] == 0, r
+        assert len(r["equal"]) >= 3 and all(r["equal"]), r
+
+
+@pytest.mark.parametrize("world", [2, 4])
+@pytest.mark.parametrize(
+    "event", [None, "inference", "lost", "written", "export", "raises", "checksum"]
+)
+def test_the_next_rollout_uses_the_experts_of_the_last_one(event, world):
+    for r in _spawn("_case_kept_experts", world = world, event = event):
+        assert r["tables"] > 0 and r["trains"] and r["hidden"] == [0] * 5, r
+        assert len(r["equal"]) >= 4 and all(r["equal"]), r
+        if event in (None, "inference"):
+            assert r["same"] == [True] * 5 and not r["errors"], r
+            assert r["stats"] == {"whole": 5, "split": 0, "kept": 3}, r
+            assert r["places"][1:] == [True] * 3, r
+        elif event == "raises":
+            assert r["same"] == [True] * 4 and len(r["errors"]) == 1, r
+            assert r["stats"]["whole"] == 4, r
+        else:
+            assert r["same"] == [True] * 5 and not r["errors"], r
+            assert r["stats"] == {
+                "whole": 5,
+                "split": 0,
+                "kept": 1 if event == "checksum" else 2,
+            }, r
+            assert 3 in r["released"], r
+
+
+def test_the_experts_are_counted_by_their_whole_size(monkeypatch):
+    import types
+
+    from unsloth.models import _decode_graphs, ep_rollout, tp_replica
+
+    frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+    owner = types.SimpleNamespace(_parameters = {"weight": torch.zeros(16)})
+    items, swaps, found = [(frozen, [(owner, "weight")])], [(owner, "weight", frozen)], []
+    monkeypatch.setattr(
+        tp_replica,
+        "_keep",
+        lambda first, rollout: found.append(rollout.held),
+    )
+    block, out, device = torch.nn.Module(), torch.zeros(2, 5), torch.device("cpu")
+    monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: False)
+    assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and not found
+    monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: True)
+    assert ep_rollout._keeps(block, items, [], swaps, out, device) is None and found == [64]
+
+
+def test_an_evaluation_and_the_end_of_training_free_the_kept_experts():
+    for r in _spawn("_case_training_ends"):
+        assert r["left"] == [True, False, True, False] and r["same"], r
+
+
+def test_the_modules_of_other_models_are_not_walked():
+    import types
+
+    from unsloth.models import _gc_train_scope, ep_rollout  # noqa: F401
+
+    class Plain(torch.nn.Module):
+        def modules(self):
+            raise AssertionError("an evaluation step walked the modules")
+
+    for model in (Plain(), types.SimpleNamespace()):
+        _gc_train_scope.drop_whole_weights(types.SimpleNamespace(model = model))
+
+
+def test_trained_4bit_experts_are_never_used_again():
+    import types
+
+    from unsloth.models import ep_native, ep_rollout, tp_replica
+
+    param = torch.nn.Parameter(torch.zeros(8))
+    owner = types.SimpleNamespace(_parameters = {"weight": torch.nn.Parameter(torch.zeros(16))})
+    items, device = [(param, [(owner, "weight")])], torch.device("cpu")
+    for layout, usable in (((0, 1, 1, 2, 2, 2), True), (("4bit", 2, 2), False)):
+        setattr(param, ep_native._EP, layout)
+        kept = ep_rollout._Kept([(owner, "weight", param)], tp_replica._prints([], device), [])
+        assert kept.holds(items, [param], device) is usable

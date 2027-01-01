@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import contextlib
+import types
 
 import numpy as np
 import pytest
@@ -299,3 +300,39 @@ def test_one_token_steps_of_generate_keep_a_small_lora(name):
     assert y.shape == (2048, 1, N)
     exact = (x.float() @ a.bfloat16().float().t()) @ b.bfloat16().float().t()
     assert 0.9 < _share(y.float() - y0.float(), exact) < 1.1
+
+
+@pytest.mark.parametrize("mode", ["auto", "1"])
+def test_offloaded_layers_share_the_graphs_of_those_on_the_card(monkeypatch, mode):
+    if not FL.TRACE_LORA_FUNCTIONS:
+        pytest.skip("LoRA functions are traced from torch 2.11 on")
+    monkeypatch.setenv("UNSLOTH_GGUF_FUSED_LORA", mode)
+    layers = torch.nn.ModuleList(
+        [torch.nn.ModuleDict({"proj": _gguf("Q4_K", seed)}) for seed in range(3)]
+    )
+    model = peft.get_peft_model(
+        torch.nn.ModuleDict({"layers": layers}), peft.LoraConfig(r = 8, target_modules = ["proj"])
+    ).train()
+    layers.__dict__["_unsloth_block_swap"] = types.SimpleNamespace(indices = [1])
+    projs = [layer["proj"] for layer in layers]
+    on_card = {id(proj.base_layer) for proj in (projs[0], projs[2])}
+    gp.mark_gguf_fused_lora(model)
+    assert gp._marked_gguf_bases(model) == on_card
+    if mode == "1":
+        assert "_unsloth_fused_lora_forward" not in projs[1].base_layer.__dict__
+        return
+    torch._dynamo.reset()
+    counter = torch._dynamo.testing.CompileCounterWithBackend("aot_eager")
+    compiled = torch.compile(lambda proj, x: proj(x), backend = counter)
+    x, dy = _data(64)
+    for proj in projs:
+        for got, want in zip(_run(lambda x: compiled(proj, x), x, dy), _run(proj, x, dy)):
+            assert torch.equal(got, want)
+    assert counter.frame_count == 1
+    layers.__dict__["_unsloth_block_swap"].indices = [0, 2]
+    gp.mark_gguf_fused_lora(model)
+    assert gp._marked_gguf_bases(model) == {id(projs[1].base_layer)}
+    for proj in projs:
+        _run(lambda x: compiled(proj, x), x, dy)
+    assert counter.frame_count == 1
+    assert FL.PACKED_GGUF_LORA_STATS["fused"] == 0

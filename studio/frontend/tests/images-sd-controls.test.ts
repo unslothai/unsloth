@@ -265,6 +265,13 @@ test("pasted A1111 Clip skip, CFG Rescale and Variation seed restore into the SD
   assert.doesNotMatch(src, /notApplied\.unshift\(`CLIP skip|notApplied\.unshift\(`CFG rescale|notApplied\.unshift\("variation seed"\)/);
 });
 
+test("Vary makes the selected image's recipe once, and How many stays for the next Generate", () => {
+  const src = readSrc("features/images/images-page.tsx");
+  assert.match(src, /if \(!submitted && formRuns !== count\) setCount\(formRuns\);[^;]*\n\s+const runs = vary \? 1 : formRuns;/);
+  assert.match(src, /if \(via !== "vary"\) setBatchSize\(image\.batch_size \?\? 1\);/);
+  assert.match(src, /const batchSize = Math\.min\(vary\?\.batchSize \?\? pickedBatchSize, maxBatch\);/);
+});
+
 test("Vary runs the selected image's recipe, not the current form", async () => {
   const { canVaryImage } = await import("../src/features/images/lib/sd-controls.ts");
   assert.equal(canVaryImage({ model: "sdxl", workflow: "txt2img" }, "sdxl"), true);

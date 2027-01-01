@@ -303,11 +303,12 @@ _WHOLE = "one GPU or DDP"
 
 def _saved_layout(checkpoint):
     """(kind, words) of the layout an Adafactor checkpoint was written on, from the files each layout leaves."""
+    from ._stale_rank_files import one_gpu_saved_later
     from .tp_native import _load_payload_mapped
 
     for kind, words in (("tp", _tp_words), ("ep", _ep_words)):
         files = sorted(glob.glob(os.path.join(checkpoint, f"unsloth_{kind}", "rank*.pt")))
-        if files:
+        if files and not one_gpu_saved_later(checkpoint, f"unsloth_{kind}"):
             return kind, words(_load_payload_mapped(files[0])["layout"])
     from .fsdp2_native import _OPTIMIZER_DCP_DIR
     from .portable_resume import _is_named
