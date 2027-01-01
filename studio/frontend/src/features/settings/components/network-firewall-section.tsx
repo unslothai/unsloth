@@ -19,6 +19,7 @@ import {
   updateNetworkFirewall,
 } from "../api/network-firewall";
 import { isSettingsRouteAbsent } from "../api/settings-route-absent";
+import { BrowserBlockingRows } from "./browser-blocking-rows";
 import { SettingsSection } from "./settings-section";
 
 type SiteList = "allowed" | "blocked";
@@ -87,6 +88,7 @@ export function NetworkFirewallSection() {
 
   return (
     <SettingsSection title={t("settings.sandbox.network.title")}>
+      <BrowserBlockingRows />
       <div className="mt-3 flex flex-col gap-3 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-[1_1_16rem]">

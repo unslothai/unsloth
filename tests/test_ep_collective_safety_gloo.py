@@ -532,7 +532,7 @@ def test_tp_zero_token_call(monkeypatch):
 
 
 def _level():
-    class Level:
+    class Level(torch.nn.Module):
         def generate(
             self,
             input_ids,

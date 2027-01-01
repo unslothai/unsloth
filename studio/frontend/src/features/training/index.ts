@@ -31,6 +31,10 @@ export {
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export { datasetCheckWarning, readsOwnColumns } from "./lib/fresh-dataset-check";
+export {
+  datasetFormatLabel,
+  datasetReadyDetail,
+} from "./lib/dataset-format-label";
 export { grpoRequestFrom, grpoValidationError } from "./lib/grpo-config";
 export { parseRlHistory } from "./lib/training-sse-stream";
 export {
@@ -97,6 +101,7 @@ export type {
   TrainingRunDeleteResponse,
 } from "./types/history";
 export {
+  listNewestTrainingRuns,
   listTrainingRuns,
   getTrainingRun,
   deleteTrainingRun,

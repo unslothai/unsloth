@@ -241,3 +241,51 @@ test("Resume from the card after a failed GGUF update keeps the selected copy", 
     Object.assign(win, saved);
   }
 });
+
+test("a plan is asked with the chosen folder, which is added when it is new", async () => {
+  const { requestPlan } = await import("../src/lib/download-folder.ts");
+  const sent: [string, unknown][] = [];
+  const server = (added: number, entries: object[] = []) => {
+    let known = false;
+    return async (url: string, init: RequestInit) => {
+      const { download_dir } = JSON.parse(String(init.body)) as { download_dir: string };
+      sent.push([url, download_dir]);
+      if (url === "/api/hub/download-folder") {
+        known = added === 200;
+        return new Response("{}", { status: added });
+      }
+      return download_dir === "" || known
+        ? new Response(JSON.stringify({ entries }), { status: 200 })
+        : new Response("{}", { status: 400, headers: { "X-Unsloth-Refusal": "unknown-download-folder" } });
+    };
+  };
+  const ask = async (send: ReturnType<typeof server>) => {
+    sent.length = 0;
+    return (await requestPlan(send, "/plan", { model_path: "Org/Model" })).status;
+  };
+  storage.removeItem(DOWNLOAD_DIR_STORAGE_KEY);
+  assert.equal(await ask(server(200)), 200);
+  assert.deepEqual(sent, [["/plan", ""]]);
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/usb");
+  const send = server(200);
+  assert.equal(await ask(send), 200);
+  assert.deepEqual(sent, [["/plan", "/mnt/usb"], ["/api/hub/download-folder", "/mnt/usb"], ["/plan", "/mnt/usb"]]);
+  await ask(send);
+  assert.deepEqual(sent, [["/plan", "/mnt/usb"]]);
+  assert.equal(await ask(server(400)), 200);
+  assert.equal(await ask(server(400, [{}])), 400);
+  storage.removeItem(DOWNLOAD_DIR_STORAGE_KEY);
+});
+
+test("the files of a plan go to the folder it names", async () => {
+  const { diffusionStagingEntries } = await import("../src/lib/diffusion-pipeline-load-target.ts");
+  const staged = (folder: { download_dir?: string | null }) =>
+    diffusionStagingEntries(
+      [{ repo_id: "Org/Model", files: ["a"], bytes: 1, gguf_filename: null, ...folder }],
+      "Org/Model",
+      {},
+    )[0];
+  assert.equal(staged({ download_dir: "/mnt/usb" }).downloadDir, "/mnt/usb");
+  assert.equal(staged({ download_dir: null }).downloadDir, null);
+  assert.equal("downloadDir" in staged({}), false);
+});

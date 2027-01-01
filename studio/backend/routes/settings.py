@@ -244,6 +244,12 @@ from utils.network_firewall import (
     get_network_firewall,
     set_network_firewall,
 )
+from utils.model_check_settings import (
+    GGUF_CHECK,
+    REMOTE_CODE_CHECK,
+    model_check_enabled,
+    set_model_check_enabled,
+)
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
     get_trusted_tool_folders,
@@ -678,6 +684,7 @@ def _upsert_custom_generation_preset(
     kind: Literal["image", "video", "training"],
     payload: ImageGenerationPreset | VideoGenerationPreset | TrainingPreset,
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
     try:
         schema = type(payload)
@@ -686,6 +693,7 @@ def _upsert_custom_generation_preset(
             payload.model_dump(),
             lambda stored: _validated_readable_model(schema, stored) is not None,
             copy = copy,
+            create_only = create_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
@@ -697,8 +705,9 @@ def upsert_custom_image_generation_preset(
     payload: ImageGenerationPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("image", payload, copy)
+    return _upsert_custom_generation_preset("image", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/video/custom")
@@ -706,8 +715,9 @@ def upsert_custom_video_generation_preset(
     payload: VideoGenerationPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("video", payload, copy)
+    return _upsert_custom_generation_preset("video", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/training/custom")
@@ -715,8 +725,9 @@ def upsert_custom_training_preset(
     payload: TrainingPreset,
     current_subject: str = Depends(get_current_subject),
     copy: bool = False,
+    create_only: bool = False,
 ) -> dict[str, bool | str]:
-    return _upsert_custom_generation_preset("training", payload, copy)
+    return _upsert_custom_generation_preset("training", payload, copy, create_only)
 
 
 @_account_settings_router.delete("/generation-presets/{kind}/custom")
@@ -4845,6 +4856,18 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class ModelChecksPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    gguf: Optional[StrictBool] = None
+    remote_code: Optional[StrictBool] = None
+
+
+class ModelChecksResponse(BaseModel):
+    gguf: bool
+    remote_code: bool
+
+
 class NetworkFirewallPayload(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -5332,6 +5355,33 @@ def update_trusted_tool_folders_setting(
         "settings.trusted_tool_folders_updated subject=%s count=%s", current_subject, len(folders)
     )
     return TrustedToolFoldersResponse(folders = folders)
+
+
+@_owner_settings_router.get("/model-checks", response_model = ModelChecksResponse)
+def get_model_checks_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ModelChecksResponse:
+    return ModelChecksResponse(
+        gguf = model_check_enabled(GGUF_CHECK), remote_code = model_check_enabled(REMOTE_CODE_CHECK)
+    )
+
+
+@_owner_settings_router.put("/model-checks", response_model = ModelChecksResponse)
+def update_model_checks_setting(
+    payload: ModelChecksPayload,
+    current_subject: str = Depends(get_current_subject),
+    # Lets a harmful model load unseen: never settable by an API key.
+    _ui_session: None = Depends(_require_ui_session),
+) -> ModelChecksResponse:
+    for check, enabled in ((GGUF_CHECK, payload.gguf), (REMOTE_CODE_CHECK, payload.remote_code)):
+        if enabled is None:
+            continue
+        set_model_check_enabled(check, enabled)
+        logger.warning(
+            "settings.model_check_updated subject=%s %s=%s", current_subject, check, enabled
+        )
+    return get_model_checks_setting(current_subject)
 
 
 def _network_firewall_response(stored: dict) -> NetworkFirewallResponse:
@@ -6100,6 +6150,7 @@ class BrowserPrefsPayload(BaseModel):
     askBeforeProgramDownloads: Optional[bool] = None
     annotationScreenshots: Optional[Literal["always", "never"]] = None
     blockAds: Optional[bool] = None
+    blockHarmful: Optional[bool] = None
 
 
 _DisplayVisibility = Literal["collapsed", "auto", "expanded"]

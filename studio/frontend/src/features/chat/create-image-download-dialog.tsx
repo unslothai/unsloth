@@ -45,6 +45,7 @@ import {
 } from "./components/model-load-status";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
+import { type PlanRefusal, planRefusal } from "@/lib/plan-refusal";
 import { toast } from "@/lib/toast";
 import {
   useDiffusionPickToast,
@@ -75,7 +76,7 @@ type PlanState =
       /** The build of another kind that the window opens with, where this PC refuses the picked one. */
       instead?: OfferPlan;
     }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; refusal: PlanRefusal | null };
 
 const LOADING_PLAN: PlanState = { status: "loading" };
 
@@ -190,6 +191,7 @@ async function loadPick(
         // The approved plan finished; missing files now need a fresh choice.
         local_files_only: true,
         planned_te_bf16_auto: plan.planned_te_bf16_auto,
+        download_dir: plan.download_dir ?? "",
         ...(encoder && {
           text_encoder_quant: encoder,
           require_cached_text_encoder: encoder,
@@ -310,6 +312,7 @@ export function CreateImageDownloads() {
           plan: {
             status: "error",
             message: error instanceof Error ? error.message : String(error),
+            refusal: planRefusal(error),
           },
         }),
     );
@@ -390,9 +393,9 @@ export function CreateImageDownloads() {
     <ImageDownloadConsentDialog
       repoId={pending.repoId}
       model={`${pending.name}${pending.quant ? ` (${pending.quant})` : ""}`}
-      plan={plan.status === "ready" ? plan.plan : {
-        entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,
-      }}
+      pickedFile={pending.filename !== undefined}
+      plan={plan.status === "ready" ? plan.plan : { entries: [], total_bytes: 0, ...plan.refusal }}
+      checkError={plan.status === "error" && !plan.refusal ? `Couldn't check the download. ${plan.message}` : undefined}
       entries={entries}
       offers={offers}
       getUpgrade={instead ? undefined : async () => {

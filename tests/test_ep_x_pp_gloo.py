@@ -19,11 +19,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _ep_layout_runs import _same_adapter  # noqa: E402
 from _rendezvous_port import free_port  # noqa: E402
+from pp_gloo_train import moe_layer_modes, ran_compiled  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS"
-)
+pytestmark = [
+    pytest.mark.timeout(900),
+    pytest.mark.skipif(
+        sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS"
+    ),
+]
 
 _PROBE = r"""
 import json, os, sys
@@ -53,6 +57,13 @@ if "tower" in mode and resume == "-":  # as after a run on images; a resumed run
         for n, p in model.named_parameters():
             if "vision" in n and "lora_B" in n:
                 p.fill_(0.25)
+if "block" in mode:  # aot_eager stands in for inductor, which needs a GPU
+    from unsloth.models import _block_compile as bc
+    compile_, available = torch.compile, torch.cuda.is_available
+    bc.torch.cuda.is_available = lambda: True
+    bc.torch.compile = lambda fn, options = None, **kw: compile_(fn, **{**kw, "backend": "aot_eager"})
+    assert bc.patch_block_compile(model)
+    bc.torch.cuda.is_available, bc.torch.compile = available, compile_
 seen, frozen = {}, {}
 
 
@@ -84,11 +95,12 @@ if "f32" in mode:  # 4-bit weights, float32 arithmetic: bfloat16 rounds each lay
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 from unsloth.models import ep_native
+from unsloth.models._block_compile import get_block_compile_stats
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h["grad_norm"]) for h in trainer.state.log_history if "loss" in h],
-    kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
+    compiled = get_block_compile_stats(), kept = ep_native.EP_KEPT_STATS, experts = seen, frozen = frozen, stages = getattr(stage, "num_stages", 1), aux = bool(getattr(trainer, "aux_loss_enabled", False)),
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
@@ -270,6 +282,8 @@ def _launch(out, name, world, layout, args):
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
+    if "block" in args[3]:
+        env["UNSLOTH_BLOCK_COMPILE"] = "1"  # too few steps to compile by default
     if world > 1:
         env.update(
             WORLD_SIZE = str(world),
@@ -336,8 +350,15 @@ def test_matches_one_process(work, mode, layout, world):
         pytest.importorskip("bitsandbytes")
     dp = world // 2
     one = _run(work, f"one{dp}-{mode}", 1, accumulate = dp, mode = mode)[0]
-    ranks = _run(work, f"{layout}-{mode}", world, layout, mode = mode)
     assert one["aux"] == _router_loss()
+    for on in moe_layer_modes() if world == 4 else (False,):
+        _check_against_one(work, one, mode, layout, world, on)
+
+
+def _check_against_one(work, one, mode, layout, world, compiled):
+    dp, name = world // 2, f"{layout}-{mode}" + "-block" * compiled
+    ranks = _run(work, name, world, layout, mode = mode + "-block" * compiled)
+    ran_compiled(ranks, compiled)
     assert all(r["stages"] == 2 and r["aux"] == one["aux"] for r in ranks)
     if "ep=" in layout and mode == "attention":
         assert all(any(".experts." in n for n in r["frozen"]) for r in ranks)
@@ -354,7 +375,7 @@ def test_matches_one_process(work, mode, layout, world):
             one["norm"], rel = 20 * tolerance if mode == "qlora" else 1e-3
         )
     if mode != "qlora":
-        _same_adapter(work, f"one{dp}-{mode}", f"{layout}-{mode}")
+        _same_adapter(work, f"one{dp}-{mode}", name)
 
 
 @pytest.mark.parametrize("layout", ["ep=2,pp=2", "dp=2,pp=2"], ids = ["ep2_pp2", "dp2_pp2"])
@@ -374,7 +395,14 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
     else:
         reference = f"{family}-one-{mode}"
         one = _run(work, reference, 1, accumulate = 2, **kwargs)[0]
-    ranks = _run(work, f"{family}-{layout}-{mode}", 4, layout, **kwargs)
+    for on in moe_layer_modes():
+        name = f"{family}-{layout}-{mode}" + "-block" * on
+        ranks = _run(work, name, 4, layout, family = family, mode = mode + "-block" * on)
+        ran_compiled(ranks, on)
+        _check_family(work, one, ranks, family, layout, reference, name)
+
+
+def _check_family(work, one, ranks, family, layout, reference, name):
     assert all(
         r["stages"] == 2 and bool(r["experts"] or r["frozen"]) == ("ep=" in layout) for r in ranks
     )
@@ -385,7 +413,7 @@ def test_multimodal_families_match_one_process(work, family, mode, layout):
         assert r["norm"][:2] == pytest.approx(one["norm"][:2], rel = 3e-3)
         assert r["norm"][2:] == pytest.approx(one["norm"][2:], rel = late)
     # Halving one lora_A gradient can move the norms by only 0.005%, but the adapter by 7e-5 (5e-6 without it).
-    _same_adapter(work, reference, f"{family}-{layout}-{mode}", 5e-5)
+    _same_adapter(work, reference, name, 5e-5)
 
 
 @pytest.mark.parametrize(

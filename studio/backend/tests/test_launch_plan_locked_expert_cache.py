@@ -261,3 +261,47 @@ def test_only_a_locked_mapped_cache_launch(argv, env, expected):
 )
 def test_what_keeps_the_weights_in_ram(argv, env, registers, expected):
     assert lc._weights_stay_in_ram(argv, env, registers) is expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+def test_dont_reserve_ram_keeps_the_expert_cache_on_the_mapped_file(tmp_path, group):
+    profiles = {
+        "auto": {**_CARD, "ram_mib": 65000, "avail_mib": 52000},
+        "mapped": {**_CARD, "ram_mib": 65000, "avail_mib": 52000, "no_ram_reserve": True},
+        "mapped_less": {**_CARD, "avail_mib": 19000, "no_ram_reserve": True},
+    }
+    typed = {**profiles["mapped"], "load_mode": "mmap"}
+    profiles["typed"] = typed
+    cells = [f"{group}|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}" for name in profiles]
+    [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = profiles)
+    auto, mapped, mapped_less, picked = (plans[cell][2] for cell in cells)
+    assert H.flag(auto, "--load-mode") == "none"
+    for argv in (mapped, mapped_less):
+        assert "--no-mmap" not in argv
+        assert H.flag(argv, "--load-mode") is None
+        assert H.flag(argv, "--moe-cache-mib") == "auto"
+    assert H.flag(mapped, "-c") == H.flag(auto, "-c")
+    # A load mode picked by the user keeps its launch: no cache, and the longer context.
+    assert H.flag(picked, "--load-mode") == "mmap"
+    assert H.flag(picked, "--moe-cache-mib") is None
+    assert int(H.flag(picked, "-c")) > int(H.flag(mapped, "-c"))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+@pytest.mark.parametrize("group", ["cuda-linux", "cuda-win"])
+def test_dont_reserve_ram_keeps_the_context_of_inkling(tmp_path, group):
+    # One slot of Inkling 2 keeps no attention mask, wherever the experts lie.
+    room = {**H.PROFILES["ink_r15"], "ram_mib": 65000, "avail_mib": 52000}
+    profiles = {"auto": room, "mapped": {**room, "no_ram_reserve": True}}
+    cells = [
+        f"{group}|inkling2_mini_q4kxl|{card}|g4|r64|{name}"
+        for card in ("v08", "v10", "v12")
+        for name in profiles
+    ]
+    [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = profiles)
+    argvs = [plans[cell][2] for cell in cells]
+    for auto, mapped in zip(argvs[::2], argvs[1::2]):
+        assert H.flag(mapped, "--moe-cache-mib") == "auto"
+        assert H.flag(mapped, "--load-mode") is None
+        assert H.flag(mapped, "-c") == H.flag(auto, "-c")

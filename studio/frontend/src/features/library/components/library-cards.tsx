@@ -236,9 +236,13 @@ interface ItemCardProps {
   square?: boolean;
 }
 
-export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
+export function ItemCard({
+  order = 0,
+  day = currentDay(),
+  ...card
+}: ItemCardProps & { order?: number; day?: string }) {
   const placeholder = useRef<HTMLDivElement>(null);
-  if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={currentDay()} />;
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={day} />;
   return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
 }
 
@@ -246,7 +250,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
   item,
   menu = true,
   square: squareOverride,
-}: ItemCardProps & { /** A card drawn yesterday is dated again. */ day: string }) {
+}: ItemCardProps & { day: string }) {
   const t = useT();
   const locale = useLocale();
   useTimeFormat();
