@@ -5,7 +5,6 @@ import { type EditHistoryCommand, isEditableTarget } from "./desktop-edit-histor
 
 export type EditCommand = EditHistoryCommand | "cut" | "copy" | "paste" | "delete" | "selectAll";
 
-/** Where the user was typing or selecting before a menu took the focus. */
 export type EditTarget = {
   element: HTMLElement | null;
   editable: boolean;
@@ -22,7 +21,6 @@ export function captureEditTarget(active: Element | null = document.activeElemen
   const element = active instanceof HTMLElement && active !== document.body ? active : null;
   const editable = isEditableTarget(element);
   if (isTextControl(element)) {
-    // Null on types without a caret, such as number.
     const { selectionStart, selectionEnd } = element;
     return { element, editable, selected: selectionStart !== selectionEnd, range: null };
   }

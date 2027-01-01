@@ -124,7 +124,6 @@ function toAccelerator(value: string | null): string | null {
 
 type Overrides = Parameters<typeof resolveBinding>[0];
 
-/** The chord to show: the menu's own if it still runs the action, else the first `usable` one that does. */
 function shownBinding(
   overrides: Overrides,
   { shortcut, chord }: { shortcut?: ShortcutId; chord?: string },
@@ -153,7 +152,6 @@ export function menuAccelerators(
   );
 }
 
-/** What the title bar menus print beside each action. */
 export function menuShortcutLabels(
   overrides: Overrides,
 ): Partial<Record<AppMenuAction, string | null>> {

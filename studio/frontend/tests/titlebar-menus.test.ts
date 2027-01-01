@@ -19,7 +19,6 @@ const all = (source: string, pattern: RegExp) => [...source.matchAll(pattern)].m
 
 test("Windows and Linux offer every action of the macOS menus", () => {
   const native = all(APP_MENU, /Row::Action\(\s*"([a-z-]+)"/g).filter(
-    // Settings pages are one click away in the dialog Settings… opens.
     (action) => !action.startsWith("settings-"),
   );
   const drawn = all(MENUS, /\{ action: "([a-z-]+)"/g).filter((action) => action !== "settings-about");

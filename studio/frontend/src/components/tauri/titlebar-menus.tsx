@@ -161,7 +161,6 @@ function runWindowAction(action: WindowAction): void {
 const chordTaken = (chord: string) =>
   shortcutOwningBinding(useKeyboardShortcutsStore.getState().overrides, chord) !== null;
 
-/** A fresh press of `chord` that nothing else, a user shortcut included, has claimed. */
 export function menuKeyPressed(event: KeyboardEvent, chord: string): boolean {
   if (event.defaultPrevented || event.repeat || isImeComposing(event)) return false;
   const binding = parseBinding(chord);
@@ -239,7 +238,6 @@ export function TitlebarMenus({ onClosed }: { onClosed?: () => void }): ReactEle
       data-window-chrome=""
       // Menus that do not fit wrap out of sight rather than run under the window controls.
       className="pointer-events-none absolute left-[calc(102px+4px*var(--ui-space-scale,1))] right-[calc(var(--studio-window-control-inset,138px)+8px)] z-[1] flex flex-wrap gap-x-1 overflow-clip"
-      // Fixed like the title bar, which does not follow the UI font size.
       style={{ top: 6, height: 24 }}
       onPointerDownCapture={() => capture()}
       onFocusCapture={(event) => {
@@ -257,12 +255,10 @@ export function TitlebarMenus({ onClosed }: { onClosed?: () => void }): ReactEle
               sideOffset={3}
               collisionPadding={8}
               data-slot="dropdown-menu-content"
-              // Using a menu must not dismiss the dialog it acts on.
               data-window-chrome=""
               className="z-[100] max-h-(--radix-menubar-content-available-height) w-max min-w-[calc(216px*var(--ui-space-scale,1))] max-w-[calc(100vw-16px)] overflow-y-auto overflow-x-hidden bg-popover p-1 text-popover-foreground outline-none"
               onCloseAutoFocus={(event) => {
                 event.preventDefault();
-                // Moved on to the next menu, which now has the focus.
                 if (openRef.current) return;
                 const run = pending.current;
                 pending.current = null;

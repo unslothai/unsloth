@@ -2968,7 +2968,6 @@ export const BrowserPanel = memo(function BrowserPanel({
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       onKeyDown={(event) => {
         if (activeTabId && shouldUseCustomWindowTitlebar() && menuKeyPressed(event.nativeEvent, CLOSE_CHORD)) {
-          // Claimed here, or the title bar's Ctrl+W closes the whole window.
           event.preventDefault();
           const panel = event.currentTarget;
           useBrowserStore.getState().closeTab(activeTabId);
