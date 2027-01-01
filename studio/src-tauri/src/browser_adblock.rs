@@ -99,6 +99,9 @@ const BAIT: [&str; 2] = ["tpc.googlesyndication.com", "img.3lift.com"];
 
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
+// EasyList's rule for the loaders (html-load.com) that Tom's Guide, PC Gamer and others start with: only their own
+// pages are ads. Without the loader the page is replaced by "Please allow ads on this site".
+const PAGES_ONLY: [&str; 2] = ["document", "popup"];
 
 #[derive(Default, PartialEq)]
 struct Scope {
@@ -182,7 +185,9 @@ fn parse(text: &str, third_party: bool) -> List {
             &mut list.allowed
         } else {
             let away = |option: &&str| THIRD_PARTY.contains(option);
-            if !options.iter().all(|o| away(o) || WHOLE_PAGE.contains(o)) {
+            let pages_only = PAGES_ONLY.iter().all(|o| options.contains(o))
+                && options.iter().all(|o| PAGES_ONLY.contains(o));
+            if pages_only || !options.iter().all(|o| away(o) || WHOLE_PAGE.contains(o)) {
                 continue;
             }
             // A page of its own (`popup`, `document`) is refused wherever it opens.
@@ -437,7 +442,7 @@ mod tests {
     fn keeps_whole_host_rules_only() {
         let list = parse(
             "[Adblock Plus 2.0]\n! comment\n||ads.example^\n||popup.example^$popup\n\
-             ||doc.example^$document,popup\n||site.example^$third-party\n\
+             ||doc.example^$document\n||loader.example^$document,popup\n||site.example^$third-party\n\
              ||scoped.example^$domain=a.example|~b.a.example\n||path.example/ad.js\n##.ad-banner\n\
              ||image.example^$image\n||popup.site.example^$third-party,popup\n\
              ||bad.example^$all\n||other.example^$3p\n\

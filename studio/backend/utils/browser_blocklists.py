@@ -92,6 +92,9 @@ _COSMETIC_ONLY = frozenset(
 )
 _THIRD_PARTY = frozenset(("third-party", "3p"))
 _WHOLE_PAGE = frozenset(("popup", "document", "doc", "all"))
+# EasyList's rule for the loaders (html-load.com) that Tom's Guide, PC Gamer and others start with: only their own
+# pages are ads. Without the loader the page is replaced by "Please allow ads on this site".
+_PAGES_ONLY = frozenset(("document", "popup"))
 
 
 @dataclass
@@ -140,7 +143,7 @@ def parse(text: str, third_party: bool = False) -> tuple[Rules, Rules]:
                 continue
             away, rules = False, allowed
         else:
-            if not (_THIRD_PARTY | _WHOLE_PAGE).issuperset(options):
+            if _PAGES_ONLY == set(options) or not (_THIRD_PARTY | _WHOLE_PAGE).issuperset(options):
                 continue
             # A page of its own (`popup`, `document`) is refused wherever it opens.
             away = away or (bool(options) and _THIRD_PARTY.issuperset(options))

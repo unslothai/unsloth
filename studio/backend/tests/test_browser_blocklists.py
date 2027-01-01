@@ -21,7 +21,8 @@ ADS = """[Adblock Plus 2.0]
 ! comment
 ||ads.example^
 ||popup.example^$popup
-||doc.example^$document,popup
+||doc.example^$document
+||loader.example^$document,popup
 ||site.example^$third-party
 ||scoped.example^$domain=a.example|~b.a.example
 ||everywhere-but.example^$domain=~news.example
