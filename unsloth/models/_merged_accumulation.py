@@ -574,6 +574,7 @@ def _shrink(model, swapper, layers, moved):
         return swapper.shrink(layers, moved["layers"])
     from ._int8_lora_offload import codes_again
 
+    # One by one: the GPU has no room for all of their 16-bit weights at once.
     back = []
     for i in list(moved["layers"]):
         if not swapper.shrink(layers, [i]):

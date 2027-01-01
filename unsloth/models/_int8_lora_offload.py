@@ -163,7 +163,7 @@ def without_codes(
                 in_ram[id(module)] = state.device
             detach_fp8_lora_base(module)
             module.__dict__.pop("_unsloth_fused_lora_forward", None)
-            del state
+            del state  # it holds the codes
         yield
     finally:
         owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(
