@@ -10076,9 +10076,41 @@ def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
 
 
 _REASONING_SLOT_CTX_FLOOR = 32768
+# Muse Glimmer UD-Q4_K_XL on 10 and 12 GB NVIDIA cards under Windows. On an RTX 5070, 32,768 more tokens took 217 MiB
+# and one layer 262 MiB, so --fit-target gives way by less than a layer and the same layers stay on the card. Writing
+# 0.994x, prompts 1.00x, the same words.
+_MUSE_SPILL_CTX_ENV = "UNSLOTH_MUSE_SPILL_CTX"
+_MUSE_SPILL_CTX = 65536
+_MUSE_SPILL_CTX_ROOM_MIB = 250
+# Free MiB. With less, 64 GB of RAM no longer hold the larger host part with --load-mode none.
+_MUSE_SPILL_CTX_FREE_MIB = (9 * 1024, 13 * 1024)
 # Max reasoning-floor spill share where a dense / hybrid MTP head still pays.
 _SMALL_SPILL_MTP_FRAC = 0.06
 _REASONING_SPILL_HOST_SHARE = 0.85
+
+
+def _muse_spill_ctx(
+    model_path: Optional[str],
+    cards: Sequence[Sequence[int]],
+    total_mib: float,
+    backend: Callable[[], Optional[str]],
+    cache_type_kv: Optional[str],
+    extra_args: Optional[Sequence[str]],
+) -> int:
+    """Context of a spilled Muse Glimmer where it was timed, else 0."""
+    return (
+        _MUSE_SPILL_CTX
+        if sys.platform == "win32"
+        and _moe_switch(_MUSE_SPILL_CTX_ENV) != "off"
+        and Path(model_path or "").name == "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf"
+        and len(cards) == 1
+        and _MUSE_SPILL_CTX_FREE_MIB[0] < cards[0][1] < total_mib <= _MUSE_SPILL_CTX_FREE_MIB[1]
+        and (cache_type_kv or "f16") == "f16"
+        and fit_target_margin_in(extra_args, os.environ) is None
+        and not args_that_plan(extra_args)
+        and backend() == "cuda"
+        else 0
+    )
 
 
 def _reasoning_floor_slot_steps(n_parallel: int) -> list[int]:
@@ -53904,6 +53936,7 @@ class LlamaCppBackend:
             _cuda_fit_raise_mib = 0.0
             _fit_withdrawn_mib = 0.0
             _fit_target_delta_mib = 0.0
+            _spill_ctx_raised = False  # a spilled model planned at _MUSE_SPILL_CTX
             # Context the spilled-MoE search started from; None: the search did not raise the context.
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
@@ -60030,8 +60063,9 @@ class LlamaCppBackend:
                                 _mtp_eff_n_max
                             nonlocal _spilled_ctx_floor, max_available_ctx, _ctx_capped_for_vram
                             nonlocal _ctx_before_fit, _spilled_moe_ctx_at, _walk_floor_spill_mib
-                            nonlocal _moe_edge_spilled, _one_key_ctx
+                            nonlocal _moe_edge_spilled, _one_key_ctx, _spill_ctx_raised
                             _moe_edge_spilled = False
+                            _spill_ctx_raised = False
                             _one_key_ctx = (0, 0)
                             _spilled_moe_ctx_at = None
                             _walk_floor_spill_mib = None
@@ -60500,10 +60534,16 @@ class LlamaCppBackend:
                                                 max_available_ctx or 0,
                                                 _spill_cache_cap.get("uncapped", _moe_ctx),
                                             )
-                                        _floor_t = min(
-                                            _REASONING_SLOT_CTX_FLOOR,
-                                            _ctx_before_fit or _REASONING_SLOT_CTX_FLOOR,
+                                        _muse_ctx = _muse_spill_ctx(
+                                            model_path,
+                                            _detected_gpus or (),
+                                            max(total_by_idx.values(), default = 0),
+                                            lambda: self._mtp_draft_gpu_backend(binary),
+                                            cache_type_kv,
+                                            extra_args,
                                         )
+                                        _floor_t = _muse_ctx or _REASONING_SLOT_CTX_FLOOR
+                                        _floor_t = min(_floor_t, _ctx_before_fit or _floor_t)
                                         if (
                                             self._supports_reasoning
                                             and not explicit_ctx
@@ -60530,7 +60570,11 @@ class LlamaCppBackend:
                                             ):
                                                 # Priced again at the slots the floor leaves (default slots drop to keep it).
                                                 _floor_s = (
-                                                    _reasoning_floor_slots(n_parallel, _floor_t)
+                                                    _reasoning_floor_slots(
+                                                        n_parallel,
+                                                        _floor_t,
+                                                        max(_REASONING_SLOT_CTX_FLOOR, _muse_ctx),
+                                                    )
                                                     if _slots_from_default
                                                     and _extra_args_n_parallel(extra_args, env = {})
                                                     is None
@@ -60564,6 +60608,7 @@ class LlamaCppBackend:
                                                         max(0.0, _floor_need_mib) / 1024,
                                                     )
                                                 effective_ctx = _floor_t
+                                                _spill_ctx_raised = _floor_t == _muse_ctx
                                                 max_available_ctx = max(
                                                     max_available_ctx or 0, _floor_t
                                                 )
@@ -64036,9 +64081,14 @@ class LlamaCppBackend:
                     if (
                         _reasoning_slot_floor
                         and effective_ctx > 0
-                        and effective_ctx // n_parallel < _REASONING_SLOT_CTX_FLOOR
+                        and effective_ctx // n_parallel
+                        < (_MUSE_SPILL_CTX if _spill_ctx_raised else _REASONING_SLOT_CTX_FLOOR)
                     ):
-                        _floor_slots = _reasoning_floor_slots(n_parallel, effective_ctx)
+                        _floor_slots = _reasoning_floor_slots(
+                            n_parallel,
+                            effective_ctx,
+                            _MUSE_SPILL_CTX if _spill_ctx_raised else _REASONING_SLOT_CTX_FLOOR,
+                        )
                         _floor_slots_ctx_before = _floor_slots_ctx_before or effective_ctx
                         if self._moe_spill_batch_restore is not None:
                             _pre_raise = _floor_slot_batch(_floor_slots, _pre_raise)
@@ -68400,6 +68450,13 @@ class LlamaCppBackend:
                             "VRAM in use outside llama.cpp.",
                             _extra_mib,
                         )
+                if _spill_ctx_raised and _placed_by_fitter and effective_ctx == _MUSE_SPILL_CTX:
+                    _fit_target_delta_mib -= _MUSE_SPILL_CTX_ROOM_MIB
+                    if _fit_target_delta_by_idx:
+                        _fit_target_delta_by_idx = {
+                            _idx: _delta - _MUSE_SPILL_CTX_ROOM_MIB
+                            for _idx, _delta in _fit_target_delta_by_idx.items()
+                        }
                 _unified_fit_floor_mib = 0.0
                 if use_fit and gpus and not _caller_owns_budget and not _metal_fit_target_floor_mib:
                     _rocm_apu_ids: set = set()
