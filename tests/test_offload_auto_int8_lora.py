@@ -42,6 +42,19 @@ def moved(monkeypatch):
     return moved
 
 
+@pytest.fixture(autouse = True)
+def made(monkeypatch):
+    """The codes that were made again: (weight, whether the 16-bit weight went to RAM after it)."""
+    made = []
+
+    def attach(module, offload = None):
+        made.append((module, offload))
+        module.__dict__["_unsloth_fp8_lora"] = _Layer().linear.__dict__["_unsloth_fp8_lora"]
+
+    monkeypatch.setattr(int8_lora, "attach_int8_lora_base", attach)
+    return made
+
+
 def _on_gpu(layer):
     weight = layer.linear.weight
     return "_unsloth_fp8_lora" not in layer.linear.__dict__ or weight.stride() == (0, 0)
@@ -94,16 +107,65 @@ def test_other_layers_are_planned_as_before():
     assert found == _Swap().more_layers(model.layers, 2 * WEIGHT, {GPU: 0}) and found[0] == [4, 5]
 
 
-def test_the_codes_go_and_the_swap_takes_the_weights_from_ram(moved):
+def test_the_codes_go_and_the_swap_takes_the_weights_from_ram(moved, made):
     model = _model()
     weights = [m.linear.weight.clone() for m in model.layers]
     with offload.without_codes(model, model.layers, [4, 5], GPU):
         for i, layer in enumerate(model.layers):
             assert ("_unsloth_fp8_lora" in layer.linear.__dict__) == (i < 4)
             assert torch.equal(layer.linear.weight, weights[i])
-    assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(m.linear for m in model.layers[:4])
-    # Nothing took them here, so they go back to the GPU.
+    # Nothing took them here, so they go back to the GPU and get codes again.
     assert moved == [(model.layers[i].linear.weight, GPU) for i in (4, 5)]
+    assert made == [(model.layers[i].linear, True) for i in (4, 5)]
+    assert model.__dict__["_unsloth_fp8_lora_bases"] == tuple(m.linear for m in model.layers)
+
+
+def test_a_layer_that_the_swap_took_gets_no_codes(moved, made):
+    model = _model()
+    with offload.without_codes(model, model.layers, [5], GPU):
+        model.layers[5].linear.weight.data = torch.empty(0, dtype = torch.bfloat16)
+    assert made == [] and len(model.__dict__["_unsloth_fp8_lora_bases"]) == 5
+
+
+def test_layers_that_return_get_their_codes_one_by_one(made):
+    from unsloth.models import _merged_accumulation as merge
+
+    model, log = _model(), []
+
+    class Swap:
+        refuses = ()
+
+        def shrink(self, layers, less):
+            # The layer before this one trains on codes again.
+            log.append((less, len(made)))
+            return [] if less[0] in self.refuses else less
+
+    codes = offload.codes_in(model.layers, [3, 4, 5])
+    with offload.without_codes(model, model.layers, [3, 4, 5], GPU):
+        for i in (3, 4, 5):
+            model.layers[i].linear.weight.data = torch.empty(0, dtype = torch.bfloat16)
+    moved = dict(layers = [3, 4, 5], codes = codes)
+    assert merge._shrink(model, Swap(), model.layers, moved) == [3, 4, 5] == moved["layers"]
+    assert log == [([3], 0), ([4], 1), ([5], 2)]
+    assert [m for m, _ in made] == [model.layers[i].linear for i in (3, 4, 5)]
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 6
+
+    swap, moved = Swap(), dict(layers = [3, 4, 5], codes = codes)
+    swap.refuses = (4,)
+    assert merge._shrink(model, swap, model.layers, moved) is False and moved["layers"] == [4, 5]
+
+
+def test_without_the_memory_for_codes_a_layer_trains_in_16_bit(made, monkeypatch):
+    model = _model()
+    codes = offload.codes_in(model.layers, [5])
+    with offload.without_codes(model, model.layers, [5], GPU):
+        model.layers[5].linear.weight.data = torch.empty(0, dtype = torch.bfloat16)
+
+    def full(module, offload = None):
+        raise torch.OutOfMemoryError("CUDA out of memory")
+
+    offload.codes_again(model, [(i, m, full, o) for i, m, _, o in codes])
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 5
 
 
 def test_an_error_puts_the_weights_back(moved):
@@ -112,7 +174,7 @@ def test_an_error_puts_the_weights_back(moved):
         with offload.without_codes(model, model.layers, [5], GPU):
             raise RuntimeError("no RAM")
     assert moved == [(model.layers[5].linear.weight, GPU)]
-    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 5
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 6
 
 
 def test_a_layer_of_another_gpu_goes_through_its_own(moved, monkeypatch):

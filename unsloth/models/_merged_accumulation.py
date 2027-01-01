@@ -452,7 +452,7 @@ def _short(free, need):
 
 def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
     from . import _utils as u
-    from ._int8_lora_offload import more_layers, without_codes
+    from ._int8_lora_offload import codes_in, more_layers, without_codes
 
     if (
         getattr(model, "_unsloth_offload_layers_auto", None) is None
@@ -481,7 +481,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     if best is None:
         return False
     larger, picks, more, pool = best
-    int8 = _int8_bases(layers, picks)
+    int8, codes = _int8_bases(layers, picks), codes_in(layers, picks)
     try:
         if hasattr(swapper, "unlift"):
             swapper.unlift()
@@ -502,6 +502,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
         free = min(free.values()) + _optimizer_bytes(trainer),
         kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
         int8 = int8,
+        codes = codes,
         held = held,
         more = more,
         pool = pool,
@@ -567,6 +568,26 @@ def _as_free_as_before(trainer, state, moved):
     return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
 
 
+def _shrink(model, swapper, layers, moved):
+    codes = moved.get("codes")
+    if not codes:
+        return swapper.shrink(layers, moved["layers"])
+    from ._int8_lora_offload import codes_again
+
+    # One by one: the GPU has room for their codes, not for all of their 16-bit weights.
+    back = []
+    for i in list(moved["layers"]):
+        if not swapper.shrink(layers, [i]):
+            break
+        codes_again(model, [c for c in codes if c[0] == i])
+        moved["layers"].remove(i)
+        back.append(i)
+    if moved["layers"]:
+        return False
+    moved["layers"] = back
+    return back
+
+
 def _out_of_the_swap_again(trainer, state, moved):
     """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
     swapper, layers = state["swapper"], state["layers"]
@@ -582,7 +603,7 @@ def _out_of_the_swap_again(trainer, state, moved):
         _empty_cache()
         if not _as_free_as_before(trainer, state, moved):
             return False
-        if not swapper.shrink(layers, moved["layers"]):
+        if not _shrink(trainer.model, swapper, layers, moved):
             return False
     except Exception as error:
         _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")

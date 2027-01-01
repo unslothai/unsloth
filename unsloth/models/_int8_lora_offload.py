@@ -69,6 +69,60 @@ def more_layers(swapper, layers, wanted, free):
     return picks, {device: left - excess for device, left in room.items()}
 
 
+def _owner(model):
+    get = getattr(model, "get_base_model", None)
+    return get() if getattr(model, "peft_config", None) and callable(get) else model
+
+
+def codes_in(layers, picks):
+    """The bases in these layers that train on codes on the GPU, each with what it takes to make them again."""
+    from ..kernels import fp8_lora, int8_lora
+
+    found = []
+    for i in picks:
+        for module in layers[i].modules():
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is None or getattr(type(state), "_unsloth_int8_streamed", False):
+                continue
+            if getattr(type(state), "_unsloth_int8_nf4", False):
+                attach = int8_lora.attach_int8_nf4_base
+            elif isinstance(state, int8_lora.Int8LoRABaseState):
+                attach = int8_lora.attach_int8_lora_base
+            else:
+                attach = fp8_lora.attach_fp8_lora_base
+            found.append((i, module, attach, state.offloaded))
+    return found
+
+
+def codes_again(model, codes):
+    """For layers that are on the GPU after all. Without the memory for it they train in 16 bit."""
+    from ..kernels.fp8_lora import detach_fp8_lora_base
+    from ..out_of_memory import out_of_memory_errors
+    from .float8_training import _frozen_base_lora_forward
+
+    owner = _owner(model)
+    try:
+        for _, module, attach, offloaded in codes:
+            state = module.__dict__.get("_unsloth_fp8_lora")
+            if state is not None:
+                if not getattr(type(state), "_unsloth_int8_streamed", False):
+                    continue
+                detach_fp8_lora_base(module)  # codes made on each arrival from RAM
+            attach(module, offload = offloaded)
+            fused = _frozen_base_lora_forward()
+            if fused is not None:
+                module.__dict__["_unsloth_fused_lora_forward"] = fused
+    except out_of_memory_errors():
+        pass
+    finally:
+        bases = owner.__dict__.get("_unsloth_fp8_lora_bases") or ()
+        known = {id(m) for m in bases}
+        owner.__dict__["_unsloth_fp8_lora_bases"] = (
+            *bases,
+            *(m for _, m, *_ in codes if "_unsloth_fp8_lora" in m.__dict__ and id(m) not in known),
+        )
+
+
 @contextlib.contextmanager
 def without_codes(
     model,
@@ -76,9 +130,8 @@ def without_codes(
     picks,
     home = None,
 ):
-    """Layers that go to RAM train in 16 bit, so their codes go first. One that stays after all gets its weights back."""
-    get = getattr(model, "get_base_model", None)
-    owner = get() if getattr(model, "peft_config", None) and callable(get) else model
+    """Layers that go to RAM train in 16 bit, so their codes go first. One that stays after all gets them back."""
+    owner = _owner(model)
     bases = owner.__dict__.get("_unsloth_fp8_lora_bases") or ()
     inside = {id(module) for i in picks for module in layers[i].modules()} if bases else ()
     moving = [m for m in bases if id(m) in inside and "_unsloth_fp8_lora" in m.__dict__]
@@ -89,7 +142,7 @@ def without_codes(
 
     if home is None:
         home = torch.device("cuda", torch.cuda.current_device())
-    in_ram = []
+    in_ram, codes = [], [c for c in codes_in(layers, picks) if any(c[1] is m for m in moving)]
     try:
         for module in moving:
             state = module.__dict__["_unsloth_fp8_lora"]
@@ -109,3 +162,4 @@ def without_codes(
             # The swap leaves an empty tensor on the GPU in place of a weight it took.
             if module.weight.device != device:
                 _move(module.weight, device)
+        codes_again(model, [c for c in codes if c[1].weight.numel()])
