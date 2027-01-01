@@ -33,6 +33,65 @@ def _apply_user_rope_scaling(config, rope_scaling):
     return dict(applied)
 
 
+def _apply_automatic_rope_scaling(
+    config, max_seq_length, model_name, fast_inference, gguf_hub_kwargs
+):
+    """FastLlamaModel's extension past the checkpoint's window, for the loads FastLanguageModel hands to FastModel."""
+    from ..import_fixes import assign_rope_scaling
+    from ._rope_scaling import _rope_scaling_as_dict, load_rope_overrides
+
+    existing = _rope_scaling_as_dict(
+        getattr(config, "rope_parameters", None) or getattr(config, "rope_scaling", None) or {}
+    )
+    if (existing.get("rope_type") or existing.get("type")) not in (
+        None,
+        "default",
+        "linear",
+        "llama3",
+    ):
+        # A checkpoint's own YaRN (or other) scaling already sets its reach; linear would replace it.
+        return
+    window = getattr(config, "max_position_embeddings", None)
+    native_type = None
+    if (
+        gguf_hub_kwargs.get("gguf_file")
+        and isinstance(window, int)
+        and isinstance(max_seq_length, int)
+        and max_seq_length > window
+    ):
+        # A Llama 3 GGUF keeps its scaling in rope_freqs.weight, which the config never saw.
+        from .gguf_packed import gguf_native_rope_type
+        hub_kwargs = dict(gguf_hub_kwargs)
+        native_type = gguf_native_rope_type(
+            config, model_name, hub_kwargs.pop("gguf_file"), **hub_kwargs
+        )
+    overrides = load_rope_overrides(config, None, max_seq_length, native_type)
+    if "max_position_embeddings" not in overrides:
+        return
+    if fast_inference:
+        raise NotImplementedError(
+            "Unsloth: Fast inference does not yet work with automatic RoPE Scaling.\n"
+            f"{model_name} supports {window} tokens; pass `rope_scaling` "
+            f"explicitly (for example YaRN) to use max_seq_length = {max_seq_length}."
+        )
+    scaling = overrides.get("rope_scaling")
+    if scaling is None:
+        # load_rope_overrides adds no scaling only when the checkpoint keeps native llama3.
+        logger.warning_once(
+            f"Unsloth: extending {model_name} to {max_seq_length} using its native "
+            "llama3 RoPE scaling."
+        )
+    else:
+        logger.warning_once(
+            f"Unsloth: {model_name} can only handle sequence lengths of at most "
+            f"{window}.\nBut with kaiokendev's RoPE scaling of "
+            f"{round(max_seq_length / window, 3)}, it can be magically be extended to "
+            f"{max_seq_length}!"
+        )
+        assign_rope_scaling(config, scaling)
+    config.max_position_embeddings = max_seq_length
+
+
 def _vllm_rope_scaling(
     rope_scaling,
     load_vllm_takes_it,
@@ -6443,6 +6502,21 @@ class FastBaseModel:
             # vLLM gets what the model got (theta, original window, layout keys filled in).
             user_rope_scaling = (
                 _apply_user_rope_scaling(model_config, user_rope_scaling) or user_rope_scaling
+            )
+        else:
+            _apply_automatic_rope_scaling(
+                model_config,
+                max_seq_length,
+                model_name,
+                fast_inference = bool(fast_inference and is_vLLM_available()),
+                gguf_hub_kwargs = dict(
+                    gguf_file = kwargs.get("gguf_file"),
+                    subfolder = kwargs.get("subfolder"),
+                    revision = _revision,
+                    token = token,
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only or None,
+                ),
             )
 
         # sm80 / sm86: an experts-only block-FP8 checkpoint keeps its experts FP8 (fused W8A16 software decode).
