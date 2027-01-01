@@ -6182,6 +6182,7 @@ class ChatPrefsPayload(BaseModel):
     richTextPaste: Optional[bool] = None
     temporaryChatByDefault: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
+    titlePrompt: Optional[str] = None
     followUpQuestions: Optional[bool] = None
 
 
