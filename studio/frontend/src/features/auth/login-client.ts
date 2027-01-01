@@ -16,7 +16,7 @@ export type AuthStatusResponse = {
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;
-  /** Really "no other account exists": the owner has Full access either way. */
+  /** Really "no other account exists". */
   full_access?: boolean;
 };
 export type TokenResponse = {
