@@ -78,6 +78,7 @@ def handoff(backend, previous, messages, fitted, tools, budget, count, cancel, u
             "stream": True,
             "stream_options": {"include_usage": True},
             "chat_template_kwargs": backend._request_reasoning_kwargs(False, None, None) or {},
+            **{key: previous[key] for key in ("lora",) if key in previous},
         }
         rendered = []
         for body in (previous, request):

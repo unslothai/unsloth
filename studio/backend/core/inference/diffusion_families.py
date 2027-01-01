@@ -2188,6 +2188,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
+    ("sd_xl_base", 25, 7.0),
     # Must precede the base repo key.
     (ANIMA_TURBO_KEY, 10, 1.0),
     # Keyed by base repo: a bare "anima" would match Animagine XL (SDXL) files.
@@ -2205,7 +2206,7 @@ _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
-_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "stable-diffusion-xl", "hidream")
+_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "sd_xl", "stable-diffusion-xl", "hidream")
 
 
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
@@ -2366,6 +2367,19 @@ def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
     return fast_name_steps("image", names, _names_model)
 
 
+def fast_build_steps(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> Optional[int]:
+    row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
+        *identifiers, family = family
+    )
+    if row is not None and fast_guidance(row) is None:
+        return None
+    return _fast_steps(identifiers)
+
+
 def named_generation_params(
     *identifiers: Optional[str], family: Optional[str] = None
 ) -> Optional[tuple[int, float]]:
@@ -2456,6 +2470,10 @@ def family_prequant_repo(
             return None
         base = named.lower()
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+
+        if keeps_own_weights(base_repo, named or getattr(fam, "base_repo", None)):
+            return None
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
@@ -2569,10 +2587,15 @@ _CALLER_SUPPLIED_COMPONENTS = {"HiDreamImagePipeline": frozenset({"text_encoder_
 _UNLOADED_COMPONENTS = {
     "Cosmos3OmniPipeline": COSMOS3_UNUSED_COMPONENTS,
     "Cosmos3OmniDiffusersPipeline": COSMOS3_UNUSED_COMPONENTS,
+    # LTX-2 has no use for it; LTX-2.5 loads it apart from the pipeline.
+    "LTX2Pipeline": frozenset({"latent_upsampler"}),
 }
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (
