@@ -162,6 +162,7 @@ class _Flux3Call:
         from types import SimpleNamespace
         self.calls.append(
             dict(
+                prompt = prompt,
                 size = (width, height),
                 steps = num_inference_steps,
                 strength = strength,
@@ -217,6 +218,9 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
     assert out["workflow"] == workflow
     call = flux3_backend._state.pipe.calls[-1]
     assert {k: call[k] for k in sent} == sent
+    # The task of Extend stays inside the pipeline: nothing that is saved or restored holds it.
+    assert call["prompt"] in ("a cup", ["a cup"])
+    assert redraw_mod.EXTEND_TASK not in repr({k: v for k, v in out.items() if k != "images"})
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
