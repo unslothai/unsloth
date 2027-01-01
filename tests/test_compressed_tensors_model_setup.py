@@ -545,12 +545,13 @@ def test_the_config_to_save_needs_no_second_look_at_the_file(tmp_path, monkeypat
     monkeypatch.setattr(import_fixes, "_ct_layers_in_file", lambda *a: reads.append(a) or read(*a))
     root = _tree(name, "model.layers.1.mlp.up_proj")
     fp8 = dict(_FP8_GROUP, targets = [r"re:.*layers\.0\..*"])
-    config = _setup_config({"group_0": fp8, "group_1": _NVFP4_GROUP})
+    nvfp4 = dict(_NVFP4_GROUP, targets = [r"re:.*\.mlp\..*"])
+    config = _setup_config({"group_0": fp8, "group_1": nvfp4})
     files = [str(tmp_path / "x.safetensors")]
     assert import_fixes._ct_config_for_unsloth(root, config, files, config) is not config
     assert len(reads) == 1
-    nvfp4 = config.config_groups["group_1"].targets
-    found = [is_match(n, m, nvfp4) for n, m in root.named_modules() if n.endswith("up_proj")]
+    targets = config.config_groups["group_1"].targets
+    found = [is_match(n, m, targets) for n, m in root.named_modules() if n.endswith("up_proj")]
     assert found == [False, True]
     assert import_fixes._ct_config_for_unsloth(root, config, files) is config and len(reads) == 1
 
