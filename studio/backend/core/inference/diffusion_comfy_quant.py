@@ -13,7 +13,12 @@ from typing import Any, Optional
 
 from .diffusion_comfy_block import BLOCK_SIZES, MXFP8, NVFP4, tiled_scale_numel
 from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabled, prewarm_triton
-from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
+from .diffusion_grouped_int8 import (
+    GROUPED_BITS,
+    grouped_conf,
+    grouped_layer_problem,
+    plain_int4_group,
+)
 from .diffusion_init_buffers import is_fp32_init_table
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_checkpoint_disabled_message
@@ -77,7 +82,6 @@ class ComfyQuantLayer:
     format: str
     convrot: bool = False
     group: int = 0
-    # .weight holds packed int4 (K / 2 columns), unpacked on load.
     packed_int4: bool = False
     # Grouped packed codes, decoded to int8 ConvRot unless kept packed.
     packed_bits: int = 0
@@ -414,6 +418,8 @@ def scan_comfy_quant(
                     True,
                     _w4a4_group(raw),
                     packed_int4 = True,
+                    packed_bits = 4,
+                    group_size = plain_int4_group(2 * int(weight["shape"][1])),
                     full_precision_mm = _full_precision_mm(raw),
                 )
             continue
@@ -651,8 +657,12 @@ def comfy_resident_mib(
             )
         )
     packed = {name + ".weight" for name, layer in scan.layers.items() if layer.format == NVFP4}
-    # Packed int4 is half the int8 the loader unpacks it to, kept or dequantized.
-    packed_int4 = {name + ".weight" for name, layer in scan.layers.items() if layer.packed_int4}
+    # Plain int4 has no step tensors in the file; a packed load makes them.
+    made_steps = {
+        name + ".weight": 2 / layer.group_size
+        for name, layer in scan.layers.items()
+        if layer.packed_int4
+    }
     grouped = {
         name + ".weight": 8 / layer.packed_bits
         for name, layer in scan.layers.items()
@@ -670,16 +680,18 @@ def comfy_resident_mib(
         stored = numel * _DTYPE_BYTES.get(dtype, 2)
         if key in grouped:
             if kept[key]:
-                total += stored if grouped_packed else int(stored * grouped[key])
+                total += (
+                    stored + int(stored * made_steps.get(key, 0))
+                    if grouped_packed
+                    else int(stored * grouped[key])
+                )
             else:
                 total += int(numel * grouped[key]) * _bytes(key, shape)
         elif key in kept:
             if kept[key]:
-                total += stored * (2 if key in packed_int4 else 1)
+                total += stored
             else:
-                total += (
-                    numel * _bytes(key, shape) * (2 if key in packed or key in packed_int4 else 1)
-                )
+                total += numel * _bytes(key, shape) * (2 if key in packed else 1)
         elif key.endswith(COMFY_QUANT_SUFFIX) or any(key.endswith(s) for s in _SCALE_SUFFIXES):
             total += stored
         elif dtype.startswith(("F", "BF")):
@@ -1486,7 +1498,17 @@ def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tu
 
     codes = state.pop(layer.name + ".weight")
     packed_parts = None
-    if layer.packed_bits:
+    if layer.packed_int4:
+        scale = state.pop(layer.name + ".weight_scale")
+        if grouped_packed:
+            from .diffusion_grouped_int8 import plain_int4_parts
+            packed_parts = plain_int4_parts(codes)
+            codes = torch.empty(
+                (int(codes.shape[0]), int(codes.shape[1]) * 2), dtype = torch.int8, device = "meta"
+            )
+        else:
+            codes = unpack_int4_rows(codes)
+    elif layer.packed_bits:
         from .diffusion_grouped_int8 import decode_int8_torch
 
         s_rel = state.pop(layer.name + ".weight_s_rel")
@@ -1511,8 +1533,6 @@ def _take_layer(state: dict, layer: ComfyQuantLayer, grouped_packed: bool) -> tu
         scale = torch.ones(1, dtype = torch.float32, device = codes.device)
     else:
         scale = state.pop(layer.name + ".weight_scale")
-    if layer.packed_int4:
-        codes = unpack_int4_rows(codes)
     input_scale = state.pop(layer.name + ".input_scale", None)
     extra = None
     if layer.format in BLOCK_SIZES:
@@ -1575,7 +1595,7 @@ def widen_component(
 
 
 def _widened_per_stored(layer: ComfyQuantLayer) -> float:
-    if layer.format == NVFP4 or layer.packed_int4:
+    if layer.format == NVFP4:
         return 2
     return 8 / layer.packed_bits if layer.packed_bits else 1
 
@@ -2439,11 +2459,7 @@ def load_comfy_quant_transformer(
                 if int8_backend is not None
                 else "dequantized",
                 "formats": sorted(
-                    {
-                        l.packed_format
-                        for l in scan.layers.values()
-                        if l.packed_bits and l.packed_format
-                    }
+                    {l.packed_format or CONVROT_W4A4 for l in scan.layers.values() if l.packed_bits}
                 ),
                 "layers": len(grouped_keep)
                 if grouped_keep
