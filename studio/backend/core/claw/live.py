@@ -39,6 +39,7 @@ class RunMirror:
         self._pending: list[tuple] = []
         self._closed = False
         self._task: Optional[asyncio.Task] = None
+        self._writing: Optional[asyncio.Task] = None
         self._cards: list[list] = []
         self._open_cards: dict[str, list] = {}
         self._seq_for: dict[int, tuple[list, int]] = {}
@@ -123,6 +124,11 @@ class RunMirror:
         if not self._pending:
             return
         batch, self._pending = self._pending, []
+        # Its own task: when the keepalive is cancelled, the thread writes on, and the run must not end before.
+        self._writing = asyncio.create_task(self._write(batch), name = f"claw-flush-{self.run_id}")
+        await asyncio.shield(self._writing)
+
+    async def _write(self, batch: list[tuple]) -> None:
         try:
             seqs = await asyncio.to_thread(runs_db.append_events, self.run_id, self._token, batch)
         except Exception:
@@ -160,6 +166,8 @@ class RunMirror:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions = True)
             self._task = None
+        if self._writing is not None:
+            await self._writing
         await self._flush()
 
     async def settle(

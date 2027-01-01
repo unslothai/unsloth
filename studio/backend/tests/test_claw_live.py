@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -162,3 +164,32 @@ async def test_deliveries_fold_into_the_next_owner_message(claw):
         last.index("second question"),
     ]
     assert places[0] == 0 and places == sorted(places)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_ends_during_a_write_keeps_what_is_written(claw, monkeypatch):
+    service, script, fake = claw
+    append, writing = runs_db.append_events, threading.Event()
+
+    def slow(run_id, token, batch):
+        if any(event[0] == "chunk" for event in batch):
+            writing.set()
+            time.sleep(0.5)
+        return append(run_id, token, batch)
+
+    async def turn(app, **kwargs):
+        frame = {"tool_name": "terminal", "tool_call_id": "call_0"}
+        kwargs["on_event"]({"type": "tool_start", **frame, "arguments": {"command": "ls"}})
+        kwargs["on_event"]({"type": "tool_end", **frame, "result": "a.txt"})
+        assert await _until(writing.is_set)
+        return await script(app, **kwargs)
+
+    monkeypatch.setattr(runs_db, "append_events", slow)
+    monkeypatch.setattr(engine, "run_turn", turn)
+    fake.inject_text("list it")
+    assert await _until(lambda: service.lane.mirror is not None)
+    run_id = service.lane.mirror.run_id
+    assert await _until(lambda: runs_db.get_run(run_id)["status"] == "completed")
+    await asyncio.sleep(0.6)
+    kinds = [event["type"] for event in runs_db.list_events(run_id)]
+    assert kinds.count("chunk") == 2 and kinds[-1] == "run.completed"
