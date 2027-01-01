@@ -1,24 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
+import importlib
 import os
 import sys
-from pathlib import Path
 
 import pytest
 import torch
 from real_accelerator import has_real_cuda
 
-_ROOT = Path(__file__).resolve().parents[1]
-
 
 def _load(name):
-    path = _ROOT / "unsloth" / "models" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_unsloth_{name}_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """In a worker process, from the package as in a real run: its functions import their neighbours."""
+    os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
+    return importlib.import_module(f"unsloth.models.{name}")
 
 
 fsdp_mod = pytest.importorskip("torch.distributed.fsdp")
