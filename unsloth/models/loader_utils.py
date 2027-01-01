@@ -6378,7 +6378,7 @@ def _remove_same_device_compressed_tensors_offload(model):
             continue
         onload = getattr(cache, "onload_device", None)
         offload = getattr(cache, "offload_device", None)
-        if onload is not None:
+        if onload is not None and not hasattr(module, "multi_gpu_cos_cached"):
             onload_devices.add(torch.device(onload))
         if onload is None or offload is None or str(offload) == "disk":
             continue
@@ -6388,7 +6388,8 @@ def _remove_same_device_compressed_tensors_offload(model):
     split = len(onload_devices) > 1
     for module in same_device:
         remove_module_offload(module)
-        if split:
+        # Unsloth's rotary classes answer on the device of their input, from constants they keep on the CPU.
+        if split and not hasattr(module, "multi_gpu_cos_cached"):
             # The original mover disables autograd and compares data pointers.
             module.forward = _compressed_tensors_input_forward(
                 module.forward.__func__, module

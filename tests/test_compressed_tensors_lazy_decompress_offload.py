@@ -385,3 +385,25 @@ def test_split_layers_without_checkpointing_all_run_the_compiled_block():
     Layer.forward = _checkpointing(compiled)
     assert torch.equal(model(x), expected)
     assert blocks == list(model)
+
+
+@pytest.mark.parametrize("cards", [1, 2])
+def test_unsloths_rotary_answers_on_the_device_of_its_input(cards, monkeypatch):
+    from unsloth.models import llama
+    from unsloth.models.llama import LlamaRotaryEmbedding
+    from unsloth.models.loader_utils import _remove_same_device_compressed_tensors_offload
+
+    monkeypatch.setattr(llama, "get_current_device", lambda: "cpu")
+    model = nn.ModuleList([nn.Linear(4, 4) for _ in range(cards)])
+    model.append(LlamaRotaryEmbedding(dim = 8, max_position_embeddings = 16, device = "cpu"))
+    for index, module in enumerate(model):
+        offload_module_lib.offload_module(module, torch.device("cpu"), torch.device("cpu"))
+        if index < cards:
+            for cache in (module._parameters, module._buffers):
+                cache.onload_device = cache.offload_device = torch.device("cuda", index)
+    assert _remove_same_device_compressed_tensors_offload(model) == cards + 1
+    # A wrapper would move the input to the CPU, where its constants are, and the answer with it.
+    assert model[-1].forward.__func__ is LlamaRotaryEmbedding.forward
+    # One card: nothing has to move inputs, so its layers keep their own forward.
+    plain = model[0].forward.__func__ is nn.Linear.forward
+    assert plain is (cards == 1)
