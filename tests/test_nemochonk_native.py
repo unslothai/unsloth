@@ -864,6 +864,34 @@ def test_fast_inference_is_refused_before_converting_while_vllm_lacks_the_model(
     assert len(converted) == 3
 
 
+@pytest.mark.parametrize("pin", [None, "v2"])
+def test_an_adapter_asks_about_the_revision_of_its_base(monkeypatch, pin):
+    """On the default branch the early refusal found no release, and the pinned one was converted first."""
+    from types import SimpleNamespace
+
+    from unsloth.models import loader as loaders
+    from unsloth.models.nemochonk import convert
+
+    monkeypatch.setattr(
+        convert,
+        "_released_folder",
+        lambda name, files, revision, **k: "here" if revision == pin else None,
+    )
+    monkeypatch.setattr(
+        loaders, "_adapter_base_config", lambda *a: pytest.fail("converted the release")
+    )
+    monkeypatch.setattr(loaders, "_refuse_network_share_adapter_base", lambda *a: None)
+    monkeypatch.setattr(loaders, "_adapter_fp8_source", lambda *a, **k: None)
+    adapter = SimpleNamespace(base_model_name_or_path = "someone/NemoChonk", revision = pin)
+    probe = lambda load, *a, **k: adapter if "Peft" in load.__qualname__ else 1 / 0
+    monkeypatch.setattr(loaders, "_memo_config_probe", probe)
+    _fake_vllm(monkeypatch, {"LlamaForCausalLM"})
+    with pytest.raises(NotImplementedError, match = "has no NemoChonk"):
+        loaders._probe_checkpoint_configs(
+            "an/adapter", None, None, None, False, {}, None, None, None, False, fast_inference = True
+        )
+
+
 @pytest.mark.parametrize("loader", ["FastLanguageModel", "FastModel"])
 def test_the_loaders_ask_vllm_only_when_it_will_be_used(checkpoint, tmp_path, monkeypatch, loader):
     import importlib.util

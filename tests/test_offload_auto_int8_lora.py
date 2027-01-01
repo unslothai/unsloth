@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import contextlib
+
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 pytest.importorskip("unsloth_zoo")
 pytest.importorskip("unsloth")
@@ -260,3 +263,141 @@ def test_a_layer_with_its_weights_in_ram_lives_on_the_gpu_of_its_codes():
     assert U._layer_devices([layer]) == {GPU}
     layer.linear.__dict__["_unsloth_fp8_lora"].offloaded = False
     assert U._layer_devices([layer]) == set()
+
+
+def _full_card(monkeypatch, tries):
+    """The card has no room for a 16-bit weight, `tries` times per layer."""
+    left = {}
+
+    def move(weight, device):
+        if left.setdefault(id(weight), tries):
+            left[id(weight)] -= 1
+            raise torch.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(offload, "_move", move)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+
+
+def test_a_full_card_gets_the_codes_straight_from_ram(made, monkeypatch):
+    """Else the weights stayed in host RAM without codes, and the next forward stopped."""
+    model, asked = _model(), []
+
+    def attach(
+        module,
+        offload = None,
+        device = None,
+    ):
+        asked.append((module, offload, device))
+        module.__dict__["_unsloth_fp8_lora"] = _Layer().linear.__dict__["_unsloth_fp8_lora"]
+
+    monkeypatch.setattr(int8_lora, "attach_int8_lora_base", attach)
+    _full_card(monkeypatch, tries = 9)
+    with pytest.raises(ValueError, match = "the swap failed"):
+        with offload.without_codes(model, model.layers, [4, 5], GPU):
+            raise ValueError("the swap failed")
+    assert asked == [(model.layers[i].linear, True, GPU) for i in (4, 5)]
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 6
+
+
+@pytest.mark.parametrize("tries", [1, 9])
+def test_a_layer_that_does_not_fit_is_tried_again_after_the_others(monkeypatch, tries):
+    model = _model()
+    last = model.layers[5].linear
+
+    def attach(
+        module,
+        offload = None,
+        device = None,
+    ):
+        if device is not None:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        module.__dict__["_unsloth_fp8_lora"] = _Layer().linear.__dict__["_unsloth_fp8_lora"]
+
+    monkeypatch.setattr(int8_lora, "attach_int8_lora_base", attach)
+    _full_card(monkeypatch, tries)
+    fails = contextlib.nullcontext() if tries == 1 else pytest.raises(offload.LayersLeftInRam)
+    with fails:
+        with offload.without_codes(model, model.layers, [4, 5], GPU):
+            pass
+    assert ("_unsloth_fp8_lora" in last.__dict__) == (tries == 1)
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_a_layer_that_returned_before_one_that_did_not_keeps_its_activations_again(made, raises):
+    from unsloth.models import _merged_accumulation as merge
+
+    model = _model()
+
+    class Swap:
+        def shrink(self, layers, less):
+            if less[0] == 4:
+                if raises:
+                    raise torch.OutOfMemoryError("CUDA out of memory")
+                return []
+            return less
+
+    moved = dict(layers = [3, 4, 5], codes = offload.codes_in(model.layers, [3, 4, 5]), kept = [3, 5])
+    with pytest.raises(torch.OutOfMemoryError) if raises else contextlib.nullcontext():
+        assert merge._shrink(model, Swap(), model.layers, moved) is False
+    assert moved["layers"] == [4, 5]
+    marked = [i for i in range(6) if "_unsloth_skip_checkpoint" in model.layers[i].__dict__]
+    assert marked == [3]
+
+
+class _Held:
+    def __init__(self, n, device):
+        self.n, self.device = n, torch.device(device)
+
+    def numel(self):
+        return self.n
+
+
+@pytest.mark.parametrize(
+    "was,left,error",
+    [
+        ((4, "cuda"), (0, "cuda"), offload.LayersLeftInRam),
+        ((4, "cuda"), (4, "cpu"), offload.LayersLeftInRam),
+        ((4, "cuda"), (4, "cuda"), ValueError),
+        ((4, "cpu"), (4, "cpu"), ValueError),
+        ((4, "cpu"), (4, "cuda"), ValueError),
+    ],
+)
+def test_a_failed_move_stops_if_a_weight_did_not_come_back(monkeypatch, was, left, error):
+    """Else training went on and stopped in the next forward with an empty weight."""
+    layers, held = _model().layers, _Held(*was)
+    monkeypatch.setattr(offload, "_tensors_of", lambda weight: [held])
+
+    class Swap:
+        indices = [0]
+
+        def extend(self, layers, picks):
+            held.__init__(*left)
+            raise ValueError("no host RAM")
+
+    with pytest.raises(error):
+        offload.grow_swap(Swap(), layers, [4, 5])
+
+
+@pytest.mark.parametrize("error", [offload.LayersLeftInRam, ValueError])
+def test_a_trainer_does_not_start_without_its_weights(monkeypatch, error):
+    def replan(trainer):
+        raise error("no room")
+
+    monkeypatch.setattr(U, "replan_auto_offload_for_trainer", replan)
+    stops = contextlib.nullcontext() if error is ValueError else pytest.raises(error)
+    with stops:
+        assert U._replan_auto_offload_safely(None) is None
+
+
+def test_codes_made_from_host_ram_are_the_same(monkeypatch):
+    monkeypatch.undo()
+    layers = [torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(2)]
+    layers[1].load_state_dict(layers[0].state_dict())
+    for layer in layers:
+        layer.weight.requires_grad_(False)
+    device = torch.device("cuda", 0) if has_real_cuda() else torch.device("cpu")
+    layers[0].to(device)
+    usual = int8_lora.attach_int8_lora_base(layers[0], offload = False)
+    direct = int8_lora.attach_int8_lora_base(layers[1], offload = True, device = device)
+    assert torch.equal(usual.wq, direct.wq) and torch.equal(usual.ws, direct.ws)
+    assert direct.offloaded and direct.device == device and layers[1].weight.device.type == "cpu"

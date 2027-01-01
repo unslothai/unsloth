@@ -2257,7 +2257,8 @@ def _probe_checkpoint_configs(
     if fast_inference and named:
         # Reading the base's config below converts its weights.
         from .nemochonk import raise_if_vllm_lacks_nemochonk
-        raise_if_vllm_lacks_nemochonk(base, token, None, cache_dir, local_files_only)
+        pinned = getattr(peft_config, "revision", None) or None
+        raise_if_vllm_lacks_nemochonk(base, token, pinned, cache_dir, local_files_only)
     if peft_config is not None and adapter_fp8_source is None:
         # PEFT's own field for the base; `revision` here names the adapter.
         pin = getattr(peft_config, "revision", None)

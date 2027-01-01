@@ -895,6 +895,13 @@ def _repo_image_lookup(dataset, column, first_image, dataset_name, revision, not
     return lookup
 
 
+def _number_text(value, as_label):
+    """The class name or the number; empty for NaN and for -1, which marks a missing class."""
+    if as_label and isinstance(value, int):
+        return as_label(value) if value >= 0 else ""
+    return cell_text(value)
+
+
 def convert_to_vlm_format(
     dataset,
     instruction = None,
@@ -996,10 +1003,10 @@ def convert_to_vlm_format(
         if isinstance(text_data, list) and len(text_data) > 0:
             import random
             text_data = random.Random(f"{seed}:{index}").choice(text_data)
-        if isinstance(text_data, int) and as_label and text_data >= 0:
-            text_data = as_label(text_data)
-        elif isinstance(text_data, (int, float)):
-            text_data = cell_text(text_data)
+        if isinstance(text_data, (int, float)):
+            text_data = _number_text(text_data, as_label)
+            if not text_data:
+                raise _RowProblem("The row has no text")
 
         if uses_dynamic and instruction_column:
             current_instruction = sample[instruction_column]
@@ -1679,9 +1686,10 @@ def convert_video_to_vlm_format(
             for c in clip_columns
             if row.get(c) is not None and not (isinstance(row[c], str) and not row[c].strip())
         ]
+        answer = _number_text(answer, as_label) if isinstance(answer, (int, float)) else answer
         if not clips or answer is None or not str(answer).strip():
             continue
-        answer = as_label(answer) if as_label and isinstance(answer, int) else str(answer)
+        answer = str(answer)
         question = row.get(question_column) if question_column else None
         if not isinstance(question, str) or not question.strip():
             question = default_instruction
