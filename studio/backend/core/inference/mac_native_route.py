@@ -19,6 +19,7 @@ from core.inference.diffusion_families import (
     named_variant_base,
     resolve_base_repo,
     sd_cpp_text_encoder_quant,
+    sd_cpp_text_encoders_for,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ _ENGINE_ENCODER_MIB = {
     "minimax-h3-image": (17374,),
     "moss-image": (9086,),
     "qwen-image": (4466,),
-    "qwen-image-2.1": (6015,),
+    # 4-bit, 8-bit, 16-bit file, each with the vision file.
+    "qwen-image-2.1": (6015, 9411, 16733),
     "qwen-image-edit": (5757,),
     "qwen-image-layered": (4466,),
     "z-image": (2382, 7678),
@@ -149,6 +151,9 @@ def _windows_encoder_mib(fam: DiffusionFamily, base: str) -> Optional[int]:
     if sizes is None:
         return None
     tag = sd_cpp_text_encoder_quant()
+    if fam.name == "qwen-image-2.1":
+        files = [name for _repo, name, _kind in sd_cpp_text_encoders_for(fam)]
+        return next(size for mark, size in zip(("Q4_K", "Q8_0", "BF16"), sizes) if mark in files[0])
     if tag in ("Q4_K_M", "BF16"):
         return sizes[0 if tag == "Q4_K_M" else -1]
     return sizes[:2][-1]
