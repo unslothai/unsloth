@@ -85,6 +85,11 @@ export const zhTW = {
     lensMagnify: "放大",
     lensShrink: "縮小",
   },
+  savedFile: {
+    copy: "已將副本儲存到 {folder}",
+    named: "已將 {name} 儲存到 {folder}",
+    many: "已將 {count} 個檔案儲存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 瀏覽器中開啟",
     openExternal: "在外部瀏覽器中開啟",
@@ -487,9 +492,15 @@ export const zhTW = {
     switchToNewTabsSettingDescription:
       "用 ⌘ 或 Ctrl 在新分頁中開啟連結時，直接顯示該分頁，而不是在背景開啟。",
     switchToNewTabsNative: "桌面版應用程式中的頁面一律會在前景開啟新分頁。",
-    blockAdsSetting: "封鎖廣告",
+    blockAdsSetting: "封鎖廣告和追蹤器",
     blockAdsSettingDescription:
-      "頁面會略過已知的廣告、彈出視窗和重新導向伺服器 (EasyList)。如果某個網站無法正常運作，請關閉此項。",
+      "內建瀏覽器中的頁面會略過已知的廣告、追蹤器和彈出視窗伺服器。如果某個網站無法正常運作，請關閉此項。",
+    blockHarmfulSetting: "封鎖有害網站",
+    blockHarmfulSettingDescription:
+      "內建瀏覽器中的頁面無法連線到已知的惡意軟體或假登入頁面伺服器。",
+    blockHarmfulOffTitle: "要關閉有害網站封鎖嗎？",
+    blockHarmfulOffDescription:
+      "內建瀏覽器中的頁面將可能從已知的惡意軟體或假登入頁面伺服器載入內容。",
     defaultZoomSetting: "預設縮放",
     defaultZoomSettingDescription:
       "頁面開啟時的顯示大小。重設頁面縮放後會回到這個值。",
@@ -2602,6 +2613,7 @@ export const zhTW = {
     },
     sandbox: {
       title: "安全性",
+      turnOff: "關閉",
       description: "Python 與終端機工具呼叫是否在此電腦的作業系統沙箱中執行。",
       docs: "說明文件",
       docsLabel: "開啟沙箱說明文件",
@@ -2704,6 +2716,23 @@ export const zhTW = {
       trustedFoldersAdd: "新增資料夾",
       trustedFoldersChooseTitle: "選擇受信任的資料夾",
       trustedFoldersInvalidPathError: "無法新增路徑中包含換行符號或首尾空白的資料夾。",
+      modelChecks: {
+        title: "模型檢查",
+        gguf: {
+          label: "檢查 GGUF 聊天範本",
+          description: "在載入 GGUF 之前，尋找其聊天範本中隱藏的指令以及權重之後隱藏的檔案。",
+          offTitle: "要關閉 GGUF 檢查嗎？",
+          offDescription: "被標記的 GGUF 檔案將會直接載入而不發出警告。有害的聊天範本可能讓模型透過其工具執行指令。",
+        },
+        remoteCode: {
+          label: "檢查模型的自訂程式碼",
+          description: "在部分 safetensors 模型所需的 Python 程式碼（trust_remote_code）執行之前對其進行掃描。",
+          offTitle: "要關閉自訂程式碼檢查嗎？",
+          offDescription: "有害程式碼將不再被標記或封鎖，而它可以在這台電腦上做任何您能做的事。Unsloth 在執行模型的程式碼之前仍會詢問。",
+        },
+        loadError: "無法載入模型檢查設定。",
+        saveError: "無法儲存模型檢查設定。",
+      },
       network: {
         title: "網路",
         modeLabel: "模型可以連線的範圍",
@@ -2773,9 +2802,7 @@ export const zhTW = {
       downloadingAllLogs: "正在打包記錄檔...",
       exportMaskedNote:
         "匯出檔案中的憑證已遮蔽。非常大的記錄檔只會保留最近的行，部分記錄檔可能會被完全略過；詳情請參閱封存檔中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已儲存至 {path}",
       downloadedToBrowser: "已開始下載。",
-      showInFolder: "在資料夾中顯示",
       openLogsFolder: "開啟記錄檔資料夾",
       openLogsFolderFailed: "無法開啟記錄檔資料夾。",
       exportFailed: "無法下載記錄檔。",
@@ -7933,6 +7960,7 @@ export const zhTW = {
     flaggedIntro: "我們的自動掃描程式標記出下列問題：",
     filesIntro: "繼續後可能在您的電腦上執行的 Python 檔案：",
     nothingFlagged: "我們的自動掃描程式未標記任何可疑的檔案，但仍請再次確認。",
+    notChecked: "此程式碼未經檢查，因為自訂程式碼檢查已在「設定 > 安全性」中關閉。",
     unscannedTitle: "無法掃描模型檔案",
     unscannedBody: "{model} 包含 pickle 權重,這類檔案在載入時可能執行程式碼,而且沒有可用的惡意軟體掃描結果,因此無法載入。{note}",
     unscannedIntro: "無法掃描的檔案:",
