@@ -102,9 +102,13 @@ def _load_dataset(*args, **kwargs):
             raise
         from datasets.exceptions import DatasetGenerationError
 
-        if not isinstance(error, DatasetGenerationError):
+        if isinstance(error, DatasetGenerationError):
+            rebuilt, bad_line = tried or _try_rebuild(files, kwargs)
+        elif isinstance(error, ValueError):
+            # Newer datasets let the JSON parser's own error through.
+            rebuilt, bad_line = None, True
+        else:
             raise
-        rebuilt, bad_line = tried or _try_rebuild(files, kwargs)
         if rebuilt is None:
             from utils.datasets.json_rows import invalid_json_line
             if bad_line and (line := invalid_json_line(files)):

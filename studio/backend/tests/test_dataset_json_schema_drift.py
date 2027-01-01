@@ -423,8 +423,7 @@ def test_invalid_json_names_its_line(tmp_path, row, array):
     path = tmp_path / ("0" * 32 + "_chat" + (".json" if array else ".jsonl"))
     path.write_text("[" + ",\n".join(lines) + "]" if array else "\n".join(lines), encoding = "utf-8")
 
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(DatasetGenerationError) as caught:
         _load(str(path), tmp_path)
-    if "generating the dataset" in str(caught.value) or "Invalid JSON" in str(caught.value):
-        name = "chat.json" if array else "chat.jsonl"
-        assert str(caught.value) == f"Invalid JSON at {name}:3: Expecting ',' delimiter"
+    name = "chat.json" if array else "chat.jsonl"
+    assert str(caught.value) == f"Invalid JSON at {name}:3: Expecting ',' delimiter"

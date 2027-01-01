@@ -240,10 +240,9 @@ def test_a_broken_line_in_mixed_chats_is_named(tmp_path):
     path = tmp_path / "chat.jsonl"
     _write_jsonl(path, [row, row], tail = '{"messages": [{"role": "user" "content": "x"}]}\n')
 
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(ValueError) as caught:
         local._stream_file_preview_slice(path, 10)
-    if "changed from" in str(caught.value) or "Invalid JSON" in str(caught.value):
-        assert str(caught.value) == "Invalid JSON at chat.jsonl:3: Expecting ',' delimiter"
+    assert str(caught.value) == "Invalid JSON at chat.jsonl:3: Expecting ',' delimiter"
 
 
 @pytest.mark.parametrize("name", ["chat.jsonl", "chat.json"])

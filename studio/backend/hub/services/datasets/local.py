@@ -366,7 +366,7 @@ def _stream_file_preview_slice(
         preview = _text_as_parts_preview(path, preview_size)
         if preview is None:
             from utils.datasets.json_rows import invalid_json_line
-            if "changed from" in str(error) and (line := invalid_json_line([path])):
+            if line := invalid_json_line([path]):
                 raise ValueError(line) from error
             raise
         return preview, None
