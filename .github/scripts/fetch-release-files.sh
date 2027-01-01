@@ -2,9 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-# fetch-release-files.sh MINUTES FOLDER NAME... : download installers as soon as other jobs of this run have
-# signed and uploaded them. Their own checks may still run: publish-release waits for those.
-
 set -uo pipefail
 minutes=$1 folder=$2
 shift 2
@@ -65,7 +62,6 @@ for name in "$@"; do
     fi
     [ "$failures" -lt 20 ] || fail "GitHub's API failed $failures times"
 
-    # No build is done in the first minutes.
     if [ "$waited" -lt 8 ]; then sleep 60; else sleep 20; fi
   done
   echo "$(date -u +%H:%M:%S) $name is here"

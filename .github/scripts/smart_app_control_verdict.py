@@ -112,7 +112,7 @@ def collect(
             or (answered is not None and now - answered >= use)
             or now - start >= timeout
         ):
-            # Without a new answer about a file the earlier ones stand, a refusal included.
+            # Earlier answers stand for files with no new answer, refusals included.
             told = told_about(reports)
             for name, report in earlier.items():
                 rows = [row for row in report.get("verdict", []) if row["sha256"] not in told]
@@ -149,7 +149,6 @@ def cell(text) -> str:
 
 
 def not_checked(reports: dict, installers: dict[str, str]) -> list[str]:
-    """Installers no machine could tell about; each machine has only some of them."""
     told = told_about(reports)
     return sorted(name for sha256, name in installers.items() if sha256 not in told)
 

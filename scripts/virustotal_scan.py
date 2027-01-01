@@ -570,7 +570,6 @@ def submit_file(
 def submit_only(
     client: VirusTotalClient, paths: Sequence[Path], deadline: float, sent: SentFiles
 ) -> None:
-    """Starts the analyses; a file this fails for is sent again by the scan."""
     for path in paths:
         if sha256_of(path) in sent:
             continue

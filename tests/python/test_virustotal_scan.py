@@ -232,8 +232,6 @@ class TestHashLookupFirst:
 
 
 class TestFilesSentEarly:
-    """The release sends each installer as soon as it is signed and waits for all in a later call."""
-
     DONE = b'{"data":{"attributes":{"status":"completed","stats":{"undetected":70},"results":{}}}}'
 
     def _main(self, monkeypatch, routes, *args):
@@ -262,7 +260,6 @@ class TestFilesSentEarly:
         early = (folder, "--state", state, "--submit-only")
         code, calls = self._main(monkeypatch, self._routes(), *early)
         assert code == 0 and [call.split()[0] for call in calls] == ["GET", "GET", "POST"]
-        # The next installer arrives; the first one is not asked about again.
         assert self._main(monkeypatch, self._routes(), *early) == (0, [])
         code, calls = self._main(monkeypatch, self._routes(), folder, "--state", state)
         assert code == 0 and calls == ["GET /analyses/analysis-1"]

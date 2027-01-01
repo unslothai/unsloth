@@ -44,7 +44,6 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     names = [step.get("name") for step in gate["steps"]]
     send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
     assert "for name in windows-arm64 windows-x64 windows-universal; do" in send
-    # A file that does not come must stop the job, not leave it with nothing to check.
     assert send.startswith("set -euo pipefail") and "fetch-release-files.sh 110" in send
     assert re.search(r'fetch-release-files\.sh 110 "\$dir" "\$name"$', send, re.M)
     assert names.index("Send the signed Windows installers as they arrive") < names.index(
@@ -57,7 +56,6 @@ def test_virustotal_gets_at_most_two_requests_a_minute():
     send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
     for run in (send, _step(gate, "Check the installers")["run"]):
         assert int(re.search(r"--request-interval (\d+)", run)[1]) > 30
-    # The pause is only kept within one call.
     assert re.search(r"--submit-only .*\n +sleep 31\b", send)
 
 

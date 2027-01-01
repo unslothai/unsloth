@@ -142,7 +142,6 @@ def test_windows_installer_starts_with_the_matrix_and_gates_on_both_windows_legs
     }
     assert set(windows_legs.values()) == {"Build Windows (x64)", "Build Windows (ARM64)"}
     assert set(files) == set(windows_legs)
-    # Tested in test_release_desktop_parallel_checks.py: it stops when a job failed or never started.
     source = (WORKFLOW.parents[1] / "scripts" / "fetch-release-files.sh").read_text(
         encoding = "utf-8"
     )

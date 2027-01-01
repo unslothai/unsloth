@@ -40,7 +40,6 @@ def _load(path):
     ],
 )
 def test_every_windows_installer_is_started_before_anything_is_published(job, scan, launch):
-    """The other checks get the file before this one is done; publishing waits for the whole job."""
     jobs = _load(RELEASE)["jobs"]
     steps = jobs[job]["steps"]
     names = [step.get("name") for step in steps]

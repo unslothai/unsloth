@@ -60,7 +60,6 @@ def test_each_installer_has_a_spare_machine_and_three_use_the_app():
     assert [leg["machine"] for leg in legs] == list(range(1, len(legs) + 1))
     for name in SIGNED:
         assert sum(name in leg["installers"].split() for leg in legs) == 3, name
-    # The app used is the one of the ARM64 installer: these machines are ARM64.
     assert {leg["installers"] for leg in legs if leg["use"]} == {"windows-arm64"}
     fetch = _step(machines, "Fetch the signed Windows installers")["run"]
     assert fetch.endswith(' "$RUNNER_TEMP/windows-installers" ${{ matrix.installers }}')
@@ -79,7 +78,7 @@ def test_each_installer_has_a_spare_machine_and_three_use_the_app():
     second = _step(machines, "Hand the result of the real use over")
     assert names.index(first["name"]) < names.index(use["name"]) < names.index(second["name"])
     assert first["if"] == "always()"
-    # A report of a machine that never uses the app would count as one that is done with it.
+    # A machine that never uses the app would otherwise count as done with it.
     assert second["if"] == "always() && matrix.use"
     assert first["with"]["name"].startswith(sac.STARTS)
     assert second["with"]["name"].startswith(sac.USE)
@@ -411,7 +410,6 @@ def test_a_missing_download_fails(tmp_path, monkeypatch):
 
 
 def _part(names, **report):
-    """A machine that had only some of the installers."""
     hashes = [sha256 for sha256, name in _hashes().items() if name in names]
     data = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(_report(installers = hashes, **report))) as old:
@@ -467,7 +465,6 @@ def test_a_new_answer_about_one_installer_does_not_drop_an_earlier_refusal_of_an
     earlier = [(0, "sac-verdict-4", _part(OTHERS, refused = [INSTALLERS[2]]))]
     again = _six(others = ()) + [(300, "sac-verdict-4", _part(OTHERS, verdict = False))]
     assert _run(tmp_path, monkeypatch, earlier + again, *SIX, earlier = 1)[0] == 1
-    # Once a machine could tell about both, the new answer counts.
     assert _run(tmp_path, monkeypatch, earlier + _six(), *SIX, earlier = 1)[0] == 0
 
 
