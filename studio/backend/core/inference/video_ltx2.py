@@ -1753,11 +1753,11 @@ def load_ltx23_comfy_transformer(
 ) -> Any:
     from diffusers import LTX2VideoTransformer3DModel
 
-    from .diffusion_comfy_quant import load_comfy_quant_transformer
+    from .diffusion_comfy_quant import load_comfy_quant_transformer, scan_part
     return load_comfy_quant_transformer(
         LTX2VideoTransformer3DModel,
         str(checkpoint_path),
-        scan,
+        scan_part(scan, ltx23_is_dit_key),
         {
             "torch_dtype": torch_dtype,
             "config": base_repo,
@@ -2411,6 +2411,7 @@ def _assemble_ltx23_pipeline(
     transformer_override: Optional[Any] = None,
     device: Optional[Any] = None,
     text_encoder_device: Optional[Any] = None,
+    comfy_scan: Any = None,
     revision: Optional[str] = None,
 ) -> Any:
     """Bypasses from_pretrained, so local_files_only must be passed explicitly."""
@@ -2459,6 +2460,17 @@ def _assemble_ltx23_pipeline(
             install_exact_dequant()
             install_gguf_mmap()
         state = load_single_file_checkpoint(str(checkpoint_path))
+    if comfy_scan is not None:
+        # The DiT is the override; connectors run once per prompt, so they stay plain weights.
+        from .diffusion_comfy_quant import widen_component
+        widen_component(
+            state,
+            checkpoint_path,
+            comfy_scan,
+            lambda key: not ltx23_is_dit_key(key),
+            torch_dtype,
+            logger,
+        )
     groups = _split_checkpoint(state)
     del state
 
