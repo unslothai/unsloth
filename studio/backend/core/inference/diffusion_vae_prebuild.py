@@ -25,8 +25,8 @@ _MIN_FREE_BYTES = 6 * 1024**3
 _CHILD_TIMEOUT_S = 180.0
 # Card-wide VRAM a video prebuild child holds, with margin.
 _CHILD_BYTES = 3 * 1024**3
-# RAM plus page file (Windows) for the first picture and the child.
-_MIN_COMMIT_BYTES = _MIN_FREE_BYTES + _CHILD_BYTES
+# RAM plus page file on Windows: the largest child held 5 GB, and 1 GB to spare.
+_CHILD_COMMIT_BYTES = 6 * 1024**3
 # Live children -> (owner, device): an image unload must not cancel a video load's child, nor the reverse.
 _LIVE: dict = {}
 _LIVE_LOCK = threading.Lock()
@@ -405,7 +405,8 @@ def _spawn(
     # The shutdown sweep may already have run, so a child started now would outlive the server.
     if is_process_shutting_down():
         return False
-    if _commit_is_short(_MIN_COMMIT_BYTES):
+    picture = 0 if job.get("owner") == "download" else _MIN_FREE_BYTES
+    if _commit_is_short(_CHILD_COMMIT_BYTES + picture):
         if logger is not None:
             logger.info("diffusion.vae_prebuild: skipped (RAM plus page file are short)")
         return False

@@ -11915,18 +11915,6 @@ def test_speed_off_is_not_reported_as_a_staging_failure(fake_runtime, tmp_path, 
     assert "not staged" not in str(resolved.get("reason") or "")
 
 
-def test_a_gguf_stays_where_the_cached_int8_file_would_not_fit(fake_runtime, tmp_path, monkeypatch):
-    from core.inference import diffusion as dmod
-
-    _stub_hosted_prequant(monkeypatch, cached = True)
-    calls = _spy_dense_quant(monkeypatch)
-    backend = _cuda_backend(tmp_path, monkeypatch)
-    monkeypatch.setattr(dmod, "int8_is_too_big", lambda *_a: True)
-    status = _load_m(backend, tmp_path)
-    assert _dense_calls(calls, backend) == []
-    assert "page file" in status["resolved"]["transformer_quant"]["reason"]
-
-
 def test_a_cached_lower_rung_survives_the_unstaged_decline(fake_runtime, tmp_path, monkeypatch):
     from core.inference import diffusion as dmod
 

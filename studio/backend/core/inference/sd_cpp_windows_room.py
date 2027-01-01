@@ -7,15 +7,11 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional, Sequence
 
-# MiB at 1024x1024, measured on an RTX 5090 and a Radeon 8060S.
+# At 1024x1024 on an RTX 5090 and a Radeon 8060S.
 ENGINE_MIB = {"cuda": 2_360, "vulkan": 1_000}
 _PICTURE_MIB = 1_024
-_RESIDENT_PICTURE_MIB = 1_712
-# Studio's own CUDA context, which the engine was seen to fill too.
-STUDIO_ON_CARD_MIB = {"cuda": 448}
-# Equal starts differ by 38 MiB, rule and peak by 55.
-_MARGIN_MIB = 64
-_SPARE_MIB = 256
+# Near the limit a start draws once and fails once.
+RESERVE_MIB = 1_000
 # sd.cpp src/core/backend_fit.cpp
 _FIT_CARD_MIB = 512
 _FIT_COMPUTE_MIB = 2_048
@@ -49,21 +45,17 @@ def weights_of(files: Any, family: Optional[str]) -> Weights:
     )
 
 
-def own_placement_needs(
-    w: Weights,
-    card_mib: int,
-    ram_mib: int,
-    studio_mib: int = 0,
-) -> int:
+def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
     card = max(0, card_mib - _FIT_CARD_MIB)
     ram = max(0, ram_mib - max(2_048, ram_mib // 10))
     left, off_card, held = card, 0, 0
-    for size, read in (
-        (w.denoiser, w.denoiser),
-        (w.encoder, w.encoder_read),
-        (w.vae, w.vae_read),
+    # The denoiser leaves room for the encoder's largest tensor.
+    for size, read, tensor in (
+        (w.denoiser, w.denoiser, w.encoder // 10),
+        (w.encoder, w.encoder_read, 0),
+        (w.vae, w.vae_read, 0),
     ):
-        if size + _FIT_COMPUTE_MIB + off_card <= left:
+        if size + _FIT_COMPUTE_MIB + max(off_card, tensor) <= left:
             left -= size
             continue
         off_card = max(off_card, size)
@@ -72,25 +64,25 @@ def own_placement_needs(
             held += read
     on_card = w.denoiser + max(w.encoder_read, w.vae_read + w.decode)
     if not off_card:
-        on_card += w.vae + _RESIDENT_PICTURE_MIB
-    return held + min(card + studio_mib, on_card) + _MARGIN_MIB
+        on_card += w.vae + _PICTURE_MIB
+    return held + min(card, on_card)
 
 
 def offload_needs(w: Weights, flags: Sequence[str]) -> int:
     encoder = 0 if "--clip-on-cpu" in flags else w.encoder_read
     held = 0 if "--mmap" in flags else w.denoiser + w.encoder_read + w.vae_read
-    return held + max(encoder, w.denoiser + _PICTURE_MIB, w.vae_read + w.decode) + _SPARE_MIB
+    return held + max(encoder, w.denoiser + _PICTURE_MIB, w.vae_read + w.decode)
 
 
 def resident_needs(w: Weights) -> int:
-    return w.denoiser + w.encoder_read + w.vae + _RESIDENT_PICTURE_MIB + _MARGIN_MIB
+    return w.denoiser + w.encoder_read + w.vae + _PICTURE_MIB
 
 
 def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]:
     out = tuple(flags)
     if "--mmap" not in out:
         out += ("--mmap",)
-    if "--clip-on-cpu" not in out and w.encoder_read + _SPARE_MIB > room_mib:
+    if "--clip-on-cpu" not in out and w.encoder_read + RESERVE_MIB > room_mib:
         at = out.index("--offload-to-cpu") + 1
         out = (*out[:at], "--clip-on-cpu", *out[at:])
     return out

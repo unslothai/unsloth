@@ -4434,12 +4434,10 @@ def _commit_saving_flags(
         elif not flags:
             if (ram := host_ram_mib()[1]) is None:
                 return ()
-            needs = windows_room.own_placement_needs(
-                weights, free, ram, windows_room.STUDIO_ON_CARD_MIB.get(device, 0)
-            )
+            needs = windows_room.own_placement_needs(weights, free, ram)
         else:
             return ()
-        needs += windows_room.ENGINE_MIB[device]
+        needs += windows_room.ENGINE_MIB[device] + windows_room.RESERVE_MIB
         deadline = time.monotonic() + _RAM_SETTLE_S
         while room < needs and time.monotonic() < deadline and not cancel_event.wait(0.25):
             room = _windows_commit_room_for_blocks_mib() or 0

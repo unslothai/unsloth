@@ -76,39 +76,33 @@ def pc(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "family, card, limit, draws",
+    "family, card, limit",
     [
-        ("flux.2-klein", 12, 18_900, True),
-        ("flux.2-klein", 12, 16_900, False),
-        ("flux.2-klein", 8, 18_900, True),
-        ("flux.2-klein", 8, 16_900, False),
-        ("flux.2-klein", 16, 14_900, True),
-        ("flux.2-klein", 16, 12_900, False),
-        ("z-image", 12, 24_900, True),
-        ("z-image", 12, 18_900, False),
-        ("z-image", 8, 18_900, True),
-        ("z-image", 8, 16_900, False),
+        ("flux.2-klein", 8, 17_800),
+        ("flux.2-klein", 12, 19_900),
+        ("flux.2-klein", 16, 15_100),
+        ("z-image", 8, 23_000),
+        ("z-image", 12, 23_400),
     ],
 )
-def test_auto_changes_only_where_it_was_seen_to_fail(pc, family, card, limit, draws):
-    flags = pc(limit - STUDIO, card, family)()
-    assert flags == () if draws else "--offload-to-cpu" in flags and "--mmap" in flags
+def test_auto_keeps_its_way_only_with_room_to_spare(pc, family, card, limit):
+    assert pc(limit - STUDIO, card, family)() == ()
+    flags = pc(limit - 200 - STUDIO, card, family)()
+    assert "--offload-to-cpu" in flags and "--mmap" in flags
 
 
 @pytest.mark.parametrize(
     "family, limit, encoder_on_card",
     [
         ("flux.2-klein", 12_900, True),
-        ("flux.2-klein", 10_900, True),
+        ("flux.2-klein", 10_900, False),
         ("flux.2-klein", 8_900, False),
         ("z-image", 12_900, True),
         ("z-image", 10_900, False),
         ("z-image", 8_900, False),
     ],
 )
-def test_the_text_encoder_leaves_the_card_where_it_was_seen_not_to_fit(
-    pc, family, limit, encoder_on_card
-):
+def test_the_text_encoder_leaves_the_card_without_room_to_spare(pc, family, limit, encoder_on_card):
     flags = pc(limit - STUDIO, 12, family)()
     assert ("--clip-on-cpu" not in flags) is encoder_on_card and "--mmap" in flags
 
@@ -131,8 +125,8 @@ def test_a_card_of_its_own_on_the_vulkan_build_counts_too(pc):
 
 
 def test_an_encoder_that_waits_on_disk_is_not_counted(pc):
-    assert pc(11_500, ram = 9_000)() == ()
-    assert pc(11_500, ram = 12_000)() != ()
+    assert pc(12_500, ram = 9_000)() == ()
+    assert pc(12_500, ram = 12_000)() != ()
 
 
 def test_every_other_load_keeps_its_flags(pc, monkeypatch):
@@ -162,9 +156,8 @@ def test_the_need_matches_the_measured_peak(pc, family, card, peak):
     pc(0, card, family)
     files = types.SimpleNamespace(diffusion_model = "dit", llm = "te", vae = "vae")
     weights = windows_room.weights_of(files, family)
-    needs = windows_room.own_placement_needs(weights, CARD[card] - CONTEXT, 113_000, 448)
-    # Never below the peak: 16,900 MiB drew only one of two pictures on an 8 GB card.
-    assert 64 <= STUDIO + windows_room.ENGINE_MIB["cuda"] + needs - peak < 300
+    needs = windows_room.own_placement_needs(weights, CARD[card], 113_000)
+    assert 0 <= STUDIO + windows_room.ENGINE_MIB["cuda"] + needs - peak < 150
 
 
 @pytest.mark.parametrize(
@@ -177,11 +170,11 @@ def test_other_models_need_no_more_than_the_rule_says(pc, family, auto_12, auto_
     weights = windows_room.weights_of(files, family)
     engine = windows_room.ENGINE_MIB["vulkan"]
     for needs, peak, spare in (
-        (windows_room.own_placement_needs(weights, CARD[12], 60_000), auto_12, 1_500),
-        (windows_room.own_placement_needs(weights, CARD[8], 60_000), auto_8, 2_600),
-        (windows_room.offload_needs(weights, (*OFFLOAD, "--mmap")), from_files, 1_300),
+        (windows_room.own_placement_needs(weights, CARD[12], 60_000), auto_12, 2_200),
+        (windows_room.own_placement_needs(weights, CARD[8], 60_000), auto_8, 3_100),
+        (windows_room.offload_needs(weights, (*OFFLOAD, "--mmap")), from_files, 2_000),
     ):
-        assert 0 <= engine + needs - peak < spare
+        assert 0 <= engine + needs + windows_room.RESERVE_MIB - peak < spare
 
 
 def test_the_need_matches_the_measured_peak_on_the_vulkan_build(pc):
