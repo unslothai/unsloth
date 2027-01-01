@@ -486,6 +486,51 @@ test("chat training data keeps reasoning, tool calls and their results", async (
   assert.deepEqual(JSON.parse(sharegpt).conversations[1], { from: "gpt", value: "It went out today." });
 });
 
+test("a result does not answer a later call that reuses its id", async () => {
+  const call = { type: "tool-call", toolCallId: "call_0", toolName: "lookup", args: {} };
+  const content = [
+    { type: "reasoning", text: "Look it up." },
+    { ...call, result: "one" },
+    { type: "text", text: "more" },
+    call,
+    { type: "text", text: "done" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  const messages = JSON.parse(line).messages;
+  assert.deepEqual(
+    messages.map((m: { role: string; content: string }) => [m.role, m.content]),
+    [["user", "Where is my refund?"], ["assistant", ""], ["tool", "one"], ["assistant", "more\n\ndone"]],
+  );
+  assert.equal(messages[1].tool_calls.length, 1);
+  assert.equal(messages[3].tool_calls, undefined);
+});
+
+test("a reply that stops after a tool result keeps what it said", async () => {
+  const content = [
+    { type: "text", text: "Checking." },
+    { type: "tool-call", toolCallId: "c1", toolName: "lookup", args: {}, result: "sent" },
+  ];
+  const exporters = loadExporters(["plain"], [], [], {
+    listStoredChatMessages: async (id: string) => {
+      const [user, reply] = turns(id);
+      return [user, { ...reply, content }];
+    },
+  });
+
+  const [line] = (await exporters.buildFineTuneJsonl("openai")).lines;
+  assert.deepEqual(JSON.parse(line).messages, [
+    { role: "user", content: "Where is my refund?" },
+    { role: "assistant", content: "Checking." },
+  ]);
+});
+
 test("every chat export format starts with the chat's system prompt", async () => {
   const downloads: string[] = [];
   const exporters = loadExporters(["support"], downloads);

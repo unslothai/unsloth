@@ -1346,15 +1346,22 @@ function assistantAgentTurns(msg: {
     { ...msg, content: blocks },
     { reasoningField: true },
   );
-  const answered = new Set(
-    messages.flatMap((m) => (m.role === "tool" ? [m.tool_call_id] : [])),
-  );
-  return messages.flatMap((m): FineTuneMessage[] => {
+  return messages.flatMap((m, index): FineTuneMessage[] => {
     if (m.role === "tool") return [m];
     if (m.role !== "assistant") return [];
     const content = withoutSourceMarks(m.content ?? "").trim();
-    // A call that never got a result cannot be trained on.
-    const calls = (m.tool_calls ?? []).filter((call) => answered.has(call.id));
+    // A call that never got a result cannot be trained on. Ids can repeat across
+    // rounds, so only the results that follow this turn answer its calls.
+    const results: Array<string | undefined> = [];
+    for (const next of messages.slice(index + 1)) {
+      if (next.role !== "tool") break;
+      results.push(next.tool_call_id);
+    }
+    const calls = (m.tool_calls ?? []).filter((call) => {
+      const at = results.indexOf(call.id);
+      if (at >= 0) results.splice(at, 1);
+      return at >= 0;
+    });
     if (!content && calls.length === 0) return [];
     return [
       {
@@ -1410,7 +1417,11 @@ function messagesToFineTuneTurns(
     turns.length > 0 &&
     (turns[turns.length - 1].role !== "assistant" || turns[turns.length - 1].tool_calls)
   ) {
-    turns.pop();
+    const { tool_calls, reasoning_content, content } = turns.pop()!;
+    // Keep what the reply said before a call it never followed up on.
+    if (tool_calls && content) {
+      turns.push({ role: "assistant", content, ...(reasoning_content ? { reasoning_content } : {}) });
+    }
   }
   const hasUser = turns.some((t) => t.role === "user");
   const hasAssistant = turns.some((t) => t.role === "assistant");
