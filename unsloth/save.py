@@ -6763,7 +6763,9 @@ def unsloth_save_pretrained_gguf(
             elif (
                 (quantized_format is not None or bnb_weights or torchao_weights)
                 and state_dict is None
-                and write_base_checkpoint_16bit(self, tokenizer, save_directory, token = token)
+                and write_base_checkpoint_16bit(
+                    self, tokenizer, save_directory, token = token, local_only = True
+                )
             ):
                 print(
                     "Unsloth: Model is not a PEFT model. Wrote its quantized checkpoint as 16-bit."
