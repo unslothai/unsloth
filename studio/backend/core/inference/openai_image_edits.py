@@ -18,6 +18,8 @@ from .generate_image_tool import edit_workflow
 MAX_PHOTOS = 16
 MAX_PHOTO_BYTES = 32 * 1024 * 1024 // 4 * 3
 _MAX_FORM_FIELDS = 64
+# The Images page's own start value. The engines' defaults differ, from 0.6 to 1.
+_INPAINT_STRENGTH = 0.8
 
 SEND_TO_EDITS_MSG = (
     "This address makes pictures from text only. Send the photo to /v1/images/edits."
@@ -236,4 +238,4 @@ def generate_kwargs(edit: Edit, status: Mapping[str, Any], model: str) -> dict[s
         raise EditRequestError(NO_MASK_MSG.format(model = model), "mask")
     if others:
         raise EditRequestError(f"{model} takes one photo with a mask.", "image")
-    return {"init_image": first, "mask_image": edit.mask}
+    return {"init_image": first, "mask_image": edit.mask, "strength": _INPAINT_STRENGTH}

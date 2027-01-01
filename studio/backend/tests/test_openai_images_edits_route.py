@@ -222,6 +222,7 @@ def test_a_mask_on_the_native_engine_keeps_the_size_of_the_photo(serve, tmp_path
     assert _size(response) == PORTRAIT
     (record,) = image_gallery.list_images()
     assert image_gallery.source_image(record["id"], "mask") is not None
+    assert record["strength"] == client.calls[0]["strength"] == 0.8
 
 
 def test_what_cannot_be_done_is_said_before_the_model_runs(serve, fake_runtime, tmp_path):
