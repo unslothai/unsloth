@@ -7219,8 +7219,8 @@ class SdCppDiffusionBackend:
 
                 text = _qwen_nfc_prompt(state, prompt)
                 if redraw is not None and ref_pngs:
-                    from core.inference.diffusion_flux3_redraw import EXTEND_TASK
-                    text = EXTEND_TASK + text
+                    from core.inference.diffusion_flux3_redraw import extend_prompt_around
+                    text = extend_prompt_around(text)
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()

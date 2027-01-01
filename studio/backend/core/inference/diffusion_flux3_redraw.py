@@ -15,6 +15,13 @@ EXTEND_TASK = (
     "seen more of it. "
 )
 
+
+def extend_prompt_around(words: str) -> str:
+    """The words inside the sentence: behind it, FLUX.3 on sd.cpp leaves out more of what they ask for."""
+    words = words.rstrip(" .\n")
+    return f"{EXTEND_TASK.rstrip(' .')}, and show there: {words}." if words else EXTEND_TASK
+
+
 TOKEN = 16
 
 _REDRAW = contextvars.ContextVar("unsloth_flux3_redraw", default = None)

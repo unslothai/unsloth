@@ -2843,7 +2843,6 @@ def test_flux3_klein_extends_to_the_sides_with_the_canvas_at_half_size_as_refere
     import base64
     import io
 
-    from core.inference.diffusion_flux3_redraw import EXTEND_TASK
     from core.inference.diffusion_mask import keep_outside_mask
 
     canvas, mask, job = _extend_job(**sides)
@@ -2856,7 +2855,10 @@ def test_flux3_klein_extends_to_the_sides_with_the_canvas_at_half_size_as_refere
     assert small.size == (canvas.width // 2, canvas.height // 2)
     # sd.cpp enlarges a small reference to 1 MP without this.
     assert sent["ref_image_args"] == f"vae_input_max_pixels={small.width * small.height}"
-    assert sent["prompt"] == EXTEND_TASK + "a beach"
+    assert sent["prompt"] == (
+        "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
+        "had seen more of it, and show there: a beach."
+    )
     drawn = Image.new("RGB", canvas.size, (0, 0, 255))
     assert out["workflow"] == "inpaint" and "mask_blur" not in out
     joined = keep_outside_mask(drawn, canvas, mask, True)
@@ -2879,6 +2881,12 @@ def test_every_other_native_redraw_goes_out_without_a_reference(family, sides, m
     (sent,) = bodies
     assert sent["init_image"] and sent["mask_image"] and sent["prompt"] == "a beach"
     assert "ref_images" not in sent and "ref_image_args" not in sent
+
+
+def test_the_extend_sentence_takes_any_prompt():
+    from core.inference.diffusion_flux3_redraw import EXTEND_TASK, extend_prompt_around
+    assert extend_prompt_around("A curtain. ").endswith("more of it, and show there: A curtain.")
+    assert extend_prompt_around(" ") == EXTEND_TASK
 
 
 def test_flux3_klein_extend_keeps_the_mask_blur_the_user_set():
