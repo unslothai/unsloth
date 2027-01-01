@@ -94,6 +94,7 @@ on:
       - 'unsloth/disk_utils.py'
       - 'unsloth/fsdp2_launch.py'
       - 'unsloth/import_fixes.py'
+      - 'unsloth/kernels/dora.py'
       - 'unsloth/kernels/fp8.py'
       - 'unsloth/kernels/int8_training.py'
       - 'unsloth/kernels/multi_lora.py'
