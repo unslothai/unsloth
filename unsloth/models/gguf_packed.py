@@ -270,6 +270,18 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache
+def _zoo_unpacks_with_triton(device):
+    """Without Triton (Radeon on Windows) the zoo unpacks with PyTorch operations: same bits as _ref, but more memory."""
+    if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return bool(gguf_kernels_available(device))
+
+
+@functools.cache
 def _timed_radeon(device):
     if not _ON_ROCM or device.type != "cuda":
         return False
@@ -279,20 +291,16 @@ def _timed_radeon(device):
 
 @functools.cache
 def _nvidia_kernels_launch(device):
-    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
-    if _ON_ROCM or device.type != "cuda":
-        return False
-    try:
-        from unsloth_zoo.gguf_kernels import gguf_kernels_available
-    except ImportError:
-        return False
-    return gguf_kernels_available(device)
+    return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
 
 
 def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+    if ops.name == "reference" and (
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_with_triton(device))
+    ):
         return gguf_eager_ops()
     return ops
 
