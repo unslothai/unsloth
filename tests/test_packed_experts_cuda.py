@@ -183,6 +183,8 @@ def test_on_a_card(fresh, reads, kind, K, rows):
         (6, 40, 4096, 512, 120, True),
         (2, 80, 4096, 512, 86, True),
         (29, 10, 4096, 512, 89, False),
+        (29, 10, 4096, 512, 86, True),
+        (11, 8, 2816, 128, 86, True),
         (29, 80, 4096, 512, 89, True),
         (1000, 20, 2048, 256, 120, False),
     ],
@@ -197,6 +199,34 @@ def test_it_takes_what_it_does_faster(monkeypatch, kind, rows, K, experts, capab
     assert P.takes(x, kind, (experts, 1024, K)) is taken
     monkeypatch.setattr(P, "_ENV", "0")
     assert P.takes(x, kind, (experts, 1024, K)) is False
+
+
+@pytest.mark.parametrize(
+    "rows, processors, share",
+    [(1, 28, 1), (12, 28, 1), (16, 28, 2), (16, 82, 1), (24, 82, 1), (32, 28, 4)]
+    + [(32, 82, 0), (48, 82, 0), (64, 82, 4), (64, 84, 4), (512, 82, 4)],
+)
+def test_rows_share_a_block_where_enough_blocks_are_left(rows, processors, share):
+    assert P._share(rows, processors) == share
+
+
+@pytest.mark.skipif(not H.AVAILABLE, reason = "needs g++ on Linux")
+@pytest.mark.parametrize(
+    "cards, processors, wide", [({120}, 28, 1), ({120}, 82, 0), (set(), 28, 0)]
+)
+def test_which_way_the_blocks_are_read(fresh, monkeypatch, tmp_path, cards, processors, wide):
+    H.install(monkeypatch, tmp_path, C)
+    monkeypatch.setattr(C, "processors", lambda index: processors)
+    monkeypatch.setattr(P, "_ENV", "1")
+    monkeypatch.setattr(P, "WIDE_CARDS", cards)
+    ready, seen = P.E._ready, []
+    monkeypatch.setattr(
+        P.E,
+        "_ready",
+        lambda i, name, defines, *a: seen.append(defines) or ready(i, name, defines, *a),
+    )
+    _check(16, 32, torch.bfloat16, "cpu")
+    assert [int(d["WIDE"]) for d in seen] == [wide, wide]
 
 
 def test_every_layout_divides_the_columns():

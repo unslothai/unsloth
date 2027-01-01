@@ -22,7 +22,6 @@ READS_STRIDES = (
 )
 STATS = {"calls": 0, "refused": 0}
 WIDE_WARPS = 4  # of a block of the types in UNITS: smaller blocks fill a card only half
-WIDE_PAIRS = 48  # up to so many rows at most two share a block: a few blocks with four of them leave a card idle
 _ENV = os.environ.get(
     "UNSLOTH_PACKED_EXPERTS_CUDA", "1"
 )  # 0: off, all: also cards and sizes that were not timed
@@ -37,11 +36,8 @@ GRIDS = {
     18: ("iq3xxs", 256, 98),
     29: ("iq1s", 256, 56),
 }
-UNITS = {
-    *GRIDS,
-    10,
-    11,
-}  # these read whole units of 64 weights on WIDE_CARDS: one row of N per lane
+# These read whole units of 64 weights on WIDE_CARDS, one row of N per lane (WIDE).
+UNITS = {*GRIDS, 10, 11}
 WIDE_CARDS = {86}  # the NVIDIA generations where that was timed; the others read one code at a time
 TYPES = {
     **G.TYPES,
@@ -73,7 +69,6 @@ _BODY = r"""
 #define SHORT (Q4_0 || Q4_1 || Q5_0 || Q5_1 || IQ4_NL)  // blocks of 32 values
 #define GRID (IQ2_XXS || IQ2_XS || IQ1_S || IQ3_S || IQ2_S || IQ3_XXS || IQ1_M)
 #define SMALL (GRID || Q2_K || Q3_K)
-#define UNITS (WIDE && SMALL)  // one row of N per lane
 #if IQ4_NL
 __constant__ signed char level[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 #endif
@@ -254,7 +249,7 @@ extern "C" __global__ void packed_experts_rows(const int* __restrict__ counts, i
   rows[m] = make_int4(e, first, first + near[e], 0);
 }
 
-#if UNITS
+#if WIDE
 // Whole units of 64 of K for one row of N per lane: the bytes come in a few wide reads, not one code at a time.
 // 8 or 16 bytes from an address that is a multiple of 2; only words that hold some of them are read.
 template <int WORDS> __device__ __forceinline__ void window(const u8* p, u32 (&o)[WORDS]) {
@@ -273,7 +268,7 @@ template <int WORDS> __device__ __forceinline__ void window(const u8* p, u32 (&o
   }
 }
 __device__ __forceinline__ u32 byte_of(u32 v, int i) { return (v >> (8 * i)) & 255; }
-// The codes of a unit: s[g] for the 16 values of group g, at() and signs() for the four values t of it.
+// The bytes of a unit of 64 values, and s[g]: the scale of its 16 values of group g.
 struct Wide {
 #if GRID
   u32 a[4], b[2], c;
@@ -646,14 +641,20 @@ def _config(rows, K, kind, capability):
     return tiles[0], E._split(tiles[1], K), tiles[2]
 
 
+def _share(rows, processors):
+    """Rows of one expert that share a block of the kernel that reads whole units. 0: so few blocks that a large card
+    idles, and the kernel that reads one code at a time was up to 1.5x as fast."""
+    if rows <= 24:
+        return 1 if rows <= 12 or processors > 3 * rows else 2
+    return 4 if 4 * rows >= 3 * processors else 0
+
+
 # Weight rows of over 2816 values: (capability, type) to the first and last number of rows that were not faster.
 _SLOWER_LONG = {
     (86, 2): (13, 60),
     (86, 3): (13, 60),
     (86, 6): (13, MAX_ROWS),
     (86, 13): (13, MAX_ROWS),
-    (86, 21): (1, 12),
-    (86, 29): (1, 12),
     (89, 2): (13, MAX_ROWS),
     (89, 6): (1, MAX_ROWS),
     (89, 13): (1, MAX_ROWS),
@@ -683,8 +684,6 @@ def _pays(rows, K, experts, kind, capability):
         return rows <= (100 if capability == 86 else 12)
     if kind == 29 and capability >= 120 and K >= 1024:
         return rows <= 200
-    if kind in (11, 21, 29) and capability == 86 and 2560 <= K <= 2816:
-        return rows > 12
     if kind == 3 and capability == 89 and K > 2560:
         return rows <= 16
     if kind in (3, 6) and 1024 <= K <= 2048:
@@ -729,15 +728,15 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     steps = () if packed.is_contiguous() else packed.stride()[:2]
     if steps and ((steps[0] | steps[1]) & 15 or steps[0] >= 1 << 31):
         return False
-    capability = C.arch(x.device.index)
-    wn, split, share = config or _config(M, K, kind, capability)
-    wide = capability in WIDE_CARDS or _ENV == "all"
-    units = wide and kind in UNITS
-    if units:
-        wn = max(1, WIDE_WARPS // split)
-        if config is None and M <= WIDE_PAIRS:
-            share = min(share, 2)
     index = x.device.index
+    capability = C.arch(index)
+    wn, split, share = config or _config(M, K, kind, capability)
+    wide = kind in UNITS and (capability in WIDE_CARDS or _ENV == "all")
+    if wide and config is None:
+        together = _share(M, C.processors(index))
+        wide, share = together > 0, together or share
+    if wide:
+        wn = max(1, WIDE_WARPS // split)
     defines = {
         "FLOATS": 1,
         "BF16": x.dtype is torch.bfloat16,
@@ -753,8 +752,8 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     }
     source, kinds = (_GAPS, _MAIN + [ctypes.c_int] * 2) if steps else (_SOURCE, _MAIN)
     first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, source)
-    lanes = 32 if units else 8  # rows of N in one of the wn groups of a block
-    threads = 32 * split * (wn if units else 1)
+    lanes = 32 if wide else 8  # rows of N in one of the wn groups of a block
+    threads = 32 * split * (wn if wide else 1)
     main = E._ready(index, "packed_experts", defines, kinds, threads, source)
     if first is None or main is None:
         return False
