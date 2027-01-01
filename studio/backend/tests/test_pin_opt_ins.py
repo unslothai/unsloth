@@ -154,6 +154,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_JOIN",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -5669,6 +5670,67 @@ def test_a_12_gb_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, m
 )
 def test_a_mapped_file_keeps_today_s_prompts_where_untimed(tmp_path, linux, case):
     assert _mapped_prompts(tmp_path, **case) == {}
+
+
+TIMED_GROUPS = [*SMALL_RAM_CHAT, "--spec-draft-n-max", "1", "--fit-target", "512"]
+
+
+def _mapped_groups(
+    tmp_path,
+    *args,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    lends = {**LENDS, "LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+    kw = {
+        **{"arch": "qwen4exp", "cuda_sm": 89, "gpu_free_mib": (11905,), "link_gbps": 15.76},
+        **kw,
+        "env": {**lends, **kw.get("env", {})},
+    }
+    libs = {"libllama.so.1.1.1": tuple(x for x in (*MAPPED_SETS, *WIDE_GROUPS) if x != lacks)}
+    env = _run(_build(at, libs), [*TIMED_GROUPS, *args], **kw)[1]
+    return {k: v for k, v in env.items() if k in WIDE_GROUPS}
+
+
+def test_a_12_gb_rtx_40_groups_prompts_of_a_mapped_file(tmp_path, linux, monkeypatch):
+    assert _mapped_groups(tmp_path) == WIDE_GROUPS
+    for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_MOE_PROMPT_JOIN", "UNSLOTH_MOE_PROMPT_CHAIN_LAYER"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _mapped_groups(tmp_path) == {}, name
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _mapped_groups(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "args, case",
+    [
+        ([], {"lacks": JOIN}),
+        ([], {"lacks": "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"}),
+        ([], {"lacks": LAYER}),
+        ([], {"cuda_sm": 86}),
+        ([], {"cuda_sm": 120}),  # there a full context left too little memory free
+        ([], {"link_gbps": 7.88}),
+        ([], {"link_gbps": None}),
+        ([], {"gpu_free_mib": (15000,)}),
+        ([], {"env": {"LLAMA_KV_LEND": "16384"}}),
+        ([], {"env": {POOL: "512"}}),
+        (["-c", "131072"], {}),
+        (["--batch-size", "1536"], {}),
+        (["--spec-draft-n-max", "2"], {}),
+        (["--fit-target", "1280"], {}),
+        (["--cache-type-k", "f16", "--cache-type-v", "f16"], {}),
+        (["--load-mode", "none"], {}),
+    ],
+)
+def test_no_groups_of_a_mapped_file_where_untimed(tmp_path, linux, args, case):
+    assert _mapped_groups(tmp_path, *args, **case) == {}
+
+
+@pytest.mark.parametrize("name", [*WIDE_GROUPS])
+def test_a_user_value_keeps_the_groups_of_a_mapped_file(tmp_path, linux, name):
+    assert _mapped_groups(tmp_path, env = {name: "7"}) == {name: "7"}
 
 
 TWO_LONG_CHATS = [
