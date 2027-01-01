@@ -60,6 +60,5 @@ test("a file whose name leaves the mode open asks with the same dialog, after it
     plan.slice(ask),
     /^if \([^)]*\) \{\s*pickToast\.dismiss\(pickToastId\);\s*setPendingH3Load\(\{[^}]*\}\);\s*return true;/,
   );
-  // The answer goes back through the plan, which then finds nothing left to ask.
   assert.match(plan, /h3_task: opts\.h3Task,/);
 });
