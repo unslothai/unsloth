@@ -24707,7 +24707,6 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # Without these, one chat that fills the context leaves the expert cache small until the next start.
     _PinOptIn(
         _KV_LEND_KEEP_ENV,
         "UNSLOTH_KV_LEND_KEEP",
