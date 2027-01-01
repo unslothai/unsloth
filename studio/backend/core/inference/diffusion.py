@@ -721,6 +721,8 @@ from .diffusion_text_length import (
     ideogram4_comfy_guidance_schedule,
     ideogram4_comfy_mu_std,
     flux_t5_kwarg,
+    klein_kwarg,
+    klein_length_runs,
     zimage_kwarg,
     true_cfg_needs_empty_negative,
 )
@@ -23853,6 +23855,11 @@ class DiffusionBackend:
 
                 if not (qwen21 and rows_pairs):
                     chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
+                chunks = [
+                    run
+                    for chunk in chunks
+                    for run in klein_length_runs(state.family.name, pipe, chunk)
+                ]
                 # SD / SDXL chunked encode pads a batch to its longest prompt: equal chunk counts only.
                 chunks = [
                     run
@@ -24929,9 +24936,12 @@ class DiffusionBackend:
                                 )
                             if isinstance(chunk_kwargs.get("negative_prompt"), list):
                                 chunk_kwargs["negative_prompt"] = chunk_kwargs["negative_prompt"][0]
-                        text_len = flux_t5_kwarg(
-                            state.family.name, pipe, call_params, chunk_kwargs
-                        ) or zimage_kwarg(state.family.name, pipe, call_params, chunk_kwargs)
+                        text_args = (state.family.name, pipe, call_params, chunk_kwargs)
+                        text_len = (
+                            flux_t5_kwarg(*text_args)
+                            or zimage_kwarg(*text_args)
+                            or klein_kwarg(*text_args)
+                        )
                         if text_len is not None:
                             chunk_kwargs["max_sequence_length"] = text_len
                         # A step cache keys residuals on cond/uncond context, which a graph key cannot see.

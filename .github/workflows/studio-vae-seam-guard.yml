@@ -21,6 +21,7 @@ on:
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/tests/test_diffusion_zimage_text_length.py'
+      - 'studio/backend/tests/test_diffusion_klein_text_length.py'
       - 'studio/backend/tests/test_generation_gallery_availability.py'
       - 'studio/backend/routes/gallery_write.py'
       - 'studio/backend/core/inference/**'
@@ -57,6 +58,7 @@ on:
       - 'studio/backend/vendor/diffusers_ideogram4_6/**'
       - 'studio/backend/tests/test_diffusion_ideogram4_6.py'
       - 'studio/backend/tests/test_diffusion_zimage_text_length.py'
+      - 'studio/backend/tests/test_diffusion_klein_text_length.py'
       - 'studio/backend/tests/test_generation_gallery_availability.py'
       - 'studio/backend/routes/gallery_write.py'
       - 'studio/backend/core/inference/**'
@@ -175,11 +177,11 @@ jobs:
           python -m pip install --no-deps "$(grep -m1 -E '^kernels==' requirements/extras-no-deps.txt)"
           python -m pytest tests/test_video_batch_decode_cancel.py -q -rxXs --tb=short --timeout=600
 
-      - name: A tiny Z-Image pipeline keeps long prompts and refuses a gallery folder whose drive is away
+      - name: Tiny Z-Image and FLUX.2 klein pipelines keep long prompts and refuses a gallery folder whose drive is away
         working-directory: studio/backend
         env:
           UNSLOTH_TINY_Z_IMAGE_REQUIRE: '1'
-        run: python -m pytest tests/test_diffusion_zimage_text_length.py tests/test_generation_gallery_availability.py -q -rxXs --tb=short --timeout=600
+        run: python -m pytest tests/test_diffusion_zimage_text_length.py tests/test_diffusion_klein_text_length.py tests/test_generation_gallery_availability.py -q -rxXs --tb=short --timeout=600
 
       # Last: diffusers' group offloading needs the accelerate the Ideogram step installs.
       - name: MiniMax-H3 Stop during prompt and reference encoding
