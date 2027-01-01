@@ -135,6 +135,8 @@ def test_models_with_the_edit_workflow_use_it(serve, fake_runtime, tmp_path, rep
     width, height = _size(_edit(client, _files(_png()), response_format = "b64_json"))
     assert width < height
     assert client.calls[0]["workflow"] == "edit"
+    (record,) = image_gallery.list_images()
+    assert record["reference_resolution"] == (1024 if "2.1" in repo else None)
 
 
 def test_an_ideogram_edit_is_finished_as_on_the_images_page(

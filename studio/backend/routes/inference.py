@@ -66713,6 +66713,7 @@ async def _generate_openai_images(
     if edit is not None:
         recipe["reference_image_count"] = len(edit.photos) - 1 or None
         recipe["localized_edit"] = result.get("localized_edit")
+        recipe["reference_resolution"] = result.get("reference_resolution")
         recipe["strength"] = edit_kwargs.get("strength")
         recipe.update(
             {k: result[k] for k in _RECIPE_KEYS_IF_SET if result.get(k) not in (None, [])}
