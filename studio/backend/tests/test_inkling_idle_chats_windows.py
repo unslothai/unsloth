@@ -15,7 +15,7 @@ CASES = {
     "free": ("win", RTX_5090, 31_000, {}, True),
     "timed": ("win", RTX_5090, 27_000, {}, True),
     "edge": ("win", RTX_5090, 25_601, {}, True),
-    "below": ("win", RTX_5090, 25_600, {}, False),
+    "24gb_free": ("win", RTX_5090, 25_600, {}, True),
     "one_chat": ("win", RTX_5090, 27_000, {"n_parallel": 1}, False),
     "linux": ("linux", RTX_5090, 27_000, {}, False),
     "rtx_4090": ("win", RTX_4090, 23_500, {}, False),

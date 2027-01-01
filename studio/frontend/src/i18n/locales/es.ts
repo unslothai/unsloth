@@ -1150,6 +1150,13 @@ export const es = {
       "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
     reloadDescription:
       "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
+    pictureTitle: "Las imágenes van lentas ahora",
+    pictureDescription:
+      "Otro programa está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Ciérralo y la próxima imagen volverá a ir rápido.",
+    pictureOwnDescription:
+      "Otro modelo de Unsloth está usando la memoria de la tarjeta gráfica y faltan {mib} MiB para leer imágenes en ella. Descárgalo de la memoria y la próxima imagen volverá a ir rápido.",
+    pictureNoRoomDescription:
+      "La parte de este modelo que lee imágenes no cabe en la tarjeta gráfica junto al modelo: faltan {mib} MiB. Las lee el procesador.",
   },
   // The chat header's "…" menu.
   chatMenu: {

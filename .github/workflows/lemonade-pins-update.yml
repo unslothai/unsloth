@@ -28,6 +28,7 @@ jobs:
     permissions:
       contents: write
       issues: write
+      pull-requests: read
     env:
       BRANCH: ci/lemonade-pins
       PINS: studio/lemonade_prebuilt_pins.json
@@ -65,7 +66,8 @@ jobs:
           CHANGES: ${{ runner.temp }}/changes.txt
         run: |
           {
-            echo "Every asset was downloaded, hashed and checked against the digest GitHub publishes."
+            echo "Every asset was downloaded, hashed and checked against the digest GitHub publishes. That does not"
+            echo "show who built it, so a release is offered only after 3 days without a change."
             echo "Studio installs that already enabled the NPU upgrade on first use once this ships."
             echo
             echo "Before merging: enable the NPU and chat with one model on a Ryzen AI machine,"

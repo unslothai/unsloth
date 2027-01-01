@@ -9,7 +9,7 @@ import shutil
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Optional
 
 from hub.utils import snapshot_reuse
 from hub.utils.snapshot_reuse import digest_kind
@@ -35,6 +35,40 @@ def _store():
         return None
 
 
+def _usable_store(root: Path):
+    """The store that a download into this cache links from, whatever carries the bytes: Studio's HTTP
+    workers run with HF_HUB_DISABLE_XET, which says nothing about a file that is here already."""
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import are_symlinks_supported
+
+    store = _store()
+    if (
+        store is None
+        or getattr(constants, "HF_HUB_DISABLE_SHARED_BLOBS", True)
+        or not store.is_shared_blobs_dir(root / "blobs")
+        or not are_symlinks_supported(root)
+    ):
+        return None
+    return store
+
+
+def stored_sizes(root: Path) -> set[int]:
+    return _sizes(root / "blobs") if _usable_store(root) is not None else set()
+
+
+def is_stored(xet_hash: str, size: int, root: Path) -> bool:
+    """As huggingface_hub decides before it links."""
+    store = _usable_store(root)
+    if store is None:
+        return False
+    try:
+        path = store.shared_blob_path(root, xet_hash)
+        info = path.lstat()
+    except (OSError, TypeError, ValueError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == size and os.access(path, os.R_OK)
+
+
 def _sizes(folder: Path) -> set[int]:
     found = set()
     for path in folder.glob("??/*"):
@@ -57,19 +91,12 @@ def link_stored_files(
     linked: list[Path] = []
     pool = None
     try:
-        from huggingface_hub.file_download import are_symlinks_supported
         from hub.utils.hf_cache_state import blob_download_lock_held
 
-        store = _store()
-        folder = root / "blobs"
-        if (
-            store is None
-            or not store.shared_blobs_enabled()
-            or not store.is_shared_blobs_dir(folder)
-            or not are_symlinks_supported(root)
-        ):
+        store = _usable_store(root)
+        if store is None:
             return linked
-        sizes = _sizes(folder)
+        sizes = _sizes(root / "blobs")
         repo_dir = snapshot_reuse.repo_cache_dir(repo_type, repo_id, root)
         blobs = repo_dir / "blobs"
         wanted = {
@@ -120,6 +147,37 @@ def link_stored_files(
         if pool is not None:
             pool.shutdown(wait = False, cancel_futures = True)
     return linked
+
+
+def link_files_for_a_load(
+    repo_id: str, names: Iterable[str], root: Path, hf_token: Optional[str]
+) -> tuple[list[Path], int]:
+    """For a load that found too little room: the links made, and the bytes of these files that are here now."""
+    try:
+        if not stored_sizes(root):
+            return [], 0
+        from huggingface_hub import get_hf_file_metadata, get_paths_info, hf_hub_url
+        from hub.utils.download_manifest import ExpectedFile
+        from hub.utils.hf_tokens import call_hub_with_anonymous_retry as ask
+
+        files = [
+            ExpectedFile(path = info.path, size = int(info.size or 0), sha256 = info.lfs.sha256)
+            for info in ask(get_paths_info, hf_token, repo_id, list(names))
+            if getattr(info, "lfs", None) is not None
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.info("the common store is not counted for %s: %s", repo_id, exc)
+        return [], 0
+    linked = link_stored_files(
+        "model",
+        repo_id,
+        files,
+        root,
+        head = lambda name: ask(get_hf_file_metadata, hf_token, hf_hub_url(repo_id, name)),
+    )
+    # Also a link that an earlier, stopped load or download left without a snapshot.
+    blobs = snapshot_reuse.repo_cache_dir("model", repo_id, root) / "blobs"
+    return linked, sum(file.size for file in files if (blobs / file.sha256).exists())
 
 
 def _in_a_snapshot(blob: Path) -> bool:
