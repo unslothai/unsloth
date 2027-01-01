@@ -1188,6 +1188,24 @@ test("an edit the server never got survives a restart, other newer server values
   assert.equal(storage.size, 0, "a saved edit is forgotten, so the server wins again");
 });
 
+test("an unsent color keeps only itself, not the other colors", async () => {
+  const storage = new Map<string, string>();
+  const colors = (accent: string | null, background: string | null) => ({
+    colors: { light: { accent, background } },
+  });
+  const first = await start({ storage });
+  first.edit(colors("#112233", null));
+  first.render();
+  first.host.unmount();
+
+  const second = await start(
+    { storage, localCustomization: colors("#112233", null) },
+    colors(null, "#445566"),
+  );
+  const { accent, background } = second.customization().colors.light;
+  assert.deepEqual([accent, background], ["#112233", "#445566"]);
+});
+
 test("closing the page sends a waiting edit at once", async () => {
   const app = await start();
   app.closePage();

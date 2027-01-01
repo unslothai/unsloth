@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Names only, as "section.field". */
+/** Names only, as "section.field", or deeper for one color. */
 export const UNSENT_PERSONALIZATION_KEY = "unsloth_unsent_personalization";
 
 export function readUnsent(): string[] {
@@ -38,23 +38,24 @@ export function clearUnsent(): void {
   }
 }
 
-function same(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  return (
-    typeof a === "object" &&
-    typeof b === "object" &&
-    JSON.stringify(a) === JSON.stringify(b)
-  );
+type Fields = Record<string, unknown>;
+
+function isFields(value: unknown): value is Fields {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-export function changedNames<T extends object>(
+export function changedNames(
   section: string,
-  before: T,
-  now: T,
+  before: object,
+  now: object,
 ): string[] {
-  return (Object.keys(now) as (keyof T & string)[])
-    .filter((key) => !same(before[key], now[key]))
-    .map((key) => `${section}.${key}`);
+  return Object.entries(now).flatMap(([key, value]) => {
+    const name = `${section}.${key}`;
+    const old = (before as Fields)[key];
+    if (Object.is(old, value)) return [];
+    if (isFields(old) && isFields(value)) return changedNames(name, old, value);
+    return JSON.stringify(old) === JSON.stringify(value) ? [] : [name];
+  });
 }
 
 export function keepUnsent<T extends object>(
@@ -63,10 +64,16 @@ export function keepUnsent<T extends object>(
   local: T,
   unsent: ReadonlySet<string>,
 ): T {
-  const kept = Object.entries(local).filter(([key]) =>
-    unsent.has(`${section}.${key}`),
-  );
-  return { ...remote, ...Object.fromEntries(kept) };
+  const kept = { ...remote } as Fields;
+  for (const [key, value] of Object.entries(local)) {
+    const name = `${section}.${key}`;
+    const theirs = kept[key];
+    if (unsent.has(name)) kept[key] = value;
+    else if (isFields(theirs) && isFields(value)) {
+      kept[key] = keepUnsent(name, theirs, value, unsent);
+    }
+  }
+  return kept as T;
 }
 
 const RETRY_FIRST_MS = 2_000;
