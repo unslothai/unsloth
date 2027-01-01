@@ -119,7 +119,14 @@ def _start(script, args, env, folder, log):
 
 @pytest.mark.parametrize(
     "family, packing",
-    [("gemma3_text", False), ("gemma3_text", True), ("gemma4", True), ("gpt_oss", False)],
+    [
+        ("gemma3_text", False),
+        ("gemma3_text", True),
+        ("gemma3", False),
+        ("gemma4", False),
+        ("gemma4", True),
+        ("gpt_oss", False),
+    ],
 )
 def test_a_loaded_model_trains_as_one_process(tmp_path, family, packing):
     if family == "gemma4":
