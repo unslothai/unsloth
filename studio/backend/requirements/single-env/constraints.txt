@@ -13,15 +13,15 @@ huggingface-hub==0.36.2; python_version < "3.10"
 hf-xet>=1.5.2,<2.0; python_version >= "3.10" and (platform_machine == "x86_64" or platform_machine == "amd64" or platform_machine == "AMD64" or platform_machine == "arm64" or platform_machine == "aarch64" or platform_machine == "ARM64") and (sys_platform != "win32" or python_version < "3.12")
 
 # Unsloth stack
-datasets==4.3.0
+datasets==5.0.1
 # pyarrow has never published a win_arm64 wheel (apache/arrow#48539). The floor below is the
 # floor of the wheels install.ps1 stages, not of anything upstream ships.
 # 26.0.1 has the fixed Brotli decoder. Where it cannot go, utils/security/parquet_brotli.py refuses Brotli Parquet:
 # Python 3.10 has no wheel of it, and Smart App Control can refuse PyArrow 25 to 27.
 pyarrow==26.0.1; sys_platform != "win32" and python_version >= "3.11"
-pyarrow==23.0.1; sys_platform != "win32" and python_version < "3.11"
+pyarrow==26.0.1; sys_platform != "win32" and python_version < "3.11"
 pyarrow==23.0.1; sys_platform == "win32" and platform_machine != "ARM64"
-pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
+pyarrow>=26.0.1; sys_platform == "win32" and platform_machine == "ARM64"
 
 # data-designer-engine's cap: Data Recipes is added to a running Studio, which must not lose the fsspec it has loaded.
 fsspec<2026
