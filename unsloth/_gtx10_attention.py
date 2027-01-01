@@ -166,7 +166,9 @@ def _forward(attend, parts, dim, query, key, value):
                 return piece.to(torch.float16)
             if out is None:
                 # Laid out as the stock result: joining the heads then needs no copy.
-                order = sorted(range(piece.dim()), key = piece.stride().__getitem__, reverse = True)
+                # The stride of a lone head says nothing: it goes next to the columns.
+                strides = [s if n > 1 else 1 for s, n in zip(piece.stride(), piece.shape)]
+                order = sorted(range(piece.dim()), key = strides.__getitem__, reverse = True)
                 shape = list(piece.shape)
                 shape[dim] = query.shape[dim]
                 out = torch.empty_permuted(shape, order, dtype = torch.float16, device = piece.device)
@@ -219,9 +221,8 @@ def wrap(stock: Any) -> Any:
         def attend(q, k, v, part):
             few = attn_mask[..., part, :, :] if per_head else attn_mask
             if few is not None and few.is_floating_point():
-                few = few.to(
-                    q.dtype
-                )  # here, or every layer keeps a float32 copy until its backward
+                # Here, or every layer keeps a float32 copy until its backward.
+                few = few.to(q.dtype)
             return stock(q, k, v, **{**kwargs, "attn_mask": few})
 
         same = query.dim() == key.dim() == value.dim() == 4

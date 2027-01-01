@@ -494,7 +494,7 @@ def test_the_result_lies_in_memory_as_the_stock_one(monkeypatch, on_a_gtx10):
     rows_first = lambda *qkv, **kwargs: (  # noqa: E731 - as the CUDA kernel
         STOCK(*qkv, **kwargs).transpose(1, 2).contiguous().transpose(1, 2)
     )
-    for at_once in (2, 6):
+    for at_once in (1, 2, 6):
         qkv = _qkv()
         _slices(monkeypatch, qkv, at_once)
         assert G.wrap(rows_first)(*qkv).transpose(1, 2).is_contiguous()
