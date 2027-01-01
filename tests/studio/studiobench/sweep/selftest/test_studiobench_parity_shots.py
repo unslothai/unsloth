@@ -464,6 +464,7 @@ NOT_GATED: dict[str, str] = {
     "studio/backend/core/inference/key_exchange.py": "encrypts stored credentials. studiobench "
     "posts its provider without one, so this code is not on the measured path",
     "studio/backend/core/inference/pricing.py": "cost figures, which the scene never renders",
+    "studio/backend/core/inference/model_prices.py": "catalog prices for Usage, which the scene never renders",
     "studio/backend/core/inference/openai_realtime_speech.py": "direct OpenAI speech models and "
     "Realtime synthesis; studiobench registers a custom provider and never lists speech models",
     "studio/backend/utils/encryption_support.py": "tells whether stored credentials can be decrypted. "
