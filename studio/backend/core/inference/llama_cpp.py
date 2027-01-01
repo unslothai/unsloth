@@ -59761,6 +59761,8 @@ class LlamaCppBackend:
                                 _slot_pick is not None
                                 and _qwen4_ctx_shrink
                                 and not self._is_qwen4_model(model_path)
+                                # A typed number starts as before. extra_args has lost it here, the intent still holds it.
+                                and _extra_args_n_parallel(intent.extra_args) is None
                                 and _qwen4_ctx_shrink[1]
                                 >= max(
                                     _MTP_KEEP_SLOTS_CTX,
