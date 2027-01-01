@@ -13591,11 +13591,12 @@ def _prepare_model_for_qat(
                 "QAT trains the base only.",
                 stacklevel = 2,
             )
+    from ._qat_round import honour_enabled, round_frozen_qat_weights
     from ._qat_weight_memo import install_qat_weight_memo
 
+    honour_enabled()
     install_qat_weight_memo(model)
     _record_qat_engagement(model, torchao_config, expert_stacks)
-    from ._qat_round import round_frozen_qat_weights
 
     # A distilling model's teacher is its 16-bit base: keep the base weights off the QAT grid.
     if getattr(model, "_unsloth_qat_distill", None) is None:
