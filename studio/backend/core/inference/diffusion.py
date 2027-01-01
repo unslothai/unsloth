@@ -483,6 +483,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_dense_short_sums as dense_short_sums
@@ -2669,17 +2670,13 @@ def _te_quant_for_supplied_encoders(requested: Optional[str]) -> Optional[str]:
 
 
 def _hub_file_size(repo_id: str, filename: str, hf_token: Optional[str]) -> int:
-    # get_paths_info takes no timeout.
-    if hub_reachability.hub_unreachable():
-        return 0
+    # Not get_paths_info: it takes no timeout.
     try:
         from huggingface_hub import HfApi
-        for info in HfApi().get_paths_info(repo_id, [filename], token = hf_token):
-            hub_reachability.note_hub_success()
-            return int(getattr(info, "size", 0) or 0)
-        hub_reachability.note_hub_success()
-    except Exception as exc:  # noqa: BLE001 - a size is a progress-bar hint, never a refusal
-        hub_reachability.note_hub_failure(exc)
+        info = hub_reachability.model_info(HfApi(), repo_id, files_metadata = True, token = hf_token)
+        return next((int(s.size or 0) for s in info.siblings if s.rfilename == filename), 0)
+    except Exception as exc:  # noqa: BLE001 - a size is a hint, never a refusal
+        logger.debug("diffusion: no size for %s/%s (%s)", repo_id, filename, exc)
     return 0
 
 
@@ -22873,6 +22870,7 @@ class DiffusionBackend:
             logger = logger,
         )
 
+    @chat_makes_room("diffusion")
     @_card_replica_dispatch
     @_release_render_on_unload
     @keeps_system_awake
@@ -26179,6 +26177,20 @@ class DiffusionBackend:
             "preview": gen.preview,
             "preview_seq": gen.preview_seq,
         }
+
+    def hear_stop_between_tries(self, stop: threading.Event) -> Callable[[], None]:
+        with self._generation_cancel_lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+                self._active_generate_account = current_account_id()
+
+        def release() -> None:
+            with self._generation_cancel_lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+                    self._active_generate_account = None
+
+        return release
 
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Stop at the next step callback, or after a running VAE encode or decode; False when nothing runs."""
