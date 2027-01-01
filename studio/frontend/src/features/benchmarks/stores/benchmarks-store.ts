@@ -266,7 +266,10 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           renewals.add(renewal);
         }, 15_000);
         // Or a reloaded page could not load a model or run again until the lease expired.
-        const onPageHide = () => void releaseBenchLease(holder);
+        let restoringOnClose = () => false;
+        const onPageHide = () => {
+          if (!restoringOnClose()) void releaseBenchLease(holder);
+        };
         window.addEventListener("pagehide", onPageHide);
         // Signed out, the restore would be refused and chat left on a row's settings.
         const onSignOut = (event: Event) => {
@@ -317,8 +320,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
             effective,
             {
               // Copied: the runner keeps pushing into its own array and also emits onResult.
-              onCloseHandled: () => {
-                // Moved after the runner's own listener, so a closing tab sends the restore first.
+              onCloseHandled: (restoring) => {
+                // Run after the restore decision. Two keepalives can arrive in either order.
+                restoringOnClose = restoring;
                 window.removeEventListener("pagehide", onPageHide);
                 window.addEventListener("pagehide", onPageHide);
               },

@@ -22101,7 +22101,17 @@ async def load_model(
             request, fastapi_request, current_subject, user_initiated = True
         )
 
-    return await _tunnel_safe_json(_load(request), label = "Model load")
+    try:
+        return await _tunnel_safe_json(_load(request), label = "Model load")
+    finally:
+        # A closing sweep cannot safely send a second request to release its lease.
+        # The load middleware continues to count any detached work after this returns.
+        headers = getattr(fastapi_request, "headers", {})
+        holder = headers.get("X-Unsloth-Bench-Lease")
+        if holder and headers.get("X-Unsloth-Bench-Close") == "1":
+            from routes.benchmarks import release_lease
+
+            release_lease(holder, current_subject)
 
 
 def _repo_is_in_the_hub_cache(model_ref) -> Optional[bool]:

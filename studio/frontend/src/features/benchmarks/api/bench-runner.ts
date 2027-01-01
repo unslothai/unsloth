@@ -69,8 +69,8 @@ import {
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
-  /** The runner's page-close listener is in place, before anything loads; one added now runs after it. */
-  onCloseHandled?: () => void;
+  /** The store's later pagehide listener checks whether the restore owns the release. */
+  onCloseHandled?: (restoring: () => boolean) => void;
   onStart: (run: BenchRun) => void;
   onOutcome: (outcome: VariantOutcome) => void;
   onResult: (result: RunResult) => void;
@@ -511,11 +511,12 @@ export async function runBenchmark(
     (run !== null || swapped) &&
     events.ownsServer?.() !== false;
   // A closed or reloaded tab never reaches the restore below, so the request goes out as it closes.
+  let restoringOnClose = false;
   const onPageHide = () => {
-    if (mayRestore()) restoreOnClose(originalLoad, events.leaseHolder);
+    restoringOnClose = mayRestore() && restoreOnClose(originalLoad, events.leaseHolder);
   };
   window.addEventListener("pagehide", onPageHide);
-  events.onCloseHandled?.();
+  events.onCloseHandled?.(() => restoringOnClose);
   try {
     if (config.tuneModel && picksOther) {
       // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
@@ -903,12 +904,16 @@ function restorePayload(before: InferenceStatusResponse, base: LoadPayload): Loa
 }
 
 /** The restore for a closing tab: keepalive outlives the page, and the server finishes the load. */
-function restoreOnClose(payload: LoadPayload, holder?: string): void {
+function restoreOnClose(payload: LoadPayload, holder?: string): boolean {
   const body = JSON.stringify(payload);
+  const keepalive = isUnderKeepaliveBudget(body);
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...leaseHeaders(holder) };
+  if (keepalive && holder) headers["X-Unsloth-Bench-Close"] = "1";
   void benchmarkFetch("/api/inference/load", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...leaseHeaders(holder) },
+    headers,
     body,
-    keepalive: isUnderKeepaliveBudget(body),
+    keepalive,
   }).catch(() => undefined);
+  return keepalive && Boolean(holder);
 }
