@@ -7,7 +7,7 @@ import pytest
 import torch
 
 pytest.importorskip("peft")
-pytest.importorskip("unsloth")
+pytest.importorskip("unsloth_zoo")
 
 import unsloth.save as save
 from peft import LoraConfig, get_peft_model
