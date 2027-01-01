@@ -387,10 +387,19 @@ export function BenchmarksPage(): ReactElement {
     if (!runsLoaded) void refreshRuns();
   }, [runsLoaded, refreshRuns]);
 
+  // Runs can finish or disappear in another tab while this page stays mounted.
+  useEffect(() => {
+    if (tab !== "history") return;
+    const refresh = () => void refreshRuns();
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [tab, refreshRuns]);
+
   const shownId = selectedRunId ?? runs[0]?.id ?? null;
   useEffect(() => {
     if (shownId && !loaded[shownId]) void selectRun(shownId);
-  }, [shownId, loaded, selectRun]);
+  }, [shownId, loaded, selectRun, runs]);
   const shown = live ? live.run : shownId ? (loaded[shownId] ?? null) : null;
   const latestId = runs[0]?.id ?? null;
   const nextModel = modelShort(config.tuneModel ?? status?.active_model ?? "");
