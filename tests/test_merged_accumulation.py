@@ -589,6 +589,22 @@ def test_a_joined_batch_runs_again_apart_when_a_later_micro_batch_is_full(
     _same_logs(t0, t1)
 
 
+def test_a_running_joined_batch_leaves_the_measured_time_alone():
+    trainer, seen = types.SimpleNamespace(), []
+    state = trainer.__dict__[merge._STATE] = {"joined": 1.5, "pad": 0}
+    group = [_collate([_Data()[i]]) for i in (0, 1)]
+    model = _model()
+    trainer.model = model
+
+    def inner(trainer, *_):
+        seen.append(merge.runs_joined(trainer))
+
+    assert not merge.runs_joined(trainer)
+    merge._run_group(trainer, inner, model, group, state, None, (), {})
+    assert seen == [True] and not merge.runs_joined(trainer)
+    assert state["joined"] == 1.5
+
+
 @pytest.mark.parametrize("stops", [False, True])
 def test_no_micro_batch_is_kept_after_training(room, tmp_path, monkeypatch, stops):
     monkeypatch.setattr(merge, "_sizes", lambda n: [2])
