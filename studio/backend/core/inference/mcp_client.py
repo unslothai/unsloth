@@ -674,6 +674,29 @@ def stdio_mcp_disabled_reason() -> str:
     )
 
 
+def stdio_mcp_disabled_class() -> Optional[str]:
+    """Compact reason class for a local-command MCP server that policy currently pauses.
+
+    Returns None when local-command MCP is enabled. Mirrors stdio_mcp_disabled_reason()
+    without the long user-facing text, for the model-facing availability summary.
+    """
+    if stdio_mcp_enabled():
+        return None
+    if _managed_mcp_restricted():
+        return "not permitted for this account (local-command MCP)"
+    from state.tool_policy import get_cli_tool_policy
+    from utils.host_policy import loopback_default_active
+
+    if os.environ.get("UNSLOTH_STUDIO_ALLOW_STDIO_MCP") != "1":
+        return "local-command MCP disabled on this host"
+    if loopback_default_active():
+        if _remote_pauses_local_mcp():
+            return "paused while Remote Access is on (local-command MCP)"
+        if get_cli_tool_policy() is False:
+            return "paused by host policy (local-command MCP)"
+    return "not available on this host"
+
+
 # OAuth needs minutes for browser sign-in; stdio allows first-run package download.
 _HTTP_PROBE_TIMEOUT = 8.0
 _OAUTH_PROBE_TIMEOUT = 305.0
@@ -3252,6 +3275,11 @@ def get_cached_tools(server_id: str) -> Optional[list[dict]]:
 
 def get_cached_instructions(server_id: str) -> Optional[str]:
     return getattr(_tool_cache.get(_account_key(server_id)), "instructions", None)
+
+
+def tools_checked_at(server_id: str) -> Optional[float]:
+    """Monotonic time of the last successful tool-list cache fill, or None. No probe."""
+    return _tool_cached_at.get(_account_key(server_id))
 
 
 def get_cached_resources(server_id: str) -> Optional[list[dict]]:
