@@ -1075,6 +1075,12 @@ def _odf_cell_value(cell: ET.Element) -> str:
     value = cell.get(_q("office", attribute), "") if attribute else ""
     if kind == "boolean" and value:
         return "TRUE" if value.lower() == "true" else "FALSE"
+    if kind == "percentage" and value:
+        try:
+            percent = _shift(float(value), 2)
+        except ValueError:
+            return value
+        return f"{_number(percent)}%" if math.isfinite(percent) else value
     if attribute == "value" and value:
         try:
             return _number(float(value))
