@@ -18167,11 +18167,12 @@ _QWEN4_LONG_CTX_WINDOWS_FREE_MIB = (10599, 12 * 1024)
 # Timed on an RTX 50 only; RTX 40 and RTX 30 leave out the untimed IQ3 prompt switches.
 _QWEN4_LONG_CTX_WINDOWS_SMS = frozenset({86, 89, 120})
 _QWEN4_SHORT_CTX_WINDOWS_FREE_MIB = (11520, 12 * 1024)
-# 32 GB PCs: grown in small steps so the expert cache stays; measured with this RAM and an idle card.
+# 32 GB PCs: grown in small steps so the expert cache stays. An RTX 3060 with 10,300 MiB free kept 544 MiB.
 _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
-_QWEN4_LEAN_RAM_MIN_FREE_MIB = 11520
+_QWEN4_LEAN_RAM_MIN_FREE_MIB = 10240
+_QWEN4_LEAN_RAM_WSL_FREE_MIB = 11520  # not measured below this
 _QWEN4_LEND_STEPS = (131072, 98304, 65536)
 _QWEN4_LEND_STEP_MAX_CARD_MIB = 11 * 1024 + 512  # 12 GB cards have no run
 _QWEN4_LEND_STEP_MIN_FREE_MIB = 8 * 1024
@@ -18292,7 +18293,8 @@ def _qwen4_long_context(
         if (
             now == _KV_RESIDENT_MIN_CTX
             and (available_mib or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
-            and (free_mib or 0) >= _QWEN4_LEAN_RAM_MIN_FREE_MIB
+            and (free_mib or 0)
+            >= (_QWEN4_LEAN_RAM_WSL_FREE_MIB if _is_wsl() else _QWEN4_LEAN_RAM_MIN_FREE_MIB)
             and _qwen4_lean_ram_launch(cmd, env, lib_dir)
         ):
             return _QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START
