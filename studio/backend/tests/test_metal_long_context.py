@@ -135,6 +135,8 @@ def test_the_launch_gets_the_longer_context(mac):
     assert mac.start() == 262144
     # Arguments that plan nothing do not switch it off.
     assert mac.start(extra_args = ["--metrics"]) == 262144
+    assert mac.start(extra_args = ["--cache-ram", "65536"]) == 65536
+    assert mac.start(extra_args = ["-cram", "-1"]) == 65536
 
 
 @pytest.mark.parametrize(

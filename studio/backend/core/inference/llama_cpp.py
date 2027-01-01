@@ -61559,6 +61559,7 @@ class LlamaCppBackend:
                             and (_effective_ubatch or self._DEFAULT_N_UBATCH) <= 1120
                             and not load_mode
                             and cache_ram is None
+                            and not _extra_args_set_any_flag(extra_args, _CACHE_RAM_FLAGS)
                             and _auto_ckpt_count()
                             and not cache_type_kv
                             and not intent.spec_draft_cache_type
