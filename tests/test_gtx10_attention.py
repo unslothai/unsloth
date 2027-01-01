@@ -281,7 +281,7 @@ def test_a_cross_attention_stays_within_the_slice(monkeypatch, on_a_gtx10):
 
 
 def test_torch_jit_script_reads_attention_after_the_change(monkeypatch):
-    if not hasattr(torch.jit, "script"):
+    if getattr(getattr(torch.jit, "script", None), "__module__", "") != "torch.jit._script":
         pytest.skip("this torch has no torch.jit.script")
 
     class Model(torch.nn.Module):
