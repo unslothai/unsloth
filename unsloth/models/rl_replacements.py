@@ -4866,13 +4866,13 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
 
     if trl_version >= Version("0.24.0"):
         string_to_find = "        rewards_per_func = self._calculate_rewards(inputs, prompts, completions, completion_ids_list)"
-        # TRL's VLM tool branch has no prompts_text; TRL 1.15 dropped completions_text, 1.21 prompts_text.
+        # With tools the rewards read the turns. TRL 1.15 dropped completions_text, 1.21 prompts_text.
         replacement_string = (
             "        _unsloth_reward_locals = locals()\n"
             "        prompts_text = _unsloth_reward_locals.get('prompts_text')\n"
-            "        if images is not None and prompts_text is None and not getattr(self, 'tools', None):\n"
-            "            prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
-            "        if images is not None and prompts_text is not None:\n"
+            "        if images is not None and not getattr(self, 'tools', None):\n"
+            "            if prompts_text is None:\n"
+            "                prompts_text = self.processing_class.batch_decode(prompt_ids, skip_special_tokens=True)\n"
             "            completions_text = _unsloth_reward_locals.get('completions_text')\n"
             "            if completions_text is None:\n"
             "                completions_text = self.processing_class.batch_decode(completion_ids, skip_special_tokens=True)\n"
@@ -5185,6 +5185,8 @@ RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_and_score_completions
 def _unsloth_reward_completions(trainer, reward_func, completions):
     """With pictures the rewards get text, as user functions expect, but TRL's own ones index the messages."""
     messages = getattr(trainer, "_unsloth_reward_messages", None)
+    while isinstance(reward_func, functools.partial):  # one of TRL's with options of its own
+        reward_func = reward_func.func
     module = f"{getattr(reward_func, '__module__', '')}."
     return completions if messages is None or not module.startswith("trl.rewards.") else messages[1]
 
