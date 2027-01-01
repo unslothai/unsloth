@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Refuse a Studio backend test that names a file whose change does not start its workflow."""
+"""Refuse a Studio backend test that names a file whose change does not start its workflow, and a workflow that names a test that is gone."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ ELSEWHERE = "studio-cross-tests-ci.yml"
 TEST = re.compile(r"studio/backend/(?:tests|hub/tests)/.+\.py")
 BASES = ("", "studio/", "studio/backend/", "studio/frontend/", "studio/frontend/src/")
 PATH = re.compile(r"[\w@.-]+(?:/[\w@.-]+)+")
+NODE = re.compile(r"([\w./-]+\.py)(?:::\w+)*::(\w+)")
 QUOTED = re.compile(r"""["'](?:[\w@.-]+/)*([\w@.-]+)["']""")
 MANY = re.compile(r"""\.glob\(|/ f["']""")
 
@@ -128,6 +129,18 @@ def findings(
     return out
 
 
+def gone_tests(workflows: dict[str, str], tests: dict[str, str]) -> list[str]:
+    """pytest runs nothing at all when one name is not found."""
+    out = []
+    for workflow, text in sorted(workflows.items()):
+        for file, name in sorted(set(NODE.findall(text))):
+            source = next((tests[b + file] for b in BASES if b + file in tests), None)
+            # A file that is not here is in the checkout of another repository.
+            if source is not None and not re.search(rf"\b(?:def|class) {name}\b", source):
+                out.append(f".github/workflows/{workflow}: {file} has no {name}")
+    return out
+
+
 def self_test() -> int:
     tracked = {"studio/frontend/src/a/b.ts", "studio/frontend/src/a/c.ts", "unsloth/d.py"}
     patterns = {
@@ -177,6 +190,14 @@ def self_test() -> int:
             1,
         ),
     ]
+    here = {"studio/backend/tests/test_a.py": "class TestA:\n    async def test_b(self):\n"}
+    for name, test, want in (
+        ("a test that a workflow names", "tests/test_a.py::TestA::test_b[x-1]", 0),
+        ("a test that is gone", "tests/test_a.py::test_c", 1),
+        ("only the start of a name", "tests/test_a.py::TestA::test", 1),
+        ("a test of another repository", "tests/test_z.py::test_c", 0),
+    ):
+        cases.append((name, len(gone_tests({"x.yml": f"run: pytest {test}"}, here)), want))
     bad = [f"{name}: {got} findings, not {want}" for name, got, want in cases if got != want]
     print("\n".join(bad) if bad else f"self-test passed: {len(cases)} cases")
     return int(bool(bad))
@@ -199,6 +220,14 @@ def main() -> int:
     folder = REPO_ROOT / ".github/workflows"
     patterns = {name: trigger_paths(folder / name) for name in (WORKFLOW, ELSEWHERE)}
     found = findings(tests, tracked, patterns, run_elsewhere())
+    workflows = {path.name: path.read_text(encoding = "utf-8") for path in folder.glob("*.yml")}
+    named = {
+        b + file for text in workflows.values() for file, _ in NODE.findall(text) for b in BASES
+    }
+    sources = {
+        path: (REPO_ROOT / path).read_text(encoding = "utf-8") for path in sorted(named & tracked)
+    }
+    found += gone_tests(workflows, sources)
     for line in found:
         print(line)
     if not found:
