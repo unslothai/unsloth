@@ -3,6 +3,7 @@
 
 """Checkpoints pickle the config, which needs one class per name."""
 
+import functools
 import os
 import subprocess
 import sys
@@ -100,7 +101,10 @@ if __name__ == "__main__":  # data loader workers load this file again where a p
         folder = "reward" if kind == "reward" else "causal"
         args = Config(output_dir = f"{out}/{kind}", max_steps = steps, save_steps = 1, per_device_train_batch_size = 2,
             report_to = "none", use_cpu = True, bf16 = False, fp16 = False, **settings)
-        return Trainer(model = heads[folder].from_pretrained(folder), args = args, processing_class = tokenizer,
+        model = heads[folder].from_pretrained(folder)
+        if not hasattr(model, "warnings_issued"):
+            model.warnings_issued = {}  # older TRL writes into it, Transformers 5 has none; Unsloth's own loads add it
+        return Trainer(model = model, args = args, processing_class = tokenizer,
             train_dataset = Dataset.from_dict(rows[kind]), **extra)
 
     def train(kind):
@@ -220,18 +224,28 @@ def _finish(started):
     assert not broken, "\n\n".join(broken)
 
 
+@functools.lru_cache(maxsize = None)
+def _trl_imports_without_unsloth():
+    """TRL 0.23 does not with Transformers 5, so there no script can use its trainers before it imports unsloth."""
+    code = "from trl import DPOTrainer, GRPOTrainer"
+    return subprocess.run([sys.executable, "-c", code], capture_output = True).returncode == 0
+
+
 def test_runs_save_after_a_late_import_and_resume(tmp_path):
     cpu = dict(UNSLOTH_FORCE_CPU = "1")
     unsloth_first = ("", "sft dpo grpo.own kto orpo.own rloo reward", "dpo")
     trl_first = ("dpo.own grpo", "rloo.own", "")
-    _finish(
-        _start(_TRAIN, tmp_path / "unsloth_first", *unsloth_first, **cpu)
-        + _start(_TRAIN, tmp_path / "trl_first", *trl_first, **cpu)
-    )
+    started = _start(_TRAIN, tmp_path / "unsloth_first", *unsloth_first, **cpu)
+    if _trl_imports_without_unsloth():
+        started += _start(_TRAIN, tmp_path / "trl_first", *trl_first, **cpu)
+    _finish(started)
 
 
 def test_configs_pickle_on_the_gpu_import_path(tmp_path):
-    _finish(_start(_GPU_PATH, tmp_path / "gpu", "dpo grpo.own", "kto orpo.own", ""))
+    kinds = ("dpo grpo.own", "kto orpo.own")
+    if not _trl_imports_without_unsloth():
+        kinds = ("", " ".join(kinds))
+    _finish(_start(_GPU_PATH, tmp_path / "gpu", *kinds, ""))
 
 
 def test_configs_pickle_in_a_run_with_two_ranks(tmp_path):
