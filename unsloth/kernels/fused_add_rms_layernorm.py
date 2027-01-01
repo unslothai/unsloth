@@ -63,15 +63,23 @@ def _rows(X):
     if X.stride(-1) != 1:
         return None
     try:
-        return X.view(-1, X.shape[-1])
+        rows = X.view(-1, X.shape[-1])
     except RuntimeError:
         return None
+    if rows.shape[0] > 1 and rows.stride(0) < X.shape[-1]:
+        return None
+    return rows
 
 
 def fast_add_rms_layernorm_inference_ok(X, residual, weight):
+    dtypes = (torch.float16, torch.bfloat16, torch.float32)
     return (
         FUSED_ADD_RMSNORM
         and X.device.type == "cuda"
+        and X.numel() > 0
+        and X.dtype in dtypes
+        and residual.dtype in dtypes
+        and weight.dtype in dtypes
         and residual.shape == X.shape
         and residual.device == X.device
         and weight.device == X.device
