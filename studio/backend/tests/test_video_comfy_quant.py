@@ -172,6 +172,46 @@ def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
         ask("ref2va", "mine_fl2va_q4.safetensors")
 
 
+@pytest.mark.parametrize(
+    "name, asked, is_open",
+    [
+        ("Some_h3_8step_q4.safetensors", None, True),
+        ("Some_h3_8step_q4.safetensors", "ref2va", False),
+        ("Some_h3_8step_q4.safetensors", "fl2va", False),
+        ("mine_ref2va_q4.safetensors", None, False),
+        ("mine_fl2va_q4.safetensors", None, False),
+        ("minimax_h3_ref2va_int8_convrot.safetensors", None, False),
+    ],
+)
+def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(
+    tmp_path, monkeypatch, name, asked, is_open
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routes.video as video_routes
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    backend = vid.get_video_backend()
+    monkeypatch.setattr(
+        backend, "download_plan", lambda *a, **k: {"entries": [], "total_bytes": 0}, raising = False
+    )
+    _h3_file(tmp_path / "h3" / name, "int8_tensorwise")
+    app = FastAPI()
+    app.include_router(video_routes.router, prefix = "/api/inference")
+    app.dependency_overrides[get_current_subject] = lambda: "t"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    body = {"model_path": str(tmp_path / "h3"), "gguf_filename": name, "model_kind": "single_file"}
+    response = TestClient(app).post(
+        "/api/inference/video/download-plan", json = {**body, **({"h3_task": asked} if asked else {})}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json().get("h3_task_open") is is_open
+
+
 def test_a_file_of_another_model_or_quantization_is_no_h3_denoiser(tmp_path, monkeypatch):
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)

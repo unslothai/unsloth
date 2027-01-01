@@ -1676,7 +1676,7 @@ def _mixed_keep_plain(layer):
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "batches use the compiled blocks. Without flash varlen (T4, V100, Windows), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
     "compiles them too (faster on small models; can raise peak memory)."
 )
 
@@ -5255,6 +5255,11 @@ def _enters_cuda_stream(layer):
         if fn is None:
             return False
     return False
+
+
+def _fetches_weights_inside(layer):
+    """compressed-tensors fetches weights outside the card inside each module, which breaks the graph."""
+    return any(hasattr(module._parameters, "onload_device") for module in layer.modules())
 
 
 def _enabled():
@@ -9205,17 +9210,22 @@ def _note_idle_hooks(layers):
         outer = layer.__dict__.get("_hf_hook")
         if not old or type(outer).__name__ != "AlignDevicesHook":
             continue
-        idle = []
-        for module in layer.modules():
-            hook = module.__dict__.get("_hf_hook")
-            if (
-                module is not layer
-                and type(hook).__name__ == "AlignDevicesHook"
-                and not (hook.offload or hook.io_same_device or hook.no_grad)
-                and hook.execution_device == outer.execution_device
-                and _skipped_keys(outer) <= _skipped_keys(hook)
-            ):
-                idle.append((module, hook))
+        inner = [
+            (module, module.__dict__["_hf_hook"])
+            for module in layer.modules()
+            if module is not layer and "_hf_hook" in module.__dict__
+        ]
+        device = outer.execution_device
+        # A part on another card hands its own parts inputs they still have to move.
+        if any(getattr(hook, "execution_device", None) != device for _, hook in inner):
+            continue
+        idle = [
+            (module, hook)
+            for module, hook in inner
+            if type(hook).__name__ == "AlignDevicesHook"
+            and not (hook.offload or hook.io_same_device or hook.no_grad)
+            and _skipped_keys(outer) <= _skipped_keys(hook)
+        ]
         if idle:
             layer.__dict__["_unsloth_idle_hooks"] = idle
 
@@ -9367,6 +9377,10 @@ def patch_block_compile(model):
         if not legacy and not ssm and _is_ssm_layer(layer):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
+            continue
+        if _fetches_weights_inside(layer):
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "compressed-tensors layer outside the card")
             continue
         compiled_layers.append(layer)
     classes = []

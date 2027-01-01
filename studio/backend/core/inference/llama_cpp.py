@@ -20458,9 +20458,10 @@ def _nemochonk_card16_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,852 left 502 MiB free.
-_NEMOCHONK_WIN16_FIT_TARGET_MIB = 1884
-_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 636
+# On top of the memory CUDA does not count. RTX 5090 held at 16 GB, context full: 1,884 and 636 left 295 to
+# 321 MiB free, 2,332 and 892 leave 626. Prompt groups take it, so a larger reserve alone (2,108) left only 405.
+_NEMOCHONK_WIN16_FIT_TARGET_MIB = 2332
+_NEMOCHONK_WIN16_GROUP_FLOOR_MIB = 892
 _NEMOCHONK_WIN16_FREE_MIB = (14336, 16384)
 _NEMOCHONK_WIN16_FILES = ("ud-iq2_xxs", "q8_0")
 _NEMOCHONK_WIN16_DRAFTS_ENV = "UNSLOTH_NEMOCHONK_WIN16_DRAFTS"
@@ -23028,9 +23029,18 @@ def _cpu_misses_not_set_by_user(cmd: Sequence[str], env: Mapping[str, str]) -> b
     )
 
 
-def _cpu_misses_beside_pinned_experts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+# Model file mapped, RTX 3080 Ti. Without the CPU, 12 real cores with AVX-512 VNNI (Ryzen 9 7900X) write 0.79x in a
+# chat and 0.97x to 1.01x elsewhere, 6 cores without it (Xeon Gold 6128) 1.06x to 1.24x. Prompts gain on both.
+_CPU_MISSES_MAPPED_MIN_CORES = 12
+
+
+def _cpu_misses_pay_on_12gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """With it llama.cpp leaves the experts of a mapped model file unpinned, so every upload to the card gets slower."""
-    return _argv_loads_pinned(cmd, env) and _cpu_misses_not_set_by_user(cmd, env)
+    return _cpu_misses_not_set_by_user(cmd, env) and (
+        _argv_loads_pinned(cmd, env)
+        or _cpu_has_avx512_vnni()
+        and _cpu_free_for_moe_misses(_CPU_MISSES_MAPPED_MIN_CORES)
+    )
 
 
 def _qwen4_cpu_misses(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -28254,7 +28264,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         _QWEN4_ARCHS,
         requires = ("LLAMA_MOE_PROMPT_CHAIN_LAYER", _CUDA_CACHE_ASSIGN_QUICK_ENV),
-        when = _cpu_misses_beside_pinned_experts,
+        when = _cpu_misses_pay_on_12gb,
         host = lambda: _cpu_free_for_moe_misses(_QWEN4_12GB_MISS_MIN_CORES),
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LLAMA_MOE_CPU_POOL_PROMOTE_ENV, _MOE_CPU_MISS_PROMOTE),),
@@ -80498,13 +80508,18 @@ class LlamaCppBackend:
                                 if _detected_gpus and not _device_selection_is_cpu(cmd, env)
                                 else None
                             )
-                            if not self._start_llama_process(
-                                _cuda_own_context_argv(
-                                    _fit_target_lowered_argv(
-                                        cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
-                                    ),
-                                    _cuda_own_context_mib,
+                            _textonly_argv = _cuda_own_context_argv(
+                                _fit_target_lowered_argv(
+                                    cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
                                 ),
+                                _cuda_own_context_mib,
+                            )
+                            if _win16_uncounted:
+                                _textonly_argv, _ = _nemochonk_win16_launch(
+                                    _textonly_argv, _retry_env, _win16_uncounted
+                                )
+                            if not self._start_llama_process(
+                                _textonly_argv,
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,

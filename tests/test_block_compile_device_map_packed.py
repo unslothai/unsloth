@@ -195,11 +195,23 @@ def test_only_hooks_with_nothing_to_move_leave_a_compiled_call(frames, old_dynam
     }
     assert inside["self_attn"] == inside["self_attn.proj"] == (None, None, None)
     assert _forwards(layer) == before and all(map(all, before.values()))
-    other.self_attn._hf_hook.execution_device = "cuda:1"
-    other.norm._hf_hook.skip_keys = None
+    other.self_attn._hf_hook.skip_keys = None
     M._note_idle_hooks([other])
     hooks.add_hook_to_module(other.self_attn.proj, hooks.AlignDevicesHook(execution_device = "cpu"))
-    assert M._take_idle_hooks_out(other) == []
+    before = _forwards(other)
+    taken = M._take_idle_hooks_out(other)
+    inside = _forwards(other)
+    M._put_idle_hooks_back(taken)
+    assert {name for name in before if inside[name] != before[name]} == {"norm"}
+
+
+def test_a_layer_with_a_part_on_another_card_keeps_every_hook(frames, old_dynamo):
+    model = _split_model("past_key_values")
+    layer = model.layers[0]
+    layer.self_attn._hf_hook.execution_device = "cuda:1"
+    layer.self_attn._hf_hook.io_same_device = True
+    _install(model)
+    assert M._take_idle_hooks_out(layer) == []
 
 
 def test_the_hooked_forwards_are_back_after_a_failed_call(frames, old_dynamo):
@@ -262,3 +274,15 @@ def test_every_lora_of_a_split_model_is_still_added_first(frames, monkeypatch, r
 
     one_card, split = outputs(False), outputs(True)
     assert all(map(torch.equal, one_card, split))
+
+
+def test_a_compressed_tensors_layer_outside_the_card_runs_plain(monkeypatch):
+    offload = pytest.importorskip("compressed_tensors.offload.module")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(_HookedDecoderLayer, "forward", _HookedDecoderLayer.forward)
+    model = _Model().train()
+    offload.offload_module(model.layers[1].self_attn.proj, torch.device("cuda", 0), "cpu")
+    M.reset_block_compile_stats()
+    assert M.patch_block_compile(model) == ["_HookedDecoderLayer"]
+    assert [x.__dict__.get("_unsloth_block_mode") == M._OFF for x in model.layers] == [False, True]
+    assert M.get_block_compile_stats()["_HookedDecoderLayer"]["skipped"] == 1
