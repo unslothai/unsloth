@@ -157,6 +157,7 @@ class _Flux3Call:
         mask_image = None,
         padding_mask_crop = None,
         upscaling = False,
+        extending = False,
     ):
         from types import SimpleNamespace
         self.calls.append(
@@ -167,6 +168,7 @@ class _Flux3Call:
                 mask = mask_image is not None,
                 crop = padding_mask_crop,
                 upscaling = upscaling,
+                extending = extending,
             )
         )
         return SimpleNamespace(images = [Image.new("RGB", (width, height), "red")])
@@ -197,7 +199,8 @@ def _b64(image):
     [
         (dict(strength = 0.6), "img2img", dict(strength = 0.6, mask = False, upscaling = False)),
         (dict(mask = True, strength = 0.8), "inpaint", dict(strength = 0.8, mask = True, crop = None)),
-        (dict(mask = True), "inpaint", dict(strength = 0.8)),
+        (dict(mask = True), "inpaint", dict(strength = 0.8, extending = False)),
+        (dict(mask = True, extending = True, strength = 1.0), "inpaint", dict(extending = True)),
         (dict(mask = True, inpaint_only_masked = True), "inpaint", dict(crop = 32)),
         (dict(upscale = 2.0), "upscale", dict(strength = 0.35, upscaling = True, size = (192, 128))),
         (dict(), "reference", dict(strength = None, mask = False)),
@@ -228,3 +231,55 @@ def test_the_loaded_model_offers_what_the_model_list_promises(flux3_backend, fam
         assert set(possible_workflows(repo)) == set(status["workflows"])
     assert {"img2img", "inpaint", "outpaint", "upscale"} < set(status["workflows"])
     assert status["supports_inpaint_only_masked"] is True
+
+
+def test_only_extend_shows_the_picture_as_a_reference(distilled, monkeypatch):
+    picture, mask = _reference(9, (W, H)), _mask(64, 0, W, H)
+    seen = []
+    usual = redraw_mod.Flux3Redraw.reference
+
+    def reference(self):
+        seen.append(usual(self))
+        return seen[-1]
+
+    monkeypatch.setattr(redraw_mod.Flux3Redraw, "reference", reference)
+    drawn, _, _ = _draw(distilled, image = picture, strength = 1.0, mask_image = mask)
+    extended, _, _ = _draw(distilled, image = picture, strength = 1.0, mask_image = mask, extending = True)
+    _draw(distilled, image = picture, strength = 0.35, upscaling = True)
+    assert [im and im.size for im in seen] == [None, (48, 32), None]
+    assert not np.array_equal(drawn[0], extended[0])
+
+
+def test_the_memory_guard_prices_the_reference_a_redraw_has():
+    from core.inference import diffusion as d
+    from core.inference.diffusion_families import detect_family
+
+    fam = detect_family("", override = "flux.3-klein")
+    seen = ((1536, 1024), 1536, 1024)
+    price = lambda extending: d._guard_condition_pixels(
+        fam, True, 0, None, None, seen, redraw_mod.reference_pixels(1536, 1024, extending)
+    )
+    assert price(False) == 0
+    assert price(True) == int(768 * 512 * fam.condition_pixel_weight)
+    assert price(True) < d._guard_condition_pixels(fam, True, 0, None, None, seen)
+    assert (
+        d._flux3_guard_denoise_mib(fam, None, None, True, 0, 1536, 1024, 1, source_pixels = 0) is None
+    )
+
+
+def test_an_only_masked_render_goes_back_in_the_colours_around_it():
+    from core.inference.diffusion_mask import redraw_in_box
+
+    source = Image.new("RGB", (256, 192), (90, 120, 150))
+    mask = Image.new("L", source.size, 0)
+    ImageDraw.Draw(mask).ellipse((96, 64, 160, 128), fill = 255)
+    drawn = Image.new("RGB", source.size, (108, 120, 150))
+    ImageDraw.Draw(drawn).ellipse((112, 80, 144, 112), fill = (20, 200, 30))
+    out = np.asarray(redraw_in_box(drawn, source, mask, (64, 32, 192, 160))).astype(int)
+    was = np.asarray(source).astype(int)
+    far = np.ones(was.shape[:2], bool)
+    far[32:160, 64:192] = False
+    assert (out[far] == was[far]).all()
+    assert out[96, 128, 1] - out[96, 128, 0] > 100
+    beside = out[96, 98:104]
+    assert np.abs(beside - was[0, 0]).max() <= 6

@@ -854,6 +854,7 @@ class _Flux3KleinPipelineMixin:
         mask_image = None,
         padding_mask_crop: Optional[int] = None,
         upscaling: bool = False,
+        extending: bool = False,
     ):
         """``row_images``: per-image references, instead of shared ``image``. With ``strength``, ``image`` is
         the picture to redraw (inside ``mask_image``, when given), not a reference."""
@@ -866,6 +867,7 @@ class _Flux3KleinPipelineMixin:
                 strength = strength,
                 mask = mask_image,
                 upscaling = upscaling,
+                extending = extending,
                 padding = padding_mask_crop,
             )
             if not bridge_schedule(mp):

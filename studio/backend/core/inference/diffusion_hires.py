@@ -232,7 +232,10 @@ def unavailable_reason(family: Any) -> Optional[str]:
     if family is None or getattr(family, "edit", False):
         return None
     if not getattr(family, "img2img_pipeline_class", None):
-        return f"Hires fix needs an image-to-image path, which {getattr(family, 'name', 'this model')} does not have yet."
+        name = getattr(family, "name", "this model")
+        if getattr(family, "redraws_itself", False):
+            return f"Hires fix is not available for {name}. Use Upscale on the finished picture."
+        return f"Hires fix needs an image-to-image path, which {name} does not have yet."
     return None
 
 

@@ -32,6 +32,17 @@ def mask_tokens(mask: Any) -> Any:
     return cells.any(axis = (1, 3)).astype(np.float32)
 
 
+def extend_reference_size(width: int, height: int) -> tuple[int, int]:
+    """Half the sides: at full size the model copies the stretched border, and takes twice as long."""
+    return tuple(max(TOKEN, round(side / 2 / TOKEN) * TOKEN) for side in (width, height))
+
+
+def reference_pixels(width: int, height: int, extending: bool) -> int:
+    """What a redraw adds to the denoiser's sequence, for the memory guard."""
+    w, h = extend_reference_size(width, height) if extending else (0, 0)
+    return w * h
+
+
 class Flux3Redraw:
     """One picture entering the model's own schedule partway; with a mask, the rest follows the picture."""
 
@@ -42,6 +53,7 @@ class Flux3Redraw:
         strength: float,
         mask: Any = None,
         upscaling: bool = False,
+        extending: bool = False,
         padding: Optional[int] = None,
     ) -> None:
         strength = float(strength)
@@ -50,7 +62,7 @@ class Flux3Redraw:
         if mask is not None and mask.size != image.size:
             raise ValueError("The mask must have the size of the picture.")
         self.strength = strength
-        self.upscaling = bool(upscaling)
+        self.upscaling, self.extending = bool(upscaling), bool(extending)
         self.whole, self.whole_mask, self.box = image, mask, None
         self.image, self.mask = image, mask
         if mask is not None and padding is not None:
@@ -58,16 +70,12 @@ class Flux3Redraw:
         self.clean = self.noise = self.keep = None
 
     def reference(self) -> Any:
-        import os
+        """Extend also shows the model the canvas: without it the new sides do not meet the picture."""
         from PIL import Image
 
-        how = os.environ.get("UNSLOTH_X_REDRAW_REF", "none")
-        if how == "none":
+        if not self.extending:
             return None
-        w, h = self.image.size
-        scale = {"full": 1.0, "half": 0.5}.get(how) or min(1.0, (1024 * 1024 / (w * h)) ** 0.5)
-        size = tuple(max(TOKEN, round(side * scale / TOKEN) * TOKEN) for side in (w, h))
-        return self.image if size == (w, h) else self.image.resize(size, Image.LANCZOS)
+        return self.image.resize(extend_reference_size(*self.image.size), Image.LANCZOS)
 
     def _crop(self, padding: int) -> None:
         width, height = self.image.size

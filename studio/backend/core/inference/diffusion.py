@@ -273,6 +273,7 @@ from .diffusion_flux3 import (
 from .diffusion_flux3 import REFERENCE_AREA as FLUX3_REFERENCE_AREA
 from .diffusion_flux3 import reference_matches as flux3_reference_matches
 from .diffusion_flux3_redraw import DEFAULT_STRENGTH
+from .diffusion_flux3_redraw import reference_pixels as redraw_reference_pixels
 from .diffusion_small_host import (
     INT8_DENOISER_NAMES,
     MAPPED_DENOISER_PREFIX,
@@ -4573,8 +4574,12 @@ def _guard_condition_pixels(
     ref_resolution: Optional[int],
     extra_sizes: Optional[Sequence[tuple]] = None,
     source_and_output: Optional[tuple] = None,
+    source_pixels: Optional[int] = None,
 ) -> int:
+    """``source_pixels``: what a redraw shows of its source as a reference (0 = nothing)."""
     weight = getattr(fam, "condition_pixel_weight", 1.0)
+    if source_pixels is not None:
+        return int(source_pixels * weight)
     extra = max(0, int(extra_images or 0))
     if (
         extra_sizes is not None
@@ -4676,7 +4681,10 @@ def _flux3_guard_denoise_mib(
     batch: int,
     prompt_bytes: int = 0,
     source_size: Optional[tuple] = None,
+    source_pixels: Optional[int] = None,
 ) -> Optional[int]:
+    if source_pixels == 0:
+        return None
     if not is_flux3_family(fam) or not has_source or getattr(state, "kind", None) == "gguf":
         return None
     quant = str(getattr(state, "transformer_quant", None) or "").lower()
@@ -4697,7 +4705,7 @@ def _flux3_guard_denoise_mib(
         rocm = is_rocm_torch(torch)
     except Exception:  # noqa: BLE001 - unknown device keeps the flat estimate
         return None
-    photo_pixels = _flux3_photo_area(source_size and (source_size, width, height))
+    photo_pixels = source_pixels or _flux3_photo_area(source_size and (source_size, width, height))
     denoise = flux3_conditioned_denoise_mib(
         width = width,
         height = height,
@@ -23488,6 +23496,8 @@ class DiffusionBackend:
                         kwargs["strength"] = strength
                     if redrawing and workflow == "upscale":
                         kwargs["upscaling"] = True
+                    if redrawing and workflow == "inpaint" and extending:
+                        kwargs["extending"] = True
                     if _hires_pass is not None and _hires_pass.latent_from is not None:
                         # Latent upscaler: the SDXL img2img pipe takes 4-channel latents as the image.
                         kwargs["image"] = diffusion_hires.upscale_latents(
@@ -23741,6 +23751,12 @@ class DiffusionBackend:
                                 1 + len(ref_extra),
                             )
                     ref_sizes = [tuple(im.size) for im in ref_extra]
+
+                    def _source_pixels(w: int, h: int) -> Optional[int]:
+                        if not redrawing:
+                            return None
+                        return redraw_reference_pixels(w, h, extending)
+
                     guard_condition_pixels = _guard_condition_pixels(
                         fam,
                         init_pil is not None,
@@ -23748,6 +23764,7 @@ class DiffusionBackend:
                         ref_resolution,
                         ref_sizes,
                         (init_pil.size, width, height) if init_pil is not None else None,
+                        _source_pixels(guard_width, guard_height),
                     )
                     guard_condition_pixels += _kontext_photo_pixels(
                         fam, init_pil is not None, guard_width, guard_height
@@ -23871,6 +23888,7 @@ class DiffusionBackend:
                                 (len(str(p).encode("utf-8")) for p, _ in jobs), default = 0
                             ),
                             source_size = init_pil.size if init_pil is not None else None,
+                            source_pixels = _source_pixels(w, h),
                         )
 
                     guard_flux3_denoise = _flux3_denoise_mib(guard_batch)
@@ -23906,6 +23924,7 @@ class DiffusionBackend:
                             detail or ref_resolution,
                             ref_sizes[:fewer],
                             (init_pil.size, w, h) if init_pil is not None else None,
+                            _source_pixels(w, h),
                         )
                         if guard_condition_pixels == len(ref_extra) * EDIT_EXTRA_IMAGE_AREA:
                             pixels = fewer * EDIT_EXTRA_IMAGE_AREA
