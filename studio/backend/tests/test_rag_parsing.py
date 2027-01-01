@@ -1454,6 +1454,30 @@ def test_docx_preserves_cancelled_events_in_chat_and_index(tmp_path):
         assert "~~Panel~~" in text
 
 
+def test_docx_reads_strikes_that_come_from_a_style(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    from docx.enum.style import WD_STYLE_TYPE as TYPE
+
+    document.styles.add_style("Cancelled", TYPE.CHARACTER).font.strike = True
+    document.styles.add_style("Dropped", TYPE.CHARACTER).base_style = document.styles["Cancelled"]
+    document.styles.add_style("Old", TYPE.PARAGRAPH).font.strike = True
+    document.styles.add_style("Current", TYPE.PARAGRAPH).base_style = document.styles["Old"]
+    document.styles["Current"].font.strike = False
+    line = document.add_paragraph("9:00 ")
+    line.add_run("Yoga").style = "Cancelled"
+    line.add_run(" and ")
+    line.add_run("Choir").style = "Dropped"
+    kept = line.add_run(" Tea")
+    kept.style = "Cancelled"
+    kept.font.strike = False
+    document.add_paragraph("Last year", style = "Old").add_run(" kept").style = "Cancelled"
+    document.add_paragraph("This year", style = "Current")
+    path = tmp_path / "styles.docx"
+    document.save(str(path))
+    text = "\n".join(page.text for page in parsers.parse(str(path)))
+    assert text == "9:00 ~~Yoga~~ and ~~Choir~~ Tea\n~~Last year~~ kept\nThis year"
+
+
 def test_docx_strike_respects_hidden_runs_and_line_breaks(tmp_path):
     text = _docx_from_xml(
         tmp_path,

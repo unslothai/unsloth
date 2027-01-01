@@ -2339,6 +2339,44 @@ def _docx_write_checkboxes(body) -> None:
             props.remove(prompt)
 
 
+def _docx_write_style_strikes(document) -> None:
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import OxmlElement
+
+    styles = _docx_related(document, RT.STYLES)
+    if styles is None:
+        return
+    by_id = {style.get(_W + "styleId"): style for style in styles.iterchildren(_W + "style")}
+
+    def strikes(
+        style_id,
+        name,
+        depth = 0,
+    ) -> bool:
+        style = by_id.get(style_id)
+        if style is None or depth > 20:
+            return False
+        flag = style.find(f"{_W}rPr/{_W}{name}")
+        if flag is not None:
+            return _docx_on(flag)
+        base = style.find(_W + "basedOn")
+        return base is not None and strikes(base.get(_W + "val"), name, depth + 1)
+
+    for name in ("strike", "dstrike"):
+        ids = {style_id for style_id in by_id if strikes(style_id, name)}
+        for run in list(document.element.body.iter(_W + "r")) if ids else ():
+            if run.find(f"{_W}rPr/{_W}{name}") is not None:
+                continue
+            p = next(run.iterancestors(_W + "p"), None)
+            used = (
+                run.find(f"{_W}rPr/{_W}rStyle"),
+                None if p is None else p.find(f"{_W}pPr/{_W}pStyle"),
+            )
+            # Word shows text plain when both its styles cross it out.
+            if sum(style is not None and style.get(_W + "val") in ids for style in used) == 1:
+                run.get_or_add_rPr().append(OxmlElement(f"w:{name}"))
+
+
 def _docx_join_deleted_marks(body) -> None:
     run_on: dict = {}
     for p in list(body.iter(_W + "p")):
@@ -3006,6 +3044,7 @@ def _docx(path: str, written_prompts: bool = False) -> list[Page]:
         _docx_keep_written_prompts(document.element.body)
     _docx_write_checkboxes(document.element.body)
     _docx_unwrap_table_controls(document.element.body)
+    _docx_write_style_strikes(document)
     _docx_join_deleted_marks(document.element.body)
     try:
         _docx_number_lists(document)
