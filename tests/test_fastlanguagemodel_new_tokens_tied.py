@@ -250,6 +250,8 @@ def test_peft_edits_none_of_the_callers_settings(monkeypatch, entry):
 
 _CPU_SCRIPT = """
 import unsloth
+import peft
+from packaging.version import Version
 from transformers import LlamaConfig, LlamaForCausalLM, MixtralConfig, MixtralForCausalLM
 
 assert unsloth.DEVICE_TYPE == "cpu", unsloth.DEVICE_TYPE
@@ -261,7 +263,8 @@ def lora(model, settings):
 
 saved = ["lm_head"]
 tied = LlamaForCausalLM(LlamaConfig(tie_word_embeddings = True, **sizes))
-lora(tied, dict(target_modules = ["q_proj"], modules_to_save = saved, ensure_weight_tying = True))
+if Version(peft.__version__) >= Version("0.19"):  # PEFT 0.18 cannot tie a saved lm_head by itself
+    lora(tied, dict(target_modules = ["q_proj"], modules_to_save = saved, ensure_weight_tying = True))
 assert saved == ["lm_head"], saved
 ranks, alphas = {"q_proj": 2}, {}
 experts = MixtralForCausalLM(MixtralConfig(num_local_experts = 2, num_experts_per_tok = 1, **sizes))
