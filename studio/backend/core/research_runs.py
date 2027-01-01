@@ -7,6 +7,7 @@ import weakref
 from core.training.account_jobs import account_is_retired, account_key, job_accounts
 from utils.account_context import arun_as, current_account, current_account_id, run_as
 import asyncio
+import contextlib
 import hashlib
 import json
 import math
@@ -2199,12 +2200,14 @@ class ResearchSupervisor:
     def __init__(
         self,
         app: Any,
-        poll_seconds: float = 0.5,
+        poll_seconds: float = 5.0,
     ) -> None:
         _supervisors.add(self)
         self.job_account = None
         self.app = app
         self.poll_seconds = poll_seconds
+        self._wake: asyncio.Event | None = None
+        self._wake_loop: asyncio.AbstractEventLoop | None = None
         self.worker_id = uuid.uuid4().hex
         self._stopping = asyncio.Event()
         self._task: asyncio.Task | None = None
@@ -2236,10 +2239,17 @@ class ResearchSupervisor:
                 await asyncio.to_thread(run_as, account, db.release_worker_leases, self.worker_id)
 
     def wake(self) -> None:
-        pass
+        if self._wake_loop is not None:
+            with contextlib.suppress(RuntimeError):
+                self._wake_loop.call_soon_threadsafe(self._wake.set)
+
+    async def _wait_for_wake(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._wake.wait(), timeout = seconds)
 
     def cancel(self, run_id: str) -> None:
         self._cancel_events.setdefault(account_key(run_id), threading.Event()).set()
+        self.wake()
 
     def _cancel_event(self, run_id: str) -> threading.Event:
         return self._cancel_events.setdefault(account_key(run_id), threading.Event())
@@ -2523,14 +2533,18 @@ class ResearchSupervisor:
         self.note_server_address(getattr(request, "scope", {}).get("server"))
 
     async def _loop(self) -> None:
+        self._wake = asyncio.Event()
+        self._wake_loop = asyncio.get_running_loop()
         while not self._stopping.is_set():
+            # Cleared before looking, so a wake during this pass is not lost.
+            self._wake.clear()
             try:
                 if self._server_port() is None:
-                    await asyncio.sleep(self.poll_seconds)
+                    await self._wait_for_wake(min(self.poll_seconds, 0.5))
                     continue
                 account, run = await asyncio.to_thread(self._claim_account_run)
                 if run is None:
-                    await asyncio.sleep(self.poll_seconds)
+                    await self._wait_for_wake(self.poll_seconds)
                     continue
                 self.job_account = account
                 try:

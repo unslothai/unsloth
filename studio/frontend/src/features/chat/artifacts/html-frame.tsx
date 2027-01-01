@@ -29,7 +29,11 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
+  Component,
+  type ReactNode,
   type RefObject,
+  createRef,
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -112,6 +116,80 @@ export function buildArtifactSrcDoc(code: string): string {
   const resizeScript = `<script>(()=>{const post=()=>parent.postMessage({chatArtifactHeight:document.documentElement.scrollHeight},"*");new ResizeObserver(post).observe(document.documentElement);window.addEventListener("load",post);post();})();</script>`;
   return `${code}\n${resizeScript}`;
 }
+
+let lastEntryId = 0;
+
+/** Keeps the reader's row in place as rows leave above it; native anchoring would follow the row that moves. */
+class ConsoleList extends Component<{ capped: boolean; children: ReactNode }> {
+  private list = createRef<HTMLOListElement>();
+  private anchor = { row: 0, scrollTop: 0 };
+
+  private row(index: number, capped: boolean) {
+    return this.list.current?.children[index + (capped ? 1 : 0)] as HTMLElement | undefined;
+  }
+
+  getSnapshotBeforeUpdate({ capped }: { capped: boolean }): number | null {
+    const list = this.list.current;
+    if (!list?.scrollTop || !CSS.supports("overflow-anchor", "auto")) return null;
+    if (list.scrollTop !== this.anchor.scrollTop) {
+      const top = list.offsetTop + list.scrollTop;
+      let row = 0;
+      for (let next = this.row(0, capped); next && next.offsetTop + next.offsetHeight <= top; next = this.row(row, capped)) row++;
+      this.anchor.row = row;
+    }
+    const before = this.row(this.anchor.row, capped)?.offsetTop ?? null;
+    if (before !== null) list.style.overflowAnchor = "none";
+    return before;
+  }
+
+  componentDidUpdate(_: unknown, __: unknown, before: number | null) {
+    const list = this.list.current;
+    if (!list || before === null) return;
+    const moved = (this.row(this.anchor.row, this.props.capped)?.offsetTop ?? before) - before;
+    if (moved) list.scrollTop += moved;
+    this.anchor.scrollTop = list.scrollTop;
+    list.style.overflowAnchor = "";
+  }
+
+  render() {
+    return (
+      <ol ref={this.list} className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+        {this.props.children}
+      </ol>
+    );
+  }
+}
+
+const ConsoleRow = memo(function ConsoleRow({
+  entry,
+  location,
+}: { entry: CanvasConsoleEntry; location: string }) {
+  const stack = canvasStack(entry);
+  return (
+    <li
+      className={cn(
+        "border-b border-border/40 px-2.5 py-2 leading-relaxed",
+        entry.level === "error" && "text-destructive",
+        entry.level === "warn" && "text-amber-600 dark:text-amber-400",
+      )}
+    >
+      <p className="whitespace-pre-wrap break-words">
+        {entry.kind === "console" && entry.level !== "log" ? (
+          <span className="mr-1.5 uppercase text-muted-foreground">
+            {entry.level}
+          </span>
+        ) : null}
+        {entry.text}
+        {location ? ` (${location})` : ""}
+      </p>
+      {stack ? (
+        <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
+          {stack}
+        </pre>
+      ) : null}
+    </li>
+  );
+});
 
 // No allow-downloads: downloads go through Unsloth's controls outside the sandbox.
 export function ArtifactHtmlFrame({
@@ -311,7 +389,7 @@ export function ArtifactHtmlFrame({
         if (event.data.v !== loadVersion) return;
         const entry = parseCanvasReport(event.data);
         if (!entry) return;
-        queueEntry(entry);
+        queueEntry({ ...entry, id: ++lastEntryId });
         return;
       }
       if (typeof event.data?.chatArtifactHeight !== "number") return;
@@ -569,7 +647,7 @@ export function ArtifactHtmlFrame({
               </TooltipContent>
             </Tooltip>
           </div>
-          <ol className="min-h-0 flex-1 overflow-auto pb-2 font-mono">
+          <ConsoleList capped={outputForCanvas.capped}>
             {outputForCanvas.capped ? (
               <li className="border-b border-border/40 px-2.5 py-2 text-muted-foreground">
                 {t("settings.chat.artifacts.consoleCapped", {
@@ -582,34 +660,15 @@ export function ArtifactHtmlFrame({
                 {t("settings.chat.artifacts.consoleEmpty")}
               </li>
             ) : (
-              outputForCanvas.entries.map((entry, index) => (
-                <li
-                  key={index}
-                  className={cn(
-                    "border-b border-border/40 px-2.5 py-2 leading-relaxed",
-                    entry.level === "error" && "text-destructive",
-                    entry.level === "warn" &&
-                      "text-amber-600 dark:text-amber-400",
-                  )}
-                >
-                  <p className="whitespace-pre-wrap break-words">
-                    {entry.kind === "console" && entry.level !== "log" ? (
-                      <span className="mr-1.5 uppercase text-muted-foreground">
-                        {entry.level}
-                      </span>
-                    ) : null}
-                    {entry.text}
-                    {locationLabel(entry) ? ` (${locationLabel(entry)})` : ""}
-                  </p>
-                  {canvasStack(entry) ? (
-                    <pre className="mt-2 overflow-x-auto border-l border-border pl-2.5 leading-relaxed text-muted-foreground">
-                      {canvasStack(entry)}
-                    </pre>
-                  ) : null}
-                </li>
+              outputForCanvas.entries.map((entry) => (
+                <ConsoleRow
+                  key={entry.id}
+                  entry={entry}
+                  location={locationLabel(entry)}
+                />
               ))
             )}
-          </ol>
+          </ConsoleList>
         </section>
       ) : null}
     </div>

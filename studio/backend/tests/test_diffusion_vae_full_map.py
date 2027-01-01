@@ -751,6 +751,62 @@ def test_known_strips_free_the_card_again_when_the_pipeline_is_back_on_it(short_
     assert len(asked) == tries
 
 
+def test_memory_that_the_driver_reports_late_does_not_make_the_strips_forgotten(
+    short_card, monkeypatch
+):
+    free = [6000.0]
+    z = _latent(side = 32)
+    vae = _flux2()
+    asked = short_card(vae)
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (free[0], 1.0))
+    vae.decoder.register_forward_pre_hook(lambda *_a: free.__setitem__(0, 4500.0), prepend = True)
+    with torch.no_grad():
+        first = vae.decode(z).sample
+        free[0] = 6000.0
+        vae.decode(z)
+        tries = len(asked)
+        assert tries
+        for before in (6000.0, 6200.0):
+            free[0] = before
+            assert torch.equal(vae.decode(z).sample, first)
+        assert len(asked) == tries
+        free[0] = 9000.0
+        vae.decode(z)
+    assert len(asked) > tries
+
+
+def _watched(
+    short_card,
+    monkeypatch,
+    during = lambda free: None,
+):
+    free, z, vae = [0.0], _latent(side = 32), _flux2()
+    asked = short_card(vae)
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (free[0], 1.0))
+    vae.decoder.register_forward_pre_hook(lambda *_a: during(free), prepend = True)
+
+    def decode(free_mib):
+        free[0], tries = free_mib, len(asked)
+        with torch.no_grad():
+            vae.decode(z)
+        return len(asked) > tries
+
+    return decode
+
+
+def test_memory_that_comes_back_in_small_steps_ends_the_strips(short_card, monkeypatch):
+    decode = _watched(short_card, monkeypatch)
+    assert decode(6000.0)
+    assert [decode(mib) for mib in (6200.0, 6400.0)] == [False, True]
+
+
+def test_a_program_that_took_memory_during_one_decode_does_not_keep_the_strips(
+    short_card, monkeypatch
+):
+    decode = _watched(short_card, monkeypatch, lambda free: free.__setitem__(0, 4500.0))
+    assert [decode(9000.0) for _ in range(4)] == [True, True, False, False]
+
+
 def test_known_strips_that_fail_climb_the_whole_ladder(short_card, monkeypatch):
     from core.inference import diffusion_vae_oom as oom
 

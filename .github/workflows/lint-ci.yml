@@ -130,6 +130,11 @@ jobs:
               python scripts/lint_backend_test_paths.py --self-test
               python scripts/lint_backend_test_paths.py
 
+          - name: Names that tests import from other test files exist
+            run: |
+              python scripts/lint_test_imports.py --self-test
+              python scripts/lint_test_imports.py
+
           - name: No duplicate TypeScript import bindings
             # A duplicate import fails tsc with TS2300 (#8470), and CI does not run eslint.
             run: |

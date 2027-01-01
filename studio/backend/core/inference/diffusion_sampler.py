@@ -130,9 +130,12 @@ def sampler_options(scheduler: Any, flow_solvers: bool = False) -> list[dict[str
         or config.get("prediction_type") == "flow_prediction"
     ):
         return []
+    # Diffusers' Euler a cannot step a model that predicts the picture.
+    left_out = "euler_a" if config.get("prediction_type") == "sample" else None
     return [
         {"id": sid, "label": label, "schedule_types": list(types)}
         for sid, label, types in _options_for(type(scheduler))
+        if sid != left_out
     ]
 
 

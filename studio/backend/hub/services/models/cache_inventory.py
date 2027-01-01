@@ -24,6 +24,8 @@ from utils.scan_memo import in_scan_memo
 from hub.schemas.inventory import ModelFormat
 from hub.utils import inventory_scan as hf_cache_scan
 from hub.utils import download_manifest, download_registry
+from hub.utils.companion_assets import repo_holds_denoiser
+from hub.utils.gguf import is_h3_bundle_repo
 from hub.utils.hf_cache_state import iter_repo_cache_dirs, snapshot_selection_key
 from hub.utils.host_paths import scrub_paths
 from hub.utils.model_files_here import ModelFilesHere
@@ -706,6 +708,8 @@ def _scan_cached_gguf(
                 )
                 snapshot_path = _cached_model_snapshot_path(repo_path)
                 total_size = _repo_gguf_size_bytes(repo_info)
+                if is_h3_bundle_repo(repo_id) and not repo_holds_denoiser(repo_info):
+                    total_size = 0
                 has_variant_state, variant_state_size = _gguf_variant_state_summary(
                     repo_id,
                     hub_cache = repo_path.parent,

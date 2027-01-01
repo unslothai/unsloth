@@ -10,6 +10,7 @@ import threading
 
 import pytest
 import torch
+from packaging.version import Version
 
 import core.inference.safetensors_pread as sp
 
@@ -18,6 +19,9 @@ import transformers.modeling_utils as modeling_utils  # noqa: E402
 
 # transformers < 5.6 passes no backend (None), later releases pass "mmap" off Windows.
 MMAP = {None, "mmap"}
+# What a load gets without Studio: transformers >= 5.17 reads with pread on Windows by itself.
+_OWN_PREAD = sys.platform == "win32" and Version(transformers.__version__) >= Version("5.17.0")
+STOCK = {"pread"} if _OWN_PREAD else MMAP
 
 requires_backend = pytest.mark.skipif(
     not sp._supports_backend(modeling_utils.safe_open),
@@ -108,7 +112,7 @@ def test_windows_fp32_load_reads_with_pread_and_matches_mmap(monkeypatch, tmp_pa
     model_cls = _save_llama(tmp_path, torch.float32)
     seen = _record_backends(monkeypatch)
     dense = model_cls.from_pretrained(tmp_path, dtype = torch.bfloat16)
-    assert seen and set(seen) <= MMAP
+    assert seen and set(seen) <= STOCK
 
     monkeypatch.setenv(sp.PREAD_ENV, "1")
     seen.clear()
@@ -135,7 +139,7 @@ def test_windows_bf16_shards_keep_mmap(monkeypatch, tmp_path):
     with sp.pread_safetensors() as engaged:
         assert engaged is True
         model_cls.from_pretrained(tmp_path, dtype = torch.bfloat16)
-    assert seen and set(seen) <= MMAP
+    assert seen and set(seen) <= STOCK
 
 
 @requires_backend
@@ -240,7 +244,7 @@ def test_converting_bf16_load_reads_with_pread_and_matches_mmap(monkeypatch, tmp
     model_cls = _save_llama(tmp_path, torch.bfloat16)
     seen = _record_backends(monkeypatch)
     dense = model_cls.from_pretrained(tmp_path, dtype = torch.float16)
-    assert seen and set(seen) <= MMAP
+    assert seen and set(seen) <= STOCK
 
     monkeypatch.setenv(sp.PREAD_ENV, "1")
     seen.clear()
@@ -281,6 +285,10 @@ if sys.argv[3] == "pread":
     with sp.pread_safetensors(convert_to = torch.float16):
         LlamaForCausalLM.from_pretrained(sys.argv[2], dtype = torch.float16)
 else:
+    # transformers >= 5.17 asks for pread here by itself.
+    import transformers.modeling_utils as mu
+    real = mu.safe_open
+    mu.safe_open = lambda *a, **k: real(*a, **{**k, "backend": "mmap"})
     LlamaForCausalLM.from_pretrained(sys.argv[2], dtype = torch.float16)
 print("PEAK_MIB", (counters().PeakPagefileUsage - base) >> 20)
 """

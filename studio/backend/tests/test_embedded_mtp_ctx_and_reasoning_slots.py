@@ -652,6 +652,7 @@ def _ctx_trimming_slot_backend(
         gb_per_slot * gb * int(_np or n_parallel or 1) * n_ctx / 8192
     )
     backend._is_qwen38_gqa6_model = lambda _path = None: qwen38
+    backend._mtp_draft_gpu_backend = lambda _binary = None: "cuda"  # else a Mac answers "metal"
 
     def fit(
         requested,

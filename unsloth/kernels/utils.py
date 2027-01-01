@@ -86,6 +86,16 @@ else:
         return x.to(dtype)
 
 
+@triton.jit
+def rounded_product(a, b):
+    """a * b. On Radeon gfx11 / gfx12 Triton before 3.9 cuts a bf16 product off instead of rounding it; fp32 does not."""
+    product = a * b
+    # One comparison: Triton 3.2 fails to compile `and` between two dtype comparisons.
+    if product.dtype == tl.bfloat16:
+        product = (a.to(tl.float32) * b.to(tl.float32)).to(tl.bfloat16)
+    return product
+
+
 _assume_constant_result = getattr(torch.compiler, "assume_constant_result", None) or getattr(
     torch._dynamo, "assume_constant_result", lambda fn: fn
 )
