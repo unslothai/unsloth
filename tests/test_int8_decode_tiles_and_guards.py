@@ -244,3 +244,83 @@ def test_generic_fingerprint_exempts_the_retained_host_master(monkeypatch):
     assert fingerprint is not None
     assert (state.wq.data_ptr(), state.ws.data_ptr()) in fingerprint
     assert GG._param_devices(model) == {torch.device("cuda", torch.cuda.current_device())}
+
+
+@cuda
+def test_decode_linear_rejects_invalid_ws(monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth.kernels import int8_decode
+
+    if int8_decode.triton is None:
+        pytest.skip(reason = "int8_decode is off without triton")
+    N, K = 1024, 2560
+    device = torch.device("cuda", torch.cuda.current_device())
+    wq = torch.zeros((N, K), device = device, dtype = torch.int8)
+    launched = []
+
+    def launch(
+        x,
+        q,
+        s,
+        a = None,
+        b = None,
+        scale = 1.0,
+        out = None,
+        config = None,
+    ):
+        launched.append(s)
+        return torch.zeros(x.shape[0], N, device = device, dtype = x.dtype)
+
+    monkeypatch.setattr(int8_decode, "int8_decode_linear", launch)
+    X = torch.randn(4, 1, K, device = device, dtype = torch.bfloat16)
+    valid_ws = torch.ones(N, device = device, dtype = torch.float32)
+    bad_cases = [
+        "not-a-tensor",
+        torch.ones(N, 1, device = device, dtype = torch.float32),
+        torch.ones(N - 1, device = device, dtype = torch.float32),
+        torch.ones(N, 2, device = device, dtype = torch.float32)[:, 0],
+        torch.ones(N, dtype = torch.float32),
+        torch.ones(N, device = device, dtype = torch.float64),
+    ]
+    with torch.no_grad():
+        assert (
+            int8_decode.decode_linear_for_state(
+                SimpleNamespace(wq = wq, ws = None), X, None, None, None, None
+            )
+            is not None
+        )
+        assert (
+            int8_decode.decode_linear_for_state(
+                SimpleNamespace(wq = wq, ws = valid_ws), X, None, None, None, None
+            )
+            is not None
+        )
+        for ws in bad_cases:
+            before = int8_decode.STATS["rejected"]
+            assert (
+                int8_decode.decode_linear_for_state(
+                    SimpleNamespace(wq = wq, ws = ws), X, None, None, None, None
+                )
+                is None
+            )
+            assert int8_decode.STATS["rejected"] == before + 1
+    assert len(launched) == 2
+
+
+@cuda
+def test_decode_linear_rejects_strided_ws_on_gpu():
+    int8_lora = _int8_lora()
+    from types import SimpleNamespace
+    from unsloth.kernels import int8_decode
+
+    dtype = torch.bfloat16
+    layer = torch.nn.Linear(2560, 1024, bias = False, device = "cuda", dtype = dtype)
+    layer.weight.requires_grad_(False)
+    state = int8_lora.attach_int8_lora_base(layer, offload = True)
+    X = torch.randn(4, 1, 2560, device = "cuda", dtype = dtype)
+    strided_ws = torch.stack((state.ws, state.ws), 1)[:, 0]
+    bad = SimpleNamespace(wq = state.wq, ws = strided_ws)
+    calls = int8_decode.STATS["calls"]
+    assert int8_decode.decode_linear_for_state(bad, X, None, None, None, None) is None
+    assert int8_decode.STATS["calls"] == calls
