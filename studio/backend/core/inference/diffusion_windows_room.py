@@ -56,13 +56,12 @@ _SMALLER = {
 _WINDOWS_MIB = 3_072
 
 
-# Q4_K_M in PyTorch: (card up to, highest limit at which no picture came out). With Speed set to Off klein drew with less.
+# Q4_K_M in PyTorch: (card up to, highest limit without a picture).
 _NO_PICTURE = {
     "flux.2-klein-4b": ((_CARD_16_GB, 20_914),),
     "z-image-turbo": ((11_264, 17_600), (_CARD_16_GB, 19_091)),
 }
 _NO_PICTURE_SPEED_OFF = {"flux.2-klein-4b": 18_914}
-# The engine without PyTorch drew both of them at this limit.
 _ENGINE_DRAWS_MIB = 8_900
 
 
@@ -107,7 +106,7 @@ def engine_instead(
     card_mib: Optional[int],
     speed_off: bool = False,
 ) -> bool:
-    """This GGUF draws nothing in PyTorch with the memory that is free now, and the engine without PyTorch does."""
+    """PyTorch was seen to draw nothing with the memory that is free now."""
     leaf = _leaf(repo_id)
     fails = next((mib for card, mib in _NO_PICTURE.get(leaf, ()) if (card_mib or 0) <= card), None)
     if fails is None or not card_mib or not _is_q4_k_m(gguf_filename):
