@@ -34,10 +34,15 @@ export function memoryShare(
   return { unsloth, other: used - unsloth, free: totalGb - used };
 }
 
+interface InventoryCard {
+  index?: number;
+  is_displayed_gpu?: boolean | null;
+}
+
 interface GpuInventory {
   backend?: string | null;
   available?: boolean;
-  devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
+  devices?: readonly InventoryCard[];
 }
 
 export interface InferenceCards {
@@ -46,10 +51,11 @@ export interface InferenceCards {
   otherBackend: boolean;
 }
 
-/** Null: residentOnGpu alone places models; cuda+vulkan counts as another card. */
+/** Null: residentOnGpu alone places models. `added`: inference cards shown beside systemGpu's. */
 export function displayedInferenceCards(
   systemGpu: GpuInventory | null | undefined,
   inferenceGpu: GpuInventory | null | undefined,
+  added: readonly InventoryCard[] = [],
 ): InferenceCards | null {
   const inferenceBackend = inferenceGpu?.backend;
   if (inferenceBackend === "vulkan") {
@@ -59,13 +65,13 @@ export function displayedInferenceCards(
     const elsewhere = new Set<number>();
     for (const device of devices) {
       if (typeof device.index !== "number") continue;
-      if (device.is_displayed_gpu === true) displayed.add(device.index);
+      if (device.is_displayed_gpu === true || added.includes(device)) displayed.add(device.index);
       else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
     }
     return { displayed, elsewhere, otherBackend: false };
   }
   const systemBackend = systemGpu?.available ? systemGpu.backend : undefined;
-  if (!systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
+  if (added.length > 0 || !systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
     return null;
   }
   return { displayed: new Set(), elsewhere: new Set(), otherBackend: true };

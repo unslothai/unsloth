@@ -89,7 +89,7 @@ def test_nested_loads_freeze_once(scope, monkeypatch):
 
     assert load() == 0
     assert calls == {"freeze": 1, "unfreeze": 1}
-    assert after_inner[0] > 0 and after_inner[1] > 0
+    assert min(after_inner[0], after_inner[1]) > scope._PERMANENT_FLOOR
     assert not scope._heap_frozen()
 
 
@@ -122,7 +122,7 @@ def test_freeze_inside_load_is_kept(scope):
         keep.extend([object()] for _ in range(1000))
         gc.freeze()
         inner = gc.get_freeze_count()
-    assert inner > 0 and gc.get_freeze_count() > inner // 2
+    assert inner > scope._PERMANENT_FLOOR and gc.get_freeze_count() > inner // 2
 
 
 def test_objects_dying_while_frozen_still_unfreeze(scope):
