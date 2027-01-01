@@ -412,6 +412,31 @@ def test_a_stop_in_a_compiled_block_frees_the_layers_before_it(
     assert layers[4](torch.ones(1, 2, 4, requires_grad = True)).requires_grad
 
 
+@pytest.mark.parametrize("module, freed", [("unsloth.models.any", True), ("my_script", False)])
+def test_a_function_made_for_one_call_lets_go_of_the_graph_only_if_it_is_ours(module, freed):
+    source = """
+def run(hidden, weight):
+    values = dict(rows = (hidden, 1))
+    def call():
+        if stops:
+            raise KeyboardInterrupt
+        return values
+    def frozen():
+        return weight
+    made.extend([call, frozen])
+    call()
+"""
+    scope = dict(__name__ = module, made = [], stops = True)
+    exec(source, scope)
+    weight = torch.nn.Parameter(torch.ones(1))
+    assert _stopped_with_graph(lambda hidden: scope["run"](hidden, weight)) is freed
+    scope["stops"] = False
+    call, frozen = scope["made"]
+    assert frozen() is weight
+    if not freed:
+        assert call()["rows"][0].grad_fn is not None
+
+
 def test_tensors_in_frames_of_the_user_keep_their_graph():
     kept = torch.ones(4, requires_grad = True) * 2
 

@@ -7680,17 +7680,12 @@ def _wrap(
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] != "off":
                     verdict = _auto_observe(self, hidden_states, args, kwargs)
                     if verdict == "measure":
-                        return _auto_measure(
-                            lambda: _measure_saved(
-                                self,
-                                hidden_states,
-                                # What the run uses without graphs: nothing extra compiles for the timing.
-                                lambda: (fast(self, kwargs) if _quiet_probe() else compiled)(
-                                    self, hidden_states, *args, **kwargs
-                                ),
-                            ),
-                            hidden_states,
-                        )
+                        # What the run uses without graphs: nothing extra compiles for the timing.
+                        region = fast(self, kwargs) if _quiet_probe() else compiled
+                        # Not a lambda: its closure would outlive a stopped step, with the input's graph.
+                        call = functools.partial(region, self, hidden_states, *args, **kwargs)
+                        call = functools.partial(_measure_saved, self, hidden_states, call)
+                        return _auto_measure(call, hidden_states)
                     use_graphs = verdict == "graphs"
                 if use_graphs and _CUDAGRAPH_STATE["off"] is None:
                     if shapes_run[0] != _CUDAGRAPH_STATE["run"]:
@@ -7774,11 +7769,9 @@ def _wrap(
                         )
                         return plain(self, hidden_states, *args, **kwargs)
                 if auto and _CUDAGRAPH_STATE["auto"]["phase"] == "probe":
-                    return _measure_saved(
-                        self,
-                        hidden_states,
-                        lambda: fast(self, kwargs)(self, hidden_states, *args, **kwargs),
-                    )
+                    region = fast(self, kwargs)
+                    call = functools.partial(region, self, hidden_states, *args, **kwargs)
+                    return _measure_saved(self, hidden_states, call)
                 return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
             inline_flag[0] = previous
