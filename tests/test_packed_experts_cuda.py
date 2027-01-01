@@ -103,7 +103,6 @@ def fresh(monkeypatch):
 
 @pytest.fixture(params = [False, True], ids = ["by_code", "by_unit"])
 def reads(request, monkeypatch):
-    """Both ways to read the blocks, whatever the generation of the card."""
     monkeypatch.setattr(P, "_ENV", "1")
     monkeypatch.setattr(P, "WIDE_CARDS", {C.arch(0) if GPU else 120} if request.param else set())
 
@@ -184,7 +183,6 @@ def test_on_a_card(fresh, reads, kind, K, rows):
         (29, 10, 4096, 512, 89, False),
         (21, 10, 4096, 512, 86, True),
         (29, 10, 4096, 512, 86, True),
-        # A short prompt on a model with few experts is a grouped product, one written token is not.
         (16, 12, 4096, 8, 86, True),
         (16, 13, 4096, 8, 86, False),
         (16, 96, 4096, 8, 86, False),
