@@ -65,6 +65,16 @@ def is_h3_comfy_file(path: Optional[str]) -> bool:
     info = inspect_checkpoint(str(path))
     if info.family != "minimax-h3" or info.layout != "comfy":
         return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return _quantization_runs(os.path.realpath(path), str(path), st.st_size, st.st_mtime_ns)
+
+
+@functools.lru_cache(maxsize = 1024)
+def _quantization_runs(_real: str, path: str, _size: int, _mtime_ns: int) -> bool:
+    """Cached: the scan opens the file once per quantized layer, and a folder list asks at every refresh."""
     from .diffusion_comfy_quant import FP8_FORMATS, INT8_TENSORWISE, scan_comfy_quant
 
     scan = scan_comfy_quant(path)

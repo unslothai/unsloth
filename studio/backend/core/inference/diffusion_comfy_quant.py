@@ -1564,6 +1564,9 @@ def widen_component(
     with budget:
         for layer in layers:
             raise_if_load_stopped()
+            for old, new in _LEGACY_RENAME.items():
+                if layer.name + old in state:
+                    state[layer.name + new] = state.pop(layer.name + old)
             codes, scale, extra, _packed = _take_layer(state, layer, False)
             state[layer.name + ".weight"] = (
                 _dequant(codes, scale, layer.group, dtype)

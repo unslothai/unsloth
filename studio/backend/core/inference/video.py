@@ -10636,6 +10636,11 @@ class VideoBackend:
                     f"{h3_task}. Pick the matching checkpoint."
                 )
         if h3_single_file and not h3_loads:
+            not_read = (
+                " This file is not on this PC yet, so only its name was checked. Download it, then load it again."
+                if _cached_checkpoint_file(repo_id, gguf_filename or "") is None
+                else ""
+            )
             gguf_hint = (
                 f", or a .gguf checkpoint from '{fam.gguf_repo}' for a quantized single-file load"
                 if fam.gguf_repo
@@ -10646,7 +10651,7 @@ class VideoBackend:
                 f"by its Modular Diffusers workflow, which builds every component from a repo. "
                 f"Load the diffusers pipeline repo '{fam.base_repo}' for the full bfloat16 "
                 f"model{gguf_hint}, or a ComfyUI-quantized MiniMax-H3 denoiser "
-                f"(minimax_h3_*_int8_convrot / *_fp8_scaled .safetensors) as its denoiser."
+                f"(minimax_h3_*_int8_convrot / *_fp8_scaled .safetensors) as its denoiser.{not_read}"
             )
         if fam.modular_workflow and kind in ("pipeline", "single_file"):
             # torch.mps lacks mem_get_info, which auto CPU offload needs.

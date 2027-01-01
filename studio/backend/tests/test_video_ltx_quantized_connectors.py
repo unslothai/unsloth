@@ -76,6 +76,54 @@ def test_a_component_beside_the_dit_becomes_plain_weights(tmp_path, fmt):
     ]
 
 
+def test_connectors_with_the_older_scale_names_are_widened_too(tmp_path):
+    weight = torch.randn(64, 32)
+    parts = _quantized(CONNECTOR, weight, "float8_e4m3fn")
+    tensors = {
+        CONNECTOR + ".weight": parts[CONNECTOR + ".weight"],
+        CONNECTOR + ".scale_weight": parts[CONNECTOR + ".weight_scale"],
+        CONNECTOR + ".scale_input": torch.ones(1),
+        DIT + "scaled_fp8": torch.zeros(2, dtype = torch.float8_e4m3fn),
+    }
+    path = _save(tmp_path / "ltx.safetensors", tensors)
+    state = {k: v for k, v in tensors.items() if k.startswith(CONNECTOR)}
+    scan = cq.refuse_comfy_quant(path)
+    assert cq.widen_component(state, path, scan, lambda key: True, torch.bfloat16) == 1
+    assert list(state) == [CONNECTOR + ".weight"]
+    assert _cos(state[CONNECTOR + ".weight"], weight) > 0.98
+
+
+def test_a_stop_and_a_full_host_end_the_widening_and_plain_connectors_stay(tmp_path, monkeypatch):
+    from core.inference import diffusion_single_file_converters as conv, diffusion_small_host
+
+    tensors = {
+        **_quantized(CONNECTOR, torch.randn(64, 32), "int8_tensorwise"),
+        DIT + "audio_embeddings_connector.x.weight": torch.randn(4, 4),
+    }
+    path = _save(tmp_path / "ltx.safetensors", tensors)
+    scan = cq.refuse_comfy_quant(path)
+
+    def widen(keep):
+        state = dict(tensors)
+        count = cq.widen_component(state, path, scan, keep, torch.bfloat16)
+        return count, state
+
+    count, state = widen(lambda key: "audio" in key)
+    assert count == 0 and all(state[k] is v for k, v in tensors.items())
+
+    def stop():
+        raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cq, "raise_if_load_stopped", stop)
+        with pytest.raises(InterruptedError):
+            widen(lambda key: True)
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1024, 0))
+    monkeypatch.setattr(conv, "HOST_RAM_CHECK_MIN_MIB", 0)
+    with pytest.raises(conv.HostRamShortfallError):
+        widen(lambda key: True)
+
+
 def test_the_plan_counts_the_connectors_at_their_loaded_size(tmp_path, monkeypatch):
     layers = {CONNECTOR: 1024, DIT + "transformer_blocks.0.attn1.to_q": 1024}
     tensors = {}

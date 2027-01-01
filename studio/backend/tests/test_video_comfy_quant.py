@@ -200,6 +200,39 @@ def test_a_fetched_h3_file_without_a_telling_name_is_known(tmp_path, monkeypatch
     assert vid._resolve_load_family("someone/s3_w6a8", "s3_w6a8.safetensors", None) is None
 
 
+def test_the_refusal_of_an_h3_file_says_when_only_its_name_was_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    here = _h3_file(tmp_path / "x.safetensors", "nvfp4")
+
+    def refusal(path):
+        monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda repo, name: path)
+        with pytest.raises(ValueError, match = "cannot load from a single") as refused:
+            vid.VideoBackend().validate_load_request(
+                "someone/MiniMax-H3-mix",
+                gguf_filename = "mix_q4.safetensors",
+                model_kind = "single_file",
+            )
+        return str(refused.value)
+
+    assert "only its name was checked" in refusal(None)
+    assert "only its name was checked" not in refusal(here)
+
+
+def test_a_folder_list_reads_an_h3_file_once(tmp_path, monkeypatch):
+    from hub.utils import comfy_models
+
+    path = _h3_file(tmp_path / "mine.safetensors", "int8_tensorwise")
+    scans = []
+    scan = cq.scan_comfy_quant
+    monkeypatch.setattr(cq, "scan_comfy_quant", lambda p, **k: scans.append(p) or scan(p, **k))
+    for _ in range(3):
+        assert [str(p) for p in comfy_models.loose_diffusion_checkpoints(tmp_path)] == [path]
+    assert len(scans) == 1
+    _h3_file(tmp_path / "mine.safetensors", "nvfp4")
+    assert comfy_models.loose_diffusion_checkpoints(tmp_path) == []
+
+
 def test_h3_curve_metadata_comes_from_the_table_shape(tmp_path):
     path = _save(tmp_path / "h3.safetensors", {"adaln_t_table": torch.zeros(1025, 8)})
     meta = h3c.h3_comfy_curve_metadata(path)
