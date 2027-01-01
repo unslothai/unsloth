@@ -143,3 +143,22 @@ test("a running picture ends before the page follows, and a connected computer's
   page.external = { id: "other" };
   assert.deepEqual(read(KLEIN), own(BASE));
 });
+
+test("a size picked by hand stays when another window or device loads a model", () => {
+  const { page, read } = openPage();
+  const sizes: number[] = [];
+  Object.assign(page, {
+    sizeChosen: { current: false },
+    applyRecipe: ({ width }: { width: number }) => sizes.push(width),
+    setSteps: (steps: number) => (page.steps = steps),
+    setGuidance: (guidance: number) => (page.guidance = guidance),
+  });
+  read(KLEIN);
+  assert.deepEqual(sizes, [1024]);
+  page.sizeChosen.current = true;
+  assert.deepEqual(read(BASE), own(BASE));
+  assert.deepEqual(sizes, [1024]);
+  page.ownStartSize = true;
+  read(KLEIN);
+  assert.deepEqual(sizes, [1024, 1024], "settings saved for the model bring their size");
+});
