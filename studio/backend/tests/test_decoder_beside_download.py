@@ -99,7 +99,7 @@ def test_the_child_is_described_by_the_downloaded_config(card):
     assert card.started.wait(10)
     (job,) = card.jobs
     assert job["name"] == "AutoencoderKLFlux2" and job["owner"] == "download"
-    assert job["dtype"] == "bfloat16" and job["shape"] == [1, 32, 64, 64]
+    assert job["dtype"] == "bfloat16" and job["shape"] == [1, 32, 80, 80]
     assert "_class_name" not in job["config"] and job["marker"] == str(card.marker)
 
 
@@ -221,3 +221,57 @@ def test_a_loaded_chat_model_keeps_the_card(monkeypatch):
     assert [downloading() for _, downloading in calls] == [True, True]
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {gpu_arbiter.CHAT: None})
     assert [downloading() for _, downloading in calls] == [False, False]
+
+
+_KEYS = """
+import os, sys
+sys.path.insert(0, os.environ["BACKEND"])
+from torch._inductor import config
+from triton import knobs
+from triton.backends.nvidia.compiler import CUDAOptions
+from core.inference import diffusion_aot_cache, diffusion_vae_prebuild
+if sys.argv[1] == "load":  # what diffusion_speed does before the first decode
+    config.emulate_precision_casts = True
+    diffusion_aot_cache.pin_triton_libdevice()
+elif sys.argv[1] == "child":
+    diffusion_vae_prebuild._take_the_loads_libdevice()
+print("KEY", CUDAOptions(arch = "sm120").hash())
+"""
+
+
+@pytest.mark.parametrize("toolkit", [True, False])
+def test_the_child_keys_its_kernels_as_the_load_does(tmp_path, toolkit):
+    """Box of Dec 31: a PC with a CUDA toolkit compiled every decoder kernel a second time."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("triton")
+    from torch._inductor.runtime import compile_tasks
+
+    if not callable(getattr(compile_tasks, "_set_triton_libdevice_path", None)):
+        pytest.skip("this torch never switches Triton's libdevice")
+    home = tmp_path / "cuda"
+    lib = home / "nvvm" / "libdevice"
+    lib.mkdir(parents = True)
+    if toolkit:
+        (lib / "libdevice.10.bc").write_bytes(b"another build")
+    backend = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != "TRITON_LIBDEVICE_PATH"}
+    env.update(BACKEND = str(backend), CUDA_HOME = str(home), PYTHONPATH = str(backend))
+
+    def key(mode):
+        # a processor build of torch looks for no toolkit by itself
+        code = (
+            "import os, torch, torch.utils.cpp_extension as ext\n"
+            "torch.version.cuda, ext.CUDA_HOME = '13.0', os.environ['CUDA_HOME']\n"
+        ) + _KEYS
+        r = subprocess.run(
+            [sys.executable, "-c", code, mode], env = env, cwd = backend, capture_output = True, text = True
+        )
+        found = [line for line in r.stdout.splitlines() if line.startswith("KEY ")]
+        assert found, r.stdout[-2000:] + r.stderr[-2000:]
+        return found[-1]
+
+    assert key("child") == key("load")
+    assert (key("load") != key("as Triton ships")) is toolkit

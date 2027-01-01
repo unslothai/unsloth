@@ -11,8 +11,8 @@ from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_VAE_PREBUILD"
 _FALSE = ("0", "false", "no", "off")
-# Multiple of 16 at every decoder stage.
-_LATENT_SIDE = 64
+# Multiple of 16 at every decoder stage; 64 is too small for the one-pass upsample of AutoencoderKLFlux2.
+_LATENT_SIDE = 80
 # Latent (frames, height, width); small, but it still reaches every fused kernel.
 _VIDEO_LATENT = (2, 8, 8)
 # Video loads have no compile bundle, so a marker under the Triton cache dir records a finished build.
@@ -501,6 +501,18 @@ def _untrained(cls: Any, config: dict, device: str, dtype: Any) -> Any:
     return vae.to(device = device, dtype = dtype).eval()
 
 
+def _take_the_loads_libdevice() -> None:
+    """A load switches Triton to the CUDA toolkit's libdevice before its first decode. Its bytes are part of every
+    kernel's key, so a child started before that load has to switch too (a child started after it inherits the path)."""
+    from torch._inductor import config
+
+    from .diffusion_aot_cache import pin_triton_libdevice
+
+    if hasattr(config, "emulate_precision_casts"):
+        config.emulate_precision_casts = True
+        pin_triton_libdevice()
+
+
 def _child_entry(job: dict) -> None:
     import diffusers
     import torch
@@ -511,6 +523,8 @@ def _child_entry(job: dict) -> None:
     cls = getattr(diffusers, job["name"], None)
     if cls is None or job.get("module", cls.__module__) != cls.__module__:
         return
+    if job.get("owner") == "download":
+        _take_the_loads_libdevice()
     torch.cuda.set_device(job["device"])
     dtype = getattr(torch, job["dtype"])
     vae = _untrained(cls, job["config"], f"cuda:{job['device']}", dtype)
