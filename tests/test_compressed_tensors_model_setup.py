@@ -533,6 +533,28 @@ def test_the_file_decides_the_group_only_where_it_disagrees(tmp_path, stored, pr
     assert bits == [8, 8 if stored == "fp8" else 4]
 
 
+def test_the_config_to_save_needs_no_second_look_at_the_file(tmp_path, monkeypatch):
+    from compressed_tensors.utils.match import is_match
+    from safetensors.torch import save_file
+    from unsloth import import_fixes
+
+    name = "model.layers.0.mlp.up_proj"
+    codes, scale = fp8_channel_tensors(torch.randn(16, 16))
+    save_file({f"{name}.weight": codes, f"{name}.weight_scale": scale}, tmp_path / "x.safetensors")
+    reads, read = [], import_fixes._ct_layers_in_file
+    monkeypatch.setattr(import_fixes, "_ct_layers_in_file", lambda *a: reads.append(a) or read(*a))
+    root = _tree(name, "model.layers.1.mlp.up_proj")
+    fp8 = dict(_FP8_GROUP, targets = [r"re:.*layers\.0\..*"])
+    config = _setup_config({"group_0": fp8, "group_1": _NVFP4_GROUP})
+    files = [str(tmp_path / "x.safetensors")]
+    assert import_fixes._ct_config_for_unsloth(root, config, files, config) is not config
+    assert len(reads) == 1
+    nvfp4 = config.config_groups["group_1"].targets
+    found = [is_match(n, m, nvfp4) for n, m in root.named_modules() if n.endswith("up_proj")]
+    assert found == [False, True]
+    assert import_fixes._ct_config_for_unsloth(root, config, files) is config and len(reads) == 1
+
+
 def test_an_ignored_tower_that_is_not_loaded_leaves_the_text_layers_quantized():
     from unsloth.import_fixes import _ct_config_for_unsloth
 

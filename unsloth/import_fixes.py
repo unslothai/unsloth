@@ -17557,7 +17557,7 @@ def _ct_stored_as(parts, scheme, scheme_format):
         return "weight_global_scale" in parts and scheme_format == "nvfp4-pack-quantized"
     if kind == "F8_E4M3":
         return scheme_format == "float-quantized"
-    if kind is None or not kind.startswith(("F", "BF")) or len(shape) != 2:
+    if scheme.weights is None or not (kind or "").startswith(("F", "BF")) or len(shape) != 2:
         return False
     # A model saved after it was unpacked: 16-bit weights beside the scales of their old format.
     weights, (rows, columns) = scheme.weights, shape
@@ -17681,7 +17681,9 @@ def _ct_config_for_unsloth(
     model,
     config,
     checkpoint_files = None,
+    stored = None,
 ):
+    """`stored` is the config that is saved with the model."""
     skipped = _ct_wrapper_module_names(model) + _ct_ignored_under_another_name(model, config)
     drop_cache = getattr(
         config, "kv_cache_scheme", None
@@ -17693,6 +17695,8 @@ def _ct_config_for_unsloth(
     for group, (names, spent) in moved.items():
         scheme = config.config_groups[group]
         scheme.targets = names + [target for target in scheme.targets if target not in spent]
+    if moved and stored is not None:
+        _ct_name_layers_once(model, stored, moved)
     if skipped:
         config.ignore = list(config.ignore or []) + skipped
     if drop_cache:
@@ -17765,12 +17769,8 @@ def fix_compressed_tensors_model_setup():
         apply = ct_quantization.apply_quantization_config
 
         def apply_quantization_config(target, config, *a, **k):
-            files = kwargs.get("checkpoint_files")
             stored = getattr(getattr(self, "compressor", None), "quantization_config", None)
-            moved = _ct_layers_in_another_group(target, config, files) if stored is not None else {}
-            config = _ct_config_for_unsloth(target, config, files)
-            if moved:
-                _ct_name_layers_once(target, stored, moved)
+            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"), stored)
             return apply(target, config, *a, **k)
 
         buffers = {
