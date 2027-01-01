@@ -53,21 +53,20 @@ test("classifies supported desktop training drops", () => {
     "document",
   );
   assert.equal(
-    classifyNativeTrainingDatasetDrop(["/data/train.zip"]).kind,
-    "unsupported",
-  );
-  assert.equal(
     classifyNativeTrainingDatasetDrop(["/data/a.csv", "/data/b.csv"]).kind,
     "multiple",
   );
 });
 
 test("a dropped folder goes to the desktop app, which can tell what it is", () => {
-  assert.deepEqual(classifyNativeTrainingDatasetDrop(["/data/my rows"]), {
-    kind: "dataset",
-    path: "/data/my rows",
-    filename: "my rows",
-  });
+  for (const filename of ["my rows", "rows-v1.2"]) {
+    const path = `/data/${filename}`;
+    assert.deepEqual(classifyNativeTrainingDatasetDrop([path]), {
+      kind: "dataset",
+      path,
+      filename,
+    });
+  }
 });
 
 test("redirects Markdown documents across native path formats", () => {

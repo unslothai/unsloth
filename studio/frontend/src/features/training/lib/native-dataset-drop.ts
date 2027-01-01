@@ -66,18 +66,11 @@ export function classifyNativeTrainingDatasetDrop(
     return { kind: "unsupported" };
   }
   const filename = nativePathFilename(path);
-  const extension = extensionOf(path);
-  if (DATASET_EXTENSION_SET.has(extension)) {
-    return { kind: "dataset", path, filename };
-  }
-  if (DOCUMENT_EXTENSION_SET.has(extension)) {
+  if (DOCUMENT_EXTENSION_SET.has(extensionOf(path))) {
     return { kind: "document", filename };
   }
-  // Only the desktop app can tell a folder from a file without an ending.
-  if (extension === "") {
-    return { kind: "dataset", path, filename };
-  }
-  return { kind: "unsupported" };
+  // The desktop app refuses other files: only it can tell one from a folder such as "rows-v1.2".
+  return { kind: "dataset", path, filename };
 }
 
 export function nativeDropPositionHitsBounds(
