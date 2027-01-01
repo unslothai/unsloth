@@ -80,9 +80,10 @@ def pc(monkeypatch):
     [
         ("flux.2-klein", 8, 17_800),
         ("flux.2-klein", 12, 19_900),
-        ("flux.2-klein", 16, 15_100),
+        ("flux.2-klein", 16, 18_600),
         ("z-image", 8, 23_000),
         ("z-image", 12, 23_400),
+        ("z-image", 16, 19_800),
     ],
 )
 def test_auto_keeps_its_way_only_with_room_to_spare(pc, family, card, limit):
@@ -170,7 +171,7 @@ def test_other_models_need_no_more_than_the_rule_says(pc, family, auto_12, auto_
     weights = windows_room.weights_of(files, family)
     engine = windows_room.ENGINE_MIB["vulkan"]
     for needs, peak, spare in (
-        (windows_room.own_placement_needs(weights, CARD[12], 60_000), auto_12, 2_200),
+        (windows_room.own_placement_needs(weights, CARD[12], 60_000), auto_12, 2_800),
         (windows_room.own_placement_needs(weights, CARD[8], 60_000), auto_8, 3_100),
         (windows_room.offload_needs(weights, (*OFFLOAD, "--mmap")), from_files, 2_000),
     ):

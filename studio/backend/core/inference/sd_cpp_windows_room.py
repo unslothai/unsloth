@@ -62,10 +62,9 @@ def own_placement_needs(w: Weights, card_mib: int, ram_mib: int) -> int:
         if size <= ram:
             ram -= size
             held += read
-    on_card = w.denoiser + max(w.encoder_read, w.vae_read + w.decode)
     if not off_card:
-        on_card += w.vae + _PICTURE_MIB
-    return held + min(card, on_card)
+        return min(card, resident_needs(w))
+    return held + min(card, w.denoiser + max(w.encoder_read, w.vae_read + w.decode))
 
 
 def offload_needs(w: Weights, flags: Sequence[str]) -> int:
@@ -75,7 +74,8 @@ def offload_needs(w: Weights, flags: Sequence[str]) -> int:
 
 
 def resident_needs(w: Weights) -> int:
-    return w.denoiser + w.encoder_read + w.vae + _PICTURE_MIB
+    # Here the unread part of the encoder is loaded too, and the decode runs beside all weights.
+    return w.denoiser + w.encoder + w.vae + w.decode
 
 
 def smallest(w: Weights, flags: Sequence[str], room_mib: int) -> tuple[str, ...]:
