@@ -10,6 +10,7 @@ import test from "node:test";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
 import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
 import { normalizeReportedOffloadFitTiers } from "../src/lib/offload-fit-tiers.ts";
+import { jsxRuntime, open, react, zustandCreate } from "./helpers/component-view.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -332,4 +333,55 @@ test("the chip reads llama.cpp's device inventory", () => {
   const chip = readSrc("features/chat/components/loaded-placement-chip.tsx");
   assert.match(chip, /const devices = useInferenceGpuDevices\(\);/);
   assert.doesNotMatch(chip, /useGpuDevices\(/);
+});
+
+test("another quant of the model loaded later does not take the chip's status read", async (ctx) => {
+  const model = "unsloth/Qwen3-GGUF";
+  const status = (quant: string, layers: number) => ({
+    active_model: model, model_identifier: `${model}:${quant}`, gguf_variant: quant,
+    is_gguf: true, offloaded_layers: layers, offload_total_layers: 29, gpu_weights_mib: 210, host_weights_mib: 145,
+  });
+  const store = zustandCreate(() => ({
+    params: { checkpoint: model }, activeGgufVariant: "Q4_K_M", modelLoading: false, loadedIsDiffusion: false,
+    // Read before the other quant loaded, so it still holds the bare id.
+    loadedModels: [{ id: model, quant: "Q4_K_M", checkpoint: model }],
+    loadedPlacement: loadedPlacementFrom(status("Q4_K_M", 14)),
+  }));
+  const copied: string[] = [];
+  const el = (name: string) => ({ [name]: name });
+  const { LoadedPlacementChip } = loadWithStubs<{ LoadedPlacementChip: () => unknown }>(
+    new URL("../src/features/chat/components/loaded-placement-chip.tsx", import.meta.url),
+    {
+      react, "react/jsx-runtime": jsxRuntime,
+      "@/lib/model-lifecycle-events": { subscribeInferenceStatus: () => () => {} },
+      "@/components/ui/popover": { ...el("Popover"), ...el("PopoverContent"), ...el("PopoverTrigger") },
+      "@/components/ui/tooltip": { ...el("Tooltip"), ...el("TooltipContent"), ...el("TooltipTrigger") },
+      "@/components/ui/touch-click": { isTouchClick: () => false },
+      "@hugeicons/core-free-icons": {}, "@hugeicons/react": el("HugeiconsIcon"),
+      "@/config/env": { usePlatformStore: () => false },
+      "@/hooks/use-gpu-info": { cachedPinnableGpuIndexKind: () => null, useInferenceGpuDevices: () => [], useInferenceGpuInfo: () => ({ available: true }) },
+      "@/i18n": { useT: () => t }, "@/lib/utils": { cn: () => "" }, "@/lib/toast": { toast: { success: () => {} } },
+      "@/lib/copy-to-clipboard": { copyToClipboardFrom: async (read: () => Promise<string>) => copied.push(await read()) },
+      "../../hub/lib/model-identity": await import("../src/features/hub/lib/model-identity.ts"),
+      "../hooks/use-chat-model-runtime": { syncInferenceStatusToStore: () => {} },
+      "../external-providers": { isExternalModelId: () => false },
+      "../lib/partial-offload": await import("../src/features/chat/lib/partial-offload.ts"),
+      "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+      // As model_slots.serving_slot: the bare id is the quant used last.
+      "../api/chat-api": { getInferenceStatus: async (_signal: unknown, id: string) => (id === `${model}:Q4_K_M` ? status("Q4_K_M", 14) : status("Q8_0", 9)) },
+    },
+  );
+  Object.assign(globalThis, { window: globalThis });
+  const view = open(LoadedPlacementChip);
+  ctx.after(() => {
+    view.close();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  await view.settle();
+  const chip = () => view.find("button", { "data-slot": "loaded-placement-chip" })[0];
+  chip().props.onClick({ detail: 1, preventDefault: () => {} });
+  await view.settle();
+  assert.match(copied[0], /^14 of 29 layers/);
+  assert.equal(store.getState().loadedPlacement?.offloaded, 14);
+  assert.ok(chip());
 });

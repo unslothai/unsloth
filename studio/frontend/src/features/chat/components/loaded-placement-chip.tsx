@@ -9,7 +9,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { isTouchClick } from "@/components/ui/touch-click";
-import { servedCheckpoint } from "../../hub/lib/model-identity";
+import { pinnedCheckpoint, servedCheckpoint } from "../../hub/lib/model-identity";
 import { syncInferenceStatusToStore } from "../hooks/use-chat-model-runtime";
 import type { InferenceStatusResponse } from "../types/api";
 import { getInferenceStatus } from "../api/chat-api";
@@ -103,7 +103,8 @@ export function LoadedPlacementChip() {
     pending.current = request;
     const timeout = window.setTimeout(() => request.abort(), 5000);
     try {
-      const status = await getInferenceStatus(request.signal, served);
+      // Pinned: another quant loaded since then answers to the bare repo id.
+      const status = await getInferenceStatus(request.signal, pinnedCheckpoint(served, variant));
       return request.signal.aborted ? null : applyStatus(status, false);
     } catch {
       // Keep the last display on transient failures, but never copy unverified placement.
@@ -112,7 +113,7 @@ export function LoadedPlacementChip() {
       window.clearTimeout(timeout);
       if (pending.current === request) pending.current = null;
     }
-  }, [applyStatus, served]);
+  }, [applyStatus, served, variant]);
 
   const visible =
     placement !== null &&
