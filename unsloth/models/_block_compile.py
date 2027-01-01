@@ -5597,15 +5597,14 @@ def _gdn_setup_pending(layer):
     gdn = getattr(layer, "linear_attn", None)
     if gdn is None:
         return False
-    return _GDN_OP[0] is None or (
-        bool(_GDN_OP[0]) and not gdn.__dict__.get("_unsloth_gdn_routed", False)
-    )
+    if _GDN_OP[0] is None:
+        return True
+    routed = "_unsloth_gdn_routed" if _GDN_OP[0] else "_unsloth_gdn_conv_routed"
+    return not gdn.__dict__.get(routed, False)
 
 
 def _route_gdn_instance(gdn):
     """Routes one GatedDeltaNet: transformers < 5.23 copies the chunk and conv kernels into it at __init__."""
-    from ._gdn_op import _causal_depthwise_conv
-
     def _raw_fla(fn):
         return (
             callable(fn)
@@ -5630,6 +5629,14 @@ def _route_gdn_instance(gdn):
         # The walk misses this kernel when an earlier walk already replaced it in fla's module.
         elif _raw_fla(scan):
             gdn.__dict__["chunk_gated_delta_rule"] = _gdn_chunk_adapter(scan)
+    _route_gdn_conv(gdn)
+    gdn.__dict__["_unsloth_gdn_routed"] = True
+
+
+def _route_gdn_conv(gdn):
+    """Needed without fla's op too: Inductor compiles a convolution's backward again for every row length."""
+    from ._gdn_op import _causal_depthwise_conv
+
     _route_causal_conv(gdn)
     conv = gdn.__dict__.get("causal_conv1d_fn")
     # Packing's per-instance varlen wrapper must stay outermost: it injects seq_idx the adapter reads.
@@ -5645,7 +5652,7 @@ def _route_gdn_instance(gdn):
                 defaults["_orig"] = _causal_conv1d_adapter(inner, _causal_depthwise_conv)
         elif not gdn.__dict__.get("_unsloth_varlen_wrapped", False):
             gdn.__dict__["causal_conv1d_fn"] = _causal_conv1d_adapter(conv, _causal_depthwise_conv)
-    gdn.__dict__["_unsloth_gdn_routed"] = True
+    gdn.__dict__["_unsloth_gdn_conv_routed"] = True
 
 
 def _conv_self_check_for(hidden_states):
@@ -5758,6 +5765,19 @@ def _prepare_gdn(
     gdn = getattr(layer, "linear_attn", None)
     if gdn is None:
         return
+    _prepare_gdn_op(gdn, hidden_states, packed)
+    if not _GDN_OP[0] and not gdn.__dict__.get("_unsloth_gdn_conv_routed", False):
+        # fla's op is off (a T4 runs the scan in torch, no fla): the convolution still needs its own route.
+        _conv_self_check_for(hidden_states)
+        try:
+            _route_gdn_conv(gdn)
+        except out_of_memory_errors():
+            raise
+        except Exception:
+            gdn.__dict__["_unsloth_gdn_conv_routed"] = True
+
+
+def _prepare_gdn_op(gdn, hidden_states, packed):
     if _GDN_OP[0] is not None:
         if _GDN_OP[0] and not gdn.__dict__.get("_unsloth_gdn_routed", False):
             _conv_self_check_for(hidden_states)
