@@ -40,9 +40,7 @@ _REPAY_FACTOR = 2.0
 _NO_FLASH_MIN_MICROBATCHES = 500
 _NO_FLASH_CAPABILITIES = ((8, 6), (8, 9), (12, 0))  # RTX 3060, 4060 Ti, 5090
 _NO_FLASH_MAX_BATCH = 2
-_NO_FLASH_MAX_PADDING = (
-    1.5  # padded tokens per real token: at 1.76 padded already lost on an RTX 3060
-)
+_NO_FLASH_MAX_PADDING = 1.5  # padded tokens per real token: at 1.76 an RTX 3060 already lost
 _NO_FLASH_MAX_TOKENS = 512  # padded tokens per micro batch, the longest measured
 # Compiled padding-free rows there: batches of 4 or more repaid the compile within 143 micro batches, smaller ones
 # within 934. The longest row measured, a batch of 8, had about 2800 tokens.
@@ -128,7 +126,6 @@ def choose_padding_without_flash(
     capability = None,
 ):
     """choose_padding for native Windows on NVIDIA."""
-    needed = _NO_FLASH_MIN_MICROBATCHES
     if tuple(capability or ()) not in _NO_FLASH_CAPABILITIES:
         return True, "Windows: this GPU is not measured"
     if (
@@ -140,11 +137,8 @@ def choose_padding_without_flash(
             True,
             f"Windows: padding costs too much ({padded_tokens:.0f} for {real_tokens:.0f} tokens)",
         )
-    if total_microbatches is None or total_microbatches < needed:
-        return (
-            True,
-            f"Windows: run too short to repay the block compile ({total_microbatches} < {needed} micro batches)",
-        )
+    if total_microbatches is None or total_microbatches < _NO_FLASH_MIN_MICROBATCHES:
+        return True, f"Windows: run too short to repay the block compile ({total_microbatches})"
     return False, "no flash attention on Windows"
 
 

@@ -210,7 +210,7 @@ def test_the_switch_wins_over_the_length_of_the_run(windows):
     "lengths, heads, auto",
     [
         ((700, 700), 16, True),
-        ((1000, 1100), 16, False),
+        ((1000, 1500), 16, False),
         ((1500,), 16, False),
         ((600,) * 6, 16, False),
     ],
