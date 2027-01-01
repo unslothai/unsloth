@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -502,23 +504,56 @@ def test_a_model_on_two_cards_does_not_decode_in_the_pass(install, monkeypatch):
 
 
 def test_the_decode_has_the_size_the_page_starts_with(install):
-    import core.inference.diffusion as d
-
     state = install.state
-    state.family = types.SimpleNamespace(name = "qwen-image-2.1")
-    state.transformer_quant = "int8"
+    state.base_repo, state.transformer_quant = "Qwen/Qwen-Image-2.1", "int8"
     install.b.after_load_pass(state)
     asked = next(e for e in install.b.log if isinstance(e, dict))
     assert (asked["width"], asked["height"], asked["steps"]) == (512, 512, 2)
-    for kind, source, side in (
-        ("pipeline", "explicit", 512),
-        ("pipeline", "auto", 1024),
-        ("gguf", "explicit", 1024),
-    ):
-        state.kind, state.resolved = kind, {"transformer_quant": {"source": source}}
-        assert d._first_picture_size(state) == side
-    state.family = types.SimpleNamespace(name = "flux.3-klein")
-    assert d._first_picture_size(state) == 1024
+
+
+QWEN_21 = "Qwen/Qwen-Image-2.1"
+
+
+@pytest.mark.parametrize(
+    "side, repo, scheme, kind, picked, source",
+    [
+        (512, QWEN_21, "int8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "FP8-dynamic", "single_file", None, None),
+        (512, "/home/u/models/Qwen-Image-2.1/transformer", "fp8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "int8", "gguf", "single_file", "explicit"),
+        (1024, QWEN_21, "int8", "pipeline", None, "auto"),
+        (1024, QWEN_21, "int8", "gguf", None, "explicit"),
+        (1024, QWEN_21, "mxfp8", "pipeline", None, "explicit"),
+        (1024, QWEN_21, None, "pipeline", None, "explicit"),
+        (1024, "/models/my-own-copy", "int8", "pipeline", None, "explicit"),
+        (1024, "black-forest-labs/flux-3-image-klein", "int8", "pipeline", None, "explicit"),
+    ],
+)
+def test_the_first_size_follows_the_page(side, repo, scheme, kind, picked, source):
+    import core.inference.diffusion as d
+    state = types.SimpleNamespace(
+        base_repo = None if kind == "single_file" else repo,
+        repo_id = repo,
+        transformer_quant = scheme,
+        kind = kind,
+        picked_kind = picked,
+        resolved = {"transformer_quant": {"source": source}},
+    )
+    assert d._first_picture_size(state) == side
+
+
+def test_the_page_has_no_other_small_model():
+    """A new row in the page's table needs one in _first_picture_size."""
+    page = Path(__file__).parents[2] / "frontend/src/features/images/image-generation-defaults.ts"
+    table = page.read_text(encoding = "utf-8").split("QUANTISED_CANVAS: Array")[1].split("\n];")[0]
+    assert re.findall(r'match: "(.+?)"', table) == ["qwen-image-2.1"]
+    assert re.findall(r'"(\w+)"', table.split("schemes: [")[1].split("]")[0]) == [
+        "fp8",
+        "fp8_dynamic",
+        "int8",
+        "nvfp4",
+    ]
+    assert re.findall(r"(?:width|height): (\d+)", table) == ["512", "512"]
 
 
 def test_a_request_stops_the_decode_between_two_blocks():

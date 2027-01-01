@@ -6553,13 +6553,14 @@ def _first_decode_builds(state: Any) -> bool:
 
 def _first_picture_size(state: Any) -> int:
     """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
-    name = str(getattr(getattr(state, "family", None), "name", "") or "")
-    scheme = str(getattr(state, "transformer_quant", None) or "").lower().replace("-", "_")
+    repo = getattr(state, "base_repo", None)
+    repo = getattr(state, "repo_id", None) if repo is None else repo
+    scheme = (_reported_transformer_quant(state) or "").lower().replace("-", "_")
     picked = (getattr(state, "resolved", None) or {}).get("transformer_quant") or {}
     small = (
-        name.startswith("qwen-image-2.1")
+        "qwen-image-2.1" in model_identity(repo).lower()
         and scheme in ("fp8", "fp8_dynamic", "int8", "nvfp4")
-        and getattr(state, "kind", None) != "gguf"
+        and (getattr(state, "picked_kind", None) or getattr(state, "kind", None)) != "gguf"
         and picked.get("source") != "auto"
     )
     return 512 if small else 1024
@@ -25975,7 +25976,7 @@ class DiffusionBackend:
         compiles = state.after_load == "compile"
         decodes = compiles and _first_decode_builds(state)
         left = [3, "decode"] if decodes else [2 if compiles else 1]
-        side = _first_picture_size(state) if decodes else 1024
+        side = _first_picture_size(state)
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
