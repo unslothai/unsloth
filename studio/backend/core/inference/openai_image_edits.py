@@ -27,6 +27,10 @@ SEND_TO_EDITS_MSG = (
 CANNOT_EDIT_MSG = (
     "{model} cannot edit photos. Use one that can, for example FLUX.2 klein or Qwen-Image-Edit."
 )
+CANNOT_EDIT_NATIVE_MSG = (
+    "{model} cannot edit photos with stable-diffusion.cpp, the engine that runs it here. Use one "
+    "that can, for example FLUX.3 klein or Qwen-Image-Edit."
+)
 NO_MASK_MSG = "{model} takes no mask. Leave it out and describe the change."
 _AS_FILE_MSG = "Send the photo itself, as a file or a data URL."
 
@@ -51,6 +55,7 @@ class Edit:
         """Why this model cannot do it, before it is loaded. None also for a family known only then."""
         from core.inference.diffusion import _family_workflows
         from core.inference.diffusion_conditioning import conditioning_capabilities
+        from core.inference.diffusion_engine_router import native_binary_installed
         from core.inference.media_locality import (
             detected_image_family,
             normalized_pick,
@@ -62,16 +67,36 @@ class Edit:
         fam = detected_image_family(found)
         if fam is None:
             return None
-        workflows = _family_workflows(fam)
-        if self.mask is None:
-            return None if edit_workflow(workflows) else CANNOT_EDIT_MSG.format(model = pick.model_id)
-        localized = conditioning_capabilities(fam, workflows)["localized_edit_modes"]
-        # sd.cpp can inpaint with some families that have no PyTorch pipeline for it.
-        if "inpaint" in workflows or "mask" in localized:
-            return None
-        if fam.sd_cpp_init_image and predicted_engine(found, fam) == ENGINE_SD_CPP:
-            return None
-        return NO_MASK_MSG.format(model = pick.model_id)
+        native = predicted_engine(found, fam) == ENGINE_SD_CPP
+        offers = [_native_workflows(fam) if native else _family_workflows(fam)]
+        if native and not native_binary_installed():
+            # The load falls back to PyTorch when the binary cannot be installed.
+            offers.append(_family_workflows(fam))
+        why = None
+        for workflows in offers:
+            about = {
+                "workflows": workflows,
+                "conditioning": conditioning_capabilities(fam, workflows),
+                "engine": ENGINE_SD_CPP if native else None,
+            }
+            try:
+                generate_kwargs(self, about, pick.model_id)
+                return None
+            except EditRequestError as exc:
+                why = why or str(exc)
+        return why
+
+
+def _native_workflows(fam: Any) -> list[str]:
+    """What sd.cpp can do with a family at best; the loaded model's status knows the rest."""
+    workflows = []
+    if fam.edit or (fam.unified_edit and fam.sd_cpp_edit_marker):
+        workflows.append("edit")
+    if fam.sd_cpp_reference:
+        workflows.append("reference")
+    if not (fam.edit or fam.layer_count) and (fam.sd_cpp_init_image or fam.img2img_pipeline_class):
+        workflows.append("inpaint")
+    return workflows
 
 
 def holds_photo(value: Any, depth: int = 3) -> bool:
@@ -222,7 +247,9 @@ def generate_kwargs(edit: Edit, status: Mapping[str, Any], model: str) -> dict[s
     if edit.mask is None:
         kind = edit_workflow(workflows)
         if kind is None:
-            raise EditRequestError(CANNOT_EDIT_MSG.format(model = model), "model")
+            native = status.get("engine") == "sd_cpp"
+            message = CANNOT_EDIT_NATIVE_MSG if native else CANNOT_EDIT_MSG
+            raise EditRequestError(message.format(model = model), "model")
         return {"workflow": kind, "init_image": first, "reference_images": others}
     conditioning = status.get("conditioning") or {}
     if "edit" in workflows and "mask" in (conditioning.get("localized_edit_modes") or ()):

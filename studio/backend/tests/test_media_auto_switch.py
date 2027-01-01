@@ -1418,16 +1418,31 @@ def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_
     assert [pick.model_id for _owner, pick in loads] == ["local/edit"]
 
 
-@pytest.mark.parametrize("engine, takes_it", [("diffusers", False), ("sd_cpp", True)])
-def test_a_mask_only_the_native_engine_takes_asks_which_engine_loads(monkeypatch, engine, takes_it):
+@pytest.mark.parametrize(
+    "repo, engine, installed, photo, mask",
+    [
+        ("unsloth/FLUX.3-klein-4B-GGUF", "diffusers", True, None, "takes no mask"),
+        ("unsloth/FLUX.3-klein-4B-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "diffusers", True, None, None),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", True, "stable-diffusion.cpp", "takes no mask"),
+        ("unsloth/FLUX.2-klein-4B-GGUF", "sd_cpp", False, None, None),
+        ("unsloth/Qwen-Image-2.1-GGUF", "sd_cpp", True, None, None),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "sd_cpp", True, None, "takes no mask"),
+        ("unsloth/Z-Image-Turbo-GGUF", "sd_cpp", True, "stable-diffusion.cpp", None),
+    ],
+)
+def test_an_edit_asks_what_the_engine_that_loads_the_model_can_do(
+    monkeypatch, repo, engine, installed, photo, mask
+):
+    import core.inference.diffusion_engine_router as router
     import core.inference.media_locality as locality
 
     monkeypatch.setattr(locality, "predicted_engine", lambda *_a, **_k: engine)
-    pick = mas.MediaModelPick(
-        "unsloth/FLUX.3-klein-4B-GGUF", "unsloth/FLUX.3-klein-4B-GGUF", "flux3-klein-Q4_K_M.gguf"
-    )
-    why = Edit(("photo",), "mask").refusal(pick)
-    assert why is None if takes_it else "takes no mask" in why
+    monkeypatch.setattr(router, "native_binary_installed", lambda *_a, **_k: installed)
+    pick = mas.MediaModelPick(repo, repo, "model-Q4_K_M.gguf")
+    for edit, expected in ((Edit(("photo",)), photo), (Edit(("photo",), "mask"), mask)):
+        why = edit.refusal(pick)
+        assert why is None if expected is None else expected in why
 
 
 def test_a_model_unloaded_during_resolution_is_not_reported_as_resident(
