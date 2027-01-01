@@ -1643,6 +1643,8 @@ def _restore_requested_spec_mode(
     disk_spill_dropped = False,
     spec_canon = "auto",
     backend = None,
+    short_ctx_kind = None,
+    intent = None,
 ):
     block = _if_block(
         lambda test: "_pv_suppressed_spec_extra_args" in _names(test),
@@ -1658,6 +1660,9 @@ def _restore_requested_spec_mode(
         "_spec_dropped_disk_spill": disk_spill_dropped,
         "_spec_canon": spec_canon,
         "spec_draft_n_max": 8,
+        "_floor_spec": "ngram" if short_ctx_kind else "",
+        "_as_auto": types.SimpleNamespace(own = types.SimpleNamespace(draft_kind = short_ctx_kind)),
+        "intent": intent,
     }
     # Supply every load_model local the block reads, or only the branch reaching it fails.
     assigned = {
@@ -1668,7 +1673,23 @@ def _restore_requested_spec_mode(
         not missing
     ), f"the spec-mode restore reads load_model locals this harness does not supply: {missing}"
     exec(ast.unparse(ast.Module(body = [block], type_ignores = [])), scope)
+    backend.dropped_draft_path = scope.get("_suppressed_draft_path")
     return backend._requested_spec_mode
+
+
+@pytest.mark.parametrize("kind", ["mtp", "dspark", "dflash"])
+def test_a_drafter_dropped_for_a_short_context_keeps_the_auto_ask(kind):
+    backend = llama_cpp.LlamaCppBackend()
+    paths = {f"{k}_draft_path": f"/m/{k}.gguf" for k in ("mtp", "dspark", "dflash")}
+    asked = _restore_requested_spec_mode(
+        requested_extras = None,
+        backend = backend,
+        short_ctx_kind = f"ngram-mod,draft-{kind}",
+        intent = types.SimpleNamespace(**paths),
+    )
+    assert (asked, backend._spec_drafter_kind) == ("auto", kind)
+    assert backend._spec_fallback_reason == "drafter_no_vram"
+    assert backend.dropped_draft_path == f"/m/{kind}.gguf"
 
 
 def test_a_user_owned_spec_type_survives_the_drafter_drop():

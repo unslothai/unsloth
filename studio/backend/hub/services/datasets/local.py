@@ -270,7 +270,12 @@ def _jsonl_rows_dataset(
     import pyarrow.json as paj
     from datasets import Dataset
 
-    from utils.datasets.json_rows import has_timestamp, timestamps_as_strings
+    from utils.datasets.json_rows import (
+        has_timestamp,
+        text_as_parts,
+        text_beside_parts,
+        timestamps_as_strings,
+    )
 
     try:
         # The loader's reader types as training does; one block, no threads: #15681 segfaults only threaded.
@@ -284,9 +289,36 @@ def _jsonl_rows_dataset(
     except pa.ArrowException as error:
         # A field that is a string in one row and an object in another (#15681): show the rows as written.
         try:
+            lines = (json.loads(line) for line in window.splitlines() if line.strip())
+            text_as_parts(rows, text_beside_parts([lines]))
             return Dataset.from_list(rows)
         except (TypeError, ValueError, OverflowError):
             raise error from None
+
+
+def _holds_json_text(rows, path: Path) -> bool:
+    from utils.datasets.json_rows import head_rows, turn_texts
+
+    texts = [text for row in rows for text in turn_texts(row)]
+    if not any(text[:1] in ('"', "[") for text in texts):
+        return False
+    try:
+        return texts != [text for row in head_rows(path, len(rows)) for text in turn_texts(row)]
+    except (OSError, ValueError):
+        return False
+
+
+def _text_as_parts_preview(path: Path, preview_size: int):
+    from datasets import Dataset
+
+    from utils.datasets.json_rows import file_text_beside_parts, head_rows, text_as_parts
+
+    places = file_text_beside_parts([path])
+    if not places:
+        return None
+    rows = text_as_parts(head_rows(path, preview_size), places)
+    keys = dict.fromkeys(key for row in rows for key in row)
+    return Dataset.from_list([{key: row.get(key) for key in keys} for row in rows])
 
 
 def _stream_file_preview_slice(
@@ -319,16 +351,31 @@ def _stream_file_preview_slice(
     else:
         return None
 
-    streamed = load_dataset(
-        loader,
-        data_files = str(path),
-        split = "train",
-        streaming = True,
-        **load_kwargs,
-    )
-    rows = list(islice(streamed, preview_size))
+    try:
+        streamed = load_dataset(
+            loader,
+            data_files = str(path),
+            split = "train",
+            streaming = True,
+            **load_kwargs,
+        )
+        rows = list(islice(streamed, preview_size))
+    except Exception as error:
+        if loader != "json":
+            raise
+        preview = _text_as_parts_preview(path, preview_size)
+        if preview is None:
+            from utils.datasets.json_rows import invalid_json_line
+            if line := invalid_json_line([path]):
+                raise ValueError(line) from error
+            raise
+        return preview, None
     if not rows:
         return None
+    if loader == "json" and _holds_json_text(rows, path):
+        written = _text_as_parts_preview(path, preview_size)
+        if written is not None:
+            return written, None
     preview = Dataset.from_list(rows, features = load_kwargs.get("features"))
     if dates_as_written and loader == "json" and not load_kwargs:
         import pyarrow as pa
@@ -472,7 +519,13 @@ def _load_local_preview_slice(*, dataset_path: Path, train_split: str, preview_s
 
     single_file = True
     if dataset_path.is_dir():
+        from utils.datasets.saved import preview_saved_dataset
         from utils.paths import dataset_files_in_dir
+
+        # save_to_disk folders hold JSON manifests, which would otherwise be shown as the rows.
+        saved = preview_saved_dataset(dataset_path, preview_size)
+        if saved is not None:
+            return saved
 
         try:
             files = dataset_files_in_dir(dataset_path)

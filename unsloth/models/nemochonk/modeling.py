@@ -18,7 +18,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
-from ..deepseek_v41.packed_experts import stack_put_on_disk
+from ..deepseek_v41.packed_experts import packed_experts_load_pre_hook, stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
@@ -165,6 +165,8 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)
+    is_croppable = False
     visible = None
 
     def __init__(self, num_layers):
@@ -526,6 +528,7 @@ class NemoChonkExperts(nn.Module):
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
+            self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
 
     def finalize_packed(self):
         if not any(f"{name}_blocks" in self._parameters for name in ("gate_up", "down")):
@@ -816,7 +819,11 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
 
         names = ("cache_dir", "token", "revision", "local_files_only")
         hub = {k: kwargs[k] for k in names if k in kwargs}
-        path = ensure_converted(pretrained_model_name_or_path, **hub)
+        path = pretrained_model_name_or_path
+        if kwargs.get("subfolder"):  # a merged copy: the released files are in no subfolder
+            hub["subfolder"] = kwargs["subfolder"]
+        else:
+            path = ensure_converted(path, **hub)
         if path != pretrained_model_name_or_path:
             kwargs.pop("revision", None)
         elif path is not None:
@@ -1048,10 +1055,13 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 output_hidden_states = output_hidden_states,
             )
             where.append(index[valid])
-            parts.append([x[valid] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
-        where = (torch.cat(where),)
+            # A device map can leave a hidden state on another GPU than the embeddings.
+            parts.append(
+                [x[valid.to(x.device)] for x in (out.last_hidden_state, *(out.hidden_states or ()))]
+            )
+        where = torch.cat(where)
         full = [
-            x.new_zeros(b * t, d).index_put(where, x).view(b, t, d)
+            x.new_zeros(b * t, d).index_put((where.to(x.device),), x).view(b, t, d)
             for x in map(torch.cat, zip(*parts))
         ]
         return BaseModelOutputWithPast(

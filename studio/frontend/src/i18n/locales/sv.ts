@@ -167,7 +167,7 @@ export const sv = {
     sizeUnknown: "Det gick inte att kontrollera nedladdningen. Kontrollera anslutningen och öppna detta igen.",
     downloaded: "Redan nedladdad",
     fits: "Får plats på den här datorn",
-    fitsWithMemory: "Körs här och använder även systemminnet",
+    fitsWithMemory: "Får plats men är lite långsammare",
     download: "Ladda ner",
     load: "Läs in",
     downloading: "Laddar ner {model}",
@@ -226,6 +226,7 @@ export const sv = {
     noResult: "Modellen returnerade ingen bild. Försök igen.",
     loadFailed: "Det gick inte att läsa in {model}. Öppna den en gång på sidan Bilder och försök sedan igen.",
     cannotEdit: "{model} kan bara skapa nya bilder. Välj en annan modell för att redigera den här.",
+    pickGone: "{model} är inte tillgänglig just nu. Välj en annan modell för den här redigeringen.",
     notExtended: "Det gick inte att utöka bilden",
     notExtendedHint: "Modellen lämnade de nya kanterna tomma. Inget ändrades.",
     notExtendedPaid: "Modellen lämnade de nya kanterna tomma. Leverantören debiterar ändå beställningen. Bilden visas i ditt galleri om några minuter, märkt ”{mark}”.",
@@ -852,6 +853,7 @@ export const sv = {
     ask: "{tool} vill ansluta till {host}.",
     upload: "{tool} har skickat {size} till {host} och vill skicka mer.",
     page: "Modellen vill öppna {host}.",
+    pickSites: "Tillåt för det här meddelandet:",
     allow: "Tillåt i den här chatten",
     always: "Tillåt alltid",
     deny: "Neka",
@@ -1196,6 +1198,17 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
+    pictureTitle: "Bilder är långsamma just nu",
+    pictureDescription:
+      "Ett annat program använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Stäng det så går nästa bild snabbt igen.",
+    pictureOwnDescription:
+      "En annan Unsloth-modell använder grafikkortets minne, så det saknas {mib} MiB för att läsa bilder där. Ta bort den ur minnet så går nästa bild snabbt igen.",
+    pictureNoRoomDescription:
+      "Den del av modellen som läser bilder får inte plats på grafikkortet bredvid modellen: {mib} MiB saknas. Processorn läser dem i stället.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -1452,6 +1465,8 @@ export const sv = {
       translate: "Översätt",
       characters: "Karaktärer",
       monitor: "Övervakning",
+      usage: "Användning",
+      usageDetails: "Visa användningsdetaljer",
       assistants: "Assistenter",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
@@ -2398,6 +2413,10 @@ export const sv = {
           label: "Sök chattar",
           description: "Öppna dialogen för chattsökning",
         },
+        openAudioTools: {
+          label: "Ljudverktyg",
+          description: "Öppna listan över alla ljudverktyg",
+        },
         openMcpServers: {
           label: "MCP-servrar",
           description: "Konfigurera MCP-servrar för denna chatt",
@@ -2889,8 +2908,16 @@ export const sv = {
           "Lägre gränser använder mindre minne. Inspelningar som inte ryms behöver en högre gräns eller Auto. Gäller Qwen3-ASR i Röst och Transkribera.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU när tillgänglig",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU-RAM",
-        sttDeviceAutoDescription: "Använd GPU:n om det finns en, annars CPU:n.",
+        sttDeviceAutoDescription:
+          "Använd GPU:n om det finns plats bredvid chattmodellen, annars CPU:n.",
+        sttDeviceGpuDescription:
+          "Använd alltid GPU:n. Om chattmodellen redan fyller den blir chatten mycket långsammare.",
+        sttDeviceBesideChat:
+          "Körs på CPU:n tills vidare, eftersom chattmodellen använder GPU-minnet. Välj GPU för att ändra det.",
+        sttDeviceSlowOnCpu:
+          "Den här modellen är långsam på en CPU och kan ta flera gånger inspelningens längd. En mindre är mycket snabbare.",
         sttDeviceCpuDescription:
           "Behåll modellen i systemets RAM. Transkriberingen går långsammare, men inget GPU-minne används.",
         sttModelSearchPlaceholder: "Sök efter valfri modell på HF",
@@ -3118,6 +3145,7 @@ export const sv = {
         datasetsDescription: "Förbered Datasets och dess beroenden för förhandsvisningar och bearbetning.",
         mediaLabel: "Bild- och videomodeller",
         mediaDescription: "Förbered Diffusers och delade modellberoenden.",
+        mediaAutomatic: "På automatiskt eftersom en bild- eller videomodell har lästs in under de senaste 14 dagarna.",
         advanced: "Avancerat",
         quantizationLabel: "Förkontroller för bildkvantisering",
         quantizationDescription: "Kontrollera stödet innan en kvantiserad bildmodell läses in för första gången. Kan tillfälligt öka RAM-användningen.",
@@ -3166,7 +3194,7 @@ export const sv = {
           "Hämta en GGUF som nämns i en API-begäran men ännu inte är hämtad. Då kan alla med API-nyckel använda diskutrymme och bandbredd.",
         idleUnload: "Automatisk avlastning vid inaktivitet",
         idleUnloadDescription:
-          "Frigör VRAM efter så många inaktiva sekunder. 0 behåller den inläst; minst 60.",
+          "Frigör VRAM efter så många inaktiva sekunder. Nästa meddelande läser in modellen igen. 0 behåller den inläst; minst 60.",
         idleSecondsAriaLabel:
           "Sekunder till automatisk avlastning vid inaktivitet",
         mediaEnable: "Byt bild- och videomodell enligt begäran",
@@ -3180,8 +3208,6 @@ export const sv = {
           "Sekunder till automatisk avlastning av bild och video vid inaktivitet",
         mediaIdlePaused:
           "Pausad när Behåll modellen i GPU-minnet är aktiverad.",
-        idleNeedsEnable: "Aktivera först Byt modell enligt begäran.",
-        idleActiveViaEnv: "Aktiv via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Det gick inte att läsa in inställningarna för automatiskt modellbyte.",
         saveError:
@@ -3191,7 +3217,7 @@ export const sv = {
         idleUnsaved: "Inte sparat ännu.",
         keepKv: "Behåll chattkontext mellan avlastningar",
         keepKvDescription:
-          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 10 GB på disk.",
+          "Spara KV-cachen före en avlastning efter inaktivitet, eller innan en bild- eller videomodell tar över GPU:n, så att återupptagna chattar slipper läsa historiken igen. Upp till 32 GB på disk.",
         keepKvKeywords:
           "kv cache kontext växling återuppta bild video context swap resume image",
         apiOnly: "Avlasta endast modeller som lästs in av API:et",
@@ -3526,15 +3552,20 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
-        confirmTitle: "Uppgradera till den fullständiga installationen?",
+        enableFast: "Aktivera snabb generering",
+        confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Den här lätta installationen kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
-        confirmDescriptionMlx:
-          "Den här lätta installationen kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
-          "Den här lätta installationen kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
-        confirmAction: "Uppgradera",
+        modelTitle: "Den här modellen behöver PyTorch",
+        modelDescription:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescriptionNoGguf:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+        useGguf: "Använd GGUF",
+        install: "Installera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -3973,6 +4004,15 @@ export const sv = {
       monitorWindowOff: "Av",
       monitorRefresh: "Uppdateringsfrekvens",
       monitorRefreshDescription: "Lägre frekvens använder mindre CPU och nätverk över en fjärranslutning.",
+      monitorHistoryShort: "Spela in historik",
+      monitorHistory: "Spela in historik i bakgrunden",
+      monitorHistoryDescription: "Gör en mätning var {seconds}:e sekund medan Unsloth körs, även utan öppen övervakare, och sparar den i {days} dagar. Använder lite CPU och kan hålla GPU:n vaken i vissa bärbara datorer.",
+      monitorHistorySaved: "Sparad historik",
+      monitorHistorySavedDescription: "{size} sedan {date}",
+      monitorHistoryClear: "Rensa",
+      monitorHistoryClearTitle: "Rensa sparad historik?",
+      monitorHistoryClearDescription: "Alla inspelade mätningar raderas. Det går inte att ångra.",
+      monitorHistoryError: "Det gick inte att uppdatera övervakningshistoriken",
       monitorWindowUnit: "min",
       showFloatingWindow: "Visa flytande fönster",
       showFloatingWindowDescription: "Håll CPU-, RAM- och GPU-användning synlig ovanpå Unsloth.",
@@ -4035,6 +4075,8 @@ export const sv = {
         title: "GPU-enheter",
         memory: "GPU-minne",
         sharedWithSystemRam: "Delas med systemets RAM",
+        noGgufKernels:
+          "GGUF-modeller använder inte det här kortet: den installerade llama.cpp-motorn saknar kod för det.",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
@@ -4150,7 +4192,7 @@ export const sv = {
         keepResident: "Behåll modellen i GPU-minnet",
         keepResidentDescription: "Ligger kvar i VRAM mellan uppmaningar.",
         keepResidentHint:
-          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning.",
+          "Lämna inte tillbaka vikterna till systemets RAM medan modellen är inläst. Stänger av automatisk avlastning vid inaktivitet och anger även --mlock när vikterna ligger i värddatorns RAM (enhetligt minne eller delvis GPU-avlastning), så att operativsystemet inte kan växla ut dem och läsa in dem igen vid nästa uppmaning. Windows kan ändå flytta modellen till RAM när datorn går i strömsparläge.",
         noRamReserve: "Reservera inte system-RAM för modellen",
         noRamReserveDescription: "Minska värd-RAM som hålls för modellvikter.",
         noRamReserveHint:
@@ -6086,6 +6128,7 @@ export const sv = {
         "Dropout-sannolikhet för LoRA-lager som minskar överanpassning.",
       visionLayers: "Bildlager",
       languageLayers: "Språklager",
+      audioLayers: "Ljudlager",
       attentionModules: "Uppmärksamhetsmoduler",
       mlpModules: "MLP-moduler",
       targetModules: "Målmoduler",
@@ -6248,6 +6291,10 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        audioLoraTargetRequired:
+          "Inget att träna. Slå på språk- eller ljudlager, och uppmärksamhets- eller MLP-moduler.",
+        imageLoraTargetRequired:
+          "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
@@ -6948,6 +6995,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",
@@ -7566,6 +7614,7 @@ export const sv = {
     selectItem: "Välj {name}",
     selection: {
       startChat: "Starta chatt",
+      joinClips: "Slå ihop klipp",
       move: "Flytta",
       selectAll: "Markera alla",
       countOfTotal: "{count} av {total} markerade",
@@ -7577,6 +7626,7 @@ export const sv = {
       chatWithModel: "Chatta med den här modellen",
       editImage: "Redigera bild",
       makeVideo: "Skapa en video",
+      joinBefore: "Slå ihop med föregående klipp",
       addToFavorites: "Lägg till i Favoriter",
       regenerateTitle: "Generera om titel",
       removeFromFavorites: "Ta bort från Favoriter",
@@ -7792,6 +7842,7 @@ export const sv = {
         "{count} bifogas när en modell som kan läsa dem har lästs in.",
       openFilesFailed: "Det gick inte att öppna filerna",
       editImageFailed: "Det gick inte att öppna bilden för redigering",
+      notChatModel: "{name} är inte en chattmodell",
       speechModel: "{name} är en talmodell",
       speechModelDescription: "Välj den i modellmenyn på sidan Ljud.",
       noMediaLink:
@@ -8099,6 +8150,11 @@ export const sv = {
     notOnModelScopeBody: "{model} är inte tillgänglig på ModelScope, så säkerhetskontrollerna kunde inte köras och den kan inte läsas in därifrån. Byt modellkälla till Hugging Face i Inställningar för att använda den.",
     checksFailedTitle: "Säkerhetskontrollerna kunde inte köras",
     checksFailedBody: "{model} kunde inte läsas från {source}, så säkerhetskontrollerna kunde inte slutföras och den kan inte läsas in. Kontrollera anslutningen och din token och försök igen. {note}",
+    ggufTitle: "Den här modellfilen flaggades",
+    ggufBlockedTitle: "Modellfilen blockerades",
+    ggufBody: "{model} innehåller något som en vanlig modellfil inte har. {note}",
+    ggufBlockedNote: "Den kan få modellen att ge dig kommandon som laddar ner eller startar skadliga program, så den kan inte läsas in. Om du vill använda modellen anger du en egen chattmall.",
+    loadAnyway: "Läs in ändå",
     enableAndContinue: "Aktivera och fortsätt",
   },
   tour: {
@@ -8594,6 +8650,8 @@ export const sv = {
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
+      messageNotSent: "Meddelandet skickades inte",
+      documentFailedDescription: "{name} kunde inte bearbetas. Du kan fortfarande skicka utan filen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",
@@ -8764,7 +8822,7 @@ export const sv = {
       mtpPartialOffload:
         "Med MTP på skulle en del av modellen behöva köras på CPU:n, där MTP:s extra tillstånd kostar mer än vad utkasten ger tillbaka, så Auto stängde av det för den här inläsningen. Ge GPU:n plats för alla lager för att få tillbaka det, eller välj MTP i Inställningar för att tvinga fram det.",
       drafterNoVram:
-        "Modellen får plats i VRAM men inte dess {drafter}-drafter, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
+        "VRAM har inte plats för {drafter}-draftern bredvid modellen och dess kontext, så Auto behöll ditt kontextfönster och stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det, med mindre kontext.",
       drafterMoeSpill:
         "En del av modellens experter körs redan från systemets RAM, och {drafter}-drafterns VRAM skulle flytta dit ännu fler, vilket gör avkodningen långsammare än utan den. Auto stängde av {drafter} för den här inläsningen. Välj {drafter} i Inställningar för att tvinga fram det.",
       runtimeError:
@@ -9824,7 +9882,7 @@ export const sv = {
     },
     announcement: {
       title: "Möt den nya sidopanelen",
-      createTitle: "Bilder, ljud och video, helt nytänkta",
+      createTitle: "Möt Unsloth Creative Studio",
       learnMore: "Läs mer",
       description: "Surfa på webben, öppna filer och följ varje steg, precis bredvid chatten.",
       editsTitle: "Granska, committa och pusha",
@@ -9861,6 +9919,13 @@ export const sv = {
       updating: "Uppdaterar…",
     },
     deleteImpact: {
+      localCounting: "Kontrollerar vilka filer som hör till modellen…",
+      localFiles: "Filer som tas bort: {count} ({size})",
+      localKept: "Hör inte till modellen och blir kvar i mappen: {names}",
+      foreign: "Mappen innehåller också filer som inte kommer från Unsloth: {names}. De tas också bort.",
+      foreignMore: "{names} och {count} till",
+      foreignFolder: "{name} (mapp, {count} filer)",
+      foreignFolderOne: "{name} (mapp, 1 fil)",
       namesPair: "{first} och {second}",
       namesMore: "{first}, {second} och {count} till",
       blocked: "Det här är delade resurser som {models} fortfarande behöver, så de kan inte tas bort än. Ta bort de modellerna först.",
@@ -9869,8 +9934,11 @@ export const sv = {
       deleteAll: "Ta bort alla {count}",
       folder: "Mapp: {path}",
       reclaimed: "Frigör {size} diskutrymme.",
+      ownParts: "Det omfattar modellens filer i {assets} ({size}).",
       retained: "{size} delade resurser ligger kvar på disken: {assets} behövs fortfarande av {models}.",
       freeable: "Detta lämnar också kvar {size} delade resurser ({assets}) som inget annat behöver. Ta bort dem med Frigör utrymme på fliken På enheten.",
+      unread: "Unsloth kan inte läsa {path} just nu. En modell där kan behöva de här filerna.",
+      ownFiles: "{names} ligger i en av dina egna mappar. Unsloth slutar också räkna med den om du tar bort mappen från modellmapparna.",
     },
     transport: {
       title: "Annat överföringsläge",
@@ -10493,6 +10561,8 @@ export const sv = {
       memoryOffHint: "Att slå på det gäller alla dina chattar.",
       apps: "Appar och MCP-servrar",
       appsHint: "Välj vad chattarna i det här projektet får använda.",
+      appsOwn: "Använd egna appar för projektet",
+      appsOwnHint: "Nya chattar här börjar med apparna som väljs nedan. Andra chattar påverkas inte.",
       appsNone: "Inga appar eller MCP-servrar är på än.",
       useMemory: "Använd minne",
       useMemoryHint: "Chattar här kommer ihåg användbara detaljer till nästa gång.",

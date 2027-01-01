@@ -1495,10 +1495,16 @@ def test_a_package_mix_with_some_of_its_files_lists_as_partial(hub, monkeypatch)
     assert rows["Q4_0"].downloaded and not rows["Q4_0"].partial
 
 
-def test_a_partial_package_mix_prices_every_missing_component(hub, monkeypatch):
+@pytest.mark.parametrize("resumable, remaining", [(True, 21 - 7 - 3 - 3), (False, 21 - 7)])
+def test_a_partial_package_mix_prices_every_missing_component(
+    hub, monkeypatch, resumable, remaining
+):
     import hashlib
 
+    from hub.utils import hf_cache_state
     from utils import hf_cache_settings
+
+    monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda _root = None: resumable)
 
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     paths = hf_cache_settings.HuggingFaceCachePaths(hub.parent, hub, hub.parent / "xet", "studio")
@@ -1516,8 +1522,7 @@ def test_a_partial_package_mix_prices_every_missing_component(hub, monkeypatch):
     _put(snap, bf16[0], b"x" * 7)
     row = _rows(repo)["BF16"]
     assert row.partial and not row.downloaded
-    # Every component counts, and bytes a resume reuses are credited: 21 - 7 - 3 - 3.
-    assert row.download_remaining_bytes == 8
+    assert row.download_remaining_bytes == remaining
 
 
 def test_download_target_maps_a_folder_row_onto_the_planner_key(hub):
@@ -1934,9 +1939,7 @@ def test_supertonic_gets_the_language_top_level_as_a_code():
 
 
 def test_ming_speaks_in_a_voice_of_its_own_or_as_described():
-    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None) or (
-        acm._voice_option(acm.FAMILIES["ming3_tts"].voices, "US_Emma"),
-    )
+    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None)
     b, srv = _backend_with(_speech_model("ming3_tts", options = schema), SPEECH_WAV)
     for given, voice in (({}, "US_Emma"), ({"voice": "UK_George"}, "UK_George")):
         b.generate_audio_response("Good evening.", audio_options = given)
@@ -3717,6 +3720,14 @@ def test_every_umbrella_row_carries_the_load_checks_estimate(hub, monkeypatch):
         expected = estimate_resident_gb(variant.size_bytes, model.family)
         assert rows[variant.key].estimated_resident_gb == expected
         assert expected != estimate_resident_gb(variant.size_bytes)
+
+
+def test_a_load_on_another_vendors_card_lists_zero(hub, monkeypatch):
+    _sized_host(monkeypatch)
+    monkeypatch.setattr("core.inference.audio_cpp_server.runs_off_torch_gpu", lambda: True)
+    _online(monkeypatch, "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf", size = 189_000_000)
+    rows = _rows(f"{AUDIO_CPP_REPO}/Kokoro-82M-GGUF")
+    assert [row.estimated_resident_gb for row in rows.values()] == [0.0]
 
 
 @pytest.mark.parametrize("cpu_runtime", [False, True])

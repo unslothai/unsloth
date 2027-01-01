@@ -104,6 +104,7 @@ test("a chat load refused inside a padded body is recognised by its wording", as
       "../src/features/chat/api/padded-response.ts"
     ),
     "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
+    "@/lib/download-folder": { requestPlan: () => assert.fail("no plan here") },
     "@/lib/format-fastapi-error": await import(
       "../src/lib/format-fastapi-error.ts"
     ),
@@ -191,4 +192,21 @@ test("the NVFP4 refusal's settings button keys on the backend's wording", () => 
   const text = [...engineMessage.matchAll(/"([^"]*)"/g)].map((m) => m[1]).join("");
   assert.ok(text.includes(marker), text);
   assert.match(action, /openDialog\("resources", \{ scrollTarget: "resources-engines" \}\)/);
+});
+
+test("only the answer to a cancelled load counts as this page's own cancel", () => {
+  const { isLoadCancelled, LoadRequestError } = refusal;
+  const answer = (message: string, status = 409) =>
+    isLoadCancelled(new LoadRequestError(message, status, {}));
+  assert.ok(answer("Diffusion load was cancelled."));
+  assert.ok(answer("Video load was cancelled."));
+  assert.ok(!answer("Diffusion load was cancelled.", 500));
+  assert.ok(!answer(DETAIL));
+  assert.ok(!isLoadCancelled(new Error("Diffusion load was cancelled.")));
+  for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    assert.match(
+      readSrc(page),
+      /const cancelledHere = startSeq !== cancelSeq\.current && isLoadCancelled\(err\);\s*if \(!cancelledHere && !offerLoadAnywayFor\(err\)\)/,
+    );
+  }
 });

@@ -14,7 +14,11 @@ import torch
 
 try:
     from .._module_walk import walk_modules
+    from ..out_of_memory import is_out_of_memory
 except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
 
     def walk_modules(model):
         return list(model.modules())
@@ -124,11 +128,6 @@ def _scaling_for(device):
     return scaling_for_class(gpu_class)
 
 
-def _is_oom(exc) -> bool:
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(exc, oom)) or "out of memory" in str(exc).lower()
-
-
 def _cuda_context_ok(device) -> bool:
     """After a failed GEMM: synchronize surfaces its error, then a small op confirms the context still works."""
     if device.type != "cuda":
@@ -181,13 +180,13 @@ def rowwise_supported(device) -> bool:
             return True
         rows = torch.ones((64, 1), device = device, dtype = torch.float32)
     except Exception as exc:  # no tensorwise fp8 GEMM either: nothing proven
-        if _cuda_context_ok(device) and not _is_oom(exc):
+        if _cuda_context_ok(device) and not is_out_of_memory(exc):
             _TENSORWISE_MISSING.add(device)
         return True
     try:
         verdict = _probe_gemm(x, rows, rows.t())
     except Exception as exc:
-        if _is_oom(exc):
+        if is_out_of_memory(exc):
             return True
         verdict = False
     if not verdict:
@@ -1056,15 +1055,16 @@ def _fp8_base_forward(self, x):
     return y
 
 
-def eligible_base(module) -> Optional[str]:
+def eligible_base(module, streamed = False) -> Optional[str]:
+    """streamed: offload_layers holds the weight, so it may be empty now."""
     if type(module) is not torch.nn.Linear:
         return f"{type(module).__name__} is not a plain nn.Linear"
     weight = module.weight
     if type(weight) not in (torch.Tensor, torch.nn.Parameter):
         return f"weight is a {type(weight).__name__}"
-    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or tuple(weight.shape) != (
-        module.out_features,
-        module.in_features,
+    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or (
+        tuple(weight.shape) != (module.out_features, module.in_features)
+        and not (streamed and weight.numel() == 0)
     ):
         return f"weight is a {tuple(weight.shape)} shard of {module.out_features} x {module.in_features}"
     if not weight.is_contiguous():

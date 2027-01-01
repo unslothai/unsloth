@@ -172,6 +172,11 @@ def test_the_response_models_carry_the_field():
     )
     assert VideoStatusResponse(loaded = True, precision_options = payload).precision_options == payload
     assert DiffusionDownloadPlanResponse(precision_options = payload).precision_options == payload
+    for model in (DiffusionStatusResponse, VideoStatusResponse):
+        assert model(loaded = True, text_encoder_options = payload).text_encoder_options == payload
+    assert (
+        DiffusionDownloadPlanResponse(text_encoder_options = payload).text_encoder_options == payload
+    )
     assert DiffusionStatusResponse(loaded = False).precision_options is None
     assert (
         DiffusionStatusResponse(loaded = True, precision_options_card = 1).precision_options_card == 1
@@ -191,7 +196,7 @@ def test_status_and_plan_routes_fill_it():
         assert re.search(
             r'"precision_options": precision_options\( ?(state\.family\.name|fam\.name),', flat
         )
-        assert "target = precision_target( state.device, state.dtype," in flat
+        assert "next_load_target = precision_target(state.device, state.dtype, card)" in flat
         assert "model_kind = state.kind," in flat
         # These verdicts describe the next load, which may offload, so the resident policy isn't assumed.
         assert "model_kind = state.kind, # These verdicts describe the NEXT load" in flat
@@ -201,14 +206,23 @@ def test_status_and_plan_routes_fill_it():
             and "offload = (state.offload_policy" not in flat
         )
         assert '"precision_options_card": None,' in flat
+        assert '"text_encoder_options": None,' in flat
+        assert re.search(
+            r'"text_encoder_options": text_encoder_options_on_card\( ?(state\.family|fam), card,',
+            flat,
+        )
         assert (
             '"precision_options_card": physical_gpu_id_for_ordinal( state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal )'
             in flat
         )
     for route in ("routes/inference.py", "routes/video.py"):
         text = (root / route).read_text(encoding = "utf-8")
-        assert '"precision_options": plan_precision_options(' in text
+        assert re.search(
+            r'"precision_options": (await asyncio\.to_thread\(\s*plan_precision_options,|plan_precision_options\()',
+            text,
+        )
         assert "target = plan_target," in text
+        assert "text_encoder_options_on_card," in text
 
 
 def test_the_status_card_is_the_physical_id_the_ui_picks(monkeypatch):

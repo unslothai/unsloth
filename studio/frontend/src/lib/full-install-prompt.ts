@@ -3,20 +3,33 @@
 
 import { create } from "zustand";
 
+/** A picked model that only PyTorch runs. `useGguf` picks its GGUF version, if it has one. */
+export interface PyTorchModelPick {
+  useGguf?: () => void;
+}
+
 interface FullInstallPrompt {
   offerable: boolean;
+  /** Also true where only training is blocked. */
+  offerableForMedia: boolean;
   open: boolean;
   openAfter: string | undefined;
+  model: PyTorchModelPick | undefined;
+  /** False: what blocks only training does not stop the question. */
+  forTraining: boolean;
 }
 
 export const useFullInstallPrompt = create<FullInstallPrompt>()(() => ({
   offerable: false,
+  offerableForMedia: false,
   open: false,
   openAfter: undefined,
+  model: undefined,
+  forTraining: true,
 }));
 
-export function openFullInstall(openAfter?: string): void {
-  useFullInstallPrompt.setState({ open: true, openAfter });
+export function openFullInstall(openAfter?: string, model?: PyTorchModelPick, forTraining = model === undefined): void {
+  useFullInstallPrompt.setState({ open: true, openAfter, model, forTraining });
 }
 
 export function closeFullInstall(): void {
@@ -32,8 +45,10 @@ export function saysPyTorchIsMissing(text: unknown): boolean {
 
 export function upgradeAction(
   openAfter?: string,
+  forTraining = true,
 ): { label: string; onClick: () => void } | undefined {
-  return useFullInstallPrompt.getState().offerable
-    ? { label: "Upgrade", onClick: () => openFullInstall(openAfter) }
+  const { offerable, offerableForMedia } = useFullInstallPrompt.getState();
+  return (forTraining ? offerable : offerableForMedia)
+    ? { label: "Install PyTorch", onClick: () => openFullInstall(openAfter, undefined, forTraining) }
     : undefined;
 }

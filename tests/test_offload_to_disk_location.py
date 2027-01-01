@@ -29,7 +29,12 @@ def _load(os_module = os):
         "uuid": uuid,
         "time": time,
     }
-    wanted = {"offload_to_disk", "_offload_location", "map_through_disk"}
+    wanted = {
+        "offload_to_disk",
+        "_offload_location",
+        "map_through_disk",
+        "offload_output_embeddings",
+    }
     for node in ast.parse(src).body:
         if isinstance(node, ast.FunctionDef) and node.name in wanted:
             exec(ast.get_source_segment(src, node), ns)
@@ -171,3 +176,22 @@ def test_a_failed_offload_leaves_no_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match = "No space"):
         _offload_to_disk()(_table(1), _model("org/model"), "input_embeddings", str(tmp_path))
     assert not _files(tmp_path)
+
+
+def test_a_head_that_decodes_its_weight_is_registered(tmp_path):
+    class Head:
+        reads = 0
+
+        @property
+        def weight(self):  # as a packed GGUF head: a new plain tensor each time
+            self.reads += 1
+            return torch.arange(32, dtype = torch.float16).view(8, 4)
+
+    head, model = Head(), _model("org/model")
+    model.get_output_embeddings = lambda: head
+    model.set_output_embeddings = lambda layer: setattr(model, "lm_head", layer)
+    _load()["offload_output_embeddings"](model, str(tmp_path))
+    layer = model.lm_head
+    assert [name for name, _ in layer.named_parameters()] == ["weight"]
+    assert not layer.weight.requires_grad and head.reads == 1
+    assert torch.equal(layer.weight, torch.arange(32, dtype = torch.float16).view(8, 4))

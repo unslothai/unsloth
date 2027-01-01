@@ -35,7 +35,14 @@ from utils.checkpoint_config import (
     mistral_release_config,
 )
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
-from utils.scan_listing import folder_entries, scan_is_dir, scan_is_file, scan_stat, tree_entries
+from utils.scan_listing import (
+    folder_entries,
+    scan_is_dir,
+    scan_is_file,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
 
 ModelType = Literal["text", "vision", "audio", "embeddings"]
 LocalModelSource = Literal[
@@ -309,7 +316,7 @@ def _read_local_json_object(path: Path) -> dict:
         # is_file() also skips a FIFO, whose read would block the scan forever.
         if not scan_is_file(path) or scan_stat(path).st_size > _MAX_LOCAL_JSON_BYTES:
             return {}
-        data = json.loads(path.read_text(encoding = "utf-8"))
+        data = json.loads(scan_text(path))
         return data if isinstance(data, dict) else {}
     # Deeply nested JSON raises RecursionError, which is not a ValueError.
     except (ValueError, OSError, RecursionError):
@@ -1055,7 +1062,10 @@ def _classify_local_path(
     has_adapter_config = (
         scan_is_file(scan_path / "adapter_config.json") if scan_is_dir(scan_path) else False
     )
-    adapter_config = _read_adapter_config(scan_path) if has_adapter_config else {}
+    adapter_config = {}
+    if has_adapter_config:
+        from utils.models.checkpoints import with_run_precision
+        adapter_config = with_run_precision(scan_path, _read_adapter_config(scan_path))
     adapter_base_model = _clean_optional_string(adapter_config.get("base_model_name_or_path"))
     adapter_type = _clean_optional_string(adapter_config.get("peft_type"))
     training_method = _clean_optional_string(adapter_config.get("unsloth_training_method"))

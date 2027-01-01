@@ -419,6 +419,19 @@ def test_adapter_off_teacher_scores_without_dropout():
     assert teacher.generate(ids) == "ids" and seen == [False] and inner.drop.training
 
 
+@pytest.mark.parametrize("p", [0.5, 0.0, None])
+def test_adapter_off_teacher_turns_off_attention_dropout_without_a_module(p):
+    inner = ToyCausalLM()
+    inner.attention = torch.nn.Identity()
+    inner.attention.attention_dropout = p
+    student = FakeLora(inner)
+    student.train()
+    seen = []
+    inner.register_forward_pre_hook(lambda *_: seen.append(inner.attention.training))
+    opd.AdapterOffTeacher(student)(input_ids = torch.randint(1, 11, (2, 6)))
+    assert seen == [not p] and inner.attention.training
+
+
 def _neftune_student(**lora):
     peft = pytest.importorskip("peft")
     pytest.importorskip("unsloth_zoo")
@@ -488,6 +501,31 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
     student.eval()
     teacher(input_ids = ids)
     assert not embed.training
+
+
+def test_adapter_off_teacher_decoder_keeps_the_adapter_off():
+    student, frozen, _ = _neftune_student(target_modules = ["q_proj"], lora_dropout = 0.5)
+    teacher, ids = opd.AdapterOffTeacher(student), torch.randint(1, 64, (2, 8))
+    hidden = teacher.get_decoder()(input_ids = ids, use_cache = False).last_hidden_state
+    with torch.no_grad():
+        want = frozen.model(input_ids = ids, use_cache = False).last_hidden_state
+        assert torch.equal(hidden, want) and not hidden.requires_grad
+        assert not torch.equal(student.get_decoder()(input_ids = ids).last_hidden_state, want)
+    with pytest.raises(ValueError):
+        teacher.get_decoder()(input_ids = None)
+    assert not student.base_model.model.model.layers[0].self_attn.q_proj.disable_adapters
+
+
+def test_adapter_off_teacher_decoder_follows_base_model_prefix():
+    model = ToyCausalLM()
+    student = FakeLora(model)
+    model.base_model_prefix = "transformer"
+    model.transformer = lambda: student.enabled
+    teacher = opd.AdapterOffTeacher(student)
+    assert teacher.get_decoder()() is False
+    model.get_decoder = lambda: None
+    assert teacher.get_decoder()() is False
+    assert student.enabled
 
 
 @pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
@@ -757,6 +795,15 @@ def test_grpo_add_distillation_advantages_end_to_end(monkeypatch):
     )
     kl = trainer._metrics["train"]["distillation/teacher_kl"]
     assert len(kl) == 2
+    first = output["unsloth_distillation_advantages"]
+    del output["sampling_per_token_logps"]
+    opd.grpo_add_distillation_advantages(trainer, output)
+    want = output["unsloth_distillation_advantages"]
+    trainer.temperature, trainer.args.temperature = 1.0, 0.25
+    opd.grpo_add_distillation_advantages(trainer, output)
+    assert torch.equal(output["unsloth_distillation_advantages"], want) and not torch.equal(
+        want, first
+    )
     with pytest.raises(NotImplementedError):
         opd.grpo_add_distillation_advantages(trainer, dict(output, pixel_values = torch.zeros(1)))
 

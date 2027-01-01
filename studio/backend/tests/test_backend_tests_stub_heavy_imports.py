@@ -132,15 +132,15 @@ def _first_heavy_import_line(tree: ast.Module, heavy: frozenset[str]) -> int | N
 
 def _heavy_import_lines(tree: ast.Module, heavy: frozenset[str]) -> list[int]:
     """Returns all of them, since each if/else branch may need its own stub."""
-    guarded = _guarded_by_import_error(tree)
-    lines: list[int] = []
-    for statement in tree.body:
-        for node in _reachable_import_time_nodes(statement):
-            if not isinstance(node, (ast.Import, ast.ImportFrom)) or id(node) in guarded:
-                continue
-            if _module_scope_imports(ast.Module(body = [node], type_ignores = []), "") & heavy:
-                lines.append(node.lineno)
-    return sorted(lines)
+    found = [
+        node
+        for statement in tree.body
+        for node in _reachable_import_time_nodes(statement)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        and _module_scope_imports(ast.Module(body = [node], type_ignores = []), "") & heavy
+    ]
+    guarded = _guarded_by_import_error(tree) if found else set()
+    return sorted(node.lineno for node in found if id(node) not in guarded)
 
 
 def _runtime_nodes(node: ast.AST):
@@ -1626,4 +1626,50 @@ def test_no_test_importorskips_bare_unsloth():
             _parse('import pytest\npytest.importorskip("unsloth.models")\n')
         )
         == 0
+    )
+
+
+def _unsloth_importorskips_that_error(tree: ast.Module) -> list[int]:
+    """unsloth raises a plain ImportError without unsloth_zoo, so importorskip("unsloth_zoo") comes first."""
+    lines = []
+    scopes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    for scope in [tree, *scopes]:
+        zoo_line = None
+        nodes = (
+            n
+            for n in ast.walk(scope)
+            if isinstance(n, ast.Call) and _callee_name(n) == "importorskip"
+        )
+        for call in sorted(nodes, key = lambda n: n.lineno):
+            target = _importorskip_target(call)
+            name = target.value if isinstance(target, ast.Constant) else ""
+            if name.split(".")[0] == "unsloth_zoo":
+                zoo_line = call.lineno
+            elif (
+                name.startswith("unsloth.")
+                and zoo_line is None
+                and not _skips_on_plain_import_error(call)
+            ):
+                lines.append(call.lineno)
+    return lines
+
+
+def test_an_importorskip_of_core_skips_without_unsloth_zoo():
+    offenders = [
+        f"{path.name}:{line}"
+        for path in sorted(_TESTS_DIR.glob("test_*.py"))
+        for source in [path.read_text(encoding = "utf-8")]
+        if "importorskip" in source
+        for line in sorted(set(_unsloth_importorskips_that_error(_parse(source))))
+    ]
+    assert not offenders, (
+        'call pytest.importorskip("unsloth_zoo") first, or pass exc_type = ImportError, and list the '
+        f"file in the unsloth_zoo step of studio-cross-tests-ci.yml: {offenders}"
+    )
+    bare = 'def test_a():\n    pytest.importorskip("unsloth.models.x")\n'
+    first = bare.replace("    pytest", '    pytest.importorskip("unsloth_zoo")\n    pytest', 1)
+    assert _unsloth_importorskips_that_error(_parse(bare))
+    assert not _unsloth_importorskips_that_error(_parse(first))
+    assert not _unsloth_importorskips_that_error(
+        _parse(bare.replace('x")', 'x", exc_type = ImportError)'))
     )

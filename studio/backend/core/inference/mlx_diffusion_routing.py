@@ -333,7 +333,13 @@ def fallback_shift_control(family: Any, status: dict[str, Any]) -> Optional[dict
     return shift_control(node, pipe.scheduler)
 
 
-_GUIDANCE_KEYS = ("supports_guidance", "supports_negative_prompt", "negative_prompt_min_guidance")
+_GUIDANCE_KEYS = (
+    "supports_guidance",
+    "supports_negative_prompt",
+    "negative_prompt_min_guidance",
+    "default_negative_prompt",
+    "default_negative_prompt_workflows",
+)
 
 
 def _parameters(fn: Any) -> dict[str, inspect.Parameter]:
@@ -607,6 +613,8 @@ class RoutedMlxEngine:
         try:
             kwargs = self._diffusers_load_kwargs()
             repo_id = kwargs.pop("repo_id")
+            if "hf_token" in kwargs:  # Load again on the same model may have brought another one
+                kwargs["hf_token"] = getattr(mlx._state, "hf_token", kwargs["hf_token"])
             if cancel.is_set() or self._epoch != epoch:
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
@@ -894,6 +902,12 @@ class RoutedMlxEngine:
 
     def loaded_repo_ids(self) -> tuple[str, ...]:
         return self._repo_ids("loaded_repo_ids")
+
+    def loaded_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loaded_files")
+
+    def loading_files(self) -> tuple[str, ...]:
+        return self._repo_ids("loading_files")
 
     def download_plan(self, repo_id: str, **kwargs: Any) -> dict[str, Any]:
         return self._mlx().download_plan(repo_id, **kwargs)

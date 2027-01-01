@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import tempfile
 import threading
 import time
+from pathlib import Path
 import types
 
 import pytest
@@ -552,7 +554,8 @@ class _FakeChildBackend:
         self.accounts: list = []
 
     def begin_load(self, **kw):
-        self.loaded_with = kw
+        from utils.hf_cache_settings import active_hf_hub_cache
+        self.loaded_with, self.read_from = kw, active_hf_hub_cache()
         self._state = object()
 
     def status(self):
@@ -674,7 +677,10 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
 
     monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
     server = cr.ReplicaProcess(1)
-    info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    folder = Path(tempfile.gettempdir()) / "other drive" / "hub"
+    with cr.media_hub_cache(folder):
+        info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    assert child.read_from == str(folder) != seen_env["HF_HUB_CACHE"]
     assert prepared == ["refused", "4-bit", "backend"]
     assert info["repo_id"] == KLEIN["repo_id"] and child.loaded_with["local_files_only"] is True
     assert (
@@ -1732,7 +1738,8 @@ class _MergedLoraRig:
         class Child(_FakeChildBackend):
             def begin_load(self, **kw):
                 rig.loads.append(kw["loras"])
-                super().begin_load(**kw)
+                self.loaded_with = kw
+                # In one step: the copies share this stand-in, and the other card may be rendering.
                 self._state = held(kw["loras"])
 
             def generate(self, **kw):
@@ -1802,6 +1809,46 @@ def test_the_second_card_follows_a_lora_change_without_a_reload(monkeypatch, cha
         assert rig.beside_a_slow_render(prompt = "none", loras = []) == "cuda:0"
         rig.pool.run_request(rig.default("again"))
         rig.assert_second_card_holds_the_same()
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+def test_the_second_card_serves_the_loads_loras_while_the_first_holds_others(monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference.diffusion_families import load_lora_signature
+
+    cr = _cr()
+    rig = _MergedLoraRig(cr, monkeypatch, [X])
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+        rig.pool.run_request({"prompt": "change", "loras": [Y]})
+        pin = load_lora_signature(d._default_lora_specs(rig.state.pipe))
+        assert pin == (X,)
+        unnamed = dict(prompt = "unnamed", loras = list(pin), expected_load_loras = pin)
+        assert rig.beside_a_slow_render(**unnamed) == "cuda:1"
+        assert load_lora_signature(d._load_lora_specs(rig.child._state.pipe)) == (X,)
+        assert rig.pool.describe()["failovers"] == 0
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_the_second_card_keeps_the_chats_rule_for_loras(monkeypatch, cached):
+    from contextlib import nullcontext
+
+    from core.inference import diffusion_lora
+
+    cr = _cr()
+    rig, seen = _MergedLoraRig(cr, monkeypatch, [X]), []
+    rig.before_child = lambda kw: seen.append(diffusion_lora._CACHE_ONLY.get())
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+        lane = rig.pool.lanes[0]
+        with diffusion_lora.cache_only_loras() if cached else nullcontext():
+            lane.backend._generate_impl(**rig.default("chat"))
+        assert seen == [False, cached]
     finally:
         rig.gate.release()
         cr.stop_pool(rig.pool)

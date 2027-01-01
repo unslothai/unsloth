@@ -11,7 +11,7 @@ import functools
 import os
 import threading
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
@@ -723,6 +723,19 @@ def ltx23_variant_identifier(checkpoint_path: Path | str | None) -> Optional[str
     return f"ltx-2.3-22b-{variant}" if variant else None
 
 
+def ltx23_pipeline_identifier(pipe: Any, *names: Optional[str]) -> Optional[str]:
+    from .video_families import ltx_named_version
+
+    if ltx_named_version(*names) is not None or ltx2_distilled_ids(*names):
+        return None
+    transformer = getattr(getattr(pipe, "transformer", None), "config", None) or {}
+    scheduler = getattr(getattr(pipe, "scheduler", None), "config", None) or {}
+    if not transformer.get("gated_attn"):
+        return None
+    distilled = scheduler.get("use_dynamic_shifting") is False
+    return f"ltx-2.3-22b-{'distilled' if distilled else 'dev'}"
+
+
 def checkpoint_variant(checkpoint_path: Path | str) -> str:
     """The distilled-1.1 refresh only retrained the DiT, so it shares the distilled companions."""
     by_content = ltx23_checkpoint_variant(checkpoint_path)
@@ -731,12 +744,30 @@ def checkpoint_variant(checkpoint_path: Path | str) -> str:
     return "dev" if "dev" in Path(checkpoint_path).name.lower() else "distilled"
 
 
-def ltx23_extras_files(checkpoint_path: Path | str) -> tuple[str, ...]:
+def ltx23_extras_files(
+    checkpoint_path: Path | str, tensor_names: Optional[Iterable[str]] = None
+) -> tuple[str, ...]:
+    """The companions the load opens: a full checkpoint brings its own. ``tensor_names``: for a file not on this disk."""
     variant = checkpoint_variant(checkpoint_path)
-    return tuple(
-        template.format(variant = variant)
-        for template in (_EXTRAS_TEXT_PROJ, _EXTRAS_VIDEO_VAE, _EXTRAS_AUDIO_VAE)
+    if tensor_names is None:
+        from .diffusion_component_sizes import read_safetensors_header, tensor_entries
+
+        header = None
+        if str(checkpoint_path).lower().endswith(".safetensors"):
+            header = read_safetensors_header(checkpoint_path)
+        tensor_names = [name for name, _meta in tensor_entries(header)]
+    held = {
+        "text_embedding_projection"
+        if group == "connectors" and name.startswith("text_embedding_projection")
+        else group
+        for group, name in map(_checkpoint_group, tensor_names)
+    }
+    needs = (
+        (_EXTRAS_TEXT_PROJ, {"text_embedding_projection"}),
+        (_EXTRAS_VIDEO_VAE, {"vae"}),
+        (_EXTRAS_AUDIO_VAE, {"audio_vae", "vocoder"}),
     )
+    return tuple(template.format(variant = variant) for template, parts in needs if not parts <= held)
 
 
 # Upstream ltx_core DISTILLED_SIGMA_VALUES: pass verbatim, the distilled DiT expects this curve.
@@ -2238,6 +2269,8 @@ def _uncached_bytes(
 
     if not sys.platform.startswith("linux"):
         return 0
+    from utils.large_file_maps import private_view
+
     size = os.path.getsize(path)
     if size == 0:
         return 0
@@ -2245,7 +2278,7 @@ def _uncached_bytes(
     window = max(page, window - window % page)
     stride = max(window, stride - stride % page)
     with open(path, "rb") as handle:
-        mapped = mmap.mmap(handle.fileno(), size, access = mmap.ACCESS_COPY)
+        mapped = private_view(handle.fileno(), size)
     try:
         anchor = ctypes.c_char.from_buffer(mapped)
         try:

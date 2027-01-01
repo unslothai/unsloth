@@ -18,7 +18,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import (
-    BaseModel,
     ConfigDict,
     Field,
     StrictBool,
@@ -63,8 +62,10 @@ from core.rag.config import (
     effective_gguf_repo_for_embedding_model,
 )
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.utils import safe_curated_detail, safe_error_detail, log_and_http_error
 from utils.device_sync_settings import (
+    PromptChanged,
     MAX_BACKGROUND_IMAGE_BYTES,
     background_image_path,
     background_lock,
@@ -121,6 +122,7 @@ from utils.ml_warmup_settings import (
     ml_warmup_disabled_by_env,
     set_ml_warmup_features,
 )
+from utils.torch_warmup import media_import_is_automatic
 from utils.helper_precache_settings import (
     DEFAULT_HELPER_PRECACHE_ENABLED,
     get_helper_precache_enabled,
@@ -333,6 +335,8 @@ class ImageGenerationPresetParams(BaseModel):
     guidance: float = Field(default = 0, ge = 0, le = 20)
     batchSize: int = Field(default = 1, ge = 1, le = 32)
     runs: int = Field(default = 1, ge = 1)
+    # An empty negativePrompt alone is an untouched field, which shows the model's own text.
+    negativeCleared: Optional[bool] = None
 
 
 class VideoGenerationPresetParams(BaseModel):
@@ -349,6 +353,8 @@ class VideoGenerationPresetParams(BaseModel):
     flowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     audioFlowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     fps: Optional[int] = Field(default = None, ge = 1, le = 120)
+    # An empty negativePrompt alone is an untouched field, which shows the model's own text.
+    negativeCleared: Optional[bool] = None
 
 
 class TrainingPresetParams(BaseModel):
@@ -671,38 +677,51 @@ def update_training_preset_settings(
 def _upsert_custom_generation_preset(
     kind: Literal["image", "video", "training"],
     payload: ImageGenerationPreset | VideoGenerationPreset | TrainingPreset,
-) -> dict[str, bool]:
+    copy: bool = False,
+    create_only: bool = False,
+) -> dict[str, bool | str]:
     try:
         schema = type(payload)
-        upsert_media_generation_preset(
+        name = upsert_media_generation_preset(
             kind,
             payload.model_dump(),
             lambda stored: _validated_readable_model(schema, stored) is not None,
+            copy = copy,
+            create_only = create_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
-    return {"saved": True}
+    return {"saved": True, "name": name} if copy else {"saved": True}
 
 
 @_account_settings_router.put("/generation-presets/image/custom")
 def upsert_custom_image_generation_preset(
-    payload: ImageGenerationPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("image", payload)
+    payload: ImageGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+    create_only: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("image", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/video/custom")
 def upsert_custom_video_generation_preset(
-    payload: VideoGenerationPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("video", payload)
+    payload: VideoGenerationPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+    create_only: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("video", payload, copy, create_only)
 
 
 @_account_settings_router.put("/generation-presets/training/custom")
 def upsert_custom_training_preset(
-    payload: TrainingPreset, current_subject: str = Depends(get_current_subject)
-) -> dict[str, bool]:
-    return _upsert_custom_generation_preset("training", payload)
+    payload: TrainingPreset,
+    current_subject: str = Depends(get_current_subject),
+    copy: bool = False,
+    create_only: bool = False,
+) -> dict[str, bool | str]:
+    return _upsert_custom_generation_preset("training", payload, copy, create_only)
 
 
 @_account_settings_router.delete("/generation-presets/{kind}/custom")
@@ -850,7 +869,8 @@ def get_hugging_face_token(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> HuggingFaceTokenResponse:
     require_ui_session(via_api_key)
-    token = credential_secrets.get_hf_token()
+    # 503 while Windows holds the encryption library back: "no token" would stay in the page until a reload.
+    token = credential_secrets.get_hf_token(strict = True)
     return HuggingFaceTokenResponse(token = token, has_token = token is not None)
 
 
@@ -963,11 +983,13 @@ class SystemOneDownloadPlan(BaseModel):
 
 class MlWarmupPayload(BaseModel):
     features: list[MlWarmupFeature]
+    keep_media_automatic: bool = False
 
 
 class MlWarmupResponse(BaseModel):
     features: list[MlWarmupFeature]
     effective_features: list[MlWarmupFeature]
+    automatic_features: list[MlWarmupFeature] = []
     disabled_by_env: bool
 
 
@@ -1426,10 +1448,12 @@ def _upload_limit_response(limit_mb: int) -> UploadLimitResponse:
 
 def _ml_warmup_response(features: frozenset[str] | None = None) -> MlWarmupResponse:
     selected = get_ml_warmup_features() if features is None else features
-    effective = effective_ml_warmup_features(selected)
+    automatic = {"media"} if media_import_is_automatic() else set()
+    effective = effective_ml_warmup_features(selected) | automatic
     return MlWarmupResponse(
         features = [feature for feature in ML_WARMUP_FEATURES if feature in selected],
         effective_features = [feature for feature in ML_WARMUP_FEATURES if feature in effective],
+        automatic_features = [feature for feature in ML_WARMUP_FEATURES if feature in automatic],
         disabled_by_env = ml_warmup_disabled_by_env(),
     )
 
@@ -1900,7 +1924,9 @@ def update_ml_warmup(
     payload: MlWarmupPayload, current_subject: str = Depends(get_current_subject)
 ) -> MlWarmupResponse:
     """Save the selected ML warmup features for the next Unsloth startup."""
-    return _ml_warmup_response(set_ml_warmup_features(payload.features))
+    return _ml_warmup_response(
+        set_ml_warmup_features(payload.features, keep_media_automatic = payload.keep_media_automatic)
+    )
 
 
 @_shared_settings_router.get("/helper-precache", response_model = HelperPrecacheResponse)
@@ -2531,6 +2557,11 @@ def _read_last_local_model(subject: str) -> "dict | None":
 _LAST_LOCAL_MODEL_CLOCK_SLACK_MS = 5 * 60 * 1000
 
 
+def _last_local_model_restore_id() -> Optional[str]:
+    value = get_client_preferences().get("restoreId")
+    return value if isinstance(value, str) else None
+
+
 class LastLocalModelPayload(BaseModel):
     id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     kind: Literal["gguf", "model"]
@@ -2538,6 +2569,7 @@ class LastLocalModelPayload(BaseModel):
     loaded_at: Optional[int] = Field(default = None, ge = 0)
     # Client clock at send, used to map loaded_at to server time; not persisted.
     client_now: Optional[int] = Field(default = None, ge = 0)
+    restoreId: Optional[str] = Field(default = None, exclude = True)
 
 
 class LastLocalModelResponse(BaseModel):
@@ -2546,6 +2578,7 @@ class LastLocalModelResponse(BaseModel):
     gguf_variant: Optional[str] = None
     loaded_at: Optional[int] = None
     server_now: Optional[int] = None
+    restoreId: Optional[str] = None
 
 
 @_account_settings_router.get("/last-local-model", response_model = LastLocalModelResponse)
@@ -2554,13 +2587,16 @@ def get_last_local_model(
 ) -> LastLocalModelResponse:
     stored = _read_last_local_model(current_subject)
     _now = int(time.time() * 1000)
+    restore_id = _last_local_model_restore_id()
     if stored is None:
-        return LastLocalModelResponse(server_now = _now)
+        return LastLocalModelResponse(server_now = _now, restoreId = restore_id)
     try:
         payload = LastLocalModelPayload(**stored)
     except Exception:
-        return LastLocalModelResponse(server_now = _now)
-    return LastLocalModelResponse(**payload.model_dump(exclude = {"client_now"}), server_now = _now)
+        return LastLocalModelResponse(server_now = _now, restoreId = restore_id)
+    return LastLocalModelResponse(
+        **payload.model_dump(exclude = {"client_now"}), server_now = _now, restoreId = restore_id
+    )
 
 
 @_account_settings_router.put("/last-local-model", response_model = LastLocalModelResponse)
@@ -2573,6 +2609,10 @@ def update_last_local_model(
     _server_now = int(time.time() * 1000)
     _key = _last_local_model_key(current_subject)
     with _LAST_LOCAL_MODEL_LOCK:
+        restore_id = _last_local_model_restore_id()
+        # A delayed sync from before a restore can have a newer timestamp than the backup.
+        if "restoreId" in payload.model_fields_set and payload.restoreId != restore_id:
+            return get_last_local_model(current_subject)
         if payload.loaded_at is not None:
             if payload.client_now is not None:
                 _shifted = payload.loaded_at + (_server_now - payload.client_now)
@@ -2592,11 +2632,15 @@ def update_last_local_model(
                     and payload.loaded_at < current.loaded_at
                 ):
                     return LastLocalModelResponse(
-                        **current.model_dump(exclude = {"client_now"}), server_now = _server_now
+                        **current.model_dump(exclude = {"client_now"}),
+                        server_now = _server_now,
+                        restoreId = restore_id,
                     )
         upsert_app_settings({_key: payload.model_dump(exclude = {"client_now"})})
     return LastLocalModelResponse(
-        **payload.model_dump(exclude = {"client_now"}), server_now = _server_now
+        **payload.model_dump(exclude = {"client_now"}),
+        server_now = _server_now,
+        restoreId = restore_id,
     )
 
 
@@ -2634,11 +2678,50 @@ class PinnedModelsPayload(BaseModel):
     embedding: Optional[list[_PinKey]] = Field(default = None, max_length = MAX_PINNED_MODELS)
 
 
+class PinnedListChange(BaseModel):
+    """pins is a browser's list, base the list it had after its last sync."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    base: list[str] = Field(default_factory = list, max_length = 8 * MAX_PINNED_MODELS)
+    pins: list[str] = Field(max_length = 8 * MAX_PINNED_MODELS)
+
+
+class PinnedModelsPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    pinned: Optional[PinnedListChange] = None
+    connected: Optional[PinnedListChange] = None
+    embedding: Optional[PinnedListChange] = None
+
+
 class PinnedModelsResponse(BaseModel):
     # None = never stored, so the browser seeds it.
     pinned: Optional[list[str]] = None
     connected: Optional[list[str]] = None
     embedding: Optional[list[str]] = None
+
+
+def _merge_pins(stored: Any, change: PinnedListChange) -> list[str]:
+    """Three-way merge: only what the browser changed since its last sync is applied to the stored list."""
+    pins = [pin for pin in dict.fromkeys(change.pins) if 0 < len(pin) <= _MAX_PIN_KEY_LEN]
+    if not isinstance(stored, list):
+        return pins[:MAX_PINNED_MODELS]
+    mine, base = set(pins), set(change.base)
+    merged = [pin for pin in dict.fromkeys(stored) if pin in mine or pin not in base]
+    if [pin for pin in change.base if pin in mine] != [pin for pin in pins if pin in base]:
+        # Reordered: the browser's order fills the places of the pins both lists have.
+        shared = set(merged) & mine
+        ordered = iter([pin for pin in pins if pin in shared])
+        merged = [next(ordered) if pin in shared else pin for pin in merged]
+    at = 0
+    for pin in pins:
+        if pin in merged:
+            at = merged.index(pin) + 1
+        elif pin not in base and len(merged) < MAX_PINNED_MODELS:
+            merged.insert(at, pin)
+            at += 1
+    return merged
 
 
 def _pinned_models_response() -> PinnedModelsResponse:
@@ -2683,6 +2766,23 @@ def update_pinned_models(
         updates[PINNED_EMBEDDING_MODELS_SETTING_KEY] = list(dict.fromkeys(payload.embedding))
     if updates:
         upsert_app_settings(updates, read_back = False)
+    return _pinned_models_response()
+
+
+@_account_settings_router.patch("/pinned-models", response_model = PinnedModelsResponse)
+def merge_pinned_models(
+    payload: PinnedModelsPatch, current_subject: str = Depends(get_current_subject)
+) -> PinnedModelsResponse:
+    from storage.studio_db import compare_and_set_app_setting, get_app_setting
+    for key, change in (
+        (PINNED_MODELS_SETTING_KEY, payload.pinned),
+        (PINNED_CONNECTED_MODELS_SETTING_KEY, payload.connected),
+        (PINNED_EMBEDDING_MODELS_SETTING_KEY, payload.embedding),
+    ):
+        while change is not None:
+            stored = get_app_setting(key)
+            if compare_and_set_app_setting(key, stored, _merge_pins(stored, change)):
+                break
     return _pinned_models_response()
 
 
@@ -3913,6 +4013,8 @@ def _cached_embedding_gguf_size(repo: str) -> Optional[int]:
 def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
     from pathlib import Path, PurePosixPath
     from core.rag.embed_llama_server import LlamaServerBackend
+    from utils.paths.path_utils import names_own_place
+
     try:
         snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
         if snapshot is None or not files:
@@ -3920,7 +4022,7 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
         for name in files:
             path = PurePosixPath(name)
             if (
-                path.is_absolute()
+                names_own_place(name)
                 or ".." in path.parts
                 or not (snapshot / Path(*path.parts)).is_file()
             ):
@@ -3928,6 +4030,57 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
         return True
     except Exception:  # noqa: BLE001 - an unreadable cache is a miss
         return False
+
+
+def _cached_embedding_gguf_family(model: str, repo: str) -> Optional[list[str]]:
+    """The files the loader would open from disk, or None if it would download."""
+    from pathlib import Path
+    from core.rag.embed_llama_server import LlamaServerBackend
+    from core.rag import config as rag_config
+    from utils.models.model_config import colocated_split_shards
+
+    strict = rag_config.embed_gguf_variant_is_strict(repo)
+    try:
+        from utils.embedding_model_settings import get_stored_gguf_files, get_stored_gguf_repo
+        stored = get_stored_gguf_files(model) if get_stored_gguf_repo(model) == repo else None
+        if stored and not strict and _cached_embedding_gguf_files(repo, stored):
+            return list(stored)
+    except Exception:  # noqa: BLE001 - an unreadable record falls back to the scan
+        pass
+    try:
+        from utils.embedding_model_settings import get_stored_download_pending
+
+        # A new pick is pinned when saved; for the saved model the loader fetches the variant.
+        already_saved = model == rag_config.effective_embedding_model() and not (
+            get_stored_download_pending(model)
+        )
+        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
+        path = LlamaServerBackend._resolve_cached_gguf(
+            repo, require_variant = already_saved or strict
+        )
+        if snapshot is None or path is None:
+            return None
+        shards, complete = colocated_split_shards(Path(path))
+        if not complete or not shards:
+            return None
+        return [shard.relative_to(snapshot).as_posix() for shard in shards]
+    except Exception:  # noqa: BLE001 - an unreadable cache is a miss
+        return None
+
+
+def _cached_embedding_gguf_family_size(repo: str, files: list[str]) -> Optional[int]:
+    from pathlib import Path, PurePosixPath
+    from core.rag.embed_llama_server import LlamaServerBackend
+    try:
+        snapshot = LlamaServerBackend._cached_snapshot_dir(repo)
+        if snapshot is None:
+            return None
+        return (
+            sum((snapshot / Path(*PurePosixPath(name).parts)).stat().st_size for name in files)
+            or None
+        )
+    except Exception:  # noqa: BLE001 - size is advisory, never a blocker
+        return None
 
 
 def _remote_embedding_gguf_plan(
@@ -4205,17 +4358,19 @@ def _resolve_embedding_model_plan(
         )
 
     candidates = _embedding_gguf_candidates(resolved)
-    # Match the loader's online fast path: only the preferred repo and configured variant.
-    cached_repo = _cached_embedding_gguf(candidates[:1], require_variant = True)
-    if cached_repo and not _authorized(cached_repo):
-        cached_repo = None
-    if cached_repo:
+    # Preferred repo only, as the loader.
+    preferred = candidates[0] if candidates else None
+    on_disk = _cached_embedding_gguf_family(resolved, preferred) if preferred else None
+    if on_disk and _authorized(preferred):
+        # Saving named files pins them, so a later RAG_EMBED_GGUF_VARIANT would not apply.
+        configured = rag_config.embed_gguf_variant(preferred).lower() in on_disk[0].lower()
         return EmbeddingModelResolveResponse(
             embedding_model = resolved,
             backend = backend,
-            download_repo = cached_repo,
+            download_repo = preferred,
+            files = None if configured else on_disk,
             cached = True,
-            size_bytes = _cached_embedding_gguf_size(cached_repo),
+            size_bytes = _cached_embedding_gguf_family_size(preferred, on_disk),
         )
     plan = _remote_embedding_gguf_plan(candidates, token) or _search_hub_for_gguf(resolved, token)
     if plan is None:
@@ -4773,6 +4928,7 @@ class RemoteAccessResponse(BaseModel):
     block_reason: Optional[str] = None
     password_pending: bool = False
     streaming_supported: bool = True
+    waiting_for_address: bool = False
 
 
 def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
@@ -6071,15 +6227,31 @@ class ClientPreferencesPayload(BaseModel):
     characters: Optional[CharacterPrefsPayload] = None
 
 
+class ClientPreferencesUpdate(ClientPreferencesPayload):
+    baseGlobalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+
+
 class ClientPreferencesResponse(ClientPreferencesPayload):
+    restoreId: Optional[str] = None
     saved: bool = False
     updatedAt: Optional[int] = None
 
 
 def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
-    response = ClientPreferencesResponse.model_validate(
-        {k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt")}
-    )
+    values = {
+        k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")
+    }
+    while True:
+        try:
+            response = ClientPreferencesResponse.model_validate(values)
+            break
+        except ValidationError as exc:
+            for section, *field in {error["loc"][:2] for error in exc.errors()}:
+                kept = values[section]
+                if field and isinstance(kept, dict) and field[0] in kept:
+                    values[section] = {k: v for k, v in kept.items() if k != field[0]}
+                else:
+                    values[section] = None
     response.saved = bool(stored)
     return response
 
@@ -6093,7 +6265,7 @@ def get_client_preferences_settings(
 
 @_account_settings_router.put("/client-preferences", response_model = ClientPreferencesResponse)
 def update_client_preferences_settings(
-    payload: ClientPreferencesPayload,
+    payload: ClientPreferencesUpdate,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
@@ -6101,7 +6273,11 @@ def update_client_preferences_settings(
     if payload.globalSystemPrompt is not None:
         require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
-    return _client_preferences_response(update_client_preferences(changes))
+    base = changes.pop("baseGlobalSystemPrompt", None)
+    try:
+        return _client_preferences_response(update_client_preferences(changes, base))
+    except PromptChanged:
+        raise HTTPException(status_code = 409, detail = "The global system prompt changed.")
 
 
 _OnboardingPageId = Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")]
@@ -6303,11 +6479,18 @@ def delete_translate_history_entry_settings(
     return _translate_history_response(remove_translate_history(entry_id))
 
 
+class TranslateHistoryClearPayload(BaseModel):
+    ids: list[str] = Field(max_length = 10_000)
+
+
 @_account_settings_router.delete("/translate-history", response_model = TranslateHistoryResponse)
 def clear_translate_history_settings(
+    payload: Optional[TranslateHistoryClearPayload] = None,
     current_subject: str = Depends(get_current_subject),
 ) -> TranslateHistoryResponse:
-    return _translate_history_response(clear_translate_history())
+    return _translate_history_response(
+        clear_translate_history(None if payload is None else payload.ids)
+    )
 
 
 class DebugLogSourceModel(BaseModel):

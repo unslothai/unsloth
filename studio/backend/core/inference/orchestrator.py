@@ -7,7 +7,7 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
-from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.chat_template_helpers import joined_to_partial, partial_joiner
 from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
@@ -458,6 +458,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
         "is_vision": model_info.get("is_vision", False),
+        "vision_needs_gpu": model_info.get("vision_needs_gpu", False),
         "is_lora": model_info.get("is_lora", False),
         "model_type": model_info.get("model_type"),
         "is_mlx": model_info.get("is_mlx", False),
@@ -523,12 +524,18 @@ def _load_settings(sub_config: dict) -> dict:
     }
 
 
+def _delete_resume_dir(manifest) -> None:
+    import shutil
+    shutil.rmtree(manifest["dir"], ignore_errors = True)
+
+
 class InferenceOrchestrator:
     """Same API surface as InferenceBackend; all heavy ML work runs in a persistent subprocess."""
 
     _replies_read = 0
 
     _load_download_keys: Sequence[str] = ()
+    _held_resume: Optional[dict] = None
 
     def __init__(self):
         self._managed_engine = None
@@ -933,6 +940,7 @@ class InferenceOrchestrator:
             self._stop_shutdown_drainer()
             self._proc = None
             pc_restart_guard.note_unload(self)
+            self.drop_held_kv()
             return True
 
         self._teardown_going_out()
@@ -994,6 +1002,7 @@ class InferenceOrchestrator:
         self._stop_ledger = None
         self._pending_teardowns = None
         self._reset_worker_scoped_state()
+        self.drop_held_kv()
         logger.info("Inference subprocess shut down")
         return True
 
@@ -2436,6 +2445,8 @@ class InferenceOrchestrator:
                 sub_config["lora_base_precision"] = lora_base_precision
             audio_cpp_model = getattr(config, "audio_cpp", None) is not None
             if audio_cpp_model:
+                from core.inference.audio_cpp_server import runs_off_torch_gpu
+
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
                 sub_config["gguf_variant"] = (
@@ -2452,6 +2463,8 @@ class InferenceOrchestrator:
             ):
                 # No card for CPU audio: multiple GPUs are rejected and the settle wait raises on a busy card.
                 resolved_gpu_ids, gpu_selection = None, {"selection_mode": "cpu_audio"}
+            elif audio_cpp_model and runs_off_torch_gpu():
+                resolved_gpu_ids, gpu_selection = None, {"selection_mode": "other_vendor_audio"}
             else:
                 resolved_gpu_ids, gpu_selection = prepare_gpu_selection(
                     gpu_ids,
@@ -3062,10 +3075,10 @@ class InferenceOrchestrator:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
         **options,
-    ) -> None:
+    ) -> Optional[Callable[[], None]]:
         """``device`` is the user's audio device preference (``auto``/``cpu``/``gpu``)."""
         from core.inference import stt_registry
-        stt_registry.load(model, engine, request_cancel_event, device = device, **options)
+        return stt_registry.load(model, engine, request_cancel_event, device = device, **options)
 
     def unload_stt_model(
         self,
@@ -3743,12 +3756,27 @@ class InferenceOrchestrator:
                 logger.debug("MLX prompt cache save failed: %s", resp["error"])
             elif resp is not None:
                 manifest = resp.get("result")
+                held, self._held_resume = self._held_resume, None
+                if held is not None and (manifest or {}).get("dir") != held["dir"]:
+                    _delete_resume_dir(held)
             return manifest
         finally:
             self._gen_lock.release()
-            if not manifest and directory is not None:
-                import shutil
-                shutil.rmtree(directory, ignore_errors = True)
+            if directory is not None and (manifest or {}).get("dir") != str(directory):
+                _delete_resume_dir({"dir": directory})
+
+    def held_kv_bytes(self) -> int:
+        held = self._held_resume
+        total = 0
+        for slot in (held or {}).get("slots") or ():
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(os.path.join(held["dir"], slot["filename"]))
+        return total
+
+    def drop_held_kv(self) -> None:
+        held, self._held_resume = self._held_resume, None
+        if held is not None:
+            _delete_resume_dir(held)
 
     def restore_prompt_cache_for_resume(
         self,
@@ -3774,7 +3802,12 @@ class InferenceOrchestrator:
                 "timed out" if resp is None else resp["error"],
             )
             return 0
-        return int(resp.get("result") or 0)
+        restored = int(resp.get("result") or 0)
+        if restored:
+            self.drop_held_kv()
+            self._held_resume = dict(manifest)
+            manifest["slots"] = []
+        return restored
 
     def generate_completion(
         self,
@@ -3878,6 +3911,34 @@ class InferenceOrchestrator:
             thought_goes_on = thought_goes_on,
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
+
+    async def stream_managed_chat(
+        self,
+        *,
+        frequency_penalty: float = 0.0,
+        **kwargs,
+    ):
+        managed = self._managed_engine
+        if managed is None:
+            yield GenStreamError("Error: Inference subprocess is not running", public = True)
+            return
+        from .engine_transport import EngineHTTPError
+
+        join = partial_joiner(kwargs["messages"], kwargs.get("continue_final_message", False))
+        cumulative = ""
+        try:
+            async with contextlib.aclosing(
+                managed.stream(frequency_penalty = frequency_penalty, **kwargs)
+            ) as deltas:
+                async for delta in deltas:
+                    cumulative += delta
+                    yield join(cumulative) if join else cumulative
+        except (EngineHTTPError, TokenLimitReached):
+            raise
+        except Exception as exc:
+            yield GenStreamError(
+                str(exc), public = True, openai_param = getattr(exc, "openai_param", None)
+            )
 
     def generate_chat_batch(
         self,

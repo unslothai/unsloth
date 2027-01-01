@@ -25,7 +25,10 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import type { DownloadOffer } from "@/features/media-catalog";
+import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
+import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
 import {
@@ -67,15 +70,19 @@ import {
   hubSelectionRunsInChat,
   isEmbeddingOnly,
   isHubModelRunEligible,
+  ownFileProblem,
 } from "../lib/model-run-selection";
 import {
   fp8MayRunDequantized,
   hasMlxCardTag,
   isMlxId,
+  loadsOnTorchCpu,
   namedOrTaggedMlx,
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { shownTaskTag } from "../lib/own-media-model";
+import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -325,6 +332,7 @@ function ModelStatusChips({
   isDataset,
   isGguf,
   chatOnly,
+  runsOnCpu,
   unslothSupport,
   vramInfo,
   fp8DequantOnly = false,
@@ -332,6 +340,7 @@ function ModelStatusChips({
   isDataset: boolean;
   isGguf: boolean;
   chatOnly: boolean;
+  runsOnCpu: boolean;
   unslothSupport: UnslothSupport;
   vramInfo: VramInfo;
   /** An FP8 checkpoint this torch build may run only by dequantizing per-channel FP8 to 16-bit. */
@@ -343,11 +352,14 @@ function ModelStatusChips({
     unslothSupport.status === "unsupported" &&
     !unslothSupport.supportedIn;
   const showVllm = !isDataset && unslothSupport.supportedIn === "vllm";
-  const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const limitedHost = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
+  const showSlowOnCpu = limitedHost && runsOnCpu;
+  const showChatOnly = limitedHost && !runsOnCpu;
   const needsPyTorch = usePlatformStore((s) => s.chatOnlyReason === "no_torch");
+  const cpuRunsOthers = usePlatformStore((s) => s.isCpuTrainingHost());
   const showVram = !isDataset && vramInfo && !isGguf;
   const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
-  if (!showUnsupported && !showChatOnly && !showVram && !showVllm && !showFp8Dequant)
+  if (!showUnsupported && !limitedHost && !showVram && !showVllm && !showFp8Dequant)
     return null;
 
   const vramTone = vramInfo
@@ -425,7 +437,7 @@ function ModelStatusChips({
         <Tooltip>
           <TooltipTrigger asChild={true}>
             <span tabIndex={0} className="inline-flex outline-none">
-              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : "GGUF-only device"} />
+              <StatusChip tone="warning" label={needsPyTorch ? "Needs the full install" : cpuRunsOthers ? "Needs a GPU" : "GGUF-only device"} />
             </span>
           </TooltipTrigger>
           <TooltipContent
@@ -435,10 +447,29 @@ function ModelStatusChips({
           >
             {needsPyTorch
               ? "This install has no PyTorch, so it runs GGUF models. Settings > General > Install type adds it."
-              : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
+              : cpuRunsOthers
+                ? "This device has no supported GPU, and this model needs one in this format. A GGUF version may run without it."
+                : "This device has no supported GPU or usable MLX, so only GGUF models can run here."}
             <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
               Still downloadable to your Hugging Face cache.
             </span>
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {showSlowOnCpu && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <span tabIndex={0} className="inline-flex outline-none">
+              <StatusChip tone="warning" label="Slow without a GPU, GGUF is the better choice" />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent
+            side="bottom"
+            sideOffset={6}
+            className="tooltip-compact max-w-xs"
+          >
+            This device has no supported GPU, so this model runs on the
+            processor, which is slow. A GGUF version is made for that.
           </TooltipContent>
         </Tooltip>
       )}
@@ -559,6 +590,7 @@ export const ModelInspector = memo(function ModelInspector({
     (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
   );
   const mlxInference = usePlatformStore((s) => s.mlxInference);
+  const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
   const hfToken = useHfTokenStore((s) => s.token);
   const datasetRepoId = isDataset && model?.hubRepoId ? model.hubRepoId : null;
@@ -688,7 +720,8 @@ export const ModelInspector = memo(function ModelInspector({
     ) : (
       "Downloads"
     );
-  const taskLabel = formatPipelineTag(model.pipelineTag) ?? "General";
+  const taskTag = shownTaskTag(model);
+  const taskLabel = formatPipelineTag(taskTag) ?? "General";
   const licenseLabel = model.license ?? "N/A";
   const baseModelSearchTerm = model.baseModelHubId ?? model.baseModel ?? null;
   const paramsLabel = model.totalParams
@@ -699,7 +732,11 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaPage =
     runsAudio || audioUnsupported
       ? undefined
-      : studioPageForTask(mediaTask ?? undefined);
+      : mediaTask
+        ? studioPageForTask(mediaTask)
+        : model.isGguf
+          ? undefined
+          : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -718,12 +755,24 @@ export const ModelInspector = memo(function ModelInspector({
   const mlxRunsHere =
     runsAsMlx &&
     isServedByMlx(false, deviceType, chatOnlyReason, mlxInference);
+  // The chat model picker's rule (runsRecommendedFormat); Images and Video still need the GGUF there.
+  const cpuRunsHere =
+    loadsCpuCheckpoints &&
+    !runsOnMediaRuntime &&
+    !runsAsMlx &&
+    !model.isGguf &&
+    !isEmbeddingOnly(model) &&
+    loadsOnTorchCpu({
+      id: model.hubRepoId ?? model.id,
+      isGguf: false,
+      quantMethod: model.quantMethod,
+    });
   const runEligible = isHubModelRunEligible({
     model,
     isDataset,
     mediaRuntime: runsOnMediaRuntime,
     nonGgufRuntimeAvailable:
-      (!chatOnlyMeasured || mlxRunsHere) &&
+      (!chatOnlyMeasured || mlxRunsHere || cpuRunsHere) &&
       unslothSupport.status !== "unsupported",
   });
   const runAction =
@@ -732,6 +781,18 @@ export const ModelInspector = memo(function ModelInspector({
           onRun(
             selection,
             audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
+          )
+      : undefined;
+  // The inventory may not list a model whose weights lie in another repository; the card's plan knows.
+  const mediaRunPage = audioPage ? "audio" : mediaPage;
+  const plannedRunAction =
+    onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
+      ? (offer?: DownloadOffer) =>
+          onRun(
+            offer?.kind === "gguf"
+              ? { repoId: offer.repoId, ggufVariant: offer.quant, ggufFilename: offer.filename }
+              : {},
+            mediaRunPage,
           )
       : undefined;
   const precisionRunAction =
@@ -797,11 +858,16 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
+                icon={TASK_ICONS[taskTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
               {taskLabel}
+            </span>
+          )}
+          {model.mediaFamily && (
+            <span className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              {familyLabel(model.mediaFamily)}
             </span>
           )}
           {model.private && <AccessChip label="Private" />}
@@ -853,12 +919,15 @@ export const ModelInspector = memo(function ModelInspector({
             <LocalOnDeviceCard
               showMemoryBar={!runsOnMediaRuntime}
               modelId={model.id}
+              inventoryId={model.inventoryId}
               displayName={model.title}
               repoId={model.hubRepoId}
               sourceLabel={model.owner === model.sourceLabel ? "" : model.sourceLabel}
               source={model.localSource ?? "custom"}
               isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
+              sizeBytes={model.cachedBytes}
+              problem={ownFileProblem(model)}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
               modelFormat={model.modelFormat}
@@ -915,7 +984,8 @@ export const ModelInspector = memo(function ModelInspector({
               }
               cachePath={model.path}
               knownBytes={model.cachedBytes}
-              onRun={runAction}
+              knownTotalBytes={model.cachedTotalBytes}
+              onRun={runAction ?? (model.oneFileReady && plannedRunAction ? () => plannedRunAction() : undefined)}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
               onConfigurePrecision={precisionConfigureAction}
@@ -925,6 +995,7 @@ export const ModelInspector = memo(function ModelInspector({
               foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
+              onRunPlanned={plannedRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}
@@ -954,16 +1025,19 @@ export const ModelInspector = memo(function ModelInspector({
               icon={CalendarAdd01Icon}
             />
           )}
-          <StatRow
-            label="Downloads"
-            tooltip={downloadsTooltip}
-            value={
-              model.downloads !== undefined
-                ? formatCompact(model.downloads)
-                : "N/A"
-            }
-            icon={Download01Icon}
-          />
+          {/* The Hub counts no download of a repository without a library name: "0" would be wrong. */}
+          {model.downloads !== 0 && (
+            <StatRow
+              label="Downloads"
+              tooltip={downloadsTooltip}
+              value={
+                model.downloads !== undefined
+                  ? formatCompact(model.downloads)
+                  : "N/A"
+              }
+              icon={Download01Icon}
+            />
+          )}
           <StatRow
             label="Likes"
             value={
@@ -1020,9 +1094,11 @@ export const ModelInspector = memo(function ModelInspector({
         <ModelStatusChips
           isDataset={isDataset}
           isGguf={model.isGguf}
-          chatOnly={chatOnly && !mlxRunsHere}
+          // Models of the Audio page can run on the processor too.
+          chatOnly={chatOnly && !mlxRunsHere && !(loadsCpuCheckpoints && audioPage)}
+          runsOnCpu={cpuRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={vramInfo}
+          vramInfo={runsOnMediaRuntime || cpuRunsHere ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(

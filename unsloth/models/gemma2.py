@@ -26,6 +26,7 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    training_dropout,
     SDPA,
 )
 from .gemma import (
@@ -170,10 +171,13 @@ def Gemma2Attention_fast_forward(
         kv_seq_len += past_key_value[0].shape[-2]
 
     device_index = Q.device.index
+    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    if rope_position_ids is None:
+        # Rows rounded up can pass the table, which ends at max_position_embeddings.
+        self.rotary_emb.extend_rope_embedding(V, seq_len = kv_seq_len)
     # get_cached builds this device's cache on first use.
     cos, sin = self.rotary_emb.get_cached(kv_seq_len, device_index)
 
-    rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
     if rope_position_ids is not None:
         # Useful for LongRoPE.
         cos_var, sin_var = self.rotary_emb.get_cached(kv_seq_len, device_index)
@@ -196,7 +200,14 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
+    dropout_p = training_dropout(self)
+    # flash-attn refuses softcapping with dropout.
+    use_flash = (
+        HAS_FLASH_ATTENTION_SOFTCAPPING
+        and attention_mask is None
+        and not Q.is_cpu
+        and not dropout_p
+    )
 
     if use_flash:
         window = (-1, -1)
@@ -248,13 +259,10 @@ def Gemma2Attention_fast_forward(
 
         A = run_attention(config = attention_config, context = context, Q = Q, K = K, V = V)
         A = A.reshape(bsz, q_len, n_heads * head_dim)
+    elif "_flag_for_generation" in kwargs:
+        A = slow_inference_attention_softcapping(Q, K, V, causal_mask, self, bsz, kv_seq_len)
     else:
-        fx = (
-            slow_inference_attention_softcapping
-            if "_flag_for_generation" in kwargs
-            else slow_attention_softcapping
-        )
-        A = fx(Q, K, V, causal_mask, self, bsz, kv_seq_len)
+        A = slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, kv_seq_len, dropout_p)
     A = getattr(self, "apply_o", original_apply_o)(self, A)
     return A, None, past_key_value
 

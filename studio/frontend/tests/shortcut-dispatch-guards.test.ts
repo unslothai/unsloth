@@ -206,7 +206,7 @@ test("route shortcuts stay idle while Settings is open", async () => {
   );
   assert.match(
     SRC__ROOT,
-    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;/,
+    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;/,
   );
 });
 

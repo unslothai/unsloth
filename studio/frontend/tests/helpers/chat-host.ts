@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 import * as documentAnnotations from "../../src/features/chat/utils/document-annotations.ts";
 import * as projectFiles from "../../src/features/chat/utils/project-files.ts";
+import * as videoUtils from "../../src/lib/video-utils.ts";
 import { open, type Props, react } from "./component-view.ts";
 import { readSrc } from "./kit.ts";
 import { loadWithStubs } from "./module-stubs.ts";
@@ -29,6 +30,7 @@ export function draftStore() {
     loadWithStubs<typeof import("../../src/features/chat/utils/draft-files.ts")>(new URL("../../src/features/chat/utils/draft-files.ts", import.meta.url), {
       dexie: { default: Dexie },
       "../../../lib/account-transition.ts": { DRAFT_FILES_DATABASE: "drafts" },
+      "../../../lib/video-utils.ts": videoUtils,
       "../open-document-accept.ts": {},
       "./pasted-text.ts": { pastedTextOf: noop },
       "./document-annotations.ts": documentAnnotations,

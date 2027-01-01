@@ -51,6 +51,7 @@ def _load(*names, **env):
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
+        "_zoo_merges_a_subfolder": lambda resolver: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
         "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
@@ -208,16 +209,18 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_assert_merge_has_adapter_layers",
     "_cast_state_dict_16bit",
     "_requests_float32",
-    "_stamp_saved_config_float32",
+    "_stamp_saved_config_dtype",
     "_gemma_rope_the_zoo_export_drops",
     "_write_trained_gemma_rope",
     "_is_main_rank",
     "_merge_base_resolver",
+    "_subfolder_merge_base",
     "_merge_reads_live_4bit_base",
     "_inkling2_writer_saves",
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
     {
+        "_device_supports_bf16",
         "patch_saving_functions",
         "_defer_to_main_process",
         "_push_merged_to_hub_revision",
@@ -235,10 +238,13 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
+        "_zoo_merges_a_subfolder",
+        "_dtype_to_load_a_save_in",
         "_release_layout_for_merged_save",
         "_push_lfm3_audio_release_config",
         "_left_padding_side",
         "_restamp_index_total_size",
+        "_replaces_the_other_layout",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
         "_untied_trained_vocab",
@@ -304,10 +310,12 @@ def _routing_environment(monkeypatch, model, **overrides):
         _untie_merged_checkpoint = _not_reached,
         _is_new_or_empty_folder = _not_reached,
         _move_merged_model = _not_reached,
+        _dtype_to_load_a_save_in = lambda model, state_dict, dtype: None,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
         _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
+        _replaces_the_other_layout = lambda folder, variant = None: contextlib.nullcontext(),
         _CastShardsOnWrite = _not_reached,
         ExitStack = contextlib.ExitStack,
         sys = sys,
@@ -323,8 +331,8 @@ def _routing_environment(monkeypatch, model, **overrides):
             float16 = "float16",
             float32 = "float32",
             save = lambda *args, **kwargs: None,
-            cuda = types.SimpleNamespace(is_bf16_supported = lambda: False),
         ),
+        _device_supports_bf16 = lambda: False,
         **overrides,
     )
     return namespace["unsloth_generic_save"], calls
@@ -405,7 +413,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         monkeypatch,
         model,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )
     generic_save(
@@ -431,7 +439,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         _collect_garbage = lambda before = None: None,
         clean_gpu_cache = None,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )["unsloth_save_model"]
     written.clear()

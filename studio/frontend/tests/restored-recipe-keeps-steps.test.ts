@@ -3,12 +3,25 @@
 
 // The pages cannot load under stubs, so their own callbacks and effects run here against plain state.
 
+import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { seedMatchResolution, seedReferenceResolution, sizeForModel, smallEditStart } from "../src/features/images/edit-conditioning.ts";
 import * as imageDefaults from "../src/features/images/image-generation-defaults.ts";
+import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
+import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/features/images/lib/prompt-enhance.ts";
+import { controlnetFromRecipe } from "../src/features/images/lib/controlnet-record.ts";
+import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
+import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
+import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
+import { EMPTY_SHIFT, shiftFromRecipe } from "../src/features/images/lib/shift-choice.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
+import * as loadedControls from "../src/features/images/lib/loaded-controls.ts";
+import { clipLorasNotLoaded } from "../src/features/video/video-lora.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
 import { reseedAction } from "../src/lib/failed-load-reseed.ts";
 import { resolvedSelectValue } from "../src/lib/resolved-precision.ts";
@@ -22,7 +35,9 @@ import ts from "./helpers/typescript.mjs";
 type Scope = Record<string, any>;
 
 /** Runs the page's own declarations; a setter the scope lacks stores its value in it. */
-function openPage(path: string, declared: RegExp, effects: Record<string, string>, known: Scope): Scope {
+function openPage(
+  path: string, declared: RegExp, effects: Record<string, string>, known: Scope, rendered: string[] = [],
+): Scope {
   const tree = ts.createSourceFile(path, readSrc(path), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const code: string[] = [];
   const found: string[] = [];
@@ -30,6 +45,8 @@ function openPage(path: string, declared: RegExp, effects: Record<string, string
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && declared.test(node.name.text)) {
       code.push(`const ${node.getText(tree)};`);
       found.push(node.name.text);
+    } else if (ts.isIfStatement(node) && rendered.includes(node.expression.getText(tree))) {
+      code.push(node.getText(tree));
     } else if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect") {
       const name = Object.keys(effects).find((key) => node.getText(tree).includes(effects[key]!));
       if (name) {
@@ -94,15 +111,25 @@ function images() {
     lorasRef: { current: [] },
     sortedLorasRef: { current: [] },
     quantRevert: { current: null },
+    pageSize: { current: null },
+    setPageSize: (size: unknown) => (form.pageSize.current = size),
     modelSelectionAction: "load",
     familyOverride: "auto",
     claimImageRecipe: claims.claim,
     imageFormClaimId: claims.claimId,
     isWorkflowEnabled: () => true,
     recipeWorkflowTab: () => "create",
-    restorableSize: (width: number, height: number) => ({ width, height }),
-    hiresBaseSize: () => null,
-    xyGridCellSize: () => null,
+    recipeForm,
+    controlnetFromRecipe,
+    fullRecipeOf,
+    lorasFromRecipe,
+    loadedSpeedControls,
+    sourceEpoch: { current: 0 },
+    sizeLimits: DEFAULT_SIZE_LIMITS,
+    sizeLimitsFrom,
+    fitSize,
+    promptUpsamplerCapability,
+    formSize: { get current() { return { width: form.width, height: form.height }; } },
     fastCfgEndFromRecipe: () => null,
     matchAspect: () => ({ key: "1:1", portrait: false }),
     restoredDetailer: () => ({ enabled: false }),
@@ -125,6 +152,7 @@ function images() {
     cancelSeq: { current: 0 },
     statusTicket: { current: 0 },
     lastLoad: { current: null },
+    seededModel: { current: { ref: null, restored: null } },
     pendingEvicted: { current: [] },
     lastLoadRevert: { current: null },
     pendingDeploy: { current: null },
@@ -137,14 +165,15 @@ function images() {
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/images/images-page.tsx",
-    /^(restoredRecipe|pickDefaults|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
+    /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|openModelKey|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
+    { familyLanded: "prevLoraFamilyRef.current = fam", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
   return {
     form,
     values,
+    seededModel: form.seededModel,
     preset: page.applyImagePresetParams,
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
@@ -168,12 +197,20 @@ function images() {
       page.revertPick(form.quantRevert.current);
       form.quantRevert.current = null;
     },
-    show(maxSteps: number | null) {
-      form.maxSteps = maxSteps;
-      page.cutSteps();
-    },
   };
 }
+
+test("Images: Ideogram 4.6 restores Match Image 1, not a custom size with the same dimensions", () => {
+  const { form, restore } = images();
+  form.recipeWorkflowTab = () => "edit";
+  form.externalModelId = null;
+  form.sizeLimits = { maxSide: 6272, maxPixels: 4096 ** 2 };
+  const edit = { ...image, model: "ideogram-ai/Ideogram-4.6-dev", workflow: "edit", width: 768, height: 432 };
+  restore({ ...edit, edit_match_source: true });
+  assert.equal(form.editSizing, "source");
+  restore(edit);
+  assert.equal(form.editSizing, "custom");
+});
 
 const RESTORED = { steps: 12, guidance: 5 };
 
@@ -193,18 +230,21 @@ test("Images: loading the restored picture's model keeps its steps and guidance"
   assert.deepEqual(unknown.values(), { steps: DEFAULT_GEN.steps, guidance: 5 });
 });
 
-test("Images: a loaded model that runs fewer steps does not shorten the restored picture", async () => {
-  for (const [typed, steps] of [[null, 12], [4, 4]]) {
-    const page = images();
-    page.restore(image);
-    page.show(6);
-    if (typed !== null) page.form.steps = typed;
-    page.pick(SDXL);
-    page.show(6);
-    await page.loaded({ repo_id: SDXL });
-    page.show(null);
-    assert.equal(page.form.steps, steps);
-  }
+test("Images: steps typed after a restore stay when its model is loaded", async () => {
+  const page = images();
+  page.restore(image);
+  page.form.steps = 4;
+  page.pick(SDXL);
+  await page.loaded({ repo_id: SDXL });
+  assert.equal(page.form.steps, 4);
+});
+
+test("Images: the seeding of a model loaded elsewhere is told that the restored picture's model landed", async () => {
+  const { restore, loaded, seededModel, values } = images();
+  restore(image);
+  await loaded({ repo_id: SDXL, model_ref: SDXL });
+  assert.equal(seededModel.current.restored, SDXL);
+  assert.deepEqual(values(), RESTORED);
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {
@@ -241,6 +281,132 @@ test("Images: the restored LoRAs outlive a model of another family being replace
     await loaded({ repo_id: picked, family });
     assert.deepEqual(form.loras, kept ? [{ id: "someone/style", weight: 0.8 }] : [], picked);
   }
+});
+
+const OTHER = { repo_id: "org/other", family: "other", supports_prompt_upsampler: true, conditioning: { max_output_side: 2048, max_output_pixels: 2048 * 2048, reference_resolutions: [512, 1024] } };
+const OWN = { repo_id: SDXL, family: "own", supports_prompt_upsampler: true, conditioning: { dimension_multiple: 32, max_output_side: 2752, max_output_pixels: 2400 * 1792, reference_resolutions: [512, 1024, 2048] } };
+const BIG_EDIT = { ...image, workflow: "edit", width: 2752, height: 1536, reference_resolution: 2048, max_shift: 1.5 };
+
+async function modelBound(next: Scope, before: Scope | null, change: Scope = {}) {
+  const { form, restore, pick, loaded } = images();
+  Object.assign(form, {
+    status: before && { loaded: true, ...before },
+    sizeLimits: sizeLimitsFrom(before?.conditioning),
+    shiftFromRecipe,
+    recipeWorkflowTab: () => "edit",
+    enhanceRestoreFor: () => ({ prompt: "", enhance: false }),
+    seedReferenceResolution,
+    seedMatchResolution,
+    overrideAfterFamilyChange,
+    EMPTY_SHIFT,
+    keepReferenceDetail: false,
+    seededBuild: null,
+    shiftState: { key: "", value: EMPTY_SHIFT },
+  });
+  const page = () => {
+    form.enhanceFamilyKey = form.status?.family ?? "";
+    form.enhanceTrackKey = form.enhanceFamilyKey;
+    return openPage(
+      "features/images/images-page.tsx",
+      /^(buildKeyOf|buildKey|samplerKeyOf|samplerModelKey|shiftValue|setShiftValue|setEnhanceOverride)$/,
+      { familyChanged: "overrideAfterFamilyChange(prev, enhanceTrackKey)" },
+      form,
+      ["buildKey !== seededBuild", "keepReferenceDetail"],
+    );
+  };
+  const start = page();
+  Object.assign(form, { setShiftValue: start.setShiftValue, setEnhanceOverride: start.setEnhanceOverride });
+  restore(BIG_EDIT);
+  if (change.maxShift) form.setShiftValue({ ...EMPTY_SHIFT, maxShift: change.maxShift });
+  Object.assign(form, change.form);
+  pick(next.repo_id);
+  await loaded(next);
+  const now = page();
+  now.familyChanged();
+  return {
+    size: `${form.width}x${form.height}`,
+    sizing: form.editSizing,
+    maxShift: now.shiftValue.maxShift,
+    enhance: form.enhanceOverrideState?.on ?? null,
+    detail: form.referenceResolution,
+  };
+}
+
+test("Images: what was fitted to the model loaded before comes back with the restored picture's own model", async () => {
+  const kept = { size: "2752x1536", sizing: "custom", maxShift: "1.5", enhance: false, detail: 2048 };
+  assert.deepEqual(await modelBound(OWN, OTHER), kept);
+  assert.deepEqual(await modelBound(OWN, null), kept);
+});
+
+test("Images: a restored Reference picture keeps its size on a model that raises small ones", async () => {
+  const raising = (repo_id: string) => ({ ...OWN, loaded: true, repo_id, conditioning: { ...OWN.conditioning, edit_output_resolution: 2048 } });
+  const opened = (form: Scope) => {
+    form.workflow = "reference";
+    form.conditioning = form.status.conditioning;
+    openPage("features/images/images-page.tsx", /^(buildKeyOf|openModelKey|openModel|resized)$/, {}, form, ["resized"]);
+    return [form.width, form.height];
+  };
+  const picture = { ...image, workflow: "reference", width: 512, height: 512 };
+  for (const before of [raising(SDXL), raising("org/other"), null]) {
+    const { form, restore, loaded } = images();
+    Object.assign(form, { status: before, recipeWorkflowTab: () => "reference", sizeForModel, sizeChange: null, refit: false, external: null });
+    restore(picture);
+    if (before) assert.deepEqual(opened(form), [512, 512]);
+    await loaded(raising(SDXL));
+    assert.deepEqual(opened(form), [512, 512]);
+    form.status = raising("org/third");
+    assert.deepEqual(opened(form), [2048, 2048], "another model still raises it");
+  }
+  for (const [model_kind, via, picked] of [["connection", "restore", null], ["pipeline", "vary", "pc/qwen"], ["pipeline", "restore", "pc/qwen"]] as const) {
+    const { form, restore } = images();
+    Object.assign(form, {
+      status: raising(SDXL), recipeWorkflowTab: () => "reference", sizeForModel, sizeChange: null, refit: false,
+      externalModelId: picked, external: picked && {}, connectionForRestore: () => ({}), connectedModelId: () => "pc/qwen",
+      connectedConditioning: () => null, offeredWorkflows: () => null, isCloudRun: () => false,
+    });
+    restore({ ...picture, model_kind }, false, via);
+    form.external = form.externalModelId && {};
+    assert.deepEqual(opened(form), [512, 512], `${model_kind} ${via}`);
+  }
+});
+
+test("Images: a value changed after the restore stays, and what the model cannot do stays out", async () => {
+  const form = { width: 1024, height: 768, referenceResolution: 512 };
+  assert.deepEqual(await modelBound(OWN, OTHER, { maxShift: "1.7", form }), {
+    size: "1024x768", sizing: "custom", maxShift: "1.7", enhance: false, detail: 512,
+  });
+  const small = { ...OWN, conditioning: { ...OTHER.conditioning, reference_resolutions: [1024] } };
+  assert.deepEqual(await modelBound(small, OTHER), {
+    size: "2048x1136", sizing: "source", maxShift: "1.5", enhance: false, detail: 1024,
+  });
+});
+
+test("Images: a Match size and a Reference detail picked by hand stay with every model that has them", () => {
+  const seed = (picks: { chosenMatch: number | null; chosenDetail: number | null }, maxSide: number, details: number[]) => {
+    const form: Record<string, unknown> = {
+      ...picks,
+      seededBuild: null,
+      keepReferenceDetail: false,
+      referenceResolution: 1024,
+      status: { loaded: true, conditioning: { reference_resolutions: details, max_output_side: maxSide, edit_output_resolution: 2048 } },
+      resolutionFor: () => ({ width: 1024 }),
+      sizeLimitsFrom: () => ({ maxSide }),
+      smallEditStart,
+      seedMatchResolution,
+      seedReferenceResolution,
+    };
+    openPage("features/images/images-page.tsx", /^(buildKeyOf|buildKey)$/, {}, form, ["buildKey !== seededBuild"]);
+    return [form.matchResolution, form.referenceResolution];
+  };
+  assert.deepEqual(seed({ chosenMatch: null, chosenDetail: null }, 2752, [512, 1024]), [2048, 1024]);
+  assert.deepEqual(seed({ chosenMatch: 512, chosenDetail: 512 }, 2752, [512, 1024]), [512, 512]);
+  assert.deepEqual(seed({ chosenMatch: 2048, chosenDetail: 2048 }, 1536, [512, 1024]), [1536, 1024]);
+});
+
+test("Images: a third model takes its own values, not the restored ones", async () => {
+  const third = { ...OWN, repo_id: "org/third", family: "third" };
+  const { maxShift, enhance, detail } = await modelBound(third, OTHER);
+  assert.deepEqual({ maxShift, enhance, detail }, { maxShift: "", enhance: null, detail: 1024 });
 });
 
 test("Images: a local GGUF picked by its full path keeps the restored recipe, its neighbour does not", () => {
@@ -295,8 +461,6 @@ function restoredOverOther(status: Scope | null) {
   const saved: string[] = [];
   Object.assign(form, {
     status,
-    sizeLimits: { maxSide: 2048 },
-    sizeLimitsFrom: () => ({ maxSide: 2048 }),
     splitComponentFileList: () => [],
     vaeFile: "",
     selectedGpu: "auto",
@@ -440,6 +604,7 @@ function video() {
     modelSeeded: { current: true },
     familySeeded: { current: true },
     resolutionChosen: { current: true },
+    durationChosen: { current: false },
     resolutionIntentRef: { current: [832, 480] },
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
@@ -471,11 +636,14 @@ function video() {
         Math.abs(b.seconds - seconds) < Math.abs(a.seconds - seconds) ? b : a).seconds),
     keptNumFrames,
     shouldApplyModelDefaults,
+    clipLorasNotLoaded,
+    ...loadedControls,
+    cloudBeforePick: { current: "" },
   };
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
     "features/video/video-page.tsx",
-    /^(restoredClip|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
+    /^(restoredClip|restoredClipLanded|pickRecipeSuperseded|revertPick|applyVideoModelDefaults|restoreSettings|loadControlsRef|currentLoadAdvanced)$/,
     { familyLanded: "prevFamilyRef.current = loadedFamily", modelLanded: "prevLoadedModelRef.current = loadedModelKey", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
@@ -550,6 +718,17 @@ test("Video: a clip restored while its model is loading keeps its recipe too", (
   assert.deepEqual([form.steps, form.guidance], [50, 5], "a pick after the load is a new one");
 });
 
+test("Video: a clip keeps its recipe when another window loads its model", () => {
+  for (const resident of [LTX, null]) {
+    const { form, land, restore, values } = video();
+    if (resident) land("ltx", resident);
+    restore(clip);
+    land(clip.model, WAN);
+    assert.deepEqual(values(), CLIP);
+    assert.equal(form.flowShift, WAN.flow_shift);
+  }
+});
+
 test("Video: choosing the restored clip's model again while it downloads keeps the recipe", () => {
   const { land, restore, pick, values } = video();
   restore(clip);
@@ -570,6 +749,22 @@ test("Video: any other model, and a second pick, still get their own defaults", 
   assert.deepEqual(values(), { steps: 50, guidance: 5, frames: 81, fps: 16 });
 });
 
+test("Video: a length the user chose outlives a change of the model family, an untouched one does not", () => {
+  for (const chosen of [true, false]) {
+    const { form, land, values } = video();
+    land("ltx", LTX);
+    assert.equal(values().frames, 121);
+    Object.assign(form, { durationIntentSeconds: 2, numFrames: 49, durationChosen: { current: chosen } });
+    form.familySeeded = { current: false };
+    land("wan", WAN);
+    assert.equal(values().frames, chosen ? 33 : 81);
+    form.familySeeded = { current: false };
+    land("ltx", LTX);
+    assert.equal(values().frames, chosen ? 49 : 121);
+  }
+  assert.match(readSrc("features/video/video-page.tsx"), /durationChosen\.current = true;\s*setDurationIntentSeconds\(frames \/ fps\);/);
+});
+
 test("Video: a restored clip's precision is sent for its own model and no other", () => {
   const { form, restore, loadOptions, loaded } = video();
   restore({ ...clip, transformer_quant: "int8", text_encoder_quant: "fp8" });
@@ -579,6 +774,42 @@ test("Video: a restored clip's precision is sent for its own model and no other"
   assert.deepEqual([form.transformerQuant, form.textEncoderQuant], ["auto", "auto"]);
 });
 
+test("Video: a GGUF from an MP4 keeps its recipe when picking the same file, including in distilled/", () => {
+  const model = "unsloth/LTX-2.5-GGUF";
+  const gguf_filename = "ltx-2.5-22b-distilled-UD-Q4_K_XL";
+  const saved = { ...clip, model, model_kind: "gguf", gguf_filename, text_encoder_quant: "int8" };
+  for (const folder of ["", "distilled/"]) {
+    const filename = folder + gguf_filename + ".gguf";
+    const resident = { loaded: true, repo_id: model, model_kind: "gguf", gguf_filename: filename };
+    assert.equal(recipes.recipeModelToReload(saved, resident), null);
+    const { restore, pick, values, loadOptions, land } = video();
+    restore(saved);
+    pick(model + "/" + filename);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.equal(loadOptions(model, { kind: "gguf", filename }).text_encoder_quant, "int8");
+    land(model, LTX);
+    assert.equal(values().steps, saved.steps);
+    assert.equal(values().guidance, saved.guidance);
+    assert.match(recipes.recipeModelReloadNote(saved, "clip"), /UD-Q4_K_XL\.gguf is not loaded/);
+    assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "other.gguf" }), model);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "/other.gguf"), false);
+    assert.equal(recipes.pickRunsRecipe(saved, model + "-other/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe(saved, "other/repo/" + filename), false);
+    assert.equal(recipes.pickRunsRecipe({ ...saved, gguf_filename: filename }, model + "/other/" + filename), false);
+  }
+});
+
+test("Video: a safetensors file from an MP4 is found in its folder, an ending is never invented for it", () => {
+  const model = "org/video-files";
+  const saved = { model, model_kind: "single_file", gguf_filename: "wan_fp8.safetensors" };
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/wan_fp8.safetensors`), true);
+  assert.equal(recipes.pickRunsRecipe(saved, `${model}/split_files/other.safetensors`), false);
+  const resident = { loaded: true, repo_id: model, model_kind: "single_file" };
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/wan_fp8.safetensors" }), null);
+  assert.equal(recipes.recipeModelToReload(saved, { ...resident, gguf_filename: "split_files/other.safetensors" }), model);
+});
+
 test("Video: a failed load of another model keeps the restored precision", () => {
   const { form, restore, loadOptions, reseed } = video();
   form.status = { loaded: false };
@@ -586,4 +817,55 @@ test("Video: a failed load of another model keeps the restored precision", () =>
   reseedAfterFailure(form, reseed);
   assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
+});
+
+test("Video: a cancelled pick gives back the size too, unless another one was chosen meanwhile", () => {
+  // Choosing the size the pick already shows is a choice too.
+  for (const chosen of [null, [960, 544], [1280, 704]]) {
+    const { form, pick } = video();
+    const page = openPage("features/video/video-page.tsx", /^(revertPick|applySize)$/, {}, form);
+    form.savedSettingsFor = () => ({ steps: 8, guidance: 1, width: 1280, height: 704 });
+    form.showResolution = (size: number[]) => void (form.resolutionIntentRef.current = size);
+    form.setResolutionIntent = form.showResolution;
+    form.restoredSizeRef = { current: false };
+    pick("org/one");
+    pick("org/two");
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [8, 1, 1280, 704]);
+    if (chosen) page.applySize(...chosen);
+    page.revertPick(form.quantRevert.current);
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [30, 3, ...(chosen ?? [832, 480])]);
+  }
+});
+
+test("Video: leaving the page at the download question undoes the pick, a newer pick keeps its own", async () => {
+  for (const [end, undone] of [["release", 1], ["claim", 0], ["cancel", 0]] as const) {
+    const pickGuard = createPickGuard();
+    const reverted: unknown[] = [];
+    const picked = { prev: null };
+    const form: Scope = {
+      pickGuard, pickReleasedWhileNewest,
+      pickSeq: { current: 0 },
+      quantRevert: { current: picked },
+      revertPick: (revert: unknown) => reverted.push(revert),
+      dismissLoadAnyway: () => undefined, holdForLoad: () => ({}), releaseLoad: () => undefined,
+      pendingStagedLoad: { current: null }, stagedLoadDeferred: { current: false },
+      stagedQuantRevert: { current: null }, pendingConsent: { current: null },
+      pickToast: { dismissAll: () => undefined, dismiss: () => undefined, show: () => "toast" },
+      currentLoadAdvanced: () => ({}),
+      downloadRepoIdFor: () => "org/one", currentMediaCatalog: () => ({ video: [] }),
+      getHfToken: () => null, hfApiToken: () => null, videoLoraKind: () => false,
+      gpuSelectionKey: () => "auto",
+      getVideoDownloadPlan: async () => ({ entries: [{}] }),
+      diffusionStagingEntries: (entries: unknown[]) => entries,
+      requestConsent: async () => {
+        form.pendingConsent.current.abort();
+        pickGuard[end]();
+        return null;
+      },
+    };
+    const page = openPage("features/video/video-page.tsx", /^(planLoad|loadOrStage)$/, {}, form);
+    assert.equal(await page.loadOrStage("org/one", { kind: "pipeline" }, "hub", pickGuard.claim()), true);
+    assert.equal(reverted.length, undone, end);
+    assert.equal(form.quantRevert.current, undone ? null : picked, end);
+  }
 });

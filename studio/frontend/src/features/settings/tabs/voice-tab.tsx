@@ -62,6 +62,7 @@ import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MicIcon } from "@/lib/mic-icon";
 import { toast } from "@/lib/toast";
+import { visibleInterval } from "@/lib/visible-interval";
 import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
@@ -116,11 +117,15 @@ import {
   sttModelVariant,
   sttPickerModels,
   sttShownVariant,
+  type SttDevice,
   type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
+import { isImeKey } from "@/lib/ime-key";
 
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
+/** Whisper medium and up: 5 s of speech took large-v3-turbo 25 s on four cores. */
+const SLOW_ON_CPU = /(^|whisper-)(medium|large|turbo)/i;
 
 const WHISPER_CPP_NOTICE = {
   pending: "settings.voice.dictation.sttWhisperCppPending",
@@ -339,7 +344,7 @@ function SttModelPicker({
             className="h-8 pl-8 text-sm"
             autoFocus={true}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && items.length > 0) {
+              if (event.key === "Enter" && items.length > 0 && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
                 void selectModel(items[0]);
               }
@@ -745,6 +750,7 @@ export function VoiceTab() {
     "checking" | "missing" | "downloaded" | "error";
   const [sttPhase, setSttPhase] = useState<SttPhase>("idle");
   const [sttDevice, setSttDevice] = useState<string | null>(null);
+  const [sttYieldedGpu, setSttYieldedGpu] = useState(false);
   const [whisperCppProblem, setWhisperCppProblem] =
     useState<WhisperCppProblem | null>(null);
   const [statusNonce, setStatusNonce] = useState(0);
@@ -841,6 +847,7 @@ export function VoiceTab() {
       return;
     }
     let cancelled = false;
+    let stopPolling: (() => void) | undefined;
     void (async () => {
       // Only the first poll shows "checking" so polling does not flicker.
       setSttPhase((phase) => (phase === "idle" ? "checking" : phase));
@@ -944,11 +951,10 @@ export function VoiceTab() {
         }
         if (loaded && !engineStatus.loading) {
           setSttDevice(engineStatus.device);
+          setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
-          window.setTimeout(
-            () => {
-              if (!cancelled) setStatusNonce((n) => n + 1);
-            },
+          stopPolling = visibleInterval(
+            () => setStatusNonce((n) => n + 1),
             Math.max(
               1000,
               Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
@@ -965,6 +971,7 @@ export function VoiceTab() {
     })();
     return () => {
       cancelled = true;
+      stopPolling?.();
     };
   }, [
     isLocalEngine,
@@ -1563,13 +1570,21 @@ export function VoiceTab() {
             description={
               sttDevicePreference === "cpu"
                 ? t("settings.voice.dictation.sttDeviceCpuDescription")
-                : t("settings.voice.dictation.sttDeviceAutoDescription")
+                : sttDevicePreference === "gpu"
+                  ? t("settings.voice.dictation.sttDeviceGpuDescription")
+                  : sttYieldedGpu && sttPhase === "ready"
+                    ? `${t("settings.voice.dictation.sttDeviceBesideChat")}${
+                        SLOW_ON_CPU.test(sttModel)
+                          ? ` ${t("settings.voice.dictation.sttDeviceSlowOnCpu")}`
+                          : ""
+                      }`
+                    : t("settings.voice.dictation.sttDeviceAutoDescription")
             }
           >
             <Select
               value={sttDevicePreference}
               onValueChange={(value) => {
-                const next = value === "cpu" ? "cpu" : "auto";
+                const next = value as SttDevice;
                 if (next === sttDevicePreference) return;
                 // Scoped to spare another surface's model; wait:false spares a decoding dictation.
                 void unloadSttModel(sttEngineFor(sttModel), sttModel, {
@@ -1591,6 +1606,9 @@ export function VoiceTab() {
               <SelectContent>
                 <SelectItem value="auto" data-testid="stt-device-auto">
                   {t("settings.voice.dictation.sttDeviceAuto")}
+                </SelectItem>
+                <SelectItem value="gpu" data-testid="stt-device-gpu">
+                  {t("settings.voice.dictation.sttDeviceGpu")}
                 </SelectItem>
                 <SelectItem value="cpu" data-testid="stt-device-cpu">
                   {t("settings.voice.dictation.sttDeviceCpu")}

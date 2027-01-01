@@ -11,6 +11,14 @@ import threading
 
 import torch
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = [
     "prepare_remote_moe_for_training",
     "is_remote_deepseek_gate",
@@ -436,13 +444,6 @@ def _grouped_mm_candidates(weight):
 _NO_VERDICT = object()
 
 
-def _probe_out_of_memory(error):
-    oom = getattr(torch, "OutOfMemoryError", None)
-    return (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-        error
-    ).lower()
-
-
 def _grouped_mm_for(weights):
     """First grouped GEMM matching a plain matmul on these weights, None, or _NO_VERDICT when a probe hits OOM."""
     first = weights[0]
@@ -467,7 +468,7 @@ def _grouped_mm_for(weights):
                     raise RuntimeError("mismatch against a plain matmul")
             return grouped_mm
         except Exception as error:
-            if _probe_out_of_memory(error):
+            if is_out_of_memory(error):
                 return _NO_VERDICT
             errors.append(
                 f"{grouped_mm.__name__.strip('_')}: {type(error).__name__}: {error}"[:200]

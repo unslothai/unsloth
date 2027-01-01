@@ -269,16 +269,24 @@ def test_dropout_is_not_run_again_with_other_masks(retrying):
         assert vp.ALONE_FROM not in trainer.__dict__
 
 
-def test_two_retries_leave_metrics_and_random_state_of_one_step(retrying, monkeypatch):
+@pytest.mark.parametrize("graphs", [False, True])
+def test_two_retries_leave_metrics_and_random_state_of_one_step(retrying, monkeypatch, graphs):
     ns, step = retrying
     give_back = iter(["kept", None])
     monkeypatch.setitem(ns, "_give_back_after_oom", lambda *a: next(give_back))
+    if graphs:
+        held = types.SimpleNamespace(
+            drop_graphs_after_oom = lambda: True, training_pass_ended = lambda: None
+        )
+        monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", held)
+        monkeypatch.setitem(ns, "_graphs_stay", lambda planner: True)
+        monkeypatch.setitem(ns, "_graphs_after_oom", lambda *a: "graphs")
     zoo_gc = types.SimpleNamespace(CURRENT_GC_INDEX = 5, BACKWARD_PASS = False, FIRST_PASS = False)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
-    trainer = _Trainer([(56, True)], _fails(2))
+    trainer = _Trainer([(56, True)], _fails(2 + graphs))
     before = torch.get_rng_state()
     step(trainer)
-    assert [alone for _, alone in trainer.ran] == [False, False, True]
+    assert [alone for _, alone in trainer.ran] == [False] * (2 + graphs) + [True]
     assert trainer._metrics["train"]["loss"] == [1]
     assert torch.equal(torch.get_rng_state(), before)
     assert zoo_gc.CURRENT_GC_INDEX == 0 and zoo_gc.BACKWARD_PASS

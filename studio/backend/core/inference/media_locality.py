@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from dataclasses import replace
@@ -17,6 +18,7 @@ from core.inference.media_model_index import MediaModelPick, _hf_cache_epoch
 from core.inference.media_switch_backends import backend_for
 from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 
 logger = get_logger(__name__)
 
@@ -201,7 +203,12 @@ def denoiser_missing(pick: MediaModelPick) -> bool:
     return False
 
 
-def planners_for(owner: str, pick: MediaModelPick) -> list:
+def planners_for(
+    owner: str,
+    pick: MediaModelPick,
+    *,
+    with_loras: bool = False,
+) -> list:
     if owner != DIFFUSION:
         return [backend_for(owner)]
     from core.inference.diffusion_engine_router import engine_for, native_binary_installed
@@ -210,7 +217,7 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
-    predicted = predicted_engine(pick, fam)
+    predicted = predicted_engine(pick, fam, with_loras = with_loras)
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -330,6 +337,8 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
 
     from utils.paths.path_utils import is_network_or_device_path
 
+    from .diffusion_offline_source import loads_only_by_folder
+
     for name in ("model_index.json", "modular_model_index.json"):
         index_file = root / name
         if not index_file.is_file():
@@ -353,6 +362,10 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                 return local_pipeline_components_are_complete(
                     root, name, fixed_component_folders = folders
                 )
+        if name == "model_index.json" and loads_only_by_folder(root):
+            # Cosmos3's modular index names unread parts, and FP8 copies name another repo.
+            from .diffusion_families import local_pipeline_components_are_complete
+            return local_pipeline_components_are_complete(root, name)
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
             # FLUX.3 loads only fixed folders; its upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete
@@ -574,6 +587,7 @@ def missing_download_bytes(
     hf_token: Optional[str] = None,
     transformer_quant: Optional[str] = None,
     text_encoder_quant: Optional[str] = None,
+    loras: Optional[list[dict]] = None,
 ) -> Optional[int]:
     """None when locality is unproven; zero bytes alone is not proof of a complete cache."""
     target = normalized_pick(pick)
@@ -610,9 +624,10 @@ def missing_download_bytes(
                 **({"family_override": family_override} if family_override else {}),
                 **({"transformer_quant": transformer_quant} if transformer_quant else {}),
                 **({"text_encoder_quant": text_encoder_quant} if text_encoder_quant else {}),
+                **({"loras": [(lora["id"], lora["weight"]) for lora in loras]} if loras else {}),
             )
             or {}
-            for planner in planners_for(owner, target)
+            for planner in planners_for(owner, target, **({"with_loras": True} if loras else {}))
         ]
     except Exception as exc:  # noqa: BLE001 -- see the docstring
         logger.warning("media auto-switch: download plan for %s failed: %s", pick.model_id, exc)
@@ -630,6 +645,56 @@ def missing_download_bytes(
     return missing
 
 
+def offline_seed_cached(
+    pick: MediaModelPick,
+    fam: Any,
+    loras: Optional[list[dict]] = None,
+) -> bool:
+    from core.inference.diffusion import get_diffusion_backend, hub_cache_dir
+    from core.inference.diffusion_denoiser_prequant import denoiser_prequant_cached
+
+    repo = pick.model_path
+    if Path(repo).is_dir():
+        repo = snapshot_load_repo(DIFFUSION, pick)
+        if repo is None:
+            return False
+    ordinal = plan_gpu_ordinal(DIFFUSION, pick)
+    backend = get_diffusion_backend()
+    scheme = backend._pipeline_planned_denoiser_scheme(
+        fam,
+        base = repo,
+        repo_id = repo,
+        kind = "pipeline",
+        transformer_quant = None,
+        speed_mode = None,
+        gpu_ordinal = ordinal,
+        loras = [(lora["id"], lora["weight"]) for lora in loras or ()],
+        local_files_only = True,
+    )
+    with backend._rocm_native_read_scope(fam, {"gpu_ordinal": ordinal}, scheme):
+        return denoiser_prequant_cached(fam, scheme, base_repo = repo, cache_dir = hub_cache_dir())
+
+
+def missing_parts(owner: str, pick: MediaModelPick) -> list[str]:
+    target = normalized_pick(pick)
+    try:
+        plans = [
+            planner.download_plan(
+                target.model_path,
+                gguf_filename = target.gguf_filename,
+                model_kind = target.model_kind,
+                memory_verdict = False,
+            )
+            or {}
+            for planner in planners_for(owner, target)
+        ]
+    except Exception as exc:  # noqa: BLE001 -- only words for a refusal that stands anyway
+        logger.debug("media auto-switch: missing parts of %s unknown: %s", pick.model_id, exc)
+        return []
+    entries = [entry for plan in plans for entry in plan.get("entries") or ()]
+    return sorted({part for entry in entries for part in entry.get("missing_parts") or ()})
+
+
 _CACHED_BUILD_AXES = (
     ("transformer_quant", ("fp8", "int8", "mxfp8", "nvfp4", "none")),
     ("text_encoder_quant", ("int8", "fp8", "nvfp4", "none")),
@@ -640,48 +705,60 @@ def _shortfall(missing: Optional[int]) -> float:
     return float("inf") if missing is None or missing < 0 else float(missing)
 
 
-# Last search per pick: (time, HF cache epoch, planned card, auto shortfall, overrides or None).
-_SEARCHES: dict[tuple[str, MediaModelPick], tuple[float, Any, Any, int, Optional[dict]]] = {}
+# Last search per pick (and LoRAs): (time, HF cache epoch, planned card, auto missing bytes, overrides or None).
+_SEARCHES: dict[tuple, tuple[float, Any, Any, int, Optional[dict]]] = {}
 _SEARCH_TTL_S = 300.0
 
 
+def _reads_the_picks_folder(answer: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(answer)
+    def wrapper(owner: str, pick: MediaModelPick, *args: Any, **kwargs: Any) -> Any:
+        with media_hub_cache(getattr(pick, "reads_from", None)):
+            return answer(owner, pick, *args, **kwargs)
+
+    return wrapper
+
+
+@_reads_the_picks_folder
 def cached_build(
     owner: str,
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
     *,
     reuse_miss: bool = False,
+    loras: Optional[list[dict]] = None,
 ) -> tuple[Optional[int], dict]:
     """(missing bytes, overrides): auto build, else a downloaded one. reuse_miss: don't repeat a failed search."""
-    token = {"hf_token": hf_token} if hf_token else {}
-    missing = missing_download_bytes(owner, pick, **token)
+    fixed = {**({"hf_token": hf_token} if hf_token else {}), **({"loras": loras} if loras else {})}
+    missing = missing_download_bytes(owner, pick, **fixed)
     # None: the planner did not answer, and each candidate would wait on it again.
     if not missing or normalized_pick(pick).gguf_filename:
         return missing, {}
 
     now = time.monotonic()
     state = (_hf_cache_epoch(), _PLANNED_ORDINAL.get(), missing)
-    last = _SEARCHES.get((owner, pick))
+    key = (owner, pick, *((lora["id"], lora["weight"]) for lora in loras or ()))
+    last = _SEARCHES.get(key)
     if last is not None:
         found = last[-1]
         if found is not None:
-            if missing_download_bytes(owner, pick, **found, **token) == 0:
+            if missing_download_bytes(owner, pick, **found, **fixed) == 0:
                 return 0, dict(found)
         elif reuse_miss and last[1:4] == state and now - last[0] < _SEARCH_TTL_S:
             return missing, {}
-    found = _search_cached_build(owner, pick, missing, token)
-    _SEARCHES[(owner, pick)] = (now, *state, found)
+    found = _search_cached_build(owner, pick, missing, fixed)
+    _SEARCHES[key] = (now, *state, found)
     return (missing, {}) if found is None else (0, dict(found))
 
 
 def _search_cached_build(
-    owner: str, pick: MediaModelPick, missing: int, token: dict
+    owner: str, pick: MediaModelPick, missing: int, fixed: dict
 ) -> Optional[dict]:
     (dit_axis, dit_values), (te_axis, te_values) = _CACHED_BUILD_AXES
     closer = []
     for value in dit_values:
         trial = {dit_axis: value}
-        got = missing_download_bytes(owner, pick, **trial, **token)
+        got = missing_download_bytes(owner, pick, **trial, **fixed)
         if got == 0:
             return trial
         if _shortfall(got) < _shortfall(missing):
@@ -690,7 +767,7 @@ def _search_cached_build(
     for base in [trial for _gap, trial in sorted(closer, key = lambda c: c[0])[:2]] + [{}]:
         for value in te_values:
             trial = {**base, te_axis: value}
-            if missing_download_bytes(owner, pick, **trial, **token) == 0:
+            if missing_download_bytes(owner, pick, **trial, **fixed) == 0:
                 return trial
     return None
 
@@ -706,6 +783,8 @@ __all__ = [
     "seeded_family_override",
     "snapshot_load_repo",
     "missing_download_bytes",
+    "missing_parts",
+    "offline_seed_cached",
     "normalized_pick",
     "pin_planned_gpu_ordinal",
     "plan_gpu_ordinal",

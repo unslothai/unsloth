@@ -44,10 +44,13 @@ interface PlatformState {
   serverUrl: string | null;
   secure: boolean;
   toolCallsPaused: boolean;
+  wavDictation: boolean;
   lanUrls: string[];
   fetched: boolean;
   verdictStale: boolean;
   detectionDeferred: boolean;
+  /** Installed without PyTorch; null until a server says so, and on older ones. */
+  lightInstall: boolean | null;
   deviceTypeReported: boolean;
   isChatOnly: () => boolean;
   isTrainUnavailable: () => boolean;
@@ -81,10 +84,12 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   serverUrl: null,
   secure: false,
   toolCallsPaused: false,
+  wavDictation: false,
   lanUrls: [],
   fetched: false,
   verdictStale: false,
   detectionDeferred: false,
+  lightInstall: null,
   deviceTypeReported: false,
   isChatOnly: () => get().chatOnly,
   isTrainUnavailable: () => get().chatOnly && !get().isCpuTrainingHost(),
@@ -105,10 +110,17 @@ function shouldKeepAuthoritativePlatform(force?: boolean): boolean {
 
 const HARDWARE_DETECT_WAIT_MS = 5000;
 const HARDWARE_DETECT_POLL_MS = 200;
+const TORCH_CONFIRM_POLL_MS = 1000;
+// Set by a confirming read, cleared by the one that has PyTorch's own answer.
+let torchUnconfirmed = false;
+let torchConfirmPending = false;
+let lastReadSent = 0;
+let lastVerdictWritten = 0;
 let hardwareWaitSpent = false;
 
 export function forgetMeasuredVerdict(): void {
   hardwareWaitSpent = false;
+  torchUnconfirmed = false;
   backendGeneration += 1;
   // A stale deferred flag would mask a failed read's staleness.
   usePlatformStore.setState({ verdictStale: true, detectionDeferred: false });
@@ -126,6 +138,10 @@ function localPlatformFallback(force?: boolean): DeviceType {
 
 let backendGeneration = 0;
 let requestedHardwareGeneration: number | null = null;
+
+/** Whether the running server took a request to check the hardware. A failed or outdated read leaves this false. */
+export const hardwareCheckStarted = (): boolean => requestedHardwareGeneration === backendGeneration;
+
 let systemVerdictRead: { generation: number; promise: Promise<DeviceType> } | null = null;
 
 export function refreshDeviceTypeAfterSystemInfo(
@@ -158,10 +174,7 @@ function readAuthToken(): string | null {
     : localStorage.getItem("unsloth_auth_token");
 }
 
-export async function fetchDeviceType(options?: {
-  force?: boolean;
-  detectHardware?: boolean;
-}): Promise<DeviceType> {
+export async function fetchDeviceType(options?: HealthReadOptions): Promise<DeviceType> {
   const { fetched } = usePlatformStore.getState();
   if (fetched && !options?.force && !options?.detectHardware)
     return usePlatformStore.getState().deviceType;
@@ -218,8 +231,42 @@ export async function refreshToolCallsPaused(): Promise<void> {
   }
 }
 
+// The import still running can turn the verdict around, e.g. when Windows blocks PyTorch.
+function confirmTorchLater(): void {
+  if (!torchUnconfirmed || torchConfirmPending) return;
+  torchConfirmPending = true;
+  setTimeout(() => {
+    const read = torchUnconfirmed
+      ? fetchDeviceType({ detectHardware: true, confirmTorch: true })
+      : Promise.resolve();
+    const next = () => {
+      torchConfirmPending = false;
+      confirmTorchLater();
+    };
+    void read.then(next, next);
+  }, TORCH_CONFIRM_POLL_MS);
+}
+
+type HealthReadOptions = {
+  force?: boolean;
+  detectHardware?: boolean;
+  confirmTorch?: boolean;
+  loadTorch?: boolean;
+};
+
 async function readHealth(
-  options: { force?: boolean; detectHardware?: boolean } | undefined,
+  options: HealthReadOptions | undefined,
+  knownToken?: string | null,
+): Promise<DeviceType> {
+  try {
+    return await readHealthOnce(options, knownToken);
+  } finally {
+    confirmTorchLater();
+  }
+}
+
+async function readHealthOnce(
+  options: HealthReadOptions | undefined,
   knownToken?: string | null,
 ): Promise<DeviceType> {
   const generation = backendGeneration;
@@ -233,8 +280,11 @@ async function readHealth(
     let detectionDeferred = false;
     // Only an authed, explicit visit may probe cold hardware.
     const healthUrl = apiUrl(
-      options?.detectHardware && token ? "/api/health?detect_hardware=true" : "/api/health",
+      options?.detectHardware && token
+        ? `/api/health?detect_hardware=true${options.confirmTorch ? "&confirm_torch=true" : ""}${options.loadTorch ? "&load_torch=true" : ""}`
+        : "/api/health",
     );
+    let sent = ++lastReadSent;
     let res = await fetch(healthUrl, { headers });
     while (res.ok && Date.now() < deadline) {
       const peek = (await res.clone().json()) as {
@@ -250,6 +300,7 @@ async function readHealth(
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, HARDWARE_DETECT_POLL_MS));
+      sent = ++lastReadSent;
       res = await fetch(healthUrl, { headers });
     }
     if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
@@ -266,10 +317,13 @@ async function readHealth(
         cpu_training?: boolean;
         mlx_inference?: boolean;
         hardware_detecting?: boolean;
+        torch_unconfirmed?: boolean;
         cloudflare_url?: string | null;
         server_url?: string | null;
         secure?: boolean;
         tool_calls_paused?: boolean;
+        wav_dictation?: boolean;
+        light_install?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
@@ -278,6 +332,20 @@ async function readHealth(
         modelscope_pages?: unknown;
       };
       if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
+      const confirming = options?.detectHardware === true && options.confirmTorch === true;
+      // Answered after a newer read: its verdict may predate PyTorch's own.
+      if (sent < lastVerdictWritten) {
+        if (confirming) torchUnconfirmed = true;
+        return usePlatformStore.getState().deviceType;
+      }
+      const settled =
+        data.version !== undefined && !isProvisionalVerdict(data) && !isDetectionDeferred(data);
+      if (settled) lastVerdictWritten = sent;
+      if (confirming) {
+        if (data.torch_unconfirmed) torchUnconfirmed = true;
+        // Without `version` the token was refused: nothing to ask until the next visit.
+        else if (settled || data.version === undefined) torchUnconfirmed = false;
+      }
       if (
         data.version !== undefined &&
         !isDetectionDeferred(data) &&
@@ -356,10 +424,12 @@ async function readHealth(
         serverUrl: data.server_url ?? null,
         secure: data.secure ?? false,
         toolCallsPaused: data.tool_calls_paused === true,
+        wavDictation: data.wav_dictation === true,
         // A deferred reply stays unfetched so later reads can settle it.
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
         detectionDeferred: isDetectionDeferred(data),
+        lightInstall: data.light_install ?? (data.version === undefined ? previous.lightInstall : null),
         deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
       return deviceType;

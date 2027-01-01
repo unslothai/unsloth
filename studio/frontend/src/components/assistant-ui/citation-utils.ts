@@ -129,10 +129,12 @@ export function parseCitations(result: unknown): Citation[] {
 
 export function topCitationPerDocument(
   citations: readonly Citation[],
+  showPages = false,
 ): Citation[] {
   const byDoc = new Map<string, Citation>();
   for (const c of citations) {
-    const key = c.documentId ?? c.filename;
+    const document = c.documentId ?? c.filename;
+    const key = showPages ? JSON.stringify([document, c.page]) : document;
     const prev = byDoc.get(key);
     if (
       !prev ||

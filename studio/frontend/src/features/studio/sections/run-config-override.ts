@@ -6,6 +6,7 @@ import { parseBackendTrainingMethod } from "@/features/training";
 export interface RunConfigOverride {
   trainingMethod?: string;
   isDecision?: boolean;
+  isEmbedding?: boolean;
   epochs?: number;
   batchSize?: number;
   learningRate?: string;
@@ -33,6 +34,7 @@ export function mapRunConfigToOverride(
       config.rl_method,
     ),
     isDecision: config.is_decision === true,
+    isEmbedding: config.is_embedding === true,
     epochs: config.num_epochs as number | undefined,
     batchSize: config.batch_size as number | undefined,
     learningRate: config.learning_rate as string | undefined,

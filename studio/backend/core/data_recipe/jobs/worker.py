@@ -102,11 +102,13 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
 
     from utils.security.dataset_media import install as guard_dataset_media
     from utils.security.fsspec_reference import install as guard_fsspec_references
+    from utils.security.parquet_brotli import install as guard_brotli_parquet
     from core.data_recipe import token_meter
 
     install_public_egress_guard()
     guard_dataset_media()
     guard_fsspec_references()
+    guard_brotli_parquet()
     os.environ["PYTHONWARNINGS"] = "ignore"
 
     import warnings

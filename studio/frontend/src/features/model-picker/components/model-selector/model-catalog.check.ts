@@ -139,7 +139,7 @@ assert.equal(groupForRepoId("unsloth/Qwen-Image-2.1-GGUF", IMAGE_CATALOG)?.canon
   );
   assert.equal(
     curatedRowLabelFor("unsloth/Qwen-Image-2.1-Turbo-GGUF", IMAGE_CATALOG, "dense-quant", ["fp8"])?.name,
-    "Qwen-Image-2.1-Turbo-GGUF (Slow)",
+    "Qwen-Image 2.1 Turbo GGUF (Slow)",
   );
 }
 for (const [base, fp8Repo, name] of [
@@ -153,7 +153,7 @@ for (const [base, fp8Repo, name] of [
   assert.equal(curatedRowLabelFor(base, IMAGE_CATALOG, "dense-quant", ["int8", "fp8"])?.name, `${name} (Fast FP8)`);
   assert.equal(
     curatedRowLabelFor(`unsloth/${base.split("/")[1]}-GGUF`, IMAGE_CATALOG, "dense-quant", ["fp8"])?.name,
-    `${base.split("/")[1]}-GGUF (Slow)`,
+    `${name} GGUF (Slow)`,
   );
 }
 assert.deepEqual(
@@ -171,7 +171,7 @@ assert.deepEqual(
   assert.equal(groupForRepoId("unsloth/MiniMax-H3-Image-GGUF", IMAGE_CATALOG), group);
   assert.equal(
     curatedRowLabelFor("unsloth/MiniMax-H3-Image-GGUF", IMAGE_CATALOG, "dense-quant", ["int8", "fp8"])?.name,
-    "MiniMax-H3-Image-GGUF (Slow)",
+    "MiniMax-H3-Image GGUF (Slow)",
   );
   assert.equal(group.artifacts[0].prequantRepo, "unsloth/MiniMax-H3-Image-FP8");
   assert.deepEqual(group.artifacts[0].prequantSizeGb, { fp8: 18.88, int8: 18.88 });
@@ -193,7 +193,7 @@ assert.deepEqual(
     .map((o) => o.name);
   assert.deepEqual(names.slice(0, 3), [
     "MiniMax-H3-Image (Fast FP8)",
-    "MiniMax-H3-Image-GGUF (Slow)",
+    "MiniMax-H3-Image GGUF (Slow)",
     "FLUX.3 Image Klein (Fast FP8)",
   ]);
   const fits = (gpuGb: number, systemRamGb: number, denseQuantSchemes?: string[]) =>
@@ -215,7 +215,7 @@ for (const [base, fp8Repo, ggufRepo, name] of [
   assert.equal(curatedRowLabelFor(base, IMAGE_CATALOG, "dense-quant", ["int8", "fp8"])?.name, `${name} (Fast FP8)`);
   assert.equal(
     curatedRowLabelFor(ggufRepo, IMAGE_CATALOG, "dense-quant", ["fp8"])?.name,
-    `${ggufRepo.split("/")[1]} (Slow)`,
+    `${name} GGUF (Slow)`,
   );
 }
 // On a 24 GB card the FP8 row fits only with a dense quant; bf16 sizing drops it.
@@ -416,11 +416,11 @@ assert.deepEqual(curatedRowLabelFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG), {
   tags: ["BF16"],
 });
 assert.deepEqual(curatedRowLabelFor("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG), {
-  name: "MiniMax-H3-GGUF",
+  name: "MiniMax H3 GGUF",
   tags: [],
 });
 assert.deepEqual(curatedRowLabelFor("unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG), {
-  name: "Z-Image-Turbo-GGUF",
+  name: "Z-Image-Turbo GGUF",
   tags: [],
 });
 
@@ -430,11 +430,11 @@ assert.deepEqual(curatedRowLabelFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG, "acce
 });
 assert.deepEqual(
   curatedRowLabelFor("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG, "accelerated"),
-  { name: "MiniMax-H3-GGUF (Slow)", tags: [] },
+  { name: "MiniMax H3 GGUF (Slow)", tags: [] },
 );
 assert.deepEqual(
   curatedRowLabelFor("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG, "gguf-only"),
-  { name: "MiniMax-H3-GGUF", tags: [] },
+  { name: "MiniMax H3 GGUF", tags: [] },
 );
 assert.equal(
   curatedDisplayNameFor("MiniMaxAI/MiniMax-H3", VIDEO_CATALOG, "accelerated"),
@@ -442,7 +442,7 @@ assert.equal(
 );
 assert.equal(
   curatedDisplayNameFor("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG, "accelerated"),
-  "MiniMax-H3-GGUF (Slow)",
+  "MiniMax H3 GGUF (Slow)",
 );
 assert.deepEqual(
   curatedRowLabelFor("Lightricks/LTX-2", VIDEO_CATALOG, "accelerated"),
@@ -466,7 +466,7 @@ assert.deepEqual(
   { name: "Z-Image-Turbo", tags: ["bnb-4bit"] },
 );
 assert.deepEqual(curatedRowLabelFor("unsloth/Z-Image-Turbo-GGUF", IMAGE_CATALOG, "dense-quant"), {
-  name: "Z-Image-Turbo-GGUF (Slow)",
+  name: "Z-Image-Turbo GGUF (Slow)",
   tags: [],
 });
 for (const host of ["accelerated", "gguf-only", "unknown"] as const) {
@@ -622,7 +622,7 @@ for (const catalog of [IMAGE_CATALOG, VIDEO_CATALOG, AUDIO_CATALOG]) {
     for (const artifact of group.artifacts) {
       if (artifact.format !== "gguf") continue;
       const row = curatedRowLabelFor(artifact.repoId, catalog);
-      assert.ok(row?.name.endsWith("-GGUF"), `${artifact.repoId} row reads "${row?.name}"`);
+      assert.ok(row?.name.endsWith(group.scope === "audio" ? "-GGUF" : " GGUF"), `${artifact.repoId} row reads "${row?.name}"`);
       assert.deepEqual(
         row?.tags,
         LLAMA_CPP_TWINS.has(artifact.repoId) ? ["llama.cpp"] : [],
@@ -1434,7 +1434,7 @@ assert.deepEqual(
 );
 assert.equal(
   curatedRowLabelFor("unsloth/MiniMax-H3-GGUF", VIDEO_CATALOG, "dense-quant", ["fp8"])?.name,
-  "MiniMax-H3-GGUF (Slow)",
+  "MiniMax H3 GGUF (Slow)",
 );
 for (const schemes of [[], ["fp8"], ["int8"]]) {
   for (const catalog of [IMAGE_CATALOG, VIDEO_CATALOG]) {

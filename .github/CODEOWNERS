@@ -290,7 +290,6 @@
 /scripts/diffusion_quality.py @danielhanchen
 /scripts/video_quality.py @danielhanchen
 /scripts/image_speedmem_bench.py @danielhanchen
-/scripts/fbcache_flux_probe.py @danielhanchen
 /scripts/notebook_to_python.py @danielhanchen
 /scripts/notebook_validator.py @danielhanchen
 
@@ -328,7 +327,6 @@
 /.github/workflows/studio-inference-smoke.yml @danielhanchen
 /.github/workflows/studio-ui-smoke.yml @danielhanchen
 /.github/workflows/studio-frontend-ci.yml @danielhanchen
-/.github/workflows/studio-api-smoke.yml @danielhanchen
 /.github/scripts/virgin-windows-*.ps1 @danielhanchen
 /.github/scripts/assert-bundle-signed.ps1 @danielhanchen
 

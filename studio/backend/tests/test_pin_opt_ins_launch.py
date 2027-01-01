@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -106,10 +105,8 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("pin_oi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -117,12 +114,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())
@@ -413,7 +406,10 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
         assert _env(plans[key], KV_LEND) == ("8192" if keeps else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
         kept = [_env(plans[key], name) for name in KV_LEND_KEEPS]
-        assert kept == (["2", "1", "1", "8192"] if keeps else [None] * 4), key
+        want = ["2", "1", "1", "8192"] if keeps else [None] * 4
+        if key == "ink16":  # its larger start stays, the cache comes back
+            want = ["2", "1", "1", None]
+        assert kept == want, key
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:

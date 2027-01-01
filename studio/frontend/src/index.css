@@ -2420,6 +2420,22 @@ html[data-chat-font] .aui-root {
 			pointer-events: none;
 		}
 	}
+	/* The Library holds thousands of cards: inheriting the lock would restyle them all, so a cover blocks them. */
+	:where(.modal-lock-apart) {
+		pointer-events: auto;
+	}
+	.modal-lock-cover {
+		position: fixed;
+		inset: 0;
+		z-index: 39;
+		pointer-events: none;
+		/* Else a press that moves a little selects the whole rest of the page in Firefox. */
+		user-select: none;
+	}
+	[data-modal-lock-region] .modal-lock-cover,
+	.modal-lock-cover[data-modal-lock-region] {
+		pointer-events: auto;
+	}
 	/* Side pane sets pointer-events: auto, so this own-layer cover blocks wheel and touch under modals. */
 	[data-modal-lock-region] .chat-artifact-pop-surface .side-pane-lock-cover::after,
 	[data-modal-lock-region].chat-artifact-pop-surface .side-pane-lock-cover::after {
@@ -3470,7 +3486,7 @@ html[data-chat-font] .aui-root {
 		width: calc(100% + 0.375rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input:not(:placeholder-shown) {
+	:is(.unsloth-composer-input, .composer-text-fade):not(:placeholder-shown) {
 		mask-image:
 			linear-gradient(
 				to bottom,
@@ -3485,11 +3501,11 @@ html[data-chat-font] .aui-root {
 		mask-repeat: no-repeat;
 	}
 
-	.unsloth-composer-input[data-fade-top] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-top] {
 		--composer-fade-top: calc(1.5rem * var(--ui-space-scale, 1));
 	}
 
-	.unsloth-composer-input[data-fade-bottom] {
+	:is(.unsloth-composer-input, .composer-text-fade)[data-fade-bottom] {
 		--composer-fade-bottom: calc(1rem * var(--ui-space-scale, 1));
 	}
 
@@ -4744,7 +4760,7 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="code-block-body"] {
 		padding-bottom: calc(0.75rem * var(--ui-space-scale, 1)) !important;
-		max-height: var(--unsloth-code-block-max-height, min(30rem, 55vh));
+		max-height: var(--unsloth-code-block-max-height, min(36rem, 64vh));
 		overflow-y: auto;
 		padding-left: var(--spacing) !important;
 		margin-inline-end: calc(-0.75rem * var(--ui-space-scale, 1));
@@ -4784,6 +4800,41 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-code-block-actions] {
 		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
+	}
+
+	/* Clip, not auto: a scroll container breaks the sticky bar. */
+	@media screen {
+		.aui-thread-root [data-streamdown="code-block"] {
+			overflow: clip;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"] {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+			z-index: 1;
+			flex-shrink: 0;
+			margin-inline: calc(-1rem * var(--ui-space-scale, 1));
+			padding-inline: calc(1rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-streamdown="code-block-header"]::before {
+			content: "";
+			position: absolute;
+			inset: auto 0 100%;
+			height: calc(5rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] {
+			bottom: 0;
+			align-items: flex-start;
+		}
+
+		.aui-thread-root [data-code-block-actions="pinned"] > div {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+		}
 	}
 
 	/* The scrollbar overlaps the bottom padding, so a wide block is no taller. */
@@ -5000,6 +5051,16 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="mermaid-block"] button:not(.w-full) {
 		border-radius: 9999px;
+	}
+
+	/* Some WebKit versions give a width:auto SVG zero width in the fullscreen viewer. */
+	[data-streamdown="mermaid"] [role="img"] > svg[width="100%"] {
+		width: 100%;
+	}
+
+	/* A border moves the fullscreen diagram viewer's content below the desktop title bar, not its backdrop. */
+	body > [role="button"]:has(> [role="presentation"]) {
+		border-top: var(--studio-window-chrome-top, 0px) solid transparent;
 	}
 
 	.aui-md-table-actions > button:disabled {
@@ -6448,6 +6509,12 @@ body[data-edit-bar-open] [data-overlay-rail] {
 .sidebar-scroll-fade::-webkit-scrollbar-thumb {
 	border-inline: 2px solid transparent;
 	border-inline-end-width: 1px;
+	background-clip: padding-box;
+}
+
+/* Inset, not narrower: --classic-scrollbar-width measures the lane. */
+:root.client-windows [data-media-rail-root] :not(.image-prompt-box)::-webkit-scrollbar-thumb {
+	border: 1px solid transparent;
 	background-clip: padding-box;
 }
 
@@ -8024,6 +8091,9 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block"] {
   background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc((max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-pane-floor)) + 9%) * var(--glass-opacity, 1))), transparent);
+}
+html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block-header"] {
+  background: var(--glass-composer-fill);
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,
@@ -10149,3 +10219,13 @@ html.webkit-cpu-paint .holiday-glint { display: none; }
 @media (prefers-reduced-motion: reduce) {
 	:root [data-slot="sidebar-inner"]::before { animation: none; }
 }
+
+/* A late line moves the buttons; a click for Cancel must not land on Delete, even with reduced motion. */
+[data-slot="alert-dialog-content"] .late-line-shield::after {
+	content: "";
+	position: fixed;
+	inset: 0;
+	z-index: 1;
+	animation: late-line-shield 0.6s forwards !important;
+}
+@keyframes late-line-shield { to { visibility: hidden; } }

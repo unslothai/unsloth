@@ -4,8 +4,11 @@
 
 """Move studio/lemonade_prebuilt_pins.json to the latest stable Lemonade and FastFlowLM releases.
 
-A release whose Linux build needs a system library newer than LINUX_ABI_LIMITS is skipped for the
-newest one that does not, since a lemond that cannot start breaks the NPU for every Linux user on that distro.
+A release is taken once it has been public and unchanged for MIN_AGE_DAYS: GitHub's digest shows that a
+download is intact, not who built it, so a hacked release needs time to be noticed.
+
+One whose Linux build needs a system library newer than LINUX_ABI_LIMITS is skipped for the newest one
+that does not, since a lemond that cannot start breaks the NPU for every Linux user on that distro.
 
 Exit codes: 0 = current (or updated with --write); 1 = --check found a newer release; 2 = error.
 """
@@ -21,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -28,6 +32,8 @@ PINS_PATH = Path(__file__).resolve().parents[1] / "studio" / "lemonade_prebuilt_
 _API = "https://api.github.com"
 _TIMEOUT_S = 60
 _CHUNK = 1 << 20
+# As long as Dependabot waits for a patch release (.github/dependabot.yml).
+MIN_AGE_DAYS = 3
 # Newest symbol versions Ubuntu 24.04 ships.
 LINUX_ABI_LIMITS = {
     "GLIBC": (2, 39),
@@ -178,19 +184,38 @@ def newer_releases(releases: list[dict], pinned: str) -> list[dict]:
     return [release for _, release in sorted(newer, key = lambda item: item[0], reverse = True)]
 
 
+def unchanged_since(release: dict, names: set[str]) -> Optional[datetime]:
+    """An asset can be replaced long after its release was published."""
+    times = [release.get("published_at")]
+    times += [a.get("updated_at") for a in release.get("assets") or [] if a["name"] in names]
+    if not all(times):
+        return None
+    return max(datetime.fromisoformat(time.replace("Z", "+00:00")) for time in times)
+
+
 def update_pins(
     pins: dict,
     releases: Optional[Callable[[str], list[dict]]] = None,
     hasher: Optional[Callable[[str], tuple[str, int, Optional[Needs]]]] = None,
     only: Optional[str] = None,
+    min_age_days: float = MIN_AGE_DAYS,
+    waiting: Optional[list[str]] = None,
 ) -> tuple[dict, list[str]]:
     releases = releases or fetch_stable_releases
     hasher = hasher or hash_asset
     result = json.loads(json.dumps(pins))
     changes = []
+    cutoff = datetime.now(timezone.utc) - timedelta(days = min_age_days)
     for name in [only] if only else _SECTIONS:
         section = result[name]
         for release in newer_releases(releases(section["repo"]), section["version"]):
+            tag = str(release["tag_name"])
+            names = set(_SECTIONS[name][0](tag.removeprefix("v")).values())
+            since = unchanged_since(release, names)
+            if since is None or since > cutoff:
+                if waiting is not None:
+                    waiting.append(f"{name} {tag}")
+                continue
             try:
                 moved = updated_section(name, section, release, hasher)
             except AbiTooNew as exc:
@@ -207,17 +232,25 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("--pins", type = Path, default = PINS_PATH)
     parser.add_argument("--only", choices = sorted(_SECTIONS), help = "Move one section only.")
+    parser.add_argument("--min-age-days", type = float, default = MIN_AGE_DAYS)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action = "store_true", help = "Exit 1 if a newer release exists.")
     mode.add_argument("--write", action = "store_true", help = "Rewrite the pins file.")
     args = parser.parse_args(argv)
+    waiting: list[str] = []
     try:
         pins = json.loads(args.pins.read_text(encoding = "utf-8"))
-        new_pins, changes = update_pins(pins, only = args.only)
+        new_pins, changes = update_pins(
+            pins, only = args.only, min_age_days = args.min_age_days, waiting = waiting
+        )
     except Exception as exc:  # noqa: BLE001 -- one line for the CI log, exit 2
         print(f"error: {exc}", file = sys.stderr)
         return 2
-    for line in changes or ["Lemonade and FastFlowLM pins are current."]:
+    current = "Lemonade and FastFlowLM pins are current."
+    if waiting:
+        # publish-pin-update.sh looks for "waits".
+        current = f"Nothing to move yet, {', '.join(waiting)} waits until it is {args.min_age_days:g} days old."
+    for line in changes or [current]:
         print(line)
     if changes and args.write:
         args.pins.write_text(json.dumps(new_pins, indent = 2) + "\n", encoding = "utf-8")

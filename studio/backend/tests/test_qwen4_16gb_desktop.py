@@ -80,6 +80,13 @@ def test_q4_on_linux_keeps_the_whole_launch(plans, free):
     assert "--cpu-moe" in argv and "-ot" in argv
 
 
+def test_q4_on_a_faster_link_lends_without_experts_on_the_processor(plans):
+    env, argv = plans["linux", "5070 Ti", 16, "q4", 15360]
+    assert _settings(env) == ("1", "1", "288", "224") and env["LLAMA_KV_LEND"] == "8192"
+    assert "LLAMA_MOE_CPU_MISS" not in env
+    assert H.flag(argv, "--fit-target") == "736" and "--cpu-moe" in argv and "-ot" in argv
+
+
 @pytest.mark.parametrize(
     "model,free", [("q4", 15360), ("iq3", 15360), ("iq3", 15000), ("iq3", 14999), ("iq3", 14500)]
 )
@@ -88,23 +95,30 @@ def test_windows_keeps_its_prompt_settings(plans, model, free):
 
 
 @pytest.mark.parametrize(
-    "key",
+    "key,room",
     [
         # 8-bit K/V or another drafter: no longer the launch that was timed.
-        ("linux", "5060", 8, "q4", 14500),
-        ("linux", "5060", 8, "q4", 14421),
-        ("linux", "5060", 8, "iq3", 14421),
-        ("win", "5060", 8, "q4", 15000),
-        ("win", "5060", 8, "iq3", 14421),
-        # The whole launch was timed on PCIe 4 x8 only.
-        ("linux", "5070 Ti", 16, "q4", 15360),
-        ("linux", "5060x4", 4, "iq3", 15360),
-        ("linux", "4060 Ti", 8, "iq3", 14500),
+        (("linux", "5060", 8, "q4", 14500), True),
+        (("linux", "5060", 8, "q4", 14421), True),
+        (("linux", "5060", 8, "iq3", 14421), True),
+        (("win", "5060", 8, "q4", 15000), False),
+        (("win", "5060", 8, "iq3", 14421), False),
+        (("linux", "5060x4", 4, "iq3", 15360), False),
     ],
 )
-def test_other_launches_stay(plans, key):
-    env = plans[key][0]
-    assert not {*CHAIN, *ROOM, "LLAMA_KV_LEND"} & set(env)
+def test_other_launches_get_at_most_room_for_a_prompt(plans, key, room):
+    env, argv = plans[key]
+    assert _settings(env) == (None, None, *(("288", "224") if room else (None, None)))
+    assert "LLAMA_KV_LEND" not in env
+    assert (H.flag(argv, "--fit-target") == "608") is room
+
+
+def test_iq3_on_an_rtx_40_keeps_the_launch_of_more_free_memory(plans):
+    env, argv = plans["linux", "4060 Ti", 8, "iq3", 14500]
+    above, timed = plans["linux", "4060 Ti", 8, "iq3", 15360]
+    assert _settings(env) == _settings(above) == ("1", "1", "296", "384")
+    for flag in ("-c", "--ubatch-size", "--fit-target", "--spec-type", "--moe-cache-mib"):
+        assert H.flag(argv, flag) == H.flag(timed, flag), flag
 
 
 @pytest.mark.parametrize("free", [15360, 14500])

@@ -7,6 +7,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Element, jsxRuntime, open, react, zustandCreate } from "./component-view.ts";
+import { keepUnchanged } from "../../src/lib/keep-unchanged.ts";
+import * as lastPrompt from "../../src/lib/last-prompt.ts";
 import ts from "./typescript.mjs";
 
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -19,7 +21,9 @@ const song = (lyrics: string) => ({ id: "song", lyrics, description: "required",
 const sfx = { id: "sfx", duration: { min: 1, max: 120, default: 8 } };
 const ABOUT: Record<string, object> = {
   PocketTTS: { audio_family: "pocket_tts", audio_workflows: ["speak", "clone"], audio_options: voice(["alba", "anna"]) },
-  "Kokoro-82M": { audio_family: "kokoro_tts", audio_workflows: ["speak"], audio_options: voice(["af_heart", "ff_siwis"]) },
+  "Kokoro-82M": { audio_request_inputs: [], audio_family: "kokoro_tts", audio_workflows: ["speak"], audio_options: voice(["af_heart", "ff_siwis"]) },
+  "OmniVoice": { audio_family: "omnivoice", audio_workflows: ["speak", "clone"], audio_options: [], audio_reference_text: "required" },
+  "Supertonic-3": { audio_family: "supertonic", audio_workflows: ["speak"], audio_options: voice(["M1", "F1"]) },
   VoxCPM2: { audio_family: "voxcpm2", audio_workflows: ["speak", "clone"], audio_options: [] },
   "ACE-Step1.5": { audio_family: "ace_step", audio_workflows: ["music"], audio_music: { modes: [song("optional"), { id: "edit", actions: ["repaint", "extend", "cover"], max_ranges: 1, max_source_s: 600 }] } },
   "Stable-Audio-3-Small-Music": { audio_family: "stable_audio", audio_workflows: ["music"], audio_music: { modes: [song("unused"), { id: "edit", actions: ["inpaint", "restyle"], max_ranges: 8, max_source_s: 120 }] } },
@@ -52,25 +56,41 @@ const withPlain = (given: object) => {
 
 interface Load { id: string; finish: () => void; fail: (message: string) => void }
 
-export async function audioPage({ here = [], opened = null, ahead = false }: {
+const translated = new Map<string, string>();
+const compiled = (file: string): string => {
+  let code = translated.get(file);
+  if (code === undefined) {
+    code = ts.transpileModule(readFileSync(file, "utf8").replaceAll("import.meta.env", "({})"), {
+      fileName: file,
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
+    }).outputText;
+    translated.set(file, code);
+  }
+  return code;
+};
+
+export async function audioPage({ here = [], opened = null, ahead = false, address = {}, sides = {} }: {
   here?: string[];
   opened?: string | null;
   ahead?: boolean;
+  address?: Record<string, unknown>;
+  sides?: Record<string, string>;
 } = {}) {
   const world = {
     here: new Set(here),
     open: opened,
     loads: [] as Load[],
     download: null as null | { ids: string[]; finish: () => void; cancel: () => void },
-    made: [] as { model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
+    made: [] as { language?: string; model: string | null; text: string; options?: any; voice?: string | null; style?: string; tool: string }[],
     hold: false,
     release: () => {},
     lookup: null as Promise<void> | null,
     openStory: (_way: string) => {},
     notes: [] as string[],
+    actions: [] as { label: string; onClick: () => void }[],
     listening: { here: new Set<string>(), fetching: null as string | null, cancelled: null as string | null, error: null as string | null, open: null as string | null, opening: null as Promise<void> | null, reads: 0, broken: 0 },
     active: true,
-    address: {} as Record<string, unknown>,
+    address,
   };
   const kept = new Map<string, string>();
   const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
@@ -89,7 +109,10 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     if (world.hold) await new Promise<void>((done) => (world.release = done));
     world.made.push(made);
   };
-  const note = (text: unknown) => void world.notes.push(String(text));
+  const note = (text: unknown, options?: { action?: (typeof world.actions)[number] }) => {
+    world.notes.push(String(text));
+    if (options?.action) world.actions.push(options.action);
+  };
   const toast = Object.assign(note, { info: note, error: note, success: note, warning: note, loading: note, dismiss: () => {} });
   const chat = withPlain({
     useChatRuntimeStore: create(() => ({ beginModelLoading: () => 1, endModelLoading: () => {}, keepModelsLoaded: false, setCheckpoint: () => {} })),
@@ -188,7 +211,8 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     "@/features/library/store": withPlain({ useLibraryStore: create(() => ({ items: [], refresh: async () => {} })) }),
     "@/lib/gallery-flags": { subscribeGalleryChanged: () => () => {} },
     "@/lib/model-lifecycle-events": withPlain({ subscribeModelLifecycle: () => () => {}, subscribeModelDeleted: () => () => {} }),
-    "@/lib/last-prompt": { readLastPrompt: () => "", saveLastPrompt: () => {} },
+    "@/lib/keep-unchanged": { keepUnchanged },
+    "@/lib/last-prompt": lastPrompt,
     "@/lib/toast": { toast },
     "@/lib/model-error-message": { modelErrorParts: (summary: string) => ({ summary }) },
     "@/lib/evicted-toast": withPlain({ evictedSlotsFrom: () => [], evictedToastOptions: () => ({}) }),
@@ -207,8 +231,15 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
       fetchAudioCatalog: async () => ({ models: [] }),
       fetchConnectionVoices: async (_id: string, name: string) => ["alloy", ...(name === "tts-1" ? [] : ["verse"])].map((id) => ({ id, name: id })),
       audioSlotRoutingId: () => null,
-      generateAudio: async (text: string, { audio_options, audio_instructions }: any) => {
-        const made = { model: world.open, text, options: audio_options, style: audio_instructions, tool: "speak" };
+      transcribeAudioInput: async () => {
+        await new Promise((done) => setTimeout(done, 5));
+        return { text: "the words", language: null, model: "x" };
+      },
+      generateAudio: async (text: string, { audio_options, audio_instructions, audio_language }: any) => {
+        const made = {
+          model: world.open, text, options: audio_options, style: audio_instructions, tool: "speak",
+          ...(audio_language && { language: audio_language }),
+        };
         await make(made);
         return { clip_id: null, model: made.model, audio: { data: "" }, choices: [{}] };
       },
@@ -243,11 +274,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
     if (known) return known.exports;
     const module = { exports: {} };
     modules.set(file, module);
-    const { outputText } = ts.transpileModule(readFileSync(file, "utf8").replaceAll("import.meta.env", "({})"), {
-      fileName: file,
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: false },
-    });
-    new Function("require", "module", "exports", "setTimeout", "setInterval", "window", "document", outputText)(
+    new Function("require", "module", "exports", "setTimeout", "setInterval", "window", "document", compiled(file))(
       (name: string) => need(name, file), module, module.exports, quick, () => 0,
       { setTimeout: quick, setInterval: () => 0, clearInterval: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => {} },
       { getElementById: () => null, addEventListener: () => {}, removeEventListener: () => {}, hidden: false },
@@ -276,9 +303,11 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
   const audio = (path: string) => load(join(AUDIO, path));
   const simple = audio("stores/simple-mode.ts").useSimpleMode;
   const clones = audio("stores/audio-clone-store.ts").useAudioCloneStore;
+  const edits = audio("stores/audio-edit-store.ts").useAudioEditStore;
   const songs = audio("stores/audio-music-store.ts").useAudioMusicStore;
   const heard = audio("stores/audio-transcribe-store.ts").useAudioTranscribeStore;
 
+  simple.setState({ sides });
   const view = open(AudioPage, () => ({ active: world.active }));
   const settle = async () => {
     for (let i = 0; i < 3; i++) {
@@ -293,7 +322,7 @@ export async function audioPage({ here = [], opened = null, ahead = false }: {
   const selector = () => (one("ModelSelector") ?? box().frame.picker.props.children).props;
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
-    world, simple, clones, songs, heard, settle, story: audio("story/story-run.ts"), find: view.find,
+    world, simple, clones, edits, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },

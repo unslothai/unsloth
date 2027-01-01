@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  AUDIO_CPP_MODELS,
   AUDIO_CPP_REPO,
   audioCppModelFor,
 } from "../src/features/audio/audio-cpp-catalog.ts";
@@ -22,6 +23,9 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 registerBundlerResolver();
 const { servesTool, singsLyrics, speaksInCopiedVoices, toolForLoaded, toolsOf, toolsOfLoaded } =
   await import("../src/features/audio/model-tools.ts");
+const { ALL_AUDIO_TOOLS, INTENTS, SIMPLE_TOOLS, clipGroupOf, intentsFor, tabOf } = await import(
+  "../src/features/audio/simple/tools.ts"
+);
 
 const read = (path: string) => readSrc(`features/audio/${path}`);
 const host = read("audio-page.tsx");
@@ -122,6 +126,63 @@ test("the models that copy voices are the ones the catalogue says do", () => {
   assert.ok(speaks("KugelAudio-0-Open-GGUF"));
   assert.ok(!speaks("Kokoro-82M-GGUF"));
   assert.ok(!speaks("Chatterbox-GGUF"));
+});
+
+test("every tool a model can serve has a way in on the page", () => {
+  const shown = new Set<string>([
+    ...SIMPLE_TOOLS.map(({ id }) => id),
+    ...Object.values(INTENTS).flatMap((group) => group.map(({ id }) => id)),
+    ...ALL_AUDIO_TOOLS.map(({ id }) => id),
+  ]);
+  for (const { id } of AUDIO_CPP_MODELS) {
+    const tools = toolsOf({ id }) ?? [];
+    assert.deepEqual(tools.filter((tool) => !shown.has(tool)), [], id);
+  }
+});
+
+test("every pillar surfaces its sub-modes in the intent strip and scopes clips cleanly", () => {
+  assert.deepEqual(
+    intentsFor("speak")?.map(({ id }) => id),
+    ["speak", "story", "podcast", "clone"],
+  );
+  assert.deepEqual(
+    intentsFor("voices")?.map(({ id }) => id),
+    ["voices", "design"],
+  );
+  assert.deepEqual(
+    intentsFor("music")?.map(({ id }) => id),
+    ["music", "remix"],
+  );
+  assert.deepEqual(
+    intentsFor("separate")?.map(({ id }) => id),
+    ["clean", "separate"],
+  );
+  assert.equal(intentsFor("sounds"), null);
+  assert.equal(intentsFor("convert"), null);
+  assert.equal(intentsFor("edit"), null);
+  assert.equal(intentsFor("transcribe"), null);
+
+  assert.equal(tabOf("story"), "speak");
+  assert.equal(tabOf("podcast"), "speak");
+  assert.equal(tabOf("remix"), "music");
+  assert.equal(tabOf("sounds"), "sounds");
+  assert.equal(tabOf("convert"), "convert");
+  assert.equal(tabOf("edit"), "edit");
+  assert.equal(tabOf("clean"), "separate");
+  assert.equal(tabOf("separate"), "separate");
+
+  assert.equal(clipGroupOf("speak"), "speak");
+  assert.equal(clipGroupOf("clone"), "speak");
+  assert.equal(clipGroupOf("music"), "music");
+  assert.equal(clipGroupOf("sounds"), "sounds");
+  assert.equal(clipGroupOf("edit"), "edit");
+  assert.equal(clipGroupOf("convert"), "convert");
+  assert.equal(clipGroupOf("clean"), "separate");
+  assert.equal(clipGroupOf("separate"), "separate");
+
+  const base = { id: `${AUDIO_CPP_REPO}/Qwen3-TTS-12Hz-0.6B-Base-GGUF` };
+  assert.ok(!servesTool(base, "speak"));
+  assert.ok(servesTool(base, "clone"));
 });
 
 test("the last choice of a voice or a connection is the one that speaks", () => {

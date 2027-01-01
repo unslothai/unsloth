@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from utils.gguf_dims import drop_padded_dims
+from utils.paths.path_utils import left_unread_in_a_list
 
 ROLE_DIT = "dit"
 ROLE_TEXT_ENCODER = "text_encoder"
@@ -213,6 +214,14 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
     keys = s.keys()
     tops = _tops(keys)
 
+    if {"early_stream_modulations", "txt_mode_blocks"} <= tops:
+        distilled = bool(tops & {"ref_time_in", "target_timestep_embedder"})
+        return _dit(
+            "flux.3-klein" if distilled else "flux.3-klein-base",
+            f"a FLUX.3 Klein {'' if distilled else 'Base '}diffusion transformer",
+            "comfy" if "emb_in" in tops else "diffusers",
+        )
+
     if "single_stream_modulation" in tops and "double_stream_modulation_img" in tops:
         layout = "diffusers" if "x_embedder" in tops else "comfy"
         width = _dim(s, "img_in.weight") or _dim(s, "x_embedder.weight")
@@ -330,6 +339,10 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         pe = s.get("patch_embedding.weight") or []
         width = pe[0] if pe else None
         in_ch = pe[1] if len(pe) > 1 else None
+        bias = s.get("patch_embedding.bias") or []
+        if len(pe) == 4 and len(bias) == 1 and bias[0] and pe[0] % bias[0] == 0:
+            # sd.cpp's converter folds the five dimensions into ggml's four: [width * channels, t, h, w].
+            width, in_ch = bias[0], pe[0] // bias[0]
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
         if in_ch == 48 and width == 3072:
@@ -538,6 +551,27 @@ _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
 
 
+ONLINE_ONLY = "a file kept only online"
+# The group names are ROLE_* values.
+_NAMED_ROLE = re.compile(
+    r"(?P<lora>lora|lokr|lycoris)|(?P<controlnet>controlnet)|(?<![a-z])(?P<vae>vae)"
+)
+
+
+def _role_by_name(path: str, size: int) -> str:
+    """For a file that is not read: its name or folder; one of 4 GiB or more is a merged model."""
+    name = "/".join(Path(path).parts[-2:]).lower()
+    found = name.endswith(".safetensors") and size < 1 << 32 and _NAMED_ROLE.search(name)
+    return found.lastgroup if found else ROLE_UNKNOWN
+
+
+def is_unnamed_online_only(path: str, info: CheckpointInfo) -> bool:
+    """1 GiB or more: a smaller file is rarely a whole model."""
+    return (
+        info.what == ONLINE_ONLY and info.role == ROLE_UNKNOWN and os.path.getsize(path) >= 1 << 30
+    )
+
+
 def inspect_checkpoint(path: str) -> CheckpointInfo:
     """Header-only classification of a local ``.safetensors`` / ``.gguf``; never raises."""
     try:
@@ -549,6 +583,8 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
         hit = _CACHE.get(key)
     if hit is not None:
         return hit
+    if left_unread_in_a_list(path):
+        return CheckpointInfo(_role_by_name(path, st.st_size), what = ONLINE_ONLY)
     reader: Optional[Callable] = None
     low = str(path).lower()
     if low.endswith(".gguf"):
@@ -593,13 +629,14 @@ def whole_pipeline_gguf_family(path: Optional[str]) -> Optional[str]:
 
 
 def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
+    from utils.paths.path_utils import names_own_place
     try:
         if not repo_id:
             return None
         root = Path(str(repo_id)).expanduser()
         if filename:
             name = str(filename)
-            if os.path.isabs(name) or ".." in Path(name).parts:
+            if names_own_place(name) or ".." in Path(name).parts:
                 return None
             candidate = root / name
             return str(candidate) if root.is_dir() and candidate.is_file() else None
@@ -670,10 +707,12 @@ def resolve_family_with_content(
 
 def assert_local_pick_is_dit(repo_id: Optional[str], filename: Optional[str], page: str) -> None:
     """ValueError when a LOCAL pick is not this page's diffusion model. Header-only, before any load."""
+    from .damaged_files import damaged_file_reason
+
     path = local_pick_file(repo_id, filename)
     if not path:
         return
-    message = refusal_for(path, page)
+    message = refusal_for(path, page) or damaged_file_reason(path)
     if message:
         raise ValueError(message)
 

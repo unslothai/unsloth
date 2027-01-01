@@ -7,6 +7,7 @@ import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, 
 
 import { FLOATING, type ViewerEditor } from "@/components/media-viewer";
 import { useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 import { type Box, ERASE_COLOR, type Pin, type Point, type Stroke, cropBox, grownBox, hasShape, isLoop, shapeRatio } from "./edit-geometry";
 import { useEditJob } from "./edit-job";
@@ -167,7 +168,7 @@ function PinNote({ pin }: { pin: Pin }) {
           set({ pins: pins().map((other) => (other.id === pin.id ? { ...other, text: event.target.value } : other)) })
         }
         onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+          if (event.key !== "Enter" || event.shiftKey || isImeKey(event.nativeEvent)) return;
           event.preventDefault();
           if (pin.text.trim()) set({ openPin: null });
           else remove();

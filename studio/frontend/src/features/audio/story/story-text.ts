@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import { type Block, blocksOf } from "./story-blocks.ts";
+import { type Block, blocksOf, relabel } from "./story-blocks.ts";
 import {
   DETERMINERS,
   HE,
@@ -37,6 +37,7 @@ export interface StoryParagraph {
   kind: "text" | "heading" | "break";
   spans: StorySpan[];
   runsOn?: true;
+  cue?: { line: number; label: string; name: string };
 }
 export interface StoryChapter {
   title: string | null;
@@ -755,6 +756,7 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
   const lines = new Map<string, number>();
   let at = 0;
+  let recast = false;
   const built = chapters.map(
     (chapter, c): StoryChapter => ({
       title: chapter.title,
@@ -765,8 +767,23 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           if (speaker && LETTER.test(piece.text)) lines.set(speaker, (lines.get(speaker) ?? 0) + 1);
           return { id: `${id}:${i}`, text: piece.text, speaker, said: piece.said, key: piece.key ?? "" };
         });
+        if (block.name) {
+          const { label = "", name } = block;
+          const line = spans.find((span) => span.said);
+          const chosen = Boolean(line && chosenFor(line.key));
+          // Without a label, a line after a stage direction would be read as the corrected speaker before it.
+          if (line?.speaker && (chosen || (recast && !label))) {
+            const cue = relabel(label, name, people.get(line.speaker)?.name ?? "Narrator");
+            if (label) spans[0].text = cue + spans[0].text.slice(label.length);
+            else spans.unshift({ id: `${id}:cue`, text: cue, speaker: null, said: false, key: "" });
+          }
+          recast = chosen;
+        }
         at += 1;
-        return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
+        const cue = block.line !== undefined && block.name && block.label !== undefined
+          ? { line: block.line, label: block.label, name: block.name }
+          : undefined;
+        return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }), ...(cue && { cue }) };
       }),
     }),
   );
@@ -777,16 +794,71 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
   return { title, chapters: built, cast, script };
 }
 
+export function changePodcastSpeaker(
+  text: string,
+  story: Story,
+  key: string,
+  name: string,
+  choices: StoryChoices,
+  added: readonly string[],
+): { text: string; choices: StoryChoices; added: string[] } | null {
+  const paragraphs = story.chapters.flatMap((chapter) => chapter.paragraphs);
+  const at = paragraphs.findIndex(({ spans }) => spans.some((span) => span.said && span.key === key));
+  const cue = paragraphs[at]?.cue;
+  if (!cue) return null;
+  const lines = text.split(/(\r\n?|\n)/);
+  const writeCue = ({ line, label, name: from }: NonNullable<StoryParagraph["cue"]>, to: string) => {
+    const row = line * 2;
+    const original = lines[row];
+    const body = original?.trimStart();
+    if (!body?.startsWith(label.trimEnd())) return false;
+    const formatted = relabel(label, from, to);
+    const space = !label || (/\p{Lo}:$/u.test(label) && !/\p{Lo}:$/u.test(formatted.trimEnd()));
+    const indent = original.slice(0, original.length - body.length);
+    lines[row] = indent + (space ? formatted : formatted.trimEnd()) + body.slice(label.trimEnd().length);
+    return true;
+  };
+  if (!writeCue(cue, name)) return null;
+  let i = at + 1;
+  while (paragraphs[i]?.runsOn && !paragraphs[i].cue) i++;
+  const following = paragraphs[i]?.cue;
+  if (following?.label === "" && cue.name !== name && !writeCue(following, following.name)) return null;
+  const changed = lines.join("");
+  const remaining = { ...choices };
+  delete remaining[key];
+  // A speaker left with just one cue may no longer be recognized.
+  const known = new Set(added);
+  for (const paragraph of paragraphs) if (paragraph.cue) known.add(paragraph.cue.name);
+  const names = [...known.add(name)];
+  const spoken = (story: Story) => story.chapters.flatMap(({ paragraphs }) =>
+    paragraphs.flatMap(({ spans }) => spans.filter((span) => span.speaker !== null)),
+  );
+  const wanted = spoken(readStory(text, { ...choices, [key]: name }, added));
+  const actual = spoken(readStory(changed, remaining, names));
+  if (actual.length !== wanted.length || actual.some((span, i) =>
+    span.speaker !== wanted[i].speaker || span.text.trim() !== wanted[i].text.trim()
+  )) return null;
+  return { text: changed, choices: remaining, added: names };
+}
+
 const LONG = 900;
 
-export function looksLikeStory(text: string): boolean {
-  if (text.trim().length > LONG) return true;
-  if (!/[“”«»„"「:‘'—–]/.test(text)) return false;
-  const { cast, chapters, script } = readStory(text);
+export function storyWayFor(text: string): "podcast" | "story" | null {
+  const isLong = text.trim().length > LONG;
+  if (!/[“”«»„"「:‘'—–]/.test(text)) return isLong ? "story" : null;
+  // A whole book would be read again on every key.
+  const cut = text.length > 8000 ? text.lastIndexOf("\n", 8000) : -1;
+  const { cast, chapters, script } = readStory(text.slice(0, cut > 0 ? cut : 8000));
+  if (script && cast.length >= 2) return "podcast";
+  if (isLong) return "story";
   const people = cast.filter(({ id }) => id !== NARRATOR);
-  if (people.length >= 2 || (script && cast.length >= 2)) return true;
+  if (people.length >= 2) return "story";
   const named = people.some(({ name }) => name !== SOMEONE);
-  return (
-    named && cast.length >= 2 && chapters.some(({ paragraphs }) => paragraphs.some(({ spans }) => spans.some(({ said }) => said)))
-  );
+  return named &&
+    cast.length >= 2 &&
+    chapters.some(({ paragraphs }) =>
+      paragraphs.some(({ spans }) => spans.some(({ said }) => said)),
+    )
+    ? "story"
+    : null;
 }

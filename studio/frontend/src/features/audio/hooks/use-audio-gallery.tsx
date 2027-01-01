@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { subscribeGalleryChanged } from "@/lib/gallery-flags";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import { toast } from "@/lib/toast";
 import {
   type AudioGalleryClip,
@@ -18,6 +19,7 @@ import { clipWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
 
 const OLDER_PAGE = 200;
+const ONE_RETURN_MS = 500;
 
 export async function olderClips(
   before: AudioGalleryCursor | null,
@@ -61,10 +63,10 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
       if (!live()) return audio;
       const show = (older: readonly AudioGalleryClip[]) => {
         const newest = new Set(audio.map(({ id }) => id));
-        galleryCache.clips = [
-          ...audio,
-          ...older.filter(({ id }) => !newest.has(id)),
-        ];
+        galleryCache.clips = keepUnchanged(
+          [...audio, ...older.filter(({ id }) => !newest.has(id))],
+          galleryCache.clips,
+        );
         setClips(galleryCache.clips);
       };
       show(page.has_more ? galleryCache.clips : []);
@@ -86,8 +88,11 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
 
   useEffect(() => {
     if (!active) return;
+    let last = Number.NEGATIVE_INFINITY;
     const refreshWhenVisible = () => {
-      if (!document.hidden) void refreshGallery();
+      if (document.hidden || performance.now() - last < ONE_RETURN_MS) return;
+      last = performance.now();
+      void refreshGallery();
     };
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);

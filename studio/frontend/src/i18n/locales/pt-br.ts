@@ -169,7 +169,7 @@ export const ptBR = {
     sizeUnknown: "Não foi possível verificar o download. Verifique sua conexão e abra isto de novo.",
     downloaded: "Já baixado",
     fits: "Cabe neste computador",
-    fitsWithMemory: "Funciona aqui, usando também a memória do sistema",
+    fitsWithMemory: "Cabe, mas é um pouco mais lento",
     download: "Baixar",
     load: "Carregar",
     downloading: "Baixando {model}",
@@ -228,6 +228,7 @@ export const ptBR = {
     noResult: "O modelo não retornou uma imagem. Tente de novo.",
     loadFailed: "Não foi possível carregar {model}. Abra-o uma vez na página Imagens e tente de novo.",
     cannotEdit: "{model} só pode criar imagens novas. Escolha outro modelo para editar esta.",
+    pickGone: "{model} não está disponível no momento. Escolha outro modelo para esta edição.",
     notExtended: "Não foi possível estender a imagem",
     notExtendedHint: "O modelo deixou as novas bordas vazias. Nada foi alterado.",
     notExtendedPaid: "O modelo deixou as novas bordas vazias. O provedor cobra este pedido mesmo assim. A imagem aparecerá na sua galeria em alguns minutos, marcada como “{mark}”.",
@@ -826,6 +827,7 @@ export const ptBR = {
     ask: "{tool} quer se conectar a {host}.",
     upload: "{tool} enviou {size} para {host} e quer enviar mais.",
     page: "O modelo quer abrir {host}.",
+    pickSites: "Permitir para esta mensagem:",
     allow: "Permitir neste chat",
     always: "Permitir sempre",
     deny: "Negar",
@@ -1143,6 +1145,17 @@ export const ptBR = {
     title: "O modelo está mais lento",
     description:
       "Outro programa está usando a memória da placa de vídeo. Feche-o para recuperar a velocidade total.",
+    ownDescription:
+      "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
+    reloadDescription:
+      "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
+    pictureTitle: "As imagens estão lentas agora",
+    pictureDescription:
+      "Outro programa está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Feche-o e a próxima imagem voltará a ser rápida.",
+    pictureOwnDescription:
+      "Outro modelo do Unsloth está usando a memória da placa de vídeo, e faltam {mib} MiB para ler imagens nela. Descarregue-o e a próxima imagem voltará a ser rápida.",
+    pictureNoRoomDescription:
+      "A parte deste modelo que lê imagens não cabe na placa de vídeo ao lado do modelo: faltam {mib} MiB. O processador lê as imagens.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1402,6 +1415,8 @@ export const ptBR = {
       translate: "Traduzir",
       characters: "Personagens",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalhes de uso",
       assistants: "Assistentes",
       imagesDescription: "Gerar imagens",
       videoDescription: "Gerar vídeos",
@@ -2323,6 +2338,10 @@ export const ptBR = {
           label: "Pesquisar chats",
           description: "Abrir a busca de chats",
         },
+        openAudioTools: {
+          label: "Ferramentas de áudio",
+          description: "Abrir a lista de todas as ferramentas de áudio",
+        },
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar os servidores MCP deste chat",
@@ -2789,9 +2808,16 @@ export const ptBR = {
           "Limites menores usam menos memória. Gravações que ultrapassam o limite precisam de um limite maior ou do modo Auto. Aplica-se ao Qwen3-ASR em Voz e Transcrever.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU quando disponível",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM da CPU",
         sttDeviceAutoDescription:
-          "Usar a GPU quando houver uma e, caso contrário, a CPU.",
+          "Usar a GPU quando houver espaço ao lado do modelo de chat e, caso contrário, a CPU.",
+        sttDeviceGpuDescription:
+          "Sempre usar a GPU. Se o modelo de chat já a ocupa por completo, o chat fica muito mais lento.",
+        sttDeviceBesideChat:
+          "Por enquanto roda na CPU, porque o modelo de chat ocupa a memória da GPU. Escolha GPU para mudar isso.",
+        sttDeviceSlowOnCpu:
+          "Este modelo é lento em uma CPU e pode levar várias vezes a duração da gravação. Um menor é muito mais rápido.",
         sttDeviceCpuDescription:
           "Manter o modelo na RAM do sistema. A transcrição fica mais lenta, mas não usa memória da GPU.",
         sttModelSearchPlaceholder: "Buscar modelo",
@@ -3019,6 +3045,7 @@ export const ptBR = {
         datasetsDescription: "Preparar o Datasets e suas dependências para prévias e processamento.",
         mediaLabel: "Modelos de imagem e vídeo",
         mediaDescription: "Preparar o Diffusers e as dependências compartilhadas dos modelos.",
+        mediaAutomatic: "Ativado automaticamente porque um modelo de imagem ou vídeo foi carregado nos últimos 14 dias.",
         advanced: "Avançado",
         quantizationLabel: "Verificações prévias de quantização de imagem",
         quantizationDescription: "Verificar a compatibilidade antes de carregar um modelo de imagem quantizado pela primeira vez. Pode aumentar brevemente o uso de RAM.",
@@ -3064,7 +3091,7 @@ export const ptBR = {
           "Carrega, antes de responder, um modelo baixado indicado em uma requisição da API. Desativado por padrão.",
         idleUnload: "Descarregamento automático por inatividade",
         idleUnloadDescription:
-          "Libera a VRAM após esta quantidade de segundos de inatividade. 0 mantém o modelo carregado; o mínimo é 60.",
+          "Libera a VRAM após esta quantidade de segundos de inatividade. A próxima mensagem carrega o modelo de novo. 0 mantém o modelo carregado; o mínimo é 60.",
         idleSecondsAriaLabel:
           "Segundos até o descarregamento automático por inatividade",
         mediaEnable: "Trocar de modelo de imagem e vídeo por requisição",
@@ -3078,8 +3105,6 @@ export const ptBR = {
           "Segundos até o descarregamento automático por inatividade de imagem e vídeo",
         mediaIdlePaused:
           "Pausado enquanto “Manter o modelo na memória da GPU” estiver ativado.",
-        idleNeedsEnable: "Primeiro, ative Trocar de modelo por requisição.",
-        idleActiveViaEnv: "Ativo por meio de UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Falha ao carregar as configurações de troca automática de modelo.",
         saveError: "Falha ao salvar as configurações de troca automática de modelo.",
         idleError: "Insira 0 para manter o modelo carregado, ou pelo menos 60 segundos.",
@@ -3089,7 +3114,7 @@ export const ptBR = {
           "Busca um GGUF indicado em uma requisição da API que ainda não foi baixado. Com isso, qualquer pessoa com uma chave de API pode consumir disco e largura de banda.",
         keepKv: "Manter o contexto do chat entre descarregamentos",
         keepKvDescription:
-          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 10 GB em disco.",
+          "Salva o cache KV antes de um descarregamento por inatividade, ou antes que um modelo de imagem ou vídeo ocupe a GPU, para que chats retomados não releiam o histórico. Até 32 GB em disco.",
         keepKvKeywords: "kv cache contexto troca retomar imagem video",
         apiOnly: "Descarregar apenas modelos carregados pela API",
         apiOnlyDescription:
@@ -3400,15 +3425,20 @@ export const ptBR = {
         descriptionCpu:
           "Instalação leve (GGUF). Nenhuma GPU compatível foi encontrada, então a instalação completa adiciona treinamento na CPU.",
         action: "Atualizar para a instalação completa",
-        confirmTitle: "Atualizar para a instalação completa?",
+        enableFast: "Ativar geração rápida",
+        confirmTitle: "É preciso instalar o PyTorch",
         confirmDescription:
-          "Esta instalação leve executa modelos GGUF. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
-        confirmDescriptionMlx:
-          "Esta instalação leve executa modelos GGUF/MLX. A instalação completa adiciona o PyTorch para a GPU desta máquina, o que habilita treinamento, exportação, vídeo, modelos safetensors e mais recursos de geração de imagens. Ela baixa vários gigabytes (pelo menos 5 GB de espaço em disco) e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco.",
         confirmDescriptionCpu:
-          "Esta instalação leve executa modelos GGUF. Nenhuma GPU compatível foi encontrada nesta máquina, então a instalação completa adiciona o PyTorch para a CPU, o que habilita o treinamento na CPU. Treinar na CPU é muito mais lento do que na GPU. Ela precisa de pelo menos 5 GB de espaço em disco e reinicia o servidor. As conversas, os modelos e as configurações são mantidos. Isso pode levar alguns minutos.",
+          "O treinamento na CPU deste computador precisa do PyTorch, que ocupa 5 GB de espaço em disco. É muito mais lento do que em uma placa de vídeo.",
         runCommand: "Feche o Unsloth e execute isto no computador em que ele está instalado:",
-        confirmAction: "Atualizar",
+        modelTitle: "Este modelo precisa do PyTorch",
+        modelDescription:
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco. A versão GGUF funciona sem ele.",
+        modelDescriptionNoGguf:
+          "Geração de vídeo e imagens 4x mais rápida, treinamento e exportação precisam do PyTorch, que ocupa 5 GB de espaço em disco. Este modelo não tem versão GGUF.",
+        useGguf: "Usar GGUF",
+        install: "Instalar",
         keywords:
           "full install upgrade tipo de instalação instalação completa atualizar somente chat chat only gguf add training treinamento treinar train fine-tune pytorch torch exportação vídeo geração de imagens safetensors",
       },
@@ -3864,6 +3894,15 @@ export const ptBR = {
       monitorWindowOff: "Desativado",
       monitorRefresh: "Taxa de atualização",
       monitorRefreshDescription: "Taxas mais lentas usam menos CPU e rede em uma conexão remota.",
+      monitorHistoryShort: "Registrar histórico",
+      monitorHistory: "Registrar histórico em segundo plano",
+      monitorHistoryDescription: "Faz uma leitura a cada {seconds} segundos enquanto o Unsloth está em execução, mesmo sem nenhum monitor aberto, e a mantém por {days} dias. Usa um pouco de CPU e pode manter ativas as GPUs de alguns notebooks.",
+      monitorHistorySaved: "Histórico salvo",
+      monitorHistorySavedDescription: "{size} desde {date}",
+      monitorHistoryClear: "Limpar",
+      monitorHistoryClearTitle: "Limpar o histórico salvo?",
+      monitorHistoryClearDescription: "Todas as leituras registradas serão excluídas. Isso não pode ser desfeito.",
+      monitorHistoryError: "Não foi possível atualizar o histórico do monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar janela flutuante",
       showFloatingWindowDescription: "Mantém o uso de CPU, RAM e GPU visível sobre o Unsloth.",
@@ -3927,6 +3966,8 @@ export const ptBR = {
         title: "Dispositivos de GPU",
         memory: "Memória da GPU",
         sharedWithSystemRam: "Compartilhada com a RAM do sistema",
+        noGgufKernels:
+          "Os modelos GGUF não usam esta placa: o mecanismo llama.cpp instalado não tem código para ela.",
         estimatedAvailable: "Disponibilidade estimada: {value}",
         alsoSystemRam: "Também pode usar até {value} da RAM do sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -4029,7 +4070,7 @@ export const ptBR = {
         title: "Carregamento do modelo",
         keepResident: "Manter o modelo na memória da GPU",
         keepResidentDescription: "Permanece na VRAM entre os prompts.",
-        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt.",
+        keepResidentHint: "Não devolve os pesos à RAM do sistema enquanto o modelo continuar carregado. Desativa a descarga automática por inatividade e, quando os pesos de fato ficam na RAM do host (memória unificada ou offload parcial para a GPU), também passa --mlock, para que o sistema operacional não os pagine e os reenvie no próximo prompt. Mesmo assim, o Windows pode mover o modelo para a RAM quando o PC entra em suspensão.",
         noRamReserve: "Não reservar RAM do sistema para o modelo",
         noRamReserveDescription: "Reduz a RAM ocupada pelos pesos do modelo.",
         noRamReserveHint: "Ignora o carregamento mapeado em memória nas versões compatíveis do Windows quando o modelo está totalmente descarregado na GPU, para que suas páginas não fiquem residentes. Caso contrário, mantém o carregamento mapeado em memória. Buffers de CPU necessários ainda podem usar RAM. Remove --no-mmap e --mlock.",
@@ -5920,6 +5961,7 @@ export const ptBR = {
         "Probabilidade de dropout para as camadas LoRA para reduzir o overfitting.",
       visionLayers: "Camadas de visão",
       languageLayers: "Camadas de linguagem",
+      audioLayers: "Camadas de áudio",
       attentionModules: "Módulos de atenção",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos de Destino",
@@ -6097,6 +6139,10 @@ export const ptBR = {
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        audioLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de linguagem ou de áudio e os módulos de atenção ou MLP.",
+        imageLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de visão ou de linguagem e os módulos de atenção ou MLP.",
         cptLoraTargetRequired:
           "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:
@@ -6773,6 +6819,7 @@ export const ptBR = {
       descriptionPlaceholder: "{{char}} é um faroleiro aposentado que...",
       greetings: "Saudações",
       greetingsHint: "Como um novo chat começa.",
+      greetingsOpenWith: "Novos chats começam com “{greeting}”. As setas abaixo alternam para as outras.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Adicionar saudação",
@@ -7375,6 +7422,7 @@ export const ptBR = {
     selectItem: "Selecionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Juntar clipes",
       move: "Mover",
       selectAll: "Selecionar tudo",
       countOfTotal: "{count} de {total} selecionadas",
@@ -7386,6 +7434,7 @@ export const ptBR = {
       chatWithModel: "Conversar com este modelo",
       editImage: "Editar imagem",
       makeVideo: "Criar um vídeo",
+      joinBefore: "Juntar com o clipe anterior",
       addToFavorites: "Adicionar aos Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Remover dos Favoritos",
@@ -7591,6 +7640,7 @@ export const ptBR = {
       chatFilesWaiting: "{count} serão anexados assim que um modelo capaz de lê-los for carregado.",
       openFilesFailed: "Não foi possível abrir os arquivos",
       editImageFailed: "Não foi possível abrir a imagem para edição",
+      notChatModel: "{name} não é um modelo de chat",
       speechModel: "{name} é um modelo de fala",
       speechModelDescription: "Escolha-o no menu de modelos da página Áudio.",
       noMediaLink: "O servidor não retornou nenhum link para reproduzir este arquivo.",
@@ -7896,6 +7946,11 @@ export const ptBR = {
     notOnModelScopeBody: "{model} não está disponível no ModelScope, então as verificações de segurança não puderam ser executadas e ele não pode ser carregado de lá. Mude a fonte de modelos para Hugging Face em Configurações para usá-lo.",
     checksFailedTitle: "Não foi possível executar as verificações de segurança",
     checksFailedBody: "Não foi possível ler {model} de {source}, então as verificações de segurança não puderam ser concluídas e ele não pode ser carregado. Verifique sua conexão e seu token e tente novamente. {note}",
+    ggufTitle: "Este arquivo de modelo foi sinalizado",
+    ggufBlockedTitle: "Arquivo de modelo bloqueado",
+    ggufBody: "{model} contém algo que um arquivo de modelo normal não tem. {note}",
+    ggufBlockedNote: "Ele pode fazer o modelo dar comandos que baixam ou iniciam programas nocivos, por isso não pode ser carregado. Para usar este modelo, defina seu próprio modelo de chat.",
+    loadAnyway: "Carregar mesmo assim",
     enableAndContinue: "Ativar e continuar",
   },
   tour: {
@@ -8390,6 +8445,8 @@ export const ptBR = {
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
       queuePausedDescription: "Não foi possível enviar a próxima mensagem. Retome a fila para tentar novamente.",
+      messageNotSent: "Mensagem não enviada",
+      documentFailedDescription: "Não foi possível processar {name}. Você ainda pode enviar a mensagem sem esse arquivo.",
       messageNotQueued: "A mensagem não foi colocada na fila",
       messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
@@ -8560,7 +8617,7 @@ export const ptBR = {
       mtpPartialOffload:
         "Com o MTP ativado, parte deste modelo teria que rodar na CPU, onde o estado extra do MTP custa mais do que o rascunho recupera, então o Automático o desativou neste carregamento. Libere espaço na GPU para todas as camadas para tê-lo de volta ou escolha MTP em Configurações para forçá-lo.",
       drafterNoVram:
-        "Este modelo cabe na VRAM, mas o drafter {drafter} dele não, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
+        "A VRAM não tem espaço para o drafter {drafter} junto com este modelo e o contexto dele, então o Automático manteve sua janela de contexto e desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo, com um contexto menor.",
       drafterMoeSpill:
         "Parte dos especialistas deste modelo já roda a partir da RAM do sistema, e a VRAM do drafter {drafter} moveria ainda mais deles para lá, o que deixaria a decodificação mais lenta do que sem ele. O Automático desativou {drafter} neste carregamento. Escolha {drafter} em Configurações para forçá-lo.",
       runtimeError:
@@ -9621,7 +9678,7 @@ export const ptBR = {
     },
     announcement: {
       title: "Conheça o novo painel lateral",
-      createTitle: "Imagens, áudio e vídeo, reinventados",
+      createTitle: "Conheça o Unsloth Creative Studio",
       learnMore: "Saiba mais",
       description: "Navegue na web, abra arquivos e acompanhe cada etapa, bem ao lado do chat.",
       editsTitle: "Revise, faça commit e push",
@@ -9658,6 +9715,13 @@ export const ptBR = {
       updating: "Atualizando…",
     },
     deleteImpact: {
+      localCounting: "Verificando quais arquivos pertencem a este modelo…",
+      localFiles: "Arquivos que serão excluídos: {count} ({size})",
+      localKept: "Não faz parte deste modelo e fica na pasta: {names}",
+      foreign: "Esta pasta também contém arquivos que não são do Unsloth: {names}. Eles também serão excluídos.",
+      foreignMore: "{names} e mais {count}",
+      foreignFolder: "{name} (pasta, {count} arquivos)",
+      foreignFolderOne: "{name} (pasta, 1 arquivo)",
       namesPair: "{first} e {second}",
       namesMore: "{first}, {second} e mais {count}",
       blocked: "Estes são recursos compartilhados de que {models} ainda precisa, então ainda não podem ser removidos. Exclua esses modelos primeiro.",
@@ -9666,8 +9730,11 @@ export const ptBR = {
       deleteAll: "Excluir todos os {count}",
       folder: "Pasta: {path}",
       reclaimed: "Libera {size} de espaço em disco.",
+      ownParts: "Isso inclui os arquivos deste modelo em {assets} ({size}).",
       retained: "{size} de recursos compartilhados continuam no disco: {assets} ainda é necessário para {models}.",
       freeable: "Isso também deixa {size} de recursos compartilhados ({assets}) de que nada mais precisa. Remova-os com Liberar espaço na aba No dispositivo.",
+      unread: "O Unsloth não consegue ler {path} agora. Um modelo que esteja lá pode precisar destes arquivos.",
+      ownFiles: "{names} está em uma das suas próprias pastas. O Unsloth também deixa de contá-lo se você remover essa pasta das pastas de modelos.",
     },
     transport: {
       title: "Modo de transferência diferente",
@@ -10290,6 +10357,8 @@ export const ptBR = {
       memoryOffHint: "Ativar vale para todos os seus chats.",
       apps: "Apps e servidores MCP",
       appsHint: "Escolha o que os chats deste projeto podem usar.",
+      appsOwn: "Usar apps próprios deste projeto",
+      appsOwnHint: "Novos chats aqui começam com os apps escolhidos abaixo. Os outros chats não mudam.",
       appsNone: "Nenhum app ou servidor MCP ativado ainda.",
       useMemory: "Usar memória",
       useMemoryHint: "Os chats aqui lembram detalhes úteis para a próxima vez.",

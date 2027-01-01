@@ -21,7 +21,7 @@ const vars = new Map<string, string>();
   },
 };
 
-const { applyCustomizationToDocument, DEFAULT_CUSTOMIZATION, sanitizeCustomization } = await import(
+const { applyCustomizationToDocument, DEFAULT_CUSTOMIZATION, sanitizeCustomization, useAppearanceCustomStore } = await import(
   "../src/features/settings/stores/appearance-custom-store.ts"
 );
 
@@ -90,4 +90,33 @@ test("the composer appearance rows live only in Appearance's Composer section", 
   }
   assert.ok(chat.includes("<SentAttachmentsSelect />"));
   assert.ok(!appearance.includes("SentAttachmentsSelect"));
+});
+
+test("a step of an outline slider leaves every other part of the look the same object", () => {
+  const store = useAppearanceCustomStore;
+  store.getState().addImportedFont({ name: "Plan", dataUrl: "data:font/woff2;base64,AAAA" });
+  store.getState().patch({ uiFont: "Plan" });
+  const before = store.getState().customization;
+  store.getState().patch({ elementOutline: 140 });
+  const after = store.getState().customization;
+  assert.equal(after.elementOutline, 100, "the changed part is still checked");
+  for (const part of ["sidebarNav", "sidebarNavAuto", "sidebarMenu", "importedFonts", "colors"] as const) {
+    assert.equal(after[part], before[part], part);
+  }
+  assert.deepEqual(after, sanitizeCustomization({ ...before, elementOutline: 140 }));
+  assert.equal(JSON.stringify(after), JSON.stringify(sanitizeCustomization(after)), "same order of keys");
+
+  store.getState().patch({ sidebarNav: before.sidebarNav.slice(1) });
+  assert.equal(store.getState().customization.sidebarNav.length, before.sidebarNav.length);
+  store.getState().removeImportedFont("Plan");
+  assert.deepEqual(store.getState().customization.importedFonts, []);
+  assert.equal(store.getState().customization.uiFont, null);
+  store.getState().replaceAll(DEFAULT_CUSTOMIZATION);
+});
+
+test("font menu rows out of view are skipped and keep the height of their one line", () => {
+  const controls = readSrc("features/settings/components/appearance-custom-controls.tsx");
+  const row = controls.slice(controls.indexOf("const renderItem"), controls.indexOf("<Popover open"));
+  assert.match(row, /\[content-visibility:auto\] \[contain-intrinsic-block-size:1lh\]/);
+  assert.match(row, /className="min-w-0 truncate"/, "a wrapped name would be taller");
 });

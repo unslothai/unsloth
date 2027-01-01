@@ -3,7 +3,9 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { noteGpuCards } from "../src/features/chat/lib/gpu-placement.ts";
 import type { LlamaFlagCatalog } from "../src/features/model-picker/api/llama-flags.ts";
+import { plannedMode } from "../src/features/model-picker/model-config/config-signature.ts";
 import {
   diagnoseExtraArgs,
   dropManagedExtraArgs,
@@ -11,6 +13,7 @@ import {
   parseExtraArgs,
   sanitizeStoredExtraArgs,
 } from "../src/features/model-picker/model-config/llama-extra-args.ts";
+import type { PerModelConfig } from "../src/features/model-picker/model-config/per-model-config.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -202,6 +205,14 @@ test("each flag is reported once however often it appears", () => {
     diagnoseExtraArgs("--tempp 1 --tempp 2 --tempp 3", CATALOG).length,
     1,
   );
+});
+
+test("the options --load-mode replaced are not called unknown", () => {
+  const now = { ...CATALOG, flags: { ...CATALOG.flags, "--load-mode": "load mode" } };
+  for (const flag of ["--mlock", "--mmap", "--no-mmap", "--direct-io", "-dio", "--no-direct-io", "-ndio"]) {
+    assert.deepEqual(diagnoseExtraArgs(flag, now), [], flag);
+    assert.match(messages(flag), new RegExp(flag), flag);
+  }
 });
 
 test("several unknown flags share one line", () => {
@@ -845,6 +856,31 @@ test("Manual GPU memory reports the offload flags it removes", () => {
       .map((d) => d.message)
       .join(" ")
       .includes("wins"),
+  );
+});
+
+test("Manual says that an offload flag is removed only when the load removes it", (t) => {
+  t.after(() => noteGpuCards([{}]));
+  const removed = (input: string, gpuLayers = -1, selectedGpuIds: number[] | null = null) => {
+    const config = { gpuMemoryMode: "manual", gpuLayers, selectedGpuIds } as PerModelConfig;
+    const mode = plannedMode({ ...config, llamaExtraArgs: parseExtraArgs(input).tokens });
+    return diagnoseExtraArgs(input, CATALOG, { manualGpuMemory: mode === "manual", gpuLayers })
+      .some((d) => d.message.includes("will be removed"));
+  };
+  noteGpuCards([{}]);
+  assert.equal(removed("--cpu-moe"), false);
+  assert.equal(removed("--fit off"), false);
+  assert.equal(removed("--cpu-moe", 8), true);
+  assert.equal(removed("-ngl 8 -ncmoe 3"), true);
+  assert.equal(removed("-ngl auto -ncmoe 3", 8), false);
+  noteGpuCards([{}, {}]);
+  assert.equal(removed("--cpu-moe"), true);
+  assert.equal(removed("--cpu-moe", -1, [1]), false);
+  noteGpuCards([{}], false);
+  assert.equal(removed("--cpu-moe"), true);
+  assert.match(
+    readSrc("features/model-picker/components/model-config-page.tsx"),
+    /manualGpuMemory: plannedMode\(\{ \.\.\.config, llamaExtraArgs: tokens \}\) === "manual"/,
   );
 });
 

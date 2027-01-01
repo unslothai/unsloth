@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from loggers import get_logger
+from utils.hf_cache_settings import current_media_hub_cache, media_hub_cache
 
 from .sd_cpp_replicas import ReplicaPool, ReplicaPrice, cuda_mask_entry, host_room_mib
 
@@ -240,6 +241,8 @@ class LoadReplicas:
     # The primary and its same-model cards: the only cards the verdict's key covers.
     measure_cards: tuple[int, ...] = ()
     load_account: Optional[dict[str, Any]] = None
+    # A copy starts at a render, after the load that chose the folder.
+    hub_cache: Optional[Path] = dataclasses.field(default_factory = current_media_hub_cache)
 
 
 def plan_for_load(
@@ -575,8 +578,8 @@ class ReplicaProcess:
 
     def _env(self, address: tuple[str, int], key: bytes) -> dict[str, str]:
         try:
-            from utils.hf_cache_settings import get_hf_cache_paths
-            env = get_hf_cache_paths().child_env()
+            from utils.hf_cache_settings import models_folder_paths
+            env = models_folder_paths().child_env()
         except Exception:  # noqa: BLE001 -- the parent's environment
             env = dict(os.environ)
         env.update(card_mask_env(self.ordinal))
@@ -687,9 +690,12 @@ class ReplicaProcess:
         finally:
             listener.close()
         self.conn.send(
-            ("load", dict(load_kwargs), dict(account))
-            if account is not None
-            else ("load", dict(load_kwargs))
+            (
+                "load",
+                dict(load_kwargs),
+                dict(account) if account is not None else None,
+                current_media_hub_cache(),
+            )
         )
         reply = self._wait_reply(None, LOAD_TIMEOUT_S, closed)
         if reply[0] != "loaded":
@@ -733,9 +739,11 @@ class ReplicaProcess:
     ) -> Any:
         from utils.account_context import current_account
 
+        from .diffusion_lora import _CACHE_ONLY
+
         account = dataclasses.asdict(current_account())
         with self._io_lock:
-            self.conn.send(("generate", dict(kwargs), account))
+            self.conn.send(("generate", dict(kwargs), account, _CACHE_ONLY.get()))
         reply = self._wait_reply(cancel, None, closed)
         kind = reply[0]
         if kind == "ok":
@@ -831,8 +839,10 @@ class _PrimaryOwner:
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
         restore_card: Optional[Callable[[int, list[str]], Any]] = None,
         load_account: Optional[Mapping[str, Any]] = None,
+        hub_cache: Optional[Path] = None,
     ) -> None:
         self._primary = primary
+        self._hub_cache = hub_cache
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
@@ -875,11 +885,12 @@ class _PrimaryOwner:
             logger.info("%s: starting a one-card copy on cuda:%s", LOG_NAME, lane.ordinal)
             started = time.monotonic()
             load_kwargs = pool.current_load_kwargs(self._load_kwargs)
-            info = (
-                server.start(load_kwargs, lambda: pool.closed, account = self._load_account)
-                if self._load_account is not None
-                else server.start(load_kwargs, lambda: pool.closed)
-            )
+            with media_hub_cache(self._hub_cache):
+                info = (
+                    server.start(load_kwargs, lambda: pool.closed, account = self._load_account)
+                    if self._load_account is not None
+                    else server.start(load_kwargs, lambda: pool.closed)
+                )
         except BaseException:
             if moved:
                 self._restore_after_failed_start(pool, lane, server, moved)
@@ -958,6 +969,7 @@ class ImageReplicaPool(ReplicaPool):
         track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
         restore_card: Optional[Callable[[int, list[str]], Any]] = None,
         load_account: Optional[Mapping[str, Any]] = None,
+        hub_cache: Optional[Path] = None,
     ) -> None:
         super().__init__(
             _PrimaryOwner(
@@ -967,6 +979,7 @@ class ImageReplicaPool(ReplicaPool):
                 track_cancel,
                 restore_card,
                 load_account = load_account,
+                hub_cache = hub_cache,
             ),
             state,
             plan,
@@ -1074,10 +1087,12 @@ class ImageReplicaPool(ReplicaPool):
             self.started[int(ordinal)] = {"load_s": round(float(seconds), 1), **dict(info or {})}
 
     def run_request(self, kwargs: dict[str, Any]) -> Any:
-        return self.run(
-            kwargs,
-            primary_only = not replica_serves(kwargs, self._served_lora_signature()),
+        served = self._served_lora_signature()
+        # The load's own LoRAs too, while the first card holds those of one request.
+        on_copy = replica_serves(kwargs, served) or (
+            bool(served) and replica_serves(kwargs, self._default_lora_signature())
         )
+        return self.run(kwargs, primary_only = not on_copy)
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         from .diffusion_lora import LoraReloadRequiredError

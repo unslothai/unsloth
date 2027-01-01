@@ -169,7 +169,7 @@ export const id = {
     sizeUnknown: "Tidak dapat memeriksa unduhan. Periksa koneksi Anda, lalu buka lagi.",
     downloaded: "Sudah diunduh",
     fits: "Cocok untuk komputer ini",
-    fitsWithMemory: "Berjalan di sini, juga memakai memori sistem",
+    fitsWithMemory: "Cocok, tetapi sedikit lebih lambat",
     download: "Unduh",
     load: "Muat",
     downloading: "Mengunduh {model}",
@@ -228,6 +228,7 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    pickGone: "{model} sedang tidak tersedia. Pilih model lain untuk pengeditan ini.",
     notExtended: "Gambar tidak dapat diperluas",
     notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
     notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",
@@ -888,6 +889,7 @@ export const id = {
     ask: "{tool} ingin terhubung ke {host}.",
     upload: "{tool} telah mengirim {size} ke {host} dan ingin mengirim lagi.",
     page: "Model ingin membuka {host}.",
+    pickSites: "Izinkan untuk pesan ini:",
     allow: "Izinkan di obrolan ini",
     always: "Selalu izinkan",
     deny: "Tolak",
@@ -1239,6 +1241,17 @@ export const id = {
     title: "Model melambat",
     description:
       "Program lain sedang memakai memori kartu grafis. Tutup program itu agar kecepatan penuh kembali.",
+    ownDescription:
+      "Model Unsloth lain, misalnya model suara, sedang memakai memori kartu grafis. Keluarkan model itu dari memori atau jalankan di CPU, lalu muat ulang model obrolan.",
+    reloadDescription:
+      "Memori kartu grafis sudah kosong lagi, tetapi sebagian model masih berada di RAM sistem. Muat ulang model untuk mendapatkan kembali kecepatan penuh.",
+    pictureTitle: "Gambar sedang lambat",
+    pictureDescription:
+      "Program lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Tutup program itu dan gambar berikutnya akan cepat lagi.",
+    pictureOwnDescription:
+      "Model Unsloth lain sedang memakai memori kartu grafis, sehingga kurang {mib} MiB untuk membaca gambar di sana. Keluarkan model itu dari memori dan gambar berikutnya akan cepat lagi.",
+    pictureNoRoomDescription:
+      "Bagian model ini yang membaca gambar tidak muat di kartu grafis di samping modelnya: kurang {mib} MiB. Prosesor yang membacanya.",
   },
   chatMenu: {
     more: "Opsi chat",
@@ -1500,6 +1513,8 @@ export const id = {
       translate: "Terjemahkan",
       characters: "Karakter",
       monitor: "Monitor",
+      usage: "Penggunaan",
+      usageDetails: "Lihat detail penggunaan",
       assistants: "Asisten",
       imagesDescription: "Hasilkan gambar",
       videoDescription: "Hasilkan video",
@@ -2453,6 +2468,10 @@ export const id = {
           label: "Cari chat",
           description: "Buka dialog pencarian chat",
         },
+        openAudioTools: {
+          label: "Alat audio",
+          description: "Buka daftar semua alat audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",
@@ -2952,8 +2971,16 @@ export const id = {
           "Batas yang lebih kecil menggunakan lebih sedikit memori. Rekaman yang tidak muat memerlukan batas lebih tinggi atau Otomatis. Berlaku untuk Qwen3-ASR di Suara dan Transkripsikan.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU jika tersedia",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM CPU",
-        sttDeviceAutoDescription: "Gunakan GPU jika ada, dan CPU jika tidak.",
+        sttDeviceAutoDescription:
+          "Gunakan GPU jika masih ada ruang di samping model obrolan, dan CPU jika tidak.",
+        sttDeviceGpuDescription:
+          "Selalu gunakan GPU. Jika model obrolan sudah memenuhinya, obrolan menjadi jauh lebih lambat.",
+        sttDeviceBesideChat:
+          "Untuk saat ini berjalan di CPU karena model obrolan memakai memori GPU. Pilih GPU untuk mengubahnya.",
+        sttDeviceSlowOnCpu:
+          "Model ini lambat di CPU dan bisa memakan waktu beberapa kali durasi rekaman. Model yang lebih kecil jauh lebih cepat.",
         sttDeviceCpuDescription:
           "Simpan model di RAM sistem. Transkripsi lebih lambat, tetapi memori GPU tidak digunakan.",
         sttModelSearchPlaceholder: "Cari model apa pun di HF",
@@ -3180,6 +3207,7 @@ export const id = {
         datasetsDescription: "Siapkan Datasets dan dependensinya untuk pratinjau dan pemrosesan.",
         mediaLabel: "Model gambar dan video",
         mediaDescription: "Siapkan Diffusers dan dependensi yang digunakan bersama oleh model.",
+        mediaAutomatic: "Aktif otomatis karena model gambar atau video dimuat dalam 14 hari terakhir.",
         advanced: "Lanjutan",
         quantizationLabel: "Pemeriksaan awal kuantisasi gambar",
         quantizationDescription: "Periksa dukungan sebelum pertama kali memuat model gambar terkuantisasi. Dapat meningkatkan penggunaan RAM untuk sementara.",
@@ -3237,7 +3265,7 @@ export const id = {
           "Ambil GGUF yang disebutkan dalam permintaan API yang belum diunduh. Siapa pun yang memiliki kunci API kemudian dapat menggunakan disk dan bandwidth.",
         idleUnload: "Lepas otomatis saat tidak aktif",
         idleUnloadDescription:
-          "Bebaskan VRAM setelah sekian detik tidak aktif. 0 membuat model tetap dimuat, minimum 60.",
+          "Bebaskan VRAM setelah sekian detik tidak aktif. Pesan berikutnya memuat model lagi. 0 membuat model tetap dimuat, minimum 60.",
         idleSecondsAriaLabel: "Detik lepas otomatis saat tidak aktif",
         mediaEnable: "Ganti model gambar dan video sesuai permintaan",
         mediaEnableDescription:
@@ -3249,16 +3277,13 @@ export const id = {
         mediaIdleSecondsAriaLabel:
           "Detik lepas otomatis saat tidak aktif untuk gambar dan video",
         mediaIdlePaused: "Dijeda selama Simpan model di memori GPU aktif.",
-        idleNeedsEnable:
-          "Aktifkan Ganti model sesuai permintaan terlebih dahulu.",
-        idleActiveViaEnv: "Aktif melalui UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "Gagal memuat pengaturan peralihan model otomatis.",
         saveError: "Gagal menyimpan pengaturan peralihan model otomatis.",
         idleError: "Masukkan 0 agar model tetap dimuat, atau minimal 60 detik.",
         idleUnsaved: "Belum disimpan.",
         keepKv: "Pertahankan konteks chat saat model dilepas",
         keepKvDescription:
-          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 10 GB di disk.",
+          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 32 GB di disk.",
         keepKvKeywords:
           "kv cache context swap resume image video konteks lanjutkan gambar",
         apiOnly: "Hanya lepas model yang dimuat oleh API",
@@ -3589,15 +3614,20 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
-        confirmTitle: "Tingkatkan ke instalasi lengkap?",
+        enableFast: "Aktifkan Pembuatan Cepat",
+        confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionMlx:
-          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
-          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
-        confirmAction: "Tingkatkan",
+        modelTitle: "Model ini memerlukan PyTorch",
+        modelDescription:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescriptionNoGguf:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+        useGguf: "Gunakan GGUF",
+        install: "Pasang",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -4046,6 +4076,15 @@ export const id = {
       monitorWindowOff: "Mati",
       monitorRefresh: "Laju penyegaran",
       monitorRefreshDescription: "Laju yang lebih lambat memakai lebih sedikit CPU dan jaringan melalui koneksi jarak jauh.",
+      monitorHistoryShort: "Rekam riwayat",
+      monitorHistory: "Rekam riwayat di latar belakang",
+      monitorHistoryDescription: "Mengambil pembacaan setiap {seconds} detik selama Unsloth berjalan, meski tidak ada monitor yang terbuka, dan menyimpannya {days} hari. Memakai sedikit CPU dan dapat membuat GPU sebagian laptop tetap aktif.",
+      monitorHistorySaved: "Riwayat tersimpan",
+      monitorHistorySavedDescription: "{size} sejak {date}",
+      monitorHistoryClear: "Hapus",
+      monitorHistoryClearTitle: "Hapus riwayat tersimpan?",
+      monitorHistoryClearDescription: "Semua pembacaan yang direkam akan dihapus. Tindakan ini tidak dapat dibatalkan.",
+      monitorHistoryError: "Riwayat monitor tidak dapat diperbarui",
       monitorWindowUnit: "mnt",
       showFloatingWindow: "Tampilkan jendela mengambang",
       showFloatingWindowDescription:
@@ -4111,6 +4150,8 @@ export const id = {
         title: "Perangkat GPU",
         memory: "Memori GPU",
         sharedWithSystemRam: "Dibagi dengan RAM sistem",
+        noGgufKernels:
+          "Model GGUF tidak memakai kartu ini: mesin llama.cpp yang terpasang tidak memiliki kode untuknya.",
         estimatedAvailable: "Perkiraan tersedia: {value}",
         alsoSystemRam: "Juga dapat meminjam hingga {value} RAM sistem",
         llamaCppBuild: "Build {backend} Unsloth optimized llama.cpp",
@@ -4228,7 +4269,7 @@ export const id = {
         keepResident: "Simpan model di memori GPU",
         keepResidentDescription: "Tetap di VRAM di antara prompt.",
         keepResidentHint:
-          "Jangan kembalikan bobot ke RAM sistem selama model tetap dimuat. Menonaktifkan lepas otomatis saat tidak aktif, dan saat bobot berada di RAM host (memori terpadu, atau offload GPU parsial), juga meneruskan --mlock agar OS tidak dapat memindahkannya ke swap lalu mengunggahnya ulang pada prompt berikutnya.",
+          "Jangan kembalikan bobot ke RAM sistem selama model tetap dimuat. Menonaktifkan lepas otomatis saat tidak aktif, dan saat bobot berada di RAM host (memori terpadu, atau offload GPU parsial), juga meneruskan --mlock agar OS tidak dapat memindahkannya ke swap lalu mengunggahnya ulang pada prompt berikutnya. Windows tetap dapat memindahkan model ke RAM saat PC tidur.",
         noRamReserve: "Jangan cadangkan RAM sistem untuk model",
         noRamReserveDescription:
           "Kurangi RAM host yang ditahan untuk bobot model.",
@@ -6202,6 +6243,7 @@ export const id = {
         "Probabilitas dropout untuk lapisan LoRA guna mengurangi overfitting.",
       visionLayers: "Lapisan vision",
       languageLayers: "Lapisan bahasa",
+      audioLayers: "Lapisan audio",
       attentionModules: "Modul attention",
       mlpModules: "Modul MLP",
       targetModules: "Modul Target",
@@ -6372,6 +6414,10 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        audioLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan bahasa atau audio, dan modul attention atau MLP.",
+        imageLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan vision atau bahasa, dan modul attention atau MLP.",
         cptLoraTargetRequired:
           "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
@@ -7075,6 +7121,7 @@ export const id = {
       descriptionPlaceholder: "{{char}} adalah penjaga mercusuar pensiunan yang...",
       greetings: "Sapaan",
       greetingsHint: "Cara chat baru dibuka.",
+      greetingsOpenWith: "Chat baru dibuka dengan “{greeting}”. Panah di bawahnya beralih ke sapaan lain.",
       mainGreeting: "Utama",
       alternateGreeting: "Alt {number}",
       addGreeting: "Tambahkan sapaan",
@@ -7708,6 +7755,7 @@ export const id = {
     selectItem: "Pilih {name}",
     selection: {
       startChat: "Mulai chat",
+      joinClips: "Gabungkan klip",
       move: "Pindahkan",
       selectAll: "Pilih semua",
       countOfTotal: "{count} dari {total} dipilih",
@@ -7719,6 +7767,7 @@ export const id = {
       chatWithModel: "Chat dengan model ini",
       editImage: "Edit gambar",
       makeVideo: "Buat video",
+      joinBefore: "Gabungkan dengan klip sebelumnya",
       addToFavorites: "Tambahkan ke Favorit",
       regenerateTitle: "Buat ulang judul",
       removeFromFavorites: "Hapus dari Favorit",
@@ -7934,6 +7983,7 @@ export const id = {
         "{count} akan dilampirkan setelah model yang dapat membacanya dimuat.",
       openFilesFailed: "Tidak dapat membuka file",
       editImageFailed: "Tidak dapat membuka gambar untuk diedit",
+      notChatModel: "{name} bukan model obrolan",
       speechModel: "{name} adalah model ucapan",
       speechModelDescription: "Pilih dari menu model di halaman Audio.",
       noMediaLink: "Server tidak mengembalikan tautan untuk memutar file ini.",
@@ -8257,6 +8307,11 @@ export const id = {
     notOnModelScopeBody: "{model} tidak tersedia di ModelScope, sehingga pemeriksaan keamanannya tidak dapat dijalankan dan tidak dapat dimuat dari sana. Ubah sumber model ke Hugging Face di Pengaturan untuk menggunakannya.",
     checksFailedTitle: "Pemeriksaan keamanan tidak dapat dijalankan",
     checksFailedBody: "{model} tidak dapat dibaca dari {source}, sehingga pemeriksaan keamanannya tidak dapat diselesaikan dan tidak dapat dimuat. Periksa koneksi dan token Anda, lalu coba lagi. {note}",
+    ggufTitle: "File model ini ditandai",
+    ggufBlockedTitle: "File model diblokir",
+    ggufBody: "{model} berisi sesuatu yang tidak ada di file model biasa. {note}",
+    ggufBlockedNote: "File ini dapat membuat model memberi Anda perintah yang mengunduh atau menjalankan program berbahaya, sehingga tidak dapat dimuat. Untuk memakai model ini, atur templat obrolan Anda sendiri.",
+    loadAnyway: "Tetap muat",
     enableAndContinue: "Aktifkan dan lanjutkan",
   },
   tour: {
@@ -8756,6 +8811,8 @@ export const id = {
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotSent: "Pesan tidak terkirim",
+      documentFailedDescription: "{name} tidak dapat diproses. Anda tetap dapat mengirim tanpanya.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
@@ -8923,7 +8980,7 @@ export const id = {
       mtpPartialOffload:
         "Dengan MTP aktif, sebagian model ini harus berjalan di CPU, dan di sana state tambahan MTP lebih membebani daripada keuntungan yang didapat dari drafting, sehingga Otomatis menonaktifkannya untuk pemuatan ini. Sediakan ruang di GPU untuk semua lapisan agar MTP aktif kembali, atau pilih MTP di Pengaturan untuk memaksanya.",
       drafterNoVram:
-        "Model ini muat di VRAM, tetapi drafter {drafter}-nya tidak, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
+        "VRAM tidak punya ruang untuk drafter {drafter} di samping model ini dan konteksnya, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
       drafterMoeSpill:
         "Sebagian expert model ini sudah berjalan dari RAM sistem, dan VRAM untuk drafter {drafter} akan memindahkan lebih banyak expert ke sana, sehingga decoding menjadi lebih lambat daripada tanpa drafter. Otomatis menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya.",
       runtimeError:
@@ -9984,7 +10041,7 @@ export const id = {
     },
     announcement: {
       title: "Kenali panel samping baru",
-      createTitle: "Gambar, audio, dan video, dengan wajah baru",
+      createTitle: "Kenali Unsloth Creative Studio",
       learnMore: "Pelajari lebih lanjut",
       description: "Jelajahi web, buka file, dan ikuti setiap langkah, tepat di samping chat Anda.",
       editsTitle: "Tinjau, commit, dan push",
@@ -10021,6 +10078,13 @@ export const id = {
       updating: "Memperbarui…",
     },
     deleteImpact: {
+      localCounting: "Memeriksa file yang termasuk model ini…",
+      localFiles: "File yang akan dihapus: {count} ({size})",
+      localKept: "Bukan bagian dari model ini, tetap di folder: {names}",
+      foreign: "Folder ini juga berisi file yang bukan dari Unsloth: {names}. File tersebut juga akan dihapus.",
+      foreignMore: "{names} dan {count} lainnya",
+      foreignFolder: "{name} (folder, {count} file)",
+      foreignFolderOne: "{name} (folder, 1 file)",
       namesPair: "{first} dan {second}",
       namesMore: "{first}, {second}, dan {count} lainnya",
       blocked: "Ini adalah aset bersama yang masih diperlukan oleh {models}, sehingga belum dapat dihapus. Hapus model tersebut terlebih dahulu.",
@@ -10029,8 +10093,11 @@ export const id = {
       deleteAll: "Hapus semua ({count})",
       folder: "Folder: {path}",
       reclaimed: "Mengosongkan {size} ruang disk.",
+      ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
+      unread: "Unsloth tidak dapat membaca {path} saat ini. Model di sana mungkin memerlukan file ini.",
+      ownFiles: "{names} berada di salah satu folder Anda sendiri. Unsloth juga berhenti menghitungnya setelah Anda menghapus folder itu dari folder model.",
     },
     transport: {
       title: "Mode transfer berbeda",
@@ -10653,6 +10720,8 @@ export const id = {
       memoryOffHint: "Mengaktifkannya berlaku untuk semua chat Anda.",
       apps: "Aplikasi dan server MCP",
       appsHint: "Pilih apa yang boleh dipakai chat di proyek ini.",
+      appsOwn: "Gunakan aplikasi khusus proyek ini",
+      appsOwnHint: "Chat baru di sini dimulai dengan aplikasi yang dipilih di bawah. Chat lain tidak terpengaruh.",
       appsNone: "Belum ada aplikasi atau server MCP yang aktif.",
       useMemory: "Gunakan memori",
       useMemoryHint: "Chat di sini mengingat detail berguna untuk lain kali.",
