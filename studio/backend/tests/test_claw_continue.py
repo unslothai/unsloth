@@ -7,11 +7,12 @@ import asyncio
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from core.claw import carry, engine, lane, models, prompt, runner, store, workspace
+from core.claw import carry, engine, lane, models, prompt, runner, store, tools, workspace
 from core.claw import config as claw_config
 from core.claw.approvals import claw_confirmation_rule
 from core.claw.engine import TurnFailed
@@ -606,3 +607,51 @@ async def test_a_run_that_goes_on_fits_its_brief_to_a_smaller_window(
     assert len(first) > 6000 and (len(second) < 3000) == refitted == (second != first)
     # What the first attempt did is still there.
     assert any(m.get("tool_calls") for m in script.calls[1]["messages"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["retry", "waits", "stopped", "job"])
+async def test_a_file_queued_before_a_failure_is_sent_with_the_later_reply(claw, monkeypatch, kind):
+    monkeypatch.setattr(lane, "RETRY_DELAYS_S", (0.05, 0.05))
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", (0.05, 0.05))
+    service, script, fake = claw
+    (Path(workspace.workspace_dir()) / "report.txt").write_text("the numbers")
+    attempts = []
+
+    def reply(messages, context, thread):
+        attempts.append([item["name"] for item in context.files])
+        if len(attempts) == 1:
+            assert tools.execute("send_file", {"path": "report.txt"}).startswith("Queued")
+            code = {"retry": "timeout", "waits": "rate_limited", "job": "no_model"}.get(kind)
+            failure = TurnFailed(code or "cancelled", "Not now.")
+            failure.partial = [{**_ran("Queued report.txt"), "toolName": "send_file"}]
+            raise failure
+        if kind == "job":
+            tools.execute("job_done", {"notify": True, "message": "Here it is.", "state": ""})
+        return "Here it is."
+
+    async def stopped(app, **kwargs):
+        if not attempts:
+            service.running = False
+        return await run_turn(app, **kwargs)
+
+    run_turn, script.reply = engine.run_turn, reply
+    if kind == "job":
+        _add_job("own")
+        _run_job(service, "own")
+    else:
+        if kind == "stopped":
+            monkeypatch.setattr(engine, "run_turn", stopped)
+        fake.inject_text("send me the report")
+    if kind == "retry":
+        assert await _until(lambda: attempts and not service.lane.turn_active)
+        await service.retry()
+    elif kind == "stopped":
+        assert await _until(lambda: attempts and not service.lane.turn_active)
+        service.running = True
+        await service.stop()
+        await service.start(lease_id = str(uuid.uuid4()), owner_subject = "unsloth")
+    assert await _until(lambda: [s for s in fake.sent if s["method"] == "sendDocument"], 20)
+    await asyncio.sleep(0.3)
+    assert attempts == [[], ["report.txt"]]
+    assert len([s for s in fake.sent if s["method"] == "sendDocument"]) == 1

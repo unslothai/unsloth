@@ -207,8 +207,10 @@ class JobRunner:
                 await asyncio.wait({task})
 
     @staticmethod
-    def keep_steps(mirror: RunMirror, steps: list[dict], thread_id: str, cut: list[str]) -> None:
-        mirror.keep_now(steps, "The agent stopped.")
+    def keep_steps(
+        mirror: RunMirror, steps: list[dict], thread_id: str, cut: list[str], files: list[dict]
+    ) -> None:
+        mirror.keep_now(steps, "The agent stopped.", files)
         if steps:
             carry.forget(thread_id, cut)
 
@@ -271,6 +273,7 @@ class JobRunner:
             )
             context = claw.context(kind, job["slug"])
             context.thread_id, context.job_id = thread_id, job["id"]
+            context.files += await asyncio.to_thread(carry.queued, thread_id, cut)
             orders = tasks if kind == "heartbeat" else workspace.read_job_goal(job["slug"])
             context.orders = "\n".join(orders)
             window = None
@@ -391,7 +394,7 @@ class JobRunner:
             if failure.code == "cancelled" and not claw.running:
                 if mirror is not None:
                     done = carry.finished(failure.partial)
-                    self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut)
+                    self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut, context.files)
                 raise asyncio.CancelledError from None
             status, error_code, error = "failed", failure.code, failure.message
             if error_code == "timeout" and time.monotonic() >= clock.get("deadline", float("inf")):
@@ -400,7 +403,7 @@ class JobRunner:
         except asyncio.CancelledError:
             if mirror is not None:
                 done = carry.live_parts(context.live)
-                self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut)
+                self.keep_steps(mirror, [*before, *parts, *done], thread_id, cut, context.files)
             raise
         except Exception as exc:
             logger.exception("claw: job %s crashed", job["slug"])
@@ -416,6 +419,8 @@ class JobRunner:
         if mirror is not None:
             try:
                 source = {"jobRunId": run["id"], carry.UNFINISHED: status == "failed"}
+                if status == "failed":
+                    source[carry.QUEUED] = list(context.files)
                 await mirror.settle(ended, parts, {"claw": source}, reason, error, before = before)
                 await asyncio.to_thread(carry.forget, thread_id, cut)
             except Exception:

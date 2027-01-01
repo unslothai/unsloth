@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Optional
 
 from loggers import get_logger
@@ -13,6 +14,8 @@ from core.claw.prompt import SKILL_CARD
 logger = get_logger(__name__)
 
 UNFINISHED = "unfinished"
+# What send_file had queued for the reply: the steps say so, and a later attempt does not send it again.
+QUEUED = "queuedFiles"
 CUT_RESULT = (
     "(No result: this was cut off. It may not have run, or may have run partly or fully. Check what "
     "it did before you run it again.)"
@@ -76,6 +79,19 @@ def unfinished(thread_id: Optional[str], asked: list[str]) -> tuple[list[dict], 
             parts += finished(message.get("content") or [])
             ids.append(message["id"])
     return parts, ids
+
+
+def queued(thread_id: Optional[str], ids: list[str]) -> list[dict]:
+    """The files that the unfinished replies had queued and that are still there."""
+    from storage import studio_db
+
+    files: dict[str, dict] = {}
+    for message_id in ids:
+        message = studio_db.get_chat_message(thread_id, message_id) or {}
+        for file in ((message.get("metadata") or {}).get("claw") or {}).get(QUEUED) or []:
+            if os.path.isfile(file.get("path") or ""):
+                files[file["path"]] = file
+    return list(files.values())
 
 
 def of_run(thread_id: Optional[str]) -> tuple[Optional[dict], list[dict], list[str]]:

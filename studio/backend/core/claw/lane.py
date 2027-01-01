@@ -55,6 +55,8 @@ class ChatLane:
         self.context: Optional["ClawContext"] = None
         self.before: list[dict] = []
         self.done: list[dict] = []
+        # Files of an earlier attempt at this reply.
+        self.queued: list[dict] = []
         self.cut: list[str] = []
         self.told_window: Optional[int] = None
 
@@ -109,7 +111,7 @@ class ChatLane:
         self.live_queue = None
         self.mirror = None
         self.context = None
-        self.before, self.done, self.cut = [], [], []
+        self.before, self.done, self.cut, self.queued = [], [], [], []
         pushed = claw.delivery.targets(None)
         reach = self.reach = [channel.name for channel in pushed]
         for channel in pushed:
@@ -122,6 +124,8 @@ class ChatLane:
             context = self.context = claw.context("chat")
             context.thread_id = thread_id
             self.before, self.cut = await asyncio.to_thread(carry.unfinished, thread_id, ids)
+            self.queued = await asyncio.to_thread(carry.queued, thread_id, self.cut)
+            context.files += self.queued
             for item in batch:
                 if await asyncio.to_thread(claw.conversation.save_user_message, item, thread_id):
                     await self.show_elsewhere(item, context.workspace)
@@ -279,7 +283,8 @@ class ChatLane:
     def _keep_steps(self, done: list[dict]) -> None:
         if self.mirror is not None:
             kept = [*self.before, *self.done, *done]
-            self.mirror.keep_now(kept, "The agent stopped.")
+            files = self.context.files if self.context else ()
+            self.mirror.keep_now(kept, "The agent stopped.", files)
             if kept and self.thread_id:
                 carry.forget(self.thread_id, self.cut)
 
@@ -287,11 +292,12 @@ class ChatLane:
         if self.mirror is None or not (self.done or self.before):
             await self._discard(error)
             return bool(self.cut)
+        files = list(self.context.files) if self.context else []
         try:
             await self.mirror.settle(
                 "failed",
                 self.done,
-                {"claw": {"origins": origins, carry.UNFINISHED: True}},
+                {"claw": {"origins": origins, carry.UNFINISHED: True, carry.QUEUED: files}},
                 "error",
                 error,
                 before = self.before,
@@ -334,7 +340,7 @@ class ChatLane:
                 self.done += done
                 if not self.done:
                     await self._discard(failure.message)
-                    context.files.clear()
+                    context.files[:] = self.queued
                 if failure.code == "mcp_unavailable" and context.mcp:
                     unreachable = claw.mcp_names(context.mcp)
                     servers = ", ".join(unreachable) or "MCP"

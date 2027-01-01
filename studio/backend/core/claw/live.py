@@ -7,7 +7,7 @@ import asyncio
 import json
 import time
 import uuid
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from loggers import get_logger
 
@@ -227,7 +227,12 @@ class RunMirror:
         except Exception:
             logger.exception("claw: could not discard the live run %s", self.run_id)
 
-    def keep_now(self, parts: list[dict], error: str) -> None:
+    def keep_now(
+        self,
+        parts: list[dict],
+        error: str,
+        files: Sequence[dict] = (),
+    ) -> None:
         if not parts:
             self.discard_now(error)
             return
@@ -235,7 +240,7 @@ class RunMirror:
         if self._task is not None:
             self._task.cancel()
         try:
-            _keep(self.run_id, self._token, parts, error)
+            _keep(self.run_id, self._token, parts, error, files)
         except Exception:
             logger.exception("claw: could not keep the live run %s", self.run_id)
 
@@ -258,14 +263,20 @@ class RunMirror:
         return count
 
 
-def _keep(run_id: str, token: str, parts: list[dict], error: str) -> None:
-    from core.claw.carry import UNFINISHED
+def _keep(
+    run_id: str,
+    token: str,
+    parts: list[dict],
+    error: str,
+    files: Sequence[dict] = (),
+) -> None:
+    from core.claw.carry import QUEUED, UNFINISHED
     runs_db.settle_server_run(
         run_id,
         worker_token = token,
         status = "failed",
         content = parts,
-        metadata = {"claw": {UNFINISHED: True}},
+        metadata = {"claw": {UNFINISHED: True, QUEUED: list(files)}},
         finish_reason = "error",
         error = error,
     )
