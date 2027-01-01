@@ -7038,7 +7038,7 @@ export function ImagesPage({
           };
           if (outcome === "unavailable") {
             void getPromptUpsamplerStatus(undefined, status?.family)
-              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler, usesInit)))
               .catch(() => {});
           } else tell(enhancementNotice(outcome));
         }
@@ -9693,6 +9693,7 @@ export function ImagesPage({
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
+                    withImage={workflow !== "create"}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
                     unenhancedRuns={unenhancedRuns}
