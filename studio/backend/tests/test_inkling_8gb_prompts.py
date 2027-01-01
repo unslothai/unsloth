@@ -40,6 +40,16 @@ def _rtx3070(**more):
 
 SAME = {
     "other_card": ("cuda-linux|" + Q3, _card("NVIDIA GeForce RTX 4060 Laptop GPU")),
+    "half_used_16gb": (
+        "cuda-linux|" + Q3,
+        _card("NVIDIA GeForce RTX 4060 Ti", total_mib = 16380),
+    ),
+    "second_card": (
+        "cuda-linux|" + Q3,
+        _card(second_gpu = "NVIDIA GeForce RTX 3060|12288|12020|8.6"),
+    ),
+    "wsl": ("cuda-linux|" + Q3, _card(wsl = True)),
+    "vulkan": ("vulkan-linux|" + Q3, _card()),
     "slow_link": ("cuda-linux|" + Q3, _card(width = 4)),
     "desktop": ("cuda-linux|" + Q3, _card(free = 7300)),
     "windows": ("cuda-win|" + Q3, _card()),
@@ -52,6 +62,7 @@ SAME = {
     "typed_batch": ("cuda-linux|" + Q3, _card(extra_args = ["-b", "4096"])),
     "typed_kv": ("cuda-linux|" + Q3, _card(extra_args = ["--cache-type-k", "q8_0"])),
     "after_a_crash": ("cuda-linux|" + Q3, _card(oom_headroom_mib = 1024)),
+    "after_a_crash_8100": ("cuda-linux|" + Q3, _card(free = 8100, oom_headroom_mib = 1024)),
     "lends_nothing": ("cuda-linux|" + Q3, _card(env = {"LLAMA_KV_LEND": "0"})),
     "shares_buffers": ("cuda-linux|" + Q3, _card(env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "1"})),
     "build_without_lending": ("cuda-linux|" + Q3, _card(lib_without = ["LLAMA_KV_LEND"])),
@@ -64,20 +75,63 @@ SAME = {
     "set_mmap": ("cuda-linux|" + Q3, _card(load_mode = "mmap")),
     "set_mlock": ("cuda-linux|" + Q3, _rtx3070(load_mode = "mlock")),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
+    "no_pictures": ("cuda-linux|" + Q3, _card(disable_vision = True)),
+    "set_cache_ram": ("cuda-linux|" + Q3, _card(cache_ram = 4096)),
+    **{
+        f"set_drafter_{spec}": ("cuda-linux|" + Q3, _card(spec = spec))
+        for spec in ("off", "mtp", "dflash")
+    },
+    **{
+        "typed" + "_".join(args): ("cuda-linux|" + Q3, _card(extra_args = list(args)))
+        for args in (
+            ("-c", "32768"),
+            ("-np", "2"),
+            ("--fit-target", "1024"),
+            ("-ngl", "20"),
+            ("--no-mmproj",),
+            ("--cache-ram", "2048"),
+            ("--spec-type", "none"),
+        )
+    },
+    **{
+        name: ("cuda-linux|" + Q3, _card(env = {name: value}))
+        for name, value in (
+            # Also the value that the launch itself sets.
+            ("LLAMA_MOE_LAYER_MAJOR_LOOP", "1"),
+            ("LLAMA_MOE_LAYER_MAJOR", "0"),
+            ("LLAMA_MOE_LAYER_MAJOR_BATCH", "8192"),
+            ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "480"),
+            ("LLAMA_MOE_PROMPT_LEND", "0"),
+            ("LLAMA_SERVER_CKPT_INCALL", "0"),
+            ("LLAMA_BATCH_CUTS_BALANCE", "1"),
+            ("LLAMA_KV_LEND_KEEP", "1"),
+            ("UNSLOTH_MOE_PROMPT_CHAIN", "off"),
+            ("LLAMA_ARG_CTX_SIZE", "32768"),
+            ("LLAMA_ARG_N_PARALLEL", "2"),
+            ("LLAMA_ARG_CACHE_TYPE_K", "q8_0"),
+            ("LLAMA_ARG_FIT_TARGET", "1024"),
+            ("LLAMA_ARG_SPEC_TYPE", "none"),
+            ("LLAMA_ARG_UBATCH", "2048"),
+        )
+    },
 }
 
 
 FASTER = {
     "rtx_4060": _card(),
     "least_free": _card(free = 7480),
-    "no_projector": _card(disable_vision = True),
+    "one_chat_set": _card(n_parallel = 1),
     "auto_ubatch_set": _card(n_ubatch = 2048),
     "rtx_3070": _card("NVIDIA GeForce RTX 3070", "8.6", width = 16),
+    "rtx_4060_ti": _card("NVIDIA GeForce RTX 4060 Ti"),
     "rtx_5060": _card("NVIDIA GeForce RTX 5060", "12.0"),
 }
 
 
-OOM = "ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer: out of memory"
+CRASHES = {
+    "no_memory": "ggml_backend_cuda_buffer_type_alloc_buffer: failed to allocate CUDA0 buffer: out of memory",
+    "no_projector": "clip: unknown projector type",
+}
 
 
 @pytest.fixture(scope = "module")
@@ -86,8 +140,9 @@ def plans(tmp_path_factory):
     profiles |= {"ink8_" + k: p for k, p in FASTER.items()}
     cells = {k: f"{c}|ink8_{k}" for k, (c, _p) in SAME.items()}
     cells |= {k: f"cuda-linux|{Q3}|ink8_{k}" for k in FASTER}
-    profiles["ink8_failed"] = _card(first_start_prints = OOM)
-    cells["failed"] = f"cuda-linux|{Q3}|ink8_failed"
+    for name, says in CRASHES.items():
+        profiles["ink8_" + name] = _card(first_start_prints = says)
+        cells[name] = f"cuda-linux|{Q3}|ink8_{name}"
     variants = [
         (list(cells.values()), env, RELEASE)
         for env in (
@@ -126,11 +181,13 @@ def test_every_other_launch_stays(plans, name):
     now, old, _ = (p[name] for p in plans)
     assert now["error"] is None
     assert H.summary(now) == H.summary(old) and now["env_added"] == old["env_added"]
-    assert "LLAMA_MOE_LAYER_MAJOR_LOOP" not in now["env_added"]
+    # A variable set by hand counts as added when it has the value of the launch.
+    assert name == "LLAMA_MOE_LAYER_MAJOR_LOOP" or GROUPS.keys() - now["env_added"].keys()
 
 
-def test_after_a_failed_start_comes_the_former_second_start(plans):
-    now, old, _ = (p["failed"] for p in plans)
+@pytest.mark.parametrize("name", CRASHES)
+def test_after_a_failed_start_comes_the_former_second_start(plans, name):
+    now, old, _ = (p[name] for p in plans)
     assert H.flag(now["first_argv"], "--ubatch-size") == "2048"
-    assert H.flag(old["argv"], "--moe-cache-mib") in (None, "0")
+    assert old["first_argv"] != old["argv"]
     assert H.summary(now) == H.summary(old) and now["env_added"] == old["env_added"]

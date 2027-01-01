@@ -21929,15 +21929,44 @@ def _inkling2_8gb_lends(binary: Optional[str]) -> bool:
     )
 
 
-def _inkling2_8gb_nothing_set(intent: GgufLoadIntent) -> bool:
+_INKLING2_8GB_GROUPS_SWITCH = "UNSLOTH_INKLING_8GB_PROMPT_GROUPS"
+
+
+def _inkling2_8gb_nothing_set(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
+    """Only Auto's launch was timed: any setting, argument or variable set by hand keeps the former one."""
+    unset = (
+        "cache_type_kv",
+        "n_batch",
+        "spec_draft_n_max",
+        "spec_draft_cache_type",
+        "ctx_checkpoints",
+        "cache_ram",
+        "tensor_split",
+        "n_threads",
+        "gguf_lora_path",
+    )
     return (
         not intent.n_ctx
-        and not intent.cache_type_kv
-        and intent.n_batch is None
-        # Auto's own number.
+        # A number equal to Auto's own counts as Auto's.
         and intent.n_ubatch in (None, _MOE_SPILL_N_UBATCH)
+        and (intent.n_parallel_from_default or intent.n_parallel == 1)
+        and all(getattr(intent, name) is None for name in unset)
         and _normalized_load_mode(intent.load_mode) is None
-        and not args_that_plan(intent.extra_args)
+        and (_canonicalize_spec_mode(intent.speculative_type) or "auto") == "auto"
+        and intent.gpu_memory_mode == "auto"
+        and not intent.n_cpu_moe
+        and not intent.disable_vision
+        and not args_set_by_hand(intent.extra_args)
+        and not any(map(_steers_a_launch, env))
+    )
+
+
+@functools.lru_cache(maxsize = 4096)
+def _steers_a_launch(name: str) -> bool:
+    if name in ("LLAMA_SERVER_PATH", "LLAMA_CACHE", _INKLING2_8GB_GROUPS_SWITCH):
+        return False
+    return name.startswith(("LLAMA_", "GGML_", "UNSLOTH_MOE_", "UNSLOTH_KV_")) or any(
+        name == row.switch for row in _PIN_OPT_INS
     )
 
 
@@ -25177,7 +25206,7 @@ _PIN_OPT_INS = (
     ),
     _PinOptIn(
         _INKLING2_GROUPS_SETS[0][0],
-        "UNSLOTH_INKLING_8GB_PROMPT_GROUPS",
+        _INKLING2_8GB_GROUPS_SWITCH,
         _LLAMA_LIB_GLOBS,
         _INKLING2_ARCHS,
         when = _inkling2_8gb_prompt_groups,
@@ -70791,7 +70820,11 @@ class LlamaCppBackend:
                                 # The chat memory that the cache borrows is not in that share. Not where Auto's launch is
                                 # only compared with values set by hand.
                                 _mask_pays = _inkling_8gb = (
-                                    _inkling2_8gb_nothing_set(intent)
+                                    _inkling2_8gb_nothing_set(intent, os.environ)
+                                    and not self._gpu_oom_headroom_mib(intent)
+                                    # Not a 16 GB card of the same name that is half in use.
+                                    and len(gpus) == 1
+                                    and 0 < (total_by_idx.get(gpus[0][0]) or 0) <= 8192
                                     and not explicit_ctx
                                     and (not _as_auto_trial or intent.n_ubatch is not None)
                                     and not _user_named_batch
@@ -76512,13 +76545,7 @@ class LlamaCppBackend:
                             )
                             self._kill_process()
                             raise _AssumedLimitPlan
-                        if (
-                            _inkling_8gb
-                            and not label
-                            and not _spawn_attempt
-                            and _startup_crashed
-                            and not _capability_crash
-                        ):
+                        if _inkling_8gb and not label and not _spawn_attempt and _startup_crashed:
                             logger.warning(
                                 "llama-server crashed during startup (exit code %s) with the larger prompt steps "
                                 "of an 8 GB card; planning again without them. Crash log: %s",
