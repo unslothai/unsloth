@@ -59,8 +59,9 @@ def _blobs(root) -> list[Path]:
     return list((root / "models--Org--Family-Base").glob("blobs/*"))
 
 
-def test_a_download_that_fits_is_not_refused(tmp_path, hub, stored):  # noqa: F811
-    _download(tmp_path, hub, B, symlinks = "yes", xet = True, free = ROOM)
+@pytest.mark.parametrize("xet", [True, False])
+def test_a_download_that_fits_is_not_refused(tmp_path, hub, stored, xet):  # noqa: F811
+    _download(tmp_path, hub, B, symlinks = "yes", xet = xet, free = ROOM)
     assert _fetched(hub) == NEW
     assert (_snapshot(tmp_path, B) / ENCODER_B).read_bytes() == ENCODER
 
@@ -72,8 +73,9 @@ def test_with_too_little_room_nothing_is_fetched_and_nothing_stays(tmp_path, hub
     assert (_snapshot(tmp_path, A) / "text_encoder/model.safetensors").read_bytes() == ENCODER
 
 
-@pytest.mark.parametrize("why", ["http", "size", "gated", "no xet"])
+@pytest.mark.parametrize("why", ["turned off", "size", "gated", "no xet"])
 def test_a_file_that_will_not_be_linked_needs_its_room(tmp_path, hub, stored, why):  # noqa: F811
+    off = why == "turned off"
     if why == "size":
         for path in stored.glob("blobs/??/*"):
             if "." not in path.name:
@@ -83,7 +85,7 @@ def test_a_file_that_will_not_be_linked_needs_its_room(tmp_path, hub, stored, wh
         hub.gated.add(B)
     elif why == "no xet":
         hub.xet.clear()
-    said = _download(tmp_path, hub, B, symlinks = "yes", xet = why != "http", free = ROOM, ok = False)
+    said = _download(tmp_path, hub, B, symlinks = "yes", xet = True, free = ROOM, ok = False, no_store = off)
     assert "Not enough disk space" in said
     assert _fetched(hub) == 0 and not _blobs(stored)
 
