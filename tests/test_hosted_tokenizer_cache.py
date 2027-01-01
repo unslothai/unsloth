@@ -31,7 +31,7 @@ HOSTS = {
     ],
 )
 def loads(request, tmp_path_factory):
-    pytest.importorskip("sentencepiece")  # Studio installs without it on Linux
+    pytest.importorskip("sentencepiece")  # the worker writes tokenizer.model with it
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COLAB_", "KAGGLE_"))}
     env.pop("UNSLOTH_IS_KAGGLE", None)
     env["UNSLOTH_DISABLE_SENTENCEPIECE"] = (
