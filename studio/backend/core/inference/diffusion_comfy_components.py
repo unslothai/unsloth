@@ -671,7 +671,10 @@ def build_text_encoder(
             )
             scale = handle.get_tensor(scale_key) if scale_key else None
             codes = handle.get_tensor(src)
-            if getattr(layer, "packed_bits", 0):
+            if getattr(layer, "packed_int4", False):
+                from .diffusion_comfy_quant import unpack_int4_rows
+                codes = unpack_int4_rows(codes)
+            elif getattr(layer, "packed_bits", 0):
                 # W4A8 / W6A8: the int8 grid and channel scale make it an int8 ConvRot layer.
                 from .diffusion_grouped_int8 import decode_int8_torch
 

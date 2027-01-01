@@ -12265,6 +12265,13 @@ def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> 
     return lib_dir is not None and _lib_dir_matches(lib_dir, globs, _env_name_mark(name))
 
 
+def keep_cublas_pool_small(env: MutableMapping[str, str], lib_dir: Path) -> None:
+    """From 13.2 on, cuBLAS takes 56 MiB of the card for a pool per handle. A llama.cpp that hands each one its own
+    workspace never uses that pool."""
+    if _lib_reads_env(lib_dir, _GGML_GPU_LIB_GLOBS["cuda"], "cublasSetWorkspace_v2"):
+        env.setdefault("CUBLAS_WORKSPACE_CONFIG", ":16:8")
+
+
 # nvcc stamps every fatbin it builds with this line.
 _CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
 
@@ -24046,6 +24053,8 @@ def _qwen4_long_chats_argv(
 _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB = 736
 # With lent chat memory, which a full chat takes back: 790 left 294 MiB, 234 in short dips.
 _INKLING2_16GB_LENT_FIT_TARGET_MIB = 790
+# More than 15 GiB free, which takes a long context set by hand: 640 left 150 MiB, this 278.
+_INKLING2_16GB_LONG_FIT_TARGET_MIB = 768
 # RTX 30, 40 and 50 start this launch alike; only the RTX 5080 was measured.
 _INKLING2_16GB_DESKTOP_SMS = frozenset({86, 89, 120})
 
@@ -24058,10 +24067,11 @@ def _inkling2_16gb_desktop_argv(
     sm: Callable[[], Optional[int]],
     lent: bool = False,
 ) -> Optional[list[str]]:
-    """Inkling 2 Mini UD-Q3_K_XL with its DSpark drafter on a 16 GB card beside a desktop.
+    """Inkling 2 Mini UD-Q3_K_XL with its DSpark drafter on a 16 GB card.
 
-    With more free the whole model fits, with less Studio plans another launch."""
+    Beside a desktop, or with a long context set by hand. With less than 13 GiB free Studio plans another launch."""
     flags = ("--fit-target", "-fitt")
+    roomy = len(free_mib or ()) == 1 and free_mib[0] > _FREE_MIB_16_DESKTOP_RTX40[1]
     if (
         _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
         or not _x86_64_linux()
@@ -24069,12 +24079,12 @@ def _inkling2_16gb_desktop_argv(
         or arch not in _INKLING2_ARCHS
         or "ud-q3_k_xl" not in _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
         or len(free_mib or ()) != 1
-        or not _FREE_MIB_16_DESKTOP_RTX40[0] < free_mib[0] <= _FREE_MIB_16_DESKTOP_RTX40[1]
+        or not _FREE_MIB_16_DESKTOP_RTX40[0] < free_mib[0] <= _KV_LEND_FREE_MIB_16[1]
         or _extra_args_n_ubatch(cmd, env) not in (None, 512)
         or _accumulated_spec_types(cmd, env) != {"draft-dspark"}
         or _last_flag_value(cmd, frozenset(flags)) != "640"
         or _lends_kv(env)
-        and not lent
+        and not (lent or roomy)
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
         or sm() not in _INKLING2_16GB_DESKTOP_SMS  # last: runs nvidia-smi
@@ -24082,7 +24092,9 @@ def _inkling2_16gb_desktop_argv(
         return None
     out = list(cmd)
     out[max(i for i in range(len(out) - 1) if out[i] in flags) + 1] = str(
-        _INKLING2_16GB_LENT_FIT_TARGET_MIB
+        _INKLING2_16GB_LONG_FIT_TARGET_MIB
+        if roomy
+        else _INKLING2_16GB_LENT_FIT_TARGET_MIB
         if _lends_kv(env)
         else _INKLING2_16GB_DESKTOP_FIT_TARGET_MIB
     )
@@ -45754,6 +45766,7 @@ class LlamaCppBackend:
                 )
                 if _native_ld:
                     env["LD_LIBRARY_PATH"] = _native_ld
+            keep_cublas_pool_small(env, Path(binary_dir))
 
         return env
 

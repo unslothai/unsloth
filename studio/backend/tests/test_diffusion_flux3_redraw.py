@@ -218,7 +218,9 @@ def test_each_tool_runs_on_the_loaded_pipeline(flux3_backend, fields, workflow, 
     call = flux3_backend._state.pipe.calls[-1]
     assert {k: call[k] for k in sent} == sent
     assert call["prompt"] in ("a cup", ["a cup"])
-    assert redraw_mod.EXTEND_TASK not in repr({k: v for k, v in out.items() if k != "images"})
+    assert redraw_mod.EXTEND_TASK.rstrip(" .") not in repr(
+        {k: v for k, v in out.items() if k != "images"}
+    )
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
@@ -287,10 +289,11 @@ def test_extend_tells_the_model_its_task_and_keeps_the_users_words(distilled, mo
     common = dict(image = picture, strength = 1.0, mask_image = mask)
     _draw(distilled, **common, extending = True)
     _draw(distilled, **common)
-    assert asked == [redraw_mod.EXTEND_TASK + "a cup", "a cup"] or asked == [
-        [redraw_mod.EXTEND_TASK + "a cup"],
-        ["a cup"],
-    ]
+    words = (
+        "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
+        "had seen more of it, and show there: a cup."
+    )
+    assert asked in ([words, "a cup"], [[words], ["a cup"]])
 
 
 def test_the_memory_guard_prices_the_reference_a_redraw_has():

@@ -733,7 +733,7 @@ def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> st
             )
         if info.role == diffusion_content.ROLE_DIT and not info.family:
             what = info.what.replace(" (not supported)", "")
-            return f"The file is {what}, which Unsloth cannot run."
+            return f"The file is {what}, which Unsloth cannot run. {info.hint}".rstrip()
     return "Unsloth does not know this kind of picture or video model, so it cannot run it."
 
 

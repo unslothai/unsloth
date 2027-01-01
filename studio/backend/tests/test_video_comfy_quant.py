@@ -97,7 +97,13 @@ def test_h3_keeps_the_pruned_model_float32_tensors():
         ("minimax_h3_fl2va_pruned_nvfp4.safetensors", False, None),
         ("minimax_h3_fl2va_pruned_w6a8.safetensors", True, "fl2va"),
         ("minimax_h3_image_pruned_w4a8.safetensors", True, "fl2va"),
-        ("minimax_h3_fl2va_pruned_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_pruned_w4a4.safetensors", True, "fl2va"),
+        ("minimax_h3_ref2va_pruned_int4_convrot.safetensors", True, "ref2va"),
+        ("minimax-h3-fl2va-int4.safetensors", False, None),
+        ("svdq-int4_r32-minimax-h3-t2va.safetensors", False, None),
+        ("minimax_h3_image_pruned_int4_convrot.safetensors", False, None),
+        ("minimax_h3_image_pruned_convrot_w4a4.safetensors", False, None),
+        ("minimax_h3_fl2va_w4a4_nvfp4_mixed.safetensors", False, None),
     ],
 )
 def test_h3_single_file_names(name, ok, task):
@@ -144,7 +150,7 @@ def _h3_file(
     return _save(path, tensors)
 
 
-@pytest.mark.parametrize("fmt", ["asym_w4a8_int8", "w6a8_int8", "int8_tensorwise"])
+@pytest.mark.parametrize("fmt", ["asym_w4a8_int8", "w6a8_int8", "int8_tensorwise", "convrot_w4a4"])
 def test_an_h3_file_is_known_by_its_layers(tmp_path, monkeypatch, fmt):
     from hub.utils import comfy_models
 
@@ -215,11 +221,10 @@ def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(
 def test_a_file_of_another_model_or_quantization_is_no_h3_denoiser(tmp_path, monkeypatch):
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
-    for fmt in ("nvfp4", "convrot_w4a4"):
-        path = _h3_file(tmp_path / f"{fmt}.safetensors", fmt)
-        scan = cq.scan_comfy_quant(path)
-        assert scan.layers and not scan.problems, scan.problems
-        assert not h3c.is_h3_comfy_file(path)
+    path = _h3_file(tmp_path / "nvfp4.safetensors", "nvfp4")
+    scan = cq.scan_comfy_quant(path)
+    assert scan.layers and not scan.problems, scan.problems
+    assert not h3c.is_h3_comfy_file(path)
     other = {"patch_embedding.weight": torch.zeros(3072, 48, 1, 2, 2), "blocks.0.x": torch.zeros(1)}
     other["head.head.weight"] = torch.zeros(1)
     path = _h3_file(tmp_path / "wan" / "mine.safetensors", layers = other)
@@ -258,6 +263,40 @@ def test_the_refusal_of_an_h3_file_says_when_only_its_name_was_checked(tmp_path,
 
     assert "only its name was checked" in refusal(None)
     assert "only its name was checked" not in refusal(here)
+
+
+def test_a_file_in_the_format_of_another_program_says_what_to_pick(tmp_path, monkeypatch):
+    from core.inference import diffusion_content as dc
+    from hub.services.models.catalog_classification import _unsupported_media_reason
+    from hub.utils import comfy_models
+
+    monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
+    monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
+    name = "minimax-h3-fl2va-int4.safetensors"
+    layers = {f"model.diffusion_model.{k}": v for k, v in _H3_LAYERS.items()}
+    layers["blocks.0.attn.out_proj.q_weight"] = torch.zeros(DIM, DIM // 2, dtype = torch.uint8)
+    layers["blocks.0.attn.out_proj.lora_down"] = torch.zeros(32, DIM)
+    path = tmp_path / name
+    _save(path, layers, {"format": "tela_w4a4_v1"})
+    assert not h3c.is_h3_comfy_file(str(path))
+    assert comfy_models.loose_diffusion_checkpoints(tmp_path) == []
+    assert dc.TELA_HINT in _unsupported_media_reason(path, None)
+
+    def refusal(repo, cached):
+        monkeypatch.setattr(vid, "_cached_checkpoint_file", lambda *_a: cached)
+        with pytest.raises(ValueError, match = "made for the program tela") as refused:
+            vid.VideoBackend().validate_load_request(
+                repo, gguf_filename = name, model_kind = "single_file"
+            )
+        return str(refused.value)
+
+    told = {
+        refusal("sfumato-ai/MiniMax-H3-INT4", None),
+        refusal("sfumato-ai/MiniMax-H3-INT4", str(path)),
+        refusal("someone/MiniMax-H3-copy", str(path)),
+        refusal(str(tmp_path), None),
+    }
+    assert len(told) == 1 and told.pop().endswith(dc.TELA_HINT)
 
 
 def test_a_folder_list_reads_an_h3_file_once(tmp_path, monkeypatch):
