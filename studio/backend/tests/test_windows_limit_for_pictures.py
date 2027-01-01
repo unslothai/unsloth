@@ -170,6 +170,24 @@ def test_between_both_limits_the_download_only_says_it_may_not_fit(pc, monkeypat
         assert not said or notices[0].startswith("FLUX.2 klein 4B in INT8 may not fit into")
 
 
+def test_a_card_that_reads_the_hosted_int8_file_is_held_to_the_limit_of_int8(pc, monkeypatch):
+    pc(22_000)
+    assert "klein 4B in 16 bits does not fit" in _load_time(monkeypatch, None)
+    monkeypatch.setattr(DiffusionBackend, "_fp16_hosted_int8_source", lambda *_a: "the hosted file")
+    assert _load_time(monkeypatch, None, now = False) is None
+    pc(21_000)
+    assert "klein 4B in INT8 does not fit" in _load_time(monkeypatch, None)
+
+
+def test_a_pc_that_fails_both_checks_gets_one_reason(pc, monkeypatch):
+    pc(8_000)
+    both = {"transformer_quant": None, "speed_mode": "off"}
+    assert _ask(monkeypatch, **both).count("does not fit into the memory") == 1
+    ram = "Not enough system RAM"
+    monkeypatch.setattr(DiffusionBackend, "_pipeline_int8_ram_refusal", lambda *_a: ram)
+    assert _ask(monkeypatch, **both) == ram
+
+
 def test_the_size_is_that_of_the_chosen_card(pc, monkeypatch):
     import contextlib
     from dataclasses import replace
