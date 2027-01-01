@@ -18,6 +18,7 @@ import errno
 import io
 import re
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
@@ -37,6 +38,7 @@ from hub.services.datasets.local import (
     _TABULAR_EXTS,
     _load_local_preview_slice,
 )
+from hub.services.datasets.row_counts import _local_rows_key
 from hub.services.datasets.viewer_rows import exact_rows, starts_with_row, viewer_split
 from hub.utils.dataset_cache import (
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
@@ -830,6 +832,61 @@ def _start_hub_rows_lookup(request: CheckFormatRequest, hf_token):
         return None
 
 
+_media_rows_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "media-rows")
+_media_rows: "OrderedDict[tuple, Optional[dict]]" = OrderedDict()
+
+
+def _media_row_of(path: Path) -> Optional[dict]:
+    from utils.datasets import chat_media
+
+    key = _local_rows_key(path)
+    if key is not None and (known := _media_rows.get(key, path)) is not path:
+        return known
+    read = {
+        ".json": chat_media.first_media_line,
+        ".jsonl": chat_media.first_media_line,
+        ".parquet": chat_media.first_media_row_of_parquet,
+    }.get(path.suffix.lower())
+    row = read(path) if read else None
+    if key is not None:
+        _media_rows[key] = row
+        while len(_media_rows) > 8:
+            _media_rows.popitem(last = False)
+    return row
+
+
+def _start_media_search(dataset_name: str):
+    from utils.datasets.chat_media import SCAN_MAX_BYTES
+    from utils.paths import dataset_files_in_dir
+
+    if not _is_local_dataset_ref(dataset_name):
+        return None
+    try:
+        # Here, not in the thread: the path depends on the account of the request.
+        path = resolve_dataset_path(dataset_name)
+        files, left = [], SCAN_MAX_BYTES
+        for file in dataset_files_in_dir(path) if path.is_dir() else [path]:
+            if left <= 0:
+                break
+            files.append(file)
+            left -= file.stat().st_size
+    except (OSError, ValueError):
+        return None
+    return _media_rows_pool.submit(lambda: next(filter(None, map(_media_row_of, files)), None))
+
+
+def _later_media_row(media_search, rows, columns) -> Optional[dict]:
+    first = next(iter(rows), None) or {}
+    if media_search is None or not any(isinstance(first.get(c), list) for c in columns):
+        return None
+    try:
+        row = media_search.result()
+    except Exception as e:
+        logger.warning(f"Search for pictures in later rows failed (non-fatal): {e}")
+        return None
+    return row and {column: row.get(column) for column in columns}
+
+
 def check_format_response(
     request: CheckFormatRequest,
     hf_token: Optional[str] = None,
@@ -847,6 +904,7 @@ def check_format_response(
 
         # A streamed preview has no total; the Hub's is read only after the preview's access gate passed.
         hub_rows = _start_hub_rows_lookup(request, hf_token)
+        media_search = _start_media_search(request.dataset_name)
         preview_slice, total_rows = load_preview_slice(
             request,
             hf_token,
@@ -868,6 +926,10 @@ def check_format_response(
             source = request.dataset_name if _is_local_dataset_ref(request.dataset_name) else None,
             pictures = pictures,
         )
+        if more_rows and not (result.get("is_image") or result.get("is_audio")):
+            later = _later_media_row(media_search, preview_slice, result["columns"])
+            if later:
+                result = check_dataset_format([later], is_vlm = request.is_vlm, pictures = pictures)
 
         logger.info(
             f"Format check result: requires_mapping={result['requires_manual_mapping']}, format={result['detected_format']}, is_image={result.get('is_image', False)}"

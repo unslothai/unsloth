@@ -978,7 +978,7 @@ def test_ep_generate_with_uneven_lengths_matches_one_process(family, whole):
     for r in results:
         assert torch.equal(r["got"], r["want"]), (r["got"], r["want"])
         assert r["again"] and r["after"]
-        assert r["stats"] == ({"whole": 2, "split": 0} if whole else {"whole": 0, "split": 2})
+        assert r["stats"] == {"whole": 2 if whole else 0, "split": 0 if whole else 2, "kept": 0}
     assert results[0]["got"].shape[1] != results[1]["got"].shape[1]
     # Where every rank holds all experts, only the forward after the generations exchanges tokens.
     layers = results[0]["exchanged"] if whole else 0

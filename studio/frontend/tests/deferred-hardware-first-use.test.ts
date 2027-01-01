@@ -33,7 +33,7 @@ globalThis.fetch = (async (url: string) => {
 
 const { fetchDeviceType, forgetMeasuredVerdict, hardwareCheckStarted, usePlatformStore } = await import("../src/config/env.ts");
 const { isServedByMlx } = await import("../src/features/model-picker/model-config/per-model-config.ts");
-const { routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
+const { routeLoadsTorch, routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
 
 function reset() {
   store.set("unsloth_auth_token", "token");
@@ -110,6 +110,9 @@ test("only a hardware page also asks for the PyTorch import", async () => {
   await fetchDeviceType({ detectHardware: true, confirmTorch: true });
   await fetchDeviceType({ force: true, confirmTorch: true });
   assert.deepEqual(urls, ["/api/health?detect_hardware=true&confirm_torch=true", "/api/health"]);
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true, loadTorch: true });
+  assert.equal(urls.at(-1), "/api/health?detect_hardware=true&confirm_torch=true&load_torch=true");
+  assert.deepEqual(["/video", "/video/x", "/studio", "/export", "/chat"].map(routeLoadsTorch), [true, true, false, false, false]);
 });
 
 test("a verdict that PyTorch has not confirmed is read again until it has", async (t) => {
@@ -292,11 +295,11 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   assert.ok(match, "root route guard moved");
   let noted = 0;
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect", "noteHardwarePageOpened",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => true, () => true, () => { throw new Error("unexpected redirect"); }, () => noted++,
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 
@@ -402,11 +405,11 @@ test("a deferred verdict neither redirects nor blocks Train entry points on a gu
   const match = /beforeLoad: async \(\{ location, preload \}\) => \{([\s\S]*?)\n  \},\n  component: RootLayout/.exec(rootSource);
   assert.ok(match, "root route guard moved");
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => false, () => false, () => { throw new Error("redirected"); },
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 

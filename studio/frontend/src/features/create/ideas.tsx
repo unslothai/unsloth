@@ -567,6 +567,7 @@ function PromptRow({
   name,
   item,
   past,
+  savedEntry,
   kind,
   onPick,
 }: {
@@ -574,6 +575,7 @@ function PromptRow({
   name?: string;
   item?: LibraryItem;
   past?: boolean;
+  savedEntry?: PromptEntry;
   kind: PromptKind;
   onPick: (text: string) => void;
 }) {
@@ -615,7 +617,12 @@ function PromptRow({
           </span>
         </span>
       </button>
-      <SavePromptButton text={text} kind={kind} item={past ? item : undefined} />
+      <SavePromptButton
+        text={text}
+        kind={kind}
+        item={past ? item : undefined}
+        savedEntry={savedEntry}
+      />
     </div>
   );
 }
@@ -727,6 +734,7 @@ function SavedPrompts({
   const row = (entry: PromptEntry) => (
     <PromptRow
       key={entry.id}
+      savedEntry={entry}
       text={entry.text}
       name={entry.name === nameFor(entry.text) ? undefined : entry.name}
       item={pictureOf(entry, items)}

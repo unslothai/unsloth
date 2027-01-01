@@ -27,6 +27,7 @@ import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.
 import { readSrc } from "./helpers/kit.ts";
 
 register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const { HOST_RAM_REFUSAL } = await import("../src/features/media-catalog/refused-build.ts");
 const { isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 
 type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
@@ -151,6 +152,10 @@ function setup(
     needsOnlyAssets,
     refusalOf: () => null,
     offersInstead: async () => null,
+    HOST_RAM_REFUSAL,
+    shouldOfferLoadAnyway: () => false,
+    readAllowOversizedLoad: () => false,
+    reportLoadFailure: (_error: unknown, message: string) => errors.push(message),
     agreedOffer,
     takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
@@ -319,6 +324,19 @@ test("Download only keeps its single step, since it was picked to download", asy
   assert.equal(flow.prompts.length, 0);
   assert.equal(flow.staged.length, 1);
   assert.equal(flow.loads.length, 0);
+});
+
+test("Download only fetches a build that this PC has too little RAM to load", async () => {
+  const refusal = { entries: [companion], incompatible_reason: "Not enough system RAM", incompatible_code: HOST_RAM_REFUSAL };
+  const download = setup(refusal, { downloadOnly: true });
+  await download.run(repo, gguf);
+  assert.deepEqual([download.staged.length, download.loads.length, download.errors.length], [1, 0, 0]);
+  const load = setup(refusal);
+  await load.run(repo, gguf);
+  assert.deepEqual([load.staged.length, load.loads.length, load.errors], [0, 0, ["Not enough system RAM"]]);
+  const never = setup({ ...refusal, incompatible_code: null }, { downloadOnly: true });
+  await never.run(repo, gguf);
+  assert.equal(never.staged.length, 0);
 });
 
 test("Download only fetches the build whose size the picker shows", async () => {
