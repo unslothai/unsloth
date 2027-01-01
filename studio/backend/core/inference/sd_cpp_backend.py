@@ -2698,6 +2698,11 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def _vulkan_was_only_faster() -> bool:
+    """The ROCm build runs here too, so it comes before the processor."""
+    return _integrated_radeon_prefers_vulkan("rocm", None) and not windows_rocm_build_skipped()
+
+
 def _old_card_was_picked(card: Optional[str]) -> bool:
     return bool(card) and card.endswith(_NO_CUDA_BUILD)
 
@@ -3483,6 +3488,10 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             if not known:
                 _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
+            if klass == "vulkan" and "rocm" not in tried and _vulkan_was_only_faster():
+                nxt = "rocm"
+            elif nxt and _accelerator_class_of(nxt) in tried:
+                nxt = fallback_accelerator_for(nxt)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
                 exc,

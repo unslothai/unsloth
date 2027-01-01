@@ -101,6 +101,35 @@ def test_a_vulkan_build_that_cannot_run_goes_back_to_rocm_not_to_the_processor(
     assert bk.windows_rocm_build_skipped() is False
 
 
+@pytest.mark.parametrize(
+    "refused, hip, want",
+    [
+        (("vulkan",), True, ["vulkan", "rocm"]),
+        (("vulkan", "rocm"), True, ["vulkan", "rocm", "cpu"]),
+        (("vulkan",), False, ["vulkan", "cpu"]),
+    ],
+)
+def test_a_vulkan_build_refused_while_it_is_installed_is_followed_by_rocm(
+    radeons, monkeypatch, refused, hip, want
+):
+    radeons(True)
+    monkeypatch.setattr(bk, "windows_hip_runtime_missing_dlls", lambda: [] if hip else ["x.dll"])
+    monkeypatch.setattr(bk, "_note_refused_build", lambda *_a, **_k: None)
+    monkeypatch.setattr(bk, "note_accelerator_runtime_failure", lambda *_a, **_k: None)
+    inst, calls = bk._installer_module(), []
+
+    def install(accelerator, **_kwargs):
+        calls.append(accelerator)
+        if accelerator in refused:
+            raise inst.UnrunnableBuildError(
+                "no vulkan-1.dll", accelerator = accelerator, asset = "x", tag = "t"
+            )
+        return "/opt/sd/sd-cli"
+
+    path, used = bk._install_down_the_ladder(install, bk.preferred_accelerator("rocm"))
+    assert calls == want and used == want[-1]
+
+
 def test_every_native_family_asks_for_the_same_build(radeons, monkeypatch):
     from core.inference.diffusion_engine_router import image_build_accelerator
     from core.inference.diffusion_families import detect_family
