@@ -430,6 +430,8 @@ def test_a_holders_restore_waits_for_the_load_it_abandoned(monkeypatch):
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     monkeypatch.setattr(inference_routes, "_TUNNEL_KEEPALIVE_AFTER_S", 0.01)
+    lease = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert _client().post("/api/benchmarks/lease", json = lease).status_code == 200
     order = []
 
     async def main():
@@ -587,6 +589,58 @@ def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypa
     assert refused.json()["detail"]["error"] == "model_loading"
     benchmarks_routes._load_done(None)
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+
+
+def test_paused_sweep_cannot_measure_or_restore_over_a_new_chat_load(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    served = []
+
+    @app.post("/api/inference/load")
+    def load(payload: dict):
+        served.append(payload["kv"])
+        return {}
+
+    @app.post("/v1/chat/completions")
+    def sample():
+        return {"measured": served[-1]}
+
+    client = TestClient(app, headers = {"Authorization": "Bearer t"})
+    lease = {"holder": "sweep-aaaaaaaa", "kind": "sweep"}
+    headers = {"X-Unsloth-Bench-Lease": lease["holder"]}
+    assert client.post("/api/benchmarks/lease", json = lease).status_code == 200
+    path = "/api/inference/load"
+    assert client.post(path, json = {"kv": "f16"}, headers = headers).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    assert client.post(path, json = {"kv": "q4_0"}).status_code == 200
+    # The tab resumes before its next heartbeat. Chat is still using the same model.
+    stale = client.post("/v1/chat/completions", headers = headers)
+    restore = client.post(path, json = {"kv": "q8_0"}, headers = headers)
+    assert (stale.status_code, restore.status_code, served) == (409, 409, ["f16", "q4_0"])
+    assert client.post("/v1/chat/completions").json() == {"measured": "q4_0"}
+
+
+def test_deleting_an_expired_partial_retires_its_writer(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    lease = {"holder": "sweep-aaaaaaaa", "kind": "sweep"}
+    headers = {"X-Unsloth-Bench-Lease": lease["holder"]}
+    path = "/api/benchmarks/runs/run-1"
+    assert client.post("/api/benchmarks/lease", json = lease).status_code == 200
+    partial = {**_run(), "finishedAt": None}
+    assert client.put(path, json = partial, headers = headers).status_code == 200
+    assert client.delete(path).status_code == 409
+    benchmarks_routes._lease["expires"] = 0
+    assert client.delete(path).status_code == 204
+    late = client.put(path, json = _run(), headers = headers)
+    renewal = client.post("/api/benchmarks/lease", json = {**lease, "renew": True})
+    # Deleting a partial must not prevent the sweep from restoring Chat.
+    assert renewal.status_code == 200
+    final = client.put(path, json = _run(), headers = headers)
+    assert (late.status_code, final.status_code, client.get(path).status_code) == (409, 409, 404)
 
 
 def test_a_heartbeat_fails_once_another_load_ran_after_the_lease_lapsed(monkeypatch):
