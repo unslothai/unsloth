@@ -34,7 +34,7 @@ def _side_files(folder):
 
 
 def _is_rank_0():
-    # Only rank 0 writes the MTP head: a slower rank would take the new one for an earlier LoRA's.
+    # Only rank 0 cleans up: a slower rank would take the head rank 0 already wrote for an earlier LoRA's.
     import torch.distributed as dist
     return not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
 
@@ -60,7 +60,7 @@ def _remove(path):
 
 
 def install():
-    """Idempotent. On the class, as trainer checkpoints, pushes and the parallel savers all end there."""
+    """Idempotent. On the class, as trainer checkpoints and pushes all end there."""
     try:
         from peft import PeftModel
     except ImportError:
