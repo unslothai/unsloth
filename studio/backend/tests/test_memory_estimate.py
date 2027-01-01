@@ -6672,7 +6672,15 @@ def test_a_companion_drafter_adds_its_stored_weights_and_a_cache_to_the_load(mon
     alone = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True)
     paired = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True, drafter = (drafter, False))
     assert paired.weights_bytes - alone.weights_bytes == stored
-    assert paired.kv_bytes > alone.kv_bytes and paired.compute_bytes > alone.compute_bytes
+    assert paired.kv_bytes > alone.kv_bytes
+    # Three copies of 8 captured bf16 layers 2560 wide: this drafter reads the whole prompt.
+    row = 3 * 8 * 2560 * 2
+    assert paired.compute_bytes - alone.compute_bytes == row * 8192
+    monkeypatch.setattr(mm, "_capture_window", lambda *_: 2047)
+    mm._clear_sizing_cache()
+    slides = mm.mlx_memory_breakdown(target, n_ctx = 8192, vision = True, drafter = (drafter, False))
+    mm._clear_sizing_cache()
+    assert slides.compute_bytes - alone.compute_bytes == row * (2047 + 2048)
 
 
 @_NEEDS_MLX

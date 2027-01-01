@@ -1079,13 +1079,13 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
         window = _capture_window(built, target)
     if len(near) != len(far):
         raise ValueError("drafter cache probe returned no comparable entries")
-    # A dflash or eagle3 prefill keeps the captured layers of its chunks, then a concatenated copy.
+    # Up to three copies at once: the prefill's chunks, each layer joined, and the layers joined.
     captured = len(getattr(built, "capture", {}).get("capture_layer_ids", ()))
     hidden = _config_width((config.get("text_config") or config).get("hidden_size"))
     return (
         built.weight_bytes,
         _solved(near, far, _DRAFTER_PROBE, False),
-        (2 * captured * hidden * dtype.size, window),
+        (3 * captured * hidden * dtype.size, window),
     )
 
 
