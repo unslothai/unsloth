@@ -198,6 +198,7 @@ def repaired_model_template(
     loaded = None,
     lora = False,
 ):
+    """Also the repairs that depend on the model. `loaded`: what was loaded, if the tokenizer has another name."""
     template = repaired_chat_template(template)
     loaded = str(loaded or name_or_path or "")
     names = f"{name_or_path} {loaded}"
