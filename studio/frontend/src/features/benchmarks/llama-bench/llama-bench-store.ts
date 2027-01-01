@@ -57,6 +57,8 @@ export const isRunning = (s: Pick<LlamaBenchState, "job" | "starting">) =>
   s.starting || s.job?.status === "running";
 
 // Apply successful polls in order, without starving slow polls when a newer read fails.
+let nextStatus = 0;
+let appliedStatus = 0;
 let nextList = 0;
 let appliedList = 0;
 
@@ -77,9 +79,11 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
       shownId: null,
       setConfig: (patch) => set({ config: { ...get().config, ...patch } }),
       refresh: async () => {
+        const order = ++nextStatus;
         const status = await getLlamaBenchStatus().catch(() => null);
         // A failed read says nothing about the run, so the last known state stays.
-        if (!status || !benchmarkAccountActive()) return;
+        if (!status || order < appliedStatus || !benchmarkAccountActive()) return;
+        appliedStatus = order;
         const job = status.job;
         set({
           available: status.available,
@@ -113,7 +117,10 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         set({ starting: true, error: null, shownId: null });
         try {
           const job = await startLlamaBench(get().config, pick);
-          if (benchmarkAccountActive()) set({ job });
+          if (benchmarkAccountActive()) {
+            appliedStatus = ++nextStatus;
+            set({ job });
+          }
         } catch (err) {
           if (!benchmarkAccountActive()) return;
           // The answer can be lost after the server took the run, so look before reporting.

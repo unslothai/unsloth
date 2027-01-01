@@ -306,6 +306,34 @@ test("a failed Past runs delete explains the failure and can be retried", async 
   assert.equal(store.getState().runs.length, 0);
 });
 
+test("a stale idle poll cannot replace a newly started job", async () => {
+  let release!: (response: Response) => void;
+  const idle = new Promise<Response>((resolve) => { release = resolve; });
+  const store = withTransport(async (url) => url.endsWith("/status") ? idle : Response.json(RUNNING));
+  const read = store.getState().refresh();
+  await store.getState().start(null);
+  assert.equal(store.getState().job?.id, RUNNING.id);
+  release(Response.json({ job: null, available: true, restores: true, model: "test" }));
+  await read;
+  assert.equal(store.getState().job?.id, RUNNING.id);
+});
+
+test("an older running poll cannot supersede a later terminal status", async () => {
+  let release!: (response: Response) => void;
+  const earlier = new Promise<Response>((resolve) => { release = resolve; });
+  let reads = 0;
+  const store = withTransport(async (url) => {
+    if (!url.endsWith("/status")) return Response.json({ runs: [] });
+    if (++reads === 1) return earlier;
+    return Response.json({ job: { ...RUNNING, status: "done" } });
+  });
+  const first = store.getState().refresh();
+  await store.getState().refresh();
+  release(Response.json({ job: RUNNING }));
+  await first;
+  assert.equal(store.getState().job?.status, "done");
+});
+
 test("a Past runs refresh started before deletion cannot bring the removed run back", async () => {
   let release!: (response: Response) => void;
   const slow = new Promise<Response>((resolve) => { release = resolve; });
