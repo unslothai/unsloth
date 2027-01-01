@@ -5,6 +5,7 @@
 
 import contextlib
 import functools
+import gc
 import importlib
 import inspect
 import math
@@ -980,6 +981,7 @@ def _new_cudagraph_state():
         "ours": set(),
         "built": set(),
         "managers": {},
+        "recorded_by": weakref.WeakSet(),  # the blocks whose graphs the pool holds
         "notes": set(),
         "auto": _new_auto_state(),
         "kept": weakref.WeakSet(),
@@ -1829,6 +1831,7 @@ def _release_graph_pool():
     freed = before - sum(torch.cuda.memory_reserved(d) for d in devices)
     state["release"] = "done"
     state["managers"].clear()
+    state["recorded_by"].clear()
     _rank0_note(
         "released",
         f"Unsloth: released the block CUDA graph pool ({max(freed, 0) / 2**30:.2f} GiB reserved freed).",
@@ -3391,14 +3394,26 @@ def _graphs_on_again():
     return True
 
 
-def _pool_is_crowded():
-    """Earlier runs left more shapes in the pool than one run may record, and it can be freed."""
+def _recorded_model_is_gone():
+    """The model whose blocks recorded was deleted or replaced: nothing replays its graphs again."""
+    blocks = _CUDAGRAPH_STATE["recorded_by"]
+    if not _CUDAGRAPH_STATE["shapes"]:
+        return False
+    if blocks:
+        model = getattr(_TRAINER[0](), "model", None)
+        if not isinstance(model, torch.nn.Module) or any(m in blocks for m in model.modules()):
+            return False
+        gc.collect()  # a replaced model often waits in a reference cycle
+    return not blocks
+
+
+def _pool_is_spent():
+    """Earlier runs left more shapes in the pool than one run may record, or a model's that is gone; it can be freed."""
     state = _CUDAGRAPH_STATE
     shapes = state["shapes"]
     return (
-        len(shapes) > max(map(_shape_cap, shapes), default = 0)
-        and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
-    )
+        len(shapes) > max(map(_shape_cap, shapes), default = 0) or _recorded_model_is_gone()
+    ) and _pool_release_verdict(list(state["managers"].values()), state["ours"]) == "ok"
 
 
 def _auto_new_run():
@@ -3415,7 +3430,7 @@ def _auto_new_run():
             return
     else:
         state["run"] += 1
-    renew = off is not None or (alone and _pool_is_crowded())
+    renew = off is not None or (alone and _pool_is_spent())
     if renew and (off in _LASTING_OFF or not _graphs_on_again()):
         return
     if renew or auto["phase"] == "off":
@@ -7760,6 +7775,7 @@ def _wrap(
 
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
+        _CUDAGRAPH_STATE["recorded_by"].add(self)
         device = hidden_states.device.index
         shared_kv = None if kv_unread[0] else _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):

@@ -610,6 +610,27 @@ def test_lengths_of_many_runs_do_not_pile_up_in_the_pool(monkeypatch):
     assert resets == [1] * 3
 
 
+@pytest.mark.parametrize("first_model", ["deleted", "in a cycle", "alive"])
+def test_graphs_of_a_model_that_is_gone_leave_the_pool(monkeypatch, first_model):
+    layers, calls = _blocks(monkeypatch)
+    resets = _fake_pool(monkeypatch)
+    assert _run(layers, calls, [128] * 8)[-1] == {"graphs"}
+    assert _run(layers, calls, [128] * 2) == [{"graphs"}] * 2
+    assert not resets  # the same model replays what it recorded
+    kept, second = None, torch.nn.ModuleList([type(layers[0])() for _ in layers]).train()
+    if first_model == "in a cycle":
+        layers[0].__dict__["around"] = layers
+    elif first_model == "alive":
+        kept = layers
+    del layers
+    trainer = _Trainer(400)
+    trainer.model = second
+    bc.install_bucket_collator(trainer)
+    assert resets == ([] if kept is not None else [1])
+    assert bc._CUDAGRAPH_STATE["off"] is None
+    assert [_step(second, calls) for _ in range(8)][-1] == {"graphs"}
+
+
 def test_forced_graphs_keep_one_limit_for_the_process(monkeypatch):
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
     monkeypatch.setitem(bc._COMPILE_OPTIONS, "triton.cudagraphs", True)
