@@ -49,6 +49,8 @@ async function click(refusedKinds: string[], filename?: string) {
     },
     "@/lib/diffusion-pipeline-load-target": { diffusionStagingEntries: (entries: unknown) => entries },
     "@/lib/diffusion-route-pick": { diffusionFileKind: () => (filename ? "single_file" : "pipeline") },
+    "@/lib/full-install-prompt": { saysPyTorchIsMissing: () => false },
+    "@/lib/multi-model-refusal": { LoadRequestError: class extends Error {} },
     "@/lib/toast": { toast: { error: (_: string, more: { description: string }) => (said.error = more.description) } },
     "../stores/inventory-events": { useInventoryVersion: () => 1 },
     "../stores/hf-token-store": { useHfTokenStore: () => "" },
