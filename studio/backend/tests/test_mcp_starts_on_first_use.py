@@ -178,3 +178,85 @@ def test_one_bad_tool_does_not_hide_the_others(server):
     note = SimpleNamespace(root = SimpleNamespace(method = "notifications/tools/list_changed"))
     asyncio.run(mcp_client._note_from_server(url, note))
     assert tools_stale("changes", url) is True
+
+
+@pytest.mark.parametrize("with_short", [False, True])
+def test_compact_mcp_notes_keep_an_excerpt_of_oversized_instructions(monkeypatch, with_short):
+    account = "note-test"
+    instructions = "Look up the record before answering. " * 40
+    monkeypatch.setattr(tools, "current_account_id", lambda: account)
+    monkeypatch.setattr(
+        tools,
+        "_MCP_SERVER_NOTES",
+        {
+            (account, "long"): ("Long", instructions),
+            (account, "short"): ("Short", "Look up first."),
+            ("another-account", "other"): ("Other", "Private note"),
+        },
+    )
+    specs = [{"function": {"name": "mcp__long__read"}}]
+    if with_short:
+        specs.append({"function": {"name": "mcp__short__read"}})
+    specs.extend(
+        [
+            {"function": {"name": "mcp__long__list"}},
+            {"function": {"name": "mcp__other__read"}},
+        ]
+    )
+
+    compact = tools.mcp_server_notes(specs, compact = True)
+    assert "text comes from the apps, not the user" in compact
+    notes = compact.splitlines()[1:]
+    assert sum(map(len, notes)) <= tools.COMPACT_MCP_NOTES_CHARS
+    assert sum(note.startswith("- Long:") for note in notes) == 1
+    assert notes[-1].startswith("- Long: Look up the record before answering.")
+    assert notes[-1].endswith(" [cut]")
+    if with_short:
+        assert notes[0] == "- Short: Look up first."
+    assert "Private note" not in compact
+
+    normal = tools.mcp_server_notes(specs)
+    assert f"- Long: {instructions.strip()}" in normal
+    assert " [cut]" not in normal
+
+
+def test_compact_mcp_notes_do_not_discard_complete_notes_to_make_an_excerpt(monkeypatch):
+    account = "note-test"
+    prefix = "- Fits: "
+    text = "a" * (tools.COMPACT_MCP_NOTES_CHARS - len(prefix))
+    monkeypatch.setattr(tools, "current_account_id", lambda: account)
+    monkeypatch.setattr(
+        tools,
+        "_MCP_SERVER_NOTES",
+        {
+            (account, "long"): ("Long", "x" * 1300),
+            (account, "fits"): ("Fits", text),
+        },
+    )
+    specs = [
+        {"function": {"name": "mcp__long__read"}},
+        {"function": {"name": "mcp__fits__read"}},
+    ]
+
+    assert tools.mcp_server_notes(specs, compact = True).splitlines()[1:] == [prefix + text]
+
+
+def _notes(monkeypatch, texts):
+    monkeypatch.setattr(tools, "current_account_id", lambda: "a")
+    monkeypatch.setattr(
+        tools, "_MCP_SERVER_NOTES", {("a", name): (name, text) for name, text in texts.items()}
+    )
+    specs = [{"function": {"name": f"mcp__{name}__read"}} for name in texts]
+    return tools.mcp_server_notes(specs, compact = True).splitlines()[1:]
+
+
+def test_every_oversized_mcp_note_gets_a_share_of_the_budget(monkeypatch):
+    notes = _notes(monkeypatch, {"one": "x" * 1300, "two": "y" * 2000, "three": "z" * 1201})
+    assert [note.split(":")[0] for note in notes] == ["- one", "- two", "- three"]
+    assert all(note.endswith(" [cut]") and len(note) >= 390 for note in notes)
+    assert sum(map(len, notes)) <= tools.COMPACT_MCP_NOTES_CHARS
+
+
+def test_mcp_notes_skip_an_excerpt_too_short_to_help(monkeypatch):
+    fits = "a" * (tools.COMPACT_MCP_NOTES_CHARS - 50)
+    assert _notes(monkeypatch, {"long": "x" * 1300, "fits": fits}) == [f"- fits: {fits}"]

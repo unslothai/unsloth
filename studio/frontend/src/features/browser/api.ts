@@ -4,6 +4,7 @@
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { type PageBlock, pageBlock } from "./blocklists";
 import type { PageRequest } from "./frame-message";
 import { onPageStorageWrite, pageOrigin, readPageStorage, writePageStorage } from "./page-storage";
 
@@ -19,6 +20,7 @@ export type BrowserPage =
       refresh: { delay: number; url: string } | null;
       cookies?: SiteCookies;
       cookiesVersion?: CookiesVersion;
+      block?: PageBlock | null;
     }
   | {
       kind: "raw";
@@ -38,6 +40,7 @@ export type BrowserRequest = {
   /** Source page for SameSite; none when typed. */
   initiator?: string;
   credentials?: "include" | "omit";
+  blocking?: { blockAds: boolean; blockHarmful: boolean };
 };
 
 let annotateCode: Promise<string> | null = null;
@@ -120,11 +123,13 @@ export function mirrorSiteCookies(url: string, cookies: SiteCookies | undefined,
 export class BrowserFetchError extends Error {
   readonly botCheck: boolean;
   readonly sizeLimit: number | null;
+  readonly harmful: boolean;
 
-  constructor(message: string, botCheck: boolean, sizeLimit: number | null = null) {
+  constructor(message: string, botCheck: boolean, sizeLimit: number | null = null, harmful = false) {
     super(message);
     this.botCheck = botCheck;
     this.sizeLimit = sizeLimit;
+    this.harmful = harmful;
   }
 }
 
@@ -143,20 +148,30 @@ export async function fetchBrowserPage(request: BrowserRequest, signal: AbortSig
       error_page: request.errorPage ?? false,
       initiator: request.initiator ?? null,
       credentials: request.credentials ?? "include",
+      block_ads: request.blocking?.blockAds ?? false,
+      block_harmful: request.blocking?.blockHarmful ?? false,
     }),
     signal,
   });
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as { detail?: unknown } | null;
     const detail = payload?.detail;
-    const { botCheck, sizeLimit } = (typeof detail === "object" && detail !== null ? detail : {}) as { botCheck?: unknown; sizeLimit?: unknown };
+    const { botCheck, sizeLimit, harmful } = (typeof detail === "object" && detail !== null ? detail : {}) as {
+      botCheck?: unknown;
+      sizeLimit?: unknown;
+      harmful?: unknown;
+    };
     const message = formatApiErrorBody(payload) ?? `HTTP ${response.status}`;
-    throw new BrowserFetchError(message.replace(/^Failed to fetch URL:\s*/, ""), botCheck === true, typeof sizeLimit === "number" ? sizeLimit : null);
+    throw new BrowserFetchError(message.replace(/^Failed to fetch URL:\s*/, ""), botCheck === true, typeof sizeLimit === "number" ? sizeLimit : null, harmful === true);
   }
   if (response.headers.get("X-Unsloth-Browser-Kind") === "html") {
-    const page = (await response.json()) as Omit<Extract<BrowserPage, { kind: "html" }>, "kind">;
+    const { block, ...page } = (await response.json()) as Omit<Extract<BrowserPage, { kind: "html" }>, "kind" | "block"> & {
+      block?: Parameters<typeof pageBlock>[0];
+    };
     if (clears === cookieClears) mirrorSiteCookies(page.url, page.cookies, asked, page.cookiesVersion);
-    return { kind: "html", ...page };
+    const blocked = request.blocking ? await pageBlock(block, request.blocking) : null;
+    signal.throwIfAborted();
+    return { kind: "html", ...page, block: blocked };
   }
   const finalUrl = response.headers.get("X-Unsloth-Browser-Url");
   const blob = await response.blob();

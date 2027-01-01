@@ -6,6 +6,7 @@
 import contextlib
 import contextvars
 import functools
+import inspect
 import math
 import os
 import re
@@ -3224,11 +3225,16 @@ def _install_gguf_metadata_memo():
         memo = _GGUF_METADATA_MEMO.get()
         if memo is None:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        if _SCAN_GGUF_SPLITS.get():  # _TensorsOfEveryPart opens the other parts
+            gguf_checkpoint_path = _first_gguf_part(gguf_checkpoint_path)
+        parts = gguf_checkpoint_path
+        if not isinstance(parts, list):
+            parts = [parts]
         if return_tensors or args or kwargs:
             return fast(gguf_checkpoint_path, return_tensors, *args, **kwargs)
         try:
-            stat = os.stat(gguf_checkpoint_path)
-            key = (os.path.realpath(gguf_checkpoint_path), stat.st_size, stat.st_mtime_ns)
+            stats = [(os.path.realpath(part), os.stat(part)) for part in parts]
+            key = tuple((path, stat.st_size, stat.st_mtime_ns) for path, stat in stats)
         except (OSError, TypeError, ValueError):
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
@@ -3236,7 +3242,7 @@ def _install_gguf_metadata_memo():
             with noting_metadata() as notes:
                 parsed = fast(gguf_checkpoint_path, return_tensors)
                 if not notes:  # read by the gguf package's own reader
-                    _open_reader(gguf_checkpoint_path)
+                    _open_reader(parts[0])
             complete_gguf_config(parsed["config"], notes)
             memo[key] = parsed
         # Callers edit the config dict they get: never hand out the kept one.
@@ -3547,11 +3553,14 @@ def _install_adapter_gguf_record():
     if getattr(save, _ADAPTER_GGUF_RECORD, False):
         return
 
+    signature = inspect.signature(save)
+
     @functools.wraps(save)
     def save_pretrained(self, save_directory, *args, **kwargs):
         out = save(self, save_directory, *args, **kwargs)
-        if kwargs.get("is_main_process", True):
-            write_adapter_gguf_record(self, save_directory, kwargs.get("selected_adapters"))
+        given = signature.bind_partial(self, save_directory, *args, **kwargs).arguments
+        if given.get("is_main_process", True):
+            write_adapter_gguf_record(self, save_directory, given.get("selected_adapters"))
         return out
 
     setattr(save_pretrained, _ADAPTER_GGUF_RECORD, True)
@@ -4497,7 +4506,7 @@ def _split_aware_gguf_metadata():
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
-        if not _SCAN_GGUF_SPLITS.get():
+        if not _SCAN_GGUF_SPLITS.get() or isinstance(gguf_path, list):  # a list names every part
             return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
@@ -4527,10 +4536,16 @@ def _split_aware_gguf_metadata():
 _SPLIT_RE = None
 
 
+def _first_gguf_part(path):
+    """transformers >= 5.28 hands its readers a list with every part of a checkpoint, also for one file."""
+    return path[0] if isinstance(path, (list, tuple)) and path else path
+
+
 def gguf_split_paths(path):
     global _SPLIT_RE
     import re
 
+    path = _first_gguf_part(path)
     if _SPLIT_RE is None:
         _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
     match = _SPLIT_RE.match(os.fspath(path))
@@ -5312,7 +5327,7 @@ _FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
 
-    metadata, _ = read_gguf_metadata(path)
+    metadata, _ = read_gguf_metadata(_first_gguf_part(path))
     folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
     if folded:
         raise NotImplementedError(
@@ -5637,7 +5652,8 @@ def _gguf_disk_load_files(quantizer, model, checkpoint_file):
         or getattr(model, "_unsloth_gguf_load_args", None) is not None
     ):
         return
-    path = getattr(getattr(quantizer, "header", None), "path", None) or checkpoint_file
+    path = getattr(getattr(quantizer, "header", None), "path", None)
+    path = path or _first_gguf_part(checkpoint_file)
     try:
         path = os.path.abspath(os.fspath(path))
     except TypeError:
@@ -6834,6 +6850,8 @@ def _gguf_packed_patches():
                     )
                 header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
+                if getattr(self, "headers", None):  # transformers >= 5.28 reads these
+                    self.headers = [header]
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
                 if (
@@ -8192,6 +8210,7 @@ def _release_tensors(name, value, model_type):
     if model_type == "glm5_next_text":
         name = re.sub(r"\.(attn|ffn)_hc\.(fn|base|scale)$", r".hc_\1_\2", name)
         name = name.replace(".self_attn.forget_gate.", ".self_attn.")
+        name = name.replace(".indexer.selector.", ".indexer.")
         if name.endswith(".self_attn.conv1d.weight"):
             prefix = name[: -len("conv1d.weight")]
             return [(f"{prefix}{p}_conv1d.weight", v) for p, v in zip("qkv", value.chunk(3))]
