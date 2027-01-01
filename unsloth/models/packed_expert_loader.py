@@ -571,12 +571,14 @@ def _fill(
                 f"Unsloth: the packed experts of {item['name']} were offloaded to disk; packed expert stacks "
                 "need a GPU or CPU device map. Load with an explicit device_map that keeps the experts off disk."
             )
+        # offload_layers swaps the codes only: the scales belong on the card.
+        side = card if to_host and card is not None else device
         # Fresh buffers in the storage dtypes: a load-time cast of the placeholders must not round the scales.
         codes = torch.empty(tuple(holders["codes"].shape), dtype = torch.uint8, device = device)
         scale_dtype = torch.float32 if fmt == "fp8_row" else torch.uint8
-        scales = torch.empty(tuple(holders["scales"].shape), dtype = scale_dtype, device = device)
+        scales = torch.empty(tuple(holders["scales"].shape), dtype = scale_dtype, device = side)
         glob = (
-            torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = device)
+            torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = side)
             if "global" in holders
             else None
         )
