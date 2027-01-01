@@ -72,7 +72,9 @@ def _trainer(
     from trl import SFTConfig, SFTTrainer
 
     from unsloth.chat_templates import train_on_responses_only
+    from unsloth.models import _rows_a_run_reads as on_request
 
+    monkeypatch.setattr(on_request, "_FEWEST_ROWS_SAVED", 2_000)
     monkeypatch.setenv("UNSLOTH_PREPARE_ALL_ROWS", "1" if every_row else "0")
     model, tokenizer = _model()
     options = {"max_steps": STEPS, "dataset_text_field": "text", "save_strategy": "no", **options}

@@ -24,10 +24,11 @@ from datasets import Dataset
 
 __all__ = ["prepare_rows_on_request", "mask_rows_on_request"]
 
-_VERSION = 1  # of the search for an answer: its result stays on the disk
+_VERSION = 1  # of what is found in the texts: it stays on the disk
 _LARGEST_SHARE = 5
 _MOST_ROWS = 10_000
-_FEWEST_ROWS_SAVED = 2_000
+# The next run of the script loses up to 3 s: every row was on the disk. So the first one has to gain more.
+_FEWEST_ROWS_SAVED = 10_000
 _FIRST_ROWS = 128
 _ROWS_TO_LOOK_AT = 1024
 _TOKENS_TO_SPARE = 8
@@ -40,7 +41,8 @@ _NORMALIZERS = (
     _SPACES,
     f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
 )
-_ROWS_IN_MEMORY = 2_000
+_ROWS_IN_MEMORY = 500  # preparing more takes longer than finding them in the datasets cache
+_ROWS_TO_COUNT = 2_000
 _DATA_METHODS = (
     "_prepare_dataset",
     "get_train_dataloader",
@@ -108,7 +110,7 @@ def _rows_of_run(
         return None
     batches = steps * max(getattr(args, "gradient_accumulation_steps", 1) or 1, 1) + 2
     rows = batches * (batch_size or args.train_batch_size)
-    if rows * _LARGEST_SHARE > n_rows or rows > _MOST_ROWS or n_rows - rows < _FEWEST_ROWS_SAVED:
+    if rows > _MOST_ROWS or n_rows < _FEWEST_ROWS_SAVED + rows * _LARGEST_SHARE:
         return None
     return rows
 
@@ -278,6 +280,7 @@ class _Preparation:
             self.room
         ) = None
         self.run = self.kept = self.lengths = None
+        self.names = {}
         self.lock = threading.RLock()
 
     def masked(
@@ -325,6 +328,27 @@ class _Preparation:
         rows = self._prepared(self.source)
         return rows if self.mask_all is None else self.mask_all(rows)
 
+    def _kept_on_disk(self, texts, find, *reads):
+        """What `find` tells of each text. The next run of the same script finds it in the datasets cache."""
+        from datasets.fingerprint import Hasher
+
+        if "tokenizer" not in self.names:  # hashing a large vocabulary takes up to a second
+            self.names["tokenizer"] = Hasher.hash(find.tokenizer)
+        reads = (type(find).__name__, _VERSION, self.names["tokenizer"], find.field, *reads)
+        search = functools.partial(
+            texts.map,
+            find,
+            batched = True,
+            batch_size = 10_000,
+            remove_columns = texts.column_names,
+            new_fingerprint = Hasher.hash(reads),
+        )
+        with _quiet():
+            try:
+                return search()
+            except OSError:  # a cache folder that is full or cannot be written
+                return search(keep_in_memory = True, load_from_cache_file = False)
+
     def _limit(self):
         return getattr(self.args, "max_length", None) or getattr(self.args, "max_seq_length", None)
 
@@ -347,24 +371,31 @@ class _Preparation:
         if self.source._indices is not None:
             sizes = sizes[self.source._indices.column(0).to_numpy()]
         order = np.argsort(-sizes, kind = "stable")
-        for count in (4, _FIRST_ROWS):
-            longest = max(map(len, self.some(order[:count])[0]["input_ids"]))
-            if limit and longest >= limit:
-                return longest
+        longest = max(map(len, self.some(order[:4])[0]["input_ids"]))
+        if limit and longest >= limit:
+            return longest
+        count = _TokenCounts(self)
+        texts = self.source.select_columns([field])
+        longest = max(longest, *count(texts[order[:_FIRST_ROWS]])["tokens"])
         if repr(normalizer) in ("NFC()", "NFKC()"):
             # These can make letters that are not ASCII longer.
             normal = functools.partial(unicodedata.normalize, repr(normalizer)[:-2])
-            texts = (t for b in self.source.select_columns([field]).iter(10_000) for t in b[field])
-            sizes = [len(t if t.isascii() else normal(t).encode()) for t in texts]
+            every = (text for rows in texts.iter(10_000) for text in rows[field])
+            sizes = [len(t if t.isascii() else normal(t).encode()) for t in every]
             sizes = np.array(sizes, np.int64)
             order = np.argsort(-sizes, kind = "stable")
         # No text has more tokens than bytes: only these can be longer rows.
         more = int((sizes + _TOKENS_TO_SPARE > longest).sum())
-        if more > _ROWS_IN_MEMORY:
+        if more > _ROWS_TO_COUNT:
             most = int(sizes[order[0]]) + _TOKENS_TO_SPARE
             return min(most, limit or most)
-        rows = self.some(order[:more])[0]
-        return max(longest, *map(len, rows["input_ids"]), 0)
+        if not more:
+            return longest
+        longer = order[:more]
+        found = self._kept_on_disk(texts.select(longer), count, texts._fingerprint, longer.tolist())
+        tokens = found.data.column("tokens").to_numpy()
+        rows = self.some(order[np.argsort(-tokens, kind = "stable")[:4]])[0]
+        return max(longest, *map(len, rows["input_ids"]))
 
     def rows_to_train_on(self):
         if self.kept is None:
@@ -389,25 +420,32 @@ class _Preparation:
         few = np.unique(np.linspace(0, n_rows - 1, _ROWS_TO_LOOK_AT, dtype = np.int64))
         if _LARGEST_SHARE * (np.array(find(texts[few])["answer"]) < 1).sum() > len(few):
             return None
-        from datasets.fingerprint import Hasher
-
-        # The next run of the same script finds it on the disk. Hashing the masker too would take as long again.
-        name = Hasher.hash([texts._fingerprint, find.tokenizer, *find.reads])
-        search = functools.partial(
-            texts.map,
-            find,
-            batched = True,
-            batch_size = 10_000,
-            remove_columns = [field],
-            new_fingerprint = name,
-        )
-        with _quiet():
-            try:
-                found = search()
-            except OSError:  # a cache folder that is full or cannot be written
-                found = search(keep_in_memory = True, load_from_cache_file = False)
+        # Hashing the masker too would take as long again.
+        found = self._kept_on_disk(texts, find, texts._fingerprint, *find.reads)
         answer = found.data.column("answer").to_numpy()
         return None if (answer < 1).sum() * _LARGEST_SHARE > n_rows else answer
+
+
+class _TokenCounts:
+    def __init__(self, preparation):
+        own = _own_tokenizer(preparation.tokenizer)
+        self.tokenizer = getattr(own, "tokenizer", own)
+        self.field = getattr(preparation.args, "dataset_text_field", None) or "text"
+
+    def __call__(self, batch):
+        return {"tokens": list(map(len, _encode(self.tokenizer, batch[self.field])))}
+
+
+def _encode(tokenizer, texts):
+    import unsloth_zoo.dataset_utils as zoo
+
+    if not texts:
+        return []
+    backend = tokenizer._tokenizer
+    backend.no_truncation()
+    backend.no_padding()
+    with getattr(zoo, "_tokenizer_threads", contextlib.nullcontext)(None):
+        return backend.encode_batch_fast(texts, add_special_tokens = False)
 
 
 class _SureAnswers:
@@ -457,14 +495,6 @@ class _SureAnswers:
             text = normalizer.normalize_str(text).replace("\u2581", " ")
         return len(text.encode())
 
-    def _encode(self, texts):
-        if not texts:
-            return []
-        backend = self.tokenizer._tokenizer
-        backend.no_truncation()
-        backend.no_padding()
-        return backend.encode_batch_fast(texts, add_special_tokens = False)
-
     def _too_long(self, heads):
         """The tokens of the texts up to the answer that may not fit."""
         begins, rooms = [], []
@@ -474,9 +504,9 @@ class _SureAnswers:
             cut = len(head) if cut < 0 else cut
             begins.append(head[:cut])
             rooms.append(self.limit - self._most_tokens(head[cut:]))
-        parts = zip(heads.items(), self._encode(begins), rooms)
+        parts = zip(heads.items(), _encode(self.tokenizer, begins), rooms)
         heads = dict(head for head, part, room in parts if len(part) > room)
-        whole = zip(heads, self._encode(list(heads.values())))
+        whole = zip(heads, _encode(self.tokenizer, list(heads.values())))
         return {i: tokens.ids for i, tokens in whole if len(tokens) > self.limit}
 
     def _trains(self, ids):
@@ -624,14 +654,15 @@ class RowsOnRequest(_Unprepared):
         return None if empty.any() else rows
 
     def _unsloth_token_lengths(self):
-        """Enough to plan the memory of a run: of its rows or 512 from everywhere, and at least the longest."""
+        """Enough to plan the memory of a run: of its rows or some from everywhere, and at least the longest."""
         preparation = self._preparation
         with preparation.lock:
             if preparation.lengths is None:
                 longest = preparation.longest_row()
                 rows = None if preparation.run is None else preparation.run.rows
-                if rows is None or len(rows) < 256:
-                    rows = self._unsloth_rows_at(np.linspace(0, len(self) - 1, 512, dtype = np.int64))
+                if rows is None or len(rows) < _FIRST_ROWS:
+                    some = np.linspace(0, len(self) - 1, _ROWS_IN_MEMORY - 1, dtype = np.int64)
+                    rows = self._unsloth_rows_at(some)
                 if rows is None or longest is None:
                     return None
                 preparation.lengths = np.array([*map(len, rows["input_ids"]), longest])
