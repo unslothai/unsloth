@@ -20,11 +20,13 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
 _PROMOTION_KEEP = "_unsloth_host_promotion_keep"
+_MEASURED_PLAN = "_unsloth_measured_promotion"
 _MOVED = "_unsloth_moved_for_a_larger_batch"
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 _LEAST_ROOM = 640 * 1024**2
 _LEAST_SPARE = 256 * 1024**2
+_SAME_ROOM = 512 * 1024**2
 # Each micro-batch a join saves is worth up to this many padding tokens: a round of copies costs more.
 _PAD_TOKENS = 1024
 _TIMED = 2
@@ -480,6 +482,8 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     larger, picks, more, pool = best
     int8 = _int8_bases(layers, picks)
     try:
+        if hasattr(swapper, "unlift"):
+            swapper.unlift()
         u._drop_layer_int8(layers, picks)
         moved = swapper.extend(layers, picks)
     except Exception as error:
@@ -493,6 +497,9 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     state["moved"] = True
     swapper.__dict__[_MOVED] = dict(
         layers = list(moved),
+        free = min(free.values()) + _optimizer_bytes(trainer),
+        kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
+        int8 = int8,
         held = held,
         more = more,
         pool = pool,
@@ -552,10 +559,60 @@ def _optimizer_bytes(trainer):
     )
 
 
+def _as_free_as_before(trainer, state, moved):
+    """With the moved layers on the GPU, is as much memory free as before the move, apart from the optimizer's state?"""
+    free = min(_usable(trainer.model, state["layers"]).values()) + _optimizer_bytes(trainer)
+    return free - (moved["more"] - moved["pool"]) >= moved["free"] - _SAME_ROOM
+
+
+def _out_of_the_swap_again(trainer, state, moved):
+    """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
+    swapper, layers = state["swapper"], state["layers"]
+    # A second run: its plan already counted on the room they left.
+    if "moved" not in state or not hasattr(swapper, "shrink"):
+        return False
+    try:
+        # An evaluation that generates may have left the layers, or a cache of their experts, on the GPU.
+        swapper.unlift()
+        if swapper.__dict__.get("_host_promoted"):
+            swapper.demote_host_promotions()
+            swapper.__dict__.pop("_unsloth_host_promoted_now", None)
+        _empty_cache()
+        if not _as_free_as_before(trainer, state, moved):
+            return False
+        if not swapper.shrink(layers, moved["layers"]):
+            return False
+    except Exception as error:
+        _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
+        return False
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+    for i in moved["kept"]:
+        # A planner that chose again since the move would never take back a mark it does not know.
+        if planner is None or i in (planner.kept or ()):
+            layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    _int8_again(trainer.model, moved["int8"])
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
+    if plan is None:
+        # Nothing measures later: the next step estimates again how many layers the memory still holds.
+        swapper.__dict__.pop("_unsloth_host_promotion_run", None)
+    else:
+        # The next two steps show how many layers the memory still holds, as they do in a run that never moved any.
+        plan.update(done = False, after = None, seen = 0)
+        for device in _cards(state):
+            torch.cuda.reset_peak_memory_stats(device)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved['layers'])} layers back to the GPU: it no longer runs the larger batch. "
+        f"{len(swapper.indices)} of {len(layers)} layers stay in RAM."
+    )
+    return True
+
+
 def _moved_layers_back(trainer, state):
     swapper = state.get("swapper")
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
+        return
+    if _out_of_the_swap_again(trainer, state, moved):
         return
     _empty_cache()
     try:
@@ -672,7 +729,7 @@ def _start(trainer, samples, items):
     pad = getattr(getattr(model, "config", None), "pad_token_id", None) if pad is None else pad
     state["pad"] = pad if isinstance(pad, int) else 0
     # Layers go back to the card by the second step's measured need, grown to the longest batch: that is this one.
-    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
         state["planned"] = (plan, size)
@@ -754,6 +811,8 @@ def _layers_back_for_apart(trainer, state):
     """Measured after the larger batch: host layers return to the card as far as its need leaves room."""
     plan, size = state.pop("planned", (None, 1))
     _empty_cache()
+    with contextlib.suppress(Exception):
+        _pinned_memory_again()
     if plan is None:
         return
     plan["tokens"] //= size
@@ -898,6 +957,7 @@ def _apart_again(trainer, state, step, model):
         getattr(state["swapper"], "reset", None),
         _kept_outputs_again,
         _checkpoint_buffers_again if step.get("full") else None,
+        _pinned_memory_again if step.get("full") else None,
         _empty_cache,
         peaks,
     )
@@ -908,6 +968,19 @@ def _apart_again(trainer, state, step, model):
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+    trainer.__dict__.pop("_unsloth_last_micro_step", None)
+
+
+def _pinned_memory_again():
+    """torch keeps the joined batch's page-locked copies of layer inputs, but the smaller batches ask for other sizes."""
+    saved = sys.modules.get("unsloth_zoo.saved_attention")
+    if saved is not None:
+        saved.release_saved_attention_host_pool()
+    empty = getattr(torch._C, "_host_emptyCache", None)
+    if empty is not None and torch.cuda.is_available() and torch.cuda.is_initialized():
+        # A block whose copy still runs would stay.
+        torch.cuda.synchronize()
+        empty()
 
 
 def _checkpoint_buffers_again():
@@ -915,13 +988,16 @@ def _checkpoint_buffers_again():
     checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
         return
+    if not _a_graph_needs_the_buffers(checkpoints):
+        checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+
+
+def _a_graph_needs_the_buffers(checkpoints):
+    """The inputs of a graph that is still alive, such as an outer training's, must stay: a reset gives it wrong gradients."""
     gc.collect()
-    # The inputs of a graph that is still alive, such as an outer training's, must stay.
-    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+    return checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
         checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
-    ):
-        return
-    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+    )
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
@@ -931,14 +1007,24 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     found = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
     router = contextlib.nullcontext() if found is None else _joined_router_loss(found, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    state["joining"] = True
     try:
         with router:
             loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
+        state["joining"] = False
     if found is not None:
         _spread_router_metric(trainer, len(group))
+    earlier = trainer.__dict__.get("_unsloth_earlier_micro_batches")
+    if earlier is not None:
+        # After an out of memory they run again apart: same loss and gradients, without the joined batch's settings.
+        earlier[1][-1:] = [((model, sample, items, *args), kwargs) for sample in group]
     return loss
+
+
+def runs_joined(trainer):
+    return bool((trainer.__dict__.get(_STATE) or {}).get("joining"))
 
 
 def _spread_router_metric(trainer, n):
@@ -1047,6 +1133,7 @@ def _empty_cache():
 
 
 def _look_at_room(state, before):
+    from .._graph_pool import idle_reserved_bytes
     from ._utils import usable_cuda_bytes
 
     room, full = None, False
@@ -1056,7 +1143,7 @@ def _look_at_room(state, before):
         if peak > old:
             left = held + usable - peak
             room = left if room is None else min(room, left)
-        spare = held + usable - torch.cuda.memory_reserved(device)
+        spare = usable - idle_reserved_bytes(device, torch.cuda.memory_reserved(device), held)
         full = full or _retries(device) > retries or spare < _LEAST_SPARE
     if not full and (room is None or room >= _LEAST_ROOM):
         return

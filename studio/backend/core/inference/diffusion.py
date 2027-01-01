@@ -483,6 +483,7 @@ from .diffusion_vae_finite import install_finite_decode, prefers_fp32_decode
 from .diffusion_vae_upcast import pipeline_upcasts_keep_storage
 from .diffusion_vae_tiling import install as install_wide_vae_tiles
 from .video_minimax_h3_qknorm_log import log_choice as log_h3_qknorm_choice
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .diffusion_gguf_exact import install_exact_dequant
 from . import diffusion_dense_short_sums as dense_short_sums
@@ -1925,6 +1926,12 @@ def refuse_oversized_image(w: int, h: int, max_side: int, max_pixels: Optional[i
         raise ValueError(f"Image is too large ({w}x{h}); maximum is {max_pixels:,} source pixels.")
 
 
+def refuse_postscript(image: Any) -> None:
+    if image.format == "EPS":
+        # Pillow would run the program inside it through Ghostscript.
+        raise ValueError("EPS pictures are not supported. Send a PNG, JPEG or WebP.")
+
+
 def decode_b64_image_sized(
     data: str,
     *,
@@ -1950,6 +1957,7 @@ def decode_b64_image_sized(
         # Reject from the header before img.load() so a huge-dimension file cannot spike memory
         w, h = img.size
         refuse_oversized_image(w, h, max_side, max_pixels)
+        refuse_postscript(img)
         img.load()
         # Must stay below the size guard: the transpose reads the pixels.
         img = exif_upright(img)
@@ -2662,17 +2670,13 @@ def _te_quant_for_supplied_encoders(requested: Optional[str]) -> Optional[str]:
 
 
 def _hub_file_size(repo_id: str, filename: str, hf_token: Optional[str]) -> int:
-    # get_paths_info takes no timeout.
-    if hub_reachability.hub_unreachable():
-        return 0
+    # Not get_paths_info: it takes no timeout.
     try:
         from huggingface_hub import HfApi
-        for info in HfApi().get_paths_info(repo_id, [filename], token = hf_token):
-            hub_reachability.note_hub_success()
-            return int(getattr(info, "size", 0) or 0)
-        hub_reachability.note_hub_success()
-    except Exception as exc:  # noqa: BLE001 - a size is a progress-bar hint, never a refusal
-        hub_reachability.note_hub_failure(exc)
+        info = hub_reachability.model_info(HfApi(), repo_id, files_metadata = True, token = hf_token)
+        return next((int(s.size or 0) for s in info.siblings if s.rfilename == filename), 0)
+    except Exception as exc:  # noqa: BLE001 - a size is a hint, never a refusal
+        logger.debug("diffusion: no size for %s/%s (%s)", repo_id, filename, exc)
     return 0
 
 
@@ -6522,6 +6526,67 @@ def _after_load_mode(
         resident and rdna_compiles_after_load(target, engaged)
     )
     return "compile" if early else None
+
+
+DECODE_AFTER_LOAD_ENV = "UNSLOTH_DIFFUSION_DECODE_AFTER_LOAD"
+
+
+def _first_decode_builds(state: Any) -> bool:
+    raw = (os.environ.get(DECODE_AFTER_LOAD_ENV) or "").strip().lower()
+    ctx = getattr(state, "compile_cache_ctx", None)
+    if raw in ("0", "false", "no", "off") or ctx is None or getattr(ctx, "hit", True):
+        return False
+    import torch
+
+    from .diffusion_vae_fused import _has_offload_hook
+    from .rocm_bf16 import is_rocm_torch
+
+    vae = getattr(state.pipe, "vae", None)
+    if is_rocm_torch(torch) or not isinstance(vae, torch.nn.Module) or _has_offload_hook(vae):
+        return False
+    # Stop hooks would make the first picture recompile a compiled decoder.
+    if getattr(vae, "_unsloth_compiled_decode", False):
+        return False
+    if getattr(vae, "_unsloth_decode_blocks_bypassed", False) or not _decoder_blocks(vae):
+        return False
+    # A step cache is tied to the step count; this pass draws two.
+    if getattr(state, "transformer_cache", None) or _on_two_cards(state.pipe):
+        return False
+    return {p.device.type for p in vae.parameters()} == {"cuda"} and not page_read_ahead._busy()
+
+
+def _first_picture_size(state: Any) -> int:
+    """The side of the square the page starts with (resolutionFor in image-generation-defaults.ts)."""
+    repo = getattr(state, "base_repo", None)
+    repo = getattr(state, "repo_id", None) if repo is None else repo
+    scheme = (_reported_transformer_quant(state) or "").lower().replace("-", "_")
+    picked = (getattr(state, "resolved", None) or {}).get("transformer_quant") or {}
+    small = (
+        "qwen-image-2.1" in model_identity(repo).lower()
+        and scheme in ("fp8", "fp8_dynamic", "int8", "nvfp4")
+        and (getattr(state, "picked_kind", None) or getattr(state, "kind", None)) != "gguf"
+        and picked.get("source") != "auto"
+    )
+    return 512 if small else 1024
+
+
+def _decoder_blocks(vae: Any) -> list:
+    return [
+        m
+        for m in getattr(vae, "decoder", vae).modules()
+        if "Block" in type(m).__name__ or "sample" in type(m).__name__
+    ]
+
+
+@contextmanager
+def _decode_stops(vae: Any, cancel: Any):
+    from .stop_pacing import stop_before_calls
+    def check() -> None:
+        if cancel.is_set():
+            raise StopRequested(DIFFUSION_CANCELLED_MSG)
+
+    with stop_before_calls(_decoder_blocks(vae), check):
+        yield
 
 
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
@@ -22805,6 +22870,7 @@ class DiffusionBackend:
             logger = logger,
         )
 
+    @chat_makes_room("diffusion")
     @_card_replica_dispatch
     @_release_render_on_unload
     @keeps_system_awake
@@ -24496,7 +24562,9 @@ class DiffusionBackend:
                         # img2img / inpaint / controlnet pipes share the denoiser: predict from this call's scheduler
                         bind_adaln_pipe(pipe)
                         image_stop = te_stop = nullcontext()
-                        if not batch_idle_race.racing():
+                        if batch_idle_race.decoding():
+                            image_stop = _decode_stops(getattr(pipe, "vae", None), cancel)
+                        elif not batch_idle_race.racing():
                             image_stop = image_stop_scope(pipe, cancel)
                             if fam.name == MINIMAX_H3_IMAGE_FAMILY_NAME:
                                 from .diffusion_minimax_h3_image import deferred_te_stop_scope
@@ -24511,7 +24579,9 @@ class DiffusionBackend:
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
-                            return pipe(**chunk_kwargs).images
+                            drawn = pipe(**chunk_kwargs).images
+                            batch_idle_race.picture_decoded()
+                            return drawn
 
                 if state.cache_auto:
                     if pre_guard_toggle is not None:
@@ -25909,7 +25979,9 @@ class DiffusionBackend:
         if transformer is None:
             return True
         compiles = state.after_load == "compile"
-        left = [2 if compiles else 1]
+        decodes = compiles and _first_decode_builds(state)
+        left = [3, "decode"] if decodes else [2 if compiles else 1]
+        side = _first_picture_size(state)
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
@@ -25966,12 +26038,14 @@ class DiffusionBackend:
                 blocks = repeated_blocks(transformer) or [transformer]
             restore = bg_compile.stop_between([*blocks, *_encoder_layers(state.pipe)], halt)
             steps, guidance = self._idle_race_defaults(state)
+            if decodes:
+                steps = min(int(steps), 2)
             try:
                 with prompt_cache.fresh_encodes(), bg_compile.quiet_block_errors():
                     self.generate(
                         prompt = RACE_PROMPTS[0],
-                        width = 1024,
-                        height = 1024,
+                        width = side,
+                        height = side,
                         steps = steps,
                         guidance = guidance,
                         seed = 0,
@@ -25992,6 +26066,8 @@ class DiffusionBackend:
                     ) from exc
             finally:
                 restore()
+        if decodes:
+            self.idle_batch_race_release()
         logger.info(
             "diffusion.bg_compile: the first image's %s "
             + (
@@ -26101,6 +26177,20 @@ class DiffusionBackend:
             "preview": gen.preview,
             "preview_seq": gen.preview_seq,
         }
+
+    def hear_stop_between_tries(self, stop: threading.Event) -> Callable[[], None]:
+        with self._generation_cancel_lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+                self._active_generate_account = current_account_id()
+
+        def release() -> None:
+            with self._generation_cancel_lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+                    self._active_generate_account = None
+
+        return release
 
     def cancel_generate(self, expected_account: Optional[str] = None) -> bool:
         """Stop at the next step callback, or after a running VAE encode or decode; False when nothing runs."""

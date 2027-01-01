@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import json
 
 import pytest
@@ -71,6 +72,11 @@ def test_its_files_go_into_the_copy_as_they_are(source):
 
 
 def test_a_model_without_a_tokenizer_still_says_so(source):
+    import transformers
+
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        transformers.AutoTokenizer.from_pretrained(str(source))
+        pytest.skip("this transformers makes an empty tokenizer for such a model")
     with pytest.raises((OSError, ValueError, KeyError)):
         loader_utils._offline_quantize_to_fp8(str(source), "row")
     assert not list((source.parent / "copies").iterdir())
@@ -83,3 +89,49 @@ def test_half_a_tokenizer_is_not_published(source):
     with pytest.raises((OSError, ValueError, KeyError)):
         loader_utils._offline_quantize_to_fp8(str(source), "row")
     assert not list((source.parent / "copies").iterdir())
+
+
+@pytest.mark.parametrize("mode", ["row", "block"])
+def test_a_model_like_deepseek_v41(source, mode):
+    """Its config has a vision part, only AutoModelForCausalLM knows the model, and some layers stay in float32."""
+    import transformers
+
+    class Config(transformers.LlamaConfig):
+        model_type = "like_deepseek_v41"
+        vision_config = {}
+
+    class Model(transformers.LlamaForCausalLM):
+        config_class = Config
+
+        def __init__(self, config):
+            super().__init__(config)
+            # As Hy-V4's: not in the list of its class. Transformers 5 also keeps o_proj, a name that holds "o_pr".
+            self._keep_in_fp32_modules_strict = ["q_proj", "o_pr"]
+
+    transformers.AutoConfig.register(Config.model_type, Config, exist_ok = True)
+    transformers.AutoModelForCausalLM.register(Config, Model, exist_ok = True)
+    config = json.loads((source / "config.json").read_text())
+    config.update(model_type = Config.model_type, architectures = ["Model"], vision_config = {})
+    (source / "config.json").write_text(json.dumps(config))
+    _code_tokenizer(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), mode)
+    loader_utils._allow_perblock_checkpoint(transformers.AutoConfig.from_pretrained(copy))
+    layer = Model.from_pretrained(copy, dtype = torch.bfloat16).model.layers[0].self_attn
+    assert isinstance(layer.k_proj.weight.data, kernel_utils.Float8Tensor)
+    assert type(layer.q_proj.weight.data) is torch.Tensor
+
+
+@pytest.mark.parametrize("trust", [False, True])
+def test_the_picture_class_is_left_only_for_a_model_it_does_not_know(trust):
+    import transformers
+
+    pictures, text = transformers.AutoModelForImageTextToText, transformers.AutoModelForCausalLM
+    pick = loader_utils._fp8_auto_model
+    assert pick(transformers.Qwen2_5_VLConfig(), trust) is pictures
+    remote = type("RemoteConfig", (transformers.PretrainedConfig,), {})()
+    assert pick(remote, trust) is pictures
+    remote.auto_map = {"AutoModelForCausalLM": "modeling_mine.Mine"}
+    assert pick(remote, trust) is (text if trust else pictures)
+    # Only the text class knows a Llama, but its repository brings a picture model.
+    llama = transformers.LlamaConfig(auto_map = {"AutoModelForImageTextToText": "modeling_mine.Mine"})
+    assert pick(llama, trust) is (pictures if trust else text)

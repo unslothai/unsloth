@@ -98,7 +98,7 @@ _STUDIO_FILES = re.compile(
     re.IGNORECASE,
 )
 _STUDIO_FOLDERS = re.compile(
-    r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|drafter_tmp|eagle3|dspark|ema|encoder"
+    r"\.tmp-checkpoint-.+|completed-checkpoints-.+|lora_adapter_before_merge.*|weights_before_this_save|drafter_tmp|eagle3|dspark|ema|encoder"
     r"|gguf|(?:.+-)?q4nx|runs|samples|\d{8}-\d{6}-[0-9a-f]{6}"
 )
 _STUDIO_STATE = re.compile(r"optimizer_dcp|\.?studio[-_]early[-_]stopping.*|\.cache")

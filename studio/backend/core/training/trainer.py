@@ -847,6 +847,7 @@ class UnslothTrainer:
         self.is_audio = False
         self.is_audio_vlm = False
         self._model_accepts_audio_input = False
+        self._reads_media = False
         self._audio_type = None
         self._name_speaker_zero = False
         self.diffusion_lm_profile = None
@@ -903,7 +904,7 @@ class UnslothTrainer:
         cache_original_tokenizer(self.gguf_file, hf_token)
         self._audio_type, self._audio_type_known = None, True
         self.is_audio = self.is_audio_vlm = self.is_vlm = False
-        self._model_accepts_audio_input = False
+        self._model_accepts_audio_input = self._reads_media = False
         self._cuda_audio_used = False
         self.diffusion_lm_profile = None
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
@@ -1080,6 +1081,7 @@ class UnslothTrainer:
             else False
         )
         self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+        self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
         self._detect_diffusion_lm(lookup_name, hf_token, local_files_only, model_revision)
 
         logger.info(
@@ -2046,6 +2048,7 @@ class UnslothTrainer:
                 else False
             )
             self.is_vlm = not self.is_audio_vlm and vision and is_dataset_image
+            self._reads_media = vision or getattr(self, "_model_accepts_audio_input", False)
             # Only a definitive no (not an unreadable config) takes the multimodal class.
             audio_vlm_multimodal = False
             if self.is_audio_vlm and not vision:
@@ -4329,6 +4332,14 @@ class UnslothTrainer:
                     "audio_dac",
                 )
 
+            if not (self.is_vlm or self.is_audio_vlm or raw_text_mode) and getattr(
+                self, "_reads_media", False
+            ):
+                from utils.datasets.chat_media import refuse_left_out_media
+                dataset = refuse_left_out_media(dataset)
+                if eval_dataset is not None:
+                    eval_dataset = refuse_left_out_media(eval_dataset, "evaluation dataset")
+
             if grpo is not None:
                 return self._prepare_grpo_dataset(
                     dataset,
@@ -4441,11 +4452,9 @@ class UnslothTrainer:
             detected = dataset_info.get("detected_format", "unknown")
             final_ds = dataset_info.get("dataset")
             final_n = len(final_ds) if hasattr(final_ds, "__len__") else "?"
-            self._update_progress(
-                status_message = f"Dataset ready ({final_n:,} samples, {detected} format)"
-                if isinstance(final_n, int)
-                else f"Dataset ready ({final_n} samples, {detected} format)"
-            )
+            count = f"{final_n:,}" if isinstance(final_n, int) else final_n
+            named = "" if "_" in detected else f", {detected} format"
+            self._update_progress(status_message = f"Dataset ready ({count} samples{named})")
             logger.info(f"Dataset formatted successfully ({final_n} samples, {detected})\n")
 
             if has_separate_eval_source and eval_dataset is not None:

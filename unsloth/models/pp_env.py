@@ -355,8 +355,20 @@ def _live_ids(stage):
     return out
 
 
+def _host_ids(stage):
+    return stage.__dict__.get("_unsloth_host_ids", frozenset())
+
+
 def offload_kept(stage):
     """Moves the kept modules to the CPU; tensors this stage still uses (tied weights) stay."""
+    if "_unsloth_host_ids" not in stage.__dict__ and stage.device.type != "cpu":
+        # Before the first move: afterwards every kept weight is in host RAM.
+        stage.__dict__["_unsloth_host_ids"] = {
+            id(t)
+            for _, _, module, _ in stage._kept or ()
+            for t in list(module.parameters()) + list(module.buffers())
+            if t.device.type == "cpu"
+        }
     live = _live_ids(stage)
     for _, _, module, _ in stage._kept or ():
         _move(module, torch.device("cpu"), live)
@@ -367,7 +379,7 @@ def _tensor_bytes(t):
 
 
 def _kept_bytes(stage):
-    seen, total = set(), 0
+    seen, total = set(_host_ids(stage)), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
             if id(t) in seen:
@@ -471,7 +483,7 @@ def gather_replica(
     owned = _trained_names(stage)
     adapters = _adapter_state(stage.model)
     for container, key, module, _ in stage._kept:
-        _move(module, device, set())
+        _move(module, device, _host_ids(stage))
         # Detached while the caller set the mode (model.eval() before generate): follow the root's mode.
         module.train(stage.model.training)
         # PEFT adapter switches made while these modules were detached did not reach them.
@@ -494,26 +506,42 @@ def gather_replica(
 
 def _adapter_state(model):
     try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTunerLayer
     except ImportError:
         return None
+    state = None
     for module in model.modules():
         if isinstance(module, BaseTunerLayer):
-            return bool(module.disable_adapters), module.active_adapter
-    return None
+            state = bool(module.disable_adapters), module.active_adapter
+            # Trained tokens have no active adapter where the model's has none for them: LoRA layers know it.
+            if not isinstance(module, TrainableTokensLayer):
+                break
+    return state
 
 
 def _apply_adapter_state(root, state):
     # PEFT's private fields: enable_adapters / set_adapter also flip requires_grad on the adapters.
     if state is None:
         return
+    from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
     from peft.tuners.tuners_utils import BaseTunerLayer
+    from peft.utils.other import AuxiliaryTrainingWrapper
 
     disabled, active = state
+    names = [active] if isinstance(active, str) else list(active)
     for module in root.modules():
-        if isinstance(module, BaseTunerLayer):
-            module._disable_adapters = disabled
-            module._active_adapter = active
+        # modules_to_save and trained tokens: without one of these adapters they are the original module.
+        if isinstance(module, AuxiliaryTrainingWrapper):
+            own = [name for name in names if name in module._adapters]
+        elif isinstance(module, TrainableTokensLayer):
+            own = [name for name in names if name in module.trainable_tokens_delta]
+        elif isinstance(module, BaseTunerLayer):
+            own = active
+        else:
+            continue
+        module._disable_adapters = disabled
+        module._active_adapter = own
 
 
 def _note_trained(stage):
@@ -532,6 +560,8 @@ def _sync_trained(stage, owned):
     dist = _dist()
     if dist is None or stage.num_stages == 1:
         return
+    from .tp_native import _collective
+
     names = [None] * stage.num_stages
     dist.all_gather_object(names, owned, group = stage.group)
     owner = {}
@@ -545,7 +575,8 @@ def _sync_trained(stage, owned):
                 continue
             data = param.data
             work = data if data.is_contiguous() else data.contiguous()
-            dist.broadcast(work, src = stage._global_ranks[src], group = stage.group)
+            root = stage._global_ranks[src]
+            _collective(work, stage.group, lambda t: dist.broadcast(t, src = root, group = stage.group))
             if work is not data:
                 data.copy_(work)
 
@@ -2725,7 +2756,9 @@ def pp_trainer_setup(trainer):
         trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
-        install(trainer, stage)
+
+        driver = install(trainer, stage)
+        trainer.__dict__["_unsloth_stages_share_batch"] = driver.replays
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
         how = "every step runs through the pipeline schedule"

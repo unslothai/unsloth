@@ -444,7 +444,8 @@ def test_what_no_run_covers_stays_refused():
         {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
         {"family": "glm4_moe"},
-        {"mode": "full"},
+        {"mode": "full", "pp": 4},
+        {"mode": "full", "family": "mixtral"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
     ):

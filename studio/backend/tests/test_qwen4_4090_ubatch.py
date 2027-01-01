@@ -167,12 +167,8 @@ def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == "233728"
     assert H.flag(new[2], "--cache-type-k") == "q8_0"
     env = new[0]["env_added"]
-    # LLAMA_QSA_PROMPT_RANGE belongs to 8-bit K/V. Auto takes 16-bit K/V on this card and lends what is unused of it.
-    lends = {"LLAMA_SHARE_COMPUTE_BUFFERS": "0", "LLAMA_KV_LEND": "8192"}
-    default = auto[0]["env_added"]
-    assert {k: default[k] for k in lends} == lends
-    default = {k: v for k, v in default.items() if k not in lends and "_KV_LEND_" not in k}
-    assert env == {**default, "LLAMA_QSA_PROMPT_RANGE": "1"} != old[0]["env_added"]
+    # This switch belongs to 8-bit K/V; Auto takes 16-bit K/V on this card.
+    assert env == {**auto[0]["env_added"], "LLAMA_QSA_PROMPT_RANGE": "1"} != old[0]["env_added"]
     assert "LLAMA_MOE_PROMPT_CHAIN" in env
     assert typed[2] == new[2] and typed[0]["env_added"] == new[0]["env_added"]
 

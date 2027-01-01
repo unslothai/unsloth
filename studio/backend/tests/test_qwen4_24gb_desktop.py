@@ -107,7 +107,9 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
 )
 def test_other_launches_do_not_move(plans, cell):
     env = _env(plans[cell])
-    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
+    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM"))
+    # Windows with an RTX 40 card has its own prompt switches.
+    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (cell == "win")
 
 
 def test_a_context_of_65536_gets_the_reserve_too(plans):
@@ -186,9 +188,10 @@ def test_a_3090_beside_a_desktop_keeps_memory_free(plans, free, ubatch, target):
     assert H.flag(row[2], "--ubatch-size") == ubatch
     assert H.flag(row[2], "--fit-target") == target
     assert env["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "448"
-    assert "LLAMA_KV_LEND" not in env and not any(k in env for k in STEP)
+    assert "LLAMA_KV_LEND" not in env
+    assert all((k in env) == (free > 22400) for k in STEP)
     assert H.flag(row[2], "--spec-draft-n-max") == "7" and "LLAMA_DFLASH2_P_CUM" in env
-    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (ubatch == "2048")
+    assert "LLAMA_MOE_PROMPT_CHAIN" in env
 
 
 def test_a_free_3090_and_a_typed_target_do_not_move(plans):
@@ -254,8 +257,8 @@ def test_q4_k_m_gets_the_reserve_with_three_drafts_too(plans, card, quant, free,
     argv[argv.index("--fit-target") + 1] = "1024"
     argv[argv.index("--spec-draft-n-max") + 1] = "3"
     env = {k: v for k, v in _env(row).items() if k != "LLAMA_DFLASH2_P_CUM"}
-    if free < 22529:
-        env.pop("GGML_CUDA_HC_STEP_FUSE")  # this file has no step kernels below 22 GiB
+    if free < 22529 or card == "3090":
+        env.pop("GGML_CUDA_HC_STEP_FUSE", None)
     got = lc._card24_fit_target_argv(argv, env, "qwen4exp", (free,))
     assert (got and H.flag(got, "--fit-target")) == target
 
@@ -291,6 +294,8 @@ def test_longer_drafts_only_where_the_reserve_applies(plans, card, quant, ctx, m
     argv[argv.index("--fit-target") + 1] = "1024"
     sm = {"4090": 89, "3090": 86}[card]
     timed = quant == "UD-Q4_K_XL" or (quant, card) == ("UD-Q4_K_M", "4090")
+    if not timed:
+        env = {k: v for k, v in env.items() if k != "GGML_CUDA_HC_STEP_FUSE"}
     for free in (21504, 22200, 22600, 23200, 24082):
         for kv in ("f16", "q8_0"):
             cmd = [*argv, "--cache-type-k", kv, "--cache-type-v", kv]

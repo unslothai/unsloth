@@ -186,7 +186,7 @@ def test_assignment_after_construction_is_explicit():
 
 _E2E = textwrap.dedent(
     r"""
-    import json, os, sys, types
+    import inspect, json, os, sys, types
     import unsloth  # noqa: F401
     # UNSLOTH_ALLOW_CPU=1 skips the TRL trainer rewrite; run it so SFTTrainer is Unsloth's, as on a GPU host.
     os.environ["UNSLOTH_ALLOW_CPU"] = "0"
@@ -236,7 +236,7 @@ _E2E = textwrap.dedent(
             args = SFTConfig(max_seq_length = 64, **kwargs)
         if assign_gc is not None:
             args.gradient_checkpointing = assign_gc
-        key = "processing_class" if "processing_class" in SFTTrainer.__init__.__code__.co_varnames else "tokenizer"
+        key = "processing_class" if "processing_class" in inspect.signature(SFTTrainer.__init__).parameters else "tokenizer"
         trainer = SFTTrainer(model = model, args = args, train_dataset = dataset, **{key: tokenizer})
         assert type(trainer).__name__.startswith("Unsloth"), type(trainer)
         # TRL >= 1.x computes the SFT loss with a Triton fused LM head (no CPU driver); GC is decided elsewhere.
