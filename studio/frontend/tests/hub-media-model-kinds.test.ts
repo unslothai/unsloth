@@ -165,6 +165,17 @@ test("a PC without a usable GPU is told so in the title, although the server sen
   for (const [i, reason] of reasons.entries()) assert.ok(server[i].includes(reason.slice(0, 42)), reason);
 });
 
+test("a GGUF that only needs the native engine is not called impossible on this PC", async () => {
+  const lead = "This device has no GPU PyTorch can use, so GGUF image models run only on the native engine (sd.cpp).";
+  const reason = `${lead} The Diffusers engine is not available for them here; choose Auto or Native (sd.cpp).`;
+  const refused = new LoadRequestError(reason, 400, {});
+  for (const file of [undefined, "model-Q4_K_M.gguf"]) {
+    assert.deepEqual((await askFor(refused, undefined, file)).toasts, ["This model needs the native image engine"]);
+  }
+  const server = readFileSync(new URL("../../backend/core/inference/diffusion_engine_router.py", import.meta.url), "utf8");
+  assert.ok(server.includes(lead));
+});
+
 test("any other refusal is still shown and downloads nothing", async () => {
   const seen = await askFor("Hugging Face cannot be reached");
   assert.equal(seen.hostNote, null);
