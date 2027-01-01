@@ -870,6 +870,9 @@ def test_a_row_is_padded_only_where_its_layers_can_record_it(monkeypatch, layers
     model = _stock_model(monkeypatch, *layers)
     _compile_blocks(*layers)
     bc._CUDAGRAPH_STATE["auto"]["moe"] = moe
+    if moe:  # watched without padding until the verdict
+        assert not _is_padded(model)
+        bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
     assert [_is_padded(model) for _ in range(2)] == [pads, pads]
 
 
@@ -957,6 +960,7 @@ def test_rows_keep_their_length_only_where_transformers_layers_cannot_record(
     for cls in {type(layer) for layer in layers}:
         monkeypatch.setattr(cls, "forward", cls.forward)
     _compile_blocks(*{type(layer): layer for layer in layers}.values())
+    bc._CUDAGRAPH_STATE["auto"]["decision"] = "on"
     assert _is_padded(model) == pads
 
     refused = []

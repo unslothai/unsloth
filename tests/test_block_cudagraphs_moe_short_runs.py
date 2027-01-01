@@ -199,8 +199,9 @@ ROWS = [
     pytest.param(False, id = "checkpointed", marks = needs_hooks_stack),
 ]
 PLAIN = {("plain", "as is")}
-# Collated before the first forward, as on main: 4 micro batches and one more.
-PADDED_FIRST = 5
+# Collated before the first forward: 4 micro batches and one more. A packed row would get a second document, and every
+# block would compile again for the rows after it.
+PADDED_FIRST = {True: 0, False: 5}
 
 
 @pytest.mark.parametrize("packed", ROWS)
@@ -209,9 +210,10 @@ def test_a_short_run_compiles_and_pads_nothing_extra(monkeypatch, packed, steps)
     run = _Run(monkeypatch, steps, packed = packed)
     auto = run.train(min(steps, 60))
     assert set(run.regions) == PLAIN
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
-    assert all(bc.graph_bucket_length(n) == n for n in run.lengths[:PADDED_FIRST])
-    assert set(run.lengths[PADDED_FIRST:]) <= {100, 130, 170, 200, 250, 300, 140}
+    first = PADDED_FIRST[packed]
+    assert bc.BUCKET_STATS["padded"] == first
+    assert all(bc.graph_bucket_length(n) == n for n in run.lengths[:first])
+    assert set(run.lengths[first:]) <= {100, 130, 170, 200, 250, 300, 140}
     assert auto["phase"] == "off" and auto["why"] == bc._SHORT_RUN_WHY
 
 
@@ -291,18 +293,18 @@ def test_a_long_gpu_bound_run_costs_nothing_either(monkeypatch, packed):
     run = _Run(monkeypatch, 3000, packed = packed, gpu = 2 * HOST)
     auto = run.train(12)
     assert auto["phase"] == "off" and auto["why"].startswith("GPU-bound")
-    assert set(run.regions) == PLAIN and bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert set(run.regions) == PLAIN and bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
 
 
 @pytest.mark.parametrize("packed", ROWS)
-def test_the_blocks_compile_from_mains_first_row_and_later_runs_pad_nothing(monkeypatch, packed):
+def test_the_blocks_compile_from_the_first_row_and_later_runs_pad_nothing(monkeypatch, packed):
     run = _Run(monkeypatch, 6, packed = packed)
     run.train(6)
-    assert bc.graph_bucket_length(run.lengths[0]) == run.lengths[0] == 112
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert run.lengths[0] == (100 if packed else 112)
+    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
     run.start(6)
     run.train(6)
-    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST
+    assert bc.BUCKET_STATS["padded"] == PADDED_FIRST[packed]
 
 
 def test_a_run_that_can_never_pay_is_not_even_probed(monkeypatch):

@@ -1403,7 +1403,11 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and (not _packed_rows_graphable_here() or _packed_rows_never_static(model)):
+        if packed and (
+            not _packed_rows_graphable_here()
+            or _quiet_probe()  # also the rows fetched before the first block ran
+            or _packed_rows_never_static(model)
+        ):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
