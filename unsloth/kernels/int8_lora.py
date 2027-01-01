@@ -104,8 +104,7 @@ _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
 # TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
-# A large card is done with few rows before the CPU has launched the next kernel, and a launch with TMA takes longer: an
-# RTX 5090 (170 SMs) with a Core i7-6850K trained 5% slower with TMA at 100 to 400 rows. An RTX 5060 Ti (36 SMs) trains faster with it.
+# TMA's longer CPU launch shows on a large card with few rows: an RTX 5090 (170 SMs) trained 5% slower at 100-400 rows; an RTX 5060 Ti (36 SMs) trained faster.
 _TMA_LARGE_CARD_ROWS = 512
 _TMA_LARGE_CARD_SMS = 80
 _FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
@@ -1272,12 +1271,11 @@ def _capability(device):
 
 
 def _tma_ready(kind, probe, *tensors) -> bool:
-    """The first use on a card checks the kernel against fp64. Later ones only need _tma_descriptor's look at the tensors."""
+    """Probes the kernel against fp64 once per card; later calls skip it, and _tma_descriptor checks their tensors."""
     if not _FAST_KERNELS or _ROCM or TensorDescriptor is None:
         return False
     index = tensors[0].device.index
     state = _TMA_STATE.get((kind, index))
-    # A short step launches thousands of times and waits for the CPU, so a card that passed is not asked again.
     if state is None:
         if _capability(tensors[0].device) not in _TMA_CAPS:
             return False
@@ -1352,7 +1350,6 @@ class _Unreadable(Exception):
 
 
 def _tma_unreadable(address, strides, element_size, shape):
-    """TMA wants the address and the row pitch on 16 bytes, and no empty tensor."""
     return address & 15 or strides[0] * element_size & 15 or not (shape[0] and shape[1])
 
 
@@ -1360,8 +1357,6 @@ _TMA_FIELDS = {}
 
 
 def _tma_descriptor(t, block):
-    """TensorDescriptor.from_tensor(t, block) with the checks that depend on the tensor; the others are made once per dtype
-    and block, as they take longer than all the rest."""
     strides, shape = t.stride(), t.shape
     known = _TMA_FIELDS.get((t.dtype, block))
     if known is None:

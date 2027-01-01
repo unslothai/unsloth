@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""The int8 TMA kernels are launched thousands of times per step: what a launch may skip, and what it must still see."""
 
 import gc
 import itertools
@@ -20,8 +19,6 @@ if IL.TensorDescriptor is None:
 
 
 class _Kernel:
-    """Stands for a compiled kernel: counts Triton's own launches and the short ones."""
-
     constexprs = ()
 
     def __init__(self, n_args = None):
@@ -103,7 +100,7 @@ def _gradient(
 @pytest.mark.parametrize("sliced", [False, True])
 def test_the_descriptor_is_the_one_triton_makes(monkeypatch, dtype, sliced):
     monkeypatch.setattr(IL, "_TMA_FIELDS", {})
-    for rows in (96, 200):  # the first one is Triton's, the second one is not
+    for rows in (96, 200):
         t = torch.zeros(rows, 384, dtype = dtype)
         t = t[:, :256] if sliced else t
         desc, ref = (
@@ -140,7 +137,7 @@ def test_a_repeated_launch_looks_only_at_the_short_key(monkeypatch, tma_card, ca
 
 @pytest.mark.parametrize("call, name", [(_forward, "fwd"), (_gradient, "dgrad")])
 def test_the_short_key_tells_apart_what_triton_tells_apart(monkeypatch, tma_card, call, name):
-    """Two calls with one short key must have one full key, else a kernel made for other sizes would run."""
+    """Same short key, same full key: else a kernel made for other sizes would run."""
     seen, launch = {}, TL.launch
 
     def spy(kernel, grid, args, n_tensors, constexprs, index, same, **options):
@@ -176,7 +173,7 @@ def test_the_kept_entries_stay_bounded(monkeypatch, launcher):
         for _ in range(2):
             TL.launch(kernel, (1,), (x, n), 1, {"A": 1}, 0, (n,), num_warps = 4)
         assert len(TL._CACHE) <= 52
-    assert all(len(run) == 3 for run in kernel.runs)  # x, n and A
+    assert all(len(run) == 3 for run in kernel.runs)
 
 
 @pytest.mark.parametrize("state, asked", [(None, 1), (True, 0), (False, 0)])
@@ -198,7 +195,6 @@ def test_the_card_is_asked_until_it_has_passed(monkeypatch, tma_card, state, ask
 def test_a_tensor_tma_cannot_read_takes_the_kernel_without_it(
     monkeypatch, tma_card, call, name, spoil, state
 ):
-    """Only for that call: the card keeps its TMA kernels."""
     M, dtype = 64, torch.bfloat16
     codes = {
         "address": torch.zeros(M * 256 + 1, dtype = torch.int8)[1:].view(M, 256),
@@ -239,7 +235,6 @@ def test_an_empty_tensor_gets_no_descriptor(monkeypatch):
 
 @pytest.fixture
 def chosen(monkeypatch, tma_card):
-    """What is launched: the real kernel's name, its grid, constants and options (one compiled kernel each)."""
     names = ("_int8_mm_kernel", "_int8_mm_lora_kernel", "_int8_mm_tma_kernel")
     names += ("_int8_dgrad_kernel", "_int8_dgrad_fast_kernel")
     of = {}
@@ -283,10 +278,9 @@ def chosen(monkeypatch, tma_card):
     return launched
 
 
-@pytest.mark.parametrize("sms", [84, 170])  # RTX 5080, RTX 5090
+@pytest.mark.parametrize("sms", [84, 170])
 @pytest.mark.parametrize("rows", [1, 100, 200, 400, 511])
 def test_few_rows_on_a_large_card_launch_the_earlier_kernels(chosen, rows, sms):
-    """Kernel, grid, constants and options are those of UNSLOTH_INT8_LORA_FAST_KERNELS=0."""
     launches = chosen(rows, sms = sms)
     assert launches == chosen(rows, fast = False, sms = sms) and len(launches) == 4
     assert not any("tma" in name or "fast" in name for name, *_ in launches)
@@ -300,7 +294,6 @@ def test_more_rows_or_a_smaller_card_keep_tma(chosen, rows, sms):
 
 
 def test_cards_without_tma_keep_their_fast_gradient(monkeypatch, chosen):
-    """An RTX 3090 has 82 SMs, an RTX 4090 has 128."""
     monkeypatch.setattr(IL, "_TMA_STATE", {})
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     for cap, sms in (((8, 6), 82), ((8, 9), 128)):
@@ -310,7 +303,6 @@ def test_cards_without_tma_keep_their_fast_gradient(monkeypatch, chosen):
 
 
 def test_a_row_length_never_changes_its_kernel_within_a_run(chosen):
-    """Mixed rows need both sets, and each kernel is made once: nothing is compiled again when lengths alternate."""
     what = lambda launches: [(name, constants, options) for name, _, constants, options in launches]
     lengths = [1024, 200, 511, 512, 80, 700, 400]
     first = {rows: what(chosen(rows)) for rows in lengths}
