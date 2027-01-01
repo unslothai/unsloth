@@ -128,7 +128,6 @@ def plain_int4_group(k: int) -> int:
 
 
 def plain_int4_parts(codes: Any) -> tuple:
-    """ConvRot W4A4 codes as W4A8 ``(codes, steps, codebook)``: every step 1.0, signed levels. The codes stay as stored."""
     import torch
 
     k = int(codes.shape[1]) * 2
@@ -687,7 +686,6 @@ def grouped_linear_class():
 
         @property
         def qdata(self) -> Any:
-            """With ``scale`` the two parts a torchao INT8 weight has, for code that serves both kinds."""
             return self.decoded_int8()
 
         @property
@@ -744,7 +742,6 @@ def grouped_linear_class():
             return torch.ops.unsloth_studio.int8_mm_dequant(xq, q8, xs.to(torch.float32), ws, bias)
 
         def _joined_gemm(self) -> bool:
-            """In a trace: Studio's int8 speed layer serves this shape, also where only the prebuilt GEMM won."""
             own = self.__dict__.get("_unsloth_i8_grouped")
             return own is not None and own[2] and _thread_compiling()
 

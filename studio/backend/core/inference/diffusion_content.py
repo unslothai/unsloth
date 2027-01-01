@@ -61,7 +61,7 @@ class CheckpointInfo:
     variant: Optional[str] = None  # flux.1-schnell vs flux.1-dev
     # denoiser + text encoder(s) + VAE in one file (an SDXL checkpoint, or its stable-diffusion.cpp GGUF)
     whole_pipeline: bool = False
-    hint: str = ""  # what to pick instead, a sentence after the refusal
+    hint: str = ""
 
 
 TELA_FILE = "a model file made for the program tela, in a format of its own"
@@ -508,7 +508,6 @@ def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) 
     if not shapes:
         return CheckpointInfo(ROLE_UNKNOWN, what = "an empty or unreadable checkpoint")
     if str((meta or {}).get("format") or "").startswith("tela_"):
-        # Each layer carries a low-rank correction, which would make the file a LoRA below.
         info = classify_tensors({k: v for k, v in shapes.items() if not _LORA_RE.search(k)})
         if info.role in NON_DIT_ROLES:
             return info

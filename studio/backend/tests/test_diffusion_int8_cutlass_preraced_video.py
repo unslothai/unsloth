@@ -249,7 +249,6 @@ def test_weights_with_32_bit_scales_take_the_verdicts_of_the_16_bit_ones(monkeyp
     timed: list = []
     raced, seeded = _h3_video_load(monkeypatch, name, scales = torch.float32, timed = timed)
     assert seeded == name and raced == []
-    # each lent choice is timed once with the scales it will run with, also on the build of the table
     doc = json.loads((SHIPPED_DIR / name).read_text(encoding = "utf-8"))
     for (n, k, _xs, ws_name, bias), dtypes, points in timed:
         assert ws_name == "torch.float32" and dtypes == (torch.float32, torch.float32)

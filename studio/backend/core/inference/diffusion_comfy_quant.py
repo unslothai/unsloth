@@ -82,7 +82,6 @@ class ComfyQuantLayer:
     format: str
     convrot: bool = False
     group: int = 0
-    # Plain int4 (W4A4): packed like W4A8, with a scale per row and no step or codebook tensors.
     packed_int4: bool = False
     # Grouped packed codes, decoded to int8 ConvRot unless kept packed.
     packed_bits: int = 0

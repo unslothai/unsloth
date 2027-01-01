@@ -99,7 +99,6 @@ def test_h3_keeps_the_pruned_model_float32_tensors():
         ("minimax_h3_image_pruned_w4a8.safetensors", True, "fl2va"),
         ("minimax_h3_fl2va_pruned_w4a4.safetensors", True, "fl2va"),
         ("minimax_h3_ref2va_pruned_int4_convrot.safetensors", True, "ref2va"),
-        # other 4-bit formats, and the image model
         ("minimax-h3-fl2va-int4.safetensors", False, None),
         ("svdq-int4_r32-minimax-h3-t2va.safetensors", False, None),
         ("minimax_h3_image_pruned_int4_convrot.safetensors", False, None),

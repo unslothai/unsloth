@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Packed Linears take part in Studio's int8 speed layer: one act quant per shared input, the fused SwiGLU."""
-
 from __future__ import annotations
 
 import types
@@ -17,8 +15,6 @@ import core.inference.diffusion_int8_gemm as g8  # noqa: E402
 
 
 class _Card(torch.Tensor):
-    """A CPU tensor that says it is on the card."""
-
     is_cuda = True
 
 
@@ -49,7 +45,6 @@ def _layer(
 
 @pytest.fixture()
 def card(monkeypatch):
-    """Card 0 with the int8 GEMM and the rotation kernel, both replaced by their reference maths on the CPU."""
     calls = {"quant": 0, "swiglu": 0, "planned": []}
 
     def quant(
@@ -113,7 +108,7 @@ def _alone(layer, x):
 def test_packed_linears_share_one_act_quant_and_keep_their_values(card):
     layers = torch.nn.ModuleList(_layer(seed = i, bits = 4, bias = i == 1) for i in range(3))
     x = _x(512)
-    assert g8.shared_rotq_linears(x, tuple(layers)) is None  # not joined yet
+    assert g8.shared_rotq_linears(x, tuple(layers)) is None
     assert g8._swap_on(layers, None, 0) == 3
     want = [_alone(m, x) for m in layers]
     card["quant"] = 0
@@ -184,7 +179,7 @@ def test_a_hook_or_a_lora_target_keeps_the_modules_own_forward(card):
     holder = torch.nn.ModuleList([layer])
     g8._swap_on(holder, None, 0)
     assert g8.joined_rec(layer)[:3] == ("grouped", 256, True)
-    assert g8._swapped_rec(layer) is None  # the other speedups write into the weight
+    assert g8._swapped_rec(layer) is None
     layer._hf_hook = object()
     assert g8.joined_rec(layer) is None
     del layer._hf_hook

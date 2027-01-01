@@ -316,7 +316,6 @@ def _unseen_for_pictures(cached: dict, seeded: dict, unchecked: dict) -> set:
 
 
 def float_scales(recs: list) -> frozenset:
-    """(N, K, bias) of the weights with 32-bit scales: INT8 and INT4 files, where the tables hold 16-bit ones."""
     import torch
 
     from . import diffusion_int8_gemm as g8
@@ -331,8 +330,7 @@ def float_scales(recs: list) -> frozenset:
 
 
 def _shipped(doc: dict, lend: frozenset) -> list:
-    """(shape key, its key in the table). A shape in ``lend`` takes the verdict raced with 16-bit scales: they are one
-    value per output column, next to nothing of a kernel's time, and ``confirm`` still times the choice once."""
+    """Shapes in ``lend`` (32-bit scales) take the 16-bit-scale verdict: their scales cost next to nothing."""
     import torch
 
     from . import diffusion_int8_gemm as g8

@@ -436,7 +436,6 @@ def test_text_encoder_loader_decodes_grouped_layers(tmp_path):
 
 
 def _int4(weight, group = GROUP):
-    """ConvRot W4A4 as published: rotated, one scale per row, two signed codes per byte."""
     h = build_convrot_hadamard(group)
     w = (weight.float().reshape(weight.shape[0], -1, group) @ h.T).reshape(weight.shape)
     scale = w.abs().amax(dim = 1, keepdim = True).clamp_min(1e-10) / 7.0
@@ -528,7 +527,6 @@ def test_an_int4_file_is_priced_as_it_is_kept(tmp_path):
         {"a.weight": packed, "a.weight_scale": scale, "a.comfy_quant": _int4_conf()},
     )
     kw = dict(keep_int8 = True, keep_fp8 = False)
-    # MiB, rounded up: 2 of codes + 0.06 of steps; 4 of int8; 8 of bf16; row scales each
     assert cq.comfy_resident_mib(path, grouped_packed = True, **kw) == 3
     assert cq.comfy_resident_mib(path, **kw) == 5
     assert cq.comfy_resident_mib(path, keep_int8 = False, keep_fp8 = False) == 9

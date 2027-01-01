@@ -4220,8 +4220,6 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
 
 
 class _GroupedShape:
-    """A packed Linear's weight for the CUTLASS plan, which reads shapes and dtypes only: nothing is decoded."""
-
     act_quant_scale = None
     act_quant_zero_point = None
 
@@ -4240,7 +4238,6 @@ class _GroupedShape:
 
 
 def joined_rec(module: Any) -> Optional[tuple]:
-    """``_swapped_rec``, or the same record for a packed Linear: only for callers that read weights by ``_payload``."""
     d = module.__dict__
     own = d.get(_GROUPED)
     if own is None:
@@ -4251,7 +4248,6 @@ def joined_rec(module: Any) -> Optional[tuple]:
 
 
 def _codes_device(rec: tuple) -> Any:
-    """The device of the record's int8 codes, without decoding packed ones."""
     if rec[0] == "grouped":
         return rec[3].weight_packed.device
     return _payload(rec[0], rec[3])[0].device
@@ -5003,7 +4999,6 @@ def _eligible(module: Any) -> Optional[tuple]:
 
 
 def _grouped_eligible(module: Any) -> Optional[tuple]:
-    """``_eligible`` for a packed bf16 Linear: shared quants and the CUTLASS plan, its own forward stays."""
     import torch
 
     from .diffusion_convrot import is_power_of_four
@@ -5035,7 +5030,6 @@ def _card_dtypes_ok(module: Any, rec: tuple, f16_card: bool) -> bool:
 
 
 def grouped_candidates(transformer: Any) -> int:
-    """Packed Linears, which join a compiled denoiser only."""
     try:
         return sum(1 for m in transformer.modules() if _grouped_eligible(m) is not None)
     except Exception:  # noqa: BLE001
@@ -5636,7 +5630,6 @@ def _swap_on(
     if _cut.set_paired_rows(index, transformer) != was:
         _cut_forget_card(index)
     multi = len(_split_cards(transformer)) > 1
-    # the eager routes of a packed Linear are raced per layer, so it joins a compiled denoiser only
     recs = [
         (m, _eligible(m) or (None if exact else _grouped_eligible(m)))
         for m in transformer.modules()
