@@ -6563,7 +6563,6 @@ _ROW_ID_COLUMN = re.compile(
     r"(.*[_ -])?(idx|index|([pqsu]|uu|gu|doc|row)?id)\d*|__index_level_\d+__|(?-i:.*[a-z]I[dD]\d*)",
     re.I,
 )
-# Not "negation", and not a flag or a number about the negative.
 _NEGATIVE_COLUMN = re.compile(
     r"(?!(is|has|num|n)[_ -]|.*[_ -](scores?|count|rank|label)$)"
     r"(.*([_ -]|hard))?neg(ative)?s?(\d.*|[_ -].*|(?-i:[A-Z][a-z].*))?",
@@ -6572,7 +6571,6 @@ _NEGATIVE_COLUMN = re.compile(
 
 
 def _embedding_columns(dataset):
-    """The dataset with the columns to train, and the names left out. Asks when the pair is not clear."""
     from utils.datasets.cells import typed_csv_columns
 
     names = list(dataset.column_names)
@@ -6599,7 +6597,6 @@ def _embedding_columns(dataset):
     texts = [name for name in used if name != score and name not in numbers]
     if len(texts) + len(numbers) < 2:
         return dataset, []
-    # Beside one text and its negatives, a number is the positive: the answer to a sum.
     if len([name for name in texts if not _NEGATIVE_COLUMN.fullmatch(name)]) >= 2:
         if numbers and not score:
             raise ValueError(
@@ -6607,7 +6604,6 @@ def _embedding_columns(dataset):
                 "are higher for more similar texts, or remove it."
             )
         used = [name for name in used if name == score or name in texts]
-    # With a score, a third text is a negative or the next one in a row. The rest is a genre or a source.
     if score and len(texts) > 2 and not any(map(_NEGATIVE_COLUMN.fullmatch, texts)):
         numbered = [name for name in texts if re.fullmatch(r"sentence_?\d+", name)]
         numbered = numbered or [name for name in texts if re.search(r"\d$", name)]
@@ -6625,7 +6621,6 @@ def _embedding_columns(dataset):
 
 
 def _embedding_eval_columns(eval_dataset, dataset):
-    """The evaluation data with the columns that train, or its own pair when it names them differently."""
     names, eval_names = set(dataset.column_names), set(eval_dataset.column_names)
     scores = set(_EMBEDDING_SCORE_COLUMNS)
     if names <= eval_names and (names & scores or not eval_names & scores):
@@ -6637,7 +6632,6 @@ def _embedding_eval_columns(eval_dataset, dataset):
 
 
 def _drop_empty_pairs(dataset, text_columns):
-    """Without the rows that miss a text."""
     return dataset.filter(
         lambda *columns: [None not in cells for cells in zip(*columns)],
         input_columns = [name for name in text_columns if name in dataset.column_names],

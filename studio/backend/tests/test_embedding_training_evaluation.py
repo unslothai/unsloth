@@ -710,7 +710,6 @@ def test_an_evaluation_csv_with_other_names_still_drops_its_empty_texts(run_embe
 @pytest.mark.parametrize("kind", ["csv", "jsonl"])
 def test_a_row_id_is_no_text_and_leaves_the_labels_in_use(run_embedding, tmp_path, header, kind):
     names = header.split(",")
-    # As a question set comes: the ids are numbers, and an id or a source may be missing.
     texts = [n for n in names if n[-1:] in ("1", "2") and n[:3] != "qid"]
     texts = texts or [n for n in names if n in ("premise", "hypothesis", "query", "answer")]
     score = "score" if "score" in names else "label"
@@ -751,10 +750,8 @@ def test_a_row_id_beside_matching_pairs_is_no_hard_negative(run_embedding, tmp_p
 @pytest.mark.parametrize(
     "text, asked",
     [
-        # Any of the three can be the pair.
         ("premise,hypothesis,label,genre\nA,B,0,x\nC,D,1,y\n", "sentence1 and sentence2"),
         ("text1,text2,source1,source2,label\nA,B,x,y,0\nC,D,x,y,1\n", "sentence1 and sentence2"),
-        # A score under another name.
         (
             "question1,question2,is_duplicate\nA,B,0\nC,D,1\n",
             "'is_duplicate' column holds no texts",
