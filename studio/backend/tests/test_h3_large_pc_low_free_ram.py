@@ -166,6 +166,18 @@ def test_only_a_pc_the_usual_plan_refuses_changes(host, monkeypatch, total_gb, c
         assert changed and changed == list(range(changed[0], changed[-1] + 1))
 
 
+@pytest.mark.parametrize(
+    "free_gb, small", [(27.0, False), (27.8, True), (28.5, True), (36.5, False)]
+)
+def test_a_load_let_in_with_little_ram_still_draws_its_clips(host, monkeypatch, free_gb, small):
+    """16 GB card that gives 4.2 GB back, 28.5 GB free: loaded for minutes, then every clip asked for 36 GB."""
+    monkeypatch.setattr(v, "_h3_default_clip_release_gb", lambda *a, **k: 4.2)
+    host(total_gb = TOTAL, available_gb = free_gb, held_gb = 0.0)
+    assert _settled(monkeypatch, USABLE[16]) is small
+    need = vmh3.h3_released_host_ram_gb(4.2, 0.0, budgeted_pins = True)
+    assert (free_gb + 0.5 >= need) is (free_gb > 27.0)
+
+
 @pytest.mark.parametrize("case", ["Windows", "WSL2", "AMD", "switch", "floor switch", "bf16"])
 def test_where_it_was_not_measured_nothing_changes(host, card, monkeypatch, case):
     host(total_gb = TOTAL, available_gb = 33.0)

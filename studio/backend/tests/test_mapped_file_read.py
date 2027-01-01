@@ -703,6 +703,21 @@ def test_read_only_views_hold_the_same_bytes_and_free_the_private_view(tmp_path,
     )
 
 
+def test_a_stopped_upload_is_told_as_one(mapped, monkeypatch):
+    opened = mf._file_bytes
+
+    def no_room(path, writable = False):
+        if writable:
+            raise OSError(1455, "The paging file is too small for this operation to complete")
+        return opened(path, writable)
+
+    monkeypatch.setattr(mf, "_file_bytes", no_room)
+    with pytest.raises(KeyError, match = "stopped"):
+        with mf.read_only_file_views([_Holder(mapped[1])]) as swapped:
+            assert swapped == 2
+            raise KeyError("stopped")
+
+
 def test_weights_that_start_at_the_same_byte_keep_their_own_shapes(mapped):
     _path, tensors, _written = mapped
     whole = tensors[0].reshape(-1)
