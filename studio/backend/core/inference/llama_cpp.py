@@ -19375,6 +19375,54 @@ def _card24_fit_target_argv(
     return out
 
 
+_MTP_SHORT_HEAD_ENV = "LLAMA_MTP_DRAFT_HEAD_TYPE"
+# On an RTX 4060 Ti the short head and its drafter ubatch left 10 MiB less free.
+_MTP_SHORT_HEAD_FIT_MIB = 16
+
+
+def _qwen4_short_head_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The built-in drafter only: a separate MTP file was not measured."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _moe_cache_on(cmd, env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS) is None
+    )
+
+
+def _qwen4_short_head_argv(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    arch: Optional[str],
+    free_mib: Optional[Sequence[int]],
+) -> Optional[list[str]]:
+    """On 16 GB the smaller drafter ubatch adds 1.01x to the short head and room for experts."""
+    flags = frozenset({"--fit-target", "-fitt"})
+    try:
+        have = int(_last_flag_value(cmd, flags) or 0)
+    except ValueError:
+        return None
+    if (
+        arch not in _QWEN4_ARCHS
+        or not env.get(_MTP_SHORT_HEAD_ENV)
+        or _MTP_SHORT_HEAD_ENV in os.environ  # the user set it
+        or have <= 0
+        or free_mib is None
+        or len(free_mib) != 1
+        or not _KV_LEND_FREE_MIB_16[0] < free_mib[0] <= _KV_LEND_FREE_MIB_16[1]
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1024"
+        or _draft_n_ubatch(cmd, env) is not None
+        or not _qwen4_short_head_mtp(cmd, env)
+        or not fit_is_effectively_on(cmd, env)
+    ):
+        return None
+    out = list(cmd)
+    at = max(i for i in range(len(out) - 1) if out[i] in flags) + 1
+    out[at] = str(have + _MTP_SHORT_HEAD_FIT_MIB)
+    return [*out, "--spec-draft-n-ubatch", str(_QWEN4_SMALL_CACHE_DRAFT_UBATCH)]
+
+
 # RTX 3090 at full context: a 256-token drafter ubatch frees memory, kept free since expert cache slowed 8K prompts 25%.
 _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
@@ -20452,6 +20500,20 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         names = ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
         return next((str(env[n]).strip() for n in names if env.get(n)), "") == "2"
     return depth == 2
+
+
+_SPEC_DEPTH_LOAD_ENV = "LLAMA_SPEC_DEPTH_LOAD"
+
+
+def _four_chats_draft_after_ngrams(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-mtp"}
+        and bool(_extra_args_mtp_draft_path(cmd, env = env))
+        and _extra_args_n_parallel(cmd, env) == 4
+        and _spec_verifies_three_rows(cmd, env)
+        and "--spec-draft-adaptive" not in cmd
+        and _argv_fully_gpu_resident(cmd, env)
+    )
 
 
 _DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
@@ -26085,6 +26147,25 @@ _PIN_OPT_INS = (
             ),
         )
     ),
+    # MTP drafts search a q2_K copy of the head and score its best 64 rows exactly. Same replies.
+    # Writing 1.03x on an RTX 4090, 1.04x on an RTX 4060 Ti; other cards were not timed.
+    *(
+        _PinOptIn(
+            _MTP_SHORT_HEAD_ENV,
+            "UNSLOTH_MTP_DRAFT_HEAD_TYPE",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            when = _qwen4_short_head_mtp,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            gpu_only = True,
+            value = "q2_K",
+            sets = (("LLAMA_MTP_DRAFT_HEAD_AGAIN", "64"),),
+            markers = (b"LLAMA_MTP_DRAFT_HEAD_AGAIN",),
+            free_mib = free_mib,
+            cuda_sms = frozenset({89}),
+        )
+        for free_mib in (_KV_LEND_FREE_MIB_16, _KV_LEND_FREE_MIB_24)
+    ),
     # Writing 1.17x behind PCIe 3 x8 (RTX 5060 Ti, RTX 4060 Ti), 1.05x behind PCIe 3 x16 with 14 real cores (RTX 5080).
     # 0.83x on 4 real cores; behind PCIe 4 x8 level on 6.
     *(
@@ -26268,6 +26349,17 @@ _PIN_OPT_INS = (
         min_link_gbps = 31.0,
         table_in_ram = True,
         measured_card_only = True,
+    ),
+    # Gemma-4-26B, RTX 5080: one draft per chat while three or four write gives 1.10x together.
+    _PinOptIn(
+        _SPEC_DEPTH_LOAD_ENV,
+        "UNSLOTH_SPEC_DEPTH_LOAD",
+        _LLAMA_SERVER_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _four_chats_draft_after_ngrams,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "3:1",
+        cuda_sms = frozenset({120}),
     ),
     # M5 Max, Studio's llama-server: first three kernels 1.33x-1.41x at 8K-96K prompts; two expert kernels add 1.07x.
     *(
@@ -53332,14 +53424,18 @@ class LlamaCppBackend:
             elif not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"}))):
                 unmeasured = (_QSA_ALLFIT_LIMIT_VULKAN,)
             rows = tuple(r for r in rows if r not in unmeasured)
-        if (
+        drafts_set = (
             getattr(self, "_draft_count_set", False)
             or getattr(self, "_spec_draft_n_max", None) is not None
             or _extra_args_spec_draft_n_max(user_args or ()) is not None
-            or (
-                _arch in _QWEN4_ARCHS
-                and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
-            )
+        )
+        if drafts_set or any(
+            _env.get(name) for name in ("LLAMA_ARG_SPEC_DRAFT_N_MAX", "LLAMA_ARG_DRAFT_MAX")
+        ):
+            rows = tuple(r for r in rows if r.env != _SPEC_DEPTH_LOAD_ENV)
+        if drafts_set or (
+            _arch in _QWEN4_ARCHS
+            and not self._is_qwen4_model(_last_flag_value(cmd, frozenset({"-m", "--model"})))
         ):
             # The user asked for this many drafts, or it is Flash Next, which was not measured.
             rows = tuple(
@@ -53825,6 +53921,8 @@ class LlamaCppBackend:
             if raised is None and not self._typed_fit_target_stays(cmd, env):
                 raised = _prompt_free_floor_argv(cmd, env, arch, free_mib)
             raised = _qwen4_small_card_argv(raised or cmd, env, arch, total_mib) or raised
+            if not self._typed_fit_target_stays(raised or cmd, env):
+                raised = _qwen4_short_head_argv(raised or cmd, env, arch, free_mib) or raised
         elif backend == "rocm":
             hidden = getattr(self, "_amd_others_fit_mib", 0) + self._commit_cut_fit_mib
             total_mib = getattr(self, "_detected_gpu_total_mib", None)

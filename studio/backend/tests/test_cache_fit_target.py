@@ -791,6 +791,55 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_mtp_short_draft_head(tmp_path):
+    """Only with a build that reads it, only on the RTX 40 cards it was timed on."""
+    names = ["LLAMA_MTP_DRAFT_HEAD_TYPE", "LLAMA_MTP_DRAFT_HEAD_AGAIN"]
+    ti = {**H.PROFILES["auto"], "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9")}
+    ti.update(total_mib = 16303, free_mib = 15841)
+    x90 = {**ti, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "spec": "mtp"}
+    x90.update(total_mib = 24564, free_mib = 24100)
+    cards = {
+        "ti": ti,
+        "ti_typed": {**ti, "extra_args": ["--fit-target", "608"]},
+        "ti_env": {**ti, "env": {names[0]: "off"}},
+        "ti_env_q2": {**ti, "env": {names[0]: "q2_K"}},
+        "x80": {**ti, "cuda_card": ("NVIDIA GeForce RTX 5080", "12.0")},
+        "x90": x90,
+    }
+    profiles = {**H.PROFILES, **cards}
+    profiles.update({f"{k}_lib": {**v, "lib_names": names} for k, v in cards.items()})
+    vram = {"x90": "v24"}
+    ids = {
+        k + lib: f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|{vram.get(k, 'v16')}|g4|r64|{k}{lib}"
+        for k in cards
+        for lib in ("", "_lib")
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], profiles)[0]
+    got = {
+        k: (H.normalize(plans[i][0]["argv"], None), plans[i][0]["env_added"])
+        for k, i in ids.items()
+    }
+    head = {names[0]: "q2_K", names[1]: "64"}
+    for k in cards:
+        assert k.startswith("ti_env") or not head.keys() & got[k][1].keys()
+    assert got["x80_lib"] == got["x80"]
+    assert got["x90_lib"] == (got["x90"][0], {**got["x90"][1], **head})
+    argv, env = got["ti"]
+    assert got["ti_lib"][1] == {**env, **head}
+    assert H.flag(argv, "--fit-target") == "608"
+    assert H.flag(argv, "--spec-draft-n-ubatch") is None
+    want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
+    assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
+    # typed like Studio's own number: the launch of today, which has the room for long prompts
+    argv, env = got["ti_typed"]
+    assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
+    assert got["ti_typed_lib"] == (argv, {**env, **head})
+    for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
+        assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
     profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
     cells = [
