@@ -11557,8 +11557,7 @@ def _reload_classes(model, tokenizer, auto_model, auto_processor):
 
 
 def _torchao_reload_device_map():
-    """Without a card "auto" can list several parts, all on the CPU. Transformers takes that for offloading and moves each
-    layer to a card to quantize it."""
+    """Without a card, "auto" reads as offloading, so Transformers moves each layer to a card to quantize it."""
     # torch.accelerator last: in torch 2.6 asking it starts CUDA.
     backends = (
         torch.cuda,
