@@ -635,6 +635,21 @@ def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, ca
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+@pytest.mark.parametrize(
+    "ctx, reserve", [(32767, None), (65536, 768), (149760, 768), (163841, None)]
+)
+def test_experts_in_the_mapped_file_get_the_reserve_too(monkeypatch, linux, ctx, reserve):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    cmd, env = _q11(ctx = str(ctx), load = "mmap"), {"LLAMA_MOE_CACHE_DEVICE": "0"}
+    row = L._measured_reserve(cmd, env, "qwen4exp", (12288,))
+    assert (row and (row.fit_target, row.grow_floor)) == (reserve and (reserve, 344))
+    assert L._measured_reserve(cmd, {}, "qwen4exp", (12288,)) is None
+    assert L._measured_reserve(cmd, env, "qwen4exp", (11264,)) is None
+    assert L._measured_reserve(cmd, {**env, "LLAMA_KV_LEND": "8192"}, "qwen4exp", (12288,)) is None
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert L._measured_reserve(cmd, env, "qwen4exp", (12288,)) is None
+
+
 @pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
 def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
     b = object.__new__(L.LlamaCppBackend)
