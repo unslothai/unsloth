@@ -2256,31 +2256,28 @@ if (
             max_seqlen: int,
             scale: float,
         ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+            from .hf_packed_attention import efficient_varlen_backward
+
             # No dropout: the philox seed / offset are never read.
             seed = torch.zeros((), dtype = torch.int64)
             groups = query.shape[2] // key.shape[2]
 
             def run(dtype):
-                grads = torch.ops.aten._efficient_attention_backward(
-                    grad.to(dtype).contiguous(),
-                    query.to(dtype),
-                    _expand_kv(key.to(dtype), groups),
-                    _expand_kv(value.to(dtype), groups),
-                    None,
-                    out.to(dtype),
-                    cu_seqlens,
-                    cu_seqlens,
-                    max_seqlen,
-                    max_seqlen,
+                dq, dk, dv = efficient_varlen_backward(
+                    (
+                        grad.to(dtype).contiguous(),
+                        query.to(dtype),
+                        _expand_kv(key.to(dtype), groups),
+                        _expand_kv(value.to(dtype), groups),
+                        out.to(dtype),
+                    ),
                     lse,
-                    0.0,
-                    seed,
-                    seed,
+                    cu_seqlens,
+                    max_seqlen,
+                    (seed, seed),
                     1,
-                    False,
                     scale = scale,
                 )
-                dq, dk, dv = grads[:3]
                 if groups > 1:
                     # fp32 sum over each kv head's query group, as autograd reduces an expand.
                     shape = (*key.shape[:3], groups, key.shape[3])

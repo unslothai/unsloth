@@ -219,3 +219,76 @@ def test_kernel_matches_float32_and_keeps_documents_apart(dtype, heads, kv_heads
         changed = [torch.cat((x[:, :, :41] + 1, x[:, :, 41:]), 2) for x in (q, k, v)]
         other = HP._efficient_varlen(*changed, cu_seqlens, 97, scale, None)
     assert torch.equal(out[:, 41:], other[:, 41:]) and not torch.equal(out[:, :41], other[:, :41])
+
+
+@pytest.mark.parametrize(
+    "lengths, want",
+    [
+        ((64,) * 8, 1),
+        ((60, 34, 29, 21, 18), 1),
+        ((400, *(4,) * 100), 2),  # one long document no longer pads 100 short ones
+        ((*(4,) * 100, 400), 2),
+        ((400, *(4,) * 100, 400), 3),
+    ],
+)
+def test_backward_groups_cover_the_row_without_padding_short_documents(lengths, want):
+    starts = [0, *torch.tensor(lengths).cumsum(0).tolist()]
+    groups = HP._even_groups(starts)
+    assert len(groups) == want
+    assert [g[0] for g in groups] == [0, *(g[1] for g in groups[:-1])]
+    assert groups[-1][1] == len(lengths)
+    for first, end, longest in groups:
+        assert longest == max(lengths[first:end])
+        assert (end - first) * longest <= 2 * (starts[end] - starts[first])
+
+
+@pytest.mark.parametrize(
+    "lengths, calls",
+    [((2048, 2048), 1), ((4096, *(40,) * 102), 2), ((*(0,) * 9, 4096, *(0,) * 9), 1)],
+)
+def test_only_a_row_that_pads_much_runs_its_backward_in_groups(monkeypatch, lengths, calls):
+    seen = []
+
+    def kernel(grad, query, *args, **kwargs):
+        seen.append((query.shape[1], args[4].tolist(), args[6], tuple(args[8].shape)))
+        return query, query, query, None
+
+    monkeypatch.setattr(torch.ops.aten, "_efficient_attention_backward", kernel)
+    starts = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
+    total, longest = int(starts[-1]), max(lengths)
+    row = torch.arange(total).view(1, total, 1, 1).expand(1, total, 32, 128)
+    lse = torch.empty(1).expand(len(lengths), 32, longest)
+    grads = HP.efficient_varlen_backward(
+        (row,) * 5, lse, starts, longest, (None, None), True, scale = 1.0
+    )
+    assert len(seen) == calls and all(torch.equal(g, row) for g in grads)
+    if calls == 2:
+        # The short documents get rows of their own length, rounded up to 32 as the kernel pads them.
+        assert seen[0][0] == 4136 and seen[0][2] == 4096 and seen[0][3] == (2, 32, 4096)
+        assert seen[1] == (4040, list(range(0, 4041, 40)), 40, (101, 32, 64))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _kernel_card(), reason = "needs an NVIDIA card")
+@pytest.mark.parametrize("window", [None, 32])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_one_long_document_takes_no_padded_memory(dtype, window):
+    device = torch.device("cuda", torch.cuda.current_device())
+    lengths = (1024, *(8,) * 128)
+    starts = [0, *torch.tensor(lengths).cumsum(0).tolist()]
+    cu_seqlens = torch.tensor(starts, dtype = torch.int32, device = device)
+    q, k, v = (
+        torch.randn(1, h, 2048, 64, device = device, dtype = dtype).requires_grad_() for h in (16, 8, 8)
+    )
+    out = HP._efficient_varlen(q, k, v, cu_seqlens, 1024, 0.125, window)
+    grad = torch.randn_like(out)
+    torch.cuda.reset_peak_memory_stats(device)
+    before = torch.cuda.memory_allocated(device)
+    grads = torch.autograd.grad(out, (q, k, v), grad)
+    # Padded to 129 documents of 1,024 tokens this takes 516 MiB.
+    assert torch.cuda.max_memory_allocated(device) - before < 200 * 2**20
+    inputs = [x.detach().float().requires_grad_() for x in (q, k, v)]
+    want = HP._document_reference(*inputs, lengths, 0.125, window)
+    wants = torch.autograd.grad(want, inputs, grad.float())
+    for a, b in zip((out, *grads), (want, *wants)):
+        assert (a.float() - b).norm() <= 5e-3 * b.norm()

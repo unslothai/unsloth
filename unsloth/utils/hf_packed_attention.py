@@ -490,6 +490,74 @@ def _expand_heads(x, groups):
     return x.unsqueeze(3).expand(1, total, heads, groups, head_dim).flatten(2, 3)
 
 
+# The kernel's backward takes documents x longest document x heads x head_dim float32 of working memory.
+_EFFICIENT_BACKWARD_EXTRA_BYTES = 256 * 2**20
+_EFFICIENT_BACKWARD_PADDING = 2
+
+
+def _even_groups(starts):
+    """Neighbouring documents of like length as (first, end, longest)."""
+    groups, first, longest = [], 0, 0
+    for index, (start, stop) in enumerate(zip(starts, starts[1:])):
+        grown = max(longest, stop - start)
+        padded = (index + 1 - first) * grown
+        if index > first and padded > _EFFICIENT_BACKWARD_PADDING * (stop - starts[first]):
+            groups.append((first, index, longest))
+            first, grown = index, stop - start
+        longest = grown
+    groups.append((first, len(starts) - 1, longest))
+    return groups
+
+
+def efficient_varlen_backward(rows, logsumexp, cu_seqlens, max_seqlen, philox, causal, **kwargs):
+    """Gradients of Q, K, V; rows = (grad, Q, K, V, out), each (1, T, H, D). One long document beside many short
+    ones runs in groups, so that the short ones are not padded to the long one."""
+
+    def backward(rows, logsumexp, cu_seqlens, max_seqlen):
+        grad, query, key, value, out = rows
+        return torch.ops.aten._efficient_attention_backward(
+            grad,
+            query,
+            key,
+            value,
+            None,
+            out,
+            cu_seqlens,
+            cu_seqlens,
+            max_seqlen,
+            max_seqlen,
+            logsumexp,
+            0.0,
+            *philox,
+            int(causal),
+            False,
+            **kwargs,
+        )[:3]
+
+    _, total, n_heads, head_dim = rows[1].shape
+    padding = (cu_seqlens.shape[0] - 1) * max_seqlen - total
+    if padding * n_heads * head_dim * 4 > _EFFICIENT_BACKWARD_EXTRA_BYTES:
+        starts = cu_seqlens.tolist()
+        groups = _even_groups(starts)
+        if len(groups) > 1:
+            parts = []
+            for first, end, longest in groups:
+                start, stop = starts[first], starts[end]
+                if start == stop:
+                    continue
+                parts.append(
+                    backward(
+                        [x[:, start:stop] for x in rows],
+                        # (documents, heads, longest document rounded up to 32)
+                        logsumexp[first:end, :, : (longest + 31) // 32 * 32].contiguous(),
+                        cu_seqlens[first : end + 1] - start,
+                        longest,
+                    )
+                )
+            return tuple(torch.cat(part, dim = 1) for part in zip(*parts))
+    return backward(rows, logsumexp, cu_seqlens, max_seqlen)
+
+
 class _EfficientVarlenAttention(torch.autograd.Function):
     @staticmethod
     def forward(ctx, query, key, value, cu_seqlens, max_seqlen, scale, window, causal):
@@ -517,23 +585,19 @@ class _EfficientVarlenAttention(torch.autograd.Function):
     def backward(ctx, grad_out):
         query, key, value, out, logsumexp, cu_seqlens, seed, offset = ctx.saved_tensors
         groups = query.shape[2] // key.shape[2]
-        grad_q, grad_k, grad_v, _ = torch.ops.aten._efficient_attention_backward(
-            grad_out.contiguous(),
-            query,
-            _expand_heads(key, groups),
-            _expand_heads(value, groups),
-            None,
-            out,
-            cu_seqlens,
-            cu_seqlens,
-            ctx.max_seqlen,
-            ctx.max_seqlen,
+        grad_q, grad_k, grad_v = efficient_varlen_backward(
+            (
+                grad_out.contiguous(),
+                query,
+                _expand_heads(key, groups),
+                _expand_heads(value, groups),
+                out,
+            ),
             logsumexp,
-            0.0,
-            seed,
-            offset,
-            int(ctx.causal),
-            False,
+            cu_seqlens,
+            ctx.max_seqlen,
+            (seed, offset),
+            ctx.causal,
             scale = ctx.scale,
             **({} if ctx.window is None else {"window_size": ctx.window}),
         )
