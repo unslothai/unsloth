@@ -12,9 +12,8 @@ export interface PlanRefusal {
 // Mirrors diffusion_engine_router.NO_ENGINE_PACKAGE_CODE.
 const NO_ENGINE_PACKAGE = "no-engine-package";
 const FULL_REPOSITORY_ONLY = /^Unsloth cannot run .+ from a GGUF or a single file\./;
-// Sent as HTTP 400, like a mistake in the request: diffusion_engine_router, video and diffusion_minimax_h3_image.
 const NO_USABLE_GPU = /^(?:This device has no GPU PyTorch can use|MiniMax-H3-Image needs an NVIDIA or AMD GPU)\b/;
-// diffusion_engine_router.cpu_gguf_refusal: the file runs on this PC once the native engine is chosen, allowed or repaired.
+// diffusion_engine_router.cpu_gguf_refusal: runs here once the native engine is chosen, allowed or repaired.
 const NEEDS_NATIVE_ENGINE = /^This device has no GPU PyTorch can use, so GGUF image models run only on the native engine\b/;
 // The server's memory refusals that hold only while other programs run.
 const SHORT_FOR_NOW = /\bClose other (?:programs|applications)\b/;
