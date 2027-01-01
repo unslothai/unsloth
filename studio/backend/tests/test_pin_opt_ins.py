@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 51,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 53,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -73,7 +73,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
-    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 3,
+    "LLAMA_KV_LEND",
+    *("LLAMA_PROMPT_ONE_PASS_MIN",) * 4,
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -7214,6 +7215,7 @@ FLASHNEXT_24 = {
     "LLAMA_MOE_EXPERTS_AT": "1",
 }
 
+FLASHNEXT_3090 = {**FLASHNEXT_24, "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "336"}
 FLASHNEXT_24_LENDS = {
     "LLAMA_KV_LEND": "20480",
     "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
@@ -7233,6 +7235,11 @@ FLASHNEXT_24_ONE_PASS = {
     "LLAMA_MTP_HROWS_LEND": "1",
 }
 SHARED_GROUP = "LLAMA_SERVER_PROMPT_GROUP_SHARED"
+FLASHNEXT_SHARED_ONE_PASS = {
+    **FLASHNEXT_24_ONE_PASS,
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "704",
+    SHARED_GROUP: "4096",
+}
 FLASHNEXT_LEND_LIBS = {
     **GRAPH_LIBS,
     "libllama.so.1.1.1": (
@@ -7272,6 +7279,7 @@ def _flashnext_24(
     return env, out[out.index("--fit-target") + 1]
 
 
+@pytest.mark.parametrize("sm,want", [(89, (FLASHNEXT_24, "864")), (86, (FLASHNEXT_3090, "928"))])
 @pytest.mark.parametrize(
     "case",
     [
@@ -7281,16 +7289,19 @@ def _flashnext_24(
         {"free": 22000, "ctx": "108544", "more": (*MTP, *LOCKED)},
     ],
 )
-def test_flashnext_keeps_room_for_long_prompts_on_24_gb(tmp_path, linux, monkeypatch, case):
-    assert _flashnext_24(tmp_path, monkeypatch, **case) == (FLASHNEXT_24, "864")
+def test_flashnext_keeps_room_for_long_prompts_on_24_gb(
+    tmp_path, linux, monkeypatch, case, sm, want
+):
+    assert _flashnext_24(tmp_path, monkeypatch, sm = sm, **case) == want
 
 
 @pytest.mark.parametrize(
     "case",
     [
-        {"sm": 86},
+        {"sm": 75},
         {"sm": 120},
         {"free": 21500},
+        {"sm": 86, "free": 21500},
         {"free": 32000},
         {"target": "1024"},
         {"ctx": "32768"},
@@ -7321,6 +7332,35 @@ def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card
     else:
         want |= {**FLASHNEXT_24_ONE_PASS, SHARED_GROUP: "4096"}
     assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, "672")
+
+
+@pytest.mark.parametrize(
+    "sm,want",
+    [
+        (89, ({**FLASHNEXT_24, **FLASHNEXT_24_LENDS, **FLASHNEXT_24_ONE_PASS}, "864")),
+        (86, ({**FLASHNEXT_3090, **FLASHNEXT_24_LENDS}, "928")),
+    ],
+)
+def test_flashnext_with_an_older_llama_cpp(tmp_path, linux, monkeypatch, sm, want):
+    marks = [m for m in FLASHNEXT_LEND_LIBS["libllama.so.1.1.1"] if m != SHARED_GROUP]
+    monkeypatch.setitem(FLASHNEXT_LEND_LIBS, "libllama.so.1.1.1", marks)
+    assert _flashnext_lends(tmp_path, monkeypatch, sm = sm) == want
+
+
+@pytest.mark.parametrize("card", [{"target": "736"}, RTX5090, RTX5080])
+def test_a_pool_set_by_hand_keeps_the_flashnext_fit_target(tmp_path, linux, monkeypatch, card):
+    monkeypatch.setenv(POOL, "288")
+    env = {POOL: "288"}
+    assert _flashnext_lends(tmp_path, monkeypatch, env = env, **card) == (env, card["target"])
+
+
+@pytest.mark.parametrize("name", [*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_SHARED_ONE_PASS])
+@pytest.mark.parametrize("value", ["same", "0"])
+def test_a_flashnext_value_set_by_hand_keeps_the_launch(tmp_path, linux, monkeypatch, name, value):
+    auto = {**FLASHNEXT_3090, **FLASHNEXT_24_LENDS, **FLASHNEXT_SHARED_ONE_PASS}
+    typed = {name: auto[name] if value == "same" else value}
+    monkeypatch.setenv(name, typed[name])
+    assert _flashnext_lends(tmp_path, monkeypatch, sm = 86, env = typed) == (typed, "736")
 
 
 FLASHNEXT_ROOM = {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} - {POOL, GRAPHS}
@@ -7370,16 +7410,22 @@ def _flashnext_lends(
 
 
 @pytest.mark.parametrize(
-    "card,target",
+    "card,room,one_pass,target",
     [
-        ({"free": 24131, "ctx": "152832"}, "864"),
-        ({"free": 22000, "ctx": "108544"}, "864"),
-        (RTX5090, "1074"),
-        ({**RTX5090, "free": 30200, "ctx": "192000"}, "1074"),
+        ({"free": 24131}, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "864"),
+        ({"free": 22000, "ctx": "108544"}, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "864"),
+        ({"sm": 86}, FLASHNEXT_3090, FLASHNEXT_SHARED_ONE_PASS, "928"),
+        (RTX5090, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "1074"),
+        (
+            {**RTX5090, "free": 30200, "ctx": "192000"},
+            FLASHNEXT_24,
+            FLASHNEXT_24_ONE_PASS,
+            "1074",
+        ),
     ],
 )
-def test_flashnext_lends_chat_memory(tmp_path, linux, monkeypatch, card, target):
-    want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS, **FLASHNEXT_24_ONE_PASS}
+def test_flashnext_lends_chat_memory(tmp_path, linux, monkeypatch, card, room, one_pass, target):
+    want = {**room, **FLASHNEXT_24_LENDS, **one_pass}
     assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, target)
 
 
