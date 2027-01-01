@@ -25700,7 +25700,8 @@ _PIN_OPT_INS = (
         when = _lent_kv_returns_on_radeon,
         free_mib = _KV_LEND_FREE_MIB_16,
         sets = (*_KV_LEND_KEEP_SETS[2:4], (_HIP_LENDABLE_ENV, "1")),
-        markers = (_KV_LEND_KEEP_MARKER,),
+        # Builds without the second one fall to 190 MiB free while they load (unslothai/llama.cpp#1077).
+        markers = (_KV_LEND_KEEP_MARKER, b"LLAMA_MOE_PROMPT_JOIN"),
         hip_archs = frozenset({"gfx1200"}),
     ),
     # UD-Q4_K_XL has no room for this: its prompts took up to 1.3 times as long.

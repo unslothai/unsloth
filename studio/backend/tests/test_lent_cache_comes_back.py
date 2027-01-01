@@ -140,8 +140,12 @@ def _radeon(
     chip = "gfx1200",
     hip = b"GGML_HIP_LENDABLE",
     env = None,
+    waits = True,
 ):
     binary = _build(path)
+    if waits:
+        with open(path / "libllama.so", "ab") as lib:
+            lib.write(b"LLAMA_MOE_PROMPT_JOIN\0")
     (path / "libggml-hip.so").write_bytes(b"\x7fELF" + b"\0" * 32 + hip + b"\0" * 32)
     env = dict(env or {})
     model = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
@@ -161,6 +165,7 @@ def test_qwen4_on_an_rx_9060_xt_gets_its_cache_back(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert _radeon(tmp_path) == {**LENDS, **RETURNS, "GGML_HIP_LENDABLE": "1"}
     assert _radeon(tmp_path, hip = b"GGML_HIP") == LENDS
+    assert _radeon(tmp_path, waits = False) == LENDS
     own = {"LLAMA_KV_LEND_KEEP": "0"}
     assert _radeon(tmp_path, env = own) == {**LENDS, **own}
     for chip in ("gfx1201", "gfx1101", None):
