@@ -220,7 +220,7 @@ function TooltipTrigger({
     (e: React.MouseEvent<HTMLButtonElement>) => {
       // onClick first: a wrapped Radix trigger skips defaultPrevented clicks.
       onClick?.(e);
-      // preventDefault would cancel a wrapped popover trigger's later open, a submit, a link or a menu item.
+      // preventDefault would cancel a popover open, submit, link or menu item.
       if (
         disableClickToggle ||
         !toggle ||
