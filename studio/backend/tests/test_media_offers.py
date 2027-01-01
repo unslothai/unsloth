@@ -459,18 +459,6 @@ def test_h3_without_bf16_leads_with_what_fits_the_ram(card, h3_plans, monkeypatc
     assert card((7, 5), torch.float16)["minimaxai/minimax-h3"] == (order, False)
 
 
-@pytest.mark.parametrize("ram_gib", [16, 32, 48, 64, 256])
-def test_ltx_25_without_bf16_leads_with_what_its_load_accepts(pc, card, ram_gib):
-    pc(12, ram_gib)
-    target = _target("cuda", torch.float16)
-    offers = card((7, 5), torch.float16, 12)
-    for model in ("lightricks/ltx-2.5", "lightricks/ltx-2.5-diffusers"):
-        fam = video_families.detect_video_family(model)
-        refused = video.ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", base = model)
-        assert offers[model][0][0] == (GGUF if refused else FULL), model
-        assert (refused is None) is (ram_gib == 256), model
-
-
 @pytest.mark.parametrize(
     "vulkan, renders, needs_card", [(True, True, False), (True, False, True), (False, True, True)]
 )

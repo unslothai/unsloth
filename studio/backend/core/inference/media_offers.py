@@ -258,13 +258,8 @@ def _full_is_refused(model: _Model, target: Any) -> bool:
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
-    from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
-
-    fam, kind = model.family, "pipeline"
-    return (
-        h3_fp16_host_shortfall(fam, target, model_kind = kind) is not None
-        or ltx25_fp16_host_shortfall(fam, target, model_kind = kind, base = model.base) is not None
-    )
+    from .video import h3_fp16_host_shortfall
+    return h3_fp16_host_shortfall(model.family, target, model_kind = "pipeline") is not None
 
 
 def _on_a_vulkan_card(model: _Model) -> bool:
