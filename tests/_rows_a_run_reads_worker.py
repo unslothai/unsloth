@@ -1063,3 +1063,39 @@ def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, c
     kept = ours.train_dataset._preparation.rows_to_train_on()
     assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
     assert 150 in kept
+
+
+@pytest.mark.parametrize(
+    "question, answer, turns",
+    [
+        (
+            "### Question:\n",
+            "\n### Answer:\n",
+            ["a", "", "What is the next question on this file?"],
+        ),
+        # The marker of the third question is only partly seen with the first answer.
+        ("\nUser:", "\nAssistant:", ["a", "What is the next one on this list?", "And which one?"]),
+    ],
+    ids = ["empty question", "two empty answers"],
+)
+def test_a_later_empty_answer_does_not_keep_the_row(monkeypatch, tmp_path, question, answer, turns):
+    from datasets import Dataset
+    from tokenizers import pre_tokenizers
+
+    tokenizer = _bytes_and(("\u010a", "\u010a"))
+    # As GPT-2 does: two newlines are one token at the end of a text, but not before a word.
+    tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    monkeypatch.setitem(_loaded, "tokenizer", tokenizer)
+    monkeypatch.setitem(PARTS, "instruction_part", question)
+    monkeypatch.setitem(PARTS, "response_part", answer)
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = "".join(question + turn + answer for turn in turns) + "five"
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert _same(_batches(ours, 40), _batches(theirs, 40))

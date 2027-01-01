@@ -484,6 +484,7 @@ class _SureAnswers:
         own = _own_tokenizer(preparation.tokenizer)
         self.tokenizer = getattr(own, "tokenizer", own)
         self.masker, self.answer = preparation.masker, preparation.answer
+        self.question = preparation.asked[0]
         self.short, self.room = preparation.short, preparation.room
         self.cut = preparation._limit()
         self.limit = self.cut - _TOKENS_TO_SPARE - self.tokenizer.num_special_tokens_to_add()
@@ -609,10 +610,20 @@ class _SureAnswers:
                 continue
             end = start + len(self.answer)
             head, seen = text[:end], end + self.room
-            # If the first answer is empty, one of a later turn may not fit: it must not speak for the row.
-            later = text.find(self.answer, end, seen + len(self.answer))
-            if later >= 0 and self._most_tokens(text[:seen]) > self.limit:
-                text = head if text[end:later].isspace() else text[:later]
+            # If the first answer is empty, a later one must not speak for the row unless it fits and is not empty too.
+            markers = self.answer, end, seen + len(self.answer)
+            stop = text.find(*markers)
+            if stop >= 0 and self._most_tokens(text[:seen]) <= self.limit:
+                stop = text.rfind(*markers)
+                after = text[stop + len(self.answer) : seen].strip()
+                # Only a part of the next question's marker would look like an answer.
+                if seen >= len(text) or not self.question.startswith(after):
+                    stop = -1
+            if stop >= 0:
+                text = text[:stop]
+                # Without the text after them, spaces can become other tokens that hide the marker before.
+                if text.rstrip().endswith((self.question, self.answer)):
+                    text = head
             parts[i] = self._around_the_answer(text, start)
             if self._most_tokens(head) > self.limit:
                 long[i] = head
