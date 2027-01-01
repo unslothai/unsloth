@@ -368,6 +368,7 @@ class _Replica:
         self.streamed = None
         self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
         self.rollout = False
+        self.held = None
         self.size = None
         self.whole = {}
         self.frozen = []
@@ -447,7 +448,9 @@ def _keeps_whole(replica, growth):
         return False
     total = torch.cuda.mem_get_info(device)[1]
     room = usable_cuda_bytes(device) + torch.cuda.memory_allocated(device)
-    held = sum(_bytes(param) for param, _ in replica.whole.values())
+    held = replica.held
+    if held is None:
+        held = sum(_bytes(param) for param, _ in replica.whole.values())
     peak = growth * torch.cuda.max_memory_allocated(device)
     return room - peak >= held + max(2 << 30, total // 10)
 

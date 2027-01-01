@@ -7,6 +7,8 @@ import functools
 import inspect
 import os
 import re
+import threading
+import weakref
 
 import torch
 
@@ -271,7 +273,15 @@ def _unchanged_checkpoint_folder(model, token = None):
                 return None
     except Exception:
         return None
-    return None if _vocab_resized_since_load(model, folder) else folder
+    if _vocab_resized_since_load(model, folder):
+        return None
+    from unsloth._loaded_weights import trained_since_load, weights_the_merge_leaves_out
+
+    try:
+        only = weights_the_merge_leaves_out(model)
+    except ImportError:
+        only = None
+    return None if trained_since_load(model, folder, only) else folder
 
 
 def _zoo_decodes(folder):
@@ -289,12 +299,22 @@ def _zoo_decodes(folder):
     return True
 
 
+def _bnb_source_is_missing(model, folder, local_only):
+    """The merge reads safetensors only, and downloads what is missing; weights in memory can be decoded instead."""
+    from unsloth_zoo.saving_utils import _local_snapshot_is_complete
+
+    if not has_bnb_weights(model) or _local_snapshot_is_complete(folder):
+        return False
+    return local_only or not any(name.endswith(".safetensors") for name in os.listdir(folder))
+
+
 def write_base_checkpoint_16bit(
     model,
     tokenizer,
     save_directory,
     token = None,
     dtype = None,
+    local_only = False,
 ):
     if dtype is not None:
         return False
@@ -304,6 +324,8 @@ def write_base_checkpoint_16bit(
         return False
     folder = _unchanged_checkpoint_folder(model, token)
     if folder is None or not _zoo_decodes(folder):
+        return False
+    if _bnb_source_is_missing(model, folder, local_only):
         return False
     from .loader_utils import checkpoint_folder_quant_method, fp8_source_checkpoint
 
@@ -385,12 +407,46 @@ def _dense_state_dict(state_dict, quant, dtype):
     return out
 
 
+def _with_readable_experts(model, state_dict):
+    """`clone()` turns packed experts into plain codes without their scales; those of the model itself can stand in."""
+    from unsloth_zoo.packed_experts import is_packed_expert_param
+
+    readable = {}
+    for name, live in model.named_parameters(remove_duplicate = False):
+        given, packed = state_dict.get(name), is_packed_expert_param(live)
+        if not isinstance(given, torch.Tensor) or not (packed or name.endswith(_EXPERT_STACKS)):
+            continue
+        if given.is_meta:  # as in Transformers, it only names the weight
+            if packed:
+                readable[name] = live
+            continue
+        if is_packed_expert_param(given) or given.is_floating_point():
+            continue
+        if not packed and not live.is_floating_point():
+            continue
+        if (
+            not packed
+            or live.is_meta
+            or (given.dtype, given.shape) != (live.dtype, live.shape)
+            or not torch.equal(given, live.data.to(given.device))
+        ):
+            raise ValueError(
+                f"Unsloth: `{name}` in the given state dict holds packed values without what is needed to read them, "
+                "and they are not those of the model, so they cannot be saved. Copy a state dict with "
+                "`copy.deepcopy(model.state_dict())`."
+            )
+        readable[name] = live
+    return {**state_dict, **readable} if readable else state_dict
+
+
 def dense_state_dict(
     model,
     state_dict = None,
     dtype = None,
 ):
     dtype = dtype or _export_dtype(model)
+    if state_dict is not None:
+        state_dict = _with_readable_experts(model, state_dict)
     if state_dict is None and has_bnb_weights(model):
         return _dense_bnb_state_dict(model, dtype)
     if state_dict is None and has_torchao_weights(model):
@@ -514,6 +570,15 @@ def _reloaded_torchao(model):
     ) and has_torchao_weights(model)
 
 
+_SAVE_LOCKS, _SAVE_LOCKS_GUARD = weakref.WeakKeyDictionary(), threading.Lock()
+
+
+def _one_save_of(model):
+    """`saved_as_dense` changes the model until the save ends, which a save in another thread must not see."""
+    with _SAVE_LOCKS_GUARD:
+        return _SAVE_LOCKS.setdefault(model, threading.RLock())
+
+
 def patch_packed_experts_save():
     """Save packed experts (load_in_fp8 too) in 16 bit, no quantization config: loaders find experts by its names."""
     from transformers import PreTrainedModel
@@ -524,6 +589,10 @@ def patch_packed_experts_save():
 
     @functools.wraps(original)
     def save_pretrained(self, save_directory, *args, **kwargs):
+        with _one_save_of(self):
+            return save_alone(self, save_directory, *args, **kwargs)
+
+    def save_alone(self, save_directory, *args, **kwargs):
         torchao = _reloaded_torchao(self)
         if getattr(self, "_hf_peft_config_loaded", False) or not (
             torchao
