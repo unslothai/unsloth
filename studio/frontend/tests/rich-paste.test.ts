@@ -499,6 +499,19 @@ test("a Google Docs checklist keeps its boxes, nested tasks included", () => {
   assert.equal(htmlNodeToMarkdown(body), "- [x] ~~Passport~~\n- [ ] Charger\n  - [ ] Cable\n- Plain");
 });
 
+test("preserved whitespace hides no task box and stays in an ordinary item", () => {
+  const box = { type: "checkbox", disabled: "", checked: "" };
+  const pre = { style: "white-space:pre-wrap" };
+  assert.equal(htmlNodeToMarkdown(el("ul", pre,
+    el("li", " ", el("span", " "), el("input", box), "Shirts"),
+    el("li", el("div", el("input", box), "Socks"), el("div", "  ", el("input", box), "Hat")),
+  )), "- [x] Shirts\n- [x] Socks\n  [x] Hat");
+  assert.equal(
+    htmlNodeToMarkdown(el("ul", pre, el("li", "    ", el("span", "if x:\n        return 1")))),
+    "-     if x:\n          return 1",
+  );
+});
+
 test("form controls and hidden or trailing inputs are not task markers", () => {
   const box = { type: "checkbox", disabled: "", checked: "" };
   const body = el("body", el("ol",

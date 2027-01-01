@@ -154,14 +154,16 @@ function trimLineEnd(line: string): string {
   return line.slice(0, end);
 }
 
-const TASK = new RegExp(`(^|\\n)[ \\t\\u00a0]*([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
-const BLANK_ENDS = new RegExp(`^\\s*${FENCE_OPEN}\\s+${FENCE_CLOSE}|${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`, "g");
+const TASK = new RegExp(`(^|\\n)([ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*)([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
+const BLANK = `(?:\\s|${FENCE_OPEN}\\s*${FENCE_CLOSE})`;
+const TASK_START = new RegExp(`^${BLANK}*[${STRIKE}${BOLD}${ITALIC}]*[${DONE}${TODO}]`);
+const BLANK_ENDS = new RegExp(`^${BLANK}+|${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`, "g");
 const STRAY_BOX = new RegExp(`[${DONE}${TODO}]`, "g");
 
 // Only at the start of a line. Tasks of a GitHub issue can arrive without their list.
 const taskMarkers = (item: string) =>
   item
-    .replace(TASK, (_, start: string, marks: string, box: string) => `${start}[${box === DONE ? "x" : " "}] ${marks}`)
+    .replace(TASK, (_, start: string, gap: string, marks: string, box: string) => `${start}${gap.replace(NOT_MARKS, "")}[${box === DONE ? "x" : " "}] ${marks}`)
     .replace(STRAY_BOX, "");
 
 function clean(text: string): string {
@@ -305,7 +307,8 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
     // Google Docs keeps the state on the item itself, and its box is a picture.
     const ticked = attr(item, "role") === "checkbox" ? attr(item, "aria-checked") : "";
     const box = ticked === "true" ? DONE : ticked === "false" ? TODO : "";
-    const body = clean(box + children(item, resolve(item, ctx)).replace(BLANK_ENDS, ""))
+    const inner = children(item, resolve(item, ctx));
+    const body = clean(box || TASK_START.test(inner) ? box + inner.replace(BLANK_ENDS, "") : inner)
       .split("\n")
       .filter((line) => {
         const keep = fenced || line.trim() !== "";
