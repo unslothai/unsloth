@@ -1292,6 +1292,7 @@ def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkey
     gib = 1 << 30
     memory = _fake_cuda(monkeypatch, ns, usable = 12 * gib)
     model = _FakeModel([gib // 2] * 8, memory, trainable = True)
+    model.max_seq_length = 32  # the pool cannot hold a batch this long
     ns["skip_checkpointing"](model, "auto")
     planner = model._unsloth_auto_skip
     hidden = torch.zeros(1, 16, 4)
@@ -1317,6 +1318,89 @@ def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkey
     s = planner.sizing
     longest = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
     assert planner.held[-1] * room / 16 * planner.POOL_SHARE + longest == pytest.approx(s["usable"])
+
+
+def _planned_beside_graphs(
+    monkeypatch,
+    usable,
+    pool = 0,
+    driver = 0,
+):
+    ns, found = _load()
+    gib = 1 << 30
+    memory = _fake_cuda(monkeypatch, ns, usable = usable * gib)
+    graphs = _graphs(monkeypatch, pool * gib, lambda tokens, room: False)
+    graphs.driver[0] = driver * gib
+    model = _FakeModel([gib // 2] * 8, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    hidden = torch.zeros(1, 16, 4)
+    model(hidden[:, :, 0])
+    for grad in (False, True):
+        with torch.set_grad_enabled(grad):
+            for layer in model.model.layers:
+                layer(hidden)
+    model(hidden[:, :, 0])
+    return model, planner, graphs
+
+
+def test_graphs_of_an_earlier_run_are_taken_off_the_plan_once(monkeypatch):
+    planner = _planned_beside_graphs(monkeypatch, 14)[1]
+    alone, beside = planner.count_for(1, 16), planner._count_beside(1, 16, 5 << 30)
+    assert alone > beside > 0
+    planner = _planned_beside_graphs(monkeypatch, 9, pool = 4, driver = 1)[1]
+    assert planner.count_for(1, 16) == beside
+
+
+@pytest.mark.parametrize("held", [0, 4])
+@pytest.mark.parametrize("what", ["out of memory", "peak inside the margin"])
+def test_a_full_card_drops_as_many_layers_beside_graphs_as_without(monkeypatch, held, what):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 14)
+    gib, s = 1 << 30, planner.sizing
+    graphs.held[0], graphs.driver[0] = held * gib, held * gib // 4
+    kept = planner.count_for(1, 16)
+    planner.last_forward = ((1, 16), kept)
+    if what == "out of memory":
+        planner.checkpoint_all()
+    else:
+        s["full"], s["corrected"], planner.peak_seen = None, True, 0
+        total = 24 * gib
+        peak = total - s["margin"] + gib // 4
+        monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda device = None: peak)
+        monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: total)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (0, total))
+        planner._fit_to_peak()
+    assert kept // 2 <= planner.count_for(1, 16) < kept
+
+
+def test_graph_memory_of_the_driver_is_not_another_process(monkeypatch):
+    model, planner, graphs = _planned_beside_graphs(monkeypatch, 14)
+    gib, used = 1 << 30, [0]
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (24 * gib - used[0], 24 * gib)
+    )
+    optimizer = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.0)
+    planner.foreign = 0
+    graphs.driver[0] = used[0] = 3 * gib
+    planner.forwards += 1
+    optimizer.step()
+    assert planner.sizing is not None
+    used[0] += 3 * gib
+    planner.forwards += 1
+    optimizer.step()
+    assert planner.sizing is None
+
+
+def test_the_pool_is_unlimited_where_it_can_hold_the_longest_batch(monkeypatch):
+    planner = _planned_beside_graphs(monkeypatch, 14)[1]
+    s = planner.sizing
+    fixed = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
+    enough = fixed + planner.POOL_SHARE * planner.held[-1]
+    s["usable"] = enough + 1
+    assert planner.pool_room() == float("inf")
+    s["usable"] = enough - (1 << 20)
+    assert 15 < planner.pool_room() < 16
 
 
 def test_oom_retry_with_accumulated_gradients_never_adds_a_micro_batch_twice():

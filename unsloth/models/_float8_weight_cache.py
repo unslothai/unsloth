@@ -117,12 +117,13 @@ def _on_optimizer_step(optimizer, args, kwargs):
         peak = stats.get("allocated_bytes.all.peak", 0)
         transient = max(_TRANSIENT.get(index, 0), peak - allocated)
         _TRANSIENT[index] = transient
-        usable = free + idle_reserved_bytes(index, reserved, allocated)
+        idle = idle_reserved_bytes(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator stops at fraction x total, free or not.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         margin = max(_MARGIN_MIN, int(_MARGIN_FRACTION * total))
         held = _HELD.get(index, 0)
         budget = max(held + usable - int(_TRANSIENT_SLACK * transient) - margin, 0)

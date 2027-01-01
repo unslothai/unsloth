@@ -297,12 +297,48 @@ def _pass(layers, calls, length):
     return set(calls)
 
 
+def _room(monkeypatch, tokens):
+    room, planner = [tokens], types.ModuleType("unsloth.models._utils")
+    planner.graph_pool_room = lambda layer: room[0]
+    monkeypatch.setitem(sys.modules, "unsloth.models._utils", planner)
+    return room
+
+
+@pytest.mark.parametrize("room", [None, float("inf")])
+def test_with_room_for_the_longest_batch_every_length_is_recorded_in_every_layer(monkeypatch, room):
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    assert bc._CUDAGRAPH_STATE["auto"]["worth"] < 192
+    _room(monkeypatch, room)
+    for length in (96, 128, 16, 96):
+        _pass(layers, calls, length)
+        assert calls == ["graphs"] * len(layers)
+
+
+def test_kept_layers_planned_without_the_pool_get_it_freed_when_a_batch_does_not_fit(monkeypatch):
+    """DDP or a fixed number of kept layers: run beside the pool, the batch would run out of memory."""
+    layers, calls = _harness(monkeypatch)
+    for layer in layers:
+        _keep(layer)
+    for _ in range(6):
+        _pass(layers, calls, 16)
+    gib, plan = 1 << 30, bc._CUDAGRAPH_STATE["plan"]
+    plan["saved_per_token"] = gib / 32
+    plan["kept_layers"].update(layers)
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: growth < 2 * gib)
+    assert _pass(layers, calls, 48) == {"plain"} and bc._CUDAGRAPH_STATE["off"] == "memory"
+
+
 def test_a_kept_batch_whose_replay_saves_nothing_stays_out_of_the_pool(monkeypatch):
     layers, calls = _harness(monkeypatch)
     for layer in layers:
         _keep(layer)
     for _ in range(6):
         _pass(layers, calls, 16)
+    _room(monkeypatch, 1000)
     state = bc._CUDAGRAPH_STATE
     assert state["auto"]["worth"] == pytest.approx(1.5 * 32 * 3 / bc._auto_ratio(None))
     assert _pass(layers, calls, 48) == {"graphs"}
@@ -322,10 +358,7 @@ def test_a_kept_batch_leaves_the_longest_one_its_memory(monkeypatch):
         _keep(layer)
     for _ in range(6):
         _pass(layers, calls, 16)
-    room = [40]
-    planner = types.ModuleType("unsloth.models._utils")
-    planner.graph_pool_room = lambda layer: room[0]
-    monkeypatch.setitem(sys.modules, "unsloth.models._utils", planner)
+    room = _room(monkeypatch, 40)
     assert _pass(layers, calls, 16) == {"graphs"}
     assert _pass(layers, calls, 24) == {"plain"} and bc._CUDAGRAPH_STATE["off"] is None
     room[0] = 48
@@ -409,13 +442,12 @@ def test_a_batch_that_finds_no_room_in_the_pool_runs_plain_and_the_graphs_stay(m
     assert asked[1] == pytest.approx(1.25 * 2 * gib - gib, rel = 0.01)
     for layer in layers:
         _keep(layer)
+    room = _room(monkeypatch, 1000)
     assert _pass(layers, calls, 48) == {"plain"} and state["off"] is None
     seen = len(asked)
     assert _pass(layers, calls, 48) == {"plain"} and len(asked) == seen
     assert _pass(layers, calls, 16) == {"graphs"}
     free[0] = 0
-    room = [1000]
-    monkeypatch.setattr(bc, "_planned_room", lambda layer: room[0])
     assert _pass(layers, calls, 56) == {"plain"} and state["off"] is None
     assert _pass(layers, calls, 16) == {"graphs"}
     room[0] = None

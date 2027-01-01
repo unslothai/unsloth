@@ -492,6 +492,19 @@ def test_freed_cache_is_not_counted_as_activation_memory(monkeypatch):
     assert dc._TRANSIENT[None] == 6 * GiB and None not in dc._SHRINK_PEAK
 
 
+@pytest.mark.parametrize("fraction", [1.0, 0.5])
+def test_graph_pool_is_not_free_memory_under_a_memory_cap_either(monkeypatch, fraction):
+    monkeypatch.setattr(dc, "_free_bytes", lambda index: (9 * GiB, 16 * GiB))
+    monkeypatch.setattr(dc, "_fraction", lambda index: fraction)
+    stats = {"allocated_bytes.all.current": 2 * GiB, "reserved_bytes.all.current": 8 * GiB}
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda index = None: stats)
+    before = dc._usable(None)[0]
+    monkeypatch.setattr(
+        dc, "_idle_reserved", lambda index, reserved, allocated: reserved - allocated - 5 * GiB
+    )
+    assert dc._usable(None)[0] == before - 5 * GiB
+
+
 def test_oom_retry_does_not_refill_from_the_old_transient(monkeypatch):
     fake = _fake_allocator(monkeypatch)
     dc.clear_dequant_cache(oom = True)

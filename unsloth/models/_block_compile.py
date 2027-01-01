@@ -2891,11 +2891,14 @@ def _pool_verdict(layer, shape, device):
     asked = state["pool"], state["run"], shape, recomputed
     if asked in state["refused"]:
         return "plain"
-    if not _graph_memory_ok(device) and _planned_room(layer) is None:
+    planned = _planned_room(layer) is not None
+    if not _graph_memory_ok(device) and not planned:
         return "off"
     growth = _graph_pool_bytes({shape}, 0 if recomputed else math.inf) - graph_pool_bytes(device)
     if _graph_memory_ok(device, max(0, growth)):
         return "graphs"
+    if not planned:
+        return "off"  # the kept layers were chosen without the pool, so only a freed one makes room
     state["refused"].add(asked)
     return "plain"
 
@@ -2967,9 +2970,10 @@ def kept_layers_replay(tokens, room = None):
         return False
     if _CUDAGRAPH_MODE == "auto" and state["auto"]["phase"] != "on":
         return False
+    if room is None or room == math.inf:
+        return True
     # The pool never shrinks: a batch no longer than one recorded with all layers kept takes nothing more.
-    room = math.inf if room is None else max(room, state["kept_tokens"])
-    return tokens <= min(state["auto"].get("worth", math.inf), room)
+    return tokens <= min(state["auto"].get("worth", math.inf), max(room, state["kept_tokens"]))
 
 
 def _planned_room(layer):

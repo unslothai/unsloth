@@ -15228,6 +15228,8 @@ class _AutoCheckpointSkip:
             self.pp_rows = in_flight * batch
             self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
+            # count_for takes the graphs off again, also those an earlier run left.
+            usable += sum(self._graph_bytes())
             self.sizing = dict(
                 usable = usable,
                 step = step_bytes - grad_bytes,
@@ -15438,7 +15440,7 @@ class _AutoCheckpointSkip:
                     planner._apply(planner.planned)
 
         self.handles.append(hook(_seen))
-        self.foreign = _foreign_cuda_bytes(device)
+        self.foreign = _foreign_cuda_bytes(device) - self._graph_bytes()[1]
         self.shared_host = _shares_host_memory(device)
         try:
             from torch.optim.optimizer import register_optimizer_step_post_hook
@@ -15456,7 +15458,8 @@ class _AutoCheckpointSkip:
             planner.forwards_seen = planner.forwards
             planner.sizing["stepped"] = True
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
-            grown = _foreign_cuda_bytes(device) - planner.foreign
+            # Not what the driver holds for this process's own graphs.
+            grown = _foreign_cuda_bytes(device) - planner._graph_bytes()[1] - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
                 # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
                 planner.foreign += grown
@@ -15547,7 +15550,8 @@ class _AutoCheckpointSkip:
                 fit = self._fit(self.held[kept] * scale - shortfall, scale)
                 over = self.held[min(fit + 1, len(self.held) - 1)] * scale + s["margin"]
                 share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
-                usable = min(usable, over / share + activation_peak + s["optimizer"] - 1)
+                graphs = self._beside_graphs(*shape, kept)
+                usable = min(usable, over / share + activation_peak + s["optimizer"] + graphs - 1)
         s["usable"] = max(0, int(usable))
         planned = self.count_for(*s["target"])
         if planned < self.planned:
@@ -15570,7 +15574,7 @@ class _AutoCheckpointSkip:
             return
         base = self._spaced(kept)
         held = self._kept_calls(base) * per_layer
-        estimated = self._loop_free(activation_peak) - held
+        estimated = self._loop_free(activation_peak) - held - self._beside_graphs(*shape, kept)
         s["loop_slack"] = max(0, int(room - estimated))
         s["loop_room"] = (frozenset(base), max(0, int(room)), (int(shape[0]), int(shape[1])))
         planned = self.count_for(*s["target"])
@@ -15662,6 +15666,7 @@ class _AutoCheckpointSkip:
                 failed = self.held[kept] * self._scale(*shape) * self.FRACTION
                 share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
                 most = (failed + s["margin"]) / share + self._terms(*shape)[0] + s["optimizer"]
+                most += self._beside_graphs(*shape, kept)
                 s["usable"] = max(0, int(min(s["usable"], most)))
             self.planned = self.count_for(*s["target"])
             # The failed attempt filled the card: its peak says nothing about a later step.
@@ -16062,13 +16067,16 @@ class _AutoCheckpointSkip:
         return pool + driver
 
     def pool_room(self):
-        """Tokens whose activations fit beside a step of the longest batch that recomputes every layer."""
+        """Tokens whose activations fit beside a step of the longest batch that recomputes every layer; inf: all."""
         s = self.sizing
         if s is None or not self.held[-1]:
             return None
         left = s["usable"] - self._terms(*s["target"])[0] - s["optimizer"] - s["margin"]
         left -= self._graph_bytes()[1]
-        return max(0.0, left) / (self.POOL_SHARE * self.held[-1]) * s["rows"] * s["batch"]
+        need = self.POOL_SHARE * self.held[-1]
+        if need * self._scale(*s["target"]) <= left:
+            return math.inf
+        return max(0.0, left) / need * s["rows"] * s["batch"]
 
     def count_for(self, batch, seq):
         count = self._count_beside(batch, seq, self._graph_bytes()[1])
@@ -16652,11 +16660,12 @@ def usable_cuda_bytes(device):
     from .._graph_pool import idle_reserved_bytes
 
     free, total = cuda_mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + idle_reserved_bytes(device, torch.cuda.memory_reserved(device), allocated)
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     fraction = _memory_fraction(device)
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return max(0, int(usable))
 
 
@@ -18199,6 +18208,8 @@ def _promote_host_layers_measured(
         "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
     ).strip().lower() in ("0", "false", "no", "off"):
         return 0
+    from .._graph_pool import idle_reserved_bytes
+
     caps = _offload_device_caps(model)
     budgets = {}
     for device in _layer_devices(find_decoder_layers(model)):
@@ -18209,7 +18220,7 @@ def _promote_host_layers_measured(
             # The peak counter covers the step (an earlier, higher peak only makes this safer).
             step_need = max(
                 torch.cuda.max_memory_allocated(device) - held,
-                torch.cuda.memory_reserved(device) - held,
+                idle_reserved_bytes(device, torch.cuda.memory_reserved(device), held),
                 plan["reserve"] // _MEASURED_PROMOTION_FLOOR,
             )
             # Memory this process can address, not the card's total: other tenants' memory is not ours.

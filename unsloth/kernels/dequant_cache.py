@@ -345,12 +345,14 @@ def _usable(index):
         free, total = _free_bytes(index)
         stats = torch.cuda.memory_stats(index)
         allocated = stats.get("allocated_bytes.all.current", 0)
-        usable = free + _idle_reserved(index, stats.get("reserved_bytes.all.current", 0), allocated)
+        reserved = stats.get("reserved_bytes.all.current", 0)
+        idle = _idle_reserved(index, reserved, allocated)
+        usable = free + idle
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator caps at this fraction of total, whatever is free.
             total = int(fraction * total)
-            usable = min(usable, total - allocated)
+            usable = min(usable, total - max(allocated, reserved - idle))
         return usable, total, stats
     except Exception:
         return None

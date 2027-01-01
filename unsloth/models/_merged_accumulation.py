@@ -1008,6 +1008,7 @@ def _empty_cache():
 
 
 def _look_at_room(state, before):
+    from .._graph_pool import idle_reserved_bytes
     from ._utils import usable_cuda_bytes
 
     room, full = None, False
@@ -1017,7 +1018,7 @@ def _look_at_room(state, before):
         if peak > old:
             left = held + usable - peak
             room = left if room is None else min(room, left)
-        spare = held + usable - torch.cuda.memory_reserved(device)
+        spare = usable - idle_reserved_bytes(device, torch.cuda.memory_reserved(device), held)
         full = full or _retries(device) > retries or spare < _LEAST_SPARE
     if not full and (room is None or room >= _LEAST_ROOM):
         return
