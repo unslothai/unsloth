@@ -17,7 +17,7 @@ from utils.model_check_settings import (
     set_model_check_enabled,
 )
 from utils.paths import storage_roots
-from utils.security import gguf_scan
+from utils.security import gguf_scan, remote_code_approvals
 
 _BACKDOOR = (
     "import socket, subprocess, os\n"
@@ -119,6 +119,37 @@ def test_an_approval_of_checked_code_outlives_a_time_without_the_check(store, tm
     _decide(model, approved_fingerprint = fingerprint)
     set_model_check_enabled(REMOTE_CODE_CHECK, True)
     assert _decide(model).reason == "approved by fingerprint"
+
+
+@pytest.mark.parametrize("checked_before", [True, False])
+def test_unchecked_code_is_asked_about_once_per_commit(
+    store, tmp_path, monkeypatch, checked_before
+):
+    commit = ["a" * 40]
+    monkeypatch.setattr(remote_code_approvals, "resolve_combined_sha", lambda *args: commit[0])
+    model = _model(tmp_path, _SERVICE)
+    set_model_check_enabled(REMOTE_CODE_CHECK, checked_before)
+    fingerprint = _decide(model).fingerprint
+    _decide(model, approved_fingerprint = fingerprint)
+    set_model_check_enabled(REMOTE_CODE_CHECK, False)
+    commit[0] = "b" * 40
+    assert _decide(model).reason == "allowed: the check is off"
+    _decide(model, approved_fingerprint = fingerprint)
+    assert _decide(model).reason == "approved by fingerprint"
+    set_model_check_enabled(REMOTE_CODE_CHECK, True)
+    assert _decide(model).blocked is not checked_before
+
+
+def test_a_switch_may_use_an_unchecked_approval_only_while_the_check_is_off(store, tmp_path):
+    model = _model(tmp_path, _SERVICE)
+    set_model_check_enabled(REMOTE_CODE_CHECK, False)
+    fingerprint = _decide(model).fingerprint
+    approved = remote_code_approvals.approved_local_fingerprint
+    assert approved("owner", model, model) is None
+    _decide(model, approved_fingerprint = fingerprint)
+    assert approved("owner", model, model) == fingerprint
+    set_model_check_enabled(REMOTE_CODE_CHECK, True)
+    assert approved("owner", model, model) is None
 
 
 def test_managed_accounts_still_cannot_run_custom_code(store, tmp_path, monkeypatch):

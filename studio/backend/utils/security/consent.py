@@ -530,20 +530,22 @@ def evaluate_remote_code_consent_for_targets(
         )
 
     # Persist only the caller's own matching approval, not one seeded from the cache.
-    if (
-        approved
-        and subject
-        and caller_approved_fingerprint == fingerprint
-        and (scanned or _stored is None or _stored.fingerprint != fingerprint)
-    ):
+    if approved and subject and caller_approved_fingerprint == fingerprint:
         from utils.security import remote_code_approvals
+
+        severity, scanner_version = sev, remote_code_approvals.SCANNER_VERSION
+        if not scanned:
+            # The same code keeps what an earlier scan said of it.
+            same = _stored is not None and _stored.fingerprint == fingerprint
+            severity = _stored.max_severity if same else None
+            scanner_version = _stored.scanner_version if same else 0
         remote_code_approvals.record(
             subject,
             remote_code_approvals.approval_target_key(targets),
             commit_sha = remote_code_approvals.resolve_combined_sha(targets, hf_token),
             fingerprint = fingerprint,
-            max_severity = sev,
-            scanner_version = remote_code_approvals.SCANNER_VERSION if scanned else 0,
+            max_severity = severity,
+            scanner_version = scanner_version,
         )
 
     return RemoteCodeDecision(
