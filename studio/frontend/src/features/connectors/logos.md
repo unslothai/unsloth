@@ -16,6 +16,7 @@ for its artwork on the Studio origin.
 | Airtable, Intercom, monday.com | [gilbarbara/logos](https://github.com/gilbarbara/logos): `airtable.svg`, `intercom-icon.svg`, `monday-icon.svg`. |
 | ClickUp, Canva, Supabase, Linear, PostHog | [svgl](https://github.com/pheralb/svgl), `static/library/`. `posthog-dark.svg` turns the black head white, as PostHog's dark wordmark does. |
 | Telegram | `telegram.org/img/t_logo.svg`, the logo on telegram.org: gradient circle with a white plane. |
+| Kling AI (`kling-ai`, `kling-ai-cn`) | Official icon from [klingai-tech/claude-plugin](https://github.com/klingai-tech/claude-plugin), `assets/kling-logo.png`. |
 
 Single-colour glyphs (Simple Icons) are wrong for multi-colour marks: they knock out detail such as the Hugging Face face and hands.
 
