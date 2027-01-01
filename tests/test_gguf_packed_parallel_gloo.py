@@ -683,7 +683,8 @@ def _run_pp(kind, path, rank, world):
     loss = float(pp.step(ids, labels))
     after = _count_packed_calls()
     got = _grads(model)
-    want = {k: v for k, v in want.items() if k in got}
+    held = {_clean(k) for k, p in model.named_parameters() if p.requires_grad}
+    want = {k: v for k, v in want.items() if k in held}
     return ref_loss, loss, got, want, census + (tuple(pp.bounds),), before, after
 
 

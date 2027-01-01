@@ -69,7 +69,7 @@ for name in ("qwen3_moe", "qwen3_5_moe"):
         except TypeError as error:
             result[f"{name}-{coef}"] = str(error)
         except RuntimeError as error:
-            if "Triton Error" not in str(error):
+            if "Triton Error" not in str(error) or torch.cuda.is_available():
                 raise
             result[f"{name}-{coef}"] = "no card: this transformers runs the model's Triton kernel"
 result["refused"] = refused()
