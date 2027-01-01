@@ -9,6 +9,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Row = { id: string; title: string };
 type Module = {
+  deleteChatThreads: typeof import("../src/features/chat/api/chat-api.ts").deleteChatThreads;
   listRecommendedFolders: () => Promise<string[]>;
   getChatThread: (
     threadId: string,
@@ -234,6 +235,35 @@ test("a thread write settling drops that thread's in-flight read, so a later rea
   assert.equal((await older)?.title, "T");
   await tick();
 });
+
+for (const selected of [false, true]) {
+  test(`bulk delete invalidates just its threads on ${selected ? "custom transport rejection" : "default transport success"}`, async () => {
+    const { module, pending } = harness();
+    const read = () => ["t1", "t2", "keep"].map((id) => module.getChatThread(id, { share: true }));
+    const before = read();
+    const write = module.deleteChatThreads(["t1", "t2"], {}, selected ? async (url, init) => {
+      assert.equal(url, "/api/chat/threads");
+      assert.equal(init?.method, "DELETE");
+      assert.deepEqual(JSON.parse(String(init.body)).ids, ["t1", "t2"]);
+      throw new Error("offline");
+    } : undefined);
+    const during = read();
+    assert.equal(pending.filter((p) => !p.init?.method).length, 3);
+    if (selected) {
+      assert.equal(pending.length, 3);
+      await assert.rejects(write, /offline/);
+    } else {
+      assert.equal(pending[3].init?.method, "DELETE");
+      pending[3].resolve(200, {});
+      await write;
+    }
+    const after = read();
+    const gets = pending.filter((p) => !p.init?.method);
+    assert.deepEqual(gets.map((p) => p.url.split("/").pop()), ["t1", "t2", "keep", "t1", "t2"]);
+    for (const request of gets) request.resolve(200, row);
+    await Promise.all([...before, ...during, ...after]);
+  });
+}
 
 test("a message save in another thread leaves this thread's shared read joinable", async () => {
   const { module, pending, requests } = harness();

@@ -40,7 +40,7 @@ test("every thread write through chat-api drops the thread's in-flight read when
   assert.equal((write.match(/forgetThreadReads\(affected\)/g) ?? []).length, 2);
   assert.match(slice(API, "export async function saveChatThread", "\n}"), /\[thread\.id\],/);
   assert.match(slice(API, "export async function updateChatThread", "\n}"), /\[threadId\],\s*options\.signal,/);
-  assert.match(slice(API, "export async function deleteChatThreads", "\n}"), /threadIds,\s*\);/);
+  assert.match(slice(API, "export async function deleteChatThreads", "\n}"), /threadIds,\s*undefined,\s*request,\s*\);/);
   assert.match(slice(API, "export async function syncChatMessages", "\n}"), /\[threadId\],\s*\);/);
   assert.match(slice(API, "export async function clearBackendChats", "\n}"), /null,\s*\);/);
   assert.match(slice(API, "export async function saveChatMessage", "\n}"), /\[message\.threadId\],\s*\);/);
