@@ -585,7 +585,6 @@ def _bits(value: Fraction) -> int:
 
 
 def _exact_power(base, exponent):
-    """A float only for a root such as 2^{1/6}."""
     if isinstance(base, float) or isinstance(exponent, float) or exponent.denominator != 1:
         if base < 0:
             raise ArithmeticError("not a real number")
@@ -614,7 +613,6 @@ class _RootExpression:
         self.tokens.append((None, ""))
         self.at = self.depth = 0
         self.has_euler = ("euler", "e") in self.tokens
-        # Numbers, fractions and integer powers alone: no float rounds 3^{40} or overflows at 2^{2016}.
         inexact = ("root", "pi", "euler", "ln")
         self.exact = not any(
             kind in inexact or text.endswith("binom") for kind, text in self.tokens
@@ -683,10 +681,9 @@ class _RootExpression:
         value = self.factor()
         if self.take("^"):
             braced = self.take("{", "(")
-            # e^{-1/2}, 2^{1/6} and (1/e)^{1/e} need the whole exponent, not an integer.
             if braced and (value > 0 or self.exact):
                 exponent = self.group("}" if braced == "{" else ")")
-            elif self.exact:  # 2^3^2 is 2^{3^2}.
+            elif self.exact:
                 exponent = (-1 if self.take("+", "-") == "-" else 1) * self.power()
             else:
                 sign = -1 if self.take("-") else 1
@@ -770,16 +767,11 @@ def _without_math_marks(answer: str) -> str:
 
 
 _EQUALS = _re.compile(r"[:=]|####|\banswer is\b", _re.I)
-# "**0.5** (1/2)" is bold text and a repeated value, "**4**(1/2)**" a bold power.
 _BOLD = _re.compile(r"^(?:\*\*\s+)?\*\*(?=[^\s*])(.+?)(?<=\S)\*\*(?=[\s(])(?!.*\*\*$)")
 
 
 def _power_expression(text: str):
-    """The value of an answer that is an expression with a power, such as 2^{1/6}, (1/3)^{10} or 4 \\times 3^4.
-
-    None for an answer without a power or one that _trailing_power_of_ten reads, False if it cannot be read,
-    nan for 1/0, 9^{9^9} or the root of a negative number.
-    """
+    """Value, or None if no power or _trailing_power_of_ten reads it, False if unreadable, nan if undefined or huge."""
     if "^" not in text and "**" not in text:
         return None
     lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
@@ -996,12 +988,10 @@ def _numeric_values(reference: str, text: str):
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     expressions = _power_expression(reference), _power_expression(text)
-    # If the power of one side cannot be read, both keep the last number here too.
     if expressions == (None, None) or any(value is False for value in expressions):
         return want, got
     if not any(map(_fits_a_float, expressions)):
         if None in expressions:
-            # Words may describe a number that no float holds: "999 digits of 3" for (10^{999} - 1)/3.
             other = _plain_math(_without_math_marks((reference, text)[expressions.index(None)]))
             plain = _NUMBER.fullmatch(other) or _FRACTION.fullmatch(other)
             return (None, None) if plain else (want, got)

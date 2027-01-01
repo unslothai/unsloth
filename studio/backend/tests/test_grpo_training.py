@@ -621,7 +621,6 @@ def test_numeric_match_grades_the_value_of_an_expression_with_a_power(answer, eq
 @pytest.mark.parametrize(
     "answer, reply",
     [
-        # Not read by value on one side: both keep their last number, as they did.
         (r"2^{1/6}", r"The value is \(2^{1/6}\) units."),
         (r"45^\circ", "45"),
         (r"x^2 + 1", r"x^{2} + 1"),
