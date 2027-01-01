@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 UD-Q4_K_XL on a 24 GB RTX 30 card with 22.5 to 23.5 GiB free: 8-bit K/V with the newer kernels."""
-
 import sys
 
 import _launch_plan_harness as H
@@ -35,7 +33,6 @@ STEPS = (
     "GGML_CUDA_MIXER_STREAM_PAD",
 )
 ALL = {**PROMPTS, **dict.fromkeys(STEPS, "1")}
-# The launch before this change, from the two switches that turn the rows off.
 BEFORE = {"UNSLOTH_CUDA_QWEN4_STEP_KERNELS": "off", "UNSLOTH_MOE_EXPERTS_AT": "off"}
 RTX_3090 = H.PROFILES["rtx3090"]
 RTX_4090 = {**RTX_3090, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9")}
