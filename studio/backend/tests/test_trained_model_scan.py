@@ -108,7 +108,8 @@ def test_lora_identifier_returns_none_for_non_adapter_remote_repo():
     from huggingface_hub.utils import EntryNotFoundError
 
     mock = patch("huggingface_hub.hf_hub_download", side_effect = EntryNotFoundError("404"))
-    with mock as m:
+    # An answer of the probe would skip the download.
+    with patch("utils.hf_probe.hf_file_definitely_absent", return_value = False), mock as m:
         assert get_base_model_from_lora_identifier("unsloth/Llama-3.2-1B-Instruct") is None
     assert m.call_count == 1  # 404 is definitive -> no retry
 

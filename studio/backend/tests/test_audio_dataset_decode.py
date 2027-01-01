@@ -234,6 +234,7 @@ def test_an_m4a_path_decodes_through_pyav(broken_torchcodec, tmp_path):
 def test_an_undecodable_row_names_both_decoders(broken_torchcodec):
     from datasets import Audio, Dataset
 
+    pytest.importorskip("av")  # without PyAV soundfile's own error is raised
     audio_decode.ensure_audio_decoding()
     ds = Dataset.from_dict({"audio": [{"path": "junk.bin", "bytes": b"not audio at all"}]})
     ds = ds.cast_column("audio", Audio())
