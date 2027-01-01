@@ -5476,6 +5476,10 @@ def _patch_trainer_marks_models(Trainer):
 
 _patch_trainer_marks_models(transformers.trainer.Trainer)
 
+from ._streamed_pictures import keep_streamed_pictures_whole as _keep_streamed_pictures_whole
+
+_keep_streamed_pictures_whole(transformers.trainer.Trainer)
+
 from ._ddp_defaults import patch_trainer_evaluation_before_train
 
 patch_trainer_evaluation_before_train(transformers.trainer.Trainer)
