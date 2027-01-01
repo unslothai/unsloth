@@ -135,8 +135,35 @@ def _triton_key_fn() -> Optional[Callable[[], Any]]:
     return triton_key if callable(triton_key) else None
 
 
+_TRITON_KEY_THREAD: Optional[threading.Thread] = None
+
+
+def start_triton_key(logger: Any = None) -> bool:
+    """Read Triton's files for the key beside other work: about 2 s that a load's first kernel would wait for."""
+    global _TRITON_KEY_THREAD
+    if not prewarm_enabled() or _triton_key_fn() is None:
+        return False
+    with _PREWARM_LOCK:
+        if _TRITON_KEY_THREAD is not None:
+            return False
+        _TRITON_KEY_THREAD = threading.Thread(
+            target = warm_triton_key, args = (logger,), name = "unsloth-triton-key", daemon = True
+        )
+        _TRITON_KEY_THREAD.start()
+    return True
+
+
+def join_triton_key(timeout: float = 30.0) -> None:
+    """Triton's own cache lets two threads read the same files side by side."""
+    with _PREWARM_LOCK:
+        thread = _TRITON_KEY_THREAD
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout)
+
+
 def warm_triton_key(logger: Any = None) -> bool:
     """Fill Triton's per-process triton_key() cache, which the first JIT pays even on a warm disk cache."""
+    join_triton_key()
     fn = _triton_key_fn()
     if fn is None:
         return False

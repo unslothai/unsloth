@@ -162,6 +162,50 @@ def test_warm_triton_key_never_raises(monkeypatch):
     assert bg.warm_triton_key(LOG) is False
 
 
+@pytest.fixture
+def key_thread(monkeypatch):
+    monkeypatch.setattr(bg, "_TRITON_KEY_THREAD", None)
+    calls, began, go, cache = [], threading.Event(), threading.Event(), []
+
+    def key():  # as functools.lru_cache: a second caller computes too while the first one still does
+        if not cache:
+            calls.append(threading.current_thread().name)
+            began.set()
+            go.wait(10)
+            cache.append("k")
+        return cache[0]
+
+    _fake_triton(monkeypatch, runtime_key = key)
+    yield calls, began, go
+    go.set()
+    bg.join_triton_key()
+
+
+def test_a_load_waits_for_the_key_the_page_began(key_thread, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_int8_attention as I
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    calls, began, go = key_thread
+    assert bg.start_triton_key(LOG) is True and bg.start_triton_key(LOG) is False
+    assert began.wait(10)
+    seen = []
+    monkeypatch.setattr(
+        I, "verdict", lambda *a, **k: seen.append(bg._triton_key_fn()()) or {"ok": False}
+    )
+    asked = (torch.device("cuda", 0), torch.bfloat16, 24, 128, None, "native", False, False)
+    threading.Timer(0.2, go.set).start()
+    D._card_floor(*asked)
+    assert bg.warm_triton_key(LOG) is True
+    assert seen == ["k"] and calls == ["unsloth-triton-key"]
+
+
+def test_the_page_key_follows_the_switch(key_thread, monkeypatch):
+    monkeypatch.setenv(bg.PREWARM_ENV, "0")
+    assert bg.start_triton_key(LOG) is False and key_thread[0] == []
+    bg.join_triton_key()
+
+
 def test_warm_triton_key_real_triton_is_cached():
     triton_cache = pytest.importorskip("triton.runtime.cache")
     key = getattr(triton_cache, "triton_key", None)
