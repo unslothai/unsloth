@@ -238,6 +238,4 @@ def test_compact_mcp_notes_do_not_discard_complete_notes_to_make_an_excerpt(monk
         {"function": {"name": "mcp__fits__read"}},
     ]
 
-    assert tools.mcp_server_notes(specs, compact = True).splitlines()[1:] == [
-        prefix + text
-    ]
+    assert tools.mcp_server_notes(specs, compact = True).splitlines()[1:] == [prefix + text]
