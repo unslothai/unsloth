@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Under client_secret_basic the token request must not also carry client_id."""
-
 import asyncio
 import base64
 import types
@@ -74,7 +72,6 @@ def test_basic_auth_omits_client_id_from_refresh(tmp_path, monkeypatch):
 
 
 def test_public_client_keeps_client_id_in_body(tmp_path, monkeypatch):
-    """A public client authenticates with client_id alone, so stripping it would break it."""
     auth = _auth(tmp_path, monkeypatch, "none")
     auth.context.client_info.client_secret = None
     request = asyncio.run(auth._exchange_token_authorization_code("auth-code", "verifier"))
@@ -85,8 +82,6 @@ def test_public_client_keeps_client_id_in_body(tmp_path, monkeypatch):
 
 
 def test_unpatchable_context_does_not_break_oauth():
-    """If a future SDK makes the context unwritable, callers still get a working provider."""
-
     class Frozen:
         def prepare_token_auth(
             self,
@@ -103,7 +98,7 @@ def test_unpatchable_context_does_not_break_oauth():
 
 
 def test_callback_uses_loopback_ip(tmp_path, monkeypatch):
-    """RFC 8252 8.3: strict servers (league/oauth2-server) allow any port only for a loopback IP literal."""
+    """RFC 8252 8.3: strict servers allow any port only for a loopback IP literal."""
     auth = _auth(tmp_path, monkeypatch, "none")
     redirect = auth.context.client_metadata.redirect_uris[0]
     assert redirect.host == "127.0.0.1"

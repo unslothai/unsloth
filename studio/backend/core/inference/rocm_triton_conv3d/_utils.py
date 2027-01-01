@@ -72,10 +72,7 @@ def _validate_conv_devices(
 
 
 def _prep_bias(bias):
-    """Return a unit-stride bias without launching a dtype-conversion kernel.
-
-    The Triton epilogues promote fp16/bf16 bias values to fp32 while loading.
-    """
+    """Triton epilogues promote fp16/bf16 bias to fp32."""
     if bias is None:
         return None
     return bias if bias.stride(0) == 1 else bias.contiguous()
@@ -214,7 +211,7 @@ def _is_winograd_hw_3d_eligible(
     dilation,
     C = None,
 ):
-    if not _is_3x3x3_conv(T, R, S):
+    if T not in (1, 3) or (R, S) != (3, 3):
         return False
     if stride != (1, 1, 1) or dilation != (1, 1, 1):
         return False
@@ -225,7 +222,7 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
     """Raise if a shape cannot use Conv3D's H/W-only Winograd F(4,3)."""
     if not _is_winograd_hw_3d_eligible(T, R, S, stride, dilation, C):
         raise ValueError(
-            f"{name} requires a 3x3x3 kernel with stride=1, dilation=1, "
+            f"{name} requires a 3x3x3 or 1x3x3 kernel with stride=1, dilation=1, "
             f"and C >= 4, got {T}x{R}x{S} stride={stride} "
             f"dilation={dilation} C={C}"
         )
@@ -234,6 +231,16 @@ def _require_winograd_hw_3d_eligible(name, T, R, S, stride, dilation, C):
 def _winograd_transform_storage_dtype(dtype: torch.dtype) -> torch.dtype:
     """Use fp16 Winograd operands for bf16 input to reduce transform error."""
     return torch.float16 if dtype == torch.bfloat16 else dtype
+
+
+# V and M of one strip of tile rows: on a Radeon 8060S sd.cpp's Winograd took 1.4x as long with 512 MiB as with 64.
+WINOGRAD_STRIP_BYTES = 64 << 20
+
+
+def winograd_strip_rows(C_pad, D, OD, K_out, tile_H, tile_W) -> int:
+    row = 36 * tile_W * (D * C_pad + OD * K_out) * 2
+    strips = -(-tile_H // max(1, WINOGRAD_STRIP_BYTES // row))
+    return -(-tile_H // strips)
 
 
 def launch_extents(
@@ -262,13 +269,12 @@ def launch_extents(
         ext["weight pack"] = K_out * 27 * c_pad
         if route == "CBLOCKED_NCDHW":
             ext["NCDHWc input pack"] = N * c_pad * D * H * W
-    elif route in ("WINOGRAD_HW", "WINOGRAD_HW_CBLOCKED"):
-        tiles = ((P + 3) // 4) * ((Q + 3) // 4)
-        ext["Winograd V"] = 36 * N * D * tiles * c_pad
-        ext["Winograd M"] = 36 * N * OD * tiles * K_out
-        ext["Winograd filter"] = 3 * 36 * K_out * c_pad
-        if route == "WINOGRAD_HW_CBLOCKED":
-            ext["NCDHWc input pack"] = N * c_pad * D * H * W
+    elif route == "WINOGRAD_HW":
+        tile_h, tile_w = (P + 3) // 4, (Q + 3) // 4
+        tiles = winograd_strip_rows(c_pad, D, OD, K_out, tile_h, tile_w) * tile_w
+        ext["Winograd V"] = 36 * D * tiles * c_pad
+        ext["Winograd M"] = 36 * OD * tiles * K_out
+        ext["Winograd filter"] = T * 36 * K_out * c_pad
     else:
         raise ValueError(f"unknown conv3d route {route!r}")
     return ext

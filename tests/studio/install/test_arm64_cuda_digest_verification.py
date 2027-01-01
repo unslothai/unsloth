@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows ARM64 CUDA zips are pinned to GitHub's asset digest, and digest-less assets are refused."""
-
 from __future__ import annotations
 
 import pathlib
@@ -54,7 +52,6 @@ class TestTheDigestMapReadsOnlyWhatGitHubStated:
         assert prebuilt_core.release_asset_digests(release) == {}, why
 
     def test_an_upper_case_digest_still_matches_a_lower_case_file_hash(self):
-        """The verifier compares hex strings, so the case has to be normalised here."""
         release = _release(_asset("bundle.zip", "SHA256:" + SHA_A.upper()))
         assert prebuilt_core.release_asset_digests(release) == {"bundle.zip": SHA_A}
 
@@ -64,8 +61,6 @@ class TestTheDigestMapReadsOnlyWhatGitHubStated:
 
 
 class TestAnAttemptWithNoDigestIsDropped:
-    """The rule that makes this safe. [] is what the caller reads as "refuse"."""
-
     def _choice(
         self,
         name = "bundle.zip",
@@ -100,7 +95,7 @@ class TestAnAttemptWithNoDigestIsDropped:
         assert kept[0].runtime_sha256 == SHA_B
 
     def test_an_uncovered_runtime_unpairs_rather_than_riding_along(self):
-        """Unpairing an uncovered runtime avoids losing CUDA and installing one unverified."""
+        """Unpairing an uncovered runtime avoids losing CUDA or installing it unverified."""
         kept = ip._apply_release_digests(
             [self._choice(runtime = "cudart.zip")], {"bundle.zip": SHA_A}
         )
@@ -113,8 +108,7 @@ class TestAnAttemptWithNoDigestIsDropped:
 
 class TestTheFetcherFailsClosed:
     def test_an_api_failure_is_an_empty_map_not_an_exception(self, monkeypatch):
-        """A rate limit or an outage has to cost the CUDA bundle, not the whole install,
-        and it must not be mistaken for "no digest needed"."""
+        """An outage or rate limit must cost only the CUDA bundle."""
 
         def _boom(repo, tag):
             raise RuntimeError("429 rate limited")
@@ -130,7 +124,7 @@ class TestTheFetcherFailsClosed:
 
 
 def test_no_branch_returns_attempts_that_were_never_hash_gated():
-    """Every return of asset choices must go through apply_approved_hashes or _apply_release_digests."""
+    """Every returned asset choice must pass apply_approved_hashes or _apply_release_digests."""
     source = (REPO_ROOT / "studio" / "install_llama_prebuilt.py").read_text(encoding = "utf-8")
     start = source.index("def resolve_release_asset_choice(")
     end = source.index("\ndef ", start + 1)

@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** llama-server load knobs always sent, committed and cleared as a group. */
-
 export interface ServerTuningValues {
   loadMode?: string | null;
   specDraftCacheDtype?: string | null;
   ctxCheckpoints?: number | null;
   cacheRam?: number | null;
-  /** Standalone Engram table precision; null keeps the quant's own table. */
   engramPrecision?: string | null;
 }
 
@@ -20,7 +17,7 @@ export interface ServerTuningPayload {
   engram_precision?: string;
 }
 
-/** Blank knobs are omitted, not nulled: the route treats a null as set via `model_fields_set`. */
+/** Omit blank knobs: the route counts a null as set (model_fields_set). */
 export function serverTuningLoadPayload(
   values: ServerTuningValues,
 ): ServerTuningPayload {
@@ -52,7 +49,6 @@ export interface ServerTuningState {
   loadedEngramPrecision: string | null;
 }
 
-/** Diffusion commits nothing, or a saved preset would carry values onto the next GGUF. */
 export function committedServerTuningState(
   values: ServerTuningValues,
   isDiffusion = false,
@@ -79,7 +75,6 @@ export function committedServerTuningState(
   };
 }
 
-/** MLX reads only the prompt cache size of these. */
 export function committedMlxServerTuningState(
   values: ServerTuningValues,
 ): ServerTuningState {
@@ -87,7 +82,7 @@ export function committedMlxServerTuningState(
   return { ...clearedServerTuningState(), cacheRam, loadedCacheRam: cacheRam };
 }
 
-/** Clears both halves, or a rollback re-sends the departed model's baseline. */
+/** Clear both, or rollback re-sends the old model's baseline. */
 export function clearedServerTuningState(): ServerTuningState {
   return {
     loadMode: null,

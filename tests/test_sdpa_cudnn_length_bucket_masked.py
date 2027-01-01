@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Masked training SDPA on cuDNN attention (GRPO / DPO padding) pads Q / K / V and the mask to a
-length bucket: outputs and gradients match the unpadded call against an fp32 oracle."""
 
 import types
 
@@ -55,11 +53,9 @@ def _mask(
     q_len,
     seed = 0,
 ):
-    """The masks run_attention hands SDPA: (bsz, 1, q, k) bool keep masks with fully masked rows
-    opened up, a (bsz, 1, 1, k) key-padding mask, or an HF-style additive bf16 mask."""
     g = torch.Generator().manual_seed(seed)
     real = [max(1, int(q_len * f)) for f in torch.rand(bsz, generator = g).clamp(0.3, 1.0)]
-    real[0] = q_len  # one unpadded row
+    real[0] = q_len
     pos = torch.arange(q_len)
     keep = torch.stack(
         [(pos >= q_len - n) if kind.startswith("left") else (pos < n) for n in real]
@@ -96,19 +92,19 @@ def test_gate_masked(monkeypatch):
     m4 = torch.ones(2, 1, 8, 8, dtype = torch.bool, device = "cuda")
     applies = ad._cudnn_length_bucket_applies
     assert applies(q, q, q, attn_mask = m4)
-    assert applies(q, q, q, attn_mask = m4[:, :, :1])  # key-padding broadcast over queries
+    assert applies(q, q, q, attn_mask = m4[:, :, :1])
     assert applies(q, q, q, attn_mask = torch.zeros(2, 4, 8, 8, dtype = q.dtype, device = "cuda"))
     # Batch-shared (cached) masks and single-row batches keep the unpadded call.
     assert not applies(q, q, q, attn_mask = m4[:1])
     assert not applies(q[:1], q[:1], q[:1], attn_mask = m4[:1])
     assert not applies(q, q, q, attn_mask = m4, is_causal = True)  # SDPA rejects both
     assert not applies(q, q, q, attn_mask = m4, dropout_p = 0.1)
-    assert not applies(q, q, q, attn_mask = m4[0, 0])  # 2D: not a shape run_attention builds
-    assert not applies(q, q, q, attn_mask = m4.float())  # neither bool nor Q's dtype
+    assert not applies(q, q, q, attn_mask = m4[0, 0])
+    assert not applies(q, q, q, attn_mask = m4.float())
     assert not applies(q, q, q, attn_mask = m4[..., :4])
     grad_mask = torch.zeros(2, 1, 8, 8, dtype = q.dtype, device = "cuda", requires_grad = True)
     assert not applies(q, q, q, attn_mask = grad_mask)
-    assert not applies(q, q, q)  # not causal, no mask
+    assert not applies(q, q, q)
     monkeypatch.setattr(ad, "_sdpa_masked_choice", lambda *a, **k: 1)  # flash
     assert not applies(q, q, q, attn_mask = m4)
     monkeypatch.setattr(ad, "_sdpa_masked_choice", lambda *a, **k: ad._CUDNN_CHOICE)
@@ -142,7 +138,6 @@ def test_masked_bucketed_matches_unpadded(q_len, kind, gqa):
     with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
         ref, ref_g = _run(F.scaled_dot_product_attention, q, k, v, grad, attn_mask = mask, **kw)
         got, got_g = _run(ad._cudnn_length_bucketed_sdpa, q, k, v, grad, attn_mask = mask, **kw)
-    # fp32 oracle on the same bf16 inputs.
     q32, k32, v32 = (t.detach().float().requires_grad_() for t in (q, k, v))
     m32 = mask if mask.dtype == torch.bool else mask.float()
     with sdpa_kernel([SDPBackend.MATH]):
@@ -203,7 +198,6 @@ def test_masked_compiled_dynamic_lengths_one_graph():
 
 @needs_cudnn
 def test_masked_gate_compiles_without_graph_breaks(monkeypatch):
-    """The real gate (constant probe on the mask shape) traces fullgraph across lengths."""
     import torch._dynamo
     from torch._dynamo.utils import counters
 
@@ -226,7 +220,6 @@ def test_masked_gate_compiles_without_graph_breaks(monkeypatch):
 @needs_cudnn
 @pytest.mark.parametrize("masked", [True, False])
 def test_inference_prefill_bucketed_decode_untouched(monkeypatch, masked):
-    """No-grad prefill (q_len == k_len) is bucketed like training; a decode step (q_len 1) is not."""
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
     seen = []
@@ -251,7 +244,6 @@ def test_inference_prefill_bucketed_decode_untouched(monkeypatch, masked):
         ad._inference_sdpa(q[:, :, -1:], k, v, **(step_mask if masked else {}))
     assert seen[0] == (384, 384) and seen[-1] == (1, L), seen
     assert got.shape == want.shape
-    # fp32 oracle: the bucketed prefill is as accurate as the unpadded one.
     m32 = kw.get("attn_mask")
     with sdpa_kernel([SDPBackend.MATH]):
         orc = F.scaled_dot_product_attention(
@@ -265,15 +257,13 @@ def test_inference_prefill_bucketed_decode_untouched(monkeypatch, masked):
 
 @pytest.fixture
 def nvidia_decode(monkeypatch):
-    """The decode pin tests flag a device in _NO_CUDNN_DECODE, which only NVIDIA hosts populate; a
-    real ROCm host would otherwise return early through its own SDPA guard before the pin."""
+    """A ROCm host's SDPA guard would return before the pin."""
     monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", False)
 
 
 @pytest.mark.parametrize("masked", [True, False])
 def test_decode_sdpa_avoids_cudnn_where_flagged(monkeypatch, nvidia_decode, masked):
-    """Decode (one query against a growing cache) runs off cuDNN on flagged devices: cuDNN would
-    build a plan for every new cache length, i.e. every generated token."""
+    """cuDNN would build a plan for every new cache length."""
     if not torch.cuda.is_available() or ad._CUDNN_CHOICE is None:
         pytest.skip("needs CUDA and torch's cuDNN SDPA backend")
     seen = []
@@ -294,7 +284,6 @@ def test_decode_sdpa_avoids_cudnn_where_flagged(monkeypatch, nvidia_decode, mask
     ref = ad.decode_scaled_dot_product_attention(q, kv, kv, **kw)
     assert seen[0] is False and seen[1] == torch.backends.cuda.cudnn_sdp_enabled()
     torch.testing.assert_close(out, ref, atol = 2e-2, rtol = 2e-2)
-    # Prefill-shaped calls are never pinned.
     monkeypatch.setattr(ad, "_NO_CUDNN_DECODE", frozenset({q.device.index}))
     ad.decode_scaled_dot_product_attention(kv, kv, kv, is_causal = True)
     assert seen[-1] == torch.backends.cuda.cudnn_sdp_enabled()
@@ -302,8 +291,7 @@ def test_decode_sdpa_avoids_cudnn_where_flagged(monkeypatch, nvidia_decode, mask
 
 @pytest.mark.parametrize("masked", [True, False])
 def test_decode_sdpa_pins_only_where_torch_picks_cudnn(monkeypatch, nvidia_decode, masked):
-    """The pin is entered only when torch's own pick for the call is cuDNN: elsewhere (torch 2.10 on
-    H100) sdpa_kernel is pure overhead per decode call."""
+    """Elsewhere (torch 2.10 on H100) sdpa_kernel is pure overhead per decode call."""
     if not torch.cuda.is_available() or ad._CUDNN_CHOICE is None:
         pytest.skip("needs CUDA and torch's cuDNN SDPA backend")
     q = torch.randn(4, 8, 1, 64, device = "cuda", dtype = torch.bfloat16)
@@ -352,8 +340,6 @@ def _policy(names):
     ],
 )
 def test_decode_pin_keeps_caller_backend_policy(monkeypatch, nvidia_decode, policy):
-    """The decode pin only removes cuDNN from the caller's backends: it never enables a backend the
-    caller's sdpa_kernel disabled, and a cuDNN-only policy is left as is."""
     if not torch.cuda.is_available() or ad._CUDNN_CHOICE is None:
         pytest.skip("needs CUDA and torch's cuDNN SDPA backend")
     from torch.nn.attention import sdpa_kernel
@@ -392,8 +378,6 @@ def _attention_ops(fn, *args):
 
 @pytest.mark.parametrize("policy", [None, ("MATH",), ("MATH", "CUDNN_ATTENTION")])  # None: all
 def test_compiled_decode_keeps_caller_backend_policy(monkeypatch, policy):
-    """Traced decode reads the caller's policy at trace time (as SDPA's own pick does): a math-only
-    policy runs math in a fullgraph, dynamic=True graph, with no graph break."""
     import torch._dynamo
     import torch._inductor.config as inductor_config
     from torch._dynamo.utils import counters
@@ -428,7 +412,6 @@ def test_compiled_decode_keeps_caller_backend_policy(monkeypatch, policy):
 
 
 def test_decode_picks_cudnn_cache_keys_on_every_backend_flag(monkeypatch):
-    """A later sdpa_kernel toggle of flash / efficient / math or the priority order re-probes."""
     if not torch.cuda.is_available() or ad._CUDNN_CHOICE is None:
         pytest.skip("needs CUDA and torch's cuDNN SDPA backend")
     from torch.nn.attention import SDPBackend, sdpa_kernel

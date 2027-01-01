@@ -11,7 +11,7 @@
         "resizable": false,
         "decorations": false,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 14, "y": 26 },
+        "trafficLightPosition": { "x": 14, "y": 24 },
         "hiddenTitle": true
       }
     ]

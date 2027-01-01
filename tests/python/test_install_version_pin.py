@@ -164,7 +164,7 @@ def test_marker_uses_installed_version(release_index, tmp_path, shell, requested
         start = source.index("_installed_package_version_exit=0")
         end = source.index("\n\n", start)
         script = (
-            "step() { :; }\nsubstep() { :; }\nPACKAGE_NAME=unsloth\n"
+            "step() { :; }\nsubstep() { :; }\n_warn_if_unsloth_stayed_behind() { :; }\nPACKAGE_NAME=unsloth\n"
             + "_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n"
             + source[start:end]
         )
@@ -177,7 +177,7 @@ def test_marker_uses_installed_version(release_index, tmp_path, shell, requested
         start = source.index("$installedPackageVersion = (& $VenvPython")
         end = source.index("\n\n", start)
         script = (
-            "function step {}\nfunction substep {}\n$PackageName = 'unsloth'\n"
+            "function step {}\nfunction substep {}\nfunction Write-UnslothStayedBehind {}\n$PackageName = 'unsloth'\n"
             + "$VenvPython = $env:TEST_PYTHON\n$VenvDir = Split-Path -Parent $env:TEST_MARKER\n"
             + "$PinVersion = $env:TEST_PIN\n"
             + source[start:end]
@@ -403,13 +403,13 @@ def test_every_with_deps_install_carries_the_pinned_zoo():
     """Those installs name only unsloth; without the zoo spec they would take the newest zoo."""
     sh = INSTALL_SH.read_text(encoding = "utf-8")
     ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
-    assert sh.count('-- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}') == 2
+    assert sh.count('-- "$_unsloth_install_pkg" ${_PIN_VERSION:+"$_unsloth_zoo_install_spec"}') == 3
     assert '-- "$_unsloth_install_pkg"\n' not in sh
-    assert ps1.count('-- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec"') == 3
+    assert ps1.count('-- "$_unslothPkg" @_pinnedZooArgs "$_typerCapSpec"') == 4
     assert '-- "$_unslothPkg" "$_typerCapSpec"' not in ps1
     assert re.search(
         r'if \[ -n "\$_PIN_VERSION" \]; then\n    _pin_unsloth_version \|\| exit 1\nelse\n'
-        r'    rm -f "\$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index\nfi',
+        r'    rm -f "\$_UNSLOTH_VERSION_PIN_MARKER"\n    _read_newest_unsloth\n    _relax_unsloth_floors_to_index\nfi',
         sh,
     )
 
@@ -428,7 +428,7 @@ def test_ps1_passes_the_pinned_zoo_as_one_argument(tmp_path, pin, expected):
     assignment = re.search(r"(?m)^ +(\S*\$_pinnedZooArgs = .+)$", source)
     calls = re.findall(r"\{ & \$script:UvExe (pip install [^\n]*@_pinnedZooArgs[^\n]*?) \}", source)
     assert assignment is not None
-    assert len(calls) == 3
+    assert len(calls) == 4
     dump = tmp_path / "dump.py"
     dump.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding = "utf-8")
     quote = lambda value: "'" + str(value).replace("'", "''") + "'"
@@ -450,7 +450,7 @@ def test_ps1_passes_the_pinned_zoo_as_one_argument(tmp_path, pin, expected):
 
     assert result.returncode == 0, result.stderr
     argvs = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("[")]
-    assert [argv[argv.index("--") + 1 :] for argv in argvs] == [expected] * 3
+    assert [argv[argv.index("--") + 1 :] for argv in argvs] == [expected] * 4
 
 
 def test_the_version_pin_is_documented():
@@ -468,7 +468,7 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
     ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
     assert 'const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";' in managed
     assert '_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"' in sh
-    assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _relax_unsloth_floors_to_index' in sh
+    assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _read_newest_unsloth' in sh
     assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
 
 

@@ -161,12 +161,11 @@ export function HubSplitDivider({
     if (!drag.moved) {
       if (Math.abs(delta) < DRAG_SLOP) return;
       drag.moved = true;
-      // The default width is CSS-only; pin it so the var below takes over.
+      // The default width is CSS-only; pin it so the CSS var takes over.
       if (width === null) onWidthChange(drag.startWidth);
     }
     pendingRef.current = clamp(drag.startWidth + delta);
     if (frameRef.current) return;
-    // One paint per frame; the page re-renders only on release.
     frameRef.current = requestAnimationFrame(() => {
       frameRef.current = 0;
       paneRef.current?.style.setProperty(
@@ -176,7 +175,7 @@ export function HubSplitDivider({
     });
   };
 
-  // Cancel and lost capture commit too, else the pane keeps an unsaved painted width.
+  // Cancel and lost capture commit too, else an unsaved painted width remains.
   const finishDrag = (event: PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
@@ -219,7 +218,6 @@ export function HubSplitDivider({
         onDoubleClick={() => onWidthChange(null)}
         onKeyDown={handleKeyDown}
         className={
-          // Centred on the list's 1px border, which the hover line recolours.
           "absolute inset-y-0 -left-1.5 z-30 w-3 cursor-col-resize! touch-none select-none outline-none after:absolute after:inset-y-0 after:left-1/2 after:-translate-x-full after:w-px after:bg-transparent after:transition-colors after:duration-150 hover:after:bg-sidebar-ring/40 focus-visible:after:bg-sidebar-ring/70 active:after:bg-sidebar-ring/40"
         }
       />

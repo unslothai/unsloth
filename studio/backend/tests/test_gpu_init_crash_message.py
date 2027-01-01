@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 
@@ -210,7 +208,8 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        fallback_sources.append(list(failed_cmd))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:
             backend._cancel_event.set()
         available = (
@@ -958,6 +957,18 @@ def test_confirmed_projector_signal_retry_keeps_gpu_init_diagnosis(monkeypatch, 
         )
 
 
+def test_a_vision_load_out_of_windows_commit_is_not_a_driver_crash(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match = "Windows ran out of virtual memory"):
+        _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [0xC0000017] * 6,
+            mmproj_from_argv = True,
+            cpu_fallback_available = False,
+            platform = "win32",
+        )
+
+
 def test_an_unexpanded_studio_home_keeps_runner_files_in_the_real_home(monkeypatch, tmp_path):
     """A systemd EnvironmentFile or docker env passes "~/x" verbatim; nothing may land in "./~"."""
     from utils import debug_log_sources
@@ -1099,17 +1110,12 @@ def test_a_replay_request_needs_the_same_bar_as_the_crash_path(monkeypatch, tmp_
 
 def test_a_cancelled_load_never_spawns_the_cpu_replay(monkeypatch, tmp_path):
     """An /unload racing the crash must not leave a CPU server behind."""
-    sink = {}
-    with pytest.raises(Exception):
-        _run_cpu_fallback_load(
-            monkeypatch,
-            tmp_path,
-            returncodes = [-11, -11, None],
-            cancel_after = 1,
-            sink = sink,
-        )
+    _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+        monkeypatch, tmp_path, returncodes = [-11, -11, None], cancel_after = 1
+    )
 
-    assert sink["fallback_sources"] == []
+    assert loaded is False, "a cancelled load is no failed one"
+    assert len(launches) == 1 and fallback_sources == []
 
 
 def test_the_exit_handler_removes_the_runtime_after_the_kill():

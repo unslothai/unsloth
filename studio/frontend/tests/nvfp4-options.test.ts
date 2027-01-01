@@ -26,14 +26,13 @@ test("NVFP4 stays listed while the backend switch is off, disabled with the flag
 
 test("both pages render a disabled option with its reason inline", async () => {
   const { readFile } = await import("node:fs/promises");
-  for (const page of ["images/images-page.tsx", "video/video-page.tsx"]) {
-    const src = await readFile(new URL(`../src/features/${page}`, import.meta.url), "utf8");
-    const select = src.slice(src.indexOf("function AdvancedSelect("));
-    const body = select.slice(0, select.indexOf("\n}\n"));
-    assert.match(body, /options\.map\(\(\[v, l, disabledReason\]\) =>/);
-    assert.match(body, /disabled=\{!!disabledReason\}/);
-    assert.match(body, /\{disabledReason\}/);
-  }
+  const read = (file: string) => readFile(new URL(`../src/features/${file}`, import.meta.url), "utf8");
+  for (const page of ["images/images-page.tsx", "video/video-page.tsx"])
+    assert.match(await read(page), /<PanelSelect\s+label="Precision"[\s\S]*?withNvfp4Option\(/);
+  const parts = await read("create/panel-parts.tsx");
+  assert.match(parts, /options\.map\(\(\[option, name, reason\]\) =>/);
+  assert.match(parts, /disabled=\{Boolean\(reason\)\}/);
+  assert.match(parts, /\{reason\}/);
 });
 
 test("NVFP4 is offered, in place, when the backend enables it", () => {

@@ -6,6 +6,15 @@ import type { HubSource } from "@/lib/hf-endpoint";
 import { foldSearchText } from "../../lib/search-match.ts";
 import type { SettingsTab } from "./stores/settings-dialog-store";
 
+const BACKUP_ENTRIES: TranslationKey[] = [
+  "settings.data.backup.sectionTitle",
+  "settings.data.backup.make",
+  "settings.data.backup.schedule",
+  "settings.data.backup.media",
+  "settings.data.backup.folder",
+  "settings.data.backup.list",
+];
+
 /** Tab names always match, so tabs without translatable rows stay reachable. */
 export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   accounts: [
@@ -17,6 +26,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   general: [
     "settings.general.account",
     "settings.general.password",
+    "settings.general.devices.label",
     "settings.general.huggingFaceToken",
     "settings.appearance.language.title",
     "settings.appearance.language.label",
@@ -28,12 +38,14 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
+    "settings.general.notifications.showMiniPlayer",
     "settings.general.notifications.updateReminders",
     "settings.general.previewSharing.sectionTitle",
     "settings.general.previewSharing.enableLabel",
     "settings.general.previewSharing.revokeLabel",
     "settings.general.rag.sectionTitle",
     "settings.general.rag.embeddingModel",
+    "settings.general.rag.rerank.label",
     "settings.general.mlWarmup.sectionTitle",
     "settings.general.mlWarmup.hardwareLabel",
     "settings.general.mlWarmup.textLabel",
@@ -54,6 +66,8 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.downloads.auto",
     "settings.general.uploads.sectionTitle",
     "settings.general.uploads.maxUploadSize",
+    "settings.general.network.sectionTitle",
+    "settings.general.network.proxy",
     "settings.general.resetPreferences.sectionTitle",
     "settings.general.resetPreferences.label",
   ],
@@ -62,6 +76,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.profile.description",
     "settings.profile.displayName",
     "settings.profile.nickname",
+    "tokenLimit.title",
     // Only always-rendered labels: the avatarShape popover and conditional cards have no anchor.
     "settings.profile.stats.title",
     "settings.profile.stats.lifetimeTokens",
@@ -135,6 +150,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.resources.gpu.title",
     "settings.resources.modelMemory.title",
     "settings.resources.modelMemory.keepResident",
+    "settings.general.modelAutoSwitch.idleUnload",
     "settings.resources.modelMemory.noRamReserve",
     "settings.resources.modelMemory.multiModel",
     "settings.general.modelAutoSwitch.mediaIdleUnload",
@@ -179,6 +195,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.fitOnDeviceOnly",
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.currentDate.label",
+    "settings.chat.temporaryByDefault",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
@@ -193,6 +210,10 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
     "settings.chat.tools.followUpQuestions",
+    "paidPicture.setting",
+    "settings.chat.webSearch.title",
+    "settings.chat.webSearch.results",
+    "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
     "settings.chat.inlineEditResponse",
@@ -274,6 +295,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedChats",
     "settings.data.archiveAllChats",
     "settings.data.confirmBeforeDeleting",
+    "settings.data.confirmDeletingMessages",
     "settings.data.sandboxFiles",
     "settings.data.deletionSection",
     "settings.data.archives",
@@ -283,6 +305,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
     "settings.chat.clearAllChats",
+    ...BACKUP_ENTRIES,
   ],
   "import-export": [
     "settings.importExport.title",
@@ -323,7 +346,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.apiKeys.mcp.title",
     "settings.general.modelAutoSwitch.keepKv",
   ],
-  // the English card labels cannot match localized keys, so the header carries both entries.
+  // English card labels cannot match localized keys, so the header carries both entries.
   "remote-lan": ["settings.remoteLan.title", "settings.remoteLan.description"],
   agents: [
     // every key needs a rendered data-settings-label as its scroll target.
@@ -403,7 +426,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.openSidePanelPlan.label",
     "settings.keyboardShortcuts.actions.openSidePanelActivity.label",
     "settings.keyboardShortcuts.actions.openSidePanelFiles.label",
+    "settings.keyboardShortcuts.actions.openSidePanelChanges.label",
     "settings.keyboardShortcuts.actions.openSidePanelSideChat.label",
+    "settings.keyboardShortcuts.actions.toggleSidePanel.label",
     "settings.keyboardShortcuts.actions.toggleApiMonitor.label",
     "settings.keyboardShortcuts.actions.toggleSidebar.label",
     "settings.keyboardShortcuts.actions.openMcpServers.label",
@@ -432,6 +457,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.forkChat.label",
     "settings.keyboardShortcuts.actions.openCommandPalette.label",
     "settings.keyboardShortcuts.actions.searchChats.label",
+    "settings.keyboardShortcuts.actions.openAudioTools.label",
     "settings.keyboardShortcuts.actions.renameChat.label",
     "settings.keyboardShortcuts.actions.openKeyboardShortcuts.label",
   ],
@@ -441,6 +467,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.sandbox.levelLabel",
     "settings.sandbox.levelRowLabel",
     "settings.sandbox.trustedFoldersTitle",
+    "settings.sandbox.network.title",
     "settings.sandbox.toolsSection",
     "settings.sandbox.python",
     "settings.sandbox.terminal",
@@ -503,15 +530,10 @@ export function createSettingsSearchIndex({
       "settings.general.power.sectionTitle",
       "settings.general.power.keepAwake",
       "settings.general.desktopApp.serverPort",
-      // Desktop only, like the row itself: DesktopRepairControl renders nothing without a
-      // Tauri repair controller, so indexing it on the web build would scroll to a row
-      // that is not there. Worth indexing at all because the capability message for a host
-      // whose PyTorch cannot use its GPUs says to "use Repair installation in Settings",
-      // and searching Settings for "repair" answered "No settings found."
+      // Desktop only; the "Repair installation in Settings" hint must not lead to "No settings found."
       "settings.general.repairInstall.label",
       "settings.general.fullInstall.label",
     ],
-    // Desktop only, like the Rendering section it scrolls to.
     appearance: SETTINGS_SEARCH_INDEX.appearance.flatMap((key) =>
       key === "settings.appearance.sidebarNav.title"
         ? (["settings.appearance.gpuRendering.label", key] as const)
@@ -533,6 +555,7 @@ const FULL_INSTALL_ENTRY: TranslationKey = "settings.general.fullInstall.label";
 
 // owner-only rows on tabs visible to every account.
 const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
+  ...BACKUP_ENTRIES,
   "settings.resources.storage.projectsFolder.label",
   "settings.general.mlWarmup.sectionTitle",
   "settings.general.mlWarmup.hardwareLabel",
@@ -541,6 +564,7 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.mlWarmup.mediaLabel",
   "settings.general.mlWarmup.quantizationLabel",
   "settings.sandbox.trustedFoldersTitle",
+  "settings.sandbox.network.title",
   "settings.sandbox.toolsSection",
   "settings.sandbox.python",
   "settings.sandbox.terminal",
@@ -548,6 +572,10 @@ const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
   "settings.general.modelAutoSwitch.keepKv",
   "settings.chat.toolResultLimit",
   "settings.chat.firstTokenLabel",
+  "settings.general.network.sectionTitle",
+  "settings.general.network.proxy",
+  "settings.chat.webSearch.results",
+  "settings.chat.webSearch.blocked",
 ]);
 
 export function renderedSearchEntries(
@@ -565,7 +593,7 @@ export function renderedSearchEntries(
   );
 }
 
-/** Value is a translation key of space-separated synonyms; it is never rendered. */
+/** Values are translation keys of space-separated synonyms, never rendered. */
 export const SETTINGS_SEARCH_KEYWORDS: Partial<
   Record<TranslationKey, TranslationKey>
 > = {
@@ -574,28 +602,27 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.resources.storage.projectsFolder.label":
     "settings.resources.storage.projectsFolder.keywords",
   "settings.sandbox.toolsSection": "settings.sandbox.setupKeywords",
-  // A Chat only user searches for what is missing ("train", "pytorch", "video"), not "Install type".
+  // Chat only users search for what is missing ("train", "video"), not "Install type".
   "settings.general.fullInstall.label": "settings.general.fullInstall.keywords",
-  // "purge", "prune" and the tool names are in none of the labels, so the row
-  // the feature is named after was unreachable by search.
   "settings.resources.storage.caches.label":
     "settings.resources.storage.caches.keywords",
-  // match mlock, vram, ulimit, and pin even though the labels omit them.
   "settings.resources.modelMemory.title":
     "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.resources.modelMemory.keepResident":
     "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.resources.modelMemory.noRamReserve":
     "settings.resources.modelMemory.modelMemoryKeywords",
-  // match swap, fit, evict and the model kinds the multi-model labels omit.
   "settings.resources.modelMemory.multiModel":
     "settings.resources.modelMemory.multiModelKeywords",
+  "settings.general.modelAutoSwitch.idleUnload":
+    "settings.resources.modelMemory.modelMemoryKeywords",
   "settings.general.modelAutoSwitch.mediaIdleUnload":
     "settings.resources.modelMemory.mediaIdleUnloadKeywords",
   "settings.general.modelAutoSwitch.keepKv":
     "settings.general.modelAutoSwitch.keepKvKeywords",
-  // match "sleep" and "caffeinate", which the label omits.
   "settings.general.power.keepAwake": "settings.general.power.keepAwakeKeywords",
+  "settings.general.devices.label": "settings.general.devices.keywords",
+  "settings.general.network.proxy": "settings.general.network.keywords",
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",
@@ -604,7 +631,6 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.chat.keepRunningWhenTabClosedKeywords",
   "settings.chat.firstTokenLabel": "settings.chat.firstTokenKeywords",
   "settings.chat.toolResultLimit": "settings.chat.toolResultLimitKeywords",
-  // match action verbs omitted from these descriptive labels.
   "settings.chat.thinking.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.visibility": "settings.chat.visibilityKeywords",
   "settings.chat.tools.foldIntoThinking": "settings.chat.visibilityKeywords",
@@ -613,7 +639,6 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
-  // "llama", "llama.cpp" and "gguf" are only in the descriptions of the engine rows.
   "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",
   "settings.resources.llamaBackend.label": "settings.resources.llamaBackend.description",
   "settings.resources.llamaBackend.customPath.label":
@@ -621,7 +646,6 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.showReplyTimes": "settings.chat.showReplyTimesKeywords",
   "settings.chat.showGenerationDetails": "settings.chat.showGenerationDetailsKeywords",
   "settings.chat.generationStatsUpdates": "settings.chat.generationStatsUpdatesKeywords",
-  // match protocol and agent names omitted from the title.
   "settings.apiKeys.mcp.title": "settings.apiKeys.mcp.keywords",
   // the intro names only some agents; every listed one has to find this page.
   "settings.agents.agent": "settings.agents.agentKeywords",
@@ -681,7 +705,7 @@ export function settingsSearchRows(
     if (key === "settings.tabs.connectors") {
       rows.push(toRow(t(key), [
         t("settings.connectors.custom"), t("settings.connectors.signIn"), t("settings.connectors.token"),
-        "MCP Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
+        "Skills agent skill SKILL.md import plugins connectors MCP server Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
         "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe Supabase",
       ].join(" ")));
       continue;

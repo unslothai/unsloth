@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-request I/O must not grow with account count; read warm counters repeatedly and take minimums."""
-
 import os
 import secrets
 import sqlite3
@@ -26,12 +24,12 @@ def _create(names):
     policy.invalidate_account_cache()
 
 
-# Three readings: two cannot tell which of a disagreeing pair is steady.
+# Two readings cannot tell which of a disagreeing pair is steady.
 _REPEATS = 3
 
 
 def _steady(readings: list) -> dict:
-    """Lazy rebuilds only add work, so each counter's minimum across repeats is the steady cost."""
+    """Lazy rebuilds only add work, so take the minimum."""
     keys = set().union(*readings) if readings else set()
     steady = {key: min(reading.get(key, 0) for reading in readings) for key in keys}
     # Counter never records zero, so drop zeros or noise becomes a difference.
@@ -39,7 +37,6 @@ def _steady(readings: list) -> dict:
 
 
 def _vector(client, headers, path) -> dict:
-    """sqlite connections, statements, mkdirs and auth.db count queries for one warm request."""
     counters = Counter()
     connect, mkdir, count = sqlite3.connect, os.mkdir, storage.account_counts
 
@@ -64,8 +61,7 @@ def _vector(client, headers, path) -> dict:
     readings = []
     for _ in range(_REPEATS):
         counters.clear()
-        # #22463 pools idle auth.db readers across requests. Close them so the lookup opens (and
-        # this probe traces) a fresh connection, or its statements would go uncounted.
+        # Close pooled auth.db readers (#22463), or their statements go uncounted.
         storage.close_auth_readers()
         with (
             patch.object(sqlite3, "connect", open_connection),
@@ -123,7 +119,6 @@ def test_owner_routing_facts_and_shared_queue(isolated_auth, account_client):
 
 
 def test_steady_cost_keeps_a_persistent_increase_and_drops_a_one_off():
-    """The minimum must still expose a persistent increase while dropping a one-off rebuild spike."""
     baseline = [{"connections": 2, "statements": 8}] * _REPEATS
 
     one_off = [{"connections": 2, "statements": 8}] * _REPEATS

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { useAnimatedThemeToggle } from "@/components/ui/animated-theme-toggler";
 import {
   Command,
@@ -53,7 +54,8 @@ import {
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
-import { AiSpeechIcon, Settings01Icon, AssistantIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, AssistantIcon, UsageIcon } from "@/lib/hugeicons-derived";
+import { openUsage } from "@/features/usage/usage-dialog-store";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -385,10 +387,17 @@ const PaletteResults = memo(function PaletteResults({
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
-            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second"]}
           >
             <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.monitor")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => openUsage())}
+            keywords={["usage", "tokens", "cost", "limits", "spending", "providers"]}
+          >
+            <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.usage")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}
@@ -498,13 +507,15 @@ const PaletteResults = memo(function PaletteResults({
           </PaletteItem>
         </CommandGroup>
         {hasOpened && (
-          <Suspense fallback={null}>
-            <CommandPaletteSpotlight
-              isOpen={isOpen}
-              runAndClose={runAndClose}
-              runAfterClose={runAfterClose}
-            />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <CommandPaletteSpotlight
+                isOpen={isOpen}
+                runAndClose={runAndClose}
+                runAfterClose={runAfterClose}
+              />
+            </Suspense>
+          </LazyImportBoundary>
         )}
         {hasQuery && (
           <>

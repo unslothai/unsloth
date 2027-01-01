@@ -30,3 +30,9 @@ test("the summary leads with the runtime and its short release tag", () => {
   assert.match(summary, /!bundled && row\.versionChanged/);
   assert.match(summary, /bundled \? null : restartNote/);
 });
+
+test("a first whisper.cpp install names no version to come from", () => {
+  const line = LLAMA.slice(LLAMA.indexOf("function VersionLine"), LLAMA.indexOf("export function LlamaUpdateBanner"));
+  assert.match(line, /row\.component === "whisper\.cpp"\s*\? updateComponentName\(row\.component\)/);
+  assert.match(line, /\{lead \? null : <>\{from\} &rarr; <\/>\}/);
+});

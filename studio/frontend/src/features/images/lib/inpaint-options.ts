@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A1111 inpaint mask options (modules/processing.py:1563-1569); the defaults send nothing.
+/** Lower often draws nothing new; near 1 the thing outgrows the mask and is cut off at its edge. */
+export const INPAINT_STRENGTH = 0.8;
+
+// Default mask options send nothing.
 export const MASK_BLUR_DEFAULT = 0;
 export const MASK_BLUR_MAX = 64;
 export const INPAINT_PADDING_DEFAULT = 32;
@@ -19,7 +22,6 @@ export interface InpaintMaskRequestFields {
   inpaint_padding?: number;
 }
 
-/** Only non-default fields; "Only masked" only when the pipeline supports it. */
 export function inpaintMaskRequestFields(
   options: InpaintMaskOptions,
   supportsOnlyMasked: boolean,
@@ -48,7 +50,7 @@ interface InpaintMaskRecord {
   inpaint_padding?: number | null;
 }
 
-/** The mask options a restore applies. An inpaint record omits its defaults, so an absent field resets to it. */
+/** An inpaint record omits defaults, so an absent field resets to the default. */
 export function restoredInpaintMaskOptions(
   image: InpaintMaskRecord,
 ): Partial<InpaintMaskOptions> {
@@ -65,7 +67,6 @@ export function restoredInpaintMaskOptions(
   return out;
 }
 
-/** A restored "Only masked" a pipeline that cannot crop will silently drop, for the not-applied toast. */
 export function inpaintOptionsNotApplied(
   settings: { inpaint_only_masked?: boolean | null; inpaint_padding?: number | null },
   supportsOnlyMasked: boolean,
@@ -76,4 +77,22 @@ export function inpaintOptionsNotApplied(
       ? settings.inpaint_padding
       : INPAINT_PADDING_DEFAULT;
   return [`inpaint area only masked (padding ${padding})`];
+}
+
+export interface ExtendCanvas {
+  percent: number;
+  left: boolean;
+  right: boolean;
+  top: boolean;
+  bottom: boolean;
+}
+
+// A downloaded PNG may have been made on another version of Studio.
+export function extendCanvasOf(value: unknown): ExtendCanvas | undefined {
+  if (!value || typeof value !== "object") return;
+  const { percent, top, bottom, left, right } = value as Partial<ExtendCanvas>;
+  if (typeof percent !== "number" || !(percent >= 10 && percent <= 100 && percent % 5 === 0)) return;
+  if (typeof top !== "boolean" || typeof bottom !== "boolean" ||
+      typeof left !== "boolean" || typeof right !== "boolean") return;
+  if (top || bottom || left || right) return { percent, top, bottom, left, right };
 }

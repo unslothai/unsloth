@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Flex attention must not be chosen on sm75: its uncompiled backward dies on Half vs Float."""
 
 import contextlib
 import sys
@@ -34,7 +21,7 @@ def _supports(model_type = "gemma3"):
 
 @contextlib.contextmanager
 def _vendor(hip):
-    """_is_hip_build also reads the +rocm wheel tag, so an NVIDIA simulation drops it too."""
+    """_is_hip_build also reads the +rocm tag, so NVIDIA simulation drops it."""
     version = U.torch.__version__
     if hip is None:
         version = type(version)(str(version).split("+")[0])
@@ -44,7 +31,6 @@ def _vendor(hip):
 
 
 def _cuda(capabilities, hip = None):
-    """Patch just enough of torch for the vendor/capability probe."""
     return mock.patch.multiple(
         U.torch.cuda,
         is_available = lambda: bool(capabilities),
@@ -55,7 +41,6 @@ def _cuda(capabilities, hip = None):
 
 @pytest.mark.parametrize("capability", [(7, 0), (7, 5)])
 def test_a_pre_ampere_card_does_not_get_flex(capability):
-    """(7, 5) is the T4 this was measured on; (7, 0) is V100, same fallback."""
     cuda, hip = _cuda([capability])
     with cuda, hip:
         assert U._flex_attention_gpu_is_supported() is False
@@ -64,37 +49,31 @@ def test_a_pre_ampere_card_does_not_get_flex(capability):
 
 @pytest.mark.parametrize("capability", [(8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)])
 def test_ampere_and_newer_are_untouched(capability):
-    """A100, A10, L4, H100, B200, RTX 50xx keep flex; the notebook passes on A100 with it on."""
     cuda, hip = _cuda([capability])
     with cuda, hip:
         assert U._flex_attention_gpu_is_supported() is True
 
 
 def test_a_mixed_box_follows_its_weakest_card():
-    """One process picks one attn_implementation, so the pair falls back together."""
     cuda, hip = _cuda([(8, 0), (7, 5)])
     with cuda, hip:
         assert U._flex_attention_gpu_is_supported() is False
 
 
 def test_rocm_is_not_judged_by_a_cuda_capability():
-    """`get_device_capability` answers on ROCm too, with numbers that are not
-    CUDA's, so reading them would disable flex on AMD for no reason."""
+    """ROCm answers get_device_capability with non-CUDA numbers."""
     cuda, hip = _cuda([(7, 5)], hip = "6.2.0")
     with cuda, hip, mock.patch.object(U, "triton_runs_on_device", lambda index = 0: True):
         assert U._flex_attention_gpu_is_supported() is True
 
 
 def test_no_cuda_device_is_left_alone():
-    """CPU, MPS and XPU boxes keep whatever they had."""
     cuda, hip = _cuda([])
     with cuda, hip:
         assert U._flex_attention_gpu_is_supported() is True
 
 
 def test_an_unreadable_device_fails_open():
-    """Same stance as the `is_torch_flex_attn_available` guard below it."""
-
     def _boom(index = 0):
         raise RuntimeError("no CUDA driver")
 
@@ -105,7 +84,6 @@ def test_an_unreadable_device_fails_open():
 
 
 def test_the_gate_runs_before_the_torch_version_check():
-    """is_torch_flex_attn_available answers yes on a T4, so the card check must run before it."""
     stub = types.ModuleType("transformers.utils.import_utils")
     stub.is_torch_flex_attn_available = lambda: True
     cuda, hip = _cuda([(7, 5)])

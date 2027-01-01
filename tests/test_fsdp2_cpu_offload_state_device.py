@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FSDP2 CPUOffloadPolicy keeps parameter shards on the host under a GPU mesh. Optimizer state
-exported by state_dict() or restored by load_state_dict() must stay on the host too:
-DTensor.from_local would move every shard to the mesh device (a whole optimizer state of VRAM, or
-a host / device mismatch in the CPU step). Runs on CPU: a "cuda" mesh over a gloo group is enough
-to build such DTensors, and without a GPU a move to the mesh device raises."""
-
 import copy
 import importlib.util
 import os
@@ -96,7 +90,6 @@ def test_adamw_bf16_resume_keeps_host_moments(mesh):
         assert tuple(moment.shape) == tuple(q.shape)
         assert torch.equal(moment._local_tensor, opt.state[p][key]._local_tensor)
 
-    # The next CPU step continues exactly.
     opt.step()
     opt2.step()
     assert torch.equal(p._local_tensor, q._local_tensor)
@@ -117,3 +110,75 @@ def test_adamw_4bit_state_dict_keeps_host_shards(mesh):
         assert devices and set(devices) == {"cpu"}, (packed, exported.keys(), devices)
         key = "m_codes" if packed else "exp_avg"
         assert exported[key].shape[0] == p.shape[0], (packed, exported[key].shape)
+
+
+@pytest.mark.parametrize("name", ["AdamW8bit", "AdamW4bit"])
+def test_torchao_low_bit_adamw_steps_host_shards(mesh, name):
+    ao = pytest.importorskip("torchao.optim")
+    prepare = _load(
+        "unsloth.models.fsdp2_torchao_optim", "unsloth/models/fsdp2_torchao_optim.py"
+    ).prepare_torchao_dtensor_optimizer
+    p, small = (_host_param(mesh, rows, 256, torch.bfloat16, 2) for rows in (32, 1))
+    plain = [torch.nn.Parameter(q._local_tensor.clone()) for q in (p, small)]
+    opt, ref = (getattr(ao, name)(params, lr = 1e-2) for params in ([p, small], plain))
+    calls = []
+    opt.register_step_pre_hook(lambda *a: calls.append("pre"))
+    assert prepare(opt) and prepare(opt)
+    for _ in range(2):
+        for q, r in zip((p, small), plain):
+            r.grad = q.grad._local_tensor.clone()
+        opt.step()
+        ref.step()
+    assert calls == ["pre", "pre"]
+    for q, r in zip((p, small), plain):
+        assert q.grad is not None and torch.equal(q._local_tensor, r)
+        for key in ("exp_avg", "exp_avg_sq"):
+            local = opt.state[q][key]._local_tensor
+            assert local.device.type == "cpu" and type(local) is type(ref.state[r][key]), key
+
+
+def test_torchao_host_shards_step_with_a_learning_rate_from_the_card(mesh, monkeypatch):
+    # accelerate's prepare moves the learning rate tensor to the GPU.
+    ao = pytest.importorskip("torchao.optim")
+    prepare = _load(
+        "unsloth.models.fsdp2_torchao_optim", "unsloth/models/fsdp2_torchao_optim.py"
+    ).prepare_torchao_dtensor_optimizer
+
+    class _OnCard(torch.Tensor):
+        def cpu(self):
+            return self.as_subclass(torch.Tensor)
+
+    seen = []
+    monkeypatch.setattr(
+        sys.modules[ao.AdamW8bit.__module__], "single_param_adam", lambda *a: seen.append(a)
+    )
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    p = _host_param(mesh, 32, 256, torch.bfloat16, 3)
+    opt = ao.AdamW8bit([p], lr = 1e-2)
+    assert prepare(opt)
+    opt.param_groups[0]["lr"] = torch.tensor(1e-2).as_subclass(_OnCard)
+    opt.step()
+    scalars = [t for t in seen[0] if torch.is_tensor(t) and t.ndim == 0]
+    assert len(scalars) == 2 and all(type(t) is torch.Tensor for t in scalars)
+
+
+def test_torchao_host_shards_keep_the_8bit_floor(mesh):
+    # A weight whose gradient stops must not jump by m / eps: torchao_8bit_floor reaches this step too.
+    ao = pytest.importorskip("torchao.optim")
+    prepare = _load(
+        "unsloth.models.fsdp2_torchao_optim", "unsloth/models/fsdp2_torchao_optim.py"
+    ).prepare_torchao_dtensor_optimizer
+    floor = _load(
+        "unsloth.optimizers.torchao_8bit_floor", "unsloth/optimizers/torchao_8bit_floor.py"
+    ).floor_torchao_8bit_state
+    p = _host_param(mesh, 32, 256, torch.float32, 4)
+    opt = ao.AdamW8bit([p], lr = 1e-3, weight_decay = 0.0)
+    assert prepare(opt) and floor(opt)
+    p.grad._local_tensor.mul_(1e-2)
+    largest = 0.0
+    for _ in range(5):
+        before = p._local_tensor.detach().clone()
+        opt.step()
+        largest = max(largest, (p._local_tensor.detach() - before).abs().max().item())
+        p.grad._local_tensor.zero_()
+    assert 0 < largest < 1.1e-3, largest

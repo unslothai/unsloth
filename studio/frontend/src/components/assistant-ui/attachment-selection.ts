@@ -45,7 +45,7 @@ function isViewableDocument(
   return Boolean(file) || hasOriginal || (sheetDelimiter(name, contentType) !== null && hasText);
 }
 
-/** Selection only: runs on every store notification, so the audio data URL is derived afterwards, not here. */
+/** Runs on every store notification, so the audio data URL is derived later. */
 export const selectAttachmentSource = ({
   attachment,
 }: {

@@ -3,11 +3,11 @@
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 
 def cuda(test):
-    # The recorded pre-spoof probe: a CPU shard that spoofs torch.cuda.is_available() skips, the GPU lane runs it.
+    # Uses the pre-spoof probe, so CPU shards that spoof torch.cuda.is_available() still skip.
     return pytest.mark.gpu(
         pytest.mark.skipif(not has_real_cuda(), reason = "needs a real CUDA device")(test)
     )
@@ -80,7 +80,7 @@ def test_changed_master_is_quantized_again():
     layer = _layer()
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
     fp8_lora.detach_fp8_lora_base(layer, park = True)
-    # In place through .data (as a PEFT merge does): no version bump, only the checksum sees it.
+    # In-place .data edit (as a PEFT merge does): no version bump, only the checksum sees it.
     layer.weight.data[3].add_(1.0)
     mismatches = fp8_lora._PARK_STATS["mismatch"]
     again = int8_lora.attach_int8_lora_base(layer, offload = True)
@@ -164,7 +164,7 @@ def test_requantized_state_does_not_reuse_stale_host_codes():
 
 @cuda
 def test_parked_row_swap_is_quantized_again():
-    # Same storage, version and word multiset (what a rank-one PEFT merge through .data can produce).
+    # Same storage, version and word multiset, as a rank-one PEFT merge through .data can produce.
     fp8_lora, int8_lora = _kernels()
     layer = _layer()
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
@@ -220,8 +220,7 @@ def test_master_digest_triton_matches_torch_and_cpu(shape):
     assert torch.equal(fast, fp8_lora._master_digest(w))
 
 
-# CPU: the real fp8 / int8 states and quantizers, with the CPU layer standing in for the GPU one and its host copy
-# for the offloaded master (codes stay where they are unless a test moves them).
+# CPU: real fp8 / int8 states; the CPU layer and its host copy stand in for GPU and offload master.
 
 
 @pytest.fixture
@@ -267,7 +266,7 @@ def _attach_park(
 
 @pytest.mark.parametrize("verify", [True, False])
 def test_parked_row_swap_through_data_is_quantized_again(cpu_park, verify):
-    # Same storage, same version, same multiset of words: a plain sum of the bits cannot see it.
+    # Same storage, version and word multiset: a plain sum of the bits cannot see the swap.
     fp8_lora, int8_lora = cpu_park
     layer = _cpu_layer()
     state = _attach_park(fp8_lora, int8_lora.attach_int8_lora_base, layer)
@@ -319,7 +318,7 @@ def test_parked_peft_merge_is_not_undone(cpu_park):
 
 @pytest.mark.parametrize("through_data", [False, True])
 def test_edit_before_detach_is_quantized_again(cpu_park, through_data):
-    # Attached, master on the host: an edit the codes never saw must not be parked as if they had.
+    # An edit the codes never saw must not be parked as if they had.
     fp8_lora, int8_lora = cpu_park
     layer = _cpu_layer()
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
@@ -376,7 +375,7 @@ def test_recipe_change_while_parked_builds_the_requested_state(cpu_park):
 
 def test_host_parking_keeps_the_tensorwise_scale_alias(cpu_park, monkeypatch):
     fp8_lora, _ = cpu_park
-    # On CPU, move every state tensor through the host-code path (unpinned) as a GPU run moves its CUDA codes.
+    # On CPU, send every state tensor through the host-code path, as a GPU run does CUDA codes.
     monkeypatch.setattr(
         fp8_lora,
         "_state_tensors",
@@ -456,7 +455,7 @@ def test_gpu_parking_checks_every_card_of_a_split_model(monkeypatch):
 @cuda
 @pytest.mark.parametrize("decode", ["0", "1"])
 def test_rollout_park_and_int8_decode_compose(monkeypatch, decode):
-    # Decode on keeps the base attached through the rollout (nothing parked); off parks and reuses by digest.
+    # Decode on keeps the base attached through rollout; off parks and reuses by digest.
     fp8_lora, int8_lora = _kernels()
     from unsloth.kernels import int8_decode
     from unsloth.models import float8_training
@@ -464,7 +463,7 @@ def test_rollout_park_and_int8_decode_compose(monkeypatch, decode):
     from unsloth.kernels import utils as kernel_utils
 
     monkeypatch.setenv("UNSLOTH_INT8_ROLLOUT_DECODE", decode)
-    # The dispatch reads the flag at import; retention follows it.
+    # The dispatch reads the flag at import, so patch it too.
     monkeypatch.setattr(kernel_utils, "_INT8_DECODE", decode == "1")
     monkeypatch.delenv("UNSLOTH_FP8_LORA_ROLLOUT_PARK", raising = False)
     decoding = decode == "1" and int8_decode.device_supported(torch.device("cuda"))
@@ -495,7 +494,7 @@ def test_rollout_park_and_int8_decode_compose(monkeypatch, decode):
             assert "_unsloth_fp8_lora" not in layer.__dict__ and fp8_lora._PARKED in layer.__dict__
     if not decoding:
         assert float8_training.fp8_lora_attached(owner) is False
-        # The rollout edits layer 1's master in place (same storage and version): only it re-quantizes.
+        # In-place edit of layer 1's master (same storage and version): only it re-quantizes.
         with torch.no_grad():
             w = layers[1].weight.data
             w[[0, 1]] = w[[1, 0]].clone()

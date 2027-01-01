@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installers turn uv's large-download notices into markers the app reads, tested on recorded output."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,7 @@ _INSTALL_PS1 = _REPO_ROOT / "install.ps1"
 
 _THRESHOLD = 52428800  # 50 MiB, the shipped default in both installers.
 
-# The two nvidia sizes bracket _THRESHOLD, so moving the default either way changes the result.
+# The nvidia sizes bracket _THRESHOLD, so moving the default changes the result.
 _UV_OUTPUT = """Resolved 38 packages in 2.60s
 Downloading torch (2.4GiB)
 Downloading nvidia-cudnn-cu12 (674.0MiB)
@@ -75,7 +73,6 @@ _mirror_retry_install() { return "$1"; }
 
 
 def _extract_default() -> str:
-    """install.sh's own threshold default, so changing the shipped value changes the test."""
     source = _INSTALL_SH.read_text(encoding = "utf-8")
     match = re.search(r'^: "\$\{UNSLOTH_DL_MARKER_MIN_BYTES:=\d+\}"$', source, re.MULTILINE)
     assert match, "install.sh no longer defaults UNSLOTH_DL_MARKER_MIN_BYTES"
@@ -105,11 +102,9 @@ def _run(
     output: str = _UV_OUTPUT,
     path: str | None = None,
 ):
-    """Drive the real run_install_cmd, with only its collaborators stubbed."""
     env = dict(_ENV, UV_OUTPUT = output)
     if path:
         env["PATH"] = path
-    # Unset by default so install.sh's own shipped threshold runs.
     if min_bytes:
         env["UNSLOTH_DL_MARKER_MIN_BYTES"] = min_bytes
     if tauri:
@@ -124,7 +119,7 @@ def _run(
         timeout = 60,
     )
     assert done.returncode == 0, done.stderr
-    # Markers ride stderr so the verbose path's block-buffering redactor cannot delay them.
+    # Markers use stderr so the verbose path's block-buffering redactor cannot delay them.
     markers = [line for line in done.stderr.splitlines() if line.startswith("[TAURI:")]
     rc = next(line for line in done.stdout.splitlines() if line.startswith("RC="))
     shown = "\n".join(
@@ -163,7 +158,7 @@ def test_the_exit_code_survives_the_added_pipe(exit_code):
 
 @pytest.mark.parametrize("verbose", [False, True])
 def test_a_host_without_awk_still_installs(verbose):
-    # Without awk the pipeline would close and the child die of SIGPIPE (exit 141).
+    # Without awk the pipeline would close and the child die of SIGPIPE.
     with tempfile.TemporaryDirectory() as tmp:
         stub = Path(tmp) / "bin"
         stub.mkdir()
@@ -203,7 +198,6 @@ _PWSH = shutil.which("pwsh") or shutil.which("powershell")
 
 
 def _ps1_block(first: str, last: str) -> str:
-    """install.ps1 source, from the definition of `first` through the end of `last`."""
     ps1 = _INSTALL_PS1.read_text(encoding = "utf-8")
     start = ps1.find(f"    function {first} {{")
     tail = ps1.find(f"    function {last} {{")
@@ -218,7 +212,6 @@ def _run_ps1(
     verbose: bool = False,
     output: str = _UV_OUTPUT,
 ) -> list[str]:
-    """Drive the real Invoke-InstallCommand, so both its arms are exercised as shipped."""
     markers = _ps1_block("Write-TauriLog", "Write-UvDownloadMarker")
     invoke = _ps1_block("Invoke-InstallCommand", "Invoke-InstallCommand")
     assert "Write-UvDownloadMarker" in invoke, "Invoke-InstallCommand no longer marks at all"
@@ -268,7 +261,6 @@ def test_both_installers_emit_the_same_markers(options):
 
 
 def test_both_installers_ship_the_same_threshold():
-    # The literal pins the default exactly and keeps the two installers in sync.
     assert _extract_default() == f': "${{UNSLOTH_DL_MARKER_MIN_BYTES:={_THRESHOLD}}}"'
     ps1 = _INSTALL_PS1.read_text(encoding = "utf-8")
     assert f"$script:UvDownloadMarkerMinBytes = {_THRESHOLD}" in ps1

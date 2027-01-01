@@ -18,7 +18,7 @@ test("a floored domain never pads below the floor", () => {
 test("without a floor the padding is unchanged", () => {
   const [low] = buildYDomain([0, 5e-5]);
   assert.ok(low < 0);
-  // A series that already dips below the floor keeps its own padding.
+  // A series below the floor keeps its padding.
   assert.ok(buildYDomain([-1, 1], 0)[0] < -1);
 });
 

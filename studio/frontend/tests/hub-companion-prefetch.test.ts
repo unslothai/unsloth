@@ -154,11 +154,13 @@ test("a companion fetch finishing changes the Discover memo key", () => {
   );
 });
 
-test("the download card keeps Delete for a companion-only repo", () => {
+test("cached files keep their options menu even during a download", () => {
   const card = readSrc("features/hub/catalog/safetensors-download-card.tsx");
-  assert.match(card, /hasCachedFiles = isDownloaded \|\| isPartial \|\| companionPrefetch/);
-  assert.match(card, /canDelete =\s+hasCachedFiles &&/);
-  assert.match(card, /\(isPartial \|\| companionPrefetch \|\| holdsFolders\) && !downloading/);
+  assert.match(
+    card,
+    /\(isDownloaded \|\| isPartial \|\| companionPrefetch \|\| holdsFolders\) && \(\s*<QuantOptionsMenu/,
+  );
+  assert.match(card, /downloading: downloading \|\| repoPeerActive,/);
   const section = readSrc("features/hub/catalog/download-section.tsx");
   assert.match(section, /companionPrefetch=\{companionPrefetch\}/);
   const inspector = readSrc("features/hub/catalog/model-inspector.tsx");

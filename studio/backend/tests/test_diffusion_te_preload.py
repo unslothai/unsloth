@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load-time dead-tail skip: a text encoder built inside ``tail_skipped`` never reads its unread decoder layers (or
-an unread untied lm_head), encodes bit-identically to the full encoder, and anything the probe does not confirm is
-reloaded whole."""
-
 from __future__ import annotations
 
 import copy
@@ -90,8 +86,6 @@ def _same(a_list, b_list):
 
 
 class _ReadLog:
-    """Wraps safetensors ``safe_open`` as transformers uses it and records every tensor it materialises."""
-
     def __init__(self, monkeypatch):
         import transformers.modeling_utils as mu
 
@@ -182,7 +176,6 @@ def test_hidden_states_bit_identical_to_full_encoder(family, saved):
     assert entry["kept_layers"] == max(READ) and entry["never_read_layers"] == LAYERS - max(READ)
     assert entry["bytes_freed"] > 0
     assert _same(reference, _encode_all(pipe))
-    # and the full encoder, truncated after load as before, agrees too
     truncate_text_encoders(full)
     assert _same(reference, _encode_all(full))
 
@@ -218,7 +211,6 @@ def test_another_depth_is_built_whole(family, tmp_path):
 
 def test_a_read_past_the_skip_reloads_whole(family, saved, monkeypatch):
     model, path = saved
-    # The pipeline actually reads one layer deeper than the table says.
     monkeypatch.setitem(
         preload.FAMILY_TE_READ_DEPTH, FAMILY, {"text_encoder": (LAYERS, max(READ) - 1)}
     )
@@ -259,7 +251,7 @@ def test_hosted_checkpoint_tail_names(family):
     names += [f"model.visual.blocks.{i}.attn.qkv.weight" for i in range(LAYERS)]
     names += [f"model.visual.layers.{i}.x" for i in range(LAYERS)]
     names += ["model.norm.weight", "model.embed_tokens.weight"]
-    assert preload.tail_checkpoint_names(names, family) == set()  # outside a scope
+    assert preload.tail_checkpoint_names(names, family) == set()
     with preload.tail_skipped(family):
         tail = preload.tail_checkpoint_names(names, family)
     assert tail == {
@@ -274,7 +266,7 @@ def test_hosted_checkpoint_tail_names(family):
 
 
 def test_dropped_layers_are_freed_without_a_collection(monkeypatch):
-    """The post-load drop leaves no reference cycle: the layers go at refcount zero, so no gc.collect is owed."""
+    """The drop leaves no reference cycle, so no gc.collect is owed."""
     monkeypatch.delenv(TRUNCATE_ENV, raising = False)
     pipe = _Pipe(_qwen3())
     refs = [weakref.ref(m) for m in pipe.text_encoder.model.layers[max(READ) :]]
@@ -289,8 +281,6 @@ def test_dropped_layers_are_freed_without_a_collection(monkeypatch):
 
 
 def test_hosted_int8_file_never_reads_the_tail(tmp_path, monkeypatch):
-    """The hosted INT8 ConvRot reader skips the tail tensors by name and builds the same pass-through slots; the
-    whole reload it tags rebuilds every layer."""
     pytest.importorskip("transformers.models.qwen3_vl")
     import importlib
 
@@ -356,7 +346,7 @@ def test_hosted_int8_file_never_reads_the_tail(tmp_path, monkeypatch):
 
 
 def test_a_direct_build_in_a_scope_stays_whole(family):
-    """ComfyUI component files and cast-cache source names build ``cls(config)`` and fit a full checkpoint to it."""
+    """ComfyUI component files and cast-cache names build cls(config) and fit a full checkpoint to it."""
     config = _qwen3().config
     with preload.tail_skipped(family):
         built = transformers.Qwen3ForCausalLM(config)
@@ -366,8 +356,7 @@ def test_a_direct_build_in_a_scope_stays_whole(family):
 
 
 def test_a_direct_build_keeps_its_head_and_skips_only_a_dropped_tail(family):
-    """The hosted reader opens ``direct_build`` only when its checkpoint already lacks the tail, and never drops a
-    head its own ``trim_lm_head`` keeps."""
+    """The hosted reader opens direct_build only when its checkpoint already lacks the tail."""
     config = _qwen3().config
     with preload.tail_skipped(family), preload.direct_build(False):
         whole = transformers.Qwen3ForCausalLM(config)
@@ -379,7 +368,7 @@ def test_a_direct_build_keeps_its_head_and_skips_only_a_dropped_tail(family):
 
 
 def test_the_top_level_model_ignores_the_skipped_keys(family, saved):
-    """transformers 4.x reads the ignore list of the outer model only: no tail key may come back unexpected."""
+    """transformers 4.x reads the ignore list of the outer model only."""
     _, path = saved
     with preload.tail_skipped(family):
         encoder, info = transformers.Qwen3ForCausalLM.from_pretrained(
@@ -390,9 +379,7 @@ def test_the_top_level_model_ignores_the_skipped_keys(family, saved):
     assert not info["unexpected_keys"] and not info["missing_keys"], info
     ignore = encoder._keys_to_ignore_on_load_unexpected
     assert entry["ignore"] in ignore and r"(^|\.)lm_head\.weight$" in ignore, ignore
-    # The truncate-cache fingerprint must not follow the per-process string hash: a list (transformers 4.x keeps
-    # ours) is digested by repr, so it has to be sorted; transformers 5.x turns it back into a set, which the
-    # fingerprint digests by type only.
+    # transformers 4.x digests our ignore list by repr in the truncate-cache fingerprint, so sort it.
     from core.inference.diffusion_te_truncate_cache import _simple
 
     if isinstance(ignore, list):
@@ -402,7 +389,6 @@ def test_the_top_level_model_ignores_the_skipped_keys(family, saved):
 
 
 def test_the_ignore_list_is_written_sorted_and_merged():
-    """What preload writes is a sorted list (transformers 4.x keeps it as is), merged with any set the model had."""
     import types
 
     model = types.SimpleNamespace(_keys_to_ignore_on_load_unexpected = {"b", "a"})
@@ -442,12 +428,10 @@ def test_the_reload_closure_keeps_the_probe_cache_keyable(family, saved):
     setattr(pipe.text_encoder, preload.RELOAD_ATTR, functools.partial(print, "reload"))
     assert verdicts.fingerprint(pipe, family = family, encoder_attrs = ("text_encoder",)) is not None
     truncate_text_encoders(pipe)
-    # Confirmed: the closure (and the load arguments it holds) is gone.
     assert preload.RELOAD_ATTR not in vars(pipe.text_encoder)
 
 
 def test_a_subfolder_load_reloads_from_the_same_subfolder(family, tmp_path, monkeypatch):
-    """FLUX.3 loads ``from_pretrained(root, subfolder="text_encoder")``: the whole reload replays exactly that."""
     model = _qwen3()
     model.save_pretrained(tmp_path / "root" / "text_encoder", safe_serialization = True)
     monkeypatch.setitem(
@@ -496,8 +480,7 @@ def _t8():
 
 
 def test_the_reload_keeps_a_skipped_vision_tower_skipped(tmp_path, monkeypatch):
-    """FLUX.3 loads its Qwen3-VL encoder inside vision_tower_skipped and drops the stand-in afterwards: the whole
-    reload must neither read nor keep the tower."""
+    """FLUX.3's whole reload must neither read nor keep the skipped vision tower."""
     from core.inference.diffusion_te_vision import (
         drop_vision_tower,
         has_vision_tower,
@@ -525,7 +508,6 @@ def test_the_reload_keeps_a_skipped_vision_tower_skipped(tmp_path, monkeypatch):
 
 
 def test_the_reload_keeps_a_manual_cast_load(family, tmp_path):
-    """A load at the stored dtype with per-op upcast (FLUX.3 fp16 / fp32) reloads with the same upcast."""
     from core.inference.diffusion_manual_cast import apply_manual_cast_, manual_cast_info
 
     model = _qwen3().to(torch.bfloat16)

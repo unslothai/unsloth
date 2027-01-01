@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows backs every GPU allocation with system commit the process never touches (#16015). A load
-whose GPU share would leave the system nearly out of commit is warned about before llama-server
-starts, not only after the load; the load still goes ahead, and the advice is given once."""
-
 from __future__ import annotations
 
 import inspect
@@ -23,13 +19,12 @@ from core.inference.llama_cpp import (
 
 _GB = 1024**3
 _MIB = 1024
-# The report: a 16 GB card with about 15.5 GiB free, a spilled MoE GGUF memory-mapped from disk.
 _CARD = [(0, int(15.5 * _MIB))]
 
 
 @pytest.fixture(autouse = True)
 def _legacy_warn_threshold(monkeypatch):
-    # These scenarios were written against the 4 GiB threshold; the shipped 1 GiB one is pinned below.
+    # These tests assume a 4 GiB threshold; the shipped 1 GiB one is pinned below.
     monkeypatch.setattr(llama_cpp_module, "_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB", 4096)
 
 
@@ -67,7 +62,6 @@ def windows(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_rocm_unified_memory_gpu_ids", staticmethod(lambda: set())
     )
-    # A fixed page file unless a test says otherwise.
     monkeypatch.setattr(
         llama_cpp_module, "_windows_pagefile_state", lambda: _WindowsPagefile("custom", 0)
     )
@@ -92,9 +86,7 @@ def _notice(
 
 class TestPreLaunchWarning:
     def test_gpu_share_that_exhausts_the_headroom_is_warned_before_launch(self, windows):
-        # The GPU fills to its budget (15.5 GiB free less the 1 GiB fit margin = 14.5 GiB); with the
-        # small host KV share, 15 GiB of commit headroom would leave about 0.2 GiB: the reported
-        # state, now said before the load.
+        # 15.5 GiB free less the 1 GiB fit margin puts 14.5 GiB on the GPU.
         msg = _notice(_backend(), 15 * _MIB)
         assert msg is not None
         assert "14.5 GiB on the GPU" in msg
@@ -105,20 +97,19 @@ class TestPreLaunchWarning:
         assert "\u2014" not in msg
 
     def test_fully_resident_load_is_priced_by_what_it_puts_on_the_gpu(self, windows):
-        # 8 GB of weights, 1.5 GiB KV, 0.5 GiB compute on a 32 GB card: about 10 GiB, not the card.
         backend = _backend(model_gb = 8.0)
         msg = _notice(backend, 12 * _MIB, gpus = [(0, 31 * _MIB)])
         assert msg is not None and "10.0 GiB on the GPU" in msg
         assert _notice(backend, 15 * _MIB, gpus = [(0, 31 * _MIB)]) is None
 
     def test_private_host_bytes_count_too(self, windows):
-        # --no-mmap copies the 5.5 GiB the card cannot hold (plus its KV share) into private memory.
+        # --no-mmap copies what the card cannot hold into private memory.
         msg = _notice(_backend(), 22 * _MIB, cmd = _cmd("--no-mmap"))
         assert msg is not None and "in system RAM" in msg
         assert _notice(_backend(), 22 * _MIB) is None
 
     def test_room_left_means_no_warning(self, windows):
-        # Fully resident: 10 GiB on the GPU and nothing private, so the boundary is exact.
+        # Fully resident: 10 GiB on the GPU, nothing private.
         backend, gpus = _backend(model_gb = 8.0), [(0, 31 * _MIB)]
         room = 10 * _MIB + llama_cpp_module._WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
         assert _notice(backend, room, gpus = gpus) is None
@@ -226,8 +217,11 @@ class TestPageFile:
         monkeypatch,
         paging_files,
         automatic = None,
+        in_use = None,
     ):
         values = {"PagingFiles": (paging_files, 7)}
+        if in_use is not None:
+            values["ExistingPageFiles"] = (in_use, 7)
         if automatic is not None:
             values["AutomaticManagedPagefile"] = (automatic, 4)
 
@@ -268,11 +262,10 @@ class TestPageFile:
     ):
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, ["?:\\pagefile.sys"])
-        # 32 GiB RAM: max 96 GiB, but a 1 TB volume caps it at total / 8 = 128 GiB; 4 GiB now.
+        # 32 GiB of RAM gives a 96 GiB maximum, under the volume's total / 8; 4 GiB is used.
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         state = llama_cpp_module._windows_pagefile_state()
         assert state == _WindowsPagefile("system", 92 * _MIB)
-        # A small volume: total / 8 = 32 GiB caps it.
         self._disk(monkeypatch, 4 * _MIB, 256 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state().growth_mib == 28 * _MIB
         # Free disk space caps it, keeping 1 GB free.
@@ -284,6 +277,127 @@ class TestPageFile:
         self._registry(monkeypatch, ["C:\\pagefile.sys 4096 4096"])
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("custom", 0)
+
+    @pytest.mark.parametrize(
+        "drives, paging_files, growth, held",
+        [
+            ({"C:": (4, 400, 100)}, ["?:\\pagefile.sys"], 46, 0),
+            ({"C:": (4, 2000, 150)}, ["?:\\pagefile.sys"], 92, 0),
+            # #28524: 27 GB free of 400, growth to 1 GB of free space is 26 GB, 7 GB of it leave 20 GB.
+            ({"C:": (2, 400, 27)}, ["?:\\pagefile.sys"], 26, 19),
+            ({"C:": (2, 80, 14)}, ["?:\\pagefile.sys"], 8, 4),
+            ({"C:": (4, 400, 8)}, ["?:\\pagefile.sys"], 7, 7),
+            ({"C:": (0, 400, 3), "D:": (4, 1000, 300)}, ["D:\\pagefile.sys 0 0"], 92, 0),
+            ({"C:": (0, 400, 300), "D:": (4, 1000, 25)}, ["D:\\pagefile.sys 0 0"], 24, 19),
+            (
+                {"C:": (2, 400, 27), "D:": (0, 1000, 300)},
+                ["C:\\pagefile.sys 0 0", "D:\\pagefile.sys 0 0"],
+                26 + 96,
+                19,
+            ),
+            (
+                {"C:": (2, 400, 27), "D:": (0, 1000, 22)},
+                ["C:\\pagefile.sys 0 0", "D:\\pagefile.sys 1024 16384"],
+                26 + 16,
+                19 + 14,
+            ),
+            ({"C:": (8, 400, 3)}, ["C:\\pagefile.sys 8192 8192"], 0, 0),
+        ],
+    )
+    def test_growth_that_would_fill_the_drive_is_held_back(
+        self, monkeypatch, drives, paging_files, growth, held
+    ):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("SystemDrive", "C:")
+        self._registry(monkeypatch, paging_files)
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 32 * _MIB)
+        monkeypatch.setattr(
+            llama_cpp_module,
+            "_windows_pagefile_disk",
+            lambda path, drive: tuple(v * _MIB for v in drives[drive]),
+        )
+        state = llama_cpp_module._windows_pagefile_state()
+        assert (state.growth_mib, state.held_back_mib) == (growth * _MIB, held * _MIB)
+        assert not state.partly_unread
+
+    @pytest.mark.parametrize(
+        "drive, held, below",
+        [
+            ((4, 2000, 150), 0, 0),
+            ((2, 400, 27), 9, 0),
+            ((2, 80, 14), 0, 0),
+            ((2, 80, 4), 3, 1),
+            ((4, 400, 8), 7, 2),
+        ],
+    )
+    def test_locked_weights_may_use_half_of_the_free_space(self, monkeypatch, drive, held, below):
+        monkeypatch.setattr(sys, "platform", "win32")
+        self._registry(monkeypatch, ["?:\\pagefile.sys"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 32 * _MIB)
+        monkeypatch.setattr(
+            llama_cpp_module, "_windows_pagefile_disk", lambda *a: tuple(v * _MIB for v in drive)
+        )
+        state = llama_cpp_module._windows_pagefile_state()
+        assert (state.lock_held_back_mib, state.lock_below_mib) == (held * _MIB, below * _MIB)
+
+    def test_a_page_file_on_a_missing_drive_is_partly_unread(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        self._registry(monkeypatch, ["D:\\pagefile.sys 0 0"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_disk", lambda *a: None)
+        assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("system", 0, True)
+        self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB, ram_mib = 0)
+        assert llama_cpp_module._windows_pagefile_state().partly_unread
+
+    @pytest.mark.parametrize(
+        "paging_files, in_use, found, growth",
+        [
+            (["?:\\pagefile.sys"], ["\\??\\D:\\pagefile.sys"], "D", 44),
+            (["?:\\pagefile.sys"], ["\\??\\C:\\pagefile.sys"], "C", 44),
+            (["?:\\pagefile.sys"], "\\??\\D:\\pagefile.sys", "D", 44),
+            (["?:\\pagefile.sys"], None, "C", 44),
+            (["?:\\pagefile.sys"], [], "C", 44),
+            (
+                ["?:\\pagefile.sys"],
+                ["\\??\\C:\\pagefile.sys", "\\??\\D:\\pagefile.sys", "\\??\\C:\\swapfile.sys"],
+                "CD",
+                88,
+            ),
+            # A file with its own drive is not counted twice.
+            (
+                ["C:\\pagefile.sys 4096 4096", "?:\\pagefile.sys"],
+                ["\\??\\C:\\pagefile.sys", "\\??\\D:\\pagefile.sys"],
+                "CD",
+                44,
+            ),
+        ],
+    )
+    def test_the_drive_that_windows_chose(self, monkeypatch, paging_files, in_use, found, growth):
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("SystemDrive", "C:")
+        self._registry(monkeypatch, paging_files, in_use = in_use)
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(
+            llama_cpp_module,
+            "_windows_pagefile_disk",
+            lambda path, drive: (4 * _MIB, 400 * _MIB, 200 * _MIB) if drive[0] in found else None,
+        )
+        state = llama_cpp_module._windows_pagefile_state()
+        assert state == _WindowsPagefile("system", growth * _MIB)
+
+    def test_an_unread_page_file_is_logged_once(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        said = []
+        monkeypatch.setattr(llama_cpp_module, "_PAGEFILE_UNREAD_SAID", set())
+        monkeypatch.setattr(
+            llama_cpp_module.logger, "warning", lambda text, *args: said.append(text % args)
+        )
+        self._registry(monkeypatch, ["?:\\pagefile.sys"], in_use = ["\\??\\E:\\pagefile.sys"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_disk", lambda *a: None)
+        for _ in range(3):
+            assert llama_cpp_module._windows_pagefile_state().partly_unread
+        assert len(said) == 1 and "E:\\pagefile.sys" in said[0]
 
     def test_no_page_file(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
@@ -324,19 +438,26 @@ class TestAdviceOnce:
         )
         return backend
 
-    def test_warned_load_gets_only_the_measured_numbers(self, monkeypatch):
-        backend = self._loaded(monkeypatch, (14_950, 600), warning = self._PRE)
-        backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
-        text = backend._last_load_warning
-        assert text.startswith(self._PRE)
-        assert "Measured after the load" in text and "14.6 GiB" in text and "0.6 GiB" in text
-        assert "page file" not in text.replace(self._PRE, "")
-
-    def test_unwarned_load_gets_the_full_advice(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("cmd", "gib"), [(["--cache-ram", "2048"], 6), (["--cache-ram", "0"], 4), (["-m", "x"], 12)]
+    )
+    def test_a_load_that_works_names_only_what_is_left(self, monkeypatch, cmd, gib):
+        logged = []
+        monkeypatch.setattr(
+            llama_cpp_module.logger, "warning", lambda text, *a: logged.append(text)
+        )
         backend = self._loaded(monkeypatch, (14_950, 600))
+        backend._settle_gpu_commit_notices(None, 1234, "llama-server.exe", cmd)
+        assert f"raise it by at least {gib} GiB" in logged[0]
+        assert backend._last_load_warning == (
+            "Windows has only 0.6 GB of memory left to promise (RAM plus page file), so other programs "
+            "may fail to start."
+        )
+
+    def test_the_line_joins_an_earlier_notice(self, monkeypatch):
+        backend = self._loaded(monkeypatch, (14_950, 600), warning = "Another load notice.")
         backend._settle_gpu_commit_notices(None, 1234, "llama-server.exe")
-        assert "raise it by at least 15 GiB" in backend._last_load_warning
-        assert backend._last_load_warning.count("Virtual memory") == 1
+        assert backend._last_load_warning.startswith("Another load notice. Windows has only 0.6 GB")
 
     def test_measurement_with_room_withdraws_the_estimate(self, monkeypatch):
         other = "Another load notice."
@@ -355,12 +476,6 @@ class TestAdviceOnce:
         backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
         assert backend._last_load_warning == self._PRE
 
-    def test_a_cleared_prelaunch_warning_does_not_mute_the_advice(self, monkeypatch):
-        # A respawn cleared the notices: the measured notice gives the advice again.
-        backend = self._loaded(monkeypatch, (14_950, 600))
-        backend._settle_gpu_commit_notices(self._PRE, 1234, "llama-server.exe")
-        assert "raise it by at least 15 GiB" in backend._last_load_warning
-
 
 def test_load_model_warns_before_the_spawn_and_settles_after_the_load():
     src = inspect.getsource(LlamaCppBackend.load_model)
@@ -373,7 +488,7 @@ def test_load_model_warns_before_the_spawn_and_settles_after_the_load():
     assert "self._withdraw_load_warning_note(_gpu_commit_prelaunch)" in src
 
 
-def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monkeypatch):
+def test_load_model_logs_the_prelaunch_estimate_and_settles_it(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent))
     from test_llama_cpp_placement import _backend as _placement_backend, _launch
 
@@ -387,12 +502,14 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
         env = None,
         **kwargs,
     ):
-        seen["cmd"] = list(cmd)
+        # The first plan starts; a later one is only compared.
+        seen.setdefault("cmd", list(cmd))
         seen["binary"] = kwargs.get("binary")
         return warning
 
-    def settle(prelaunch_note, pid, binary):
+    def settle(prelaunch_note, pid, binary, cmd):
         seen["settled"] = (prelaunch_note, pid, binary)
+        seen["settled_cmd"] = list(cmd)
         seen["warning_at_settle"] = backend._last_load_warning
 
     backend._windows_gpu_commit_prelaunch_notice = prelaunch
@@ -400,14 +517,13 @@ def test_load_model_records_the_prelaunch_warning_and_settles_it(tmp_path, monke
 
     captured = _launch(backend, gguf)
 
-    # Priced on the argv that spawns, and the recorded notice reaches the post-load settle.
     assert seen["cmd"] == captured["cmd"]
     assert seen["binary"] == "/fake/llama-server"
     assert seen["settled"] == (warning, 2**31 - 1, "/fake/llama-server")
-    assert warning in (seen["warning_at_settle"] or "")
-    assert warning in (backend._last_load_warning or "")
-    # Readable while the load runs, for the load-progress poll.
-    assert backend.prelaunch_load_notice == warning
+    assert seen["settled_cmd"] == captured["cmd"]
+    assert warning not in (seen["warning_at_settle"] or "")
+    assert warning not in (backend._last_load_warning or "")
+    assert backend.prelaunch_load_notice is None
 
 
 def test_prelaunch_notice_is_dropped_on_withdraw_and_on_the_next_load():
@@ -453,9 +569,6 @@ def test_load_progress_carries_the_prelaunch_warning_while_loading(
 
 
 class TestDiscreteCommitCap:
-    """The report: a 16 GB card, a fixed page file and about 15.2 GiB of commit before the load. The
-    load took 14.6 GiB of GPU memory and left 0.6 GiB; the cap keeps 1 GiB of commit free instead."""
-
     def _cap(
         self,
         monkeypatch,
@@ -491,7 +604,6 @@ class TestDiscreteCommitCap:
     def test_room_or_page_file_growth_leaves_the_rows_alone(self, monkeypatch):
         assert self._cap(monkeypatch, [(0, 15_872, 16_303)], 17_000) == [(0, 15_872, 16_303)]
         assert LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB == {}
-        # A system managed page file that can still grow counts as room.
         rows = self._cap(monkeypatch, [(0, 15_872, 16_303)], int(15.2 * _MIB), growth = 20_000)
         assert rows == [(0, 15_872, 16_303)]
 
@@ -521,7 +633,7 @@ def test_every_nvidia_probe_path_applies_the_commit_cap():
 
 
 def test_shipped_threshold_and_cap_reserve_are_1_gib():
-    # The fixture above patches only the notice threshold; read the shipped values from the source.
+    # The fixture above patches the notice threshold: read the source.
     src = Path(llama_cpp_module.__file__).read_text(encoding = "utf-8")
     assert "\n_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024\n" in src
     assert llama_cpp_module._WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB == 1024

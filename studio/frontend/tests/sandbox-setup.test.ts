@@ -40,6 +40,10 @@ type CapabilityApi = {
     attempts?: number;
     delayMs?: number;
   }) => Promise<SandboxCapability | null>;
+  watchSandboxCheck: (
+    show: (checking: boolean) => void,
+    delayMs?: number,
+  ) => () => void;
 };
 
 const json = (body: unknown, status = 200) =>
@@ -100,6 +104,7 @@ test("the capability maps to camelCase and is cached between picker opens", asyn
     canRunSetup: true,
     setupBlocked: null,
     needsConsent: false,
+    windowsUpdate: null,
   });
   await api.loadSandboxCapability();
   assert.equal(calls.length, 1);
@@ -118,6 +123,34 @@ test("an older server (404) or a failed check leaves the capability unknown", as
     throw new Error("offline");
   });
   assert.equal(await api.loadSandboxCapability(), null);
+});
+
+test("a chat says that the sandbox is being checked only while a slow check runs", async () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  let answer: (response: Response) => void = () => {};
+  const { api } = loadCapabilityApi(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  const seen: boolean[] = [];
+  const show = (checking: boolean) => {
+    seen.push(checking);
+  };
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true]);
+  answer(json(LINUX_UNAVAILABLE));
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  api.watchSandboxCheck(show, 5);
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
+  api.forgetSandboxCapability();
+  api.watchSandboxCheck(show, 5)();
+  await wait(40);
+  assert.deepEqual(seen, [true, false]);
 });
 
 test("a setup the server did not name cannot be run, whatever the flag says", async () => {
@@ -359,6 +392,7 @@ const capability = (
   canRunSetup: true,
   setupBlocked: null,
   needsConsent: false,
+  windowsUpdate: null,
   ...overrides,
 });
 
@@ -715,7 +749,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
       // The capability read has answered.
       useState: (initial: unknown) => {
         const call = stateCalls++;
-        if (call === 4) return [stepsOpen, () => {}];
+        if (call === 3) return [stepsOpen, () => {}];
         return [initial === null ? capabilityNow : initial, () => {}];
       },
       useRef: (current: unknown) => ({ current }),
@@ -757,7 +791,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false
         }),
     },
     "@/i18n": { useT: () => (key: string) => key },
-    "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+    "@/hooks/use-copy-feedback": { useCopyFeedback: () => ({ copied: false }) },
     "./api/sandbox-capability": {
       forgetSandboxCapability() {},
       loadSandboxSetup: async () => setupJob({ state: "idle" as never }),
@@ -857,6 +891,29 @@ test("the High popup keeps the text short and folds the admin steps behind a tog
   for (const gone of ["sandboxSetup.windowsNote", "sandboxSetup.consentNote", "settings.sandbox.optInLabel", "settings.sandbox.disclosure"]) {
     assert.ok(!windows.texts.includes(gone), `popup still shows ${gone}`);
   }
+});
+
+test("the High popup says first that a Windows update brings the sandbox", () => {
+  const api = loadCapabilityApi(() => json({})).api;
+  const windowsUpdate = api.capabilityFromApi({
+    windows_build: "26200.9168",
+    builtin_container_build: "26200.9278",
+  }).windowsUpdate;
+  assert.deepEqual(windowsUpdate, { current: "26200.9168", required: "26200.9278" });
+  const windows = {
+    platform: "win32",
+    backend: "mxc-processcontainer",
+    setupAction: "windows-setup" as const,
+    needsConsent: true,
+    windowsUpdate,
+  };
+  const key = "settings.sandbox.builtinNeedsUpdate";
+  const { texts } = sandboxPopup(capability(windows)).render();
+  assert.ok(texts.includes(key));
+  assert.ok(texts.indexOf(key) < texts.indexOf("sandboxSetup.limitsNote"));
+  const ready = capability({ ...windows, pythonOsIsolated: true, terminalOsIsolated: true });
+  assert.ok(!sandboxPopup(ready).render().texts.includes(key));
+  assert.ok(!sandboxPopup(capability()).render().texts.includes(key));
 });
 
 test("with nothing to install, the High popup says why instead of showing nothing", () => {

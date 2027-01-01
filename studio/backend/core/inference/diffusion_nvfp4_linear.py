@@ -339,8 +339,7 @@ def _prewarm_shapes(modules, shapes, *, logger, tuned_box) -> None:
 
 
 def _prewarm_key(m: int, k: int, n: int) -> tuple:
-    """Legacy: the exact shape, which also stands in for the forward's claim. Bucketed: the forward
-    claims (or the plan tunes) its own bucket, so this only skips repeating the same warm-up."""
+    """The legacy key also stands in for the forward's claim."""
     from .diffusion_nvfp4_tactics import bucketed_enabled
 
     if bucketed_enabled():

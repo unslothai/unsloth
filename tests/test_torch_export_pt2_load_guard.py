@@ -43,7 +43,6 @@ def _payload(obj):
 
 
 def _load_from(module_name):
-    """torch.load(weights_only=False) issued from inside `module_name`."""
     namespace = dict(vars(importlib.import_module(module_name)))
     namespace.update(torch = torch, io = io)
     code = (lambda raw: torch.load(io.BytesIO(raw), weights_only = False)).__code__

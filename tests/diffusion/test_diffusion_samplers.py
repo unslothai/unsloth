@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""FastLanguageModel routes text-diffusion models to the diffusion PEFT / mode helpers, and generate_text decodes
-with each family's sampler."""
-
 import importlib.util
 import os
 import subprocess
@@ -13,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-# The LLaDA sampler is re-implemented; check it against the official one when its generate.py is available.
+# The LLaDA sampler is re-implemented, so check it against the official generate.py.
 _LLADA_GENERATE = os.environ.get("UNSLOTH_LLADA_GENERATE_PY")
 _TINY = os.environ.get("UNSLOTH_DIFFUSION_TINY_DIR")
 
@@ -21,8 +18,6 @@ VOCAB, MASK_ID, EOS_ID = 61, 60, 2
 
 
 class _TinyMaskPredictor(torch.nn.Module):
-    """Bidirectional toy predictor: every logit depends on the whole row."""
-
     def __init__(self):
         super().__init__()
         torch.manual_seed(0)
@@ -59,8 +54,7 @@ def _load_official_generate():
 @pytest.mark.skipif(
     not _LLADA_GENERATE, reason = "set UNSLOTH_LLADA_GENERATE_PY to LLaDA's generate.py"
 )
-# Greedy only: the Gumbel noise is drawn for the active block, not the [B, L, V] canvas, so sampled runs share
-# the reference's distribution but not its RNG stream (see test_llada_sampling_is_seeded_and_resolves_every_mask).
+# Greedy only: Gumbel noise covers just the active block, so sampled runs use another RNG stream.
 @pytest.mark.parametrize("temperature", [0.0])
 @pytest.mark.parametrize("remasking", ["low_confidence", "random"])
 def test_llada_sampler_matches_official(temperature, remasking):
@@ -159,7 +153,7 @@ def test_llada_sampler_stops_after_eos_block():
         mask_id = MASK_ID,
         eos_ids = [eos],
     )
-    # The first block already holds the "EOS", so only its 8 steps ran and its tokens are unchanged.
+    # The first block already holds the EOS, so only its 8 steps run.
     assert model.calls - calls == 8
     assert torch.equal(early, full[:, :8])
 
@@ -320,7 +314,6 @@ def test_generate_text_cuts_at_eos_and_budget(monkeypatch):
         and seen["alg"] == "x"
         and seen["steps"] == 4
     )
-    # max_new_tokens caps what is decoded even when a sampler returns more.
     assert diffusion_samplers.generate_text(model, _Tok(), prompt = "hi", max_new_tokens = 2) == "11"
 
     # Dream: eos_token_id is <|endoftext|> only, while its chat template closes a turn with <|im_end|>.

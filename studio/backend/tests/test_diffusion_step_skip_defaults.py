@@ -15,6 +15,7 @@ from core.inference import diffusion_cache as dcache
 from core.inference import diffusion_step_skip as ss
 from core.inference.diffusion_families import default_generation_params
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import _load_into, fake_runtime  # noqa: F401 - fixture
 
 
@@ -256,7 +257,7 @@ def test_auto_load_installs_static_for_a_listed_model(
     monkeypatch.setattr(
         dmod, "apply_step_cache", lambda pipe, mode = None, **k: fb.append(mode) or None
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     status = _load_into(backend, tmp_path, speed_mode = speed, transformer_cache = None)
     entry = status["resolved"]["transformer_cache"]
@@ -282,7 +283,7 @@ def test_explicit_requests_ignore_the_table(fake_runtime, tmp_path, monkeypatch)
         "install_static_step_skip",
         lambda *a, **k: pytest.fail("explicit off installed static"),
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     status = _load_into(backend, tmp_path, speed_mode = "default", transformer_cache = "off")
     assert status["transformer_cache"] is None
@@ -300,7 +301,7 @@ def test_auto_static_declined_falls_back_to_the_previous_auto(fake_runtime, tmp_
     monkeypatch.setattr(
         dmod, "apply_step_cache", lambda pipe, mode = None, **k: modes.append(mode) or None
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = dmod.DiffusionBackend()
     _load_into(backend, tmp_path, speed_mode = "max", transformer_cache = None)
     assert modes == [dcache.TC_FBCACHE]
@@ -315,7 +316,7 @@ def test_auto_skip_runs_on_txt2img_only_explicit_everywhere(
 
     from .test_diffusion_backend import _loaded_backend, _tiny_png_b64
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = _loaded_backend(tmp_path)
     pipe = backend._state.pipe
     pipe.transformer = types.SimpleNamespace(forward = lambda *a, **k: None, __dict__ = {})
@@ -360,7 +361,7 @@ def test_deferred_default_tier_never_auto_skips(fake_runtime, tmp_path, monkeypa
         lambda pipe, settings = None, logger = None: installs.append(settings) or dcache.TC_STATIC,
     )
     monkeypatch.setattr(dmod, "reset_static_step_skip", lambda *a, **k: True)
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     status = _load_into(
         backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image"
@@ -474,7 +475,7 @@ def test_a_failed_deferred_profile_takes_the_auto_skip_back_off(
     )
     removed = []
     monkeypatch.setattr(dmod, "uninstall_static_step_skip", lambda pipe: removed.append(pipe))
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    write_whole(tmp_path / "model.safetensors")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, gguf_filename = "model.safetensors", family_override = "qwen-image")
     for p in ("one", "two", "three"):

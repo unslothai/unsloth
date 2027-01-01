@@ -17,8 +17,11 @@ import { grpoValidationError } from "./grpo-config";
 import { preferenceValidationError } from "./preference-config";
 import {
   isGrpoSupported,
+  isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
+  loraSwitchesTrainNothing,
+  showsAudioLoraSwitch,
 } from "./training-methods";
 
 export type StartValidationResult =
@@ -52,7 +55,7 @@ function isTrainingConfigSupportedOnDevice(
   );
 }
 
-/** A Mac Clef (or Clef-head LLM) trainer reads its own audio rows; elsewhere, and for Laya, they train as text. */
+/** Only a Mac Clef or Clef-head LLM trainer reads audio rows; elsewhere they train as text. */
 function hasChatAudioRows(
   config: TrainingConfigState,
   deviceType?: string,
@@ -70,8 +73,7 @@ export function hasIncompatibleTrainingModalities(
 ): boolean {
   return (
     (!config.isVisionModel && config.isDatasetImage === true) ||
-    // Unknown means tokenizer_config.json was unreadable (gated, offline), not that audio is
-    // missing; let the run fail on the real download error.
+    // Unknown means tokenizer_config.json was unreadable, not that audio is missing.
     (!config.audioCapabilityUnknown &&
       !config.isAudioModel &&
       hasChatAudioRows(config, deviceType))
@@ -196,14 +198,11 @@ export function validateTrainingConfig(
     };
   }
   if (config.modelFormat === "gguf") {
-    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
     if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
       return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
     }
   } else if (isUntrainableModelFormat(config.modelFormat)) {
-    // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
-    // Decision and embedding runs build a fresh adapter, so they need a base.
-    // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.
+    // LoRA/CPT can continue a saved local adapter (not Hub ones yet); decision/embedding runs need a base.
     if (
       !isAdapterMethod(config.trainingMethod) ||
       !isLocalTrainingModelSelection({
@@ -255,8 +254,7 @@ export function validateTrainingConfig(
   if (config.trainingMethod === "grpo") {
     if (
       !isGrpoSupported(config.modelType, deviceType, config) ||
-      config.isDatasetImage === true ||
-      config.isDatasetAudio ||
+      !isTextDataset(config) ||
       config.datasetStreaming
     ) {
       return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
@@ -274,8 +272,7 @@ export function validateTrainingConfig(
   if (config.trainingMethod === "preference") {
     if (
       !isGrpoSupported(config.modelType, deviceType, config) ||
-      config.isDatasetImage === true ||
-      config.isDatasetAudio ||
+      !isTextDataset(config) ||
       config.datasetStreaming
     ) {
       return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
@@ -288,6 +285,18 @@ export function validateTrainingConfig(
     if (preferenceError) {
       return { ok: false, errorKey: preferenceError };
     }
+  }
+  if (
+    deviceType !== "mac" &&
+    config.modelFormat !== "adapter" &&
+    loraSwitchesTrainNothing(config)
+  ) {
+    return {
+      ok: false,
+      errorKey: showsAudioLoraSwitch(config, false)
+        ? "studio.training.validation.audioLoraTargetRequired"
+        : "studio.training.validation.imageLoraTargetRequired",
+    };
   }
   if (
     config.trainingMethod === "cpt" &&

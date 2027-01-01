@@ -14,7 +14,7 @@ const {
   bindDictation,
   dictationFor,
   leaveDictation,
-  recordingChats,
+  recordingMark,
   returnToDictation,
   setDictationComposer,
 } = await import("../src/features/chat/utils/composer-dictation.ts");
@@ -32,7 +32,7 @@ function fakeSession() {
     stop: async () => calls.push("stop"),
     onSpeech: (callback: Say) => speech.push(callback),
     onEnd: (callback: () => void) => ends.push(callback),
-  } as unknown as Parameters<typeof leaveDictation>[0];
+  } as unknown as Parameters<typeof bindDictation>[1];
   return {
     session,
     progress,
@@ -64,28 +64,45 @@ for (const [name, draftKey, mounted, shown, draft] of [
       draftKey: () => (mounted ? draftKey : composerDraftKey("chat-b")),
       append: (text) => added.push(text),
     });
-    const { session, say } = fakeSession();
-    leaveDictation(session, { composerId: "a", draftKey });
-    leaveDictation(session, { composerId: "a", draftKey });
+    const { session, say, end } = fakeSession();
+    bindDictation("a", session);
+    leaveDictation("a", draftKey);
+    leaveDictation("a", draftKey);
     say("after");
     assert.deepEqual(added, shown);
     assert.equal(latestDraft(draftKey), draft);
     unmount();
+    end();
   });
 }
+
+test("text spoken in a chat shown again reaches it beside a side chat", () => {
+  const added: string[] = [];
+  const unmount = [["b", own], ["side", composerDraftKey("side")]].map(([id, draftKey]) =>
+    setDictationComposer({ id, draftKey: () => draftKey, append: () => added.push(id) }),
+  );
+  const { session, say, end } = fakeSession();
+  bindDictation("a", session);
+  leaveDictation("a", own);
+  say("after");
+  assert.deepEqual(added, ["b"]);
+  for (const release of unmount) release();
+  end();
+});
 
 test("the sidebar marks a recording chat, and only that chat resumes it", () => {
   const { session, progress, calls, end } = fakeSession();
   bindDictation("m", session, "chat-m");
-  assert.deepEqual([...recordingChats()], [["chat-m", "recording"]]);
+  assert.equal(recordingMark("chat-m"), "recording");
+  assert.equal(recordingMark("other"), undefined);
   progress.setPhase("paused");
-  assert.deepEqual([...recordingChats()], [["chat-m", "paused"]]);
+  assert.equal(recordingMark("chat-m"), "paused");
   returnToDictation("other", false);
   assert.deepEqual(calls, []);
   returnToDictation("m", false);
   assert.deepEqual(calls, ["resume"]);
   end();
-  assert.equal(recordingChats().size, 0);
+  assert.equal(recordingMark("chat-m"), undefined);
   assert.equal(dictationFor("m"), undefined);
 });
 

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Main must be a fixed point of the full pre-commit hook, not just ruff format --check."""
 
 from __future__ import annotations
 
@@ -31,22 +30,17 @@ from run_ruff_format import (  # noqa: E402
     version_mismatch,
 )
 
-# Windows' CreateProcess lpCommandLine cap in characters; the binding constraint across OSes.
 _WINDOWS_COMMAND_LINE_LIMIT = 32767
 
-# Length budget, not file count: all tracked paths total ~10x the Windows cap (WinError 206); 8000
-# leaves 4x headroom; batching is safe as the hook formats each path independently.
+# Budget by length, not file count, for the Windows cap (WinError 206).
 _FORMAT_ARGV_BUDGET = 8000
 
 _HOOK_ID = "ruff-format-with-kwargs"
-# The spacing pass refuses to rewrite itself, so it is not kept at a fixed point.
 _SELF_SKIPPED = Path(enforce_kwargs_spacing.__file__).resolve()
-# `types: [python]` is what pre-commit filters on, and the repo tracks no .pyi.
 _TRACKED_GLOBS = ("*.py", "*.pyi")
 
 
 def hook_exclude_pattern(config_text: str, hook_id: str) -> str | None:
-    """Read the hook's exclude regex from .pre-commit-config.yaml, not a copy, so the two cannot drift."""
     lines = config_text.splitlines()
     inside = False
     for line in lines:
@@ -57,7 +51,7 @@ def hook_exclude_pattern(config_text: str, hook_id: str) -> str | None:
         if inside:
             if stripped.startswith("- id:") or stripped.startswith("- repo:"):
                 break
-            # The quoted form keeps its contents verbatim: a regex may contain a `#`.
+            # A quoted regex may contain a `#`.
             quoted = re.fullmatch(r"exclude:\s*(['\"])(.*)\1\s*(?:#.*)?", stripped)
             if quoted:
                 return quoted.group(2)
@@ -68,7 +62,6 @@ def hook_exclude_pattern(config_text: str, hook_id: str) -> str | None:
 
 
 def eligible_files(root: Path) -> list[str]:
-    """Every tracked Python file the hook would be handed, repo-relative."""
     out = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", *_TRACKED_GLOBS],
         capture_output = True,
@@ -89,7 +82,6 @@ def eligible_files(root: Path) -> list[str]:
 
 
 def _pinned_ruff_reason() -> str | None:
-    """Returns why ruff cannot be checked here, or None; output differs between ruff releases."""
     pinned = pinned_ruff_version(CONFIG.read_text(encoding = "utf-8")) if CONFIG.exists() else None
     installed = installed_ruff_version()
     if installed is None:
@@ -100,14 +92,13 @@ def _pinned_ruff_reason() -> str | None:
 
 
 def guard_verdict(ruff_reason: str | None, in_ci: bool) -> str:
-    """Skip without the pinned ruff locally, but fail in CI so a moved install step cannot go green."""
+    """Fail, not skip, in CI so a moved ruff install step cannot go green."""
     if ruff_reason is None:
         return "run"
     return "fail" if in_ci else "skip"
 
 
 def running_in_ci(environ: dict[str, str] | None = None) -> bool:
-    """GitHub Actions sets both; `CI` alone covers the other providers."""
     env = os.environ if environ is None else environ
     return bool(env.get("GITHUB_ACTIONS") or env.get("CI"))
 
@@ -117,15 +108,12 @@ _VERDICT = guard_verdict(_RUFF_REASON, running_in_ci())
 
 
 class TestTheExcludeComesFromTheConfig:
-    """The filter has to track the hook, not a copy of it made once."""
-
     def test_the_real_hook_still_names_an_exclude(self):
         pattern = hook_exclude_pattern(CONFIG.read_text(encoding = "utf-8"), _HOOK_ID)
         assert pattern, f"no exclude found for {_HOOK_ID}"
         re.compile(pattern)
 
     def test_it_reads_the_named_hook_and_not_a_neighbour(self):
-        # The ruff hook above ours carries its own exclude; the first one in the file is the wrong one.
         text = (
             "repos:\n"
             "  - repo: https://example.invalid/ruff\n"
@@ -155,7 +143,6 @@ class TestTheExcludeComesFromTheConfig:
         assert not [n for n in names if n.endswith("chat_templates.py")]
 
     def test_the_spacing_pass_is_not_asked_to_rewrite_itself(self):
-        # It declines by path identity, so a renamed copy would be rewritten.
         names = eligible_files(_ROOT)
         assert _SELF_SKIPPED.is_file()
         assert not [n for n in names if (_ROOT / n).resolve() == _SELF_SKIPPED]
@@ -163,8 +150,6 @@ class TestTheExcludeComesFromTheConfig:
 
 
 class TestTheGuardCannotGoGreenHavingCheckedNothing:
-    """A skip is a pass to everything that reads CI, so CI may not be allowed one."""
-
     def test_a_usable_ruff_runs_the_check(self):
         assert guard_verdict(None, in_ci = False) == "run"
         assert guard_verdict(None, in_ci = True) == "run"
@@ -173,7 +158,6 @@ class TestTheGuardCannotGoGreenHavingCheckedNothing:
         assert guard_verdict("ruff is not installed here", in_ci = False) == "skip"
 
     def test_the_same_gap_in_ci_is_a_failure(self):
-        # No ruff means the guard checked nothing; a mismatched ruff means the workflow drifted.
         assert guard_verdict("ruff is not installed here", in_ci = True) == "fail"
         assert guard_verdict("the repo is formatted with ruff 0.6.9", in_ci = True) == "fail"
 
@@ -181,12 +165,10 @@ class TestTheGuardCannotGoGreenHavingCheckedNothing:
         assert running_in_ci({"GITHUB_ACTIONS": "true"}) is True
         assert running_in_ci({"CI": "true"}) is True
         assert running_in_ci({}) is False
-        # Unset-but-present is how some runners spell "not CI".
         assert running_in_ci({"CI": ""}) is False
 
 
 def formatter_argvs(copies: list[str], head: list[str] | None = None) -> "list[list[str]]":
-    """Batches up to _FORMAT_ARGV_BUDGET; an over-long path runs alone, never dropped."""
     head = head or [sys.executable, str(_ROOT / "scripts" / "run_ruff_format.py")]
     base = _command_line_length(head)
     argvs: list[list[str]] = []
@@ -205,30 +187,15 @@ def formatter_argvs(copies: list[str], head: list[str] | None = None) -> "list[l
 
 
 def _command_line_length(argv: list[str]) -> int:
-    """Windows CreateProcess cap: each argument's length plus two quotes and a space, always counted."""
     return sum(len(arg) + 3 for arg in argv)
 
 
 @pytest.mark.skipif(_VERDICT == "skip", reason = _RUFF_REASON or "")
 def test_the_formatter_invocation_fits_in_a_windows_command_line():
-    """The guard below must be able to START on Windows, not only pass on Linux.
-
-    It used to pass every tracked file as one argv. That is ~2650 paths and, under a Windows
-    tmp_path, roughly 325,000 characters against CreateProcess's 32,767 -- 9.9x over, so the
-    call died with `[WinError 206] The filename or extension is too long` before ruff opened a
-    single file. It had never been caught because every job that schedules this file is
-    ubuntu-24.04, where execve's ARG_MAX is ~2 MB and the same argv fits with room to spare.
-
-    So the limit is asserted here rather than left to a Windows runner to discover: this runs
-    in the existing Linux job, needs no second platform, and goes red the moment someone
-    reverts the batching or raises _FORMAT_ARGV_BUDGET past what the cap allows. Computed from the
-    REAL file list and a realistic Windows tmp_path prefix, not from a remembered number, so
-    the file set growing is what moves it.
-    """
     names = eligible_files(_ROOT)
     assert len(names) > 1000, f"only {len(names)} files matched; the file list has gone vacuous"
 
-    # A hosted Windows runner's tmp_path: the smallest cap also has the longest prefix.
+    # A hosted Windows runner's tmp_path: the smallest cap has the longest prefix.
     prefix = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\pytest-of-runner\\pytest-999\\test_0"
     copies = [prefix + "\\" + name for name in names]
 
@@ -242,7 +209,6 @@ def test_the_formatter_invocation_fits_in_a_windows_command_line():
         f"this guard would die with WinError 206 on Windows before formatting anything. Lower "
         f"_FORMAT_ARGV_BUDGET (currently {_FORMAT_ARGV_BUDGET} over {len(names)} tracked files)."
     )
-    # Non-vacuous: if the unbatched call ever fits under the cap, batching can go.
     unbatched = _command_line_length([sys.executable, "run_ruff_format.py", *copies])
     assert unbatched > _WINDOWS_COMMAND_LINE_LIMIT, (
         f"the whole tracked set now builds a {unbatched}-character command line, under the "
@@ -251,7 +217,6 @@ def test_the_formatter_invocation_fits_in_a_windows_command_line():
     )
 
 
-# Each batch spawns ruff and the spacing pass, so stopping one must kill its whole tree.
 _HAS_PROC = os.path.isdir("/proc/self")
 
 _OWN_GROUP = (
@@ -262,7 +227,6 @@ _OWN_GROUP = (
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    """Kill `proc` and everything it started, then reap it."""
     if proc.poll() is None:
         if os.name == "nt":
             subprocess.run(
@@ -282,7 +246,6 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 @contextlib.contextmanager
 def _timeout_signal_held():
-    """Hold SIGALRM by swapping the handler for one that records it, then re-raise once the block ends."""
     if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -297,10 +260,9 @@ def _timeout_signal_held():
 
 
 def _run_side_by_side(argvs: list[list[str]], log_dir: Path) -> list[tuple[int, str]]:
-    """Runs on the calling thread, not a pool, so a pytest-timeout raise reaches the kill loop."""
+    """Uses the calling thread, not a pool, so a pytest-timeout raise reaches the kill loop."""
     log_dir.mkdir(parents = True, exist_ok = True)
     limit = max(1, min(len(argvs), os.cpu_count() or 1))
-    # The batches are already one per CPU; a worker pool inside each would multiply that.
     env = {**os.environ, JOBS_ENV: "1"}
     results: list[tuple[int, str] | None] = [None] * len(argvs)
     running: dict[int, tuple[subprocess.Popen, Path]] = {}
@@ -310,7 +272,7 @@ def _run_side_by_side(argvs: list[list[str]], log_dir: Path) -> list[tuple[int, 
             while queued and len(running) < limit:
                 index, argv = queued.pop(0)
                 log = log_dir / f"{index}.log"
-                # SIGALRM held across the launch so a timeout cannot land before the process is recorded.
+                # SIGALRM is held so a timeout cannot land before the process is recorded.
                 with _timeout_signal_held(), open(log, "wb") as sink:
                     running[index] = (
                         subprocess.Popen(
@@ -335,19 +297,18 @@ def _run_side_by_side(argvs: list[list[str]], log_dir: Path) -> list[tuple[int, 
 
 @pytest.mark.skipif(_VERDICT == "skip", reason = _RUFF_REASON or "")
 def test_every_tracked_python_file_is_already_formatted(tmp_path):
-    """Run the hook over copies of the whole tracked set and expect no rewrite."""
     if _VERDICT == "fail":
         pytest.fail(
             f"this guard cannot run in CI: {_RUFF_REASON}.\n"
             "  The runner installs the pinned ruff in its own step (see the "
             "'Install the pinned ruff-unsloth (formatter fixed-point guard)' step in "
-            ".github/workflows/studio-backend-ci.yml).\n"
+            ".github/workflows/studio-cross-tests-ci.yml).\n"
             "  Skipping here would report a green formatting guard that checked no files."
         )
     names = eligible_files(_ROOT)
     assert len(names) > 1000, f"only {len(names)} files matched; the file list has gone vacuous"
 
-    # ruff reads line-length from the root pyproject.toml, found by walking up from each file.
+    # ruff finds line-length by walking up to pyproject.toml.
     shutil.copy2(_ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
 
     originals: dict[str, bytes] = {}
@@ -360,7 +321,6 @@ def test_every_tracked_python_file_is_already_formatted(tmp_path):
         target.write_bytes(originals[name])
         copies.append(str(target))
 
-    # Batched to stay under the Windows cap, and run side by side to fit pytest-timeout's 330 s.
     for code, output in _run_side_by_side(formatter_argvs(copies), tmp_path / "formatter-logs"):
         assert code == 0, f"the formatter itself failed:\n{output}"
 
@@ -375,7 +335,6 @@ def test_every_tracked_python_file_is_already_formatted(tmp_path):
 
 
 def test_a_timeout_in_the_polling_loop_kills_the_running_formatters(tmp_path, monkeypatch):
-    """pytest-timeout raises in the polling thread, so no formatter may be left running."""
     started = []
     real_popen = subprocess.Popen
 
@@ -388,7 +347,7 @@ def test_a_timeout_in_the_polling_loop_kills_the_running_formatters(tmp_path, mo
     wrapper = (
         "import subprocess, sys, time\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-        # Published whole: a reader never sees the file created but not yet written.
+        # Publish atomically so a reader never sees an empty pid file.
         f"open({str(pid_file)!r} + '.tmp', 'w').write(str(child.pid))\n"
         f"import os; os.replace({str(pid_file)!r} + '.tmp', {str(pid_file)!r})\n"
         "child.wait()\n"
@@ -408,8 +367,6 @@ def test_a_timeout_in_the_polling_loop_kills_the_running_formatters(tmp_path, mo
     assert all(proc.poll() is not None for proc in started), "a formatter outlived the timeout"
     grandchild = _read_pid(pid_file)
     assert grandchild is not None, "the batch never started its child"
-    # A grandchild in uninterruptible I/O dies only once scheduled, so wait as long as the launch
-    # may take. The verdict is the last probe taken.
     deadline = real_monotonic() + 30
     alive = _alive(grandchild)
     while alive and real_monotonic() < deadline:
@@ -420,7 +377,6 @@ def test_a_timeout_in_the_polling_loop_kills_the_running_formatters(tmp_path, mo
 
 @pytest.mark.skipif(not _HAS_PROC, reason = "reads Linux /proc")
 def test_a_pid_reaped_between_the_two_probes_is_not_alive(monkeypatch):
-    """Reaped pids must not read as alive; zombies still pass the signal probe (issue 12097)."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     assert not Path(f"/proc/{child.pid}").exists(), "the child was not reaped"
@@ -430,7 +386,7 @@ def test_a_pid_reaped_between_the_two_probes_is_not_alive(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX signal probe")
 def test_without_proc_a_pid_the_signal_probe_finds_is_alive(monkeypatch):
-    """Without /proc (macOS) a missing entry proves nothing; a missed group kill would pass."""
+    """Without /proc (macOS) a missing entry proves nothing."""
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     monkeypatch.setattr(sys.modules[__name__], "_HAS_PROC", False)
@@ -457,7 +413,7 @@ def _alive(pid: int) -> bool:
         return False
     if not _HAS_PROC:
         return True
-    # A killed orphan is a zombie until reaped; a pid with no /proc entry left is gone.
+    # A killed orphan stays a zombie until reaped.
     try:
         with open(f"/proc/{pid}/stat", encoding = "utf-8") as stat:
             return stat.read().split(") ", 1)[1][0] != "Z"
@@ -476,13 +432,12 @@ def test_side_by_side_results_come_back_in_order(tmp_path):
 
 @pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason = "pytest-timeout raises no signal here")
 def test_a_timeout_during_launch_still_kills_the_new_formatter(tmp_path, monkeypatch):
-    """A timeout between Popen and recording must still leave the finally something to kill."""
     started = []
     real_popen = subprocess.Popen
 
     def popen(*args, **kwargs):
         started.append(real_popen(*args, **kwargs))
-        signal.raise_signal(signal.SIGALRM)  # arrives the moment Popen has returned
+        signal.raise_signal(signal.SIGALRM)
         return started[-1]
 
     def timeout(_signum, _frame):

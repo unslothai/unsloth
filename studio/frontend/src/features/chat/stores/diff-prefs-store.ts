@@ -9,6 +9,7 @@ type DiffPrefs = {
   wrap: boolean;
   hideWhitespace: boolean;
   fileList: boolean;
+  everyBranch: boolean;
 };
 
 export const useDiffPrefsStore = create<DiffPrefs>()(
@@ -18,6 +19,7 @@ export const useDiffPrefsStore = create<DiffPrefs>()(
       wrap: true,
       hideWhitespace: false,
       fileList: false,
+      everyBranch: false,
     }),
     { name: "unsloth_diff_view", version: 1 },
   ),

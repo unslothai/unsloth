@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5: a parked companion's kept host copy is freed after its restore on a short ROCm host."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -39,7 +37,6 @@ def _pipe(streamed_bytes: int, resident_bytes: int = 0):
 
 @pytest.fixture
 def host(monkeypatch):
-    """A host of ``state['total']`` MiB with room for the park, ROCm on."""
     state = {"total": 15 << 10, "rocm": True}
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 << 10)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: state["total"])

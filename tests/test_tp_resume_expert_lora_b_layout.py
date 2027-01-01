@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A tensor / pipeline parallel Trainer checkpoint holds each rank's fused expert lora_B as trained. Both
-UNSLOTH_MOE_LORA_B_LAYOUT settings give it the same shape, so a resume under the other one must be refused."""
-
 import os
 import sys
 import types
@@ -65,8 +62,7 @@ def test_resume_under_another_expert_lora_b_layout_is_refused(
 
 
 def test_same_layout_resume_ignores_the_measured_per_wrapper_layout(monkeypatch, tmp_path):
-    # zoo measures on the first forward whether a wrapper's experts read the grouped stash; one that does not
-    # (an unpatched stacked-expert family) reports rank_major after training but grouped_by_expert before.
+    # zoo measures each wrapper's lora_B layout on the first forward, so it can differ before and after training.
     moe_utils = pytest.importorskip("unsloth_zoo.temporary_patches.moe_utils")
     record = getattr(moe_utils, "_record_moe_lora_forward_verdict", None)
     if record is None:

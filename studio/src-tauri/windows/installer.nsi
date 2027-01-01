@@ -229,6 +229,9 @@ Function PageReinstall
   ReadRegStr $R0 SHCTX "${UNINSTKEY}" ""
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
   ${IfThen} "$R0$R1" == "" ${|} Abort ${|}
+  ; UNSLOTH_PATCH_START: an app update installs in place, without this page.
+  ${IfThen} $UpdateMode = 1 ${|} Abort ${|}
+  ; UNSLOTH_PATCH_END
 
   ; Compare this installar version with the existing installation
   ; and modify the messages presented to the user accordingly
@@ -244,31 +247,19 @@ Function PageReinstall
   nsis_tauri_utils::SemverCompare "${VERSION}" $R0
   Pop $R0
 
-  ; UNSLOTH_PATCH_START: non-WiX newer/unknown upgrades install in place.
-  ; Do not invoke stale internal NSIS uninstallers during normal desktop
-  ; upgrades; continue to Section Install so Tauri handles the running app.
-  ${If} $WixMode <> 1
-    ${If} $UpdateMode = 1
-      Abort
-    ${ElseIf} $R0 = 1
-      Abort
-    ${ElseIf} $R0 <> 0
-      ${If} $R0 <> -1
-        StrCpy $R0 1
-        Abort
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  ; UNSLOTH_PATCH_END
-
   ; Reinstalling the same version
   ${If} $R0 = 0
     StrCpy $R1 "$(alreadyInstalledLong)"
     StrCpy $R2 "$(addOrReinstall)"
     StrCpy $R3 "$(uninstallApp)"
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
+  ; UNSLOTH_PATCH_START: only an old MSI shows this page on an upgrade. Any other upgrade
+  ; (or unknown version) reaches the Abort below and installs in place. Keep this one
+  ; condition: as a separate block it matched Bitdefender's Gen:Variant.Ser.121 (#25581).
   ; Upgrading
   ${ElseIf} $R0 = 1
+  ${AndIf} $WixMode = 1
+  ; UNSLOTH_PATCH_END
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
@@ -524,7 +515,10 @@ FunctionEnd
 {{#each languages}}
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
-!insertmacro MUI_RESERVEFILE_LANGDLL
+; Packs the unsigned LangDLL.dll, which only the language question calls.
+!if "${DISPLAYLANGUAGESELECTOR}" == "true"
+  !insertmacro MUI_RESERVEFILE_LANGDLL
+!endif
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
@@ -635,10 +629,12 @@ Section WebView2
     ;
     ; Skip if updating
     ${If} $UpdateMode <> 1
+      ; The setup runs from the installer's own folder, which NSIS deletes. A fixed name in $TEMP
+      ; stayed behind and could be swapped by another program before it started.
+      InitPluginsDir
       !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Pop $0
         ${If} $0 == "success"
           DetailPrint "$(webview2DownloadSuccess)"
@@ -646,23 +642,21 @@ Section WebView2
           DetailPrint "$(webview2DownloadError)"
           Abort "$(webview2AbortError)"
         ${EndIf}
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        File "/oname=$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
         DetailPrint "$(installingWebview2)"
-        StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        StrCpy $6 "$PLUGINSDIR\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
       !endif
 
@@ -671,7 +665,7 @@ Section WebView2
       install_webview2:
         DetailPrint "$(installingWebview2)"
         ; $6 holds the path to the webview2 installer
-        ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
         ${If} $1 = 0
           DetailPrint "$(webview2InstallSuccess)"
         ${Else}
@@ -780,6 +774,8 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  ; For winget uninstall: without it our window waits for a click while winget already reports success.
+  WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
@@ -845,7 +841,10 @@ Function un.onInit
     !insertmacro MULTIUSER_UNINIT
   !endif
 
-  !insertmacro MUI_UNGETLANGUAGE
+  ; Falls back to the language question, so it packs LangDLL.dll into the uninstaller.
+  !if "${DISPLAYLANGUAGESELECTOR}" == "true"
+    !insertmacro MUI_UNGETLANGUAGE
+  !endif
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}

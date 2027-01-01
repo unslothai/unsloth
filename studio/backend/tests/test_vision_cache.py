@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""is_vision_model() caches True, False, subprocess and exception-fallback results per model."""
-
 import struct
 import sys
 import types as _types
@@ -42,7 +40,7 @@ from utils.models.model_config import (
 
 @pytest.fixture(autouse = True)
 def _clear_vision_cache(tmp_path, monkeypatch):
-    """Run each test from an empty cwd: a relative model id that exists on disk counts as local."""
+    """Empty cwd: a relative model id that exists on disk counts as local."""
     monkeypatch.chdir(tmp_path)
     _vision_detection_cache.clear()
     yield
@@ -50,25 +48,20 @@ def _clear_vision_cache(tmp_path, monkeypatch):
 
 
 class TestVisionCacheHitMiss:
-    """Verify the cache prevents redundant detection calls."""
-
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = True)
     def test_second_call_uses_cache(self, mock_uncached):
-        """Two calls for the same model invoke the uncached fn once."""
         assert is_vision_model("org/my-vlm") is True
         assert is_vision_model("org/my-vlm") is True
         mock_uncached.assert_called_once_with("org/my-vlm", None, local_files_only = False)
 
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = False)
     def test_different_models_each_detected(self, mock_uncached):
-        """Different model names should each trigger detection."""
         is_vision_model("model-a")
         is_vision_model("model-b")
         assert mock_uncached.call_count == 2
 
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = True)
     def test_cache_returns_correct_value(self, mock_uncached):
-        """The cached value must match what _is_vision_model_uncached returned."""
         first = is_vision_model("org/vlm")
         second = is_vision_model("org/vlm")
         assert first is True
@@ -76,8 +69,6 @@ class TestVisionCacheHitMiss:
 
 
 class TestVisionCacheStoresFalse:
-    """Non-VLM results (False) must also be cached to avoid re-detection."""
-
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = False)
     def test_false_result_cached(self, mock_uncached):
         assert is_vision_model("org/text-only") is False
@@ -87,14 +78,10 @@ class TestVisionCacheStoresFalse:
 
 
 class TestVisionCacheSubprocessPath:
-    """transformers 5.x models go through _is_vision_model_subprocess, which the cache spawns at
-    most once per model per process."""
-
     @patch("utils.models.model_config._raw_config_has_vision_config", return_value = None)
     @patch("utils.models.model_config._is_vision_model_subprocess", return_value = True)
     @patch("utils.transformers_version.needs_transformers_5", return_value = True)
     def test_subprocess_called_once_with_cache(self, mock_needs_t5, mock_subprocess, mock_raw):
-        """An inconclusive raw config runs the 5.x subprocess once; the second call is cached."""
         assert is_vision_model("unsloth/Qwen3.5-2B") is True
         assert is_vision_model("unsloth/Qwen3.5-2B") is True
 
@@ -107,7 +94,6 @@ class TestVisionCacheSubprocessPath:
     def test_raw_config_primary_skips_subprocess(
         self, mock_needs_t5, mock_subprocess, mock_raw_config
     ):
-        # The raw config.json read is the primary path; a definitive answer there never reaches the subprocess.
         assert is_vision_model("unsloth/gemma-4-E4B-it") is True
         assert is_vision_model("unsloth/gemma-4-E4B-it") is True
 
@@ -118,16 +104,13 @@ class TestVisionCacheSubprocessPath:
 
 
 def _projector_declaring(path: Path, key: str) -> Path:
-    """A minimal GGUF carrying one ``clip.has_*_encoder`` bool, no tensors."""
     kv = struct.pack("<Q", len(key)) + key.encode() + struct.pack("<I", 7) + struct.pack("<?", True)
     path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 1) + kv)
     return path
 
 
 class TestLocalGgufVisionDetection:
-    """Every projector fixture is non-empty, since ``detect_mmproj_file`` skips a zero-byte one
-    as an interrupted download; those built by ``_projector_declaring`` also carry a header,
-    because the capability they assert is read from it."""
+    """Fixtures are non-empty: detect_mmproj_file skips zero-byte files as interrupted downloads."""
 
     @patch(
         "utils.models.model_config._is_vision_model_subprocess",
@@ -215,7 +198,6 @@ class TestLocalGgufVisionDetection:
         mock_subprocess.assert_not_called()
 
     def test_an_audio_only_projector_is_not_a_vision_model(self, tmp_path):
-        """ultravox, Voxtral and Qwen3-ASR take audio projectors only, so no image input."""
         model = tmp_path / "Voxtral-Mini-3B-2507-Q4_K_M.gguf"
         model.write_bytes(b"\0" * 32)
         _projector_declaring(tmp_path / "mmproj-F16.gguf", "clip.has_audio_encoder")
@@ -234,8 +216,7 @@ class TestLocalGgufVisionDetection:
         side_effect = AssertionError("GGUF must not use Transformers vision detection"),
     )
     def test_named_quant_in_a_subdir_reads_the_snapshot_projector(self, mock_subprocess, tmp_path):
-        """A repo whose quants all live under a per-quant subdir has no weight file at the
-        snapshot root, which is the only place the root-level detector looks (#8772)."""
+        """The root-level detector misses quants that live only in a per-quant subdir (#8772)."""
         variant_dir = tmp_path / "UD-Q4_K_XL"
         variant_dir.mkdir()
         (variant_dir / "Qwen3-VL-235B-UD-Q4_K_XL-00001-of-00002.gguf").write_bytes(b"\0" * 32)
@@ -266,8 +247,6 @@ class TestLocalGgufVisionDetection:
     def test_each_quant_answers_what_a_load_of_that_quant_would_see(
         self, tmp_path, variant, expected
     ):
-        """One quant keeps the projector beside it and the other does not, so a probe that
-        reads any quant of the directory answers one of them wrongly."""
         variant_dir = tmp_path / "Q4_K_M"
         variant_dir.mkdir()
         (variant_dir / "Qwen3-VL-8B-Instruct-Q4_K_M.gguf").write_bytes(b"\0" * 32)
@@ -284,8 +263,7 @@ class TestLocalGgufVisionDetection:
     def test_a_quant_that_is_not_on_disk_is_not_answered_by_another_one(
         self, mock_uncached, tmp_path
     ):
-        """A load of an absent quant resolves no GGUF at all, so neither may the probe: the
-        projector beside the quant that IS on disk says nothing about the one asked for."""
+        """An absent quant resolves no GGUF, so the projector beside another quant must not count."""
         (tmp_path / "Qwen3-VL-8B-Instruct-Q8_0.gguf").write_bytes(b"\0" * 32)
         (tmp_path / "mmproj-F16.gguf").write_bytes(b"\0" * 32)
 
@@ -297,17 +275,12 @@ class TestLocalGgufVisionDetection:
 
 
 class TestVisionCacheOnException:
-    """On exception, _is_vision_model_uncached distinguishes permanent
-    failures (cached as False) from transient ones (returned as None,
-    not cached, so the next call retries). Verify both contracts."""
-
     @patch(
         "utils.models.model_config.load_model_config",
         side_effect = ValueError("bad config"),
     )
     @patch("utils.transformers_version.needs_transformers_5", return_value = False)
     def test_permanent_exception_result_cached(self, mock_needs_t5, mock_load_config):
-        """Permanent failures (e.g. ValueError, GatedRepoError) cache False so later calls do not retry."""
         assert is_vision_model("broken/model") is False
         assert is_vision_model("broken/model") is False
         mock_load_config.assert_called_once()
@@ -318,22 +291,16 @@ class TestVisionCacheOnException:
     )
     @patch("utils.transformers_version.needs_transformers_5", return_value = False)
     def test_transient_exception_not_cached(self, mock_needs_t5, mock_load_config):
-        """A transient failure (OSError, timeouts) returns None from
-        _is_vision_model_uncached, surfaces as False, and is NOT cached
-        so the next call retries."""
         assert is_vision_model("broken/model") is False
         assert is_vision_model("broken/model") is False
         assert mock_load_config.call_count == 2
 
 
 class TestVisionCacheDirectPath:
-    """Non-5.x models detect via load_model_config; the cache must handle them the same way."""
-
     @patch("utils.models.model_config._raw_config_has_vision_config", return_value = None)
     @patch("utils.transformers_version.needs_transformers_5", return_value = False)
     @patch("utils.models.model_config.load_model_config")
     def test_direct_vlm_detection_cached(self, mock_load_config, mock_needs_t5, mock_raw):
-        """A standard VLM detected via architecture suffix should be cached."""
         cfg = MagicMock(spec = [])
         cfg.model_type = "gemma3"
         cfg.architectures = ["Gemma3ForConditionalGeneration"]
@@ -347,7 +314,6 @@ class TestVisionCacheDirectPath:
     @patch("utils.transformers_version.needs_transformers_5", return_value = False)
     @patch("utils.models.model_config.load_model_config")
     def test_direct_non_vlm_detection_cached(self, mock_load_config, mock_needs_t5, mock_raw):
-        """A standard text model (no VLM indicators) should cache False."""
         cfg = MagicMock(spec = [])
         cfg.model_type = "llama"
         cfg.architectures = ["LlamaForCausalLM"]
@@ -363,7 +329,6 @@ class TestVisionCacheDirectPath:
     def test_vision_config_attr_detected_and_cached(
         self, mock_load_config, mock_needs_t5, mock_raw
     ):
-        """Models with vision_config (LLaVA, Qwen2-VL, etc.) should be cached as True."""
         cfg = MagicMock(spec = [])
         cfg.model_type = "qwen2_vl"
         cfg.architectures = ["Qwen2VLForCausalLM"]
@@ -421,8 +386,6 @@ class TestVisionCacheDirectPath:
     @patch("utils.transformers_version.needs_transformers_5", return_value = False)
     @patch("utils.models.model_config.load_model_config")
     def test_audio_model_excluded_and_cached(self, mock_load_config, mock_needs_t5, mock_raw):
-        """Audio-only models (csm, whisper) with ForConditionalGeneration
-        should be excluded from VLM detection and cached as False."""
         cfg = MagicMock(spec = [])
         cfg.model_type = "whisper"
         cfg.architectures = ["WhisperForConditionalGeneration"]
@@ -434,26 +397,21 @@ class TestVisionCacheDirectPath:
 
 
 class TestVisionCacheTokenHandling:
-    """Cache is keyed on (model_name, hf_token), so each token runs its own gated-model check."""
-
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = True)
     def test_different_tokens_trigger_new_detection(self, mock_uncached):
-        """An unauthenticated False for a gated model must not block the later authenticated check."""
+        """An unauthenticated False for a gated model must not block the authenticated check."""
         assert is_vision_model("gated/model", hf_token = "token-a") is True
         assert is_vision_model("gated/model", hf_token = "token-b") is True
         assert mock_uncached.call_count == 2
 
     @patch("utils.models.model_config._is_vision_model_uncached", return_value = True)
     def test_same_token_uses_cache(self, mock_uncached):
-        """Repeated calls with identical model + token should hit cache."""
         assert is_vision_model("gated/model", hf_token = "token-a") is True
         assert is_vision_model("gated/model", hf_token = "token-a") is True
         mock_uncached.assert_called_once()
 
 
 class TestRevisionAwareVisionDetection:
-    """A pinned Hub commit must flow through every vision config read and cache key."""
-
     @patch(
         "utils.models.model_config._is_vision_model_uncached",
         side_effect = [False, True],
@@ -563,15 +521,14 @@ class TestRevisionAwareVisionDetection:
             )
             is False
         )
-        # The token rides in the child env only; its argv slot stays, empty.
+        # The token goes only in the child env; its argv slot stays, empty.
         assert run.call_args.args[0][-3:] == ["org/model", "", "commit-a"]
         assert run.call_args.kwargs["env"]["HF_TOKEN"] == "hf_x"
         assert 'kwargs["revision"] = revision' in run.call_args.args[0][2]
 
 
 class TestVisionCacheLocalOnly:
-    """local_files_only is in the cache key: an offline negative must not be reused by a
-    later online probe (else a VLM is routed through the text loader until restart)."""
+    """An offline negative must not be reused online, or a VLM loads as text."""
 
     def test_local_only_negative_does_not_poison_online(self, monkeypatch):
         import utils.models.model_config as mc
@@ -619,8 +576,6 @@ def _write_config(tmp_path, config):
 
 
 class TestRawConfigVlmDetection:
-    """Exercises the real _raw_config_has_vision_config, which the cache tests above mock out."""
-
     def test_truthy_vision_config(self, tmp_path):
         p = _write_config(tmp_path, {"vision_config": {"hidden_size": 1024}})
         assert _raw_config_has_vision_config(str(p)) is True
@@ -693,8 +648,6 @@ class TestSubprocessScript:
 
 
 class TestVlmAudioExclusion:
-    """The {csm, whisper} audio guard applies inside _is_vlm and the raw and subprocess fallbacks too."""
-
     def test_audio_only_set_canonical(self):
         assert {"csm", "whisper"} <= _AUDIO_ONLY_MODEL_TYPES
 
@@ -738,9 +691,6 @@ class TestVlmAudioExclusion:
 
 
 class TestAudioDetectionCacheTokenAware:
-    """The audio cache mirrors the vision cache: keyed by (model, token_fingerprint)
-    so an unauthenticated miss cannot poison a later authenticated lookup."""
-
     def test_audio_cache_is_token_aware(self, monkeypatch):
         import utils.models.model_config as mc
 
@@ -797,7 +747,6 @@ class TestAudioDetectionCacheTokenAware:
         mc._audio_detection_cache.clear()
 
     def test_transient_none_is_not_cached_but_definitive_none_is(self, monkeypatch):
-        """Transient probe errors (definitive=False) are retried; a definitive miss is cached."""
         mc = _shared_setup_1(monkeypatch)
 
         transient_calls = []
@@ -832,7 +781,6 @@ class TestAudioDetectionCacheTokenAware:
         mc._audio_detection_cache.clear()
 
     def test_local_only_negative_does_not_poison_online(self, monkeypatch):
-        """An offline negative must not poison a later online probe, or audio is sent to text."""
         mc = _shared_setup_1(monkeypatch)
         # Pin env-offline off so the key tracks the kwarg.
         monkeypatch.setattr(mc, "hf_env_offline", lambda: False)
@@ -857,8 +805,6 @@ class TestAudioDetectionCacheTokenAware:
         mc._audio_detection_cache.clear()
 
     def test_env_offline_negative_does_not_poison_online(self, monkeypatch):
-        """An env-offline probe (default local_files_only=False) must cache under the
-        effective-offline key, so clearing the env var later doesn't leak a stale negative."""
         mc = _shared_setup_1(monkeypatch)
 
         env_offline = {"v": True}
@@ -962,8 +908,6 @@ class TestRevisionAwareAudioReads:
 
 
 class TestEnvOfflineParsing:
-    """'on' and ' 1 ' count as offline: they gate the requests.get fallback and the cache keys."""
-
     def test_truthy_values_recognized(self, monkeypatch):
         import utils.models.model_config as mc
         for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -990,7 +934,6 @@ def _hub_cached_repo(
     files,
     sha = "abc123",
 ):
-    """A repo laid out the way the HF hub cache lays one out."""
     repo_dir = tmp_path / ("models--" + repo_id.replace("/", "--"))
     snapshot = repo_dir / "snapshots" / sha
     snapshot.mkdir(parents = True)
@@ -1008,7 +951,7 @@ def _probe_against_cache(
     remote_config = None,
     **kwargs,
 ):
-    """Runs the vision probe on a cached snapshot and logs Hub reads; listed=None means no document."""
+    """listed=None means no repo document."""
     import huggingface_hub
     import utils.hf_probe as hf_probe
     import utils.models.model_config as mc
@@ -1054,7 +997,6 @@ def _probe_against_cache(
 def test_the_current_snapshot_answers_without_fetching_the_file(
     tmp_path, monkeypatch, cached, expected
 ):
-    """The cached snapshot answers without fetching config.json; the repo document is still read."""
     repo_dir, _ = _hub_cached_repo(tmp_path, "acme/vlm", {"config.json": _json.dumps(cached)})
 
     answer, reads = _probe_against_cache(monkeypatch, repo_dir)
@@ -1066,14 +1008,12 @@ def test_the_current_snapshot_answers_without_fetching_the_file(
 @pytest.mark.parametrize(
     "case, files, kwargs",
     [
-        # A repo re-downloaded at a new commit keeps the old snapshot beside the new one.
         ("stale snapshot", {"config.json": '{"model_type": "llama"}'}, {"sha": "new"}),
         ("file not downloaded", {"modules.json": "[]"}, {}),
-        # Offline, or on any failed read, there is nothing to judge the snapshot against.
         ("no repo document", {"config.json": '{"model_type": "llama"}'}, {"listed": None}),
         # The cached snapshot is whichever was downloaded, not the revision asked for.
         ("pinned revision", {"config.json": '{"model_type": "llama"}'}, {"revision": "commit-a"}),
-        # Reading the cache authorizes nothing, so a caller who forced anonymity keeps it.
+        # Reading the cache authorizes nothing, so forced anonymity keeps it.
         ("anonymous", {"config.json": '{"model_type": "llama"}'}, {"hf_token": False}),
     ],
 )
@@ -1091,7 +1031,6 @@ def test_the_hub_still_answers_when_the_snapshot_may_not(
 
 
 def test_local_files_only_reads_no_repo_document(tmp_path, monkeypatch):
-    """The caller asked for no network; resolving the current commit would be one."""
     import utils.models.model_config as mc
 
     repo_dir, _ = _hub_cached_repo(
@@ -1127,7 +1066,6 @@ def test_local_files_only_reads_no_repo_document(tmp_path, monkeypatch):
 
 
 def test_nothing_cached_costs_no_repo_document(tmp_path, monkeypatch):
-    """The document is only worth a round trip when there is a snapshot to judge with it."""
     import utils.models.model_config as mc
 
     empty = tmp_path / "models--acme--vlm"
@@ -1152,7 +1090,6 @@ def test_nothing_cached_costs_no_repo_document(tmp_path, monkeypatch):
 
 
 def test_the_current_snapshot_is_the_one_the_repo_document_names(tmp_path, monkeypatch):
-    """The helper both probes rest on, exercised rather than stubbed."""
     import utils.models.model_config as mc
 
     repo_dir, snapshot = _hub_cached_repo(tmp_path, "acme/vlm", {"config.json": "{}"}, sha = "aaa")
@@ -1176,7 +1113,6 @@ def test_the_current_snapshot_is_the_one_the_repo_document_names(tmp_path, monke
 
 
 def test_a_repo_that_publishes_no_config_is_settled_by_the_document(tmp_path, monkeypatch):
-    """A document that omits config.json already settles it; probing the Hub for it wastes a round trip."""
     repo_dir, _ = _hub_cached_repo(tmp_path, "acme/vlm", {"model-Q4_K_M.gguf": "x"})
 
     result, reads = _probe_against_cache(monkeypatch, repo_dir, listed = ("model-Q4_K_M.gguf",))
@@ -1186,7 +1122,6 @@ def test_a_repo_that_publishes_no_config_is_settled_by_the_document(tmp_path, mo
 
 
 def test_a_config_the_repo_has_but_the_cache_lacks_still_asks(tmp_path, monkeypatch):
-    """Only a document omitting the file settles it; one listing an absent file means fetch it."""
     repo_dir, _ = _hub_cached_repo(tmp_path, "acme/vlm", {"model-Q4_K_M.gguf": "x"})
 
     result, reads = _probe_against_cache(

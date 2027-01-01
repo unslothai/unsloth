@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""compressed-tensors refusals must match transformers' wording on every host, not only MLX."""
-
 import asyncio
 import importlib.util
 from pathlib import Path
@@ -51,7 +49,7 @@ VLLM_HINT = " Or run it with vLLM: open this model's run settings and set Infere
 
 @pytest.fixture(autouse = True)
 def _host_without_vllm():
-    """The hint depends on the GPU; pin "no vLLM" so results do not depend on the machine."""
+    """The hint depends on the GPU, so pin "no vLLM" for machine-independent results."""
     with patch(
         "core.inference.engine_install.support_reason",
         return_value = "Requires an NVIDIA GPU with compute capability 8.0 or newer.",
@@ -143,7 +141,7 @@ def test_validate_refuses_the_same_way(message, native):
 
 
 def test_no_signature_carries_a_version_number():
-    """No signature may carry a version number, since the minimum version moved in transformers 5.10."""
+    """transformers 5.10 moved the minimum version, so signatures must not contain one."""
     inference_route = _load_route_module()
 
     for signature in inference_route._MISSING_COMPRESSED_TENSORS_SIGNATURES:
@@ -154,19 +152,16 @@ def test_no_signature_carries_a_version_number():
 
 @pytest.mark.parametrize("exception_type", [ImportError, RuntimeError, Exception])
 def test_the_exception_class_does_not_matter(exception_type):
-    """transformers raises ImportError today; the route must not depend on that."""
     assert _load_failure(CONFIG_IMPORT_ERROR, exception_type = exception_type).detail == EXPECTED
 
 
 def _raise_with_compressed_tensors_absent(call):
-    """Runs a call with compressed-tensors reported absent, so the real transformers message is reached."""
     with pytest.raises(ImportError) as exc:
         call()
     return str(exc.value)
 
 
 def test_the_message_the_installed_transformers_really_raises_is_recognised():
-    """The installed transformers' refusal wording must be recognised by the route matcher."""
     transformers = pytest.importorskip("transformers")
     inference_route = _load_route_module()
 
@@ -196,13 +191,12 @@ def test_the_message_the_installed_transformers_really_raises_is_recognised():
 
 @pytest.mark.parametrize("message", REFUSALS.values(), ids = list(REFUSALS))
 def test_the_message_survives_the_trip_out_of_the_inference_worker(message):
-    """format_error_message must pass the compressed-tensors refusal through unchanged."""
     from utils.utils import format_error_message
     assert format_error_message(ImportError(message), "unsloth/gemma-4-E2B-it-NVFP4") == message
 
 
 def _quantizer_refusal_messages():
-    """Collects all quantizers' missing-dependency messages from the installed transformers, unexecuted."""
+    """Messages are collected from the installed transformers without executing it."""
     import ast
     import re
     from pathlib import Path as _Path
@@ -227,7 +221,6 @@ def _quantizer_refusal_messages():
 
 
 def test_no_other_quantization_family_is_re_routed_into_this_refusal():
-    """No other quantization family may be re-routed into the compressed-tensors refusal."""
     pytest.importorskip("transformers")
     inference_route = _load_route_module()
 
@@ -244,7 +237,6 @@ def test_no_other_quantization_family_is_re_routed_into_this_refusal():
 
 
 def test_the_mlx_refusal_is_unchanged():
-    """The signature this route already recognised keeps its own wording."""
     with patch("core.inference.engine_install.support_reason", return_value = "no GPU"):
         error = _load_failure(
             "Unsloth: 'unsloth/gemma-4-E2B-it-NVFP4' has per-module MLX quantization "
@@ -280,7 +272,7 @@ def test_the_child_process_diagnostics_block_is_not_matched():
 
 
 def test_the_refusal_names_no_quantization_scheme():
-    """The refusal names no quantization scheme, since the same wording fires for every scheme."""
+    """The same transformers wording fires for every quantization scheme."""
     inference_route = _load_route_module()
     refusal = inference_route._COMPRESSED_TENSORS_INFERENCE_UNSUPPORTED_MESSAGE
 

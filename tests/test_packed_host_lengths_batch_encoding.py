@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The host packed-lengths carry must also work for a BatchEncoding, whose .to() moves the batch in place."""
-
 import pathlib
 
 import pytest

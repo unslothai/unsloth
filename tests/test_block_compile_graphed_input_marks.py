@@ -88,11 +88,10 @@ def test_clone_grad_view_keeps_dim_marks_and_gradients():
         y = M._clone_grad(x, clone = clone)
         assert y._is_view() and y is not x
         assert getattr(y, "_dynamo_weak_dynamic_indices", None) == {0, 1}
-        # Not every torch sets this flag.
         assert getattr(y, "_has_dynamo_dim_marking", None) == getattr(
             x, "_has_dynamo_dim_marking", None
         )
-        # A copy, not shared: marking the view must not mark the caller's tensor.
+        # A copy: marking the view must not mark the caller's tensor.
         assert y._dynamo_weak_dynamic_indices is not x._dynamo_weak_dynamic_indices
         (y * 3).sum().backward()
         assert torch.equal(x.grad, torch.full_like(x, 3.0))

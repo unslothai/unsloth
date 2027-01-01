@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared launch harness for the DSpark/DFlash sidecar reserve tests."""
-
 from __future__ import annotations
 
 import subprocess
@@ -40,7 +38,6 @@ UNSET = object()
 
 
 def last(cmd, name):
-    """Last-wins value of ``name``, in either the spaced or the ``=`` spelling."""
     value = None
     for i, tok in enumerate(cmd):
         if tok == name and i + 1 < len(cmd):
@@ -158,10 +155,7 @@ def spawns(
     late_exit = False,
     **intent,
 ):
-    """Every llama-server argv the load spawns. ``crash(i, cmd)`` is spawn i's exit code
-    (None = running), ``stdout`` its output, ``healthy`` its health answer. ``late_exit``
-    makes the first poll see the child running: it exits between the startup retry's check
-    and the outer --flash-attn off check."""
+    """crash(i, cmd) gives spawn i's exit code (None: running); late_exit: the child exits after the first poll."""
     cmds = _Spawns()
 
     def fake_popen(cmd, **kwargs):
@@ -206,9 +200,6 @@ def spawns(
 
 
 class _ReserveReport:
-    """Whether the user is told the sidecar is reserved: planning's verdict, then the
-    spawn's report off the argv it launched (the last outcome a retry logged)."""
-
     def __init__(self):
         self.planned = None
         self.spawned: list = []
@@ -251,9 +242,7 @@ def host_kv_delta(
     extras = (),
     **kw,
 ):
-    """MiB the -nkvo launch's largest margin is below the KV-on-card launch's.
-    ``listed`` is what --list-devices reports (None: no answer); ``apu`` the card whose
-    memory is the host's (None: none)."""
+    """listed is what --list-devices reports (None: no answer); apu is the card sharing host memory."""
     if listed is not UNSET:
         monkeypatch.setattr(
             LlamaCppBackend,
@@ -288,7 +277,6 @@ def metal_cmd(
     n_ctx = 0,
     **kw,
 ):
-    """Real Metal load with a DSpark sidecar; undoes ``monkeypatch`` so a test can load again."""
     sub = tmp_path / (sub or mode)
     sub.mkdir()
     path = sidecar(sub)
@@ -299,24 +287,25 @@ def metal_cmd(
         kwargs.setdefault("speculative_type", mode)
         real_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(GgufLoadIntent, "__init__", init)
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "probe_server_capabilities",
-        classmethod(lambda cls, binary = None: dict(CAPS)),
-    )
-    backend = LlamaCppBackend()
-    wired_gib = budget_gib if wired_gib is None else wired_gib
-    cmd = metal_guard._launch(
-        sub,
-        monkeypatch,
-        n_ctx = n_ctx,
-        backend = backend,
-        real_fit = True,
-        budget_bytes = int(budget_gib * GIB),
-        wired_bytes = int(wired_gib * GIB),
-        weights_bytes = 4 * GIB,
-        **kw,
-    )["cmd"]
-    monkeypatch.undo()
+    # Scoped, not monkeypatch.undo(): that also drops conftest's bare-metal stub, and CI Macs are virtual.
+    with monkeypatch.context() as patch:
+        patch.setattr(GgufLoadIntent, "__init__", init)
+        patch.setattr(
+            LlamaCppBackend,
+            "probe_server_capabilities",
+            classmethod(lambda cls, binary = None: dict(CAPS)),
+        )
+        backend = LlamaCppBackend()
+        wired_gib = budget_gib if wired_gib is None else wired_gib
+        cmd = metal_guard._launch(
+            sub,
+            patch,
+            n_ctx = n_ctx,
+            backend = backend,
+            real_fit = True,
+            budget_bytes = int(budget_gib * GIB),
+            wired_bytes = int(wired_gib * GIB),
+            weights_bytes = 4 * GIB,
+            **kw,
+        )["cmd"]
     return cmd, backend, path

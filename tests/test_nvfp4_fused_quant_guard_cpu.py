@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-# CPU only: the fused NVFP4 quantizer and dequantizer decline fake / traced / mode-dispatched calls before any raw
-# launch or shape guard, and the public quantizer hands the kernel only contiguous, non-negative-bit storage.
-# Fake CUDA tensors stand in for the GPU and the kernels are replaced by recorders.
 import os
 
 import pytest
@@ -51,7 +48,7 @@ def _fake_mode(shape_env = None):
 @pytest.mark.parametrize("pts", [False, True])
 def test_fake_mode_never_launches_the_quantizer(fq, pts):
     mode = _fake_mode()
-    # The declined quantizer runs torchao's ops on the fake CUDA tensor: a CUDA-built torch, no GPU.
+    # The fake CUDA ops need CUDA-built torch, but no GPU.
     require_fake_cuda_ops(mode)
     with mode:
         w = torch.empty((64, 128), dtype = torch.bfloat16, device = "cuda")
@@ -110,8 +107,7 @@ def test_dispatch_mode_on_real_tensors_declines(fq):
 
 @pytest.mark.parametrize("view", ["transpose", "slice", "neg"])
 def test_strided_and_negative_views_reach_the_kernel_as_plain_storage(fq, monkeypatch, view):
-    # The kernel indexes flat row-major storage and cannot see a negative bit: the public quantizer hands it a
-    # contiguous copy with the sign applied.
+    # The kernel reads flat row-major storage and cannot see a negative bit.
     base = torch.randn(64, 64)
     x = {"transpose": base.t(), "slice": base[:, :32], "neg": torch._neg_view(base)}[view]
     monkeypatch.setattr(fq.torch.cuda, "device", lambda d: __import__("contextlib").nullcontext())

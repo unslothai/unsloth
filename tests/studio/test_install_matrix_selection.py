@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Install matrices keep a pr flag per leg; select_install_matrix.py hands each job its legs."""
-
 from __future__ import annotations
 
 import json
@@ -44,7 +42,6 @@ _MATRIX_KEY = re.compile(r"matrix\.([\w-]+)")
 
 
 def _key(jid: str) -> str:
-    """The matrix-file key and select output for a job id: outputs cannot carry `-`."""
     return jid.replace("-", "_")
 
 
@@ -59,7 +56,6 @@ def _legs(matrix_file: str) -> dict:
 
 
 def _select(matrix_file: str, event: str) -> dict[str, str]:
-    """Run the selector the way the `select` job does and return its output lines."""
     out = subprocess.run(
         [sys.executable, str(SELECTOR), "--file", matrix_file, "--event", event],
         cwd = REPO,
@@ -109,7 +105,7 @@ def test_every_matrix_job_takes_its_legs_from_select_and_nothing_else_does(name)
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_every_leg_has_the_keys_its_job_reads(name):
-    """Keys read into a name, label or env must be on every leg; a truthiness-only key may be absent."""
+    """Keys read into a name, label or env must be on every leg; truthiness-only keys need not."""
     matrix_file, jobs = EXPECTED[name]
     doc = _doc(name)
     legs = _legs(matrix_file)
@@ -141,7 +137,7 @@ def test_the_pr_subset_and_the_full_set_are_the_sizes_the_headers_claim(name):
 
 
 def test_the_clean_machine_pr_subset_keeps_a_macos_leg():
-    """test_macos_slots_per_commit.py must keep counting the file as a macOS workflow."""
+    """test_macos_slots_per_commit.py must keep counting this as a macOS workflow."""
     legs = _legs(EXPECTED["clean-machine-install-ci.yml"][0])
     assert any(leg["pr"] and str(leg.get("os", "")).startswith("macos-") for leg in legs["macos"])
 
@@ -187,14 +183,12 @@ def test_the_selector_emits_the_legs_without_the_pr_flag(name, event):
 
 
 def test_the_wsl_leg_is_off_on_pull_requests():
-    """Not a matrix job, so it gates on the event itself; the header says why."""
     doc = _doc("clean-machine-install-ci.yml")
     assert doc["jobs"]["wsl"].get("if") == "github.event_name != 'pull_request'"
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
 def test_the_nightly_and_the_matrix_file_are_wired_into_the_trigger(name):
-    """The full set has to run somewhere, and a matrix edit has to run the workflow."""
     matrix_file, _ = EXPECTED[name]
     doc = _doc(name)
     on = doc.get(True) if True in doc else doc.get("on")
@@ -207,8 +201,7 @@ def test_the_nightly_and_the_matrix_file_are_wired_into_the_trigger(name):
             assert needed in paths, f"{name}: {trigger} paths do not list {needed}"
 
 
-# Interrupt legs need their marker in the installer they run; checked per job so a rename
-# in only one installer cannot pass on the other's text.
+# Checked per job so one installer's rename cannot pass on another's text.
 INSTALLER_SOURCES = {
     "interrupt": (
         "install.sh",
@@ -248,7 +241,7 @@ def _markers(matrix_file: str) -> list[tuple[str, str, str]]:
     ids = lambda v: str(v).replace(" ", "-"),
 )
 def test_every_interrupt_marker_is_text_the_installer_still_prints(job, label, marker):
-    """Markers are ERE for grep -qE; [TAURI:STEP] is added by the installer's logger, not callers."""
+    """Markers are grep -qE EREs; the installer's logger adds [TAURI:STEP], not callers."""
     sources = INSTALLER_SOURCES[job]
     text = _installer_text(job)
     phrase, tagged = _TAURI_TAG.subn("", marker)

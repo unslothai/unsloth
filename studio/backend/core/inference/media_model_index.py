@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Maps media models to load specs; unknown names are refused, never answered by the resident."""
-
 from __future__ import annotations
 
 import os
@@ -13,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 from utils.scan_memo import in_scan_memo
 
 logger = get_logger(__name__)
@@ -20,39 +19,52 @@ logger = get_logger(__name__)
 IMAGE_TASK = "text-to-image"
 VIDEO_TASK = "text-to-video"
 
-# the scan walks several roots and reads gguf headers, and this runs per request
 _INDEX_TTL_S = 5.0
 _index_lock = threading.Lock()
 _index: dict[tuple[str, str], tuple[float, dict[str, "MediaModelPick"]]] = {}
 
-# the video family whose partitions are a load-time choice, not a property of the files
 _H3_FAMILY = "minimax-h3"
 
 
 @dataclass(frozen = True)
 class MediaModelPick:
-    """A downloaded media model, in the shape its load route takes."""
-
     model_id: str
     model_path: str
     gguf_filename: Optional[str] = None
     model_kind: Optional[str] = None
-    # true when a sibling build publishes the same quant token, so identity cannot be proven
     ambiguous: bool = False
+    hub_cache: Optional[Path] = None
+
+    @property
+    def reads_from(self) -> Optional[Path]:
+        # A pipeline folder brings its own parts. A lone checkpoint's encoder and VAE load by repo id.
+        path = Path(self.model_path)
+        if (
+            self.hub_cache
+            and self.gguf_filename is None
+            and path.is_absolute()
+            and _is_pipeline(path)
+        ):
+            return None
+        return self.hub_cache
 
 
-# sentinel for a name two different models answer to; resolution treats it as no match
+def _is_pipeline(load_dir: Path) -> bool:
+    return any(
+        (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
+    )
+
+
+# A name two different models answer to; resolution treats it as no match.
 _AMBIGUOUS = MediaModelPick("", "")
 
 
 def _resolve_load_dir(p: Path) -> Path:
-    """Reuses the chat resolver so both surfaces map a cached repo to the same local directory."""
     from core.inference.local_model_resolver import _resolve_load_dir as _chat_resolve
     return Path(_chat_resolve(p))
 
 
 def _register(index: dict[str, MediaModelPick], keys, pick: MediaModelPick) -> None:
-    """Drops names that two models share, since a repo's final component collides across orgs."""
     for key in keys:
         if not isinstance(key, str) or not key.strip():
             continue
@@ -68,7 +80,7 @@ def _register(index: dict[str, MediaModelPick], keys, pick: MediaModelPick) -> N
 
 
 def _name_keys(info) -> tuple[str, ...]:
-    """Absolute paths are excluded: a host path is not something an API caller should have to send."""
+    """Absolute paths are excluded: API callers should not send host paths."""
     from core.inference.local_model_resolver import _is_abs_path_id
     return tuple(
         value
@@ -81,6 +93,20 @@ def _name_keys(info) -> tuple[str, ...]:
     )
 
 
+def _other_hub_cache(info) -> Optional[Path]:
+    from hub.services.models.account_access import managed_account
+
+    if (
+        getattr(info, "source", None) != "hf_cache"
+        or getattr(info, "active_cache", None) is not False
+    ):
+        return None
+    if not getattr(info, "model_id", None) or managed_account():
+        return None
+    path = Path(info.path).expanduser()
+    return next((p.parent for p in (path, *path.parents) if p.name.startswith("models--")), None)
+
+
 def _gguf_load_path(info, on_disk: Path, load_dir: Path) -> str:
     """An HF cache repo loads by repo id, since snapshot symlinks into blobs/ are refused by the loader."""
     repo_id = getattr(info, "model_id", None)
@@ -90,12 +116,11 @@ def _gguf_load_path(info, on_disk: Path, load_dir: Path) -> str:
 
 
 def _loader_can_open(load_path: str, filename: str) -> bool:
-    """A split checkpoint needs its whole shard set beside it, or the load fails after evicting."""
+    """A split checkpoint needs its whole shard set, or the load fails after evicting."""
     from utils.models.model_config import split_set_is_loadable
 
     root = Path(load_path)
     if not root.is_dir():
-        # Cached repo id skips containment but needs a whole split set; uncached is the download guard's.
         cached = _cached_repo_file(load_path, filename)
         return cached is None or split_set_is_loadable(cached)
     from core.inference.diffusion_families import resolve_local_gguf_child
@@ -104,12 +129,10 @@ def _loader_can_open(load_path: str, filename: str) -> bool:
         child = resolve_local_gguf_child(root, filename)
     except Exception:  # noqa: BLE001 -- whatever the loader refuses, the index does not advertise
         return False
-    # a split checkpoint opens its siblings implicitly, so an incomplete set fails at load time
     return split_set_is_loadable(child)
 
 
 def _cached_repo_file(repo_id: str, filename: str) -> Optional[Path]:
-    """The cached path of *filename* in *repo_id*, or None when it is not downloaded."""
     from huggingface_hub import try_to_load_from_cache
 
     from core.inference.diffusion import hub_cache_dir
@@ -122,16 +145,14 @@ def _cached_repo_file(repo_id: str, filename: str) -> Optional[Path]:
 
 
 def _add_gguf_picks(
-    index: dict[str, MediaModelPick], info, keys: tuple[str, ...], on_disk: Path, load_dir: Path
+    index: dict[str, MediaModelPick],
+    info,
+    keys: tuple[str, ...],
+    on_disk: Path,
+    load_dir: Path,
+    by_name: Optional[dict[str, MediaModelPick]] = None,
 ) -> bool:
-    """Index every GGUF quant under *info*, bare and as ``<id>:<QUANT>``; False if it holds none.
-
-    A bare id means the quant a plain load takes, ranked by the ``preferred_quant`` the chat
-    resolver and /v1/models already share, so one id cannot mean different weights per surface.
-    Only the checkpoints ``default_gguf_scope`` names are ranked (the root ones when there are
-    any, or a curated repo's default subdirectory such as unsloth/LTX-2.5-GGUF's distilled/), so
-    one id cannot mean different weights here than in the picker.
-    """
+    """A bare id means preferred_quant's pick within default_gguf_scope, as in the chat resolver and picker."""
     from core.inference.openai_auto_download import preferred_quant
     from hub.utils.gguf import default_gguf_scope, gguf_variant_family, gguf_variant_key
     from hub.utils.gguf import list_local_gguf_variants as list_build_variants
@@ -152,7 +173,6 @@ def _add_gguf_picks(
                 ),
             )
         return True
-    # filenames come back relative to this directory, which is what the loader joins them onto
     variants, _ = list_build_variants(str(load_dir))
     legacy_variants, _ = list_local_gguf_variants(str(load_dir))
     legacy_quants = {variant.filename: variant.quant for variant in legacy_variants}
@@ -160,22 +180,30 @@ def _add_gguf_picks(
     if not by_quant:
         return False
     load_path = _gguf_load_path(info, on_disk, load_dir)
-    openable = {
-        quant: variant
-        for quant, variant in by_quant.items()
-        if _loader_can_open(load_path, variant.filename)
-    }
+
+    def readable(load_path: str) -> dict:
+        return {
+            quant: variant
+            for quant, variant in by_quant.items()
+            if _loader_can_open(load_path, variant.filename)
+        }
+
+    hub_cache = _other_hub_cache(info) if by_name is not None else None
+    openable = readable(load_path)
+    if not openable and hub_cache is not None:
+        index, load_path = by_name, info.model_id
+        with media_hub_cache(hub_cache):
+            openable = readable(load_path)
     if not openable:
         return True
     primary_keys: dict[str, str] = {}
     for quant, variant in openable.items():
-        # model_id stays the bare id so a "not found" error lists models, not one row per quant
         names = [f"{key}:{quant}" for key in keys]
         primary_keys.update((name.strip().lower(), variant.filename) for name in names)
         _register(
             index,
             names,
-            MediaModelPick(keys[0], load_path, variant.filename, "gguf"),
+            MediaModelPick(keys[0], load_path, variant.filename, "gguf", hub_cache = hub_cache),
         )
     for quant, variant in openable.items():
         legacy_quant = legacy_quants.get(variant.filename)
@@ -188,7 +216,7 @@ def _add_gguf_picks(
             _register(
                 index,
                 names,
-                MediaModelPick(keys[0], load_path, variant.filename, "gguf"),
+                MediaModelPick(keys[0], load_path, variant.filename, "gguf", hub_cache = hub_cache),
             )
     # a build's stem or filename key keeps naming it after a sibling's removal re-keys it
     claims: dict[str, list[str]] = {}
@@ -205,7 +233,9 @@ def _add_gguf_picks(
             for name in (f"{key}:{spelling}" for key in keys)
             if primary_keys.get(name.strip().lower(), files[0]) == files[0]
         ]
-        _register(index, names, MediaModelPick(keys[0], load_path, files[0], "gguf"))
+        _register(
+            index, names, MediaModelPick(keys[0], load_path, files[0], "gguf", hub_cache = hub_cache)
+        )
     scope = default_gguf_scope(list(openable), *keys, getattr(info, "id", None), str(on_disk))
     best = None
     legacy_groups: dict[str, int] = {}
@@ -221,7 +251,6 @@ def _add_gguf_picks(
             relative = Path(detected).relative_to(root).as_posix() if detected else None
             preferred = preferred_quant(scope) or scope[0]
             preferred_group = gguf_variant_key(openable[preferred].filename).lower()
-            # detection only breaks ties between builds of the preferred quant
             selected = next(
                 (
                     quant
@@ -237,33 +266,32 @@ def _add_gguf_picks(
     except (OSError, RuntimeError, ValueError, KeyError):
         pass
     best = best or preferred_quant(scope) or scope[0]
+    from core.inference.video_gguf_default import default_for_this_pc
+
+    quant_of = {variant.filename: quant for quant, variant in openable.items()}
+    best = quant_of[default_for_this_pc(openable[best].filename, quant_of, load_path)]
     _register(
         index,
         keys,
-        MediaModelPick(keys[0], load_path, openable[best].filename, "gguf"),
+        MediaModelPick(keys[0], load_path, openable[best].filename, "gguf", hub_cache = hub_cache),
     )
     return True
 
 
 def _loadable_directory(load_dir: Path) -> bool:
-    """Only a full pipeline or one checkpoint is loadable: several with no index is ambiguous."""
     from core.inference.diffusion_local_files import resolve_local_single_file
 
     try:
-        if any(
-            (load_dir / name).is_file() for name in ("model_index.json", "modular_model_index.json")
-        ):
+        if _is_pipeline(load_dir):
             return True
     except OSError:
         return False
-    # A sole checkpoint loads as single_file, so the gguf containment check refuses a snapshot symlink.
     sole = resolve_local_single_file(str(load_dir))
     return sole is not None and _loader_can_open(str(load_dir), sole)
 
 
 def _pull_is_incomplete(info) -> bool:
-    """An HF repo by its download state, as before the shared scan: the Model Hub also flags layouts it lists for
-    its own reasons (a lone checkpoint, an artifact mirror), and _loadable_directory judges those."""
+    """The Model Hub also flags loadable layouts as partial, so judge HF repos by download state."""
     if getattr(info, "source", None) != "hf_cache" or not getattr(info, "model_id", None):
         return bool(getattr(info, "partial", False))
     from hub.utils.inventory_scan import repo_partial_verdicts
@@ -275,7 +303,6 @@ def _pull_is_incomplete(info) -> bool:
 
 @in_scan_memo
 def _build_index(task: str) -> dict[str, MediaModelPick]:
-    """Map every name a downloaded *task* model answers to onto its load spec."""
     return _task_picks(_scan_rows(), task)
 
 
@@ -343,6 +370,8 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
     index: dict[str, MediaModelPick] = {}
     active_picks: dict[str, MediaModelPick] = {}
     folded_picks: dict[str, MediaModelPick] = {}
+    # Never in place of a pick that needs no folder.
+    other_picks: dict[str, MediaModelPick] = {}
     for row in rows:
         if row.task != task:
             continue
@@ -362,10 +391,10 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
             keys = _name_keys(info)
             if not keys:
                 continue
-            # an hf cache repo keeps its weights, and its model_index.json, under snapshots/<sha>
             on_disk = Path(info.path).expanduser()
             load_dir = _resolve_load_dir(on_disk)
-            if _add_gguf_picks(picks, info, keys, on_disk, load_dir):
+            by_name = (other_picks,) if _other_hub_cache(info) else ()
+            if _add_gguf_picks(picks, info, keys, on_disk, load_dir, *by_name):
                 continue
             if load_dir.is_file():
                 if load_dir.suffix.lower() == ".safetensors" and _loader_can_open(
@@ -379,18 +408,21 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
                 continue
             if not _loadable_directory(load_dir):
                 continue
-            _register(picks, keys, MediaModelPick(keys[0], str(load_dir)))
+            _register(
+                picks,
+                keys,
+                MediaModelPick(keys[0], str(load_dir), hub_cache = _other_hub_cache(info)),
+            )
         except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
     for name, pick in active_picks.items():
         _register(index, (name,), pick)
-    for name, pick in folded_picks.items():
+    for name, pick in (*folded_picks.items(), *other_picks.items()):
         index.setdefault(name, pick)
     return index
 
 
 def _partition_of(pick: MediaModelPick) -> Optional[str]:
-    """The MiniMax-H3 partition this pick brings up, or None when it is not an H3 build."""
     return expected_partition(pick)
 
 
@@ -407,7 +439,6 @@ def _mark_ambiguous_builds(index: dict[str, MediaModelPick]) -> dict[str, MediaM
         if len(files) < 2:
             continue
         partitions = [_partition_of(pick) for pick in picks]
-        # every member an H3 build with a partition of its own: status tells them apart
         if all(partitions) and len(set(partitions)) == len(files):
             continue
         collides.add(key)
@@ -425,7 +456,7 @@ def _mark_ambiguous_builds(index: dict[str, MediaModelPick]) -> dict[str, MediaM
     }
 
 
-# Far above a full scan: past it a waiter scans on its own instead of hanging on a stuck build.
+# Far above a full scan; past it a waiter scans on its own.
 _JOIN_TIMEOUT_S = 120.0
 
 
@@ -446,7 +477,7 @@ _scan_building: dict[str, _Build] = {}
 
 
 def _hf_cache_epoch() -> Optional[int]:
-    """Bumped by downloads, deletes and cache setting changes; takes its own lock, so never call under _index_lock."""
+    """Takes its own lock, so never call under _index_lock."""
     try:
         from hub.utils.inventory_scan import hf_cache_scans_epoch
         return hf_cache_scans_epoch()
@@ -516,13 +547,12 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
             else:
                 owner = False
         if not owner:
-            # Started no earlier than the last invalidation, finishes after this call: no older than a ttl hit.
             if not build.done.wait(_JOIN_TIMEOUT_S):
                 # A builder waiting on this thread would deadlock: scan here instead.
                 return _mark_ambiguous_builds(_build_index(task))
             if build.result is not None:
                 return build.result
-            continue  # that build raised
+            continue
         try:
             asked = time.monotonic()
             with scan_memo():
@@ -546,7 +576,6 @@ def _cached_index(task: str) -> dict[str, MediaModelPick]:
 
 
 def invalidate_index() -> None:
-    """Drop the cached scan. For tests and anything that changes what is downloaded."""
     global _invalidations
     with _index_lock:
         _index.clear()
@@ -555,18 +584,33 @@ def invalidate_index() -> None:
 
 
 def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPick]:
-    """The downloaded *task* model *name* refers to, or None."""
     if not isinstance(name, str) or not name.strip():
         return None
-    pick = _cached_index(task).get(name.strip().lower())
+    name = name.strip().lower()
+    pick = _cached_index(task).get(name) or _unread_pick(name, task)
     return None if pick is _AMBIGUOUS else pick
 
 
+def _unread_pick(name: str, task: str) -> Optional[MediaModelPick]:
+    """A named file that was only online when listed, so no list could tell what it is: reads that one file."""
+    from routes.models import _local_model_task
+    from utils.account_context import current_account_id
+
+    with _index_lock:
+        hit = _scans.get(current_account_id())
+    named = [
+        replace(row, task = _local_model_task(row.info))
+        for row in (hit[2] if hit else ())
+        if row.task not in (IMAGE_TASK, VIDEO_TASK)
+        and name in {key.strip().lower() for key in _name_keys(row.info)}
+        and str(row.info.path).lower().endswith(".safetensors")
+    ]
+    return _task_picks(named, task).get(name)
+
+
 def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
-    """Per model, not one _task_picks call: that drops a name two models share."""
     from utils.account_context import current_account_id
     from utils.scan_memo import scan_memo
-
     with scan_memo():
         rows = [row for row in _cached_rows(current_account_id())[1] if not row.folded]
         return [
@@ -584,14 +628,12 @@ def picks_by_row(task: str) -> list[tuple[Any, list[MediaModelPick]]]:
 
 
 def available_media_model_ids(task: str) -> list[str]:
-    """Sorted ids a request may name for *task*, for a "not found" error to list."""
     return sorted(
         {pick.model_id for pick in _cached_index(task).values() if pick is not _AMBIGUOUS}
     )
 
 
 def published_token(pick: MediaModelPick) -> str:
-    """The ``gguf_variant`` the backend will publish once *pick* is loaded, lowercased."""
     from hub.utils.gguf import extract_quant_token
 
     if not pick.gguf_filename:
@@ -601,13 +643,12 @@ def published_token(pick: MediaModelPick) -> str:
 
 
 def identity_key(value: str) -> str:
-    """A model identity normalized for comparison: a repo id folds case, a path does not."""
+    """Repo ids fold case; filesystem paths do not."""
     text = str(value or "").strip()
     return os.path.normcase(text) if os.path.isabs(text) else text.lower()
 
 
 def same_identity(requested: str, resident: str) -> bool:
-    """Repo ids fold case, but filesystem paths do not, since /models/Foo and /models/foo can differ."""
     requested, resident = requested.strip(), resident.strip()
     if not requested or not resident:
         return False
@@ -624,16 +665,25 @@ def resident_is_gguf(status: dict[str, Any]) -> bool:
 
 
 def resident_is_pick(status: dict[str, Any], name: str, pick: MediaModelPick) -> bool:
-    """A modular MiniMax-H3 build is its own partition: a resident ref2va does not answer for it."""
     if not status.get("loaded"):
         return False
     resident = str(status.get("repo_id") or "")
-    if not any(same_identity(resident, alias) for alias in (name, pick.model_id, pick.model_path)):
+    names = [name, pick.model_id, pick.model_path]
+    single_file = status.get("model_kind") == "single_file"
+    if single_file and pick.model_kind == "pipeline":
+        return False
+    named_by_repo = pick.model_kind == "single_file" if single_file else not pick.gguf_filename
+    if named_by_repo and not resident_is_gguf(status):
+        from core.inference.diffusion_families import canonical_base
+
+        # A page loads the vendor's name while the files on disk carry the mirror's.
+        resident, names = canonical_base(resident), [canonical_base(alias) for alias in names]
+    if not any(same_identity(resident, alias) for alias in names):
         return False
     if not partition_matches(status, pick):
         return False
     if pick.model_kind == "single_file" and not resident_is_gguf(status):
-        # loose checkpoints in one folder share it as model_path: only the file tells them apart
+        # Loose checkpoints in one folder share model_path: only the file tells them apart.
         return os.path.normcase(str(status.get("gguf_filename") or "")) == os.path.normcase(
             pick.gguf_filename or ""
         )
@@ -655,7 +705,6 @@ def satisfied_by(status: dict[str, Any], name: str, pick: MediaModelPick) -> boo
 
 
 def expected_partition(pick: MediaModelPick) -> Optional[str]:
-    """Sent with the load so recorded provenance matches the partition status will publish."""
     try:
         from core.inference.video_families import detect_video_family
         from core.inference.video_minimax_h3 import H3_TASK_KEYFRAMES, h3_transformer_task
@@ -666,7 +715,6 @@ def expected_partition(pick: MediaModelPick) -> Optional[str]:
     if name.startswith("minimax_h3_"):
         return h3_transformer_task(name)
     try:
-        # keyed on the family: a modular pipeline resolves to a directory, not a bundle repo id
         for needle in (pick.model_id, pick.model_path):
             fam = detect_video_family(needle) if needle else None
             if fam is not None and getattr(fam, "name", "") == _H3_FAMILY:
@@ -677,7 +725,7 @@ def expected_partition(pick: MediaModelPick) -> Optional[str]:
 
 
 def partition_matches(status: dict[str, Any], pick: Optional[MediaModelPick] = None) -> bool:
-    """Derived from the checkpoint: a hardcoded keyframe default rejected a ref2va build just loaded."""
+    """Derived from the checkpoint: a hardcoded keyframe default would reject a ref2va build."""
     resident = str(status.get("h3_task") or "").strip().lower()
     if not resident:
         return True

@@ -627,6 +627,52 @@ def test_upload_allows_exact_name_overwrite_and_caption_sidecar(client, ds_root)
     assert (folder / "sample.txt").read_text(encoding = "utf-8") == "a caption"
 
 
+def _upload_keeping_captions(client, name, files):
+    parts = [("files", (n, data, "application/octet-stream")) for n, data in files]
+    data = {"name": name, "replace_captions": "false"}
+    return client.post("/api/train/diffusion/dataset", data = data, files = parts)
+
+
+@pytest.mark.parametrize("sent", ["sample.txt", "sample.TXT"])
+def test_upload_that_keeps_captions_never_overwrites_an_edited_one(client, ds_root, sent):
+    first = [("sample.png", _png_bytes()), ("sample.txt", b"old export\r\n")]
+    assert _upload(client, "styleset", first).status_code == 200
+    assert _upload(client, "styleset", first).status_code == 200
+    edited = {"caption": "hand edit"}
+    url = "/api/train/diffusion/dataset/styleset"
+    assert client.put(f"{url}/caption/sample.png", json = edited).status_code == 200
+
+    again = [
+        ("sample.png", _png_bytes((1, 2, 3))),
+        (sent, b"old export"),
+        ("new.png", _png_bytes()),
+    ]
+    r = _upload_keeping_captions(client, "styleset", again)
+    assert r.status_code == 409
+    assert "sample.txt" in r.json()["detail"]
+    folder = ds_root / "styleset"
+    assert (folder / "sample.txt").read_text(encoding = "utf-8") == "hand edit"
+    assert (folder / "sample.png").read_bytes() == _png_bytes()
+    assert sorted(p.name for p in folder.iterdir()) == ["sample.png", "sample.txt"]
+    assert client.get(f"{url}/images").json()["caption_files"] == ["sample.txt"]
+
+    assert _upload(client, "styleset", again).status_code == 200
+    assert (folder / "sample.txt").read_text(encoding = "utf-8") == "old export"
+
+
+def test_upload_that_keeps_captions_checks_metadata_and_an_uppercase_caption(client, ds_root):
+    folder = ds_root / "styleset"
+    folder.mkdir()
+    (folder / "metadata.jsonl").write_text('{"file_name": "a.png", "text": "mine"}', "utf-8")
+    (folder / "b.TXT").write_text("mine too", "utf-8")
+    for name in ("Metadata.jsonl", "b.txt"):
+        r = _upload_keeping_captions(client, "styleset", [(name, b"{}")])
+        assert r.status_code == 409, name
+    assert sorted(p.name for p in folder.iterdir()) == ["b.TXT", "metadata.jsonl"]
+    listing = client.get("/api/train/diffusion/dataset/styleset/images").json()
+    assert (listing["images"], listing["metadata_names"]) == ([], ["a.png"])
+
+
 def test_upload_stores_a_caption_sidecar_of_any_case_as_its_caption(client, ds_root):
     r = _upload(
         client,
@@ -985,8 +1031,7 @@ def test_import_replaces_a_pre_existing_file_the_import_also_writes(client, ds_r
 
 
 def test_a_second_concurrent_import_of_the_same_name_is_refused(client, ds_root, monkeypatch):
-    """The training interlock counts mutations rather than excluding them, so two imports into one
-    empty name both passed and merged; the second is refused."""
+    """The interlock counts mutations instead of excluding them, so imports must take this lock."""
     import routes.training as training_route
 
     _install_fake_load_dataset(monkeypatch, n_rows = 3)
@@ -1014,8 +1059,6 @@ def test_a_second_concurrent_import_of_the_same_name_is_refused(client, ds_root,
 
 
 def test_an_import_into_a_folder_filled_meanwhile_does_not_merge(client, ds_root, monkeypatch):
-    """The re-check under the lock: a request that waited while another import promoted its
-    staging dir must return the folder as-is, not move its own files on top."""
     import routes.training as training_route
 
     _install_fake_load_dataset(monkeypatch, n_rows = 3)

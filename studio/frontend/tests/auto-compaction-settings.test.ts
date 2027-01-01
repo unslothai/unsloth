@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import {
   apiCompactionRequestFields,
   autoCompactPercentForModel,
@@ -422,7 +422,7 @@ test("provider compaction replay stays on the tool-loop subturn that produced it
   assert.equal(providerCompactionAssistant(replay, 2), final);
   assert.match(
     adapter,
-    /providerCompactionAfterToolCalls = toolCallParts\.filter\([\s\S]*toolCallPartSurvivesOpenAIReplay\(part\)[\s\S]*\)\.length/,
+    /providerCompactionAfterToolCalls = \[\s*\.\.\.carriedToolParts,\s*\.\.\.toolCallParts,\s*\]\.filter\([\s\S]*toolCallPartSurvivesOpenAIReplay\(part\)[\s\S]*\)\.length/,
   );
 });
 

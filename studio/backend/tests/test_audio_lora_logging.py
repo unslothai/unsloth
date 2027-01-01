@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exercise audio adapter setup with a real logger without loading GPU models."""
-
 import ast
 import sys
 from pathlib import Path
@@ -15,8 +13,7 @@ import structlog
 
 
 def _module_level_dependencies(tree):
-    """Defaults and annotations are evaluated at def time, so exec needs the module-level
-    names the signature reads, plus the helpers the LoRA setup calls."""
+    """Def-time defaults and annotations need their module names in exec."""
     return [
         node
         for node in tree.body
@@ -50,7 +47,7 @@ def test_audio_lora_setup_accepts_real_structlog(monkeypatch, audio_type):
     module.FastModel = fast_model
     monkeypatch.setitem(sys.modules, "unsloth", module)
     namespace["FastLanguageModel"] = fast_model
-    # The real precision report, not a stub: it runs after get_peft_model on every LoRA path (#21700).
+    # Real precision report, not a stub: runs after get_peft_model (#21700).
     helpers = [
         n
         for n in trainer.body

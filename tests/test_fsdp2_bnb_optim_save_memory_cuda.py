@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GPU memory of the native FSDP2 optimizer.pt export with a local-shard bitsandbytes optimizer:
-the peak stays about one parameter, tensors equal torch's export, and a resume restores the 8-bit
-state bitwise. `python tests/test_fsdp2_bnb_optim_save_memory_cuda.py --out result.json [--arm torch]`
-runs a worker."""
-
 import argparse
 import json
 import os
@@ -146,7 +141,6 @@ def _run(tmp_path, arm = "bnb"):
 def test_local_shard_bnb_save_keeps_one_parameter_on_the_gpu(tmp_path):
     r = _run(tmp_path)
     assert r["state_on_cpu"] and r["equal_to_torch_export"] and r["resume_bitwise"], r
-    # Unbounded export peaked at 144 MiB here; one parameter with scratch is about 32 MiB.
     assert r["save_extra_peak_bytes"] <= 5 * r["one_param_fp32_moments_bytes"], r
     assert r["save_extra_retained_bytes"] <= 1 << 20, r
 

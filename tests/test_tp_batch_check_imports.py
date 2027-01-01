@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The TP first-batch check must not import context_parallel (it raises on a host without an accelerator)."""
+"""context_parallel raises on import on a host without an accelerator."""
 
 import os
 import subprocess

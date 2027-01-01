@@ -1,20 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""transformers 5 gives non-persistent buffers `torch.empty_like` storage and leaves them to
-`_init_weights`; 4.x-era remote code computes them in `__init__` (RoPE inv_freq, decay slopes),
-so they load as garbage. Rebuild each such module on CPU with meta parameters and copy its
-buffers into the loaded ones in place, keeping device placement and dispatch hooks."""
+"""transformers 5 leaves remote code's non-persistent buffers uninitialised; rebuild them on CPU."""
 
 import inspect
 
@@ -48,7 +35,6 @@ def _constructor_kwargs(module):
     kwargs = {}
     for name, parameter in list(signature.parameters.items())[1:]:
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-            # Whatever went through *args / **kwargs cannot be recovered from the instance.
             return None
         if name == "config":
             # A composite child may have been built with a sub-config: trust only a kept one.
@@ -73,7 +59,6 @@ def _constructor_kwargs(module):
 
 
 def _modules_with_init_weights(model):
-    """Each module once, with _init_weights of its nearest PreTrainedModel (transformers 5)."""
     try:
         from transformers import PreTrainedModel
     except Exception:
@@ -138,7 +123,6 @@ def _fresh_non_persistent_buffers(
     dtype,
     init_weights = None,
 ):
-    """Rebuild on CPU, meta params; return non-persistent buffers, aliases, init-filled ones."""
     from accelerate import init_empty_weights
 
     previous_dtype = torch.get_default_dtype()

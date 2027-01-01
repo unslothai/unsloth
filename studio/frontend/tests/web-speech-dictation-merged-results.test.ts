@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import * as dictationOutcome from "../src/features/chat/adapters/dictation-outcome.ts";
 import * as dictationProgress from "../src/features/chat/adapters/dictation-progress.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -86,6 +87,7 @@ const { StudioWebSpeechDictationAdapter } = loadWithStubs<{
     import.meta.url,
   ),
   {
+    "@/features/library/audio-playback": { pausePlayback() {} },
     "@/features/settings/stores/settings-dialog-store": {
       useSettingsDialogStore: { getState: () => ({ openDialog() {} }) },
     },
@@ -109,12 +111,7 @@ const { StudioWebSpeechDictationAdapter } = loadWithStubs<{
       useChatRuntimeStore: { getState: () => ({ activeThreadId: "chat-1" }) },
     },
     "./dictation-level": { startDictationLevelMeter: () => () => {} },
-    "./dictation-outcome": {
-      beginDictationSession() {},
-      focusDictationOutcome() {},
-      markDictationFailed() {},
-      markDictationTranscript() {},
-    },
+    "./dictation-outcome": dictationOutcome,
   },
 );
 

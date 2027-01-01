@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# On failure, reports how far the base moved past the merge ref; never changes the job result.
-
 name: Report the age of this run's merge ref
 description: >-
   On a pull_request run, emit a notice saying how many commits the base branch

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_SPILL_MTP_CACHE_ALL: the gemma-4 "drafter alone blocks the expert cache" trade for the other all_moe MoEs
-with an Auto MTP drafter, only behind a link faster than the weak-link bound. On by default for NemoChonk on one
-16 GB-class CUDA card (where it was measured); 1 opts every all_moe arch and VRAM class in, 0 turns it off."""
-
 from __future__ import annotations
 
 import ast
@@ -19,10 +15,11 @@ BACKEND = os.path.dirname(HERE)
 if BACKEND not in sys.path:
     sys.path.insert(0, BACKEND)
 
+import _launch_plan_harness as H  # noqa: E402
+
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# NemoChonk-Nano-95B-A7B UD-Q4_K_XL, RTX 5070 Ti 16 GB, Studio Auto (2 slots, 286720 ctx): the planner's resident
-# expert share is 5.2% with the MTP reserve and 14.9% without it; the all_moe floor is 6.7% (two token sets).
+# Expert shares with and without MTP reserve, and the all_moe floor.
 NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR = 0.0524, 0.149, 0.0672
 PCIE = lc._PCIE_LANE_GBPS
 
@@ -30,21 +27,17 @@ PCIE = lc._PCIE_LANE_GBPS
 @pytest.mark.parametrize(
     "share_with, share_without, floor, link, expected",
     [
-        # PCIe 4 x16 (5070 Ti / 4090 boards), PCIe 4 x8 (4060 Ti), PCIe 5 x8 (5060 Ti on a Gen5 board): drop.
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, PCIE[4] * 16, True),
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, PCIE[4] * 8, True),
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, PCIE[5] * 8, True),
-        # PCIe 3 x8 (5060 Ti on a Gen3 board) and the bound itself: CPU experts tie there, keep the drafter.
+        # CPU experts tie at or below this link speed, so keep the drafter.
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, PCIE[3] * 8, False),
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, lc._MOE_CACHE_WEAK_LINK_MAX_GBPS, False),
-        # An unreadable link keeps the drafter.
         (NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, None, False),
-        # The cache already runs beside the drafter (24 / 32 GB): nothing to trade.
         (0.30, 0.40, NEMO_FLOOR, PCIE[4] * 16, False),
         (NEMO_FLOOR, 0.20, NEMO_FLOOR, PCIE[4] * 16, False),
-        # Under the floor either way (10-12 GB): dropping the drafter buys no cache.
         (0.01, 0.05, NEMO_FLOOR, PCIE[4] * 16, False),
-        # At or above the all_moe band without the drafter: the --fit split wins there.
+        # At or above the all_moe band without the drafter, --fit wins.
         (0.05, lc._MOE_CACHE_ALL_MAX_RESIDENT_SHARE, 0.06, PCIE[4] * 16, False),
         (None, NEMO_WITHOUT, NEMO_FLOOR, PCIE[4] * 16, False),
         (NEMO_WITH, None, NEMO_FLOOR, PCIE[4] * 16, False),
@@ -57,7 +50,6 @@ def test_drafter_alone_blocks_all_moe_cache(share_with, share_without, floor, li
 
 
 def test_gemma_twin_is_unchanged():
-    # The gemma-4 rule keeps its own band and needs no link.
     assert lc._drafter_alone_blocks_cache(0.249, 0.29) is True
     assert lc._drafter_alone_blocks_cache(NEMO_WITH, NEMO_WITHOUT) is False
 
@@ -79,10 +71,10 @@ def test_switch_values(value, mode):
     assert lc._moe_switch(lc._SPILL_MTP_CACHE_ALL_ENV, env) == mode
 
 
-# (idx, free MiB) rows as the planner's _detected_gpus, and the probed totals by index.
-ONE_16 = ([(0, 15800)], {0: 16303})  # RTX 5070 Ti / 4080 / 5060 Ti 16 GB
+# (idx, free MiB) rows, total MiB by index.
+ONE_16 = ([(0, 15800)], {0: 16303})
 ONE_16_HI = ([(0, 16500)], {0: 16376})
-ONE_12 = ([(0, 11800)], {0: 12227})  # RTX 5070 / 4070 12 GB
+ONE_12 = ([(0, 11800)], {0: 12227})
 ONE_24 = ([(0, 23900)], {0: 24564})
 ONE_32 = ([(0, 31800)], {0: 32607})
 TWO_16 = ([(0, 15800), (1, 15800)], {0: 16303, 1: 16303})
@@ -91,25 +83,20 @@ TWO_16 = ([(0, 15800), (1, 15800)], {0: 16303, 1: 16303})
 @pytest.mark.parametrize(
     "arch, gpus, env, expected",
     [
-        # Default scope: NemoChonk on one 16 GB-class card.
         ("nemochonk", ONE_16, {}, True),
         ("nemochonk", ONE_16_HI, {}, True),
         ("nemochonk", ONE_16, {lc._SPILL_MTP_CACHE_ALL_ENV: "auto"}, True),
-        # Kill switch.
         ("nemochonk", ONE_16, {lc._SPILL_MTP_CACHE_ALL_ENV: "0"}, False),
         ("nemochonk", ONE_16, {lc._SPILL_MTP_CACHE_ALL_ENV: "off"}, False),
-        # Unmeasured VRAM classes and multi-GPU stay off by default.
         ("nemochonk", ONE_12, {}, False),
         ("nemochonk", ONE_24, {}, False),
         ("nemochonk", ONE_32, {}, False),
         ("nemochonk", TWO_16, {}, False),
         ("nemochonk", ([], {}), {}, False),
         ("nemochonk", ([(0, 15800)], {}), {}, False),
-        # Other all_moe archs stay off by default.
         ("qwen4exp", ONE_16, {}, False),
         ("qwen3next", ONE_16, {}, False),
         (None, ONE_16, {}, False),
-        # The opt-in reaches every arch and VRAM class.
         ("nemochonk", ONE_12, {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}, True),
         ("qwen3next", ONE_16, {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}, True),
         ("qwen3next", TWO_16, {lc._SPILL_MTP_CACHE_ALL_ENV: "on"}, True),
@@ -120,11 +107,46 @@ def test_default_scope(arch, gpus, env, expected):
     assert lc._spill_mtp_cache_all_wanted(arch, detected, totals, env) is expected
 
 
+IQ2_XXS, Q2_K_XL = 26_760_020_512, 36_550 * 1024**2
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({}, True),
+        ({"env": {lc._SPILL_MTP_CACHE_ALL_ENV: "0"}}, False),
+        ({"architecture": "qwen4exp"}, False),
+        # UD-Q4_K_XL would lose a quarter of its context, the files between were not timed.
+        ({"file_bytes": Q2_K_XL}, False),
+        # 48 GB of RAM: the experts are mapped.
+        ({"avail_mib": 43008}, False),
+        ({"avail_mib": None}, False),
+        ({"detected_gpus": [(0, 11800), (1, 11800)]}, False),
+        ({"total_by_idx": {0: 11264}}, False),
+        ({"total_by_idx": {0: 12288}}, True),
+        ({"total_by_idx": {0: 24564}}, False),
+    ],
+)
+def test_a_12gb_card_takes_the_cache_in_the_measured_launch(monkeypatch, change, expected):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    base = {
+        "architecture": "nemochonk",
+        "detected_gpus": ONE_12[0],
+        "total_by_idx": ONE_12[1],
+        "env": {},
+        "file_bytes": IQ2_XXS,
+        "avail_mib": 57344,
+    }
+    assert lc._spill_mtp_cache_all_wanted(**{**base, **change}) is expected
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert lc._spill_mtp_cache_all_wanted(**{**base, **change}) is False
+
+
 @pytest.mark.parametrize(
     "link, expected", [(lc._PCIE_LANE_GBPS[4] * 16, True), (lc._PCIE_LANE_GBPS[3] * 8, False)]
 )
 def test_default_scope_still_needs_a_fast_link(link, expected):
-    # NemoChonk on 16 GB is in scope by default, yet PCIe 3 x8 (5060 Ti on a Gen3 board) keeps the drafter.
     assert lc._spill_mtp_cache_all_wanted("nemochonk", *ONE_16, {}) is True
     assert (
         lc._drafter_alone_blocks_all_moe_cache(NEMO_WITH, NEMO_WITHOUT, NEMO_FLOOR, link)
@@ -133,7 +155,6 @@ def test_default_scope_still_needs_a_fast_link(link, expected):
 
 
 def _gate_clause():
-    """The ``or`` arm of the Auto drafter/cache trade's arch gate, from the planner's source."""
     tree = ast.parse(inspect.getsource(lc))
     hits = []
     for node in ast.walk(tree):
@@ -147,8 +168,6 @@ def _gate_clause():
 
 
 def test_gate_scope_is_checked_before_the_probes():
-    # The scope check (env + arch + one card's VRAM, no I/O) comes first, so out of scope there is no all_moe scan
-    # and no link query; the gemma arm alone decides.
     gemma_arm, all_arm = _gate_clause().values
     assert "_GEMMA_SPILL_MTP_CACHE_ENV" in ast.unparse(gemma_arm)
     assert isinstance(all_arm, ast.BoolOp) and isinstance(all_arm.op, ast.And)
@@ -158,7 +177,6 @@ def test_gate_scope_is_checked_before_the_probes():
     ), ast.unparse(first)
     rest = " ".join(ast.unparse(v) for v in all_arm.values[1:])
     assert "_engaged_is_mtp" in rest and "_moe_cache_all_moe" in rest
-    # gemma4 never takes the new arm (its own rule and kill switch stay in charge).
     assert "not in _MOE_PIN_FOR_CACHE_ARCHS" in rest
 
 
@@ -169,10 +187,8 @@ def test_gemma_is_never_in_the_default_scope():
 @pytest.mark.parametrize(
     "pci, links, detected, expected",
     [
-        # The picked card's own link, not another card's faster one (PCIe 3 x8 picked beside PCIe 4 x16).
         (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(1, 15800)], PCIE[3] * 8),
         (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(0, 15800)], PCIE[4] * 16),
-        # Several planned cards (=1): the slowest decides.
         (True, {0: PCIE[4] * 16, 1: PCIE[3] * 8}, [(0, 15800), (1, 15800)], PCIE[3] * 8),
         # Unreadable link, ids that are torch ordinals, or no card: keep the drafter.
         (True, {0: PCIE[4] * 16}, [(1, 15800)], None),
@@ -200,3 +216,49 @@ def test_gate_reads_the_planned_cards_link():
     window = src[i - 600 : i]
     assert "_planned_gpus_host_link(_detected_gpus)" in window
     assert "_nvidia_host_link()" not in window
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_12gb_card_keeps_the_drafter_where_the_cache_would_be_too_small(tmp_path):
+    """UD-Q4_K_XL, switch on: at its context there is less cache than the smallest one timed."""
+    cells = [f"cuda-linux|nemochonk_95b_a7b_q4kxl|v12|g4|r128|f{free}" for free in (11600, 12200)]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    profiles = {
+        c.rsplit("|", 1)[1]: {
+            "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
+            "total_mib": 12288,
+            "free_mib": int(c.rsplit("|f", 1)[1]),
+            "ram_mib": 130172,
+            "avail_mib": 114688,
+        }
+        for c in cells
+    }
+    today, cached = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}, release)],
+        profiles = profiles,
+    )
+    for cell in cells:
+        assert "--model-draft" in today[cell][2] and cached[cell][2] == today[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
+    """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
+    profiles = {
+        "f9300": {
+            "cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"),
+            "total_mib": 10240,
+            "free_mib": 9300,
+            "ram_mib": 65024,
+            "avail_mib": 57221,
+        }
+    }
+    env = {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}
+    (plan,) = H.plan_variants(
+        tmp_path, [([cell], env, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    argv = plan[cell][2]
+    assert "--model-draft" not in argv
+    assert int(H.flag(argv, "-c", "--ctx-size")) > 150_000

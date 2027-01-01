@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept out of kit.ts so only tests that need it load the TypeScript compiler.
-
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import ts from "@typescript/typescript6";
+import { Component, PureComponent, createRef, memo } from "react";
+
+import ts from "./typescript.mjs";
 
 export type StubElement = {
   type: unknown;
@@ -22,7 +22,30 @@ function resolveSibling(fromPath: string, specifier: string): URL {
   throw new Error(`cannot resolve import "${specifier}" from ${fromPath}`);
 }
 
-/** Run a shipped src module with every import replaced by a stub. */
+const transpiled = new Map<string, { source: string; outputText: string }>();
+
+function transpileCommonJs(path: string, source: string): string {
+  const known = transpiled.get(path);
+  if (known?.source === source) return known.outputText;
+  const { outputText } = ts.transpileModule(source, {
+    fileName: path,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.CommonJS,
+      jsx: ts.JsxEmit.ReactJSX,
+      // Else TypeScript 6 wraps stubs in __importDefault.
+      esModuleInterop: false,
+    },
+  });
+  transpiled.set(path, { source, outputText });
+  return outputText;
+}
+
+// Read while a module loads; hooks stay the test's to stub.
+const REACT_BASES: Record<PropertyKey, unknown> = { Component, PureComponent, createRef, memo };
+const withReactBases = (stub: object) =>
+  new Proxy(stub, { get: (react, name) => Reflect.get(react, name) ?? REACT_BASES[name] });
+
 export function loadWithStubs<T>(
   moduleUrl: URL,
   stubs: Record<string, unknown>,
@@ -32,22 +55,13 @@ export function loadWithStubs<T>(
   const source = readFileSync(path, "utf8")
     .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
     .replaceAll("import.meta.env", "({})");
-  const { outputText } = ts.transpileModule(source, {
-    fileName: path,
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.CommonJS,
-      jsx: ts.JsxEmit.ReactJSX,
-      // TypeScript 6 turns this on by default, which would wrap the stubs in __importDefault.
-      esModuleInterop: false,
-    },
-  });
+  const outputText = transpileCommonJs(path, source);
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
+    if (specifier === "react" && stubs.react) return withReactBases(stubs.react);
     if (specifier in stubs) return stubs[specifier];
-    // Registers English surface strings as a side effect; stubbed modules translate through stubs.
     if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
-    // Opt-in so unrelated new imports do not break tests; off by default to keep the throw.
+    // Opt-in, as unknown imports must throw.
     if (options.relativePassthrough && specifier.startsWith(".")) {
       return loadWithStubs(resolveSibling(path, specifier), stubs, options);
     }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""diffusers 0.40 LTX-2 imports need transformers 5.10 at module level; tests fake both packages."""
+"""diffusers 0.40 LTX-2 imports need transformers 5.10 at module level."""
 
 from __future__ import annotations
 
@@ -93,8 +93,6 @@ def _write(path: Path, text: str) -> None:
 
 @pytest.fixture
 def fake_stack(tmp_path, monkeypatch):
-    """Build fake transformers + diffusers under tmp_path and isolate sys.modules for them."""
-
     def build(*, transformers_has_class: bool) -> Path:
         root = tmp_path / "site"
         extra = f"class {NAME}:\n    real = True\n" if transformers_has_class else ""
@@ -143,10 +141,8 @@ def fake_stack(tmp_path, monkeypatch):
 
 
 def test_fake_stack_reproduces_the_failure(fake_stack):
-    """The unpatched import fails the way the Colab run did, so the tests below prove something."""
     fake_stack(transformers_has_class = False)
     import diffusers
-
     with pytest.raises(RuntimeError, match = NAME):
         diffusers.LTX2Pipeline  # noqa: B018
 
@@ -172,7 +168,7 @@ def test_ensure_makes_every_ltx2_pipeline_importable(fake_stack):
 
 
 def test_slow_import_mode_package_import_is_shimmed_too(fake_stack):
-    """With DIFFUSERS_SLOW_IMPORT the ltx2 package __init__ imports the pipelines eagerly, before any target list."""
+    """DIFFUSERS_SLOW_IMPORT makes the ltx2 __init__ import pipelines eagerly, before any target list."""
     import importlib
 
     root = fake_stack(transformers_has_class = False)
@@ -208,17 +204,14 @@ def test_new_transformers_is_left_alone(fake_stack):
 
 
 def test_no_diffusers_is_not_an_error(fake_stack):
-    """A host without diffusers (sd.cpp-only) gets False, never an exception."""
     fake_stack(transformers_has_class = False)
     sys.modules["diffusers"] = None  # blocks the import; the fixture restores sys.modules
     assert compat.ensure_ltx2_pipelines_importable() is False
 
 
 def test_studio_availability_check_accepts_ltx2_on_old_transformers(fake_stack):
-    """The training preflight (strict) used to refuse LTX-2 outright with 'cannot import'."""
     fake_stack(transformers_has_class = False)
     from core.inference.diffusion_families import assert_pipeline_class_available
-
     assert_pipeline_class_available("LTX2Pipeline", "ltx-2", strict = True)
 
 
@@ -231,7 +224,6 @@ def test_is_ltx2_pipeline_class():
 
 
 def _functions_importing_ltx2_pipeline(path: Path) -> dict[str, list[int]]:
-    """Function name -> line numbers of ``from diffusers import LTX2*Pipeline`` in it."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     hits: dict[str, list[int]] = {}
     for fn in ast.walk(tree):

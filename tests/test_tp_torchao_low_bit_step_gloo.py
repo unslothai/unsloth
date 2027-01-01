@@ -109,7 +109,6 @@ def _case(rank, world):
 
 
 def _block_size_case(rank, world):
-    """Warm the AOT cache with one block size, then step a fresh optimizer with another."""
     import torchao.optim as ao
     from torch._dynamo.utils import counters
     from torch._functorch import config as functorch_config
@@ -230,8 +229,7 @@ def test_tp_torchao_low_bit_steps_bf16_dtensors(tmp_path):
 
 
 def test_tp_torchao_block_size_change_misses_warm_aot_cache(tmp_path):
-    # Block size only shows in the packed inner tensor shapes; a cache key without
-    # them reuses the old graph and fails with "expected size 32==64".
+    # Block size only shows in inner tensor shapes; a cache key without them reuses the old graph.
     pytest.importorskip("torchao.optim")
     import torch.distributed as dist
 

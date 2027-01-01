@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// An edited Default keeps only the recommended keys the user moved. A system prompt edit used to
-// mark the whole pick `modified`, so every model loaded afterwards ran the previous model's sampling.
+// An edited Default keeps only the keys the user moved.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -109,9 +109,8 @@ function stored(): Record<string, unknown> {
   );
 }
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+const elapse = mockElapsedTime();
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};
@@ -185,7 +184,7 @@ test("the Qwen thinking switch skips only the keys the user moved", () => {
   saveSystemPrompt("Be terse.");
   load(QWEN);
   applyQwenThinkingParams(true);
-  assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20, presencePenalty: 1.5 });
+  assert.deepEqual(sampling(), { temperature: 1.0, topP: 0.95, topK: 20, presencePenalty: 1.5 });
   moveSlider("temperature", 0.2);
   applyQwenThinkingParams(false);
   assert.deepEqual(sampling(), { temperature: 0.2, topP: 0.8, topK: 20, presencePenalty: 1.5 });
@@ -436,10 +435,12 @@ test("an older `modified` read from browser storage keeps every key", async () =
   }
 });
 
-test("an unsaved system prompt edit is held by the panel, so the compact-layout switch keeps it", () => {
+test("an unsaved system prompt edit is held for its chat, so closing the editor or the compact-layout switch keeps it", () => {
   const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
-  assert.match(sheet, /draft=\{systemPromptEditorDraft\}\s*onDraftChange=\{setSystemPromptEditorDraft\}/);
-  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*setSystemPromptEditorDraft\(null\);/);
+  assert.match(sheet, /const systemPromptDraft = useSystemPromptDraft\(chatKey\);/);
+  assert.match(sheet, /draft=\{systemPromptDraft\.draft\}\s*onDraftChange=\{systemPromptDraft\.keep\}/);
+  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*systemPromptDraft\.open\(\);/);
+  assert.match(readSrc("features/chat/chat-page.tsx"), /<ChatSettingsPanel[^>]*chatKey=\{nativeAttachmentTargetKey\}/);
   assert.match(sheet, /saveDisabled=\{!settingsHydrated \|\| threadScopedSettingsPending\}/);
   const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
   assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);

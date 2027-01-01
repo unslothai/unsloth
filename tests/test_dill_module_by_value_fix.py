@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Off-prefix installs make dill pickle modules by value, which fails on pyarrow's MonthDayNano."""
-
 import json
 import os
 import shutil
@@ -20,10 +18,8 @@ pytest.importorskip("dill")
 
 
 _HOSTILE_TREE = {
-    # The gate answers from the module spec, so this file is never executed.
     "pyarrow.py": "VERSION = '0'\n",
-    # Mimics pyarrow's `MonthDayNano`: `__module__ = "builtins"` plus a self-reference, which
-    # puts it in dill's postproc list so the second encounter takes `save_global`.
+    # Mimics pyarrow's MonthDayNano: __module__ "builtins" plus a self-reference makes dill use save_global.
     "ovmod.py": textwrap.dedent(
         """
         class Sneaky:
@@ -33,8 +29,7 @@ _HOSTILE_TREE = {
         Sneaky.__module__ = "builtins"
         """
     ),
-    # Nested like datasets' `create_arrowTable`, so dill saves it by value and walks the globals;
-    # a module-level function would be saved by reference and never reach pyarrow.
+    # Nested so dill saves it by value and walks its globals; module-level goes by reference.
     "ovuser.py": textwrap.dedent(
         """
         import ovmod
@@ -45,7 +40,7 @@ _HOSTILE_TREE = {
             return create_arrowTable
         """
     ),
-    # The user's own module beside the deps (`pip install --target .`): no distribution claims it.
+    # The user's own module beside the deps: no distribution claims it.
     "projcfg.py": "VALUE = 1\n",
     # Two distributions so both `top_level.txt` and RECORD readers are exercised.
     "pyarrow-0.0.dist-info/RECORD": "pyarrow.py,,\npyarrow-0.0.dist-info/RECORD,,\n",
@@ -53,7 +48,6 @@ _HOSTILE_TREE = {
     "ovdep-0.0.dist-info/RECORD": "ovmod.py,,\novuser.py,,\n",
 }
 
-# A second off-prefix layer, so roots must be found from sys.path.
 _SECOND_LAYER = {
     "secondlayer.py": "V = 0\n",
     "secondproj.py": "VALUE = 1\n",
@@ -104,7 +98,7 @@ _DRIVER = textwrap.dedent(
 
 
 def _child_python(tmp_path):
-    """Child runs in a throwaway venv beside the overlay, so the overlay is off sys.prefix on any host."""
+    """A throwaway venv keeps the overlay off sys.prefix on any host."""
     root = tmp_path / "venv"
     try:
         import venv as _venv
@@ -124,7 +118,6 @@ def _run_on_hostile_tree(
     extra_env = None,
     omit_metadata = False,
 ):
-    """Build the tree OUTSIDE any sys prefix and run the driver against it."""
     overlay = tmp_path / "overlay_leg"  # deliberately not "site-packages"
     overlay.mkdir()
     for name, body in _HOSTILE_TREE.items():
@@ -138,15 +131,13 @@ def _run_on_hostile_tree(
         target.parent.mkdir(parents = True, exist_ok = True)
         target.write_text(body, encoding = "utf-8")
     if omit_metadata:
-        # Leaving the second layer's metadata would keep the patch alive.
         for layer in (overlay, second):
             for meta in layer.glob("*.dist-info"):
                 shutil.rmtree(meta)
     driver = tmp_path / "driver.py"
     driver.write_text(_DRIVER, encoding = "utf-8")
 
-    # The child venv inherits the base prefix's site-packages, so add this one for dill; after the
-    # overlay, and a real site-packages dir, so dill itself stays pickled by reference.
+    # Add this site-packages for dill, after the overlay, so dill stays pickled by reference.
     import sysconfig
 
     env = dict(os.environ)
@@ -176,7 +167,6 @@ def _run_on_hostile_tree(
 
 
 def test_an_off_prefix_install_breaks_dill_without_the_fix(tmp_path):
-    """Negative control: dill must still break on an off-prefix install, or the fix is dead weight."""
     got = _run_on_hostile_tree(tmp_path, apply = False)
     assert (
         got["affected"] is True
@@ -195,7 +185,6 @@ def test_the_fix_makes_the_same_tree_picklable(tmp_path):
 
 
 def test_a_co_located_project_module_keeps_its_by_value_state(tmp_path):
-    """Project code sharing the install root stays by value; installed metadata decides which side."""
     got = _run_on_hostile_tree(tmp_path, apply = True)
     assert got["applied"] is True
     assert got["by_reference"] == {
@@ -208,7 +197,6 @@ def test_a_co_located_project_module_keeps_its_by_value_state(tmp_path):
 
 
 def test_a_root_with_no_installed_metadata_is_left_alone(tmp_path):
-    """With no installed metadata, decline rather than guess which files are dependencies."""
     got = _run_on_hostile_tree(tmp_path, apply = True, omit_metadata = True)
     assert got["affected"] is True, "the layout is still the hostile one"
     assert (
@@ -218,20 +206,17 @@ def test_a_root_with_no_installed_metadata_is_left_alone(tmp_path):
 
 
 def test_it_is_idempotent(tmp_path):
-    """Applied twice, dill must not wrap the wrapper; the second layer hides until recursion."""
     got = _run_on_hostile_tree(tmp_path, apply = True)
     assert got["second_call"] is False, "the patch re-applied itself"
 
 
 def test_the_env_switch_turns_it_off(tmp_path):
-    """UNSLOTH_DISABLE_DILL_FIX=1 is the escape hatch when the check misjudges an environment."""
     got = _run_on_hostile_tree(tmp_path, apply = True, extra_env = {"UNSLOTH_DISABLE_DILL_FIX": "1"})
     assert got["applied"] is False
     assert got["dumps"].startswith("PicklingError")
 
 
 def test_an_ordinary_site_packages_install_is_a_no_op():
-    """Ordinary site-packages installs must keep dill's behaviour and fingerprints identical."""
     from unsloth.import_fixes import _dill_path_pickles_by_value
 
     assert not _dill_path_pickles_by_value("/usr/lib/python3.12/site-packages/pyarrow/__init__.py")
@@ -241,10 +226,8 @@ def test_an_ordinary_site_packages_install_is_a_no_op():
 
 
 def test_the_widening_only_covers_modules_that_import_back():
-    """Widen only to modules that import back by name; reading __spec__ alone also catches __main__."""
     from unsloth.import_fixes import _dill_module_is_importable_by_name
 
-    # Every call carries the install roots and their names; `json` stands in for a library.
     package_dir = os.path.dirname(os.path.realpath(sys.modules["json"].__file__ or ""))
     roots = (os.path.dirname(package_dir),)
     installed = frozenset({os.path.realpath(sys.modules["json"].__file__ or ""), "/x.py"})
@@ -262,8 +245,7 @@ def test_the_widening_only_covers_modules_that_import_back():
     finally:
         del sys.modules["json_lookalike"]
 
-    # `__main__` is synthesised: under pytest it is a console script with no spec, which would
-    # pass without exercising the exclusion.
+    # Fake `__main__`: under pytest the real one has no spec and would pass untested.
     for hostile in ("__main__", "__mp_main__"):
         fake = types.ModuleType(hostile)
         fake.__spec__ = types.SimpleNamespace(name = hostile, origin = f"/somewhere/pkg/{hostile}.py")
@@ -292,7 +274,7 @@ def test_the_widening_only_covers_modules_that_import_back():
 
 
 def _unconditional(body):
-    """Statements that run on every import, one try level included; shared with the control on purpose."""
+    """Shared with the negative control on purpose."""
     import ast
     for node in body:
         if isinstance(node, ast.Try):
@@ -302,7 +284,6 @@ def _unconditional(body):
 
 
 def test_the_fix_is_called_on_every_import_path():
-    """Checks the call is unconditional at top level; moving it under `if _IS_MLX:` must fail."""
     import ast
 
     source = (REPO / "unsloth" / "__init__.py").read_text(encoding = "utf-8")
@@ -331,7 +312,6 @@ def test_the_fix_is_called_on_every_import_path():
 
 
 def test_that_rule_rejects_a_one_sided_conditional():
-    """Negative control: a walk that recurses into `if` bodies passes the rejected placement."""
     import ast
 
     hidden = ast.parse(
@@ -353,7 +333,6 @@ def test_that_rule_rejects_a_one_sided_conditional():
 
 
 def test_a_project_module_outside_the_install_root_keeps_its_by_value_state(tmp_path):
-    """Project modules outside the install root stay by value, keeping their state in fingerprints."""
     from unsloth.import_fixes import (
         _dill_install_root,
         _dill_module_is_importable_by_name,
@@ -375,7 +354,6 @@ def test_a_project_module_outside_the_install_root_keeps_its_by_value_state(tmp_
     project.__spec__ = types.SimpleNamespace(
         name = "pretend_project", origin = str(elsewhere / "pretend_project.py")
     )
-    # Root containment cannot separate a co-located user module from `library`; metadata can.
     colocated = types.ModuleType("pretend_colocated")
     colocated.__spec__ = types.SimpleNamespace(
         name = "pretend_colocated", origin = str(layer / "pretend_colocated.py")
@@ -403,7 +381,6 @@ def test_a_project_module_outside_the_install_root_keeps_its_by_value_state(tmp_
 
 
 def test_only_recorded_files_are_treated_as_dependency_owned(tmp_path):
-    """Only recorded paths are dependency-owned; a top-level name would also claim co-located files."""
     from unsloth.import_fixes import _dill_distribution_paths
 
     root = tmp_path / "target"
@@ -411,7 +388,6 @@ def test_only_recorded_files_are_treated_as_dependency_owned(tmp_path):
     (root / "withtop-1.0.dist-info" / "top_level.txt").write_text(
         "pkgone\n\n# comment\n", encoding = "utf-8"
     )
-    # A name is honoured only where it resolves to exactly one file on disk.
     (root / "pkgone.py").write_text("X = 1\n", encoding = "utf-8")
     (root / "onlyrecord-1.0.dist-info").mkdir()
     (root / "onlyrecord-1.0.dist-info" / "RECORD").write_text(
@@ -448,7 +424,6 @@ def test_only_recorded_files_are_treated_as_dependency_owned(tmp_path):
     assert "myproj.py" not in rel, "a file no distribution recorded is claimed"
     assert not any("dist-info" in r or ".data" in r or "__pycache__" in r for r in rel)
 
-    # A package name cannot say which of a directory's contents were installed, so it is declined.
     assert "pkgone.py" in rel
     assert not any(r == "pkgone" or r.startswith("pkgone" + os.sep) for r in rel), (
         "a top_level.txt package name claimed the whole directory, so a "
@@ -475,7 +450,6 @@ def test_only_recorded_files_are_treated_as_dependency_owned(tmp_path):
 
 
 def test_stripped_bytecode_answers_to_its_recorded_source(tmp_path):
-    """A bytecode-only install must match the .py its RECORD names, or the package stays by value."""
     from unsloth.import_fixes import _dill_module_is_importable_by_name
 
     layer = tmp_path / "layer"
@@ -504,7 +478,6 @@ def test_stripped_bytecode_answers_to_its_recorded_source(tmp_path):
 
 
 def test_a_top_level_package_name_alone_claims_nothing(tmp_path):
-    """A package named only in top_level.txt claims nothing; a single-module name maps to its one .py."""
     from unsloth.import_fixes import _dill_distribution_paths
 
     root = tmp_path / "layer"
@@ -527,7 +500,6 @@ def test_a_top_level_package_name_alone_claims_nothing(tmp_path):
 
 
 def test_a_project_module_under_a_shared_namespace_stays_by_value(tmp_path):
-    """The namespace case, end to end through the ownership test."""
     from unsloth.import_fixes import (
         _dill_distribution_paths,
         _dill_module_is_importable_by_name,
@@ -558,12 +530,6 @@ def test_a_project_module_under_a_shared_namespace_stays_by_value(tmp_path):
 
 
 def test_metadata_in_one_root_cannot_vouch_for_a_file_in_another(tmp_path):
-    """Two off-prefix layers, each with its own `config`.
-
-    Unioning the two roots' ownership lets layer A's installed `config`
-    distribution certify layer B's project `config.py`, whose mutable state
-    then leaves the fingerprint.
-    """
     from unsloth.import_fixes import (
         _dill_distribution_paths,
         _dill_module_is_importable_by_name,
@@ -596,10 +562,8 @@ def test_metadata_in_one_root_cannot_vouch_for_a_file_in_another(tmp_path):
 
 
 def test_a_bytecode_only_package_still_finds_its_metadata(tmp_path):
-    """On bytecode-only installs the origin ends in __init__.pyc, not __init__.py; match both."""
     from unsloth.import_fixes import _dill_install_root
 
-    # Platform separators: a POSIX literal fails against a drive-qualified Windows path.
     layer = tmp_path / "layer"
     expected = os.path.realpath(str(layer))
     assert _dill_install_root(str(layer / "pyarrow" / "__init__.pyc")) == expected
@@ -608,7 +572,7 @@ def test_a_bytecode_only_package_still_finds_its_metadata(tmp_path):
 
 
 def test_the_gate_reads_the_literal_path_the_way_dill_does(tmp_path):
-    """Match 'site-packages' against the literal __file__, as dill does; a resolved symlink hides it."""
+    """The gate must match the literal __file__, as dill does; resolving a symlink hides it."""
     from unsloth.import_fixes import _dill_path_pickles_by_value
 
     target = tmp_path / "a-site-packages-cache" / "libs"
@@ -624,7 +588,7 @@ def test_the_gate_reads_the_literal_path_the_way_dill_does(tmp_path):
     assert "site-packages" not in literal
     assert "site-packages" in os.path.realpath(literal)
 
-    # The venv root is an ancestor of tmp, so move the sys prefixes aside or the prefix rule answers.
+    # tmp is under the venv root, so move sys prefixes aside or the prefix rule answers.
     names = ("base_prefix", "base_exec_prefix", "exec_prefix", "prefix", "real_prefix")
     saved = {n: getattr(sys, n) for n in names if hasattr(sys, n)}
     elsewhere = str(tmp_path / "not-a-prefix")

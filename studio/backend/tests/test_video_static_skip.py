@@ -26,6 +26,11 @@ from .test_video_backend import (  # noqa: F401 - fake_runtime is a fixture
     fake_runtime,
 )
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 WAN_5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 WAN_A14B = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
 HV15 = "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v"
@@ -262,8 +267,7 @@ def test_auto_skip_leaves_a_keyframe_clip_unskipped(loop_runtime, monkeypatch):
 
     monkeypatch.setattr(VideoBackend, "_resolve_keyframes", staticmethod(with_first_frame))
 
-    # A first frame on Wan2.2-TI2V-5B runs its image-to-video class over the loaded pipe (video_i2v);
-    # the fake runtime only knows the text-to-video one, so give it a class to swap to.
+    # The fake runtime lacks the image-to-video class; add one.
     class _LoopWanI2V(_LoopWanPipe):
         def __init__(self, **_components):  # the template the swap reads; nothing to set
             pass
@@ -333,7 +337,7 @@ def test_joint_audio_video_family_declines_static_with_a_reason(
     monkeypatch.setattr(
         video_mod, "install_static_step_skip", lambda *a, **k: pytest.fail("static on LTX-2")
     )
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = VideoBackend()
     status = backend.load_pipeline(
         str(tmp_path),

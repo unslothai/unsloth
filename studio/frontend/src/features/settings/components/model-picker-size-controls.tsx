@@ -73,9 +73,12 @@ export function ModelPickerSizeSection() {
       action={
         <SettingsResetButton
           size="sm"
-          pristine={isDefaultModelPickerSize(size)}
+          pristine={isDefaultModelPickerSize(size) && !monochrome}
           label={t("settings.chat.modelPickerSize.reset")}
-          onReset={reset}
+          onReset={() => {
+            reset();
+            setMonochrome(false);
+          }}
         />
       }
     >

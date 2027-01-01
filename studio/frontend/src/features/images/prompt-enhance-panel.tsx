@@ -29,6 +29,7 @@ import {
 import {
   ENHANCE_PROMPT_LABEL,
   enhancePromptHint,
+  upsamplerMemoryNote,
   type PromptUpsamplerPreviewRequest,
   type PromptUpsamplerStatus,
   upsamplerDownloadBytes,
@@ -43,8 +44,7 @@ import {
   WARM_RETRY_OUTCOMES,
 } from "./lib/prompt-enhance";
 
-/** Upsampler status, polled every second while a download runs and once otherwise. */
-function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
+function usePromptUpsamplerStatus(active: boolean, family: string | null | undefined, readKey: string) {
   const [status, setStatus] = useState<PromptUpsamplerStatus | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
@@ -56,7 +56,7 @@ function usePromptUpsamplerStatus(active: boolean, family?: string | null) {
       .then(setStatus)
       .catch(() => {});
     return () => controller.abort();
-  }, [active, tick, family]);
+  }, [active, tick, family, readKey]);
   useEffect(() => {
     if (!active || !downloading) return;
     const id = window.setInterval(refresh, 1000);
@@ -87,20 +87,23 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 
 function UpsamplerDownloadNotice({
   status,
+  withImage,
   family,
   onChanged,
 }: {
   status: PromptUpsamplerStatus;
+  withImage: boolean;
   family?: string | null;
   onChanged: () => void;
 }) {
   const [busy, setBusy] = useState(false);
-  // The download and cancel routes are owner-only; a managed account is told who can fetch it instead.
+  // The download and cancel routes are owner-only.
   const owner = useIsAccountOwner();
   const { download } = status;
   const fraction = upsamplerDownloadFraction(download);
   const downloadBytes = upsamplerDownloadBytes(status);
   const size = downloadBytes > 0 ? formatBytes(downloadBytes) : null;
+  const memoryNote = status.downloaded ? null : upsamplerMemoryNote(status, withImage);
   const start = async () => {
     setBusy(true);
     try {
@@ -126,7 +129,7 @@ function UpsamplerDownloadNotice({
   return (
     <div
       data-testid="prompt-upsampler-download"
-      className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2 text-ui-11"
+      className="flex flex-col gap-2 text-ui-12 leading-snug"
     >
       {download.downloading ? (
         <>
@@ -160,7 +163,7 @@ function UpsamplerDownloadNotice({
               ? `Prompts are enhanced with an earlier upsampler quant (${status.filename})${status.mmproj_downloaded ? "" : ", edits from the text alone"}. Download the current one${size ? ` (${size})` : ""} for better captions.`
               : status.downloaded
               ? `The prompt upsampler's vision projector${size ? ` (${size})` : ""} is not downloaded. Until it is, edits are enhanced from the text alone.`
-              : `The prompt upsampler${size ? ` (${size})` : ""} is not downloaded. Until it is, prompts run as typed.`}
+              : memoryNote ?? `The prompt upsampler${size ? ` (${size})` : ""} is not downloaded. Until it is, prompts run as typed.`}
           </span>
           {download.error && !download.cancelled ? (
             <span className="text-destructive">{download.error}</span>
@@ -175,7 +178,7 @@ function UpsamplerDownloadNotice({
               onClick={() => void start()}
             >
               {busy ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Download01Icon} className="size-3.5" />}
-              {size ? `Download (${size})` : "Download"}
+              {`${memoryNote ? "Download anyway" : "Download"}${size ? ` (${size})` : ""}`}
             </Button>
           ) : (
             <span className="text-muted-foreground">Ask the owner of this Unsloth install to download it.</span>
@@ -186,29 +189,31 @@ function UpsamplerDownloadNotice({
   );
 }
 
-/** The Enhance prompt toggle, the download notice, and the preview panel. Rendered only for a supporting family. */
 export function EnhancePromptControls({
   enabled,
+  withImage = false,
   onEnabledChange,
   modelKey,
+  unenhancedRuns,
   family,
   prompt,
   previewRequest,
   onUseCaption,
 }: {
   enabled: boolean;
-  /** The loaded family: MiniMax-H3-Image has its own enhancer model, status and download. */
+  withImage?: boolean;
+  /** MiniMax-H3-Image has its own enhancer model, status and download. */
   family?: string | null;
-  /** The resident model and its load; a switch or reload warms the upsampler for it. */
+  /** A model switch or reload warms the upsampler for it. */
   modelKey: string;
+  unenhancedRuns: number;
   onEnabledChange: (on: boolean) => void;
   prompt: string;
-  /** The preview body for the current form (prompt, reference images, variant). */
   previewRequest: () => PromptUpsamplerPreviewRequest;
   /** Put the caption in the prompt box and turn enhancement off. */
   onUseCaption: (caption: string) => void;
 }) {
-  const { status, refresh } = usePromptUpsamplerStatus(true, family);
+  const { status, refresh } = usePromptUpsamplerStatus(true, family, `${modelKey}|${enabled}|${unenhancedRuns}`);
   // Re-read once a download ends, so the notice clears without a reload.
   const wasDownloading = useRef(false);
   useEffect(() => {
@@ -217,8 +222,7 @@ export function EnhancePromptControls({
     wasDownloading.current = now;
   }, [status?.download.downloading, refresh]);
 
-  // Start the upsampler while Enhance is on, so the first enhanced run does not wait ~20 s for it. A decline that
-  // clears on its own (a render, a load) is asked again a few times.
+  // Warm while Enhance is on; a decline that clears itself (render, load) is retried a few times.
   const warm = shouldWarmUpsampler(enabled, status);
   useEffect(() => {
     if (!warm) return;
@@ -241,7 +245,7 @@ export function EnhancePromptControls({
     };
   }, [warm, modelKey]);
 
-  // Turning Enhance off stops what the warm start brought up instead of holding it for the keep-alive.
+  // Turning Enhance off stops what the warm start brought up, not waiting for the keep-alive.
   const wasEnabled = useRef(enabled);
   useEffect(() => {
     if (wasEnabled.current && !enabled) releasePromptUpsampler().catch(() => {});
@@ -249,7 +253,7 @@ export function EnhancePromptControls({
   }, [enabled]);
 
   const [preview, setPreview] = useState<{ signature: string; caption: string } | null>(null);
-  // The stale check stops running without a preview, so its cache would otherwise keep the last uploads alive.
+  // Without a preview the stale check stops, so its cache would keep the last uploads alive.
   useEffect(() => {
     if (preview === null) clearPreviewDigests();
   }, [preview]);
@@ -281,13 +285,13 @@ export function EnhancePromptControls({
   };
 
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
+  const memoryNote = enabled && status?.supported && status.downloaded ? upsamplerMemoryNote(status, withImage) : null;
   const canPreview = status === null || status.downloaded;
-  // A caption for an older prompt, other images or the other variant stays readable but is marked stale.
   const stale = preview !== null && preview.signature !== previewSignature(previewRequest());
 
   return (
     <div className="flex flex-col gap-1.5" data-testid="enhance-prompt-controls">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-h-8 items-center justify-between gap-2">
         <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
           {ENHANCE_PROMPT_LABEL}
           <InfoHint>{enhancePromptHint(family)}</InfoHint>
@@ -309,7 +313,12 @@ export function EnhancePromptControls({
         </div>
       </div>
       {needsDownload && status ? (
-        <UpsamplerDownloadNotice status={status} family={family} onChanged={refresh} />
+        <UpsamplerDownloadNotice status={status} withImage={withImage} family={family} onChanged={refresh} />
+      ) : null}
+      {memoryNote ? (
+        <p data-testid="prompt-upsampler-memory" className="text-ui-12 leading-snug text-muted-foreground">
+          {memoryNote}
+        </p>
       ) : null}
       {preview ? (
         <div
@@ -363,7 +372,6 @@ export function EnhancePromptControls({
   );
 }
 
-/** The recipe's "Enhanced prompt" row: collapsible, with copy. */
 export function EnhancedPromptRecipeRow({ caption }: { caption: string }) {
   const [open, setOpen] = useState(false);
   return (

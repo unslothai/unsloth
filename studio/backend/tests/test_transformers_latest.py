@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the latest-transformers support check and the consented sidecar install."""
-
 import ast
 import json
 import os
@@ -55,7 +53,7 @@ def _shared_setup_5(monkeypatch, tmp_path):
 
 
 def _provision_latest(venv_dir, version = "5.13.0"):
-    """A complete, pinned sidecar: a pin with packages missing is broken, and routing reinstalls it with pip."""
+    """A pin with packages missing is broken, and routing reinstalls it with pip."""
     for spec in tv._venv_t5_latest_packages(version):
         name, _, pinned = spec.partition("==")
         name = name.replace("-", "_")
@@ -104,7 +102,6 @@ from utils.transformers_version import (
 )
 
 
-# A CONFIG_MAPPING_NAMES source exercising every construct the AST extractor supports.
 _MAPPING_SOURCE = """
 from collections import OrderedDict
 CONFIG_MAPPING_NAMES = OrderedDict(
@@ -143,8 +140,6 @@ class _FakeResponse:
 
 
 def _fake_urlopen_factory(counter: dict):
-    """urlopen stub serving the PyPI JSON and both refs' mapping sources."""
-
     def _fake_urlopen(req, timeout = None):
         url = req.full_url if hasattr(req, "full_url") else str(req)
         counter[url] = counter.get(url, 0) + 1
@@ -168,7 +163,6 @@ def _fake_urlopen_factory(counter: dict):
 
 @pytest.fixture(autouse = True)
 def _isolated_caches(tmp_path: Path, monkeypatch):
-    """Fresh in-memory + on-disk caches per test; no accidental real studio_root writes."""
     tl.clear_caches()
     monkeypatch.setattr(tl, "_cache_file", lambda: tmp_path / "transformers_latest_check.json")
     # The swap reservation writes a lock next to the venv dir; keep it in tmp.
@@ -177,7 +171,7 @@ def _isolated_caches(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     monkeypatch.setattr(tv, "_latest_repair_failed_at", 0.0)
-    # Product code turns an install error into "sidecar unavailable", so fail here, by name.
+    # Product code turns an install error into "sidecar unavailable", so fail here by name.
     monkeypatch.setattr(
         tv,
         "_install_args_to_dir",
@@ -190,8 +184,7 @@ def _isolated_caches(tmp_path: Path, monkeypatch):
 
 
 def _no_network(monkeypatch, exc = None):
-    """Fail every urlopen and count calls; check_upgrade_for_model swallows exceptions, so a raising
-    stub alone cannot prove that no fetch happened."""
+    """check_upgrade_for_model swallows exceptions, so count calls to prove no fetch happened."""
     calls = {"n": 0}
 
     def _raise(*args, **kwargs):
@@ -235,7 +228,6 @@ class TestFetchRemoteModelTypes:
         assert _fetch_remote_model_types("main") is None
 
     def test_transient_failure_of_one_file_fails_whole_lookup(self, monkeypatch):
-        # One file times out: the partial map must not be returned and cached.
         def _fake(req, timeout = None):
             url = req.full_url if hasattr(req, "full_url") else str(req)
             if url.endswith("configuration_auto.py"):
@@ -246,7 +238,7 @@ class TestFetchRemoteModelTypes:
         assert _fetch_remote_model_types("main") is None
 
     def test_missing_auto_mappings_404_still_succeeds(self, monkeypatch):
-        # Pre-5.10 tags have no auto_mappings.py; a 404 must not fail the lookup.
+        # Pre-5.10 tags have no auto_mappings.py.
         import urllib.error
 
         def _fake(req, timeout = None):
@@ -321,7 +313,6 @@ class TestLatestTransformersSupports:
         counter = {}
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory(counter))
         latest_transformers_supports("brandnew_arch")
-        # Simulate a restart: memory gone, disk snapshot stays, network unavailable.
         tl.clear_caches()
         _no_network(monkeypatch)
         result = latest_transformers_supports("brandnew_arch")
@@ -339,7 +330,6 @@ class TestLatestTransformersSupports:
         assert counter["__total__"] > first_total
 
     def test_pre_main_version_snapshot_refetches(self, monkeypatch):
-        # A snapshot written before main_version existed must not hide the main install.
         counter = {}
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory(counter))
         latest_transformers_supports("brandnew_arch")
@@ -357,7 +347,6 @@ class TestLatestTransformersSupports:
         assert not tl._snapshot_is_fresh(snapshot)
         snapshot["main_version"] = "5.14.0.dev0"
         assert tl._snapshot_is_fresh(snapshot)
-        # A failed main mapping fetch is retried after the same backoff.
         snapshot["main_checked"] = False
         assert not tl._snapshot_is_fresh(snapshot)
 
@@ -527,8 +516,6 @@ class TestRoutingParity:
         assert calls["n"] == 0
 
     def test_real_installed_mappings_route_without_checker(self, monkeypatch, tmp_path: Path):
-        """Shipped model_types resolve statically on the real overlays, so the remote checker never
-        fires and routing stays byte-identical with the feature enabled."""
         _no_network(monkeypatch)
         seen = 0
         for tier in ("default", "530", "550", "510"):
@@ -579,7 +566,6 @@ class TestLatestVenvProvisioning:
         monkeypatch.setattr(tv, "_ensure_venv_dir", _fake_ensure)
         _config_mapping_cache["latest"] = frozenset({"stale"})
         assert ensure_latest_transformers_venv("5.13.0") is True
-        # Stage-and-swap: pip installs into staging, the live dir is the swap result.
         assert recorded["dir"] == str(venv_dir) + ".staging"
         assert "transformers==5.13.0" in recorded["packages"]
         assert venv_dir.is_dir()
@@ -596,7 +582,6 @@ class TestLatestVenvProvisioning:
         )
         (venv_dir / "transformers").mkdir()
         monkeypatch.setattr(tv, "_venv_dir_is_valid", lambda *a, **k: True)
-        # Install fails mid-flight: the previous sidecar and pin survive.
         monkeypatch.setattr(tv, "_ensure_venv_dir", lambda *a, **k: False)
         assert ensure_latest_transformers_venv("5.13.0") is False
         assert latest_venv_pinned_version() == "5.12.0"
@@ -1013,7 +998,7 @@ class TestCompatPlan:
         self._patch_5_26(monkeypatch)
         extras, blockers = tl.compat_plan("5.26.0")
         assert blockers == []
-        # hf-xet: the base env's 1.8.0 meets hub 2.6's floor, so it is kept over the recipe's 1.4.2.
+        # The base env's hf-xet 1.8.0 meets hub 2.6's floor, so it beats the recipe's 1.4.2.
         assert set(extras) == {
             "huggingface-hub==2.6.0",
             "hf-xet==1.8.0",
@@ -1141,7 +1126,6 @@ class TestCompatPlan:
         assert blockers == ["numpy>=99.0"]
 
     def test_unfetchable_requires_dist_blocks_install(self, monkeypatch):
-        # Proceeding unverified could pin a sidecar whose imports crash workers.
         monkeypatch.setattr(tl, "_fetch_requires_dist", lambda v: None)
         extras, blockers = tl.compat_plan("5.13.0")
         assert extras == () and len(blockers) == 1 and "retry" in blockers[0]
@@ -1157,7 +1141,6 @@ class TestCompatPlan:
 
 
 def test_get_snapshot_waits_for_inflight_fetch(monkeypatch):
-    """A caller arriving during a fetch must wait for it, not read a None as no upgrade needed."""
     import threading as _threading
 
     tl.clear_caches()
@@ -1187,7 +1170,6 @@ def test_get_snapshot_waits_for_inflight_fetch(monkeypatch):
     assert fetch_started.wait(10)
     loser = _threading.Thread(target = lambda: answers.__setitem__("loser", tl._get_snapshot()))
     loser.start()
-    # The loser is parked on the in-flight fetch; nothing can land until it is released.
     loser.join(0.5)
     assert loser.is_alive()
     release.set()
@@ -1200,7 +1182,6 @@ def test_get_snapshot_waits_for_inflight_fetch(monkeypatch):
 
 
 def test_inflight_wait_covers_a_whole_refresh():
-    """The in-flight wait must cover a whole refresh's worst case, or the loser returns a false None."""
     urls = 1 + 2 * len(tl._AUTO_FILES)
     assert tl._REFRESH_URL_COUNT == urls
     worst_case = urls * (1 + tl._FETCH_RETRIES) * tl._FETCH_TIMEOUT_SECONDS
@@ -1208,7 +1189,6 @@ def test_inflight_wait_covers_a_whole_refresh():
 
 
 def test_get_snapshot_dedupes_concurrent_fetch(monkeypatch):
-    """A caller that finds a fetch in flight never starts a second one."""
     with tl._lock:
         tl._is_fetching = True
     calls = {"n": 0}
@@ -1224,7 +1204,6 @@ def test_get_snapshot_dedupes_concurrent_fetch(monkeypatch):
 
 
 def test_install_serialized():
-    """A second install call while one is in progress gets a structured refusal."""
     from utils.transformers_version import try_begin_sidecar_swap
 
     assert try_begin_sidecar_swap() is True
@@ -1235,7 +1214,6 @@ def test_install_serialized():
 
 
 def test_install_in_progress_reflects_reservation():
-    """is_install_in_progress mirrors the swap reservation; a lazy repair blocks worker starts."""
     from utils.transformers_version import end_sidecar_swap, try_begin_sidecar_swap
 
     assert tl.is_install_in_progress() is False
@@ -1248,7 +1226,6 @@ def test_install_in_progress_reflects_reservation():
 
 
 def test_upgrade_check_sees_nested_model_types(monkeypatch):
-    """A supported wrapper with a brand-new nested backbone must still signal."""
     cfg = {
         "model_type": "llava",
         "text_config": {"model_type": "zz_brand_new_llm"},
@@ -1269,7 +1246,6 @@ def test_upgrade_check_sees_nested_model_types(monkeypatch):
 
 
 def test_upgrade_check_ignores_nested_known_types(monkeypatch):
-    """All nested types known to installed overlays -> no signal, no remote call."""
     cfg = {
         "model_type": "llava",
         "text_config": {"model_type": "llama"},
@@ -1283,7 +1259,7 @@ def test_upgrade_check_ignores_nested_known_types(monkeypatch):
 
 
 def test_upgrade_check_requires_primary_supported(monkeypatch):
-    """A nested-only type in latest must not prompt: routing still cannot load the primary."""
+    """Routing still cannot load the primary type, so a nested-only type must not prompt."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1298,8 +1274,7 @@ def test_upgrade_check_requires_primary_supported(monkeypatch):
 
 
 def test_upgrade_check_requires_every_missing_type(monkeypatch):
-    """A missing nested backbone suppresses the prompt, since CONFIG_MAPPING would still fail on the
-    sub-config; all supported gives a signal carrying the primary type."""
+    """CONFIG_MAPPING would still fail on a missing nested sub-config."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1326,8 +1301,7 @@ def test_upgrade_check_requires_every_missing_type(monkeypatch):
 
 
 def test_upgrade_check_ignores_inert_nested_types(monkeypatch):
-    """Cosmos3-Edge's projector_config model_type is never registered nor built (a plain dict), so
-    it must not veto the offer the way an unknown backbone does."""
+    """Cosmos3-Edge's projector_config model_type is a plain dict, never registered or built."""
     _shared_setup_2(monkeypatch)
     cfg = {
         "model_type": "cosmos3_edge",
@@ -1359,7 +1333,6 @@ def test_upgrade_check_ignores_inert_nested_types(monkeypatch):
 
 
 def test_install_success_invalidates_capability_caches(monkeypatch):
-    """Install success drops tier probes, latest mapping, vision-detection cache; no restart."""
     from utils.models import model_config as mc
 
     monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
@@ -1387,7 +1360,6 @@ def test_install_success_invalidates_capability_caches(monkeypatch):
 
 
 def test_vision_subprocess_unions_sidecar_registry():
-    """Vision-check script unions the active sidecar registry so sidecar-only archs classify."""
     from utils.models import model_config as mc
 
     script = mc._VISION_CHECK_SCRIPT
@@ -1398,7 +1370,6 @@ def test_vision_subprocess_unions_sidecar_registry():
         },
     }
     ns = {}
-    # Exec only the registry-union block against a stubbed sidecar registry.
     body = script.split("from transformers import AutoConfig", 1)[1]
     body = body.split("kwargs = {", 1)[0]
     helpers = script.split("sys.path.insert(0, backend_dir)", 1)[1]
@@ -1441,8 +1412,7 @@ def test_vision_subprocess_unions_sidecar_registry():
 
 
 def test_upgrade_check_mixed_pypi_main_reports_dev_only(monkeypatch):
-    """Primary type in PyPI but nested type only on main: no install may be offered (CONFIG_MAPPING
-    fails on the nested sub-config), so the aggregate reads main-only."""
+    """CONFIG_MAPPING fails on a main-only nested sub-config, so no install may be offered."""
     _shared_setup_3(monkeypatch)
     monkeypatch.setattr(
         tl,
@@ -1461,7 +1431,7 @@ def test_upgrade_check_mixed_pypi_main_reports_dev_only(monkeypatch):
 
 
 def test_install_endpoint_not_mounted_on_v1():
-    """Admin pip-install endpoint belongs on studio_router, not OpenAI-compatible /v1 mount."""
+    """The admin pip-install endpoint must not be on the OpenAI-compatible /v1 mount."""
     from routes import inference as ri
 
     path = "/install-latest-transformers"
@@ -1470,8 +1440,6 @@ def test_install_endpoint_not_mounted_on_v1():
 
 
 def test_kill_switch_removes_provisioned_latest_from_routing(tmp_path, monkeypatch):
-    """UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS must roll back a provisioned latest
-    sidecar: no overlay mapping, no probe participation, no file deletion needed."""
     venv_dir = tmp_path / ".venv_t5_latest"
     _provision_latest(venv_dir)
     monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(venv_dir))
@@ -1487,7 +1455,6 @@ def test_kill_switch_removes_provisioned_latest_from_routing(tmp_path, monkeypat
 
 
 def test_repair_failure_preserves_pin_and_live_dir(tmp_path, monkeypatch):
-    """A failed lazy repair keeps the pinned live sidecar so a later attempt can retry it."""
     venv_dir = tmp_path / ".venv_t5_latest"
     venv_dir.mkdir()
     (venv_dir / tv._LATEST_PIN_MARKER).write_text("5.13.0")
@@ -1506,8 +1473,7 @@ def test_repair_failure_preserves_pin_and_live_dir(tmp_path, monkeypatch):
 
 
 def test_failed_staging_install_removes_staging_dir(tmp_path, monkeypatch):
-    """A pip failure inside _ensure_venv_dir returns False without raising, so
-    the except cleanup never runs; the partial staging dir must still go."""
+    """A pip failure returns False without raising, so the except cleanup never runs."""
     venv_dir = tmp_path / ".venv_t5_latest"
     monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(venv_dir))
 
@@ -1522,7 +1488,6 @@ def test_failed_staging_install_removes_staging_dir(tmp_path, monkeypatch):
 
 
 def _slow_drip_server(chunks: int, gap: float):
-    """Localhost server that sends a body one chunk per gap, so only a wall-clock budget stops it."""
     import socket as _socket
     import threading as _threading
 
@@ -1552,7 +1517,7 @@ def _slow_drip_server(chunks: int, gap: float):
 
 
 def test_fetch_text_bounds_the_whole_transfer_not_just_socket_operations(monkeypatch):
-    """A dribbling body must hit the transfer budget; urlopen's timeout bounds only each read."""
+    """urlopen's timeout bounds only each read, not the whole transfer."""
     monkeypatch.setattr(tl, "_FETCH_RETRIES", 0)
     monkeypatch.setattr(tl, "_FETCH_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(tl, "_FETCH_DEADLINE_SECONDS", 0.4)
@@ -1565,7 +1530,6 @@ def test_fetch_text_bounds_the_whole_transfer_not_just_socket_operations(monkeyp
 
 
 def test_fetch_attempt_bound_covers_the_budget_and_one_blocking_read():
-    """The attempt bound is the budget plus one straddling read, so the in-flight wait is a ceiling."""
     assert tl._FETCH_ATTEMPT_SECONDS == tl._FETCH_DEADLINE_SECONDS + tl._FETCH_TIMEOUT_SECONDS
     urls = 1 + 2 * len(tl._AUTO_FILES)
     worst_case = urls * (1 + tl._FETCH_RETRIES) * tl._FETCH_ATTEMPT_SECONDS
@@ -1573,13 +1537,11 @@ def test_fetch_attempt_bound_covers_the_budget_and_one_blocking_read():
 
 
 def test_waiter_never_answers_no_upgrade_while_the_refresh_is_still_running(monkeypatch):
-    """A waiter must not answer no-upgrade while the refresh still runs, or the model can't load."""
     import threading as _threading
 
     tl.clear_caches()
     monkeypatch.setattr(tl, "_load_snapshot_file", lambda: None)
     monkeypatch.setattr(tl, "_save_snapshot_file", lambda snapshot: None)
-    # In-flight wait expires before a slow refresh ends: a mirror within its socket timeout.
     monkeypatch.setattr(tl, "_INFLIGHT_WAIT_SECONDS", 0.05)
     fetch_started = _threading.Event()
 
@@ -1610,12 +1572,7 @@ def test_waiter_never_answers_no_upgrade_while_the_refresh_is_still_running(monk
     tl.clear_caches()
 
 
-# Budget must not reject ordinary responses either, or /validate never finds an upgrade.
-
-
 class _BodyServer:
-    """Serves one body, either in full or split across chunks."""
-
     def __init__(
         self,
         body: bytes,
@@ -1696,7 +1653,6 @@ def test_an_empty_body_is_not_a_failure():
 
 
 def test_a_missing_file_stays_distinguishable_from_a_failure():
-    # Pre-5.10 tags have no auto_mappings.py, so a 404 is its own answer.
     with _BodyServer(b"nope", status = 404) as server:
         assert tl._fetch_text(server.url) == tl._FETCH_MISSING
 
@@ -1710,7 +1666,7 @@ def test_a_truncated_source_fails_the_lookup_instead_of_shrinking_the_map(monkey
 
 
 def _hardware_module(device):
-    """Stand in for utils.hardware, whose import needs real hardware."""
+    """utils.hardware's import needs real hardware."""
     import enum
 
     module = _types.ModuleType("utils.hardware")
@@ -1728,7 +1684,7 @@ def _hardware_module(device):
 
 @pytest.fixture(autouse = True)
 def _transformers_backend_host(monkeypatch):
-    """Pin device to cuda so tests ignore the host; on MLX the upgrade check short-circuits."""
+    """On MLX the upgrade check short-circuits, so pin the device to cuda."""
     monkeypatch.setitem(sys.modules, "utils.hardware", _hardware_module("cuda"))
 
 
@@ -1745,8 +1701,6 @@ def test_transformers_backends_still_get_the_upgrade_offer(device, monkeypatch):
 
 
 def test_mlx_host_is_never_offered_a_transformers_upgrade(monkeypatch):
-    """MLX chooses its backend from hardware and never falls back to transformers, so no install can
-    make an architecture loadable there."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(tl, "_load_config_json", lambda *a, **k: {"model_type": "muse_glimmer"})
     _shared_setup_1(monkeypatch)
@@ -1766,23 +1720,21 @@ def _bnb(model_type):
 
 
 def test_mlx_still_offers_the_upgrade_for_a_bitsandbytes_repo(monkeypatch):
-    """MLX dequantizes bnb weights via transformers, which raises on a new type, so the offer stays."""
+    """MLX dequantizes bnb weights via transformers, which raises on a new type."""
     _shared_setup_2(monkeypatch)
     _shared_setup_1(monkeypatch)
     monkeypatch.setitem(sys.modules, "utils.hardware", _hardware_module("mlx"))
 
-    # Control: the same architecture unquantized is MLX's own to load, and is skipped.
     monkeypatch.setattr(tl, "_load_config_json", lambda *a, **k: {"model_type": "muse_glimmer"})
     assert tl.check_upgrade_for_model("mlx-community/Muse-Glimmer-30B-4bit") is None
 
-    # A third-party bnb build of it goes through transformers, so the offer is real.
     monkeypatch.setattr(tl, "_load_config_json", lambda *a, **k: _bnb("muse_glimmer"))
     offered = tl.check_upgrade_for_model("someorg/Muse-Glimmer-30B-bnb-4bit")
     assert offered is not None and offered["model_type"] == "muse_glimmer"
 
 
 def test_mlx_skips_the_unsloth_bnb_repo_it_swaps_for_a_base(monkeypatch):
-    """unsloth/*-bnb-4bit ids remap to a full-precision base on MLX, so they keep skipping the offer."""
+    """unsloth/*-bnb-4bit ids remap to a full-precision base on MLX."""
     _shared_setup_2(monkeypatch)
     monkeypatch.setattr(tl, "_load_config_json", lambda *a, **k: _bnb("muse_glimmer"))
     _shared_setup_1(monkeypatch)
@@ -1794,12 +1746,10 @@ def test_mlx_skips_the_unsloth_bnb_repo_it_swaps_for_a_base(monkeypatch):
     ):
         assert tl.check_upgrade_for_model(remapped) is None
 
-    # Same suffix, different owner: not remapped, so it still goes to transformers.
     assert tl.check_upgrade_for_model("someorg/Muse-Glimmer-30B-bnb-4bit") is not None
 
 
 def test_upgrade_offer_survives_a_broken_hardware_import(monkeypatch):
-    """Detection is best effort: failing it must not silence a real offer."""
     broken = _types.ModuleType("utils.hardware")
 
     def _raise():
@@ -1854,7 +1804,6 @@ def test_fetch_main_version_requires_dev_string(monkeypatch):
 
 
 def _custom_code_model(tmp_path: Path, saved_by: str) -> str:
-    """LFM3-shaped checkpoint: model_type no transformers ships, config class in repo code."""
     d = tmp_path / f"custom_{saved_by}"
     d.mkdir()
     cfg = {
@@ -1937,7 +1886,7 @@ class TestCustomCodeRouting:
 
     def test_main_offered_when_pypi_is_behind(self, tmp_path: Path, monkeypatch):
         monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen_factory({}))
-        # Highest sidecar below the fake main release, whatever the live pin is.
+        # Highest sidecar below the fake main release.
         monkeypatch.setattr("utils.transformers_version.TRANSFORMERS_510_VERSION", "5.13.0")
         result = check_upgrade_for_model(_custom_code_model(tmp_path, "5.14.0.dev0"))
         assert result is not None

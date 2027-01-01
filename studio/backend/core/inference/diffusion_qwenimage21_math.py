@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Bound Qwen-Image-2.1 math attention in both segmented prefill and cached decode."""
-
 from __future__ import annotations
 
 import functools
@@ -12,12 +10,11 @@ from typing import Any, Optional
 QUERY_CHUNK_SIZE = 512
 # MiB one score tensor may take before MPS attention is split; unset = 1/8 of the GPU working set.
 SCORE_BUDGET_ENV = "UNSLOTH_DIFFUSION_ATTN_SCORE_BUDGET_MB"
-# Score elements per MPS call: macOS 15 / torch 2.11 SDPA returns wrong values from about 0.9 * 2**29 elements.
+# macOS 15 / torch 2.11 MPS SDPA returns wrong values from about 0.9 * 2**29 score elements.
 MPS_SCORE_ELEMENTS = 2**28
 
 
 def mps_score_budget() -> int:
-    """Bytes one ``batch x heads x queries x keys`` score tensor may take on MPS before attention is split."""
     raw = (os.environ.get(SCORE_BUDGET_ENV) or "").strip()
     if raw:
         try:
@@ -36,7 +33,7 @@ def _query_rows(query, key, budget: Optional[int]) -> int:
     if budget is None:
         return QUERY_CHUNK_SIZE
     per_row = max(query.shape[0] * query.shape[2] * key.shape[1], 1)
-    # The element cap is a correctness bound, so it also wins over the 512-row floor (batched 2048x2048).
+    # The element cap is a correctness bound, so it also wins over the 512-row floor.
     rows = max(QUERY_CHUNK_SIZE, budget // (per_row * query.element_size()))
     return max(1, min(rows, MPS_SCORE_ELEMENTS // per_row))
 
@@ -92,7 +89,7 @@ def _bounded_attention(
             **kwargs,
         )
     if mps_prefill_attention(query, key, value, mask, seq_dim = 1):
-        # Decided per call: the prefill kernel never builds the scores, so neither budget nor element cap applies.
+        # The prefill kernel never builds the scores, so neither budget nor element cap applies.
         rows = max(1, query.shape[1])
     return attend(rows)
 
@@ -216,8 +213,7 @@ def _processor_class():
 
 
 def needs_bounded_attention(target: Any) -> bool:
-    """ROCm with only SDPA math, or MPS: MPS SDPA ignores ``sdpa_kernel`` and builds the full score matrix (about
-    34 GB per call at 2048x2048 bf16), served from swap."""
+    """MPS SDPA ignores ``sdpa_kernel`` and builds the full score matrix."""
     if getattr(target, "device", None) == "mps":
         return True
     if getattr(target, "backend", None) != "rocm":
@@ -232,7 +228,7 @@ def install(
     target: Any,
     logger: Any = None,
 ) -> bool:
-    """A correctness fallback for every ROCm architecture and Apple Silicon, independent of speed mode."""
+    """A correctness fallback, independent of speed mode."""
     from .diffusion_qwenimage21_rocm import _processor_class as speed_processor_class
     from diffusers.models.transformers.transformer_qwenimage21 import QwenImage21AttnProcessor
 
@@ -261,7 +257,6 @@ def install(
 
 
 def bounded_math_attention(pipe: Any) -> bool:
-    """Credit bounded memory only when every attention processor on this transformer qualifies."""
     from .diffusion_qwenimage21_rocm import _native_backend
 
     transformer = getattr(pipe, "transformer", None)

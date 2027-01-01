@@ -63,6 +63,7 @@ def _fake_datasets(monkeypatch):
     module.load_dataset = lambda **kwargs: calls.append(kwargs) or {"loaded": True}
     cache_safe = types.ModuleType("utils.datasets.cache_safe")
     cache_safe.load_dataset_cache_safe = module.load_dataset
+    cache_safe.with_preparation_version = lambda dataset: dataset
     monkeypatch.setitem(sys.modules, "datasets", module)
     monkeypatch.setitem(sys.modules, "utils.datasets.cache_safe", cache_safe)
     return calls

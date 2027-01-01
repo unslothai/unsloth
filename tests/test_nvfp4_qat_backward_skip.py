@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The NVFP4 QAT custom op backward skips the dequant + GEMM of unrequested grads, CPU only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -25,8 +23,7 @@ def _has_cpu_kernel(qualname):
 
 @contextlib.contextmanager
 def _cpu_forward_kernel(op):
-    """No FP4 GEMM on CPU: run the same quantizer with a dequantized matmul on the CPU dispatch key, from a
-    test-owned library destroyed on exit, so the production op gets back its previous registration."""
+    """No FP4 GEMM on CPU, so a test-owned library registers a CPU kernel."""
     from torchao.prototype.mx_formats.nvfp4_tensor import (
         NVFP4Tensor,
         per_tensor_amax_to_scale,
@@ -44,7 +41,7 @@ def _cpu_forward_kernel(op):
         if bias is not None:
             out = out + bias.float()
 
-        # A fresh scalar per missing scale, as the real forward does: custom op outputs must not alias.
+        # A fresh scalar per missing scale: custom op outputs must not alias.
         def pt(t):
             if t.per_tensor_scale is None:
                 return x.new_ones((), dtype = torch.float32)
@@ -52,13 +49,9 @@ def _cpu_forward_kernel(op):
 
         return (out.to(x.dtype), x_q.qdata, x_q.scale, pt(x_q), w_q.qdata, w_q.scale, pt(w_q))
 
-    lib = torch.library.Library(
-        op._namespace, "IMPL"
-    )  # bound to the op object, not a hard-coded name
+    lib = torch.library.Library(op._namespace, "IMPL")
     try:
-        with (
-            warnings.catch_warnings()
-        ):  # an outer CPU kernel (nested use) is overridden, then restored
+        with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             lib.impl(op._name, cpu_forward, "CPU")
         yield op
@@ -78,8 +71,7 @@ def raw_op():
 
 @pytest.fixture
 def op(raw_op):
-    # Per test, not per module: torch 2.10 refuses a second Python CPU kernel on the same op, so a module-wide
-    # registration would leave no clean op for the restore check.
+    # Per test: torch 2.10 refuses a second Python CPU kernel on the same op.
     with _cpu_forward_kernel(raw_op):
         yield raw_op
 
@@ -111,7 +103,7 @@ def _run(
         f = torch.compile(f, fullgraph = True, backend = "aot_eager")
     with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
         out = f(x, w, b)
-    if calls is not None:  # count the backward only
+    if calls is not None:
         calls.update(mm = 0, dequantize = 0)
         calls["order"] = []
     out.float().square().mean().backward()
@@ -151,7 +143,6 @@ def test_backward_runs_only_requested_gemms(op, monkeypatch, need_x, need_w, bia
         assert (got is not None) == need
         if need:
             assert torch.equal(got, want)
-    # The frozen-weight (LoRA) case drops the saved activation payload, the no-input-grad case the weight's.
     assert (saved < full[4]) == (not (need_x and need_w))
 
 
@@ -167,7 +158,6 @@ def test_backward_skips_op_for_bias_only_grad(op, monkeypatch):
 
 @pytest.mark.parametrize("need_x, need_w", [(True, False), (True, True)])
 def test_backward_without_per_tensor_scales(op, need_x, need_w):
-    # Both per-tensor scales absent: the forward returns two placeholder scalars, which must not alias.
     full = _run(op, True, True, per_tensor = False)
     _, gx, gw, _, _ = _run(op, need_x, need_w, per_tensor = False)
     assert torch.equal(gx, full[1])
@@ -175,15 +165,13 @@ def test_backward_without_per_tensor_scales(op, need_x, need_w):
 
 
 def test_backward_dequantizes_before_any_gemm(op, monkeypatch):
-    # Full fine-tuning: both operands dequantize before the first GEMM (the pre-skip order), so neither dX
-    # nor the dense weight is live while the activation dequantizes; failing before: dX ran first.
     calls = _count(monkeypatch)
     _run(op, True, True, calls = calls)
     assert calls["order"] == ["dequantize", "dequantize", "mm", "mm"]
 
 
 def test_backward_materializes_no_payload_grads(op):
-    # The six payload outputs are non-differentiable: autograd must not build zero grads for them.
+    # The payload outputs are non-differentiable: autograd must not build zero grads for them.
     from torch.utils._python_dispatch import TorchDispatchMode
 
     zeros = []
@@ -209,7 +197,7 @@ def test_backward_materializes_no_payload_grads(op):
 
 
 def test_backward_eager_accepts_no_requested_grads(op):
-    # Direct dispatch with both grads omitted: two distinct empty outputs (aliased outputs raise).
+    # The two empty outputs must be distinct: aliased outputs raise.
     backward = torch.ops.unsloth.nvfp4_qat_linear_v2_backward.default
     grad = torch.empty(64, 96, dtype = torch.bfloat16)
     args = (
@@ -266,7 +254,6 @@ def test_backward_fake_matches_requested_grads(op):
 
 
 def test_cpu_forward_kernel_is_restored_on_exit(raw_op):
-    # Failing before: the fixture registered its CPU matmul on the production op and never removed it.
     op = raw_op
     name = op._qualname
     before = _has_cpu_kernel(name)
@@ -289,13 +276,12 @@ _V1_BACKWARD_SCHEMA = (
 
 
 def test_v1_op_names_keep_their_schema(op):
-    # Failing before: the `_v2` bump dropped the v1 names, so archives and caches that call them broke.
+    # The v1 op names must stay, because saved archives and caches call them.
     assert str(torch.ops.unsloth.nvfp4_qat_linear.default._schema) == _V1_FORWARD_SCHEMA
     assert str(torch.ops.unsloth.nvfp4_qat_linear_backward.default._schema) == _V1_BACKWARD_SCHEMA
 
 
 def test_v1_export_archive_loads_and_matches_v2(op, tmp_path):
-    # A .pt2 saved before the `_v2` bump names `unsloth.nvfp4_qat_linear.default`; it must still load + run.
     v1 = torch.ops.unsloth.nvfp4_qat_linear.default
 
     class M(torch.nn.Module):
@@ -320,7 +306,6 @@ def test_v1_export_archive_loads_and_matches_v2(op, tmp_path):
 
 @pytest.mark.parametrize("need_x, need_w", [(True, False), (False, True), (True, True)])
 def test_v1_autograd_matches_v2(op, need_x, need_w):
-    # The v1 op keeps its pre-bump autograd (both grads computed); requested grads equal v2's bitwise.
     v1 = torch.ops.unsloth.nvfp4_qat_linear
     full = _run(op, True, True, bias_grad = True)
     _, gx, gw, gb, _ = _run(v1, need_x, need_w, bias_grad = True)

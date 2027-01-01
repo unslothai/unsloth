@@ -1,20 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""Autocast precision is per trainer, but ACCELERATE_MIXED_PRECISION is shared by the whole process."""
 
 import ast
 import re
@@ -36,7 +21,6 @@ REPL_SRC = RL_REPLACEMENTS.read_text(encoding = "utf-8")
 
 
 def _mixed_precision_source() -> str:
-    """The `mixed_precision = (...)` literal rl.py compiles into __init__."""
     for node in ast.walk(ast.parse(RL_SRC)):
         if not isinstance(node, ast.Assign):
             continue
@@ -50,14 +34,13 @@ def _mixed_precision_source() -> str:
 
 
 def _prepare_inputs_snippet() -> str:
-    """The `with` header grpo_trainer__prepare_inputs splices into TRL."""
     start = REPL_SRC.index('"with torch.inference_mode(), "')
     end = REPL_SRC.index('",\n', start)
     return ast.literal_eval("(" + REPL_SRC[start : end + 1] + ")")
 
 
 def _autocast_helper_source() -> str:
-    """Helpers the header may call, mirrored into the generated trainer via RL_PRE_ITEMS."""
+    """The header's helpers reach the generated trainer through RL_PRE_ITEMS."""
     parts = [
         ast.get_source_segment(REPL_SRC, node)
         for node in ast.parse(REPL_SRC).body
@@ -70,8 +53,6 @@ MP_SRC = _mixed_precision_source()
 
 
 class _pretend_cuda:
-    """torch.cuda answering as a card without bfloat16, or with it."""
-
     def __init__(self, has_bf16):
         self.has_bf16 = has_bf16
 
@@ -86,7 +67,7 @@ class _pretend_cuda:
 
 
 class _Args:
-    """Fake TrainingArguments fields; mixed_precision exists only on transformers 5 and newer."""
+    """mixed_precision exists on TrainingArguments only in transformers 5 and newer."""
 
     def __init__(
         self,
@@ -114,7 +95,6 @@ def _build_trainer(
     full_finetuning = None,
     env_override = None,
 ):
-    """Run rl.py's __init__ block for one trainer against the shared env."""
     args = _Args(fp16 = fp16, bf16 = bf16, has_mixed_precision = has_mixed_precision)
     model = types.SimpleNamespace(
         config = types.SimpleNamespace(dtype = model_dtype, torch_dtype = model_dtype),
@@ -124,7 +104,7 @@ def _build_trainer(
     )
     env.setdefault("UNSLOTH_FORCE_FLOAT32", "0")
     if mark_forced_float32:
-        # Stamped by from_pretrained; `forced_float32` differs from the env an earlier load leaves.
+        # from_pretrained stamps this; a later load can leave the env var different.
         model._unsloth_forced_float32 = (
             (env["UNSLOTH_FORCE_FLOAT32"] == "1") if forced_float32 is None else forced_float32
         )
@@ -174,14 +154,13 @@ def _build_trainer(
 
 
 def _generate(trainer, env, has_bf16):
-    """Enter the injected _prepare_inputs header once and report the autocast."""
     scope = {
         "torch": torch,
         "os": types.SimpleNamespace(environ = env),
         "nullcontext": nullcontext,
         "self": trainer,
         "seen": [],
-        # The generated trainer gets this from rl.py's preamble, so the header resolves it there too.
+        # The generated trainer gets DEVICE_TYPE_TORCH from rl.py's preamble.
         "DEVICE_TYPE_TORCH": "cuda",
     }
     helpers = _autocast_helper_source()
@@ -198,8 +177,6 @@ def _generate(trainer, env, has_bf16):
 
 @pytest.mark.parametrize("has_mixed_precision", [True, False])
 def test_a_later_trainer_cannot_re_enable_this_trainers_autocast(has_mixed_precision):
-    """First trainer is float32 on a card without bfloat16 so rl.py writes 'no'; a second trainer
-    (ordinary float16) writes 'fp16' over it, and the first has not generated a batch yet."""
     env = {}
     first = _build_trainer(
         env, torch.float32, bf16_supported = False, has_mixed_precision = has_mixed_precision
@@ -217,7 +194,6 @@ def test_a_later_trainer_cannot_re_enable_this_trainers_autocast(has_mixed_preci
 
 
 def test_the_decision_survives_a_trainer_built_after_the_first_batch():
-    """Latching on first use is not enough; also check a trainer built after the first batch."""
     env = {}
     first = _build_trainer(env, torch.float32, bf16_supported = False)
     assert _generate(first, env, has_bf16 = False) == (False, None)
@@ -236,7 +212,7 @@ def test_two_trainers_in_one_process_each_keep_their_own_answer():
 
 
 def test_a_later_load_cannot_take_this_trainers_float16_autocast_away():
-    """UNSLOTH_FORCE_FLOAT32 is reset by every load, so the trainer must keep its own stamp."""
+    """Every load resets UNSLOTH_FORCE_FLOAT32, so the trainer must keep its own stamp."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     first = _build_trainer(env, torch.float32, bf16_supported = False)
     assert env["ACCELERATE_MIXED_PRECISION"] == "no"
@@ -248,7 +224,6 @@ def test_a_later_load_cannot_take_this_trainers_float16_autocast_away():
 
 
 def test_a_forced_float32_model_keeps_the_bfloat16_the_trainer_chose():
-    """A forced float32 stamp must not pull generation back to float16 when the trainer picked bf16."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1", "UNSLOTH_ENABLE_FULL_FINETUNING": "1"}
     trainer = _build_trainer(env, torch.bfloat16, bf16_supported = True)
     assert env["ACCELERATE_MIXED_PRECISION"] == "bf16"
@@ -256,7 +231,7 @@ def test_a_forced_float32_model_keeps_the_bfloat16_the_trainer_chose():
 
 
 def test_a_later_load_cannot_take_full_finetunings_bfloat16_away():
-    """UNSLOTH_ENABLE_FULL_FINETUNING is rewritten by every load; the trainer must keep its own copy."""
+    """Every load rewrites UNSLOTH_ENABLE_FULL_FINETUNING, so the trainer needs its own copy."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1", "UNSLOTH_ENABLE_FULL_FINETUNING": "1"}
     trainer = _build_trainer(
         env,
@@ -270,7 +245,6 @@ def test_a_later_load_cannot_take_full_finetunings_bfloat16_away():
 
 
 def test_an_unstamped_model_still_takes_the_environments_finetuning_mode():
-    """The fallback, for a model loaded before this stamp existed."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1", "UNSLOTH_ENABLE_FULL_FINETUNING": "1"}
     trainer = _build_trainer(env, torch.bfloat16, bf16_supported = True, mark_full_finetuning = False)
     assert not hasattr(trainer.model, "_unsloth_full_finetuning")
@@ -288,14 +262,12 @@ def test_the_loaders_stamp_the_full_finetuning_answer_on_the_model():
 
 
 def test_the_trainer_init_prefers_the_finetuning_stamp_over_the_shared_flag():
-    """One fallback read, as with the forced float32 flag."""
     assert "_unsloth_full_finetuning" in MP_SRC
     reads = re.findall(r"environ\.get\(\s*['\"]UNSLOTH_ENABLE_FULL_FINETUNING", MP_SRC)
     assert len(reads) == 1, reads
 
 
 def _fast_generate_autocast_source() -> str:
-    """The autocast unsloth_base_fast_generate builds around _old_generate."""
     src = (REPO_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8")
     start = src.index("    # Mixed precision autocast")
     end = src.index("    # Prepare LoRA\n", start)
@@ -303,7 +275,7 @@ def _fast_generate_autocast_source() -> str:
 
 
 class _RecordingTorch:
-    """Records autocast arguments instead of applying them, since real autocast is off without CUDA."""
+    """Record autocast arguments, since real autocast is off without CUDA."""
 
     def __init__(self, calls):
         self._calls = calls
@@ -323,7 +295,6 @@ class _RecordingTorch:
 
 
 def _fast_generate(model, env, dtype):
-    """Build that autocast once and report what it would enter."""
     calls = []
     scope = {
         "torch": _RecordingTorch(calls),
@@ -339,14 +310,12 @@ def _fast_generate(model, env, dtype):
 
 
 def test_a_forced_load_cannot_pull_generation_into_float16():
-    """Generation reads the model's own stamp, so a later forced load cannot move it into float16."""
     model = types.SimpleNamespace(_unsloth_forced_float32 = False)
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     assert _fast_generate(model, env, torch.float32) == (False, None)
 
 
 def test_a_forced_model_still_autocasts_after_a_plain_load():
-    """The mirror: the stamp has to keep the float16 as well as refuse it."""
     model = types.SimpleNamespace(_unsloth_forced_float32 = True)
     env = {"UNSLOTH_FORCE_FLOAT32": "0"}
     assert _fast_generate(model, env, torch.float32) == (True, torch.float16)
@@ -375,20 +344,17 @@ def test_generation_without_a_forced_family_is_unchanged(dtype, expected):
 
 
 def test_the_loaders_stamp_the_forced_float32_answer_on_the_model():
-    """The trainer reads the stamp, so both loaders that consult the forced list must set it."""
     for rel in ("unsloth/models/loader.py", "unsloth/models/vision.py"):
         src = (REPO_ROOT / rel).read_text(encoding = "utf-8")
         assert "_mark_forced_float32(" in src, rel
 
 
 def test_no_place_reads_the_shared_forced_float32_flag():
-    """Every Unsloth load stamps the model, so the shared flag never decides a trainer."""
     reads = re.findall(r"environ\.get\(\s*['\"]UNSLOTH_FORCE_FLOAT32", REPL_SRC)
     assert reads == [], reads
 
 
 def test_a_model_unsloth_never_loaded_ignores_the_shared_flag():
-    """A plain model trained after an fp16 Gemma 3 load must not inherit its UNSLOTH_FORCE_FLOAT32 = 1."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     trainer = _build_trainer(env, torch.float32, bf16_supported = False, mark_forced_float32 = False)
     assert not hasattr(trainer.model, "_unsloth_forced_float32")
@@ -396,7 +362,6 @@ def test_a_model_unsloth_never_loaded_ignores_the_shared_flag():
 
 
 def test_a_forced_float32_load_cannot_force_an_unforced_trainer():
-    """An unforced float32 model must store its own False stamp, or a later forced load overrides it."""
     env = {"UNSLOTH_FORCE_FLOAT32": "0"}
     trainer = _build_trainer(env, torch.float32, bf16_supported = False)
     assert trainer.model._unsloth_forced_float32 is False
@@ -417,7 +382,7 @@ def test_a_forced_float32_load_cannot_force_an_unforced_trainer():
 def test_a_forced_load_earlier_in_the_process_cannot_force_this_trainer(
     model_dtype, bf16_supported, precision, autocast
 ):
-    """Trainer init must read the model stamp, not the env var, which an earlier forced load leaves at 1"""
+    """An earlier forced load leaves the env var at 1, so trainer init must read the model stamp."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     trainer = _build_trainer(env, model_dtype, bf16_supported = bf16_supported, forced_float32 = False)
     assert env["ACCELERATE_MIXED_PRECISION"] == precision
@@ -434,7 +399,7 @@ def test_a_forced_load_earlier_in_the_process_cannot_force_this_trainer(
 def test_an_unstamped_model_keeps_its_own_precision_in_init(
     model_dtype, bf16_supported, fp16, bf16, precision, autocast
 ):
-    """Unstamped = loaded without Unsloth: its own fp16 / bf16 run, not the float32 switch a forced flag asks."""
+    """An unstamped model was loaded without Unsloth, so its own fp16 / bf16 setting applies."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     trainer = _build_trainer(
         env,
@@ -455,7 +420,6 @@ def test_the_trainer_init_reads_the_model_not_the_shared_flag():
 
 
 def _own_returns(node):
-    """Returns belonging to `node` itself, not to a function nested inside it."""
     found = []
     for child in ast.iter_child_nodes(node):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
@@ -467,7 +431,6 @@ def _own_returns(node):
 
 
 def _exit_scopes(fn):
-    """Each (scope, return) that hands a model back, following one level of local helper calls."""
     helpers = {n.name: n for n in ast.walk(fn) if isinstance(n, ast.FunctionDef) and n is not fn}
     own, scopes = [], []
     for ret in _own_returns(fn):
@@ -487,7 +450,6 @@ def _exit_scopes(fn):
 
 
 def test_every_loader_return_path_stamps_the_forced_float32_answer():
-    """Each loader path that returns a model must stamp FORCE_FLOAT32 or the trainer falls back to env."""
     seen = 0
     for rel in ("unsloth/models/loader.py", "unsloth/models/vision.py"):
         tree = ast.parse((REPO_ROOT / rel).read_text(encoding = "utf-8"))
@@ -516,8 +478,6 @@ def test_every_loader_return_path_stamps_the_forced_float32_answer():
 
 
 def test_the_diffusion_dispatch_stamps_both_answers():
-    """A DiffusionGemma load leaves FastModel through _dispatch_diffusion, which
-    predates this stamp: unstamped, a T4 float32 load autocasts to float16."""
     tree = ast.parse((REPO_ROOT / "unsloth/models/loader.py").read_text(encoding = "utf-8"))
     helper = next(
         n
@@ -551,7 +511,6 @@ def test_pure_bfloat16_full_finetuning_still_does_not_autocast():
 
 
 def test_force_float32_still_autocasts_in_float16():
-    """Gemma3 and gpt-oss set 'no' as well, and still want float16 autocast."""
     env = {"UNSLOTH_FORCE_FLOAT32": "1"}
     trainer = _build_trainer(env, torch.float32, bf16_supported = False)
     assert env["ACCELERATE_MIXED_PRECISION"] == "no"
@@ -567,15 +526,12 @@ def test_an_upcast_float32_trainer_still_gets_float16_autocast():
 
 
 def test_a_trainer_rl_py_never_touched_falls_back_to_the_environment():
-    """Nothing on args to read: an object with no fp16 / bf16 / mixed_precision
-    must still get the old environment answer rather than silently 'no'."""
     env = {"ACCELERATE_MIXED_PRECISION": "fp16", "UNSLOTH_FORCE_FLOAT32": "0"}
     trainer = types.SimpleNamespace()
     assert _generate(trainer, env, has_bf16 = False) == (True, torch.float16)
 
 
 def test_only_one_place_reads_the_shared_environment():
-    """Only the latching helper may read ACCELERATE_MIXED_PRECISION, which is process-wide."""
     reads = re.findall(r"environ\.get\(\s*['\"]ACCELERATE_MIXED_PRECISION", REPL_SRC)
     assert len(reads) == 1, reads
 

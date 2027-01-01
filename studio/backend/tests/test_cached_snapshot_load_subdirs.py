@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Snapshots that load from a subdirectory (Spark-TTS LLM/) must resolve, or a good cache reads absent."""
-
 import json
 
 import pytest
@@ -16,7 +14,7 @@ _PLAIN_REPO = "unsloth/Llama-3.2-1B-Instruct"
 
 @pytest.fixture
 def cache_root(tmp_path, monkeypatch):
-    """A tmp dir registered as an HF cache root, as validated_repo_cache_path requires."""
+    """validated_repo_cache_path requires a registered HF cache root."""
     from hub.utils import hf_cache_state
 
     root = tmp_path / "hub"
@@ -30,7 +28,6 @@ def _snapshot(
     repo_id: str,
     revision: str = "a" * 40,
 ):
-    """Build a real models--org--name/snapshots/<rev> cache layout."""
     repo_dir = cache_root / f"models--{repo_id.replace('/', '--')}"
     snapshot = repo_dir / "snapshots" / revision
     snapshot.mkdir(parents = True)
@@ -48,7 +45,6 @@ def _write_model(directory, *, weights: bool = True):
 
 @pytest.fixture
 def bicodec_subdirs(monkeypatch):
-    """Report LLM/ for the BiCodec repo without touching the network."""
     import utils.security as security_pkg
 
     def fake_subdirs(
@@ -91,7 +87,6 @@ def test_an_ordinary_root_loading_snapshot_is_unaffected(cache_root, bicodec_sub
 
 
 def test_a_snapshot_with_neither_root_nor_subdir_weights_still_fails(cache_root, bicodec_subdirs):
-    """The widening must not turn "nothing usable here" into a false positive."""
     _, snapshot = _snapshot(cache_root, _REPO)
     (snapshot / "config.yaml").write_text("sample_rate: 16000\n")
     (snapshot / "LLM").mkdir()
@@ -100,7 +95,6 @@ def test_a_snapshot_with_neither_root_nor_subdir_weights_still_fails(cache_root,
 
 
 def test_a_subdir_snapshot_survives_the_metadata_only_second_pass(cache_root, bicodec_subdirs):
-    """Pass 2 keeps caches that never held weights resolvable; subdirs count there too."""
     _, snapshot = _snapshot(cache_root, _REPO)
     _write_model(snapshot / "LLM", weights = False)
 
@@ -108,7 +102,6 @@ def test_a_subdir_snapshot_survives_the_metadata_only_second_pass(cache_root, bi
 
 
 def test_load_subdir_lookup_failure_degrades_to_root_only(cache_root, monkeypatch):
-    """Detection can raise offline or for a gated repo; that must not break resolution."""
     import utils.security as security_pkg
 
     def boom(

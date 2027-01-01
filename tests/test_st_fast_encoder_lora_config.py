@@ -137,3 +137,24 @@ def test_default_random_state_leaves_the_rng(fast_encoder):
     )
     # LoRA init draws only from torch, so a moved numpy RNG means a reseed (#14327).
     assert np.array_equal(np.random.get_state()[1], before)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float16"])
+def test_a_new_token_is_trained(fast_encoder, dtype):
+    import torch
+    from unsloth import add_new_tokens
+
+    encoder = fast_encoder[0].auto_model.to(getattr(torch, dtype))
+    add_new_tokens(encoder, fast_encoder.tokenizer, ["blue"])
+    model = FastSentenceTransformer.get_peft_model(
+        fast_encoder, r = 4, target_modules = ["query", "value"], use_gradient_checkpointing = False
+    )
+    token = model.tokenizer.convert_tokens_to_ids("blue")
+    table = model[0].auto_model.get_input_embeddings().weight
+    before = table[token].detach().clone()
+    batch = model.tokenizer(["a blue square"], return_tensors = "pt")
+    assert token in batch["input_ids"]
+    model[0].auto_model(**batch).last_hidden_state.float().square().sum().backward()
+    torch.optim.SGD([table], lr = 0.1).step()
+    assert table.dtype == torch.float32 and not torch.equal(before, table[token])
+    assert model.encode(["a blue square"]).shape == (1, 16)

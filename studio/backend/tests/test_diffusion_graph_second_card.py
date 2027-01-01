@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA graph captures on a second card. torch.cuda.graph keeps ONE class-level default capture stream, created on the
-first card that captured: a later stream-less capture on another card switches to that stream (and so to that card),
-while the kernels launch on the card their tensors live on, so the graph records nothing. The fake torch below keeps
-those rules (stream context switches the current card, a launch lands on its tensor's card's current stream, the
-capture holds what landed on its own stream); the last test runs the real thing on two cards."""
+"""The fake torch mimics torch.cuda.graph's single class-level capture stream, tied to one card."""
 
 from __future__ import annotations
 
@@ -114,6 +110,7 @@ def _fake_torch():
 
     torch.Generator = _Gen
     torch.randint = lambda *a, **k: _T(_Dev("cpu"))
+    torch.cat = lambda parts: parts[0]
     torch.randn = lambda *a, **k: _T(_Dev("cpu"))
     torch.full = lambda *a, device = None, **k: _T(_Dev(device))
 
@@ -234,8 +231,21 @@ def test_int8_gemm_latency_probe_records_on_each_card(fake_torch):
     }
     first = g8._graph_latency(0, fns)
     second = g8._graph_latency(1, fns)
-    assert set(first) == set(second) == {"fused", "stock"}
+    assert set(first) == set(second) == {"fused", "stock", "fused_mid", "stock_mid"}
     _assert_each_card_recorded(state, (0, 1))
+
+
+def test_one_lucky_round_on_a_shared_card_is_no_settled_result(fake_torch, monkeypatch):
+    from core.inference import diffusion_int8_gemm as g8
+
+    times = [ms for _ in range(g8._LATENCY_ROUNDS) for ms in (9.43, 9.95)]
+    times[5] = 8.01
+    events = iter(times)
+    monkeypatch.setattr(fake_torch.cuda.Event, "elapsed_time", lambda self, other: next(events))
+    launch = lambda a, w, xs, ws: fake_torch._state.launch(a)
+    timing = g8._graph_latency(0, {"fused": launch, "stock": launch})
+    assert timing["fused"] > timing["stock"] and timing["fused_mid"] < timing["stock_mid"]
+    assert not g8._latency_settled(timing) and not g8._latency_won(timing)
 
 
 def test_convrot_latency_probe_records_on_each_card(fake_torch, monkeypatch):

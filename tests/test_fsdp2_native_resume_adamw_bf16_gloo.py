@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks, bf16 weights) Trainer resume_from_checkpoint into and out of Unsloth's
-AdamWBF16 (float32 moments plus a per-weight stochastic rounding sr_seed), passed as optimizer_cls_and_kwargs:
-
-* torch AdamW / bitsandbytes AdamW8bit / AdamW4bit -> AdamWBF16 raised KeyError 'sr_seed' / 'exp_avg' or
-  refused the group keys ('param_groups.0.amsgrad'): AdamWBF16 needed its own sr_seed and torch's moment names.
-* AdamWBF16 -> torch AdamW / bitsandbytes / torchao / AdamW4bit refused the full optimizer.pt
-  ('state.<name>.sr_seed') or carried sr_seed into the other optimizer's state from optimizer_dcp/.
-
-Every resumed run must restore the saved weights and float32 moments (within the receiver's own precision),
-steps, eps, weight decay and the schedule, keep no foreign keys, then train to step 4."""
+"""AdamWBF16 uses float32 moments plus a per-weight sr_seed; resume converts into and out of it."""
 
 from __future__ import annotations
 
@@ -311,7 +302,7 @@ def _run(tmp_path, layout, plan, extra_env):
         UNSLOTH_CPU_THREADS = "1",
         UNSLOTH_CPU_ADAMW4BIT_NATIVE = "0",
         UNSLOTH_CPU_SR_NATIVE = "0",
-        # adamw_bnb_8bit runs bitsandbytes' CPU 8-bit AdamW instead of falling back to torch AdamW
+        # Runs bitsandbytes' CPU 8-bit AdamW instead of falling back to torch AdamW.
         UNSLOTH_CPU_8BIT_OPTIMIZER = "1",
         OMP_NUM_THREADS = "1",
         MKL_NUM_THREADS = "1",
@@ -340,9 +331,7 @@ def _run(tmp_path, layout, plan, extra_env):
     return [json.loads(f.read_text()) for f in files]
 
 
-# Requantized into the receiver: 8-bit blockwise stays within a few percent, 4-bit within its own resolution.
-# bf16 weights: torch AdamW keeps bf16 moments (its own rounding of the saved float32 values); AdamWBF16 keeps
-# float32 ones (exact, a bf16 copy would be ~4e-3 off); 8-bit / 4-bit within their codec's error.
+# Bounds: torch AdamW rounds moments to bf16, AdamWBF16 keeps float32, 8/4-bit have codec error.
 _BOUND = {"t": 8e-3, "bnb": 0.05, "ao8": 0.05, "u": 0.3, "bf16w": 1e-6}
 
 
@@ -358,8 +347,7 @@ def _check(results, expect):
                 source, kind = tag.rsplit("to", 1)
                 bound = _BOUND[kind]
                 if kind.startswith("ao") and source.endswith(kind):
-                    # Same torchao class: the saved codes come back as they were, also on bf16 weights
-                    # (packing a bf16 copy of the float32 moments moves the codes).
+                    # Same torchao class restores the saved codes; repacking a bf16 copy of moments would move them.
                     bound = 1e-6
                 assert r["rel_l2"] <= bound, (rank, tag, r)
                 if kind.startswith("ao"):

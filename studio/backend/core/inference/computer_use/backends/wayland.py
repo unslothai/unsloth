@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux on Wayland via the desktop's RemoteDesktop + ScreenCast portal; Wayland shows no other
-app's windows, so every window is unidentified and the policy asks the user before each call."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -118,7 +115,9 @@ class WaylandBackend(LinuxBackend):
         self._ready()
         self._check_stopped()
         if self._session is None:
-            session = _portal.PortalSession(self._version, self._token_file, self._answer_timeout)
+            session = _portal.PortalSession(
+                self._version, self._token_file, self._answer_timeout, self._cancelled
+            )
             streams = session.start()
             self._session = session
             self._primed = False
@@ -193,8 +192,7 @@ class WaylandBackend(LinuxBackend):
                 self._end()
 
     def _end(self) -> bool:
-        """Call with the lock held. True when the desktop had closed the session: the user stopped
-        it, so the saved grant is dropped and the portal asks again instead of restoring it unseen."""
+        """Call with the lock held. True when the user stopped the session, so the saved grant is dropped."""
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -328,14 +326,11 @@ class WaylandBackend(LinuxBackend):
         with self._lock:
             self._motion(x, y)
             time.sleep(0.03)
-            self._modifiers(mods, True)
-            try:
+            with self._holding(mods):
                 for _ in range(count):
                     self._button(button, True)
                     self._button(button, False)
                     time.sleep(0.03)
-            finally:
-                self._modifiers(mods, False)
 
     def drag(self, points: list[tuple[float, float]]) -> None:
         with self._lock:
@@ -357,7 +352,12 @@ class WaylandBackend(LinuxBackend):
                 if amount:
                     self._send(lambda session, axis = axis, amount = amount: session.axis(axis, amount))
 
-    def _keysym_for(self, name: str) -> int:
+    def _keycode(
+        self,
+        name: str,
+        table: Optional[dict] = None,
+    ) -> int:
+        """The portal takes keysyms where X11 takes keycodes."""
         if name in _KEYSYMS:
             return _KEYSYMS[name]
         if name[:1] == "f" and name[1:].isdigit():
@@ -369,20 +369,13 @@ class WaylandBackend(LinuxBackend):
     def _key_event(self, keysym: int, down: bool) -> None:
         self._send(lambda session: session.keysym(keysym, down))
 
-    def _modifiers(self, mods: tuple[str, ...], down: bool) -> None:
-        for mod in mods if down else reversed(mods):
-            self._key_event(self._keysym_for(mod), down)
-
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
         with self._lock:
-            keysym = self._keysym_for(key) if key is not None else None
-            self._modifiers(mods, True)
-            try:
+            keysym = self._keycode(key) if key is not None else None
+            with self._holding(mods):
                 if keysym is not None:
                     self._key_event(keysym, True)
                     self._key_event(keysym, False)
-            finally:
-                self._modifiers(mods, False)
         time.sleep(0.01)
 
     def type_text(self, text: str) -> None:

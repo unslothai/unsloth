@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Eval forces UNSLOTH_RETURN_LOGITS only when logits are kept, and restores the caller's value."""
 
 from __future__ import annotations
 

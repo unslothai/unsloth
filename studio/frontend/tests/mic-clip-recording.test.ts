@@ -60,6 +60,7 @@ class FakeRecorder {
 
 const stream = { getTracks: () => [{ stop() {} }] };
 let micOpens = 0;
+let playerPauses = 0;
 let loseMicrophone = () => {};
 let micDeviceId = "default";
 Object.defineProperty(globalThis, "navigator", {
@@ -74,11 +75,12 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
-const { openDictationMicrophone } = loadWithStubs<
+const { openDictationMicrophone, stopStream } = loadWithStubs<
   typeof import("../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts")
 >(
   new URL("../src/features/chat/adapters/studio-web-speech-dictation-adapter.ts", import.meta.url),
   {
+    "@/features/library/audio-playback": { pausePlayback: () => void playerPauses++ },
     "@/features/settings/stores/settings-dialog-store": {},
     "@/features/settings/stores/voice-settings-store": {
       useVoiceSettingsStore: { getState: () => ({ micDeviceId }) },
@@ -116,6 +118,7 @@ const { discardClipWhenModelChanges, listenForAudioClip } =
     "./pcm-recorder": { PcmRecorder: FakeRecorder },
     "./studio-web-speech-dictation-adapter": {
       openDictationMicrophone,
+      stopStream,
       describeMediaError: (error: unknown) => (error as Error).message,
       onMicrophoneLost: (_stream: unknown, lost: () => void) => {
         loseMicrophone = lost;

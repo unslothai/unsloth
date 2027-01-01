@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Compile knobs set on the load thread must reach the thread that compiles (torch 2.12+ per-context config)."""
-
 from __future__ import annotations
 
 import sys
@@ -28,6 +26,8 @@ _LIMIT = "recompile_limit" if hasattr(_DYNAMO, "recompile_limit") else "cache_si
 def _clean_knobs():
     before = (getattr(_DYNAMO, _LIMIT), _INDUCTOR.emulate_precision_casts)
     cc._reset_for_tests()
+    # Tests that compile on the real torch leave this on.
+    _INDUCTOR.emulate_precision_casts = False
     yield
     cc._reset_for_tests()
     setattr(_DYNAMO, _LIMIT, before[0])

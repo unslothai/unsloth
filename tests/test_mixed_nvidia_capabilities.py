@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bf16 and the torch.compile kill switches answer for the current device, as torch does: an idle
-older card beside it (e.g. RTX 4090 + GTX 1080) must not take bf16 or compile from a model that runs
-on the 4090. A load that places layers on the older card is checked after loading. The capability
-cache must also follow torch.cuda.set_device."""
+"""bf16 and compile switches follow the current device; layers on an older card are checked after loading."""
 
 import functools
 import inspect
@@ -17,6 +14,7 @@ import pytest
 pytest.importorskip("torch")
 
 import unsloth.device_type as dt
+from method_to_wrap_by_path import method_to_wrap
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GPU_INIT = REPO_ROOT / "unsloth" / "_gpu_init.py"
@@ -30,7 +28,6 @@ if not hasattr(dt, "torch"):
 
 SM80, SM86, SM75, SM90, SM61 = (8, 0), (8, 6), (7, 5), (9, 0), (6, 1)
 
-# (visible caps, current device): bf16 and the pre-Volta floor follow the current device only.
 CASES = [
     pytest.param([SM80, SM80], 0, id = "sm80x2"),
     pytest.param([SM86, SM75], 0, id = "sm86+sm75"),
@@ -55,7 +52,6 @@ def _fake_torch(caps, archs = None):
             major = major, minor = minor, gcnArchName = (archs or [""] * len(caps))[i]
         )
 
-    # Real torch answers for the current device only.
     def is_bf16_supported(including_emulation = True):
         return including_emulation or caps[state["current"]][0] >= 8
 
@@ -128,9 +124,7 @@ def test_gpu_init_bf16_follows_the_current_device(monkeypatch, capsys, caps, cur
     bf16 = caps[current][0] >= 8
     assert namespace["SUPPORTS_BFLOAT16"] is bf16
     assert bool(fake.cuda.is_bf16_supported(False)) is bf16
-    # Emulation is torch's own per-device answer and stays untouched.
     assert fake.cuda.is_bf16_supported(including_emulation = True) is True
-    # An idle older card is no reason to print anything at import.
     assert "bfloat16" not in capsys.readouterr().out
 
 
@@ -154,7 +148,7 @@ def test_a_distributed_launch_keeps_the_weakest_card_for_bf16(monkeypatch, chain
 
 @pytest.mark.parametrize("current", [0, 1])
 def test_a_distributed_launch_keeps_the_public_bf16_probe_on_the_weakest_card(monkeypatch, current):
-    # save.py reads torch.cuda.is_bf16_supported() for merged 16-bit saves: every rank must agree.
+    # save.py reads is_bf16_supported() for merged 16-bit saves: every rank must agree.
     monkeypatch.setenv("WORLD_SIZE", "2")
     fake = _fake_torch([SM90, SM75])
     fake.cuda.set_device(current)
@@ -208,10 +202,10 @@ def test_capability_cache_resolves_device_spellings(monkeypatch):
     assert cached(torch.device("cuda", 1)) == SM75
     assert cached() == SM86
     assert cached("cuda") == SM86
-    assert calls == [0, 1]  # one real probe per card, read once while wrapping
+    assert calls == [0, 1]
     with pytest.raises(KeyError):
-        cached("cpu")  # not a CUDA device: passed through uncached, as torch would reject it
-    assert model_utils._cache_device_capability(cached) is cached  # re-import does not stack
+        cached("cpu")
+    assert model_utils._cache_device_capability(cached) is cached
     assert inspect.signature(cached) == inspect.signature(probe)
 
 
@@ -226,7 +220,7 @@ def test_capability_cache_single_device_keeps_the_plain_cache(monkeypatch):
 
     monkeypatch.setattr(model_utils, "torch", _fake_torch([SM86]))
     cached = model_utils._cache_device_capability(probe)
-    assert hasattr(cached, "cache_info")  # functools.cache: no per-call Python work
+    assert hasattr(cached, "cache_info")
     assert cached() == cached() == cached(0) == SM86
     assert calls == [None, 0]
     assert model_utils._cache_device_capability(cached) is cached
@@ -237,7 +231,7 @@ def test_capability_cache_identical_cards_keep_the_plain_cache(monkeypatch):
 
     monkeypatch.setattr(model_utils, "torch", _fake_torch([SM90, SM90, SM90]))
     cached = model_utils._cache_device_capability(lambda device = None: SM90)
-    assert hasattr(cached, "cache_info")  # every spelling of every card gets one answer
+    assert hasattr(cached, "cache_info")
     assert cached() == cached(2) == SM90
 
 
@@ -277,7 +271,7 @@ def test_pre_volta_switch_reads_the_current_device(monkeypatch, capsys, caps, cu
 def test_a_distributed_launch_keeps_the_weakest_card_for_the_compile_switch(
     monkeypatch, capsys, world_size, major
 ):
-    # A rank may be placed on the GTX 1080 after import: keep the weakest card, as for bf16.
+    # A rank may be placed on the GTX 1080 after import: keep the weakest card.
     monkeypatch.setenv("WORLD_SIZE", world_size)
     fake = _fake_torch([SM90, SM61])
     applied, _ = _run_pre_volta(fake, monkeypatch, capsys)
@@ -357,7 +351,6 @@ def _grpo_all_sm90_expression():
         ([(10, 0), (10, 0)], set(), True),
         ([(10, 0), (8, 0)], set(), False),
         ([(8, 0), (10, 0)], set(), False),
-        # A card whose capability query raises must turn TMA off, not abort the import.
         ([(10, 0), (10, 0)], {1}, False),
     ],
 )
@@ -401,7 +394,6 @@ def test_grpo_tma_options_need_every_visible_card(caps, unreadable, expected):
     ],
 )
 def test_an_unreadable_card_does_not_matter(monkeypatch, capsys, caps, current, bf16):
-    # Card 1 unreadable: only the current device is read.
     fake = _fake_torch(caps)
     real_cap = fake.cuda.get_device_capability
 
@@ -483,7 +475,6 @@ def _check_placement(
     )
     model = _Placed(device_map) if model is None else model
     if at_train_start:
-        # The once-per-train() hook every Unsloth trainer path runs (plain Trainer loop, SFT, RL).
         model_utils._unsloth_reset_stray_compile_cache(
             types.SimpleNamespace(
                 model = model, args = types.SimpleNamespace(bf16 = amp_bf16, n_gpu = n_gpu)
@@ -519,8 +510,8 @@ def test_bf16_layers_on_a_card_without_bf16_warn(monkeypatch, capsys):
 @pytest.mark.parametrize(
     "caps,device_map",
     [
-        ([SM86, SM61], {"": 0}),  # everything on the current card: nothing to check
-        ([SM90, SM90], {"model.layers.0": 0, "model.layers.1": 1}),  # identical cards
+        ([SM86, SM61], {"": 0}),
+        ([SM90, SM90], {"model.layers.0": 0, "model.layers.1": 1}),
         ([SM86, SM75], {"model": "cpu", "lm_head": 0}),
     ],
 )
@@ -531,7 +522,6 @@ def test_placement_on_capable_cards_changes_nothing(monkeypatch, capsys, caps, d
 
 
 def test_set_device_to_a_pre_volta_card_turns_compile_off(monkeypatch, capsys):
-    # Imported on the H100, then torch.cuda.set_device(1) and the whole model loads on the GTX 1080.
     import torch
 
     disabled = _check_placement(monkeypatch, [SM90, SM61], {"": 1}, torch.float16, current = 1)
@@ -589,7 +579,7 @@ def test_diffusion_loader_checks_the_placement():
 
 
 def test_both_llama_load_branches_check_the_placement():
-    """num_labels loads go through AutoModelForSequenceClassification; they must check device_map too."""
+    """num_labels loads use AutoModelForSequenceClassification and must check device_map too."""
     import ast
 
     tree = ast.parse((REPO_ROOT / "unsloth" / "models" / "llama.py").read_text(encoding = "utf-8"))
@@ -621,8 +611,7 @@ def test_both_llama_load_branches_check_the_placement():
 
 
 def test_sentence_transformer_direct_loads_check_the_placement():
-    """FastSentenceTransformer's direct SentenceTransformer(model_name, ...) loads (incl. the compiled
-    fast encoder path) bypass the other loaders, so each must check where the weights landed."""
+    """Direct SentenceTransformer(...) loads bypass the other loaders, so each must check placement."""
     import ast
 
     tree = ast.parse(
@@ -653,8 +642,6 @@ def test_sentence_transformer_direct_loads_check_the_placement():
 
 
 class _ParamsOn:
-    """A model with no hf_device_map (an extracted text core) whose parameters sit on these devices."""
-
     def __init__(
         self,
         *devices,
@@ -680,14 +667,12 @@ def test_a_core_without_a_device_map_is_checked_on_every_card_it_spans(monkeypat
 def test_a_core_on_capable_cards_only_changes_nothing(monkeypatch, capsys):
     import torch
 
-    # The discarded sibling's card (GPU 1) is no longer among the retained parameters.
     model = _ParamsOn("cuda:0", "cuda:0")
     assert _check_placement(monkeypatch, [SM90, SM61], None, torch.bfloat16, model = model) == []
     assert capsys.readouterr().out == ""
 
 
 def test_text_only_composite_loads_check_the_retained_core():
-    """The placement check runs after _text_trainable_core drops the vision / audio siblings."""
     import ast
 
     tree = ast.parse((REPO_ROOT / "unsloth" / "models" / "vision.py").read_text(encoding = "utf-8"))
@@ -715,8 +700,7 @@ def test_text_only_composite_loads_check_the_retained_core():
 
 
 class _MovedAfterLoad(_ParamsOn):
-    """Loaded with device_map = {"": 0} on the H100, then moved with .to("cuda:1"): the stale
-    hf_device_map still names GPU 0."""
+    """Moved with .to() after loading, so the stale hf_device_map still names GPU 0."""
 
     hf_device_map = {"": 0}
 
@@ -747,7 +731,6 @@ def test_train_start_on_capable_cards_changes_nothing(monkeypatch, capsys):
 
 
 def test_bf16_weights_placed_on_a_card_without_bf16_warn_at_train_start(monkeypatch, capsys):
-    # Loaded in bf16 on CPU, then the Trainer put it on the T4: the live check infers the dtype.
     import torch
 
     model = _ParamsOn("cuda:1", "cuda:1", dtype = torch.bfloat16)
@@ -771,8 +754,6 @@ def test_bf16_weights_only_on_the_bf16_card_do_not_warn_at_train_start(monkeypat
 
 
 class _PlacedByTrainer(_ParamsOn):
-    """A FastSentenceTransformer loaded with device_map = "cpu" whose LoRA compile is pending."""
-
     _compile_pending = True
     _compile_mode = "default"
 
@@ -791,10 +772,9 @@ def test_sentence_transformer_trainer_checks_the_placement_before_the_deferred_c
     import unsloth.models.sentence_transformer as st
 
     model = _PlacedByTrainer("cpu", "cpu")
-    # Load time: everything on CPU, so nothing to check yet.
     disabled = _check_placement(monkeypatch, [SM90, SM61], None, None, model = model)
     assert disabled == []
-    model.place("cuda:0")  # loaded on CPU, the user picks the GTX 1080 via the current device
+    model.place("cuda:0")
     compiled = []
 
     class SentenceTransformerTrainer:
@@ -805,7 +785,7 @@ def test_sentence_transformer_trainer_checks_the_placement_before_the_deferred_c
         ):
             self.model = model
             if moved == "trainer_init":
-                model.place("cuda:1")  # Trainer moves the model to args.device
+                model.place("cuda:1")
 
         def train(self):
             return list(disabled)
@@ -840,8 +820,6 @@ def _public_bf16_helper(
     monkeypatch,
     world_size = "1",
 ):
-    """The import-time chain of models/_utils.py, then its public is_bfloat16_supported, both from
-    the real source, so the helper reads exactly the state that chain leaves behind."""
     monkeypatch.setenv("WORLD_SIZE", world_size)
     namespace = _run_model_utils_chain(fake, monkeypatch)
     body = _block(MODEL_UTILS, "def is_bfloat16_supported(", "\n\n\ndef ")
@@ -851,7 +829,7 @@ def _public_bf16_helper(
 
 @pytest.mark.parametrize("caps,start", [([SM61, SM86], 0), ([SM90, SM75], 0), ([SM75, SM86], 1)])
 def test_public_bf16_helper_follows_set_device_after_import(monkeypatch, caps, start):
-    # set_device after import: notebooks' fp16 = not is_bfloat16_supported() must match the new card.
+    # Notebooks' fp16 = not is_bfloat16_supported() must match the new card after set_device.
     fake = _fake_torch(caps)
     fake.cuda.set_device(start)
     helper = _public_bf16_helper(fake, monkeypatch)
@@ -866,7 +844,6 @@ def test_public_bf16_helper_follows_set_device_after_import(monkeypatch, caps, s
 
 @pytest.mark.parametrize("current", [0, 1])
 def test_public_bf16_helper_keeps_the_weakest_card_on_a_distributed_launch(monkeypatch, current):
-    # Every rank must pick one dtype: set_device onto the rank's own card changes nothing.
     fake = _fake_torch([SM90, SM75])
     helper = _public_bf16_helper(fake, monkeypatch, world_size = "2")
     fake.cuda.set_device(current)
@@ -909,7 +886,6 @@ def test_loader_dtype_choices_ask_the_helper_at_call_time(path):
 
 
 def test_an_unreadable_peer_keeps_the_cards_that_were_read(monkeypatch):
-    # One card's capability query raising must not drop the per-device table for the others.
     monkeypatch.delenv("WORLD_SIZE", raising = False)
     fake = _fake_torch([SM90, None, SM75])
     read = fake.cuda.get_device_capability
@@ -1212,7 +1188,7 @@ def test_standalone_evaluation_checks_the_gfx10_placement(monkeypatch, is_in_tra
         for n in tree.body
         if isinstance(n, ast.FunctionDef) and n.name == "_wrap_full_eval_keeps_trainable_dtype"
     ]
-    namespace = {"torch": torch, "logger": None}
+    namespace = {"torch": torch, "logger": None, "method_to_wrap": method_to_wrap}
     exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
     ran = []
 
@@ -1258,7 +1234,12 @@ def test_full_eval_rechecks_the_placement_after_moving_the_model(monkeypatch):
     def _place_for_full_eval(m, device):
         m.parameters = moved.parameters
 
-    namespace = {"torch": torch, "logger": None, "_place_for_full_eval": _place_for_full_eval}
+    namespace = {
+        "torch": torch,
+        "logger": None,
+        "_place_for_full_eval": _place_for_full_eval,
+        "method_to_wrap": method_to_wrap,
+    }
     exec(compile(ast.Module(body = found, type_ignores = []), str(src_path), "exec"), namespace)
     ran = []
 

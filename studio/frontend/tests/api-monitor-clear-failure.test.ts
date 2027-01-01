@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// use-api-monitor.ts imports React, so the Clear log sequence is tested via its plain module.
 import {
   CLEAR_MONITOR_FAILED,
   type ClearMonitorDeps,
@@ -43,7 +42,7 @@ function trace(remote: () => Promise<void>): Trace {
 test("a refused clear reports through the monitor's error state", async () => {
   const state = trace(() => Promise.reject(new Error("Monitor is read-only")));
 
-  // The click handler discards the promise, so a rejection would be unhandled and silent.
+  // The click handler discards the promise, so a rejection would be silent.
   await assert.doesNotReject(() => clearMonitor(state.deps));
 
   assert.deepEqual(state.errors, ["Monitor is read-only"]);
