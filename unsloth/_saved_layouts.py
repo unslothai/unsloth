@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _WEIGHTS_BEFORE = "weights_before_this_save"
 # What a save moves aside stays on the computer.
 _LOCAL_ONLY = [f"{_WEIGHTS_BEFORE}/*", "lora_adapter_before_merge*/*"]
+_LOCAL_ONLY += [f"*/{pattern}" for pattern in _LOCAL_ONLY]
 
 
 def _has_every_shard(directory, name):

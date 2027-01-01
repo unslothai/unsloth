@@ -115,9 +115,15 @@ def test_an_unfinished_save_moves_nothing(tmp_path, monkeypatch, fault):
 def test_uploads_leave_the_moved_files_out():
     from huggingface_hub.utils import DEFAULT_IGNORE_PATTERNS, filter_repo_objects
 
-    names = ["model.safetensors", "weights_before_this_save/model.safetensors"]
-    names += [f"lora_adapter_before_merge{n}/adapter_config.json" for n in ("", "_2")]
-    assert list(filter_repo_objects(names, ignore_patterns = DEFAULT_IGNORE_PATTERNS)) == names[:1]
+    sent = ["model.safetensors", "my_weights_before_this_save/a", "sub/lora_adapter/a"]
+    kept = [
+        "weights_before_this_save/a",
+        "lora_adapter_before_merge/a",
+        "lora_adapter_before_merge_2/a",
+    ]
+    # A sentence model keeps its encoder in a subfolder.
+    names = sent + kept + [f"0_Transformer/{name}" for name in kept]
+    assert list(filter_repo_objects(names, ignore_patterns = DEFAULT_IGNORE_PATTERNS)) == sent
 
 
 def _old_lora(folder):
