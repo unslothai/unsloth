@@ -1844,7 +1844,6 @@ def _unlisted_slower(index: int, stock_quant: Any) -> bool:
 
 
 def _unlisted_lost(index: int) -> bool:
-    """A stored loss, against either stock side: the kernels are most likely not used, so none is built ahead."""
     return unlisted_mode() != "force" and bool(_verdict_entry(index).get("unlisted_slower"))
 
 
