@@ -152,6 +152,26 @@ def test_a_memory_crash_is_left_to_the_respawn_that_keeps_more_free(monkeypatch,
     assert loads == []
 
 
+@pytest.mark.parametrize("respawns, extras_kept", [(2, True), (3, False)])
+def test_memory_crashes_end_up_dropping_a_drafter_from_the_extra_args(
+    monkeypatch, respawns, extras_kept
+):
+    monkeypatch.delenv("UNSLOTH_GPU_OOM_MAX_RESPAWNS", raising = False)
+    extras = ("--spec-type", "draft-mtp", "--top-k", "5")
+    proc = _Proc(-6)
+    b = _backend(proc)
+    b._speculative_type = None  # as a launch whose extras own --spec-type
+    b._last_load_intent = replace(b._last_load_intent, extra_args = extras)
+    b._gpu_oom_process = proc
+    b._gpu_oom_respawns = respawns
+    loads, done = _record_loads(monkeypatch, b)
+    assert (b._maybe_recover_from_mtp_crash() or b._respawn_if_dead()) is True
+    assert done.wait(timeout = 5)
+    _settle(b)
+    (restart,) = loads
+    assert tuple(restart.extra_args) == (extras if extras_kept else ("--top-k", "5"))
+
+
 @pytest.mark.parametrize("cut_by", ["drafter", "host_ram"])
 def test_the_crash_reload_keeps_the_served_context_and_slots(monkeypatch, cut_by):
     b = _backend(_Proc(-6))

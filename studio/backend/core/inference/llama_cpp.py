@@ -83701,7 +83701,7 @@ class LlamaCppBackend:
         if (
             not sidecar_oom
             and proc.poll() is not None
-            and (self._respawn_as_stopped(proc) or self._died_of_gpu_oom(proc))
+            and (self._respawn_as_stopped(proc) or self._gpu_oom_respawn_keeps_mtp(proc))
         ):
             return False
         with self._mtp_runtime_fallback_lock:
@@ -83720,7 +83720,7 @@ class LlamaCppBackend:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
                 if not sidecar_oom and (
-                    self._respawn_as_stopped(proc) or self._died_of_gpu_oom(proc)
+                    self._respawn_as_stopped(proc) or self._gpu_oom_respawn_keeps_mtp(proc)
                 ):
                     # Release first: _respawn_if_dead defers to a reload in progress.
                     with self._mtp_runtime_fallback_lock:
@@ -85352,6 +85352,15 @@ class LlamaCppBackend:
             # Its last lines can still be in the pipe when the exit status lands.
             drain.join(timeout = 2)
         return proc is not None and getattr(self, "_gpu_oom_process", None) is proc
+
+    def _gpu_oom_respawn_keeps_mtp(self, proc) -> bool:
+        if not self._died_of_gpu_oom(proc):
+            return False
+        cap = _gpu_oom_max_respawns()
+        if not cap or int(getattr(self, "_gpu_oom_respawns", None) or 0) < cap:
+            return True
+        # _gpu_oom_fallback cannot drop a drafter the extras ask for; the MTP-free reload strips it.
+        return not _extra_args_set_spec_type(getattr(self._last_load_intent, "extra_args", None))
 
     # Exit codes of an outside stop: TerminateProcess / Stop-Process (1, -1), SIGTERM, SIGINT, a clean exit.
     _EXTERNAL_STOP_EXIT_CODES = frozenset((0, 1, -1, 0xFFFFFFFF, -2, -15))
