@@ -88,6 +88,7 @@ def te_mapped_and_anon_gb(
     dense = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
     anon = dense * 2.0
     if _te_embed_stays_mapped():
+        # The bf16 input embedding stays file-mapped, so its float32 copy is not counted.
         anon = max(0.0, anon - 2.0 * _TE_EMBED_BF16_GB)
     return LTX25_TE_INT8_GB - dense, anon
 
