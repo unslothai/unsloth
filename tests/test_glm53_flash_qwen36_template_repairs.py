@@ -165,6 +165,27 @@ def test_a_saved_lora_keeps_how_it_learned_earlier_reasoning(lora_folder):
         assert _render(lora, messages, tools) == _render(right, messages, tools)
 
 
+def test_a_mac_lora_is_recognised_by_its_base(tmp_path):
+    """There its tokenizer has the name of the base, whatever the folder of the LoRA is called."""
+    from types import SimpleNamespace
+
+    from unsloth._chat_template_repairs import repair_mlx_tokenizer
+
+    (tmp_path / "adapter_config.json").write_text("{}")
+    think = "{%- if loop.last or (not loop.last and reasoning_content) %}"
+    qwen = SimpleNamespace(chat_template = think, name_or_path = "unsloth/Qwen3-4B-Instruct-2507")
+    repair_mlx_tokenizer(None, qwen, str(tmp_path))
+    assert qwen.chat_template == "{%- if reasoning_content %}"
+
+    wrong = _template("glm wrong")
+    for loaded in (str(tmp_path), "someone/my-lora"):
+        glm = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
+        repair_mlx_tokenizer(None, glm, loaded)
+        assert _render(glm.chat_template, THINKS) == _render(wrong, THINKS)
+        picture = [{"role": "user", "content": [PICTURE, TEXT]}]
+        assert _render(glm.chat_template, picture) == _render(_template("glm right"), picture)
+
+
 class _Wrapper:
     """mlx-lm's TokenizerWrapper: reads and writes go to the tokenizer inside."""
 

@@ -192,10 +192,16 @@ _GLM53_FLASH_KEEPS_RESULTS = (
 _QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
 
 
-def repaired_model_template(template, name_or_path):
-    """Also the repairs that depend on the model."""
+def repaired_model_template(
+    template,
+    name_or_path,
+    loaded = None,
+):
+    """Also the repairs that depend on the model. `loaded`: what was loaded, if the tokenizer has another name."""
     template = repaired_chat_template(template)
-    if _GLM53_FLASH.search(str(name_or_path or "")):
+    loaded = str(loaded or name_or_path or "")
+    names = f"{name_or_path} {loaded}"
+    if _GLM53_FLASH.search(names):
         template, first = _GLM53_FLASH_SEES_NOTHING.subn(lambda _: _GLM53_FLASH_MEDIA, template)
         if first:
             template = template.replace(_GLM53_FLASH_WRITES_NONE, _GLM53_FLASH_SKIPS_NONE)
@@ -203,12 +209,14 @@ def repaired_model_template(template, name_or_path):
                 _GLM53_FLASH_SORTS, _GLM53_FLASH_KEEPS_RESULTS + _GLM53_FLASH_SORTS
             )
         # Earlier answers keep their reasoning, but a saved LoRA learned without it.
-        if not os.path.isfile(os.path.join(str(name_or_path), "adapter_config.json")):
+        if _GLM53_FLASH.search(loaded) and not os.path.isfile(
+            os.path.join(loaded, "adapter_config.json")
+        ):
             template = template.replace(
                 "(clear_thinking is defined and not clear_thinking)",
                 "(clear_thinking is not defined or not clear_thinking)",
             )
-    if _QWEN3_INSTRUCT_2507.search(str(name_or_path or "")):
+    if _QWEN3_INSTRUCT_2507.search(names):
         template = template.replace(
             "{%- if loop.last or (not loop.last and reasoning_content) %}",
             "{%- if reasoning_content %}",
@@ -216,15 +224,16 @@ def repaired_model_template(template, name_or_path):
     return template
 
 
-def repair_mlx_tokenizer(model, tokenizer, name):
-    """For Macs: tokenizer_utils needs TRL and PEFT. `name` is what was loaded: a LoRA's tokenizer has its base's name."""
+def repair_mlx_tokenizer(model, tokenizer, loaded):
+    """For Macs: tokenizer_utils needs TRL and PEFT. There the tokenizer of a LoRA has the name of its base."""
     # A text load returns only the tokenizer, but saves write the processor.
     for owner in (tokenizer, getattr(model, "_processor", None)):
         # mlx-lm's wrapper or a processor, and the tokenizer inside.
         inner = getattr(owner, "_tokenizer", None) or getattr(owner, "tokenizer", None)
+        name = getattr(inner or owner, "name_or_path", None)
         for obj in (owner, inner):
             template = getattr(obj, "chat_template", None)
             if isinstance(template, str):
-                repaired = repaired_model_template(template, name)
+                repaired = repaired_model_template(template, name, loaded)
                 if repaired != template:
                     obj.chat_template = repaired
