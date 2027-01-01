@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import types
 
@@ -24,8 +25,15 @@ def resolved(monkeypatch):
 
     models = types.ModuleType("utils.models")
     models.ModelConfig = _ModelConfig
-    monkeypatch.setitem(sys.modules, "utils", types.ModuleType("utils"))
-    monkeypatch.setitem(sys.modules, "utils.models", models)
+    model_config = types.ModuleType("utils.models.model_config")
+    model_config.LocalModelMissingError = type("LocalModelMissingError", (Exception,), {})
+    core_inference = types.ModuleType("core.inference")
+    core_inference.hub_replay = types.SimpleNamespace(
+        chat_load = lambda asked: contextlib.nullcontext()
+    )
+    parents = (types.ModuleType("utils"), types.ModuleType("core"))
+    for module in (*parents, models, model_config, core_inference):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(inference, "ensure_studio_backend_path", lambda: None)
 
     def resolve(model):
