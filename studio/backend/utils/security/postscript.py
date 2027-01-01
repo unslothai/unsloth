@@ -12,8 +12,13 @@ import sys
 _PLUGIN = "PIL.EpsImagePlugin"
 
 
+def _refuse(*args, **kwargs):
+    raise OSError("EPS pictures are not supported")
+
+
 def _switch_off(module) -> None:
     module.gs_binary = False  # has_ghostscript() then answers False without looking for it
+    module.Ghostscript = _refuse  # Pillow before 10.1 has no gs_binary
 
 
 class _Finder:
