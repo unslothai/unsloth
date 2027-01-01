@@ -26,7 +26,6 @@ const SURFACES = {
   "windows and linux": desktopStyle("CUSTOM_CHROME_STYLE"),
 };
 
-// Windows and Linux follow ChatGPT's 36px title bar over a 46px row.
 const HEADER = { web: 44, mac: 44, "windows and linux": 46 };
 
 test("every surface has one bar height with the same space above and below its controls", () => {

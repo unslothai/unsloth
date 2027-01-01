@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { CLOSE_CHORD, menuKeyPressed } from "@/components/tauri/titlebar-menus";
 import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { ATTACHMENT_PAGE_SCALES } from "@/components/assistant-ui/attachment-viewer-meta";
 import { ScaleMenu } from "@/components/media-viewer";
@@ -2966,6 +2967,17 @@ export const BrowserPanel = memo(function BrowserPanel({
       // The chat's find skips the browser's chrome; the page is searched as its own target.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       onKeyDown={(event) => {
+        if (activeTabId && shouldUseCustomWindowTitlebar() && menuKeyPressed(event.nativeEvent, CLOSE_CHORD)) {
+          // Claimed here, or the title bar's Ctrl+W closes the whole window.
+          event.preventDefault();
+          const panel = event.currentTarget;
+          useBrowserStore.getState().closeTab(activeTabId);
+          // Focus left with the tab; the next Ctrl+W must find the panel again.
+          requestAnimationFrame(() =>
+            panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus(),
+          );
+          return;
+        }
         if (
           (event.metaKey || event.ctrlKey) &&
           !event.shiftKey &&

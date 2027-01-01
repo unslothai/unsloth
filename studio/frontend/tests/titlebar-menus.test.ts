@@ -65,3 +65,28 @@ test("a menu used over a dialog does not dismiss it", () => {
   assert.equal(MENUS.match(/data-window-chrome=""/g)?.length, 2, "the bar and its popups");
   assert.match(readSrc("components/ui/dialog.tsx"), /closest\?\.\("\[data-window-chrome\]/);
 });
+
+test("Ctrl+W in the browser panel closes its tab, not the window, and keeps the focus there", () => {
+  const panel = readSrc("features/browser/browser-panel.tsx");
+  const handler = panel.slice(panel.indexOf("menuKeyPressed(event.nativeEvent, CLOSE_CHORD)"));
+  assert.match(
+    handler,
+    /^[^}]*?event\.preventDefault\(\);[\s\S]*?closeTab\(activeTabId\);[\s\S]*?\[aria-selected="true"\]'\)\?\.focus\(\)/,
+  );
+});
+
+test("the full screen title bar hides again after a menu closes", () => {
+  assert.match(MENUS, /run\?\.\(\);\s*onClosed\?\.\(\);/);
+  assert.match(
+    readSrc("components/tauri/window-titlebar.tsx"),
+    /<TitlebarMenus onClosed=\{fullscreen \? scheduleHide : undefined\} \/>/,
+  );
+});
+
+test("only Chat's New chat button moves to the edge when the sidebar is collapsed", () => {
+  const provider = readSrc("app/provider.tsx");
+  const chrome = provider.slice(provider.indexOf("const CUSTOM_CHROME_STYLE = {"));
+  assert.match(chrome, /"--studio-collapsed-chat-controls-inset": "12px"/);
+  assert.match(chrome, /"--studio-collapsed-new-chat-inset": "4px"/);
+  assert.doesNotMatch(readSrc("features/create/create-layout.tsx"), /collapsed-new-chat-inset/);
+});

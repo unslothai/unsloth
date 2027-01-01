@@ -32,7 +32,7 @@ type Item =
   | { edit: EditCommand; label: TranslationKey; chord?: string }
   | { window: WindowAction; label: TranslationKey; chord?: string };
 
-/** ChatGPT's groups and order; keep the shared items in step with src-tauri/src/app_menu.rs. */
+/** Keep the shared items in step with src-tauri/src/app_menu.rs. */
 const MENUS: { id: string; label: TranslationKey; groups: Item[][] }[] = [
   {
     id: "file",
@@ -161,23 +161,28 @@ function runWindowAction(action: WindowAction): void {
 const chordTaken = (chord: string) =>
   shortcutOwningBinding(useKeyboardShortcutsStore.getState().overrides, chord) !== null;
 
+/** A fresh press of `chord` that nothing else, a user shortcut included, has claimed. */
+export function menuKeyPressed(event: KeyboardEvent, chord: string): boolean {
+  if (event.defaultPrevented || event.repeat || isImeComposing(event)) return false;
+  const binding = parseBinding(chord);
+  return binding !== null && matchesBinding(binding, event) && !chordTaken(chord);
+}
+
+export const CLOSE_CHORD = "Mod+KeyW";
+
 /** macOS answers these from its native menu; the rest of the chords shown have their own listeners. */
 const MENU_KEYS: [chord: string, run: () => unknown][] = [
   ["Mod+KeyO", () => runAppMenuAction("open-folder")],
   ["Mod+BracketLeft", () => runAppMenuAction("back")],
   ["Mod+BracketRight", () => runAppMenuAction("forward")],
-  ["Mod+KeyW", () => runWindowAction("close-window")],
+  [CLOSE_CHORD, () => runWindowAction("close-window")],
   ["Mod+KeyQ", () => runWindowAction("quit")],
 ];
 
 function useMenuKeys(): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || isImeComposing(event)) return;
-      const match = MENU_KEYS.find(([chord]) => {
-        const binding = parseBinding(chord);
-        return binding !== null && matchesBinding(binding, event) && !chordTaken(chord);
-      });
+      const match = MENU_KEYS.find(([chord]) => menuKeyPressed(event, chord));
       if (!match || match[1]() === false) return;
       event.preventDefault();
     };
@@ -188,7 +193,7 @@ function useMenuKeys(): void {
 
 const NO_TARGET: EditTarget = { element: null, editable: false, selected: false, range: null };
 
-export function TitlebarMenus(): ReactElement {
+export function TitlebarMenus({ onClosed }: { onClosed?: () => void }): ReactElement {
   const t = useT();
   const enabled = useAppMenuState((s) => s.enabled);
   const labels = useAppMenuState((s) => s.labels);
@@ -265,6 +270,7 @@ export function TitlebarMenus(): ReactElement {
                 const { activeElement } = document;
                 if (!activeElement || activeElement === document.body) restoreEditTarget(target);
                 run?.();
+                onClosed?.();
               }}
             >
               {menu.groups.map((group, index) => (

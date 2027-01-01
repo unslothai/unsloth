@@ -834,10 +834,10 @@ def test_fixed_sheets_start_below_the_custom_titlebar():
     provider = _window_chrome_source(APP_PROVIDER)
     sheet = _ui_source(SHEET)
 
-    # Fullscreen hides the titlebar, so 0px is allowed besides 34px.
+    # Fullscreen hides the titlebar, so 0px is allowed besides 36px.
     heights = _mirrored_titlebar_heights(provider)
-    assert "34px" in heights, f"the <html> titlebar-height mirror is gone or changed: {heights}"
-    assert heights <= {"34px", "0px"}, heights
+    assert "36px" in heights, f"the <html> titlebar-height mirror is gone or changed: {heights}"
+    assert heights <= {"36px", "0px"}, heights
 
     assert 'position === "fixed" ? VIEWPORT_TOP_EDGE : CONTAINED_TOP_EDGE' in sheet
     for side in ("left", "right", "top"):

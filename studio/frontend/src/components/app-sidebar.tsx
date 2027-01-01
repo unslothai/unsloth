@@ -6410,8 +6410,7 @@ export function AppSidebar() {
             <div
               data-tauri-drag-region={usesNativeMacTitlebar || undefined}
               className={cn(
-                "relative z-10 flex items-center gap-[calc(8.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:hidden",
-                "justify-between",
+                "relative z-10 flex items-center justify-between gap-[calc(8.5px*var(--ui-space-scale,1))] group-data-[collapsible=icon]:hidden",
                 usesCustomTitlebar ? "pl-4 pr-4" : usesNativeMacTitlebar && "pl-4 pr-3",
                 usesCustomTitlebar && "h-[var(--studio-chat-control-height,34px)]",
               )}

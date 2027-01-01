@@ -601,7 +601,10 @@ export function WindowTitlebar({
           onDoubleClick={handleDragDoubleClick}
           aria-hidden="true"
         />
-        {showSidebarSurface && <TitlebarMenus />}
+        {showSidebarSurface && (
+          // A menu closed by key leaves no pointer or blur event to hide the full screen bar.
+          <TitlebarMenus onClosed={fullscreen ? scheduleHide : undefined} />
+        )}
         <div
           className={cn(
             // Window controls stay above the modal backdrop.

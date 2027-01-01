@@ -719,7 +719,9 @@ const CUSTOM_CHROME_STYLE = {
   "--studio-desktop-titlebar-height": "36px",
   "--studio-sidebar-expanded-width": "17.5rem",
   "--studio-sidebar-collapsed-width": "3rem",
-  "--studio-collapsed-chat-controls-inset": "4px",
+  "--studio-collapsed-chat-controls-inset": "12px",
+  // Lines New chat up with the title bar's sidebar button; text headers keep the inset above.
+  "--studio-collapsed-new-chat-inset": "4px",
   "--studio-startup-top-inset": "44px",
   "--studio-content-top-inset": "36px",
   "--studio-non-chat-content-top-inset": "36px",
