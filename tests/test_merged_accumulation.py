@@ -820,7 +820,7 @@ class _Returning(_Growing):
         **kw,
     ):
         super().__init__(**kw)
-        self.slots, self.back = slots, []
+        self.slots, self.back, self.refuses = slots, [], False
 
     blocks = property(lambda self: [types.SimpleNamespace(sizes = {"cuda:0": 2 * GIB})] * 4)
 
@@ -906,7 +906,14 @@ def test_the_batch_that_fitted_before_the_move_runs_again(returning, tmp_path, m
 
 
 class _Shrinking(_Returning):
+    lifted = True
+
+    def unlift(self):
+        self.lifted = False
+
     def shrink(self, layers, less):
+        if self.lifted or self.refuses:
+            return []
         self.back.append(list(less))
         self.indices = [i for i in self.indices if i not in less]
         return less
@@ -916,7 +923,7 @@ class _Shrinking(_Returning):
         self.__dict__.pop("_host_promoted")
 
 
-@pytest.mark.parametrize("lost,out", [(0, True), (0.4, True), (1, False)])
+@pytest.mark.parametrize("lost,out", [(0, True), (0.4, True), (1, False), ("refuses", False)])
 @pytest.mark.parametrize("smaller", [False, True])
 def test_a_failed_batch_leaves_the_swap_as_it_was_before_the_move(
     returning, tmp_path, monkeypatch, capsys, smaller, lost, out
@@ -924,6 +931,8 @@ def test_a_failed_batch_leaves_the_swap_as_it_was_before_the_move(
     """Layers that only returned as copies stayed in the swap: more slots, no kept activations, 10% slower steps."""
     model, _, need = returning()
     swap = _Shrinking()
+    if lost == "refuses":
+        swap.refuses, lost = True, 0
     if not smaller:
         need[2] = 200
     monkeypatch.setattr(

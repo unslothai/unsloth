@@ -477,6 +477,8 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     larger, picks, more, pool = best
     int8 = _int8_bases(layers, picks)
     try:
+        if hasattr(swapper, "unlift"):
+            swapper.unlift()
         u._drop_layer_int8(layers, picks)
         moved = swapper.extend(layers, picks)
     except Exception as error:
@@ -592,6 +594,8 @@ def _out_of_the_swap_again(trainer, state, moved):
     if "moved" not in state or not hasattr(swapper, "shrink"):
         return False
     try:
+        # An evaluation that generates may have left the layers, or a cache of their experts, on the GPU.
+        swapper.unlift()
         if swapper.__dict__.get("_host_promoted"):
             swapper.demote_host_promotions()
             swapper.__dict__.pop("_unsloth_host_promoted_now", None)
