@@ -71,6 +71,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -6596,6 +6598,38 @@ FLASHNEXT_24 = {
     "LLAMA_MOE_EXPERTS_AT": "1",
 }
 
+FLASHNEXT_24_LENDS = {
+    "LLAMA_KV_LEND": "20480",
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "8192",
+    "LLAMA_KV_LEND_REPLY_ROOM": "1024",
+}
+FLASHNEXT_24_ONE_PASS = {
+    "LLAMA_PROMPT_ONE_PASS_MIN": "6144",
+    "LLAMA_SERVER_CKPT_INCALL": "1",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "16384",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "576",
+    "LLAMA_MTP_HROWS_LEND": "1",
+}
+FLASHNEXT_LEND_LIBS = {
+    **GRAPH_LIBS,
+    "libllama.so.1.1.1": (
+        *FLASHNEXT_LIBS["libllama.so.1.1.1"],
+        "LLAMA_KV_LEND",
+        "LLAMA_KV_LEND_REPLY_ROOM",
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "LLAMA_MTP_HROWS_LEND",
+        lc._KV_LEND_FREE_KEEP_MARKER.decode(),
+        lc._KV_LEND_KEEP_MARKER.decode(),
+        lc._PROMPT_LEND_REPAIRED_MARKER.decode(),
+    ),
+}
+
 
 def _flashnext_24(
     tmp_path,
@@ -6607,14 +6641,15 @@ def _flashnext_24(
     model = FLASHNEXT,
     sm = 89,
     env = None,
+    libs = FLASHNEXT_LIBS,
+    link = 31.5,
 ):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
-    binary = _build(tmp_path, FLASHNEXT_LIBS)
+    binary = _build(tmp_path, libs)
     launch = ["-c", ctx, "--ubatch-size", "2048", "--fit", "on", "--fit-target", target]
     args = ["-m", model, *launch, *CACHE, *more]
-    env = _run(
-        binary, args, arch = "qwen4exp", gpu_free_mib = (free,), cuda_sm = sm, env = dict(env or {})
-    )[1]
+    card = {"arch": "qwen4exp", "gpu_free_mib": (free,), "cuda_sm": sm, "link_gbps": link}
+    env = _run(binary, args, env = dict(env or {}), **card)[1]
     out = lc._prompt_free_floor_argv([binary, *args], env, "qwen4exp", (free,)) or args
     return env, out[out.index("--fit-target") + 1]
 
@@ -6629,7 +6664,7 @@ def _flashnext_24(
     ],
 )
 def test_flashnext_keeps_room_for_long_prompts_on_24_gb(tmp_path, linux, monkeypatch, case):
-    assert _flashnext_24(tmp_path, monkeypatch, **case) == (FLASHNEXT_24, "832")
+    assert _flashnext_24(tmp_path, monkeypatch, **case) == (FLASHNEXT_24, "864")
 
 
 @pytest.mark.parametrize(
@@ -6657,6 +6692,52 @@ def test_other_flashnext_launches_on_24_gb_stay(tmp_path, linux, monkeypatch, ca
 def test_the_room_of_flashnext_on_24_gb_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
     monkeypatch.setenv(switch, "off")
     assert _flashnext_24(tmp_path, monkeypatch) == ({}, "736")
+
+
+def _flashnext_lends(
+    tmp_path,
+    monkeypatch,
+    more = (*Q8, *MTP, *LOCKED, "--kv-unified"),
+    **kw,
+):
+    return _flashnext_24(tmp_path, monkeypatch, more = more, libs = FLASHNEXT_LEND_LIBS, **kw)
+
+
+@pytest.mark.parametrize("free,ctx", [(24131, "152832"), (22000, "108544")])
+def test_flashnext_lends_chat_memory_on_24_gb(tmp_path, linux, monkeypatch, free, ctx):
+    want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS, **FLASHNEXT_24_ONE_PASS}
+    assert _flashnext_lends(tmp_path, monkeypatch, free = free, ctx = ctx) == (want, "864")
+
+
+@pytest.mark.parametrize(
+    "case,lends",
+    [
+        ({"link": 12.0}, False),
+        ({"link": None}, False),
+        ({"more": (*Q8, *MTP, *LOCKED)}, False),
+        ({"env": {"LLAMA_KV_LEND": "0"}}, False),
+        ({"env": {"LLAMA_KV_LEND_KEEP": "1"}}, False),
+        ({"more": (*Q8, *MTP, *LOCKED, "--kv-unified", "-b", "8192")}, True),
+        ({"env": {"LLAMA_MOE_LAYER_MAJOR_BATCH": "8192"}}, True),
+    ],
+)
+def test_other_flashnext_launches_keep_the_small_room(tmp_path, linux, monkeypatch, case, lends):
+    env, target = _flashnext_lends(tmp_path, monkeypatch, **case)
+    want = {**FLASHNEXT_24, **(FLASHNEXT_24_LENDS if lends else {}), **case.get("env", {})}
+    assert (env, target) == (want, "864")
+
+
+@pytest.mark.parametrize(
+    "switch,left",
+    [
+        ("UNSLOTH_KV_LEND", FLASHNEXT_24),
+        ("UNSLOTH_MOE_PROMPT_ONE_PASS", {**FLASHNEXT_24, **FLASHNEXT_24_LENDS}),
+        ("UNSLOTH_MOE_PROMPT_FREE_FLOOR", {}),
+    ],
+)
+def test_lending_of_flashnext_can_be_turned_off(tmp_path, linux, monkeypatch, switch, left):
+    monkeypatch.setenv(switch, "off")
+    assert _flashnext_lends(tmp_path, monkeypatch)[0] == left
 
 
 Q5 = [x.replace("q8_0", "q5_1") for x in Q8]

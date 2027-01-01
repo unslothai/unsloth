@@ -22216,7 +22216,8 @@ _PROMPT_FREE_FLOORS = (
         cuda_sms = frozenset({120}),
         min_link_gbps = _PCIE_4_X8_GBPS,
     ),
-    # Long prompts left 159 MiB free. RTX 4090, 149,824 tokens filled: 289 MiB, prompts 1.11x to 1.16x (2026-12-31).
+    # Long prompts left 157 MiB free. RTX 4090, 149,742 tokens filled (2026-12-31): 289 MiB and prompts 1.12x to 1.16x;
+    # with _FLASHNEXT_24GB_LEND_SETS and _FLASHNEXT_24GB_ONE_PASS_SETS 263 MiB, prompts 1.2x to 1.6x, writing 1.04x to 1.12x.
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -22228,7 +22229,7 @@ _PROMPT_FREE_FLOORS = (
             pinned = True,
             beside = "LLAMA_MOE_PROMPT_CHAIN",
             cuda_sms = frozenset({89}),
-            fit_target = 832,
+            fit_target = 864,
             planned_fit_targets = ("736", "737"),
             sets = (
                 (_LM_GROW_FLOOR_ENV, "304"),
@@ -22529,6 +22530,59 @@ _QWEN4_SPILL_PIN = _PinOptIn(
     table_in_ram = True,
     measured_card_only = True,
 )
+
+
+_KV_LEND_CELLS_FLASHNEXT = 20480
+_FLASHNEXT_24GB_LEND_SETS = (
+    *_KV_LEND_KEEP_SETS,
+    ("LLAMA_KV_LEND_REPLY_ROOM", "1024"),
+)
+# Experts outside the cache upload once per 16384 tokens, not 4096.
+_FLASHNEXT_24GB_ONE_PASS_SETS = (
+    ("LLAMA_SERVER_CKPT_INCALL", "1"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    (_LM_BATCH_ENV, "16384"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "576"),
+    ("LLAMA_MTP_HROWS_LEND", "1"),
+)
+
+
+def _flashnext_24gb_room(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """A launch that got the room of its row in _PROMPT_FREE_FLOORS."""
+    return any(
+        row.name == _FLASHNEXT_24GB_QUANT
+        and env.get(_LM_POOL_ENV) == str(row.floor_mib)
+        and all(env.get(name) == value for name, value in row.sets)
+        and _prompt_free_floor_launch(cmd, env, row = row)
+        for row in _PROMPT_FREE_FLOORS
+    )
+
+
+def _flashnext_24gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _flashnext_24gb_room(cmd, env)
+        and (_extra_args_n_parallel(cmd, env) == 1 or "--kv-unified" in cmd)
+        and not any(
+            name in env
+            for name, _ in _FLASHNEXT_24GB_LEND_SETS
+            if name != _SHARE_COMPUTE_BUFFERS_ENV
+        )
+    )
+
+
+def _flashnext_24gb_one_pass(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _flashnext_24gb_room(cmd, env)
+        and _lends_kv(env)
+        and env.get(_KV_LEND_KEEP_ENV) == "2"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) is None
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(
+            name in env
+            for name in ("LLAMA_ARG_BATCH", *(name for name, _ in _FLASHNEXT_24GB_ONE_PASS_SETS))
+        )
+    )
 
 
 def _prompt_free_floor_argv(
@@ -23576,6 +23630,38 @@ _PIN_OPT_INS = (
             (_KV_LEND_FREE_MIB_16, _qwen4_16gb_can_lend_fast),
             (_FREE_MIB_16_HELD, _qwen4_16gb_can_lend_fast_f16),
         )
+    ),
+    # Timed on an RTX 4090 behind PCIe 4 x16.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _flashnext_24gb_lends,
+        value = str(_KV_LEND_CELLS_FLASHNEXT),
+        free_mib = _FLASHNEXT_24GB_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _FLASHNEXT_24GB_LEND_SETS,
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X16_GBPS,
+        markers = (
+            _KV_LEND_FREE_KEEP_MARKER,
+            _KV_LEND_KEEP_MARKER,
+            b"LLAMA_KV_LEND_REPLY_ROOM",
+        ),
+    ),
+    _PinOptIn(
+        "LLAMA_PROMPT_ONE_PASS_MIN",
+        "UNSLOTH_MOE_PROMPT_ONE_PASS",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _flashnext_24gb_one_pass,
+        value = "6144",
+        free_mib = _FLASHNEXT_24GB_FREE_MIB,
+        sets = _FLASHNEXT_24GB_ONE_PASS_SETS,
+        cuda_sms = frozenset({89}),
+        min_link_gbps = _PCIE_4_X16_GBPS,
+        markers = (_PROMPT_LEND_REPAIRED_MARKER, b"LLAMA_MTP_HROWS_LEND"),
     ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
