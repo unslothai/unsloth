@@ -492,7 +492,7 @@ import {
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
-import { toPng } from "./edit-bar/edit-canvas";
+import { toPng, vanishesOnWhite } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
 import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
@@ -931,7 +931,8 @@ async function encodeExport(
     throw new Error("canvas 2d context unavailable");
   }
   if (format === "jpeg") {
-    ctx.fillStyle = "#ffffff";
+    // Byte 25 of a PNG: 6 = it can be transparent.
+    ctx.fillStyle = original[25] === 6 && vanishesOnWhite(el) ? "#000000" : "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   ctx.drawImage(el, 0, 0);
@@ -7038,7 +7039,7 @@ export function ImagesPage({
           };
           if (outcome === "unavailable") {
             void getPromptUpsamplerStatus(undefined, status?.family)
-              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler, usesInit)))
               .catch(() => {});
           } else tell(enhancementNotice(outcome));
         }
@@ -9693,6 +9694,7 @@ export function ImagesPage({
                 {upsamplerCapability.supported && (
                   <EnhancePromptControls
                     enabled={enhanceOn}
+                    withImage={workflow !== "create"}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
                     unenhancedRuns={unenhancedRuns}

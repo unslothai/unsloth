@@ -1397,16 +1397,21 @@ def _peft_forward_asks_base():
         return False
 
 
+def _swapped_bases(model, modules):
+    try:
+        from .float8_training import _block_swapped_modules
+        return _block_swapped_modules(model, modules)
+    except Exception:
+        return set()
+
+
 def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     modules = modules or walk_modules(model)
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    # In auto mode, swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
+    swapped = _swapped_bases(model, modules) if mode == "1" else ()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
@@ -1423,12 +1428,14 @@ def mark_gguf_fused_lora(model, modules = None):
 
 
 def _marked_gguf_bases(model, modules = None):
-    return {
+    modules = modules or walk_modules(model)
+    marked = {
         id(module)
-        for module in modules or walk_modules(model)
+        for module in modules
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
+    return marked - _swapped_bases(model, modules)  # those never get int8 codes
 
 
 def _gguf_int8_fused_bases(model, modules = None):
@@ -1905,11 +1912,7 @@ def prepare_gguf_int8(model):
 
     if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
+    swapped = _swapped_bases(model, modules)
     bases = []
     returned = []
     marked = False
