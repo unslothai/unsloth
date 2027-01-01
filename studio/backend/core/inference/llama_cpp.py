@@ -19793,9 +19793,13 @@ _NEMOCHONK_CARD12_FIT_TARGET_MIB = 768
 
 
 def _nemochonk_card12_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    mapped: bool = False,
 ) -> Optional[list[str]]:
-    """For the launch that _spill_mtp_cache_12gb_scope took from the drafter to the expert cache."""
+    """For the launch that _spill_mtp_cache_12gb_scope took from the drafter to the expert cache.
+
+    `mapped`: also with the file mapped, as in a PC with 32 GB of RAM. Timed on a 16 GB card only (205 -> 327 MiB)."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -19807,7 +19811,7 @@ def _nemochonk_card12_fit_target_argv(
         or _accumulated_spec_types(cmd, env)
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(_SPILL_MTP_CACHE_12GB_UBATCH)
         or not _moe_cache_on(cmd, env)
-        or not _argv_loads_pinned(cmd, env)
+        or not (mapped or _argv_loads_pinned(cmd, env))
         or not fit_is_effectively_on(cmd, env)
     ):
         return None
@@ -54358,6 +54362,8 @@ class LlamaCppBackend:
             )
             or getattr(self, "_spill_cache_12gb", False)
             and _nemochonk_card12_fit_target_argv(cmd, _env)
+            or getattr(self, "_spill_cache_16gb", False)
+            and _nemochonk_card12_fit_target_argv(cmd, _env, mapped = True)
             or _nemochonk_card32_fit_target_argv(
                 cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)
             )
@@ -54758,8 +54764,11 @@ class LlamaCppBackend:
                 )
                 or _nemochonk_card16_fit_target_argv(cmd, env, arch, free_mib)
                 or (
-                    _nemochonk_card12_fit_target_argv(cmd, env)
+                    _nemochonk_card12_fit_target_argv(
+                        cmd, env, mapped = getattr(self, "_spill_cache_16gb", False)
+                    )
                     if getattr(self, "_spill_cache_12gb", False)
+                    or getattr(self, "_spill_cache_16gb", False)
                     else None
                 )
                 or _nemochonk_card32_fit_target_argv(cmd, env, arch, total_mib)
@@ -56958,6 +56967,8 @@ class LlamaCppBackend:
                 _win_all_moe_mtp_dropped = False
                 # A 12 GB card takes the expert cache instead of the drafter, at the context it had with it.
                 self._spill_cache_12gb = False
+                # A 16 GB card with other programs on it: the same launch, with the context that fits without the drafter.
+                self._spill_cache_16gb = False
                 _spill_cache_failed = (
                     getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False) or _AS_AUTO_PLAN.no_nemochonk
                 )
@@ -64722,6 +64733,16 @@ class LlamaCppBackend:
                             _gemma_mtp_dropped_for_cache = True
                             _win_all_moe_mtp_dropped = sys.platform == "win32"
                             self._spill_cache_12gb = _gm_card12
+                            self._spill_cache_16gb = (
+                                not _gm_card12
+                                and not self._nemochonk_by_hand
+                                and 0 < gguf_size <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
+                                and _x86_64_linux()
+                                and not _is_wsl()
+                                and _spill_mtp_cache_default_scope(
+                                    self._architecture, _detected_gpus, total_by_idx
+                                )
+                            )
                             _mtp_reserves_gpu = False
                             _mtp_kv_unsized = False
                             _mtp_gpu_bytes_remain = False
@@ -64777,10 +64798,9 @@ class LlamaCppBackend:
                     # Keep the Auto DSpark micro-batch ceiling: 2048 after dropping the draft can cut context below Auto.
                     if _dsv41_expert_first and _spill_n_ubatch == 2048:
                         _spill_n_ubatch = 1024
-                    if (
-                        self._spill_cache_12gb
-                        and (_spill_n_ubatch or 0) > _SPILL_MTP_CACHE_12GB_UBATCH
-                    ):
+                    if (self._spill_cache_12gb or self._spill_cache_16gb) and (
+                        _spill_n_ubatch or 0
+                    ) > _SPILL_MTP_CACHE_12GB_UBATCH:
                         _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     if (
                         n_parallel == 1
