@@ -253,6 +253,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
+    "GGML_CUDA_SKIP_IDLE_CELLS",
     "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
@@ -7437,6 +7438,67 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
+
+
+def test_attention_skips_idle_chats_on_an_rtx_5090_in_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    skip, cells = "GGML_CUDA_SKIP_IDLE_CELLS", "LLAMA_KV_RANGE"
+    launch = [*IDLE_CHATS, "--ubatch-size", "1024", "--spec-type", "draft-dspark"]
+
+    def build(name, *cuda):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "llama.dll").write_bytes(b"x\0%s\0" % cells.encode())
+        (path / "ggml-cuda.dll").write_bytes(b"x\0%s\0" % b"\0".join(n.encode() for n in cuda))
+        return _build(path, {})
+
+    binary = build("new", skip)
+
+    def run(
+        *more,
+        lib = binary,
+        **kw,
+    ):
+        card = {
+            "arch": "inkling2_loop",
+            "cuda_sm": 120,
+            "cuda_name": "NVIDIA GeForce RTX 5090",
+            "gpu_free_mib": [31692],
+        }
+        return _run(lib, [*launch, *more], **{**card, **kw})[1].get(skip)
+
+    assert run() == run("--spec-draft-n-max", "2") == "1"
+    for more in (
+        ["--parallel", "1"],
+        ["--ubatch-size", "512"],
+        ["--spec-type", "ngram-mod"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--cache-idle-slots"],
+        ["-ngl", "0"],
+        CACHE,
+    ):
+        assert run(*more) is None, more
+    for other in (
+        {"cuda_name": "NVIDIA GeForce RTX 5090 Laptop GPU"},
+        {"cuda_name": "NVIDIA GeForce RTX 5080"},
+        {"cuda_name": None},
+        {"cuda_sm": 89},
+        {"gpu_free_mib": [22600]},
+        {"gpu_free_mib": None},
+        {"n_gpus": 2},
+        {"arch": "nemochonk"},
+        {"backend": "unified"},
+    ):
+        assert run(**other) is None, other
+    assert run(lib = build("old", "GGML_CUDA_SKIP_IDLE_CELLS_MAX")) is None
+    assert run(env = {skip: "0"}) == "0"
+    for switch in ("UNSLOTH_CUDA_SKIP_IDLE_CELLS", "UNSLOTH_INKLING_KV_RANGE"):
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            assert run() is None, switch
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() is None
 
 
 def test_inkling_on_a_24gb_card_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
