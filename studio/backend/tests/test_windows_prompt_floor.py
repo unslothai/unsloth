@@ -120,7 +120,9 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
     cells = {card: f"cuda-win|{nemo}|v16|g4|r128|{card}" for card in cards}
     off = {**CUDA, lc._NEMOCHONK_WIN16_DRAFTS_ENV: "0"}
     release, ids = {"LAUNCH_PLAN_RELEASE": "1"}, list(cells.values())
-    new, old = harness.plan_variants(tmp_path, [(ids, CUDA, release), (ids, off, release)], cards)
+    refused = ([cells["timed"]], CUDA, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"})
+    plans = [(ids, CUDA, release), (ids, off, release), refused]
+    new, old, retry = harness.plan_variants(tmp_path, plans, cards)
     _, _, argv = new[cells["timed"]]
     env, before = new[cells["timed"]][0]["env_added"], old[cells["timed"]][2]
     hidden = 15172 - 14469 + lc._CUDA_CONTEXT_MIB + round(lc._CUDA_CONTEXT_MIB_PER_SM * 84)
@@ -130,6 +132,11 @@ def test_nemochonk_on_a_16gb_card_drafts_beside_the_expert_cache(tmp_path):
     assert "--mmproj" in argv and "--mmproj" not in text
     assert abs(float(_fit_target(argv)) - 1884 - 224 - hidden) <= 1
     assert abs(float(_fit_target(text)) - 1884 - hidden) <= 1
+    again = retry[cells["timed"]][0]
+    assert "--mmproj" not in again["retry_argv"] and "--model-draft" in again["retry_argv"]
+    assert _fit_target(again["retry_argv"]) == _fit_target(text)
+    assert harness.flag(again["retry_argv"], "--cache-ram") == harness.flag(text, "--cache-ram")
+    assert again["retry_env_added"][FLOOR] == env[FLOOR]
     assert abs(int(env[FLOOR]) - 636 - hidden) <= 1
     assert env["LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"] == env[FLOOR]
     assert dict(lc._NEMOCHONK_WIN16_SETS).items() <= env.items()

@@ -20278,6 +20278,7 @@ def _nemochonk_card24_fit_target_argv(
 
 # RTX 5080, context full: 512 left 147 MiB free, 768 alone 163, 768 with the drafter ubatch and the grow floor 305.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
+# The picture encoder keeps about 110 MiB of the card after the first picture.
 _NEMOCHONK_CARD16_PICTURE_MIB = 160
 
 
@@ -79967,13 +79968,18 @@ class LlamaCppBackend:
                                 if _detected_gpus and not _device_selection_is_cpu(cmd, env)
                                 else None
                             )
-                            if not self._start_llama_process(
-                                _cuda_own_context_argv(
-                                    _fit_target_lowered_argv(
-                                        cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
-                                    ),
-                                    _cuda_own_context_mib,
+                            _textonly_argv = _cuda_own_context_argv(
+                                _fit_target_lowered_argv(
+                                    cmd, _fit_withdrawn_mib - (_prompt_raise_mib or 0)
                                 ),
+                                _cuda_own_context_mib,
+                            )
+                            if _win16_uncounted:
+                                _textonly_argv, _ = _nemochonk_win16_launch(
+                                    _textonly_argv, _retry_env, _win16_uncounted
+                                )
+                            if not self._start_llama_process(
+                                _textonly_argv,
                                 _retry_env if _textonly_env is None else _textonly_env,
                                 child_gpu_physical_ids = _child_gpu_physical_ids,
                                 user_args = extra_args,
