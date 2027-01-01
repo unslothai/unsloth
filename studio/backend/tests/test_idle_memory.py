@@ -3,6 +3,7 @@
 
 import asyncio
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,6 +17,7 @@ def _run(
     sizes,
     busy = (),
     after = 60 * MB,
+    model = False,
 ):
     """One size (MB) per check; `busy` names the checks before which the server worked. Returns the checks that gave back."""
     check = -1
@@ -41,6 +43,7 @@ def _run(
         resident = after
 
     monkeypatch.setattr(idle_memory, "_give_back", lambda: give_back)
+    monkeypatch.setattr(idle_memory, "_a_model_waits", lambda: model)
     monkeypatch.setattr(idle_memory, "_resident_bytes", lambda: resident)
     monkeypatch.setattr(idle_memory.time, "process_time", lambda: cpu)
     monkeypatch.setattr(idle_memory.asyncio, "sleep", sleep)
@@ -61,8 +64,24 @@ def test_it_gives_back_again_only_after_a_page_took_much_more(monkeypatch):
     assert _run(monkeypatch, [740, None, 150, None, None, 700, None, None]) == [1, 5]
 
 
-def test_a_model_that_waits_in_memory_is_left_there(monkeypatch):
+def test_memory_in_use_stays(monkeypatch):
     assert _run(monkeypatch, [6000] * 6) == []
+    assert _run(monkeypatch, [740] * 6, model = True) == []
+
+
+@pytest.mark.parametrize(
+    "status, loading, waits",
+    [({"loaded": True}, (), True), ({"loaded": False}, ("org/a",), True), ({}, (), False)],
+)
+def test_a_loaded_image_model_counts_as_in_use(monkeypatch, status, loading, waits):
+    from core.inference import media_keepwarm
+
+    engine = SimpleNamespace(status = lambda: status, loading_repo_ids = lambda: loading)
+    monkeypatch.setattr(
+        media_keepwarm, "_ENGINES", {"diffusion": lambda: engine, "video": lambda: None}
+    )
+    monkeypatch.delitem(sys.modules, "core.inference.stt_sidecar", raising = False)
+    assert idle_memory._a_model_waits() is waits
 
 
 def test_a_failure_does_not_end_the_watch(monkeypatch):
@@ -79,6 +98,7 @@ def test_a_failure_does_not_end_the_watch(monkeypatch):
             raise KeyboardInterrupt
 
     monkeypatch.setattr(idle_memory, "_give_back", lambda: fail)
+    monkeypatch.setattr(idle_memory, "_a_model_waits", lambda: False)
     monkeypatch.setattr(idle_memory, "_resident_bytes", lambda: 740 * MB)
     monkeypatch.setattr(idle_memory.time, "process_time", lambda: 0.0)
     monkeypatch.setattr(idle_memory.asyncio, "sleep", sleep)

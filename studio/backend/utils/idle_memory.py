@@ -22,7 +22,7 @@ QUIET_CHECKS = 2
 # Open pages keep polling: an idle server uses 1 to 2 percent of a core.
 QUIET_CPU_SHARE = 0.05
 GROWN_BYTES = 128 << 20
-# More than this is a model that waits in memory for its next use.
+# More than this is data in use: weights that an unloaded model left cached, for example.
 MODEL_BYTES = 1536 << 20
 
 
@@ -52,6 +52,16 @@ def _give_back() -> Optional[Callable[[], None]]:
     return None
 
 
+def _a_model_waits() -> bool:
+    """A model kept for its next use, maybe on the card with little in RAM: the next picture must not start slower."""
+    stt = sys.modules.get("core.inference.stt_sidecar")
+    if stt is not None and stt.get_stt_sidecar().loaded_model:
+        return True
+    media = sys.modules.get("core.inference.media_keepwarm")
+    engines = [media.engine_if_imported(owner) for owner in media._ENGINES] if media else []
+    return any(e.status().get("loaded") or e.loading_repo_ids() for e in engines if e is not None)
+
+
 async def return_idle_memory() -> None:
     give_back = _give_back()
     if give_back is None:
@@ -65,6 +75,8 @@ async def return_idle_memory() -> None:
             before, used = used, time.process_time()
             quiet = quiet + 1 if used - before < QUIET_CPU_SHARE * CHECK_SECONDS else 0
             if quiet < QUIET_CHECKS or not kept + GROWN_BYTES < _resident_bytes() < MODEL_BYTES:
+                continue
+            if await asyncio.to_thread(_a_model_waits):
                 continue
             held = _resident_bytes()
             await asyncio.to_thread(give_back)
