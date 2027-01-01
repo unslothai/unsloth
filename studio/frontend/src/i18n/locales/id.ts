@@ -85,6 +85,11 @@ export const id = {
     lensMagnify: "Perbesar",
     lensShrink: "Perkecil",
   },
+  savedFile: {
+    copy: "Salinan disimpan ke {folder}",
+    named: "{name} disimpan ke {folder}",
+    many: "{count} file disimpan ke {folder}",
+  },
   linkMenu: {
     openInBrowser: "Buka di browser Unsloth",
     openExternal: "Buka di browser eksternal",
@@ -2883,9 +2888,7 @@ export const id = {
       downloadingAllLogs: "Mengemas log...",
       exportMaskedNote:
         "Kredensial disamarkan di file yang diekspor. Log yang sangat besar hanya menyimpan baris terbarunya, dan beberapa log mungkin tidak disertakan sama sekali; lihat EXPORT_WARNINGS.txt di arsip.",
-      downloadedTo: "Disimpan ke {path}",
       downloadedToBrowser: "Unduhan dimulai.",
-      showInFolder: "Tampilkan di folder",
       openLogsFolder: "Buka folder log",
       openLogsFolderFailed: "Tidak dapat membuka folder log.",
       exportFailed: "Tidak dapat mengunduh log.",

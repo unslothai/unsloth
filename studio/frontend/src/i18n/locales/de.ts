@@ -86,6 +86,11 @@ export const de = {
     lensShrink: "Verkleinern",
   },
 
+  savedFile: {
+    copy: "Kopie in {folder} gespeichert",
+    named: "{name} in {folder} gespeichert",
+    many: "{count} Dateien in {folder} gespeichert",
+  },
   linkMenu: {
     openInBrowser: "Im Unsloth-Browser öffnen",
     openExternal: "Im externen Browser öffnen",
@@ -2727,9 +2732,7 @@ export const de = {
       downloadAllLogs: "Alle Protokolle herunterladen (.zip)",
       downloadingAllLogs: "Protokolle werden gepackt...",
       exportMaskedNote: "In den exportierten Dateien werden Zugangsdaten maskiert. Sehr große Logs behalten nur ihre neuesten Zeilen, und einzelne Logs können ganz fehlen; siehe EXPORT_WARNINGS.txt im Archiv.",
-      downloadedTo: "Gespeichert unter {path}",
       downloadedToBrowser: "Download gestartet.",
-      showInFolder: "Im Ordner anzeigen",
       openLogsFolder: "Protokollordner öffnen",
       openLogsFolderFailed: "Der Protokollordner konnte nicht geöffnet werden.",
       exportFailed: "Die Protokolle konnten nicht heruntergeladen werden.",

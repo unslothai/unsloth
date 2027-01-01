@@ -86,6 +86,11 @@ export const zhCN = {
     lensShrink: "缩小",
   },
 
+  savedFile: {
+    copy: "已将副本保存到 {folder}",
+    named: "已将 {name} 保存到 {folder}",
+    many: "已将 {count} 个文件保存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 浏览器中打开",
     openExternal: "在外部浏览器中打开",
@@ -2695,9 +2700,7 @@ export const zhCN = {
       downloadAllLogs: "下载全部日志 (.zip)",
       downloadingAllLogs: "正在打包日志...",
       exportMaskedNote: "导出的文件中已遮蔽凭据。超大日志仅保留最近的行，部分日志可能被完全略去；请查看压缩包中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已保存到 {path}",
       downloadedToBrowser: "已开始下载。",
-      showInFolder: "在文件夹中显示",
       openLogsFolder: "打开日志文件夹",
       openLogsFolderFailed: "无法打开日志文件夹。",
       exportFailed: "无法下载日志。",

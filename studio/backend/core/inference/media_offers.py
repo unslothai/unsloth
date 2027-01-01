@@ -184,6 +184,14 @@ def _image_auto_build(model: _Model, target: Any, scheme: str) -> Optional[str]:
     return FAST_FP8 if hosted else CONVERTED
 
 
+def _ltx25_request(model: _Model) -> dict:
+    """Our INT8 text encoder by name: left to Auto, the load's checks ask the Hub for it."""
+    from .video_ltx25 import ltx25_te_quant_scheme
+
+    encoder = ltx25_te_quant_scheme(None)
+    return {"text_encoder_quant": encoder and str(encoder), "base": model.base}
+
+
 def _auto_build(model: _Model, target: Any) -> Optional[str]:
     """FAST_FP8 if Auto fetches an 8-bit file, CONVERTED if it converts the 16-bit one, None if it runs 16 bits."""
     from . import diffusion_transformer_quant as tq
@@ -207,8 +215,17 @@ def _auto_build(model: _Model, target: Any) -> Optional[str]:
         build = _video_auto_build if model.video else _image_auto_build
         return build(model, target, scheme)
     if model.video:
-        from .video import _video_fp16_card_hosted_int8
-        return FAST_FP8 if _video_fp16_card_hosted_int8(model.family, target) else None
+        from . import video
+
+        fam = model.family
+        stored = video._ltx25_lowram_target(fam, target, kind = "pipeline", **_ltx25_request(model))
+        if stored is not target:
+            fast = video._ltx25_lowram_hosted_dit(
+                fam, stored, transformer_quant = None, base = model.base
+            )
+        else:
+            fast = video._video_fp16_card_hosted_int8(fam, target)
+        return FAST_FP8 if fast else None
     if tq.turing_auto_int8_reason(target, name, base = model.base) is not None:
         return FAST_FP8 if _hosted(model, "int8") else CONVERTED
     from . import diffusion_fp16_hosted_int8 as hosted
@@ -258,8 +275,13 @@ def _full_is_refused(model: _Model, target: Any) -> bool:
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
-    from .video import h3_fp16_host_shortfall
-    return h3_fp16_host_shortfall(model.family, target, model_kind = "pipeline") is not None
+    from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
+
+    fam = model.family
+    return bool(
+        h3_fp16_host_shortfall(fam, target, model_kind = "pipeline")
+        or ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", **_ltx25_request(model))
+    )
 
 
 def _on_a_vulkan_card(model: _Model) -> bool:
@@ -293,7 +315,10 @@ def _first_denoiser_mib(model: _Model, target: Any, auto: Optional[str]) -> Opti
     parts = fam.bf16_components_gb if model.video else family_bf16_components_gb(fam, model.base)
     if not parts:
         return None
-    if auto is None:
+    import torch
+
+    # LTX-2.5 on a card without bf16 takes about 40 GB of RAM for its 24 GB file: the 16-bit size stays the bar.
+    if auto is None or (model.video and target.dtype is torch.float16):
         return parts[0] * _MIB_PER_GB
     if model.video:
         from .video_families import video_family_prequant_resident_gb

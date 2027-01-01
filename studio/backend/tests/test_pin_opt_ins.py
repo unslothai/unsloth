@@ -48,7 +48,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 49,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 50,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -71,7 +71,10 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -145,6 +148,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_JOIN",
+    "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -250,6 +254,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_STAGE_LOOP",
     "GGML_CUDA_BLAS_PREINIT",
     "LLAMA_KV_RANGE",
+    "GGML_CUDA_SKIP_IDLE_CELLS",
     "LLAMA_KV_RANGE",  # 24 GB
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
@@ -304,6 +309,7 @@ ALL = (
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
     "LLAMA_MOE_PROMPT_IDS_ONCE",
+    "LLAMA_SPEC_DEPTH_LOAD",
     "GGML_METAL_FA_SPARSE_TENSOR",
     "GGML_METAL_CONV_ROWS",
     "GGML_METAL_GDN_BLOCKS",
@@ -2104,6 +2110,8 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     assert run() and run(["-c", "284416"], gpu_free_mib = (24130,))
+    for slots in ("1", "3", "4"):
+        assert run(["--parallel", slots])
     # "on" must not reach what was not timed either.
     for value in (None, "on"):
         if value:
@@ -2114,8 +2122,7 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
             ["--model-draft", drafter.replace("Q8_0", "BF16")],
             ["--spec-type", "ngram-mod"],
             ["--spec-draft-n-max", "4"],
-            ["--parallel", "1"],
-            ["--parallel", "4"],
+            ["--parallel", "5"],
             ["-c", "65536"],
             ["--ubatch-size", "2048"],
             ["--batch-size", "4096"],
@@ -2145,6 +2152,58 @@ def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert not run()
+
+
+def test_nemochonk_draft_head_stays_off_where_studio_lowers_the_micro_batch_of_a_typed_context(
+    monkeypatch,
+):
+    seen = []
+    monkeypatch.setattr(lc, "_pin_opt_in_env", lambda *a, rows, **kw: seen.append(rows) or [])
+    backend = lc.LlamaCppBackend()
+    backend._architecture = "nemochonk"
+    cmd = ["llama-server", "-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    for lowered in (False, True):
+        backend._nemochonk_ub_by_studio = lowered
+        backend._pin_opt_in_spawn_env(cmd, {}, (0,))
+    for when in (lc._nemochonk_draft_head_24gb, lc._nemochonk_gives_back_24gb):
+        assert [any(r.when is when for r in rows) for rows in seen] == [True, False]
+
+
+def test_nemochonk_gives_the_context_memory_back_on_the_measured_24gb_launch(tmp_path, monkeypatch):
+    keep, shrink, first = (
+        "LLAMA_KV_LEND_KEEP",
+        "LLAMA_KV_LEND_SHRINK",
+        "LLAMA_KV_LEND_SHRINK_FIRST",
+    )
+    marker = lc._KV_LEND_KEEP_MARKER.decode()
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (keep, shrink, first, marker)})
+    plan = ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    plan += ["--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", *MTP, *CACHE]
+    plan += ["--load-mode", "none", "--parallel", "1", "-c", "441344", "--ubatch-size", "1024"]
+    plan += ["--fit-target", "1815", "--fit", "on"]
+
+    def run(extra = (), **change):
+        card = {"gpu_free_mib": (23736,), "cuda_sm": 89, "cuda_name": "NVIDIA GeForce RTX 4090"}
+        env = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+        _run(binary, [*plan, *extra], env = env, arch = "nemochonk", **{**card, **change})
+        assert "LLAMA_KV_LEND_STEP" not in env
+        return tuple(env.get(name) for name in (keep, shrink, first))
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    nothing = (None, None, None)
+    assert run() == ("2", "1", "1")
+    for extra in (
+        ["--parallel", "2"],
+        ["--parallel", "4"],
+        ["-c", "65536"],
+        ["--fit-target", "736"],
+    ):
+        assert run(extra) == nothing, extra
+    assert run(cuda_sm = 86, cuda_name = "NVIDIA GeForce RTX 3090") == nothing
+    monkeypatch.setenv("UNSLOTH_KV_LEND_KEEP", "0")
+    assert run() == nothing
 
 
 def test_nemochonk_draft_head_on_a_spark_that_holds_the_model(tmp_path, monkeypatch):
@@ -7031,6 +7090,7 @@ FLASHNEXT_LIBS = {
     **GRAPH_LIBS,
     "libllama.so.1.1.1": (POOL, "LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
 }
+RTX5090 = {"sm": 120, "free": 32110, "ctx": "204800", "target": "978"}
 FLASHNEXT_24 = {
     POOL: "288",
     GRAPHS: "224",
@@ -7123,17 +7183,23 @@ def test_flashnext_keeps_room_for_long_prompts_on_24_gb(tmp_path, linux, monkeyp
         {"model": FLASHNEXT.replace("IQ1_S", "Q4_K_XL")},
         {"env": {"LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB": "128"}},
         {"env": {"LLAMA_MOE_PROMPT_CHAIN": "0"}},
+        {**RTX5090, "sm": 89},
+        {**RTX5090, "free": 29000},
+        {**RTX5090, "ctx": "262144"},
+        {**RTX5090, "target": "2048"},
+        {**RTX5090, "more": (*MTP, *LOCKED)},
     ],
 )
-def test_other_flashnext_launches_on_24_gb_stay(tmp_path, linux, monkeypatch, case):
+def test_other_flashnext_launches_stay(tmp_path, linux, monkeypatch, case):
     env, target = _flashnext_24(tmp_path, monkeypatch, **case)
     assert env == case.get("env", {}) and target == case.get("target", "736")
 
 
-def test_flashnext_on_24_gb_stays_under_wsl(tmp_path, linux, monkeypatch):
+@pytest.mark.parametrize("card", [{"target": "736"}, RTX5090])
+def test_flashnext_stays_under_wsl(tmp_path, linux, monkeypatch, card):
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
-    env, target = _flashnext_lends(tmp_path, monkeypatch)
-    assert target == "736"
+    env, target = _flashnext_lends(tmp_path, monkeypatch, **card)
+    assert target == card["target"]
     assert not {*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_24_ONE_PASS} & set(env)
 
 
@@ -7155,10 +7221,18 @@ def _flashnext_lends(
     return _flashnext_24(tmp_path, monkeypatch, more = more, libs = FLASHNEXT_LEND_LIBS, **kw)
 
 
-@pytest.mark.parametrize("free,ctx", [(24131, "152832"), (22000, "108544")])
-def test_flashnext_lends_chat_memory_on_24_gb(tmp_path, linux, monkeypatch, free, ctx):
+@pytest.mark.parametrize(
+    "card,target",
+    [
+        ({"free": 24131, "ctx": "152832"}, "864"),
+        ({"free": 22000, "ctx": "108544"}, "864"),
+        (RTX5090, "1074"),
+        ({**RTX5090, "free": 30200, "ctx": "192000"}, "1074"),
+    ],
+)
+def test_flashnext_lends_chat_memory(tmp_path, linux, monkeypatch, card, target):
     want = {**FLASHNEXT_24, **FLASHNEXT_24_LENDS, **FLASHNEXT_24_ONE_PASS}
-    assert _flashnext_lends(tmp_path, monkeypatch, free = free, ctx = ctx) == (want, "864")
+    assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, target)
 
 
 @pytest.mark.parametrize(
@@ -7324,6 +7398,67 @@ def test_inkling_on_a_32gb_rtx_50_in_windows_skips_the_cells_of_idle_chats(tmp_p
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert run() == (False, None)
+
+
+def test_attention_skips_idle_chats_on_an_rtx_5090_in_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "AMD64")
+    skip, cells = "GGML_CUDA_SKIP_IDLE_CELLS", "LLAMA_KV_RANGE"
+    launch = [*IDLE_CHATS, "--ubatch-size", "1024", "--spec-type", "draft-dspark"]
+
+    def build(name, *cuda):
+        path = tmp_path / name
+        path.mkdir()
+        (path / "llama.dll").write_bytes(b"x\0%s\0" % cells.encode())
+        (path / "ggml-cuda.dll").write_bytes(b"x\0%s\0" % b"\0".join(n.encode() for n in cuda))
+        return _build(path, {})
+
+    binary = build("new", skip)
+
+    def run(
+        *more,
+        lib = binary,
+        **kw,
+    ):
+        card = {
+            "arch": "inkling2_loop",
+            "cuda_sm": 120,
+            "cuda_name": "NVIDIA GeForce RTX 5090",
+            "gpu_free_mib": [31692],
+        }
+        return _run(lib, [*launch, *more], **{**card, **kw})[1].get(skip)
+
+    assert run() == run("--spec-draft-n-max", "2") == "1"
+    for more in (
+        ["--parallel", "1"],
+        ["--ubatch-size", "512"],
+        ["--spec-type", "ngram-mod"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--cache-idle-slots"],
+        ["-ngl", "0"],
+        CACHE,
+    ):
+        assert run(*more) is None, more
+    for other in (
+        {"cuda_name": "NVIDIA GeForce RTX 5090 Laptop GPU"},
+        {"cuda_name": "NVIDIA GeForce RTX 5080"},
+        {"cuda_name": None},
+        {"cuda_sm": 89},
+        {"gpu_free_mib": [22600]},
+        {"gpu_free_mib": None},
+        {"n_gpus": 2},
+        {"arch": "nemochonk"},
+        {"backend": "unified"},
+    ):
+        assert run(**other) is None, other
+    assert run(lib = build("old", "GGML_CUDA_SKIP_IDLE_CELLS_MAX")) is None
+    assert run(env = {skip: "0"}) == "0"
+    for switch in ("UNSLOTH_CUDA_SKIP_IDLE_CELLS", "UNSLOTH_INKLING_KV_RANGE"):
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            assert run() is None, switch
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run() is None
 
 
 def test_inkling_on_a_24gb_card_in_windows_skips_the_cells_of_idle_chats(tmp_path, monkeypatch):
