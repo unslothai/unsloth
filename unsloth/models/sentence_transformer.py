@@ -819,10 +819,16 @@ def _attach_adapter(st_model, model_name, **hub_kwargs):
 
 def _bare_encoder(transformer_module):
     from peft import PeftModel
+    from peft.utils.other import ModulesToSaveWrapper
 
     encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
     if isinstance(encoder, PeftModel):
+        modules = encoder.get_base_model().named_modules()
+        frozen = {n: m.original_module for n, m in modules if isinstance(m, ModulesToSaveWrapper)}
         encoder = encoder.unload()
+        # PEFT 0.18 leaves the trained copies in the model: float32 ones, which 16-bit layers refuse.
+        for name, module in frozen.items():
+            encoder.set_submodule(name, module)
         encoder.__dict__.pop("peft_config", None)
         _set_encoder(transformer_module, encoder)
     return encoder
