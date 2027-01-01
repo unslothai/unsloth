@@ -101,7 +101,11 @@ from utils.lazy_model import BaseModel
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
 from utils.models import extract_model_size_b as _extract_model_size_b
-from utils.models.model_config import _ACTIVE_SIZE_RE, gguf_source_name
+from utils.models.model_config import (
+    _ACTIVE_SIZE_RE,
+    extract_model_total_size_b,
+    gguf_source_name,
+)
 from utils.models.checkpoints import is_full_finetune_output, with_run_precision
 
 from utils.api_errors import (
@@ -7217,13 +7221,16 @@ def _build_tool_action_nudge(
             file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
-    app_notes = mcp_server_notes(tools, compact = compact)
+    # MoE models: gate compact notes on total size, not active size.
+    total_size_b = extract_model_total_size_b(model_name)
+    compact_notes = brief or (total_size_b is not None and total_size_b < 9)
+    app_notes = mcp_server_notes(tools, compact = compact_notes)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
         return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(
         can_create = "create_skill" in tool_names,
         can_run_scripts = bool({"python", "terminal"} & tool_names),
-        compact = compact,
+        compact = compact_notes,
     )
     if skill_sections is not None and has_skills and skill_tip:
         skill_sections.append(skill_tip)
