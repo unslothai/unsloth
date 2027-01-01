@@ -502,6 +502,20 @@ def _patch_bnb_merge():
         cls.merge = merge
 
 
+def _bnb_4bit_layer(base):
+    """PEFT's LoRA class for a bitsandbytes 4-bit `base`, else None. With fast_inference = True, PEFT wraps such a base in
+    its 16-bit class, which would add the delta to the packed codes."""
+    peft_bnb = sys.modules.get("peft.tuners.lora.bnb")  # not there without bitsandbytes
+    cls = getattr(peft_bnb, "Linear4bit", None)
+    if (
+        cls is None
+        or not isinstance(base, peft_bnb.bnb.nn.Linear4bit)
+        or not hasattr(base.weight, "quant_state")
+    ):
+        return None
+    return cls
+
+
 def _plain_weight(base):
     weight = base._parameters.get("weight")
     if not isinstance(weight, nn.Parameter) or type(weight.data) is not torch.Tensor:
@@ -639,6 +653,9 @@ def patch_peft_lora_merge() -> bool:
         from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
 
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.merge(self, *args, **kwargs)
         names = _FINAL_MERGE.get()
         key = names.get(id(self)) if names is not None and keep_lora_enabled() else None
         dtype = _merge_dtype(self, base)
@@ -713,8 +730,11 @@ def patch_peft_lora_merge() -> bool:
 
     @functools.wraps(original_unmerge)
     def unmerge(self, *args, **kwargs):
-        result = original_unmerge(self, *args, **kwargs)
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.unmerge(self, *args, **kwargs)
+        result = original_unmerge(self, *args, **kwargs)
         if _FP8_MERGE_STATE in base.__dict__ and not self.merged_adapters:
             _restore_fp8(base)
         return result
