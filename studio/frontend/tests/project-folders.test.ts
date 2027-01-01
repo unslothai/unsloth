@@ -31,6 +31,8 @@ function reset(): void {
   useProjectFoldersStore.setState({
     folders: [],
     folderByChatId: chatFolderMap(),
+    openProjectIds: [],
+    openFolderIds: [],
   });
 }
 
@@ -186,6 +188,34 @@ test("folderTree lists a project's folders depth-first with depths", () => {
   );
 });
 
+test("project and folder disclosures survive rehydration independently", async () => {
+  reset();
+  const parent = made(store().createFolder(PROJECT, null, "Parent"));
+  const child = made(store().createFolder(PROJECT, parent, "Child"));
+  const other = made(store().createFolder(OTHER, null, "Parent"));
+
+  store().setProjectOpen(PROJECT, true);
+  store().setProjectOpen(OTHER, true);
+  store().setProjectOpen(OTHER, false);
+  store().setFolderOpen(parent, true);
+  store().setFolderOpen(child, true);
+  store().setFolderOpen(parent, false);
+  store().setFolderOpen("missing", true);
+
+  const url = "../src/features/chat/stores/project-folders-store.ts";
+  const { useProjectFoldersStore: reloaded } = await import(url + "?reload") as typeof import(
+    "../src/features/chat/stores/project-folders-store.ts"
+  );
+  assert.deepEqual(reloaded.getState().openProjectIds, [PROJECT]);
+  assert.deepEqual(reloaded.getState().openFolderIds, [child]);
+  assert.ok(reloaded.getState().folders.some((f) => f.id === other));
+
+  reloaded.getState().renameFolder(child, "Renamed");
+  assert.deepEqual(reloaded.getState().openFolderIds, [child]);
+  reloaded.getState().deleteFolder(child);
+  assert.deepEqual(reloaded.getState().openFolderIds, []);
+});
+
 test("mergePersistedProjectFolders validates folders and chat mappings", () => {
   const current = useProjectFoldersStore.getState();
   const merged = mergePersistedProjectFolders(
@@ -208,6 +238,8 @@ test("mergePersistedProjectFolders validates folders and chat mappings", () => {
   assert.equal(merged.folderByChatId.a, "f1");
   assert.equal(merged.folderByChatId.b, "f2");
   assert.equal(merged.folderByChatId.gone, undefined);
+  assert.deepEqual(merged.openProjectIds, []);
+  assert.deepEqual(merged.openFolderIds, []);
 });
 
 test("persisted cycles and cross-project parents reattach at the project root", () => {
