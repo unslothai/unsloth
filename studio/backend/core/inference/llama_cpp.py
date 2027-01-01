@@ -19324,7 +19324,7 @@ _NEMOCHONK_CARD24_DRAFT_UBATCH = "256"
 _NEMOCHONK_CARD24_FIT_TARGET_MIB = 1815
 _NEMOCHONK_CARD24_PLANNED_MIB = 736
 _NEMOCHONK_CARD24_GROW_FLOOR_MIB = 304
-# RTX 4090, one chat: 2048 left 173 MiB free at 131,072 tokens; on Auto, 1536 cut the context to 39,936 from 434,944.
+# Measured on an RTX 4090: 2048 leaves too little VRAM free at 131,072 ctx; 1536 cuts Auto's context.
 _NEMOCHONK_CARD24_UBATCH = 1024
 
 
@@ -19399,7 +19399,7 @@ def _nemochonk_plan_again(
     one_chat_24gb: bool = False,
 ) -> Optional[_LentContextPlan]:
     plans = getattr(_LENT_CONTEXT_PLAN, "nemochonk_plans", None)
-    # One chat on an RTX 4090 needs both flags, else the long context wrote 0.97x and copied 0.93x.
+    # Without both, the long context of one chat wrote 0.97x and copied 0.93x (RTX 4090).
     bare = one_chat_24gb and not all(
         env.get(name, "0") != "0" for name in ("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", _KV_LEND_KEEP_ENV)
     )
@@ -25015,7 +25015,6 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # After a long chat the context's memory returns to the expert cache; without this a short chat wrote 0.94x.
     _PinOptIn(
         _KV_LEND_KEEP_ENV,
         "UNSLOTH_KV_LEND_KEEP",
@@ -53137,7 +53136,7 @@ class LlamaCppBackend:
                 r for r in rows if r.when is not _idle_chats_with_autos_f16_stay_on_the_card
             )
         if getattr(self, "_nemochonk_ub_by_studio", False):
-            # Not timed: a context set by hand with Studio's smaller micro-batch.
+            # Not timed with a context set by hand at Studio's smaller micro-batch.
             untimed = (_nemochonk_draft_head_24gb, _nemochonk_gives_back_24gb)
             rows = tuple(r for r in rows if r.when not in untimed)
         margin = self._user_fit_target_margin(cmd, user_args, _pin_backend)
@@ -63771,7 +63770,6 @@ class LlamaCppBackend:
                         # On Auto, two and more chats already end at this size.
                         and (explicit_ctx or n_parallel == 1)
                         and _as_auto_ubatch_cap <= _NEMOCHONK_CARD24_UBATCH
-                        # Another size set by hand stays.
                         and (intent.n_ubatch or _NEMOCHONK_CARD24_UBATCH)
                         == _NEMOCHONK_CARD24_UBATCH
                         and _mtp_will_engage
