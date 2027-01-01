@@ -305,6 +305,10 @@ def _case_fp8(rank, world, tmp):
 
 def test_ep_block_fp8_experts_keep_bitwise_local_codes_and_scales_and_match_one_process():
     results = _spawn("_case_fp8")
+    if any("automatic conversion" in str((r or {}).get("error")) for r in results):
+        import transformers
+        if tuple(int(x) for x in transformers.__version__.split(".")[:2]) < (5, 6):
+            pytest.skip("this transformers does not read the FP8 experts that it saved")
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["fp8_experts"] == 2 and r["dtypes"] == ["torch.float32", "torch.float8_e4m3fn"], r

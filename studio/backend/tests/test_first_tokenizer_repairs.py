@@ -150,6 +150,8 @@ def test_a_lora_on_the_tokenizer_of_its_base_is_rendered_as_it_learned(tmp_path,
 
 
 def test_the_trainer_tells_the_repairs_what_it_loads(tmp_path, monkeypatch):
+    pytest.importorskip("unsloth_zoo")
+    pytest.importorskip("unsloth.tokenizer_utils")
     import core.training.trainer as trainer_mod
 
     if not hasattr(trainer_mod.UnslothTrainer, "pre_detect_and_load_tokenizer"):

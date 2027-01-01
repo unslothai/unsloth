@@ -17,6 +17,8 @@ pytestmark = [
 ]
 
 SWITCH = "UNSLOTH_MEASURED_RESERVE"
+# The RTX 50 start that lends chat memory has a test of its own.
+NO_LENDING = {"UNSLOTH_KV_LEND": "off"}
 # The Q3 file's own folder has no drafter: that of the Q4 cell lends it.
 Q4 = "cuda-linux|inkling2_mini_q4kxl_dspark|v16|g4|r64"
 DSPARK = "unsloth__Inkling-2-Mini-GGUF__dspark/dspark-Inkling-2-Mini-Q8_0.gguf"
@@ -85,7 +87,7 @@ def plans(tmp_path_factory):
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     runs = H.plan_variants(
         tmp_path_factory.mktemp("ink16"),
-        [(list(ids.values()), env, release) for env in ({}, {SWITCH: "off"})],
+        [(list(ids.values()), env, release) for env in (NO_LENDING, {**NO_LENDING, SWITCH: "off"})],
         profiles = {f"ink16_{k}": p for k, (_c, p) in cells.items()},
     )
     # Each run links the files into a folder of its own.
