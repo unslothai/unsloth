@@ -7,6 +7,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
+import { restoreApproximatePrices } from "./approximate-prices.ts";
 import { preprocessLaTeX } from "./latex.ts";
 import type { TextEdit } from "./text-edits.ts";
 
@@ -28,10 +29,12 @@ function mapChildren(node: Nodes, map: (child: RootContent, parent: Parent) => R
 
 /** Markdown would join Shift+Enter lines. */
 export function remarkTypedLineBreaks() {
-  return (tree: Root): void =>
+  return (tree: Root, file: { toString(): string }): void => {
+    restoreApproximatePrices(tree, String(file));
     mapChildren(tree, (child) =>
       child.type === "text" && /[\r\n]/.test(child.value) ? brokenLines(child.value) : [child],
     );
+  };
 }
 
 const FLOW_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);

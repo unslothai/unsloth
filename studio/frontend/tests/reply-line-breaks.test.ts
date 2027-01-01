@@ -10,6 +10,7 @@ import { defaultRemarkPlugins, Streamdown } from "streamdown";
 
 import { preprocessLaTeX } from "../src/lib/latex.ts";
 import { REPLY_REMARK_PLUGINS } from "../src/lib/remark-line-breaks.ts";
+import { preprocessSentLaTeX, remarkTypedLineBreaks } from "../src/lib/typed-markdown.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const math = createMathPlugin({ singleDollarTextMath: true });
@@ -45,6 +46,13 @@ test("estimated prices in a reply keep both approximation marks", () => {
     assert.doesNotMatch(html, /<del/);
     for (const price of prices) assert.ok(html.includes(price), html);
   }
+});
+
+test("a formatted message of one's own keeps both approximation marks too", () => {
+  const typed = [...Object.values(defaultRemarkPlugins), remarkTypedLineBreaks];
+  const html = render(preprocessSentLaTeX("hire ~$18–~$26 a day\n~£85 (~£255 for 3) and ~~$45~~"), typed);
+  assert.match(html, /~\$18–~\$26 a day<br\/?>\s*~£85 \(~£255 for 3\)/);
+  assert.equal(html.match(/<del/g)?.length, 1);
 });
 
 test("price corrections, code and math keep their normal formatting", () => {
