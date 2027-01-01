@@ -241,10 +241,117 @@ class TestMediaLoadNeed(_GpuCacheResetMixin, unittest.TestCase):
         )
 
     def test_uncached_companions_are_unknown(self):
+        request = _image_request(self.root, local_files_only = True)
         with patch.object(
             DiffusionBackend, "_companion_cache_bytes", staticmethod(lambda *a, **k: 0)
         ):
-            self.assertIsNone(self._image(0))
+            self.assertIsNone(self._image(0, request = request))
+
+    def _hub_repo(self, files, *, ref):
+        """A Hub cache whose one snapshot was fetched by commit, as a load does for itself."""
+        cache = Path(self._tmp.name) / ("hub-ref" if ref else "hub-pinned")
+        commit = "a" * 40
+        for repo, sizes in files.items():
+            folder = cache / ("models--" + repo.replace("/", "--"))
+            for name, mib in sizes.items():
+                _sparse(folder / "snapshots" / commit / name, mib)
+            if ref:
+                (folder / "refs").mkdir()
+                (folder / "refs" / "main").write_text(commit)
+        return patch("core.inference.diffusion.hub_cache_dir", return_value = str(cache))
+
+    def _offline(self):
+        return patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = True)
+
+    def test_a_model_the_load_fetched_itself_is_priced_like_a_downloaded_one(self):
+        """Fetched by commit there is no refs/main: the load had no figure, so the other model went."""
+        wan, picture = "unsloth/Wan2.2-TI2V-5B-GGUF", "unsloth/Z-Image-Turbo-GGUF"
+        clip, image = "Wan2.2-TI2V-5B-Q4_K_M.gguf", "z-image-turbo-Q4_K_M.gguf"
+        files = {wan: {clip: 3000}, picture: {image: 4000}}
+        prices = []
+        for ref in (True, False):
+            with self._hub_repo(files, ref = ref), self._offline(), _parent_ids((0,)):
+                video = gr.media_load_need_mib(arb.VIDEO, _video_request(wan, clip), 0)
+                still = gr.media_load_need_mib(arb.DIFFUSION, _image_request(picture, image), 0)
+            self.assertIsNotNone(video)
+            self.assertIsNotNone(still)
+            prices.append((dict(video), dict(still)))
+        self.assertEqual(prices[0], prices[1])
+
+    def test_a_model_not_downloaded_yet_is_priced_by_its_listed_files(self):
+        wan, picture = "unsloth/Wan2.2-TI2V-5B-GGUF", "unsloth/Z-Image-Turbo-GGUF"
+        clip, image = "Wan2.2-TI2V-5B-Q4_K_M.gguf", "z-image-turbo-Q4_K_M.gguf"
+        listed = {(wan, clip): 3000 * MIB, (picture, image): 4000 * MIB}
+
+        def companions(repo, name, base, token, *, file_sizes_out, **_k):
+            file_sizes_out[base] = {
+                "text_encoder/model.safetensors": 5000 * MIB,
+                "vae/model.safetensors": 1000 * MIB,
+                "vae/config.json": 7 * MIB,
+            }
+            return 0, []
+
+        files = {wan: {clip: 3000}, picture: {image: 4000}}
+        with self._hub_repo(files, ref = True), self._offline(), _parent_ids((0,)):
+            on_disk = (
+                gr.media_load_need_mib(arb.VIDEO, _video_request(wan, clip), 0),
+                gr.media_load_need_mib(arb.DIFFUSION, _image_request(picture, image), 0),
+            )
+        nothing = staticmethod(lambda *a, **k: 0)
+        with (
+            self._hub_repo({}, ref = False),
+            patch.object(DiffusionBackend, "_companion_cache_bytes", nothing),
+            patch.object(DiffusionBackend, "_estimate_download_bytes", staticmethod(companions)),
+            patch(
+                "core.inference.diffusion._hub_file_size",
+                side_effect = lambda repo, name, token: listed[repo, name],
+            ) as asked,
+            _parent_ids((0,)),
+        ):
+            with patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = False):
+                video = gr.media_load_need_mib(arb.VIDEO, _video_request(wan, clip), 0)
+                still = gr.media_load_need_mib(arb.DIFFUSION, _image_request(picture, image), 0)
+            self.assertEqual((video, still), on_disk)
+            self.assertEqual(still.text_encoder_mib, 5000)
+            asked.reset_mock()
+            with self._offline():
+                self.assertIsNone(gr.media_load_need_mib(arb.VIDEO, _video_request(wan, clip), 0))
+            only_local = _video_request(wan, clip, local_files_only = True)
+            self.assertIsNone(gr.media_load_need_mib(arb.VIDEO, only_local, 0))
+            asked.assert_not_called()
+
+    def test_a_pipeline_not_downloaded_yet_is_priced_by_its_listed_files(self):
+        repo = "unsloth/Z-Image-Turbo"
+
+        def listing(repo_id, name, base, token, *, file_sizes_out, failures_out, **_k):
+            if broken:
+                failures_out.append(OSError("listing"))
+                return 0, []
+            file_sizes_out[base] = {
+                "transformer/model.safetensors": 11000 * MIB,
+                "text_encoder/model.safetensors": 7000 * MIB,
+                "vae/model.safetensors": 200 * MIB,
+                "assets/picture.png": 90 * MIB,
+            }
+            return 0, []
+
+        for repo, broken in (
+            (repo, False),
+            (repo, True),
+            # An encoder of this one lies in another repo: the listing alone is too small.
+            ("unsloth/HiDream-I1-Full", False),
+        ):
+            with (
+                self._hub_repo({}, ref = False),
+                patch.object(DiffusionBackend, "_estimate_download_bytes", staticmethod(listing)),
+                patch("core.inference.diffusion_component_sizes.hub_disabled", return_value = False),
+            ):
+                need = self._image(1, request = _image_request(repo, None))
+            if broken or "HiDream" in repo:
+                self.assertIsNone(need)
+            else:
+                # Its transformer is stored at twice the width it loads at.
+                self.assertEqual(need.weights_mib, 5500 + 7000 + 200)
 
     def test_unknown_family_is_unknown(self):
         with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = None):

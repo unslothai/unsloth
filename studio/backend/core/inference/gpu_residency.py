@@ -497,14 +497,81 @@ def _cached_pick(repo: str, filename: Optional[str]) -> Optional[str]:
         return None
     if local.is_dir():
         return str(local / filename) if (local / filename).is_file() else None
-    from huggingface_hub import try_to_load_from_cache
     from core.inference.diffusion import hub_cache_dir
+    from core.inference.diffusion_prequant_cache import _local_file, _unreferenced_revisions
 
     for root in (hub_cache_dir(), None):
-        hit = try_to_load_from_cache(repo, filename, cache_dir = root)
-        if isinstance(hit, str) and Path(hit).is_file():
-            return hit
+        # A load that fetches for itself pins the commit and writes no refs/main.
+        for revision in (None, *_unreferenced_revisions(repo, root)):
+            hit = _local_file(repo, filename, root, revision)
+            if hit is not None:
+                return hit
     return None
+
+
+def _may_ask_hub(request: Any, repo: str) -> bool:
+    from pathlib import Path
+    from core.inference.diffusion_component_sizes import hub_disabled
+
+    if getattr(request, "local_files_only", False) or hub_disabled():
+        return False
+    return not Path(repo).expanduser().exists()
+
+
+def _pick_mib(request: Any, repo: str, filename: Optional[str]) -> Optional[int]:
+    """Size on disk, else the size the load is about to download."""
+    from core.inference.diffusion_memory import file_size_mib
+    from utils.paths.path_utils import names_own_place
+
+    path = _cached_pick(repo, filename)
+    if path is not None:
+        return file_size_mib(path)
+    if not filename or names_own_place(filename) or not _may_ask_hub(request, repo):
+        return None
+    from core.inference.diffusion import _hub_file_size
+
+    size = _hub_file_size(repo, filename, getattr(request, "hf_token", None))
+    return max(1, size // (1024 * 1024)) if size else None
+
+
+def _listed_weights(request: Any, fam: Any, kind: str, repo: str, base: str) -> dict[str, int]:
+    """Weight files of ``base`` a load would download, dense ones included; {} when unknown."""
+    from core.inference.diffusion import (
+        DiffusionBackend as DB,
+        _base_manifest_name,
+        _explicit_pipeline_components,
+        _modular_companions,
+    )
+    from core.inference.diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME
+    from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME
+
+    # One of their text encoders comes from elsewhere, so this listing would be too small.
+    if getattr(fam, "name", None) in (HIDREAM_FAMILY_NAME, MINIMAX_H3_IMAGE_FAMILY_NAME):
+        return {}
+    if not _may_ask_hub(request, base):
+        return {}
+    sizes: dict[str, dict[str, int]] = {}
+    failures: list = []
+    DB._estimate_download_bytes(
+        base if kind == "pipeline" else repo,
+        None,
+        base,
+        getattr(request, "hf_token", None),
+        kind = kind,
+        pipeline_components = _explicit_pipeline_components(fam),
+        companion_components = _modular_companions(fam),
+        base_manifest = _base_manifest_name(fam),
+        file_sizes_out = sizes,
+        failures_out = failures,
+    )
+    if failures:
+        return {}
+    suffixes = (".safetensors", ".bin", ".pt", ".ckpt")
+    return {
+        name: size
+        for name, size in sizes.get(base, {}).items()
+        if "/" in name and name.lower().endswith(suffixes)
+    }
 
 
 def _pipeline_complete(
@@ -854,7 +921,6 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         estimate_gguf_resident_mib,
         estimate_image_runtime_mib,
         estimate_safetensors_dense_mib,
-        file_size_mib,
     )
     from core.inference.diffusion_own_files import own_file_for, own_file_load
     from core.inference.mac_native_route import gguf_outgrows_torch
@@ -930,10 +996,19 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal)
             if prequant is None:
-                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
-                return None
-            # Already at load width: never widened by the base's float32 factor.
-            files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+                # Every dense file it may fetch: never less than the quantized ones a load picks.
+                files = _listed_weights(request, fam, kind, repo, repo)
+                if not files:
+                    logger.info(
+                        "gpu_residency: %s is not a complete cached pipeline; unpriced", repo
+                    )
+                    return None
+                prequant, root_te_files, dirs = 0, {}, []
+            else:
+                # Already at load width: never widened by the base's float32 factor.
+                files = {
+                    rel: size for rel, size in files.items() if not rel.startswith("transformer/")
+                }
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
@@ -1006,19 +1081,22 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         ) // mib
     else:
         path = _cached_pick(repo, name)
-        if path is None:
+        size = _pick_mib(request, repo, name)
+        if size is None:
             return None
         whole = getattr(fam, "single_file_is_pipeline", False)
         if kind == "single_file":
+            if path is None:
+                return None  # only its header tells how wide it loads
             weights = estimate_safetensors_dense_mib(
-                file_size_mib(path), fp8_upcast = _single_file_fp8_upcast(path, fam)
+                size, fp8_upcast = _single_file_fp8_upcast(path, fam)
             )
         elif whole:
-            weights = whole_pipeline_gguf_resident_mib(path) or estimate_gguf_resident_mib(
-                file_size_mib(path)
-            )
+            weights = (
+                whole_pipeline_gguf_resident_mib(path) if path else None
+            ) or estimate_gguf_resident_mib(size)
         else:
-            weights = estimate_gguf_resident_mib(file_size_mib(path))
+            weights = estimate_gguf_resident_mib(size)
         base = (request.base_repo or "").strip()
         if not base:
             from core.inference.diffusion_compat import klein_base_for_pick
@@ -1031,10 +1109,14 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         if not whole:
             sources = dict.fromkeys((prefer_ungated_mirror(base), base))
             companions = max(DB._companion_cache_bytes(source) for source in sources)
+            encoders = max(DB._text_encoder_cache_bytes(source) for source in sources)
+            if not companions:
+                listed = _listed_weights(request, fam, kind, repo, base)
+                companions = sum(listed.values())
+                encoders = sum(n for f, n in listed.items() if f.startswith("text_encoder"))
             if not companions:
                 return None
             weights = (weights or 0) + companions // mib
-            encoders = max(DB._text_encoder_cache_bytes(source) for source in sources)
             if encoders:
                 extra = {
                     "companion_mib": companions // mib,
@@ -1083,11 +1165,12 @@ def _cached_native_file(repo: str, filename: str) -> Optional[str]:
     return _cached_pick(repo, filename) or _cached_pick(prefer_ungated_mirror(repo), filename)
 
 
-def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
-    from core.inference.diffusion_memory import file_size_mib
-
-    paths = [_cached_native_file(r, f) for r, f in files]
-    sizes = [file_size_mib(p) if p else None for p in paths]
+def _native_files_mib(request: Any, files: Iterable[tuple[str, str]]) -> Optional[int]:
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    sizes = [
+        _pick_mib(request, r if _cached_pick(r, f) else prefer_ungated_mirror(r), f)
+        for r, f in files
+    ]
     return None if not sizes or None in sizes else sum(sizes)
 
 
@@ -1103,11 +1186,13 @@ def _native_image_need(request: Any, fam: Any, gpu_ordinal: Optional[int]) -> Op
     inner_dim = SdCppDiffusionBackend._flux2_inner_dim(repo, name, fam, None, allow_network = False)
     offline = bool(getattr(request, "local_files_only", False))
     specs = get_sd_cpp_backend()._asset_specs(repo, name, fam, inner_dim, local_only = offline)
-    weights = _native_files_mib((r, f) for r, f, _kind in specs)
+    weights = _native_files_mib(request, ((r, f) for r, f, _kind in specs))
     headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if weights is None:
         return None
     files = SimpleNamespace(**{kind: _cached_native_file(r, f) for r, f, kind in specs})
+    if None in vars(files).values():
+        return weights, headroom
     peak = streamed_card_peak_mib(
         files, getattr(request, "memory_mode", None), gpu_ordinal, fam.name
     )
@@ -1159,7 +1244,6 @@ def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
 
 
 def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
-    from core.inference.diffusion import DiffusionBackend as DB
     from core.inference.diffusion_component_sizes import video_components_gb
     from core.inference.diffusion_memory import (
         estimate_gguf_resident_mib,
@@ -1186,30 +1270,31 @@ def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     if native:
         fam = video_sd_cpp.native_family(fam, kind)
         weights = _native_files_mib(
-            (item.repo, item.filename) for item in video_sd_cpp.native_files(fam, repo, name)
+            request,
+            ((item.repo, item.filename) for item in video_sd_cpp.native_files(fam, repo, name)),
         )
         if weights is None:
             return None
     elif kind == "pipeline":
         components = video_components_gb(fam, repo, allow_hub = False)
-        if components is None or not DB._cache_bytes(repo):
+        if components is None:
             return None
         weights = int(sum(components) * gb)
     else:
-        paths = [_cached_pick(repo, name) if name else None]
+        sizes = [_pick_mib(request, repo, name)]
         if getattr(fam, "is_moe", False):
-            other = moe_partner_filename(name)
             beside = local_partner(repo, name)
-            paths.append(str(beside) if beside else _cached_pick(repo, other) if other else None)
+            sizes.append(
+                file_size_mib(beside)
+                if beside
+                else _pick_mib(request, repo, moe_partner_filename(name))
+            )
         components = video_components_gb(
             fam, resolve_video_base_repo(fam, request.base_repo, repo), allow_hub = False
         )
-        if None in paths or components is None:
+        if None in sizes or components is None:
             return None
-        sizes = [file_size_mib(p) for p in paths]
         price = estimate_gguf_resident_mib if kind == "gguf" else estimate_safetensors_dense_mib
-        if None in sizes:
-            return None
         weights = sum(price(s) for s in sizes) + int((components[1] + components[2]) * gb)
     preset = fam.resolution_presets[0]
     return weights, estimate_video_runtime_mib(
