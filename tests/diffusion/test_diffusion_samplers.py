@@ -450,6 +450,8 @@ _FAMILIES = [
 @pytest.mark.parametrize("name", _FAMILIES)
 def test_tiny_family_routes_and_generates(name):
     if "/" in name:
+        if not hasattr(pytest.importorskip("transformers"), "DiffusionGemmaForBlockDiffusion"):
+            pytest.skip("this transformers has no DiffusionGemma")
         path = name
     elif _TINY and os.path.isdir(os.path.join(_TINY, name)):
         path = os.path.join(_TINY, name)

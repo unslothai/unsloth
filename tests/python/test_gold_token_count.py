@@ -19,9 +19,9 @@ TRL_LOSS = """    def compute_loss(self, model, inputs, return_outputs=False, nu
 """
 
 
-def _trainer(**extra):
+def _trainer(source = TRL_LOSS, **extra):
     ns = {"torch": torch, "_unsloth_gold_share": rl._unsloth_gold_share}
-    exec("class T:\n" + rl.gold_trainer_compute_loss("compute_loss", TRL_LOSS), ns)
+    exec("class T:\n" + rl.gold_trainer_compute_loss("compute_loss", source), ns)
     trainer = ns["T"]()
     trainer.__dict__.update(use_uld_loss = True, teacher_tokenizer = None, lmbda = 0.0, seq_kd = False)
     trainer.args = types.SimpleNamespace(
@@ -119,6 +119,43 @@ def test_evaluation_with_a_count_does_not_use_the_last_update(teacher_tokenizer)
     trainer = _trainer(_buffered_inputs = rows[:2], teacher_tokenizer = teacher_tokenizer)
     with torch.no_grad():
         assert rl._unsloth_gold_share(trainer, rows[2], torch.tensor(3)) is None
+
+
+def test_a_short_prompt_beside_a_long_one_keeps_its_whole_answer():
+    cut = TRL_LOSS.replace(
+        'loss = inputs["value"][:, 1:][inputs["labels"][:, 1:] != -100].mean() * model',
+        'prompt_lengths = inputs["prompts"].shape[1]\n'
+        '        kept = inputs["labels"][:, prompt_lengths:] != -100\n'
+        '        loss = inputs["value"][:, prompt_lengths:][kept].mean() * model',
+    )
+    assert "prompt_lengths" in cut
+    rows = _rows()
+    batch = {k: torch.cat([r[k] for r in rows]) for k in ("labels", "value")}
+    batch["prompts"] = torch.zeros(4, 8, dtype = torch.long)
+    loss = _trainer(source = cut).compute_loss(1.0, batch, num_items_in_batch = torch.tensor(13))
+    torch.testing.assert_close(loss, _mean(rows))
+
+
+def test_generate_labels_only_the_answers_of_left_padded_prompts():
+    source = inspect.getsource(gold.GOLDTrainer.generate_on_policy_outputs)
+    ns = dict(vars(gold))
+    patched = rl.gold_trainer_on_policy_labels("generate_on_policy_outputs", source)
+    exec("class T(GOLDTrainer):\n" + patched, ns)
+    trainer = object.__new__(ns["T"])
+    trainer.use_transformers_paged = False
+    trainer.processing_class = types.SimpleNamespace(
+        pad_token_id = 0, decode = lambda ids, **kwargs: list(ids)
+    )
+    prompts = torch.tensor([[0, 0, 0, 5], [1, 2, 3, 4]])
+    written = torch.cat([prompts, torch.tensor([[6, 7], [8, 9]])], 1)
+    model = types.SimpleNamespace(
+        generate = lambda **kwargs: types.SimpleNamespace(sequences = written)
+    )
+    inputs = {"prompts": prompts, "prompt_attention_mask": (prompts != 0).long()}
+    config = types.SimpleNamespace(eos_token_id = None)
+    _, _, labels, asked, answers = trainer.generate_on_policy_outputs(model, inputs, config)
+    assert labels.tolist() == [[-100] * 4 + [6, 7], [-100] * 4 + [8, 9]]
+    assert asked == [[5], [1, 2, 3, 4]] and answers == [[6, 7], [8, 9]]
 
 
 def test_a_trl_without_compute_loss_keeps_its_own_code():
