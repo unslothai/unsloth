@@ -71,6 +71,7 @@ def pc(monkeypatch):
         card_mib = 0,
         igpu = False,
         late_reads = 0,
+        name = "Radeon",
     ):
         now = types.SimpleNamespace(ram = 0, card = 0, late = 0, reads = 0)
 
@@ -85,7 +86,7 @@ def pc(monkeypatch):
             return card_mib - 1_024 - now.card, card_mib
 
         def row(_b = None):
-            shown = {"index": 0, "is_igpu": igpu, "type_known": True, "name": "Radeon"}
+            shown = {"index": 0, "is_igpu": igpu, "type_known": True, "name": name}
             return [{**shown, "free_mib": card()[0], "total_mib": card_mib}]
 
         device = "mps" if build == "metal" else "cpu"
@@ -94,7 +95,7 @@ def pc(monkeypatch):
         monkeypatch.setattr(args_mod, "_runs_on_apple_metal", lambda *_a: build == "metal")
         kind = "cpu" if build == "metal" else build
         monkeypatch.setattr(bk, "_installed_accelerator_of", lambda _b: kind)
-        monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a: (kind, "Radeon"))
+        monkeypatch.setattr(bk, "sd_cpp_listed_device", lambda *_a: (kind, name))
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", ram)
         monkeypatch.setattr(bk, "_unmeasured_card_free_mib", card)
         monkeypatch.setattr(LlamaCppBackend, "_run_vulkan_probe", staticmethod(row))
@@ -157,17 +158,41 @@ def test_16_gb_of_ram_keeps_the_offload_for_the_second_model(pc, build, card_mib
     assert load(OFFLOADED) == first
 
 
+@pytest.mark.parametrize("chip", ["AMD Radeon(TM) 780M", "Intel(R) Arc(TM) Graphics"])
 @pytest.mark.parametrize(
-    "build, ram_mib, free_mib, card_mib, options",
-    [("vulkan", 16_384, 13_500, 15_000, {}), ("metal", 24_576, 18_000, 0, {"cpu_offload": True})],
+    "system, ram_mib, free_mib, decodes_on_gpu",
+    [
+        ("linux", 16_384, 13_500, ("AMD",)),
+        # With this little RAM a first model decodes on the processor too.
+        ("win32", 16_384, 13_500, ()),
+        ("win32", 24_576, 18_500, ("AMD", "Intel")),
+        ("win32", 32_768, 26_000, ("AMD", "Intel")),
+    ],
 )
-def test_a_chip_that_shares_the_ram_decodes_the_second_model_on_the_gpu(
-    pc, build, ram_mib, free_mib, card_mib, options
+def test_a_chip_that_shares_the_ram_places_the_second_model_like_the_first(
+    pc, monkeypatch, chip, system, ram_mib, free_mib, decodes_on_gpu
 ):
-    load = pc(build, ram_mib, free_mib, card_mib, igpu = True)
-    first = load(**options)
+    load = pc("vulkan", ram_mib, free_mib, 15_000, igpu = True, name = chip)
+    monkeypatch.setattr(bk.sys, "platform", system)
+    first = load()
+    assert ("--vae-on-cpu" not in first) is chip.startswith(decodes_on_gpu)
+    assert load(OFFLOADED) == first
+
+
+def test_a_16_gb_windows_pc_with_a_radeon_chip_keeps_the_weights_on_the_gpu(pc, monkeypatch):
+    load = pc("vulkan", 16_384, 13_500, 15_000, igpu = True)
+    monkeypatch.setattr(bk.sys, "platform", "win32")
+    monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: True)
+    first = load()
+    assert bk._weights_on_card(first)
+    assert load(OFFLOADED) == first
+
+
+def test_a_mac_that_offloads_decodes_the_second_model_on_the_gpu(pc):
+    load = pc("metal", 24_576, 18_000)
+    first = load(cpu_offload = True)
     assert "--vae-on-cpu" not in first
-    assert load(OFFLOADED, **options) == first
+    assert load(OFFLOADED, cpu_offload = True) == first
 
 
 def test_a_model_that_was_all_on_the_card_frees_it_for_the_next(pc):
