@@ -15228,6 +15228,7 @@ class _AutoCheckpointSkip:
             self.pp_rows = in_flight * batch
             self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
         if single and self.dynamic:
+            # count_for subtracts the graphs, also those an earlier run left.
             usable += sum(self._graph_bytes())
             self.sizing = dict(
                 usable = usable,
@@ -15457,6 +15458,7 @@ class _AutoCheckpointSkip:
             planner.forwards_seen = planner.forwards
             planner.sizing["stepped"] = True
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
+            # The driver's memory for this process's own graphs is not another process.
             grown = _foreign_cuda_bytes(device) - planner._graph_bytes()[1] - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
                 # Growth here is any program's host RAM, not a GPU co-tenant: shrink the budget, keep re-sizing.
