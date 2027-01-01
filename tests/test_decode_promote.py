@@ -550,6 +550,37 @@ def test_all_layers_that_fit_with_the_slots_are_lifted_until_training(mod, capsy
     assert capsys.readouterr().out.count("host RAM layers") == 1
 
 
+def test_layers_training_copied_are_lifted_too_when_all_are_on_the_card(mod, capsys):
+    """A layer that is only copied still records a stream event in each step, which no decode graph can hold."""
+
+    class Swapper(_LiftSwapper):
+        def lift(self, budgets):
+            self.lifted = True
+            return len(self.card), 0
+
+        def unlift(self):
+            self.lifted = False
+            return len(self.card)
+
+    sw = Swapper(layers = 3)
+    sw.promote_host_to_vram({0: 2 * GIB})
+    model, seen = _Model(sw), []
+
+    def generate(self, *args, **kwargs):
+        seen.append(sw.lifted)
+        self(torch.zeros(1, 2))
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    for _ in range(2):
+        assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+        model.train()
+        assert not sw.lifted and all(sw.card)
+    assert seen == [True, True]
+    assert "host RAM layers" not in capsys.readouterr().out
+
+
 def test_layers_that_do_not_all_fit_are_lent_what_there_is(mod):
     sw = _LiftSwapper(layers = 12)
     model, log = _Model(sw), _Log(sw)

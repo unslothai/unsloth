@@ -90,6 +90,16 @@ def _streams_host_layers(swapper):
     )
 
 
+def _all_copied(swapper):
+    """Training copied every layer in RAM to the card. Until `lift` ends their streaming no decode graph can run."""
+    return bool(
+        hasattr(swapper, "lift")
+        and getattr(swapper, "_disk_tier", None) is None
+        and swapper.__dict__.get("_host_promoted")
+        and all(b.in_vram() for b in swapper.blocks)
+    )
+
+
 def _lifted(swapper):
     return getattr(swapper, "lifted", False) is True
 
@@ -127,7 +137,9 @@ def _demotable(swapper):
 
 def _swapper(model):
     swapper = _live_swap(model)
-    if swapper is not None and (_demotable(swapper) or _streams_host_layers(swapper)):
+    if swapper is not None and (
+        _demotable(swapper) or _streams_host_layers(swapper) or _all_copied(swapper)
+    ):
         return swapper
     if (
         swapper is None
@@ -381,7 +393,7 @@ def _promote(
         return 0, 0, 0.0
     budget = free - need
     start = time.perf_counter()
-    if hasattr(swapper, "lift") and _streams_host_layers(swapper):
+    if hasattr(swapper, "lift") and (_streams_host_layers(swapper) or _all_copied(swapper)):
         # Lifting all layers also frees their streaming slots and lets the fast decode run its CUDA graphs.
         host, host_bytes = swapper.lift({device: free - lift_need})
         # GRPO can move its optimizer to host RAM for this rollout.
@@ -394,7 +406,8 @@ def _promote(
             host, host_bytes = swapper.lift({device: free - lift_need})
         if host:
             _demote_on_train(model)
-            _print_host_once(swapper, host, host_bytes, lift_need)
+            if host_bytes:
+                _print_host_once(swapper, host, host_bytes, lift_need)
             return 0, 0, time.perf_counter() - start
     layers = _lift_experts(swapper, {device: budget}, lend)
     if layers:
