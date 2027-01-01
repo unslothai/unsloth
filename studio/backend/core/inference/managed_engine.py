@@ -345,25 +345,30 @@ def validate_load(engine: str, request) -> list[int]:
     return gpu_ids
 
 
+def _read_model_file(
+    config,
+    name,
+    hf_token = None,
+) -> str | None:
+    if config.is_local:
+        path = Path(config.path) / name
+        return path.read_text(encoding = "utf-8") if path.is_file() else None
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    try:
+        return Path(hf_hub_download(config.identifier, name, token = hf_token)).read_text(
+            encoding = "utf-8"
+        )
+    except EntryNotFoundError:
+        return None
+
+
 def _model_chat_template(config, hf_token = None):
-    def read(name):
-        if config.is_local:
-            path = Path(config.path) / name
-            return path.read_text(encoding = "utf-8") if path.is_file() else None
-        from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import EntryNotFoundError
-
-        try:
-            return Path(hf_hub_download(config.identifier, name, token = hf_token)).read_text(
-                encoding = "utf-8"
-            )
-        except EntryNotFoundError:
-            return None
-
-    template = read("chat_template.jinja")
+    template = _read_model_file(config, "chat_template.jinja", hf_token)
     if template is not None:
         return template
-    metadata = json.loads(read("tokenizer_config.json") or "{}")
+    metadata = json.loads(_read_model_file(config, "tokenizer_config.json", hf_token) or "{}")
     template = metadata.get("chat_template")
     if isinstance(template, list):
         template = {entry["name"]: entry["template"] for entry in template}
@@ -475,6 +480,40 @@ def _validate_server_model(server, config, hf_token) -> dict:
     return options
 
 
+# The families vllm-metal 0.36.0 serves with image input; it serves every other one as text only.
+_METAL_VISION_MODEL_TYPES = frozenset(
+    {
+        "gemma4",
+        "gemma4_unified",
+        "lfm2-vl",
+        "lfm2_vl",
+        "lfm3_vl",
+        "paddleocr_vl",
+        "qwen3_5",
+        "qwen3_5_moe",
+        "qwen3_vl",
+    }
+)
+
+
+def _turboquant_refusal(text_config: dict) -> str | None:
+    """Why vllm-metal 0.36.0 would refuse TurboQuant at engine start, after the resident model is gone."""
+    if text_config.get("model_type") in ("qwen4_moe_text", "inkling2_loop_text"):
+        return "not supported for this architecture"
+    layer_types = text_config.get("layer_types") or []
+    if text_config.get("global_head_dim") and len(layer_types) == text_config.get(
+        "num_hidden_layers"
+    ):
+        return "per-layer KV shapes"
+    heads = text_config.get("num_attention_heads")
+    head_dim = text_config.get("head_dim") or (
+        text_config.get("hidden_size", 0) // heads if isinstance(heads, int) and heads > 0 else None
+    )
+    if head_dim and head_dim not in (64, 128, 256, 512):
+        return f"head size {head_dim}"
+    return "MLA" if text_config.get("kv_lora_rank") else None
+
+
 def validate_model(
     config,
     hf_token = None,
@@ -569,6 +608,17 @@ def validate_model(
         or (engine == "vllm" and precision == "int4" and parallelism != "pipeline")
         else "auto",
     }
+    if profile(engine)["platform"] == "metal":
+        options["is_vision"] = (
+            options["is_vision"] and metadata.get("model_type") in _METAL_VISION_MODEL_TYPES
+        )
+        # vLLM 0.36.0 renders Qwen4 chats only with the repo's own tokenizer code; MLX conversions declare none.
+        if "Qwen4MoeForConditionalGeneration" in (metadata.get("architectures") or ()):
+            tokenizer = json.loads(
+                _read_model_file(config, "tokenizer_config.json", hf_token) or "{}"
+            )
+            if "auto_map" not in tokenizer:
+                options["tokenizer_mode"] = "hf"
     if kv_cache_dtype not in profile(engine)["kv_cache_dtypes"]:
         label = {"fp8": "an FP8", "turboquant": "a TurboQuant"}.get(kv_cache_dtype, kv_cache_dtype)
         raise ValueError(
@@ -634,32 +684,13 @@ def validate_model(
             "SGLang cannot use an FP8 KV cache with this model's attention. "
             "Choose Model default for KV cache, or use vLLM."
         )
-    layer_types = metadata.get("layer_types") or []
-    if (
-        kv_cache_dtype == "turboquant"
-        and metadata.get("global_head_dim")
-        and len(layer_types) == metadata.get("num_hidden_layers")
-    ):
-        # vllm-metal 0.36.0 builds per-layer KV shapes for these (Gemma 4) and refuses TurboQuant on them.
-        raise ValueError(
-            "TurboQuant cannot compress this model's attention cache (per-layer KV shapes). "
-            "Choose Model default for KV cache."
-        )
-    heads = metadata.get("num_attention_heads")
-    head_dim = metadata.get("head_dim") or (
-        metadata.get("hidden_size", 0) // heads if isinstance(heads, int) and heads > 0 else None
-    )
-    if kv_cache_dtype == "turboquant" and head_dim and head_dim not in (64, 128, 256, 512):
-        # vllm-metal 0.36.0's TurboQuant transform (FWHT_SUPPORTED_HEAD_DIMS) refuses other head sizes.
-        raise ValueError(
-            f"TurboQuant cannot compress this model's attention cache (head size {head_dim}). "
-            "Choose Model default for KV cache."
-        )
-    if kv_cache_dtype == "turboquant" and metadata.get("kv_lora_rank"):
-        # vllm-metal raises NotImplementedError for TurboQuant on MLA at engine start.
-        raise ValueError(
-            "TurboQuant cannot compress this model's attention cache (MLA). Choose Model default for KV cache."
-        )
+    if kv_cache_dtype == "turboquant":
+        reason = _turboquant_refusal(metadata)
+        if reason:
+            raise ValueError(
+                f"TurboQuant cannot compress this model's attention cache ({reason}). "
+                "Choose Model default for KV cache."
+            )
     size = len(gpu_ids or [0])
     if size > 1 and parallelism == "tensor":
         for field in ("num_attention_heads", "hidden_size", "intermediate_size"):

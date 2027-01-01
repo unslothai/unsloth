@@ -21487,7 +21487,7 @@ def _managed_engine_offer_for(
             if name not in _OFFERED_ENGINES:
                 return True
             if gpu_platform() == "metal":
-                # Default (MLX) already loads AWQ; vllm-metal 0.36.0 has no GPTQ, compressed-tensors or auto-round loader.
+                # Default and vllm-metal load through the same mlx-lm, so vLLM adds nothing Default lacks.
                 return False
             if gpu_platform() == "rocm":
                 if method in ("auto-round", "fbgemm_fp8"):

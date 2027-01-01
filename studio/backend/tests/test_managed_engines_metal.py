@@ -108,6 +108,19 @@ def test_metal_working_set_is_read_from_the_engine_env(monkeypatch):
         assert managed_engine._metal_working_set({"path": "/env"}, {}) == 0
 
 
+@pytest.fixture
+def metal(tmp_path, monkeypatch):
+    """Writes config.json for a local model that vLLM on Apple Silicon would load."""
+    monkeypatch.setattr(install, "gpu_platform", lambda: "metal")
+    monkeypatch.setattr(managed_engine, "profile", install.profile)
+
+    def write(metadata):
+        (tmp_path / "config.json").write_text(json.dumps(metadata))
+        return SimpleNamespace(is_local = True, path = str(tmp_path))
+
+    return write
+
+
 @pytest.mark.parametrize(
     "platform, kv, refused",
     [
@@ -171,6 +184,41 @@ def test_kv_cache_options_follow_the_platform(tmp_path, monkeypatch, platform, k
                 assert managed_engine.validate_model(config)
             else:
                 assert managed_engine.validate_model(config, kv_cache_dtype = "turboquant")
+
+
+@pytest.mark.parametrize("model_type", ["qwen4_moe", "inkling2_loop"])
+def test_metal_refuses_turboquant_for_unsupported_architectures(metal, model_type):
+    text = {"model_type": f"{model_type}_text", "num_attention_heads": 16, "head_dim": 128}
+    config = metal({"model_type": model_type, "text_config": text})
+    with pytest.raises(ValueError, match = "architecture"):
+        managed_engine.validate_model(config, kv_cache_dtype = "turboquant")
+    assert managed_engine.validate_model(config)
+
+
+@pytest.mark.parametrize(
+    "model_type, images", [("gemma4", True), ("qwen3_5", True), ("qwen4_moe", False)]
+)
+def test_metal_reports_images_only_for_families_it_serves_them_for(metal, model_type, images):
+    config = metal({"model_type": model_type, "vision_config": {"depth": 16}})
+    config.is_vision = True
+    assert managed_engine.validate_model(config)["is_vision"] is images
+
+
+def test_metal_renders_qwen4_with_the_chat_template_when_the_repo_has_no_tokenizer_code(
+    tmp_path, metal
+):
+    config = metal({"architectures": ["Qwen4MoeForConditionalGeneration"]})
+    for tokenizer, mode in (({}, "hf"), ({"auto_map": {"AutoTokenizer": ["x.Y", None]}}, None)):
+        (tmp_path / "tokenizer_config.json").write_text(json.dumps(tokenizer))
+        options = managed_engine.validate_model(config)
+        assert options.get("tokenizer_mode") == mode
+        argv = engine_adapters.ADAPTERS["vllm"].command(
+            "/env/bin/python", "org/model", 45678, "key", 4096, 0.8, 1, options = options
+        )
+        assert ("--tokenizer-mode" in argv) is (mode is not None)
+    (tmp_path / "tokenizer_config.json").write_text("{}")
+    (tmp_path / "config.json").write_text(json.dumps({"architectures": ["Qwen3ForCausalLM"]}))
+    assert "tokenizer_mode" not in managed_engine.validate_model(config)
 
 
 def test_turboquant_reaches_vllm_metal_as_platform_config():
