@@ -20,20 +20,7 @@ export function isQueryDraftId(threadId: string | null | undefined): threadId is
   return !!threadId && (threadId.startsWith(QUERY_DRAFT_ID_PREFIX) || threadId.startsWith(LIBRARY_DRAFT_ID_PREFIX));
 }
 
-export function rememberLibraryDraft(id: string): void {
-  const key = "chat-draft-library";
-  try {
-    const previous = window.sessionStorage.getItem(key);
-    window.sessionStorage.setItem(key, id);
-    if (previous?.startsWith(LIBRARY_DRAFT_ID_PREFIX) && previous !== id && !draftTextWaits(composerDraftKey(previous))) {
-      dropPerChatDraft(previous);
-    }
-  } catch {
-    // Storage can be disabled.
-  }
-}
-
-function slotId(key: string): string {
+export function slotId(key: string): string {
   return key.slice(key.indexOf(":") + 1);
 }
 
@@ -363,7 +350,7 @@ export function reopenComposerDraft(threadId: string): void {
   deletedDraftIds.delete(threadId);
 }
 
-function dropPerChatDraft(threadId: string, movingFiles = false): void {
+export function dropPerChatDraft(threadId: string, movingFiles = false): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   const textKey = composerDraftKey(threadId);
   const pasteKey = composerPasteDraftKey(threadId);

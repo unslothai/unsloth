@@ -649,6 +649,7 @@ import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
 import {
   QUERY_DRAFT_ID_PREFIX,
   composerDraftClosed,
+  slotId,
   endTemporaryDraft,
   isQueryDraftId,
   isSentTemporaryChat,
@@ -4397,7 +4398,10 @@ const Composer: FC<{
     restoredPasteScopeRef.current = undefined;
     if (pasteKeyShownRef.current !== shownDraftKey) {
       const { current: left } = pasteKeyShownRef;
-      if (shownDraftKey === null || left === null || isTemporaryDraft(left)) {
+      if (
+        shownDraftKey === null || left === null || isTemporaryDraft(left) ||
+        (isQueryDraftId(slotId(left)) && draftThreadId === NEW_CHAT_DRAFT_ID)
+      ) {
         void flushResourcesSync(() => composer.clearAttachments()).catch(() => undefined);
       }
       const pasted = composer

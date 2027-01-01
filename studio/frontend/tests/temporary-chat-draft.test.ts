@@ -7,6 +7,7 @@ import { afterEach, test } from "node:test";
 
 import { DraftScopedAttachmentAdapter } from "../src/features/chat/draft-attachment-adapter.ts";
 import * as accept from "../src/features/chat/open-document-accept.ts";
+import { convertedImageType } from "../src/features/chat/image-normalize.ts";
 import * as photos from "../src/features/chat/photo-edit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
@@ -199,7 +200,9 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
       accept: "*",
       add: async ({ file }: { file: File }) => {
         await reading;
-        return { id: String((ids += 1)), file } as never;
+        const type = convertedImageType(file);
+        const converted = type ? new File(["png"], file.name.replace(/\.[^.]*$/, type === "image/jpeg" ? ".jpg" : ".png"), { type, lastModified: file.lastModified }) : file;
+        return { id: String((ids += 1)), file: converted } as never;
       },
       remove: async () => {},
       send: async () => assert.fail("sent"),
@@ -304,6 +307,7 @@ async function openTab(initial: { search?: Search; share?: boolean; later?: bool
     new URL("../src/features/library/start-chat.ts", import.meta.url),
     {
       "@/features/chat/stores/chat-preferences-store": { useChatPreferencesStore: { getState: () => ({ shareComposerDraft: props.share }) } },
+      "@/features/chat/image-normalize": { convertedImageType },
       "@/features/chat/stores/chat-runtime-store": {
         useChatRuntimeStore: {
           getState: () => ({ incognito: props.incognito, setIncognito, setActiveThreadId() {}, setActiveProjectId() {}, giveUpDraft() {} }),
@@ -453,26 +457,35 @@ test("a Library chat reloads a large paste from file storage like an ordinary ch
   assert.deepEqual((await openTab({ search })).shown(), ["", pasted.name]);
 });
 
-for (const typed of ["", "first question"]) {
-  test(`another Library handoff after a reload ${typed ? "keeps a typed draft" : "retires an untouched one"} and leaves New chat alone`, async () => {
-    await withPrivateDraft();
-    const search = { new: "library-first" };
-    const old = await openTab({ search });
-    old.drafts.rememberLibraryDraft(search.new);
-    await old.attach(file("first.txt"));
-    await old.type(typed);
-    old.save();
-    assert.ok(stored().includes("first.txt"));
-
-    const reloaded = await openTab({ search: { new: "library-next" } });
-    reloaded.drafts.rememberLibraryDraft("library-next");
-    await reloaded.update();
-    assert.deepEqual(reloaded.shown(), [""]);
-    assert.equal(stored().includes("first.txt"), typed !== "");
-    assert.deepEqual((await openTab({ search })).shown(), typed ? [typed, "first.txt"] : [""]);
+for (const [change, make, kept] of [
+  ["nothing", async () => {}, [""]],
+  ["a question", (tab) => tab.type("first question"), ["first question", "first.txt"]],
+  ["another file", (tab) => tab.attach(file("budget.pdf")), ["", "budget.pdf", "first.txt"]],
+  ["a large paste", (tab) => tab.attach(createPastedTextFile("large paste ".repeat(25_000))), ["", "first.txt", createPastedTextFile("large paste ".repeat(25_000)).name]],
+] as [string, (tab: Awaited<ReturnType<typeof openTab>>) => Promise<void>, string[]][]) {
+  test(`after ${change} is added in a Library chat, opening the next file leaves that and New chat as they should be`, async () => {
+    const tab = await withPrivateDraft();
+    await tab.chatAbout(file("first.txt"));
+    const search = tab.props.search;
+    await make(tab);
+    tab.save();
+    await tab.chatAbout(file("second.txt"));
+    assert.deepEqual(tab.shown(), ["", "second.txt"]);
+    assert.deepEqual((await openTab({ search })).shown(), kept.sort());
     assert.deepEqual((await openTab()).shown(), PRIVATE);
   });
 }
+
+test("the page without an address shows the New chat without the Library chat's file", async () => {
+  const tab = await withPrivateDraft();
+  await tab.chatAbout(file("groceries.txt"));
+  const { search } = tab.props;
+  await tab.update({ search: {} });
+  tab.save();
+  assert.deepEqual(tab.shown(), PRIVATE);
+  assert.deepEqual((await openTab()).shown(), PRIVATE);
+  assert.deepEqual((await openTab({ search })).shown(), ["", "groceries.txt"]);
+});
 
 for (const share of [false, true]) {
   test(`a question typed in a Library chat is in New chat after another page, and stays when a second file is opened, sharing=${share}`, async () => {
@@ -497,13 +510,15 @@ for (const share of [false, true]) {
   });
 }
 
-test("a file handed over and left untouched gives way to the next one", async () => {
-  const tab = await openTab();
-  await tab.chatAbout(file("groceries.txt"));
-  await tab.chatAbout(file("recipes.txt"));
-  await tab.send();
-  assert.deepEqual((await openTab()).shown(), [""]);
-});
+for (const name of ["groceries.txt", "receipt.heic"]) {
+  test(`${name} handed over and left untouched gives way to the next file`, async () => {
+    const tab = await openTab();
+    await tab.chatAbout(file(name));
+    await tab.chatAbout(file("recipes.txt"));
+    await tab.send();
+    assert.deepEqual((await openTab()).shown(), [""]);
+  });
+}
 
 test("Chat about this finds an unfinished New chat that this tab has not opened yet", async () => {
   const before = await openTab();

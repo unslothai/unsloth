@@ -118,6 +118,7 @@ test("Chat about this gives up the last draft, and gets its own only while New c
       "@/lib/prompt-text": {},
       "@/lib/toast": {},
       "@/lib/video-utils": {},
+      "@/features/chat/image-normalize": {},
       "@/features/chat/stores/chat-preferences-store": { useChatPreferencesStore: { getState: () => ({ shareComposerDraft: false }) } },
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore },
       "@/features/chat/utils/composer-draft": drafts,
