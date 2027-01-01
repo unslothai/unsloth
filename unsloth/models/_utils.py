@@ -763,9 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
-    _release_last_error_frames()
-    _restart_unfinished_checkpoint_count()
-    _forget_forward_without_backward(model)
+    _forget_a_stopped_run(model)
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -787,6 +785,37 @@ def _inside_training_step():
             return True
         frame = frame.f_back
     return False
+
+
+def _forget_a_stopped_run(model):
+    _release_last_error_frames()
+    _restart_unfinished_checkpoint_count()
+    _forget_forward_without_backward(model)
+
+
+def _clean_up_after_a_stop(error):
+    import os
+    import sys
+
+    # Several processes: the reset would wait for a rank that may be gone.
+    if int(os.environ.get("WORLD_SIZE", "1") or 1) != 1 or _inside_training_step():
+        return
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    for _ in range(3):
+        try:
+            # Other errors keep their variables for a debugger until the next train().
+            if isinstance(error, KeyboardInterrupt) or is_out_of_memory(error):
+                from .loader_utils import _release_traceback_locals
+                _release_traceback_locals(error)
+            if zoo_gc is not None:
+                from ._merged_accumulation import _a_graph_needs_the_buffers
+                if not _a_graph_needs_the_buffers(zoo_gc):
+                    zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+            return
+        except KeyboardInterrupt:
+            pass
+        except Exception:
+            return
 
 
 def _release_last_error_frames():
@@ -811,7 +840,9 @@ def _restart_unfinished_checkpoint_count():
     if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
         return
     try:
-        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+        from ._merged_accumulation import _a_graph_needs_the_buffers
+        if not _a_graph_needs_the_buffers(zoo_gc):
+            zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
     except Exception:
         pass
 
@@ -16290,6 +16321,8 @@ def _step_state(trainer):
 def _restore_step_state(trainer, state):
     metrics, cpu, cuda, buffers = state
     trainer.__dict__.update(metrics)
+    # The next try fills copies: a later micro-batch may still need this state.
+    trainer.__dict__.update(_step_state(trainer)[0])
     torch.set_rng_state(cpu)
     if cuda is not None:
         torch.cuda.set_rng_state_all(cuda)
@@ -16332,6 +16365,81 @@ def _give_back_after_oom(trainer, planner, marks):
         if cache.STATS["oom_clears"] > 1:
             cache._DISABLED = True
     return "less" if again else "kept" if kept else "cached"
+
+
+def _copied_layers_after_oom(trainer, marks, earlier):
+    import sys
+
+    _, swapper = _host_promotion_swapper(trainer)
+    if (
+        swapper is None
+        or not swapper.__dict__.get("_host_promoted")
+        or not callable(getattr(swapper, "demote_host_promotions", None))
+        or _step_runs_once(trainer)
+    ):
+        return None
+    joined = sys.modules.get("unsloth.models._merged_accumulation")
+    if joined is not None and joined.runs_joined(trainer):
+        return None
+    freed = "layers"
+    if marks is None or not _drop_partial_grads(trainer.model, marks):
+        if earlier is None:
+            return None
+        # This micro-batch may have added to the gradients of the ones before it: all of them run again.
+        _drop_partial_grads(trainer.model, {})
+        freed = "step"
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            # Nothing to set aside: a second failure drops what this try added too.
+            trainer.__dict__[varlen_pack.ADDS_TO_GRADS] = False
+    _checkpoint_calls_start_over(recount = True)
+    planner = getattr(trainer.model, "_unsloth_auto_skip", None)
+    if isinstance(planner, _AutoCheckpointSkip):
+        planner.step_aborted()
+    return freed
+
+
+def _note_micro_batch(trainer, call, state, first):
+    held = trainer.__dict__
+    micro_batches = (
+        getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None) or 1
+    )
+    earlier = held.pop("_unsloth_earlier_micro_batches", None)
+    if first:
+        earlier = (state, [])
+    if earlier is None or len(earlier[1]) + 1 >= micro_batches:
+        return
+    _, swapper = _host_promotion_swapper(trainer)
+    if swapper is None or not swapper.__dict__.get("_host_promoted"):
+        return
+    earlier[1].append(call)
+    held["_unsloth_earlier_micro_batches"] = earlier
+
+
+def _copied_layers_to_ram(trainer, inputs):
+    _, swapper = _host_promotion_swapper(trainer)
+    held = swapper.__dict__
+    reset = getattr(swapper, "reset", None)
+    if callable(reset):
+        reset()
+    moved, nbytes = swapper.demote_host_promotions()
+    held["_unsloth_host_promoted_now"] = False
+    # The estimate knew no batch this long: only a measured step may copy layers again.
+    held.pop("_unsloth_host_promotion_keep", None)
+    torch.cuda.empty_cache()
+    plan = held.get("_unsloth_measured_promotion")
+    again = plan is not None and not plan.get("oom_seen")
+    if again:
+        step = int(getattr(getattr(trainer, "state", None), "global_step", 0) or 0)
+        tokens = _input_tokens(inputs)
+        # Not before the step that the run itself waits for: an earlier peak lacks the optimizer state.
+        after = max(step + 1, plan.get("after") or 0)
+        plan.update(done = False, after = after, seen = tokens if tokens > 0 else -1, oom_seen = True)
+        for device in _layer_devices(find_decoder_layers(trainer.model)):
+            torch.cuda.reset_peak_memory_stats(device)
+    elif plan is not None:
+        plan["done"] = True
+    return moved, nbytes, again
 
 
 def _graphs_stay(planner):
@@ -16470,7 +16578,12 @@ def _oom_retry_covers(trainer):
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
-def _before_oom_retry(trainer, state, freed):
+def _before_oom_retry(
+    trainer,
+    state,
+    freed,
+    inputs = None,
+):
     import gc, sys
 
     trainer.__dict__[_OOM_SEEN] = True
@@ -16500,6 +16613,16 @@ def _before_oom_retry(trainer, state, freed):
             "Out of memory: the faster int8 base of this packed GGUF model needs more room than the packed blocks. "
             "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
             "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
+        )
+    elif freed in ("layers", "step"):
+        moved, nbytes, again = _copied_layers_to_ram(trainer, inputs)
+        note = (
+            f"Out of memory: this step needs the GPU memory of the {moved} host RAM layers ({nbytes / 2**30:.2f} GiB) "
+            "that offload_layers had copied there. Running it again"
+            + (" from its first micro-batch" if freed == "step" else "")
+            + " with them in host RAM"
+            + (", then copying as many as still fit. " if again else ", where they stay. ")
+            + "UNSLOTH_OFFLOAD_HOST_TO_VRAM = 0 never copies them."
         )
     elif freed == "cached":
         note = (
@@ -16546,10 +16669,12 @@ def _retry_step_on_oom(training_step):
         step = getattr(getattr(self, "state", None), "global_step", None)
         if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
             self.__dict__["_unsloth_last_micro_step"] = step
+            self.__dict__.pop("_unsloth_earlier_micro_batches", None)
             marks = {}
         else:
             marks = _held_grad_marks(self, planner)
         state, freed, graphs = _step_state(self), None, True
+        first, began, again = marks == {}, state, ()
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
             adds = marks != {} and not _step_runs_once(self)
@@ -16561,27 +16686,38 @@ def _retry_step_on_oom(training_step):
         try:
             while True:
                 try:
+                    for earlier_args, earlier_kwargs in again:
+                        training_step(self, *earlier_args, **earlier_kwargs)
+                        if blocks is not None:
+                            blocks.training_pass_ended()
                     loss = training_step(self, *args, **kwargs)
                     if blocks is not None:
                         blocks.training_pass_ended()
                     finished = True
+                    _note_micro_batch(self, (args, kwargs), began, first)
                     return loss
                 except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":
                         raise
+                    earlier = self.__dict__.get("_unsloth_earlier_micro_batches")
                     gives = None
                     if graphs and (freed or not _graphs_stay(planner)):
                         gives, graphs = _graphs_after_oom(self, planner, marks), False
                     if gives is None:
-                        gives = None if freed else _give_back_after_oom(self, planner, marks)
+                        if not freed or freed == "step":
+                            gives = _give_back_after_oom(self, planner, marks)
+                        gives = gives or _copied_layers_after_oom(self, marks, earlier)
                         gives = gives or _gguf_int8_after_oom(self, marks)
                         gives = freed = gives or _rows_alone_after_oom(self, marks, state)
                     if gives is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
-                _before_oom_retry(self, state, gives)
+                if gives == "step":
+                    marks, (state, again), graphs = {}, earlier, True
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                _before_oom_retry(self, state, gives, inputs)
                 state = _step_state(self)
         finally:
             if held is not None:
@@ -17914,6 +18050,10 @@ def _tokenized_row_lengths(dataset):
     """Tokens per row, prompt plus longest answer; None when unknown or when rows can come out longer."""
     import pyarrow.compute as pc
 
+    # Reading `data` would prepare every row of a dataset that a run reads a part of.
+    lengths = getattr(dataset, "_unsloth_token_lengths", None)
+    if lengths is not None:
+        return lengths()
     table = getattr(dataset, "data", None)
     names = list(getattr(dataset, "column_names", None) or ())
     if (

@@ -968,6 +968,7 @@ def _apart_again(trainer, state, step, model):
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+    trainer.__dict__.pop("_unsloth_last_micro_step", None)
 
 
 def _pinned_memory_again():
@@ -987,13 +988,16 @@ def _checkpoint_buffers_again():
     checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
         return
+    if not _a_graph_needs_the_buffers(checkpoints):
+        checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+
+
+def _a_graph_needs_the_buffers(checkpoints):
+    """The inputs of a graph that is still alive, such as an outer training's, must stay: a reset gives it wrong gradients."""
     gc.collect()
-    # The inputs of a graph that is still alive, such as an outer training's, must stay.
-    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+    return checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
         checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
-    ):
-        return
-    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
+    )
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
@@ -1003,14 +1007,24 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     found = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
     router = contextlib.nullcontext() if found is None else _joined_router_loss(found, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    state["joining"] = True
     try:
         with router:
             loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
+        state["joining"] = False
     if found is not None:
         _spread_router_metric(trainer, len(group))
+    earlier = trainer.__dict__.get("_unsloth_earlier_micro_batches")
+    if earlier is not None:
+        # After an out of memory they run again apart: same loss and gradients, without the joined batch's settings.
+        earlier[1][-1:] = [((model, sample, items, *args), kwargs) for sample in group]
     return loss
+
+
+def runs_joined(trainer):
+    return bool((trainer.__dict__.get(_STATE) or {}).get("joining"))
 
 
 def _spread_router_metric(trainer, n):

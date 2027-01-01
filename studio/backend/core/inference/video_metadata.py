@@ -36,6 +36,7 @@ _FIELDS: dict[str, tuple] = {
     "flow_shift": ("float", 0.0, 1000.0),
     "applied_flow_shift": ("float", 0.0, 1000.0),
     "audio_flow_shift": ("float", 0.0, 1000.0),
+    "sampler": _NAME,
     "seed": ("int", 0, 2**64 - 1),
     "has_audio": ("bool",),
     "conditioning": _NAME,

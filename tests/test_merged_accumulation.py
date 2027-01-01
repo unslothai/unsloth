@@ -402,6 +402,33 @@ def test_checkpoint_buffers_are_left_alone(room, tmp_path, monkeypatch, pool, ca
         torch.testing.assert_close(x.grad, 2 * x.detach())
 
 
+@pytest.mark.parametrize("error", [None, KeyboardInterrupt, ValueError])
+@pytest.mark.parametrize("live", [True, False])
+def test_a_plain_training_keeps_the_gradients_of_a_graph_from_before(
+    room, tmp_path, monkeypatch, pool, live, error
+):
+    empty, x = _held_bytes(pool), torch.randn(4, 64, requires_grad = True)
+    if live:
+        outer = pool.unsloth_offloaded_gradient_checkpoint(lambda t: t * t, x, use_reentrant = True)
+    model, layers = _smart_model(pool)
+    real, calls = layers[2].self_attn.forward, []
+
+    def forward(*args, **kwargs):
+        calls.append(1)
+        if error is not None and len(calls) == 3:
+            raise error("stopped")
+        return real(*args, **kwargs)
+
+    layers[2].self_attn.forward = forward
+    with contextlib.nullcontext() if error is None else pytest.raises(error):
+        _train(tmp_path, False, monkeypatch, model = model)
+    if live:
+        outer.sum().backward()
+        torch.testing.assert_close(x.grad, 2 * x.detach())
+    elif error is KeyboardInterrupt:
+        assert _held_bytes(pool) <= empty and pool.CURRENT_GC_INDEX == 0
+
+
 @pytest.mark.parametrize("graph", ["finished", "pending", "retained"])
 def test_checkpoint_buffers_of_a_live_graph_stay(pool, graph):
     empty = _held_bytes(pool)
@@ -527,6 +554,81 @@ def test_the_router_loss_is_summed_over_the_micro_batches(
         _close(w0, w2, rtol = 1e-3)
     with pytest.raises(AssertionError):
         _same_logs(t0, t2)
+
+
+def _copied(model, swap):
+    swap._host_promoted = [0]
+    swap.promote_host_to_vram = lambda budgets: (0, 0)
+    swap.demote_host_promotions = lambda: (len(swap.__dict__.pop("_host_promoted")), 1 << 28)
+    model._unsloth_block_swap = swap
+    return dict(model = model, swap = swap)
+
+
+@pytest.mark.parametrize("token_share", [False, True])
+def test_a_joined_batch_runs_again_apart_when_a_later_micro_batch_is_full(
+    room, tmp_path, monkeypatch, token_share
+):
+    monkeypatch.setattr(merge, "_sizes", lambda n: [3])
+    w0, t0, _, _ = _train(tmp_path, True, monkeypatch, model = _router_model(token_share), steps = 2)
+    model, rows, hooks = _router_model(token_share), [], []
+
+    def full(grad):
+        hooks.pop().remove()
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    def forward(module, args, out):
+        rows.append(len(args[0]))
+        if rows == [3, 1]:
+            first = next(p for p in model.parameters() if p.requires_grad)
+            hooks.append(first.register_hook(full))
+
+    model.get_input_embeddings().register_forward_hook(forward)
+    w1, t1, _, _ = _train(tmp_path, True, monkeypatch, steps = 2, **_copied(model, _Swap()))
+    assert rows == [3, 1] + [1] * 4 + [3, 1]
+    _close(w0, w1)
+    _same_logs(t0, t1)
+
+
+def test_a_running_joined_batch_leaves_the_measured_time_alone():
+    trainer, seen = types.SimpleNamespace(), []
+    state = trainer.__dict__[merge._STATE] = {"joined": 1.5, "pad": 0}
+    group = [_collate([_Data()[i]]) for i in (0, 1)]
+    model = _model()
+    trainer.model = model
+
+    def inner(trainer, *_):
+        seen.append(merge.runs_joined(trainer))
+
+    assert not merge.runs_joined(trainer)
+    merge._run_group(trainer, inner, model, group, state, None, (), {})
+    assert seen == [True] and not merge.runs_joined(trainer)
+    assert state["joined"] == 1.5
+
+
+@pytest.mark.parametrize("stops", [False, True])
+def test_no_micro_batch_is_kept_after_training(room, tmp_path, monkeypatch, stops):
+    monkeypatch.setattr(merge, "_sizes", lambda n: [2])
+    trainers, seen = [], []
+
+    class Seen(transformers.Trainer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            trainers.append(self)
+
+    class Step(transformers.TrainerCallback):
+        def on_step_end(self, *args, **kwargs):
+            seen.append(len(trainers[0].__dict__["_unsloth_earlier_micro_batches"][1]))
+            if stops:
+                raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt) if stops else contextlib.nullcontext():
+        _train(
+            tmp_path, True, monkeypatch, steps = 2, base = Seen,
+            trainer_kwargs = {"callbacks": [Step()]}, **_copied(_model(), _Swap()),
+        )  # fmt: skip
+    assert seen == ([4] if stops else [4, 4])
+    for name in ("_unsloth_earlier_micro_batches", "_unsloth_last_micro_step"):
+        assert name not in trainers[0].__dict__
 
 
 @pytest.mark.parametrize("masked", [True, False])
@@ -1451,7 +1553,7 @@ def test_a_chain_of_packed_gguf_layers_keeps_its_kernel(monkeypatch, tokens, int
     monkeypatch.setattr(merge, "_router_loss_on", lambda *a: False)
     for sample in group:
         sample["labels"] = sample["input_ids"]
-    merge._run_group(None, inner, None, group, {"pad": 0}, 1, (), {})
+    merge._run_group(types.SimpleNamespace(), inner, None, group, {"pad": 0}, 1, (), {})
     assert apart == seen[0] == [int8] * 6
     assert seen[1] == seen[2] == [True] * 6
     assert int8_lora.JOINED == [1]
