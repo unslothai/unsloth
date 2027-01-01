@@ -1303,6 +1303,7 @@ def _stock_layer_configs(model):
         if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
             continue  # packed by prepare_packed_block
         config = getattr(getattr(layer, "self_attn", None), "config", None)
+        # Not auto["moe"]: that is the last loaded model's, and unset in mode "on".
         moe = in_moe_model(layer)
         configs[id(config), moe] = config, moe
     return list(configs.values())
