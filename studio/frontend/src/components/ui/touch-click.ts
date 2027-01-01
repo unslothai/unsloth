@@ -33,6 +33,7 @@ export function actsOnClick(element: Acting | null): boolean {
     case "BUTTON":
       return Boolean(element.form) && element.type !== "button";
     case "LABEL":
+      // A label beside its control is a help tooltip's trigger, as in auto-compact-control.
       return Boolean(element.control && element.contains(element.control));
     case "INPUT":
     case "SUMMARY":
