@@ -398,3 +398,11 @@ def test_without_the_engine_pytorch_still_gets_the_load(pc, engine, monkeypatch)
     monkeypatch.setattr(router, "native_binary_installed", lambda **_: False)
     monkeypatch.setattr(router, "_install_allowed", lambda: False)
     assert engine() == "diffusers"
+
+
+def test_speed_off_keeps_pytorch_where_it_was_seen_to_draw(pc, engine):
+    pc(20_914)
+    assert engine() == "sd_cpp"
+    assert engine(speed_mode = "off") == "diffusers"
+    pc(20_913)
+    assert engine(speed_mode = "off") == "sd_cpp"

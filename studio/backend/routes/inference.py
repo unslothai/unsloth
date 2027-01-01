@@ -59904,6 +59904,7 @@ async def _outgrows_torch_kwarg(
         allow_network = allow_network,
         gpu_ordinal = gpu_ordinal,
         memory_picked = memory_is_picked(request),
+        speed_mode = getattr(request, "speed_mode", None),
     )
     return {"outgrows_torch": True} if outgrows else {}
 

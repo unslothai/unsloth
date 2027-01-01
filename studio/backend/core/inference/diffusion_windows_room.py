@@ -51,6 +51,8 @@ _SMALLER = {
         20_914,
     ),
 }
+# The same GGUFs in PyTorch with Speed set to Off, where that draws with less.
+_DRAWS_WITH_SPEED_OFF = {"flux.2-klein-4b": 20_914}
 # Windows itself, for the size of the page file that is asked for.
 _WINDOWS_MIB = 3_072
 
@@ -96,7 +98,12 @@ def _is_q4_k_m(filename: Any) -> bool:
     return re.search(r"q4_k_m\.gguf$", str(filename), re.I) is not None
 
 
-def engine_instead(repo_id: str, gguf_filename: str, card_mib: Optional[int]) -> bool:
+def engine_instead(
+    repo_id: str,
+    gguf_filename: str,
+    card_mib: Optional[int],
+    speed_off: bool = False,
+) -> bool:
     """In PyTorch this GGUF can end the server here, and the engine without PyTorch was seen to draw with less."""
     drew = _ENGINE_DRAWS.get(_leaf(repo_id))
     if drew is None or not card_mib or card_mib > drew[0] or not _is_q4_k_m(gguf_filename):
@@ -104,7 +111,9 @@ def engine_instead(repo_id: str, gguf_filename: str, card_mib: Optional[int]) ->
     if not any(answer(repo_id, "gguf", card_mib)):
         return False
     limit = _limit_mib()
-    return limit is not None and limit[0] >= drew[1]
+    if limit is None or limit[0] < drew[1]:
+        return False
+    return not speed_off or limit[0] < _DRAWS_WITH_SPEED_OFF.get(_leaf(repo_id), limit[0] + 1)
 
 
 def _is_auto(quant: Any) -> bool:

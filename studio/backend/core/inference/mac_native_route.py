@@ -197,13 +197,18 @@ def memory_is_picked(request: Any) -> bool:
     return mode not in (None, MEMORY_MODE_AUTO) or bool(getattr(request, "cpu_offload", False))
 
 
-def _windows_engine_instead(repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int]) -> bool:
+def _windows_engine_instead(
+    repo_id: str, gguf_filename: str, gpu_ordinal: Optional[int], speed_mode: Optional[str]
+) -> bool:
     from core.inference.diffusion_memory import snapshot_device_memory
     from core.inference.diffusion_windows_room import engine_instead
 
     memory = snapshot_device_memory(resolve_diffusion_device_target(ordinal = gpu_ordinal))
     return memory.memory_kind == "discrete_vram" and engine_instead(
-        repo_id, gguf_filename, memory.total_mib
+        repo_id,
+        gguf_filename,
+        memory.total_mib,
+        speed_off = str(speed_mode or "").strip().lower() == "off",
     )
 
 
@@ -221,6 +226,7 @@ def gguf_outgrows_torch(
     allow_network: bool = True,
     gpu_ordinal: Optional[int] = None,
     memory_picked: bool = False,
+    speed_mode: Optional[str] = None,
 ) -> bool:
     """load_blocker names an option only PyTorch honours; allow_oversized is the user's Load anyway."""
     from core.inference.diffusion_memory import _unified_oversize_env, apu_memory_at_best
@@ -252,7 +258,7 @@ def gguf_outgrows_torch(
                 return False
         if target.backend == "cuda":
             return not memory_picked and _windows_engine_instead(
-                repo_id, gguf_filename, gpu_ordinal
+                repo_id, gguf_filename, gpu_ordinal, speed_mode
             )
         size = _gguf_bytes(repo_id, gguf_filename, hf_token, allow_network)
         base = resolve_base_repo(fam, base_repo or named_variant_base(fam, repo_id, gguf_filename))

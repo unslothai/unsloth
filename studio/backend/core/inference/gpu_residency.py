@@ -893,6 +893,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         allow_network = False,
         gpu_ordinal = gpu_ordinal,
         memory_picked = memory_is_picked(request),
+        speed_mode = getattr(request, "speed_mode", None),
     )
     engine = predict_engine(
         fam,
