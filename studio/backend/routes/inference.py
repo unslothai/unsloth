@@ -7217,7 +7217,14 @@ def _build_tool_action_nudge(
             file_tip += " HTML or SVG: render_html instead."
     from core.inference.tools import mcp_server_notes
 
-    app_notes = mcp_server_notes(tools, compact = compact)
+    mcp_notes_compact = compact
+    if small and not brief and _ACTIVE_SIZE_RE.search(model_name or ""):
+        from utils.models.model_config import extract_model_total_size_b
+
+        # Active parameters indicate compute cost; use total size for the MCP instruction budget.
+        total_size_b = extract_model_total_size_b(model_name)
+        mcp_notes_compact = total_size_b is not None and total_size_b < 9
+    app_notes = mcp_server_notes(tools, compact = mcp_notes_compact)
     if not (has_web or has_code or has_artifact or has_research or has_skills):
         return " ".join(tip for tip in (memory_tip, ask_tip, app_notes) if tip)
     skill_tip = _skill_tool_tip(

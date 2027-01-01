@@ -125,6 +125,21 @@ def extract_model_size_b(model_id: str) -> float | None:
     return None
 
 
+def extract_model_total_size_b(model_id: str) -> float | None:
+    """Return total parameter count in billions for MoE names with a total and active size.
+
+    Other names retain the parsing behavior of extract_model_size_b, including
+    effective-size names such as Gemma E4B and models that only specify active parameters.
+    """
+    mid = (model_id or "").lower()
+    if _ACTIVE_SIZE_RE.search(mid):
+        m = _MODEL_SIZE_RE.search(mid)
+        if m:
+            val = float(m.group(1))
+            return val / 1000.0 if m.group(2).lower() == "m" else val
+    return extract_model_size_b(model_id)
+
+
 # The canonical YAML file name derives from the first listed name.
 MODEL_NAME_MAPPING = {
     "unsloth_all-MiniLM-L6-v2.yaml": [
