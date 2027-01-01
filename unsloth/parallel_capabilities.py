@@ -2580,7 +2580,9 @@ _MOE_FOUR_CELLS = tuple(
     )
     for axis, compiled in (("pp", "eager"), ("cp", "eager"), ("cp", "block"))
     for mode in ("lora", "qlora")
-    for trainers, aux in ((("sft", "dpo", "grpo"), False), (("sft", "dpo"), True))
+    for every, aux in ((("sft", "dpo", "grpo"), False), (("sft", "dpo"), True))
+    # 16-bit SFT with cp=4 ran uncompiled before this table had four cards: it still does.
+    for trainers in (every[1:] if (compiled, mode) == ("block", "lora") else every,)
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(

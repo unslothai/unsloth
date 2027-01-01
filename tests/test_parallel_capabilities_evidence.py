@@ -442,6 +442,25 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
             caps.check(caps.Query(**{**kw, **extra}))
 
 
+@pytest.mark.parametrize("family", ["gemma4", "qwen3_moe"])
+def test_sft_in_16_bit_over_four_cp_cards_still_runs_uncompiled(family):
+    query = caps.Query(
+        trainer = "sft",
+        family = family,
+        moe = True,
+        mode = "lora",
+        expert_lora = True,
+        cp = 4,
+        cp_backend = "ulysses",
+        torch = (2, 13),
+    )
+    block = dataclasses.replace(query, compile = "block")
+    assert caps.cell_status(query)[0] == "supported"
+    assert caps.cell_status(block)[0] == "unverified"
+    for other in (dict(trainer = "dpo"), dict(mode = "qlora")):
+        assert caps.cell_status(dataclasses.replace(block, **other))[0] == "supported", other
+
+
 def test_gemma4_evidence_ids_are_real_parity_cases():
     import re
 
