@@ -268,7 +268,9 @@ def test_allowed_eval_name_cannot_select_a_hidden_resident(monkeypatch, after_wa
     monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "org/shared")
     monkeypatch.setattr(account_access, "resident_hidden", lambda *args: hidden)
     monkeypatch.setattr(InferenceActivityReservation, "start", start)
-    monkeypatch.setattr(benchmark_routes, "_gguf_model_loaded", lambda: inspected.append(hidden) or True)
+    monkeypatch.setattr(
+        benchmark_routes, "_gguf_model_loaded", lambda: inspected.append(hidden) or True
+    )
     with pytest.raises(benchmark_routes.HTTPException) as refused:
         run_as(AccountContext("a" * 32, "alice"), call, "arc_easy", "org/shared")
     assert refused.value.status_code == 404
@@ -628,7 +630,9 @@ def test_concurrent_run_requests_get_one_slot(monkeypatch):
     async def main():
         async def call():
             try:
-                return await benchmark_routes.run_benchmark(req, http, credential = ("u", "generation"))
+                return await benchmark_routes.run_benchmark(
+                    req, http, credential = ("u", "generation")
+                )
             except benchmark_routes.HTTPException as exc:
                 return exc.status_code
 
@@ -792,7 +796,9 @@ def test_a_run_without_a_gguf_loaded_is_refused_up_front(monkeypatch):
     assert exc.value.status_code == 409 and not backend.is_active()
     wrong_quant = req.model_copy(update = {"checkpoint_path": "unsloth/Qwen3-4B-GGUF:Q8_0"})
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        asyncio.run(benchmark_routes.run_benchmark(wrong_quant, http, credential = ("u", "generation")))
+        asyncio.run(
+            benchmark_routes.run_benchmark(wrong_quant, http, credential = ("u", "generation"))
+        )
     assert exc.value.status_code == 409
     resident = req.model_copy(update = {"checkpoint_path": "unsloth/Qwen3-4B-GGUF:Q4_K_M"})
     asyncio.run(benchmark_routes.run_benchmark(resident, http, credential = ("u", "generation")))
@@ -1284,7 +1290,9 @@ def _runnable(monkeypatch, task):
         req = benchmark_routes.BenchmarkRunRequest(
             checkpoint_path = model, task = name, run_token = "tab-1"
         )
-        return asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
+        return asyncio.run(
+            benchmark_routes.run_benchmark(req, http, credential = ("u", "generation"))
+        )
 
     return backend, call
 
@@ -1302,7 +1310,12 @@ def test_eval_key_is_bound_to_the_account_that_started_admission(monkeypatch, ro
     monkeypatch.setattr(storage, "revoke_internal_api_key", revoked.append)
 
     def mint(*, username, internal, expect_gen, account_id, **kwargs):
-        assert (username, internal, expect_gen, account_id) == ("u", True, "generation", "original-id")
+        assert (username, internal, expect_gen, account_id) == (
+            "u",
+            True,
+            "generation",
+            "original-id",
+        )
         if rotated:
             raise storage.CredentialRotated("revoked during admission")
         return "test-only", {"id": 17}

@@ -26,7 +26,11 @@ backend_path = Path(__file__).parent.parent.parent
 if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
-from auth.authentication import authenticated_via_api_key, get_current_credential, get_current_subject
+from auth.authentication import (
+    authenticated_via_api_key,
+    get_current_credential,
+    get_current_subject,
+)
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from utils.account_context import AccountContext, current_account
 from utils.host_policy import LOOPBACK_FALLBACK_HOST, dial_host

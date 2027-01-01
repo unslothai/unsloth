@@ -1203,6 +1203,7 @@ def test_drafter_probe_excludes_hidden_primary_but_keeps_visible_slots(monkeypat
     binding = bind_account(user)
     try:
         for hidden_at in (None, primary._hf_repo):
+
             def hidden(modality, reference = None):
                 assert modality == "chat"
                 return reference == hidden_at
@@ -1244,7 +1245,9 @@ def test_native_drafter_source_never_walks_the_enclosing_snapshot(monkeypatch):
     )
     monkeypatch.setattr(lc, "_snapshot_dir_of", lambda path: inspected.append(path))
     monkeypatch.setattr(lc, "_gguf_snapshot_files", lambda path: inspected.append(path) or [])
-    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: inspected.append(repo) or [])
+    monkeypatch.setattr(
+        lc, "_companion_repo_files", lambda repo, token: inspected.append(repo) or []
+    )
     client = _client()
 
     def drafters():
