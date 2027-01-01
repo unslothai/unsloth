@@ -297,7 +297,11 @@ function PreviewBody({
     !mediaFailed && (body === "image" || body === "video") ? body : null;
   const { url, error: urlError, retry } = useLibraryPreviewUrl(item, embedded);
   const doc = useLibraryDocument(item, body === "document");
-  const draftFile = useMemo(() => (draft === null ? null : new Blob([draft])), [draft]);
+  const documentDraft = body === "document" ? draft : null;
+  const draftFile = useMemo(
+    () => (documentDraft === null ? null : new Blob([documentDraft])),
+    [documentDraft],
+  );
   const handleMediaError = () => {
     if (!retry()) onMediaError();
   };

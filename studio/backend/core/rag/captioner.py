@@ -143,6 +143,15 @@ def _direct_llama_slot():
         return contextlib.nullcontext()
 
 
+def hold_vision_model():
+    """Until closed, idle unload leaves the model alone: it cannot see calls that bypass the API."""
+    held = contextlib.ExitStack()
+    if _loaded_vision_model() is not None:
+        from core.inference.llama_keepwarm import background_model_use
+        held.enter_context(background_model_use())
+    return held
+
+
 def _vision_complete(
     base_url: str,
     model: str,

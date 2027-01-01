@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { listProviderModelCapabilities } from "./api/providers-api";
-import { customSendsEffort } from "./custom-reasoning";
 import { parseExternalModelId, type ExternalProviderConfig } from "./external-providers";
 import {
   providerLiveCatalogKey,
@@ -23,7 +22,7 @@ export function reportsServedControls(provider: ExternalProviderConfig): boolean
     PARTIAL.has(provider.providerType) ||
     (provider.providerType === "custom" &&
       provider.apiType !== "responses" &&
-      customSendsEffort(provider.reasoningConfig))
+      provider.reasoningConfig?.enabled === true)
   );
 }
 

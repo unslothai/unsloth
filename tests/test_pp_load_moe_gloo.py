@@ -176,7 +176,8 @@ def _case_load_nemochonk(
     del os.environ["UNSLOTH_PP_FUSED_CE"]
     packed = torch.arange(12).repeat(4, 2)
     out["packed"] = {}
-    driver = SimpleNamespace(stage = full, ctx = full.ctx)
+    own_rows = full.ctx.stage_forward is not None
+    driver = SimpleNamespace(stage = full, ctx = full.ctx, own_rows = own_rows)
     for name, call in {
         "step": lambda: full.step(ids, ids.clone(), position_ids = packed),
         "eval_loss": lambda: full.eval_loss(ids, ids.clone(), position_ids = packed),

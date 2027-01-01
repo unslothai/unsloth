@@ -1282,6 +1282,9 @@ def video_family_prequant_repo(
         return None
     base = _prequant_base_key(base_repo)
     if base:
+        from .diffusion_own_weights import keeps_own_weights
+        if keeps_own_weights(base_repo, getattr(fam, "base_repo", None)):
+            return None
         for entry in getattr(fam, "prequant_variant_repos", ()) or ():
             if not isinstance(entry, (tuple, list)) or len(entry) != 3:
                 continue

@@ -90,3 +90,25 @@ def test_the_checkpoint_planner_reads_the_schedule(monkeypatch):
     monkeypatch.setattr(type(planner), "_pp_stage", lambda self: stage)
     assert planner._pp_step_rows() is None
     assert planner._pp_in_flight() == (4, 4)
+
+
+@pytest.mark.parametrize("adapter", [None, object()])
+def test_only_a_pipeline_adapter_keeps_the_last_stage_from_driving(monkeypatch, adapter):
+    from unsloth.models import pp_env, pp_native
+
+    class Inkling2ForCausalLM(torch.nn.Module):
+        pass
+
+    class Decoder(torch.nn.Module):
+        def pipeline_stage_forward(self):  # DeepSeek-V4.1
+            pass
+
+    inner = Inkling2ForCausalLM()
+    parts = types.SimpleNamespace(adapter = adapter, inner = inner, decoder = Decoder())
+    monkeypatch.setattr(pp_native, "_find_parts", lambda model: parts)
+    layout = types.SimpleNamespace(schedule = "1f1b", fsdp2 = False, dp = 1)
+    blocked = pp_env._driver_blocker(layout, inner)
+    if adapter is None:
+        assert blocked is None
+    else:
+        assert blocked == "Inkling2ForCausalLM (its stages run through a forward of their own)"

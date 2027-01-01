@@ -489,7 +489,7 @@ def _refuse_latent(layers, text):
         name + "."
         for name, module in layers.named_modules()
         if name.rsplit(".", 1)[-1] in _ATTN_NAMES
-        and (_is_mla(module) or _is_latent_mqa(module, text))
+        and (_is_mla(module) or _is_latent_mqa(module, text) or _is_nemochonk_attention(module))
     ]
     for name, _ in layers.named_modules():
         if name.rsplit(".", 1)[-1] in _MLA_NAMES and not any(name.startswith(p) for p in known):
@@ -699,6 +699,9 @@ def derive_tp_plan(
                 continue
             if kind == "attention" and _is_inkling2_attention(child):
                 regions.append(_inkling2_attention_region(path, child, compiled, user, tp_size))
+                continue
+            if kind == "attention" and _is_nemochonk_attention(child):
+                regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
             regions.append(_region(path, child, kind, compiled, text, tp_size))
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
@@ -1196,6 +1199,91 @@ _INKLING2_ATTENTION_CHILDREN = (
     "sink_proj",
     "relative_position_bias",
 )
+
+
+def _is_nemochonk_attention(module):
+    return type(module).__name__ in ("NemoChonkLinearAttention", "NemoChonkSparseAttention")
+
+
+def _refuse_fixed_plan(path, module, compiled, user, what):
+    if not (user and compiled):
+        return
+    names = {name for name, _ in (*module.named_modules(), *module.named_parameters()) if name}
+    paths = [path, *(f"{path}.{name}" for name in names)]
+    hit = sorted({key for key, regex, _ in compiled for p in paths if regex.search(p)})
+    if hit:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards the {what} attention '{path}' by heads with a fixed rule; "
+            f"drop {hit[:3]} from the plan."
+        )
+
+
+def _nemochonk_attention_region(path, module, compiled, user, tp):
+    """Both token mixers by heads. Sparse: every rank keeps the one key / value head and the frozen indexer whole,
+    so all pick the same keys. Linear: convolution, decay and state are per head."""
+    _refuse_fixed_plan(path, module, compiled, user, "NemoChonk")
+    heads, children = module.heads, module._modules
+    _check_divisible("the number of heads", heads, tp, path)
+    child_params, head_params, replicated = [], [], []
+    if "indexer" in children:
+        width, kv_heads = module.head_dim, 1
+        columns = {"q_proj": heads * width}
+        whole = {"k_proj": width, "v_proj": width}
+        replicated.append(("indexer", module.indexer))
+        own = set()
+    else:
+        width, kv_heads, dk, r = module.dv, heads, module.dk, module.updates
+        whole = {}
+        columns = {
+            "q_proj": heads * dk,
+            "k_proj": heads * r * dk,
+            "v_proj": heads * r * width,
+            "output_gate": heads * width,
+            "decay_proj": heads,
+            "beta_proj": heads * r,
+        }
+        conv = (columns["q_proj"], columns["k_proj"], columns["v_proj"])
+        head_params = ["decay_log", "decay_bias"]
+        child_params = [
+            (module, "qkv_conv", conv),
+            (module.o_norm, "weight", (heads * width,)),
+        ]
+        own = {"qkv_conv", *head_params}
+    known = {*columns, *whole, "o_proj", "o_norm", "indexer"}
+    extra = sorted((set(children) - known) | (set(module._parameters) ^ own))
+    if extra:
+        raise ValueError(f"Unsloth: tensor parallelism has no rule for {extra} of '{path}'.")
+    projs = []
+    sizes = (
+        *((name, COLWISE, out) for name, out in columns.items()),
+        *((name, KV_REPLICATED, out) for name, out in whole.items()),
+        ("o_proj", ROWWISE, heads * width),
+    )
+    for name, style, size in sizes:
+        out_features, in_features = _logical_shape(*_weight(children[name]))
+        if size != (in_features if style == ROWWISE else out_features):
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' is {out_features} x {in_features}, not {size} wide over its heads."
+            )
+        projs.append(_Proj(name, children[name], style, (out_features,)))
+    local_attrs = [(module, {"heads": heads // tp})]
+    if "o_norm" in children:
+        local_attrs.append((module.o_norm, {"groups": heads // tp}))
+    return _Region(
+        path,
+        module,
+        "attention",
+        projs,
+        [],
+        replicated = replicated,
+        heads = heads,
+        kv_heads = kv_heads,
+        head_dim = width,
+        kv_replicated = bool(whole),
+        head_params = head_params,
+        child_params = child_params,
+        local_attrs = local_attrs,
+    )
 
 
 def _is_inkling2_attention(module):
@@ -2634,6 +2722,11 @@ def _all_reduce(tensor, group):
     out = funcol.all_reduce(tensor.contiguous(), "sum", group)
     wait = getattr(out, "wait", None)
     return wait() if callable(wait) else out
+
+
+def _sum_over_tp(group):
+    # None: a compiled layer whose forward did not use this weight.
+    return lambda g: None if g is None else _all_reduce(g, group)
 
 
 class _CopyToTP(torch.autograd.Function):
@@ -4606,10 +4699,12 @@ def _refuse_cached_forward(module):
         )
         if past is None and index is not None and len(args) > index:
             past = args[index]
+        # The cache is asked last: it may hold its length on the GPU, and reading it breaks a CUDA graph being recorded.
         if (
-            _cache_in_use(past)
+            past is not None
             and not _replica_in(module)
             and "_unsloth_pp_driver" not in module.__dict__  # its stages keep their shards' caches
+            and _cache_in_use(past)
         ):
             raise RuntimeError(
                 "Unsloth: cached decoding (past_key_values) is not supported on a tensor parallel model in "
@@ -4662,11 +4757,17 @@ _HOST_SLICE_BYTES = 256 << 20
 
 def _collective(tensor, group, op):
     """NCCL carries no CPU tensors: a weight in host RAM (or its gradient) visits the GPU in slices."""
-    device = _flag_device(group)
-    if tensor.device.type != "cpu" or device.type == "cpu":
+    device = _flag_device(group) if tensor.device.type == "cpu" else tensor.device
+    if device == tensor.device:
         op(tensor)
     else:
         _collective_in_slices(tensor, device, op)
+
+
+def _on_wire(tensor, group):
+    if tensor.device.type != "cpu":
+        return tensor
+    return tensor.to(_flag_device(group))
 
 
 def _collective_in_slices(tensor, device, op):
@@ -4706,18 +4807,17 @@ def _set_local_heads(module, region, tp):
         kv_heads = heads  # one key / value head per local query head
     else:
         kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
-    # What tp_replica puts back while a whole replica is gathered.
-    module.__dict__["_unsloth_tp_saved_attrs"] = {
-        name: module.__dict__.get(name, _MISSING)
-        for name in (
-            "num_heads",
-            "num_key_value_heads",
-            "num_attention_heads",
-            "num_kv_heads",
-            "num_key_value_groups",
-            "config",
-        )
-    }
+    # What tp_replica puts back while a whole replica is gathered; region.local_attrs are in already.
+    saved = module.__dict__.setdefault("_unsloth_tp_saved_attrs", {})
+    for name in (
+        "num_heads",
+        "num_key_value_heads",
+        "num_attention_heads",
+        "num_kv_heads",
+        "num_key_value_groups",
+        "config",
+    ):
+        saved.setdefault(name, module.__dict__.get(name, _MISSING))
     module._unsloth_tp_heads = heads
     module._unsloth_tp_kv_heads = kv_heads
     for name, value, always in (
@@ -6143,7 +6243,7 @@ def apply_tensor_parallel(
             if p.requires_grad and id(p) not in hooked_norms:
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
-                p.register_hook(lambda g, group = group: _all_reduce(g, group))
+                p.register_hook(_sum_over_tp(group))
         for norm, features, weight_first in region.wide_norms:
             norm.__dict__["_unsloth_tp_wide_norm"] = {
                 "group": group,
@@ -6755,6 +6855,7 @@ def _clip_over_world(params, max_norm, eps):
         else:
             sq = _square_sum(g) / world  # the same on every rank
         total = sq if total is None else total + sq
+    total = _on_wire(total, None)
     dist.all_reduce(total)
     total = total.sqrt()
     _scale_grads_(params, total, max_norm, eps)
@@ -6769,6 +6870,9 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
+    mesh_type = tensor.device_mesh.device_type
+    if tensor.to_local().device.type == "cpu" and mesh_type != "cpu":
+        tensor = tensor.to(mesh_type)  # NCCL gathers no host-RAM shard
     if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]
@@ -8593,6 +8697,51 @@ def _block_fp8_quantization(config):
     return False
 
 
+_LISTED_EXPERT = re.compile(r"(.*\.experts)\.\d+\.")
+
+
+def _whole_load_bytes(name, kwargs):
+    """(bytes the weights load with, more bytes while transformers 5 stacks one layer's separately stored experts)"""
+    import collections
+    import os
+
+    from ..import_fixes import _is_transformers_5
+
+    index = _checkpoint_index(name, kwargs)
+    paths = set(index.values())
+    total = sum(os.path.getsize(p) for p in paths)
+    wide = kwargs.get("dtype", kwargs.get("torch_dtype")) in (torch.float32, "float32")
+    listed = any(".experts.0." in key for key in index) and _is_transformers_5()
+    if not wide and not listed:
+        return total, 0
+    from safetensors import safe_open
+
+    grown, layers, packed = 0, collections.Counter(), False
+    try:
+        for path in paths:
+            with safe_open(path, framework = "pt", device = "cpu") as f:
+                for key in f.keys():
+                    piece = f.get_slice(key)
+                    stored = str(piece.get_dtype()).upper()
+                    packed |= stored.startswith(("U8", "I8", "F8", "F4"))
+                    half = stored in ("F16", "BF16")
+                    if not half and not (wide and stored == "F32"):
+                        continue
+                    nbytes = math.prod(piece.get_shape()) * (4 if wide else 2)
+                    if wide and half:
+                        grown += nbytes // 2
+                    expert = _LISTED_EXPERT.match(key) if listed else None
+                    if expert:
+                        layers[expert[1]] += nbytes
+    except Exception:
+        return total, 0
+    return total + grown, 0 if packed else max(layers.values(), default = 0)
+
+
+def _checkpoint_load_bytes(name, kwargs):
+    return _whole_load_bytes(name, kwargs)[0]
+
+
 def _whole_load_exceeds_device(
     name,
     kwargs,
@@ -8601,17 +8750,16 @@ def _whole_load_exceeds_device(
     nbytes = None,
 ):
     """Collective over `mesh`: every rank must call it, and all get the same answer."""
-    import os
-
     if device.type not in _ACCELERATOR_TYPES:
         return False
+    merge = 0
     if nbytes is None:
         try:
-            nbytes = sum(os.path.getsize(p) for p in set(_checkpoint_index(name, kwargs).values()))
+            nbytes, merge = _whole_load_bytes(name, kwargs)
         except Exception:
             nbytes = 0
     free = getattr(torch, device.type).mem_get_info(device)[0]
-    flag = torch.tensor([int(nbytes > 0.9 * free)], device = device)
+    flag = torch.tensor([int(nbytes > 0.9 * free or nbytes + merge > free)], device = device)
     import torch.distributed as dist
 
     dist.all_reduce(flag, op = dist.ReduceOp.MAX, group = mesh.get_group())
@@ -10405,12 +10553,21 @@ def _tp_resume_payload(self, checkpoint):
                     "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
                     "to reshard from. Resume with the device mesh it was saved with."
                 )
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
+    older = None
+    if error is None:
+        older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
+        if older is not None:
+            error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
         if portable_available(checkpoint, self.model):
             _print_rank0(
-                f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
+                older_run_line(checkpoint, _CKPT_DIR, older)
+                if older is not None
+                else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
                 "and optimizer state, resharded."
             )
             self.__dict__["_unsloth_tp_resume"] = (checkpoint, _PORTABLE)

@@ -63,6 +63,7 @@ import {
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useOnReturn } from "@/hooks/use-on-return";
 import { useSteadyActions } from "@/hooks/use-steady-actions";
+import { isImeKey } from "@/lib/ime-key";
 import {
   subscribeModelDeleted,
   subscribeModelLifecycle,
@@ -2075,7 +2076,7 @@ export function AudioPage({
       if (
         event.key !== "Enter" ||
         !(event.metaKey || event.ctrlKey) ||
-        event.isComposing ||
+        isImeKey(event) ||
         !(event.target instanceof Node) ||
         !pageRootRef.current?.contains(event.target)
       )
