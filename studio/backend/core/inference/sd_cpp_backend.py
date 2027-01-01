@@ -3232,15 +3232,13 @@ def _extend_blur(mask: Any) -> int:
     return min(64, round(short * 0.05))
 
 
-# How many sides may grow with the canvas as reference. It makes the seam fainter.
 _REFERENCE_EXTENDS = (
-    2,  # left and right
-    1,  # left or right alone
+    2,
+    1,
 )
 
 
 def _widened_sides(mask: Any) -> int:
-    """1 or 2 when the picture grows to the left and right only, else 0."""
     kept = mask.convert("L").point(lambda value: 255 * (value < 128)).getbbox()
     if not kept or kept[1] > 0 or kept[3] < mask.height:
         return 0
@@ -5057,7 +5055,7 @@ def _request_ref_image_args(
 
     pngs, size = ref_pngs or [], (int(width), int(height))
     if pngs and redrawing:
-        # sd.cpp enlarges the small canvas to 1 MP otherwise, which costs time and copies its border.
+        # sd.cpp enlarges the small reference to 1 MP otherwise, which costs time and copies its border.
         ref_width, ref_height = struct.unpack(">II", pngs[0][16:24])
         return f"vae_input_max_pixels={ref_width * ref_height}"
     area = size[0] * size[1]

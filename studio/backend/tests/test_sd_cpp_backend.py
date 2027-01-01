@@ -2767,7 +2767,6 @@ def test_native_extend_fades_into_the_kept_picture():
 
 @contextlib.contextmanager
 def _http_redraw_backend(family):
-    """The real SdCppServer in front of a small sd-server, which keeps the bodies it is sent."""
     import http.server
 
     from core.inference.sd_cpp_server import SdCppServer
@@ -2818,7 +2817,6 @@ def _extend_job(
     top = 0,
     bottom = 0,
 ):
-    """What the page sends for Extend: border pixels drawn out, a narrow strip of the picture redrawn too."""
     picture = Image.linear_gradient("L").resize((512, 512)).convert("RGB")
     size = (512 + left + right, 512 + top + bottom)
     canvas = picture.resize(size)
@@ -2853,7 +2851,6 @@ def test_flux3_klein_extends_to_the_sides_with_the_canvas_at_half_size_as_refere
     (reference,) = sent["ref_images"]
     small = Image.open(io.BytesIO(base64.b64decode(reference.split(",")[-1])))
     assert small.size == (canvas.width // 2, canvas.height // 2)
-    # sd.cpp enlarges a small reference to 1 MP without this.
     assert sent["ref_image_args"] == f"vae_input_max_pixels={small.width * small.height}"
     assert sent["prompt"] == (
         "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
