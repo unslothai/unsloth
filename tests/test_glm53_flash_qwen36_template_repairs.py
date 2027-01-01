@@ -140,3 +140,82 @@ def test_a_processor_is_repaired_by_the_name_of_its_tokenizer():
     processor = SimpleNamespace(chat_template = wrong, tokenizer = inner)
     _repair_chat_template(processor)
     assert processor.chat_template == inner.chat_template != wrong
+
+
+@pytest.fixture
+def lora_folder(tmp_path):
+    folder = tmp_path / "GLM-5.3-Flash_1767225600"
+    folder.mkdir()
+    (folder / "adapter_config.json").write_text("{}")
+    return str(folder)
+
+
+def test_a_saved_lora_keeps_how_it_learned_earlier_reasoning(lora_folder):
+    wrong, right = _template("glm wrong"), _template("glm right")
+    turns = [*THINKS, {"role": "user", "content": "Q3"}]
+    lora, hub = repaired_model_template(wrong, lora_folder), repaired_model_template(wrong, GLM)
+    assert _render(lora, turns) == _render(wrong, turns) != _render(right, turns)
+    assert _render(hub, turns) == _render(right, turns)
+    picture = [{"role": "user", "content": [PICTURE, TEXT]}]
+    for messages, tools in ((picture, None), (_results("1", "unknown"), TOOLS)):
+        assert _render(lora, messages, tools) == _render(right, messages, tools)
+
+
+class _Wrapper:
+    """mlx-lm's TokenizerWrapper: reads and writes go to the tokenizer inside."""
+
+    def __init__(self, tokenizer):
+        object.__setattr__(self, "_tokenizer", tokenizer)
+
+    def __getattr__(self, name):
+        return getattr(self._tokenizer, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._tokenizer, name, value)
+
+
+def _mlx_from_pretrained(tokenizer):
+    """Unsloth's Mac loader on top of a fake FastMLXModel."""
+    import ast
+    import inspect
+    import types
+    from pathlib import Path
+
+    import unsloth
+
+    tree = ast.parse(Path(unsloth.__file__).read_text(encoding = "utf-8"))
+    name = "_mlx_from_pretrained"
+    node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+    fake = types.SimpleNamespace(from_pretrained = lambda model_name, **kwargs: ("m", tokenizer))
+    namespace = {
+        "__name__": "unsloth",
+        "__package__": "unsloth",
+        "FastMLXModel": fake,
+        "is_bfloat16_supported": lambda: True,
+        "_inspect": inspect,
+        "_types": types,
+    }
+    exec(compile(ast.Module(body = [node], type_ignores = []), unsloth.__file__, "exec"), namespace)
+    return namespace[name]
+
+
+@pytest.mark.parametrize("kind", ["wrapper", "processor", "tokenizer"])
+def test_the_mac_loader_repairs_the_template(kind, lora_folder):
+    from types import SimpleNamespace
+
+    wrong = _template("glm wrong")
+    # Zoo gives the tokenizer of a LoRA the name of its base.
+    for name in (GLM, lora_folder):
+        inner = SimpleNamespace(chat_template = wrong, name_or_path = GLM)
+        tokenizer = {
+            "wrapper": lambda: _Wrapper(inner),
+            "processor": lambda: SimpleNamespace(chat_template = wrong, tokenizer = inner),
+            "tokenizer": lambda: inner,
+        }[kind]()
+        _, loaded = _mlx_from_pretrained(tokenizer)(name)
+        assert loaded is tokenizer
+        expected = repaired_model_template(wrong, name)
+        assert tokenizer.chat_template == inner.chat_template == expected != wrong
+    inner.chat_template = wrong
+    _mlx_from_pretrained(inner)(model_name = GLM, fix_tokenizer = False)
+    assert inner.chat_template == wrong

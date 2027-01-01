@@ -129,3 +129,17 @@ def test_the_preview_on_a_mac_without_torch_uses_the_repaired_template(tmp_path,
     source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
 
     assert _preview_text(monkeypatch, source, _CHAT) == _TEXT
+
+
+def test_a_mac_goes_by_what_was_loaded_not_by_the_name_of_the_base(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from utils.datasets import chat_templates
+
+    monkeypatch.setattr(chat_templates, "_is_mlx_runtime", lambda: True)
+    old = "{%- if (clear_thinking is defined and not clear_thinking) %}{%- endif %}"
+    (tmp_path / "adapter_config.json").write_text("{}")
+    for loaded, kept in ((str(tmp_path), True), (None, False)):
+        tokenizer = SimpleNamespace(chat_template = old, name_or_path = "unsloth/GLM-5.3-Flash")
+        chat_templates.with_loader_repairs(tokenizer, loaded)
+        assert (tokenizer.chat_template == old) == kept

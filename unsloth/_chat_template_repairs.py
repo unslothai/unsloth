@@ -4,6 +4,7 @@
 """Repairs for chat templates that lose text silently. Keep it import-free: Studio loads it by path."""
 
 import functools
+import os
 import re
 
 
@@ -200,14 +201,27 @@ def repaired_model_template(template, name_or_path):
             template = template.replace(
                 _GLM53_FLASH_SORTS, _GLM53_FLASH_KEEPS_RESULTS + _GLM53_FLASH_SORTS
             )
-        # Earlier answers keep their reasoning unless the caller passes clear_thinking = True.
-        template = template.replace(
-            "(clear_thinking is defined and not clear_thinking)",
-            "(clear_thinking is not defined or not clear_thinking)",
-        )
+        # Earlier answers keep their reasoning, but a saved LoRA learned without it.
+        if not os.path.isfile(os.path.join(str(name_or_path), "adapter_config.json")):
+            template = template.replace(
+                "(clear_thinking is defined and not clear_thinking)",
+                "(clear_thinking is not defined or not clear_thinking)",
+            )
     if _QWEN3_INSTRUCT_2507.search(str(name_or_path or "")):
         template = template.replace(
             "{%- if loop.last or (not loop.last and reasoning_content) %}",
             "{%- if reasoning_content %}",
         )
     return template
+
+
+def repair_mlx_tokenizer(tokenizer, name):
+    """For Macs: tokenizer_utils needs TRL and PEFT. `name` is what was loaded: a LoRA's tokenizer has its base's name."""
+    # mlx-lm's wrapper or a processor, and the tokenizer inside.
+    inner = getattr(tokenizer, "_tokenizer", None) or getattr(tokenizer, "tokenizer", None)
+    for obj in (tokenizer, inner):
+        template = getattr(obj, "chat_template", None)
+        if isinstance(template, str):
+            repaired = repaired_model_template(template, name)
+            if repaired != template:
+                obj.chat_template = repaired
