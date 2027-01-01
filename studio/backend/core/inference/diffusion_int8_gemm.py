@@ -1402,8 +1402,6 @@ def _xs_dtype(
 ) -> Any:
     import torch
 
-    if kind == "grouped":
-        return torch.float32
     dtype = dtype or torch.bfloat16
     x = torch.ones((_MIN_ROWS, k), device = device, dtype = dtype)
     if dtype == torch.float16:
@@ -4129,9 +4127,6 @@ def stock_gemm(xq: Any, wq: Any, xs: Any, ws: Any, bias: Any) -> Any:
 
 def _payload(kind: str, weight: Any) -> tuple:
     """Reads the live parameter, never a cached alias: a moved weight must not go stale."""
-    if kind == "grouped":
-        import torch
-        return weight.decoded_int8(), weight.weight_s_channel.view(torch.float32)
     if kind == "v1":
         impl = weight.original_weight_tensor.tensor_impl
         return impl.int_data, impl.scale.reshape(-1)
@@ -4223,15 +4218,23 @@ def _swapped_rec(module: Any) -> Optional[tuple]:
 
 
 class _GroupedShape:
-    """Stands in for a packed Linear in the CUTLASS plan, which reads shapes and dtypes only: nothing is decoded."""
+    """A packed Linear's weight for the CUTLASS plan, which reads shapes and dtypes only: nothing is decoded."""
+
+    act_quant_scale = None
+    act_quant_zero_point = None
 
     def __init__(self, module: Any):
-        self.weight_s_channel = module.weight_s_channel
-        self._shape = (module.out_features, module.in_features)
-
-    def decoded_int8(self) -> Any:
         import torch
-        return torch.empty(self._shape, dtype = torch.int8, device = "meta")
+        self.qdata = torch.empty(
+            (module.out_features, module.in_features), dtype = torch.int8, device = "meta"
+        )
+        self.scale = module.scale
+
+    @property
+    def act_quant_kwargs(self) -> Any:
+        from torchao.quantization.granularity import PerRow
+        from torchao.quantization.quantize_.workflows import QuantizeTensorToInt8Kwargs
+        return QuantizeTensorToInt8Kwargs(granularity = PerRow())
 
 
 def joined_rec(module: Any) -> Optional[tuple]:
@@ -5012,8 +5015,7 @@ def _grouped_eligible(module: Any) -> Optional[tuple]:
         return None
     if module.bias is not None and module.bias.dtype != torch.bfloat16:
         return None
-    scale = module.weight_s_channel.view(torch.float32)
-    return ("grouped", module.rot_group, scale, _GroupedShape(module))
+    return ("grouped", module.rot_group, module.scale, _GroupedShape(module))
 
 
 def _card_dtypes_ok(module: Any, rec: tuple, f16_card: bool) -> bool:

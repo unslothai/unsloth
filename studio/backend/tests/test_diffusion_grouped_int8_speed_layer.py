@@ -147,8 +147,22 @@ def test_the_plan_reads_shapes_and_decodes_nothing(card, monkeypatch):
         codes, scale = g8._payload(rec[0], rec[3])
         assert tuple(codes.shape) == (64, 512) and codes.device.type == "meta"
         assert scale.dtype == torch.float32
-        assert g8._xs_dtype(rec[0], rec[3], 512, "cpu") == torch.float32
     assert g8._weight_card(layers[0]) is None
+
+
+def test_the_plans_key_has_the_dtypes_of_the_packed_forward():
+    pytest.importorskip("torchao.quantization.quantize_.workflows")
+    weight = g8._grouped_eligible(_layer())[3]
+    want = torch.float32 if cq._rotq_scale_fp32("v2") else torch.bfloat16
+    assert g8._xs_dtype("grouped", weight, 512, "cpu") == want
+
+
+def test_a_trace_reads_the_packed_weight():
+    layer = _layer()
+    fn = torch.compile(lambda: g8._payload("grouped", layer), backend = "eager", fullgraph = True)
+    codes, scale = fn()
+    assert torch.equal(codes, layer.decoded_int8()) and codes.any()
+    assert torch.equal(scale, layer.weight_s_channel.view(torch.float32))
 
 
 def test_eager_and_unfit_packed_linears_stay_out(card, monkeypatch):

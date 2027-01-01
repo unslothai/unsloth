@@ -685,6 +685,15 @@ def grouped_linear_class():
                 self.weight_packed, self.weight_s_rel, self._codebook(), self.group_size, self.bits
             )
 
+        @property
+        def qdata(self) -> Any:
+            """With ``scale`` the two parts a torchao INT8 weight has, for code that serves both kinds."""
+            return self.decoded_int8()
+
+        @property
+        def scale(self) -> Any:
+            return self.weight_s_channel.view(torch.float32)
+
         def dequantized_weight(self, dtype: Any = None) -> Any:
             dtype = dtype or self.compute_dtype
             w = (
