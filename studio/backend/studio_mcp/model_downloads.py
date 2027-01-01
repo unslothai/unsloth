@@ -34,6 +34,7 @@ AUDIO_SCOPED = "@audio"
 AUDIO_PLAN = "/api/inference/audio/download-plan"
 MAX_PARTS = 16
 WAIT_INTERVAL_S = 2.0
+UNREAD_LIMIT = 5
 ACTIVE = ("running", "cancelling")
 # Worst first: one failed part fails the whole download.
 PRECEDENCE = ("failed", "cancelling", "running", "cancelled", "idle", "completed")
@@ -183,12 +184,58 @@ async def _plan_parts(
                 caller_tools(),
             )
         )
+    return plan_files(plan)
+
+
+def plan_files(plan: dict) -> list[tuple[str, list[str]]]:
     entries = [as_dict(e) for e in plan.get("entries") or []]
     return [
         (e["repo_id"], strings(e.get("files")))
         for e in entries
         if opt_text(e.get("repo_id")) and strings(e.get("files"))
     ]
+
+
+async def fetch_before_load(
+    caller: Caller,
+    job: loading.LoadJob,
+    *,
+    model: str,
+    kind: str,
+    staged: list[tuple[str, list[str]]],
+) -> None:
+    """Download before the load is sent: the load makes room first, so a download that fails inside it would leave nothing loaded."""
+    bodies = [
+        {"repo_id": repo, "scope_id": SCOPED[1:], "files": files, "transport_mode": "auto"}
+        for repo, files in staged
+    ]
+    parts: list[Part] = [(repo, SCOPED) for repo, _files in staged]
+    ref, started = await _start_parts(caller, kind, model, None, parts, bodies)
+    unread = 0
+    try:
+        while True:
+            try:
+                now = await status(caller, ref.id)
+                unread = 0
+            except ToolError:
+                unread += 1
+                if unread >= UNREAD_LIMIT:
+                    raise
+            else:
+                if now.status not in ACTIVE:
+                    break
+                fraction = None if now.progress_percent is None else now.progress_percent / 100
+                job.note(fraction, "Downloading")
+            await asyncio.sleep(WAIT_INTERVAL_S)
+    except asyncio.CancelledError:
+        await asyncio.shield(_stop(caller, started))
+        raise
+    # A run that a newer one replaced reads idle, with an error.
+    if now.error or now.status in ("failed", "cancelled"):
+        why = now.error or f"the download is {now.status}"
+        raise ToolError(
+            f"Unsloth Studio could not download {model}, so nothing was unloaded: {why}"
+        )
 
 
 async def start(
@@ -235,7 +282,17 @@ async def start(
         parts = [(model, variant)]
     if not parts:
         return DownloadRef(model = model, kind = kind, variant = variant, status = "completed")
+    return (await _start_parts(caller, kind, model, variant, parts, bodies))[0]
 
+
+async def _start_parts(
+    caller: Caller,
+    kind: str,
+    model: str,
+    variant: Optional[str],
+    parts: list[Part],
+    bodies: list[dict[str, Any]],
+) -> tuple[DownloadRef, list[tuple[Part, Optional[int]]]]:
     states, attached, generations = [], False, []
     started: list[tuple[Part, Optional[int]]] = []
     # Recorded before starting, so a concurrent load waits on every planned part.
@@ -268,7 +325,7 @@ async def start(
             _remembered.pop(key, None)
         await _stop(caller, started)
         raise
-    return DownloadRef(
+    ref = DownloadRef(
         id = format_id(parts, generations),
         model = model,
         kind = kind,
@@ -276,6 +333,7 @@ async def start(
         status = _worst(states),
         attached = attached,
     )
+    return ref, started
 
 
 async def _read(caller: Caller, part: Part) -> Optional[dict]:

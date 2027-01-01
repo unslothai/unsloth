@@ -267,6 +267,49 @@ def test_route_renders_each_cell_and_saves_a_labelled_grid(client):
     assert len(gallery) == 10
 
 
+def test_a_grid_of_edits_shows_the_pictures_the_gallery_keeps(client, monkeypatch):
+    import base64
+    import io
+
+    import core.inference.diffusion as diffusion_module
+    from core.inference import image_gallery
+    from PIL import Image
+
+    client.post(
+        "/api/inference/images/load",
+        json = {"model_path": "x/z-image", "gguf_filename": "q.gguf"},
+    )
+    source = Image.new("RGB", (256, 256), (90, 140, 200))
+    edited = Image.new("RGB", (256, 256), (96, 146, 206))
+    edited.paste((230, 40, 40), (20, 20, 80, 80))
+    diffusion_module.get_diffusion_backend().generate = lambda **kwargs: {
+        "images": [edited.copy()],
+        "seed": kwargs["seed"],
+        "repo_id": "x/z-image",
+        "workflow": "edit",
+        "restores_unchanged_areas": True,
+    }
+    kept, save = [], image_gallery.save
+    monkeypatch.setattr(
+        image_gallery, "save", lambda image, meta: kept.append(image) or save(image, meta)
+    )
+    raw = io.BytesIO()
+    source.save(raw, "PNG")
+    resp = client.post(
+        "/api/inference/images/generate",
+        json = {
+            "prompt": "a red square",
+            "seed": 11,
+            "workflow": "edit",
+            "init_image": base64.b64encode(raw.getvalue()).decode(),
+            "xy": {"x": {"field": "steps", "values": [2, 4]}},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    corners = [im.convert("RGB").getpixel((im.width - 10, im.height - 10)) for im in kept]
+    assert corners == [(90, 140, 200)] * 3  # two cells, then the grid
+
+
 def test_route_refuses_a_bad_cell_before_rendering(client):
     import core.inference.diffusion as diffusion_module
 

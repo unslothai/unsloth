@@ -53,6 +53,14 @@ function h3Presentation(
   return h3PresentationFor(variant.filename);
 }
 
+export type H3Task = "fl2va" | "ref2va";
+
+/** The one task a MiniMax-H3 video file can do; undefined for any other file. */
+export function h3TaskOfFile(filename: string | null | undefined): H3Task | undefined {
+  const h3 = h3PresentationFor(filename ?? "");
+  return h3 ? (h3.group === "reference-media" ? "ref2va" : "fl2va") : undefined;
+}
+
 export function isUnusableH3Quant(filename: string): boolean {
   return h3PresentationFor(filename)?.quantLabel.toLowerCase() === "q2_k";
 }

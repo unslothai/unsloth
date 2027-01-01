@@ -206,6 +206,11 @@ export const he = {
     lensShrink: "הקטנה",
   },
 
+  savedFile: {
+    copy: "עותק נשמר ב-{folder}",
+    named: "{name} נשמר ב-{folder}",
+    many: "{count} קבצים נשמרו ב-{folder}",
+  },
   linkMenu: {
     openInBrowser: "פתח בדפדפן של Unsloth",
     openExternal: "פתח בדפדפן חיצוני",
@@ -349,6 +354,7 @@ export const he = {
     noResult: "המודל לא החזיר תמונה. נסו שוב.",
     loadFailed: "לא ניתן לטעון את {model}. פתחו אותו פעם אחת בדף התמונות ונסו שוב.",
     cannotEdit: "{model} יכול רק ליצור תמונות חדשות. בחרו מודל אחר כדי לערוך את התמונה הזו.",
+    pickGone: "{model} אינו זמין כרגע. בחרו מודל אחר לעריכה הזו.",
     notExtended: "לא ניתן היה להרחיב את התמונה",
     notExtendedHint: "המודל השאיר את הקצוות החדשים ריקים. דבר לא השתנה.",
     notExtendedPaid: "המודל השאיר את הקצוות החדשים ריקים. הספק עדיין מחייב על ההזמנה הזו. התמונה תופיע בגלריה בעוד כמה דקות עם הסימון „{mark}”.",
@@ -606,9 +612,15 @@ export const he = {
     switchToNewTabsSetting: "מעבר מיידי לכרטיסיות חדשות",
     switchToNewTabsSettingDescription: "כשפותחים קישור בכרטיסייה חדשה עם ⌘ או Ctrl, היא מוצגת במקום להיפתח ברקע.",
     switchToNewTabsNative: "דפים באפליקציית שולחן העבודה תמיד פותחים כרטיסיות חדשות בחזית.",
-    blockAdsSetting: "חסימת פרסומות",
+    blockAdsSetting: "חסימת פרסומות ועוקבים",
     blockAdsSettingDescription:
-      "דפים מדלגים על שרתים ידועים של פרסומות, חלונות קופצים והפניות (EasyList). כבו אם אתר לא עובד.",
+      "דפים בדפדפן המובנה מדלגים על שרתים ידועים של פרסומות, מעקב וחלונות קופצים. כבו אם אתר לא עובד.",
+    blockHarmfulSetting: "חסימת אתרים מזיקים",
+    blockHarmfulSettingDescription:
+      "דפים בדפדפן המובנה אינם יכולים להגיע לשרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
+    blockHarmfulOffTitle: "לכבות את חסימת האתרים המזיקים?",
+    blockHarmfulOffDescription:
+      "דפים בדפדפן המובנה יוכלו אז להיטען משרתים הידועים בנוזקות או בדפי התחברות מזויפים.",
     defaultZoomSetting: "גודל תצוגה ברירת מחדל",
     defaultZoomSettingDescription: "באיזה גודל דפים מוצגים כשהם נפתחים. איפוס גודל התצוגה של דף חוזר לערך הזה.",
     newTabPageTitle: "דף כרטיסייה חדשה",
@@ -1304,6 +1316,13 @@ export const he = {
       "מודל אחר של Unsloth, למשל מודל הקול, משתמש בזיכרון של כרטיס המסך. הסירו אותו מהזיכרון או הריצו אותו על המעבד, ואז טענו מחדש את מודל הצ'אט.",
     reloadDescription:
       "הזיכרון של כרטיס המסך פנוי שוב, אבל חלק מהמודל עדיין נמצא בזיכרון המערכת. טענו את המודל מחדש כדי לחזור למהירות המלאה.",
+    pictureTitle: "תמונות איטיות כרגע",
+    pictureDescription:
+      "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך, ולכן חסרים {mib} MiB כדי לקרוא בו תמונות. סגרו אותה והתמונה הבאה תהיה שוב מהירה.",
+    pictureOwnDescription:
+      "מודל אחר של Unsloth משתמש בזיכרון של כרטיס המסך, ולכן חסרים {mib} MiB כדי לקרוא בו תמונות. הסירו אותו מהזיכרון והתמונה הבאה תהיה שוב מהירה.",
+    pictureNoRoomDescription:
+      "החלק במודל הזה שקורא תמונות לא נכנס לכרטיס המסך לצד המודל: חסרים {mib} MiB. המעבד קורא אותן במקום.",
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
@@ -2716,6 +2735,7 @@ export const he = {
     },
     sandbox: {
       title: "אבטחה",
+      turnOff: "כיבוי",
       description:
         "האם קריאות לכלי Python ו-Terminal רצות בתוך ארגז חול של מערכת ההפעלה במחשב זה.",
       docs: "תיעוד",
@@ -2818,6 +2838,23 @@ export const he = {
       trustedFoldersAdd: "הוסף תיקייה",
       trustedFoldersChooseTitle: "בחר תיקייה מהימנה",
       trustedFoldersInvalidPathError: "לא ניתן להוסיף תיקיות שהנתיב שלהן מכיל מעברי שורה או רווחים בתחילה או בסוף.",
+      modelChecks: {
+        title: "בדיקות מודלים",
+        gguf: {
+          label: "בדיקת תבניות צ'אט של GGUF",
+          description: "לפני טעינת קובץ GGUF, מחפש פקודות שהוסתרו בתבנית הצ'אט שלו וקבצים שהוסתרו מאחורי המשקולות.",
+          offTitle: "לכבות את בדיקת GGUF?",
+          offDescription: "קובצי GGUF חשודים ייטענו אז ללא אזהרה. תבנית צ'אט מזיקה יכולה לגרום למודל להריץ פקודות דרך הכלים שלו.",
+        },
+        remoteCode: {
+          label: "בדיקת קוד מותאם של מודלים",
+          description: "סורק את קוד ה-Python שחלק ממודלי safetensors צריכים (trust_remote_code) לפני שהוא יכול לרוץ.",
+          offTitle: "לכבות את בדיקת הקוד המותאם?",
+          offDescription: "קוד מזיק לא יסומן ולא ייחסם עוד, והוא יכול לעשות במחשב הזה כל מה שאתם יכולים. Unsloth עדיין ישאל לפני הרצת קוד של מודל.",
+        },
+        loadError: "לא ניתן היה לטעון את בדיקות המודלים.",
+        saveError: "לא ניתן היה לשמור את בדיקות המודלים.",
+      },
       network: {
         title: "רשת",
         modeLabel: "למה המודל רשאי לגשת",
@@ -2888,9 +2925,7 @@ export const he = {
       downloadingAllLogs: "אורז יומנים...",
       exportMaskedNote:
         "פרטי הזדהות מוסתרים בקבצים המיוצאים. יומנים גדולים במיוחד שומרים רק את השורות האחרונות, וחלק מהיומנים עשויים להיות מושמטים; ראה EXPORT_WARNINGS.txt בארכיון.",
-      downloadedTo: "נשמר ב-{path}",
       downloadedToBrowser: "ההורדה החלה.",
-      showInFolder: "הצג בתיקייה",
       openLogsFolder: "פתח תיקיית יומנים",
       openLogsFolderFailed: "לא ניתן לפתוח את תיקיית היומנים.",
       exportFailed: "לא ניתן להוריד את היומנים.",
@@ -3246,7 +3281,7 @@ export const he = {
           "הורד קובץ GGUF המצוין בבקשת API שעדיין לא הורד. כל מי שיש לו מפתח API יוכל להשתמש בנפח הדיסק וברוחב הפס.",
         idleUnload: "פריקה אוטומטית בעת חוסר פעילות",
         idleUnloadDescription:
-          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. 0 שומר אותו טעון, מינימום 60.",
+          "פנה זיכרון VRAM לאחר מספר שניות ללא פעילות. ההודעה הבאה טוענת את המודל מחדש. 0 שומר אותו טעון, מינימום 60.",
         idleSecondsAriaLabel: "שניות לפריקה אוטומטית בחוסר פעילות",
         mediaEnable: "החלף מודל תמונה ווידאו לפי בקשה",
         mediaEnableDescription:
@@ -3257,8 +3292,6 @@ export const he = {
         mediaIdleSecondsAriaLabel:
           "שניות לפריקה אוטומטית בחוסר פעילות של תמונה ווידאו",
         mediaIdlePaused: "מושהה כאשר 'שמור מודל בזיכרון GPU' מופעל.",
-        idleNeedsEnable: "הפעל תחילה את 'החלף מודל לפי בקשה'.",
-        idleActiveViaEnv: "מופעל דרך משתנה הסביבה UNSLOTH_MODEL_IDLE_TTL.",
         loadError: "טעינת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         saveError: "שמירת הגדרות ההחלפה האוטומטית של מודלים נכשלה.",
         idleError: "הזן 0 כדי לשמור את המודל טעון, או לפחות 60 שניות.",
@@ -3586,17 +3619,20 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
+        enableFast: "הפעלת יצירה מהירה",
         confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
           "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
         modelTitle: "המודל הזה דורש PyTorch",
-        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
-        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        modelDescription:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
         useGguf: "שימוש ב-GGUF",
-        installPyTorch: "התקנת PyTorch",
+        install: "התקנה",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -4105,6 +4141,8 @@ export const he = {
         title: "התקני GPU",
         memory: "זיכרון GPU",
         sharedWithSystemRam: "משותף עם RAM המערכת",
+        noGgufKernels:
+          "מודלי GGUF אינם משתמשים בכרטיס הזה: במנוע llama.cpp המותקן אין קוד עבורו.",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
         llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
@@ -4217,7 +4255,7 @@ export const he = {
         keepResident: "שמור מודל בזיכרון ה-GPU",
         keepResidentDescription: "הישאר ב-VRAM בין פרומפטים.",
         keepResidentHint:
-          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא.",
+          "אל תחזיר את המשקולות ל-RAM של המערכת כל עוד המודל טעון. מכבה פריקה אוטומטית בחוסר פעילות, וכאשר המשקולות אכן יושבות ב-RAM של המחשב המארח (זיכרון מאוחד, או פריקה חלקית ל-GPU) מעביר גם --mlock כדי שמערכת ההפעלה לא תוציא אותן לדפדוף זיכרון ותצטרך להעלותן מחדש בפרומפט הבא. Windows עדיין יכול להעביר את המודל ל-RAM כשהמחשב נכנס למצב שינה.",
         noRamReserve: "אל תשריין RAM של המערכת עבור המודל",
         noRamReserveDescription:
           "הפחת את זיכרון ה-RAM המארח המוחזק עבור משקולות המודל.",
@@ -6098,6 +6136,7 @@ export const he = {
         "הסתברות ה-Dropout לשכבות ה-LoRA להפחתת התאמת-יתר (Overfitting).",
       visionLayers: "שכבות ראייה",
       languageLayers: "שכבות שפה",
+      audioLayers: "שכבות אודיו",
       attentionModules: "מודולי תשומת לב (Attention)",
       mlpModules: "מודולי MLP",
       targetModules: "מודולי יעד (Target Modules)",
@@ -6257,6 +6296,10 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        audioLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות שפה או אודיו, ומודולי תשומת לב (Attention) או MLP.",
+        imageLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות ראייה או שפה, ומודולי תשומת לב (Attention) או MLP.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:
@@ -6948,6 +6991,7 @@ export const he = {
       descriptionPlaceholder: "{{char}} הוא שומר מגדלור בגמלאות ש...",
       greetings: "ברכות פתיחה",
       greetingsHint: "איך צ'אט חדש נפתח.",
+      greetingsOpenWith: "צ'אטים חדשים נפתחים עם “{greeting}”. החצים שמתחתיה עוברים לברכות האחרות.",
       mainGreeting: "ראשית",
       alternateGreeting: "חלופה {number}",
       addGreeting: "הוסף ברכה",
@@ -7784,6 +7828,7 @@ export const he = {
       chatFilesWaiting: "{count} יצורפו לאחר טעינת מודל שיכול לקרוא אותם.",
       openFilesFailed: "לא ניתן לפתוח את הקבצים",
       editImageFailed: "לא ניתן לפתוח את התמונה לעריכה",
+      notChatModel: "{name} אינו מודל צ׳אט",
       speechModel: "{name} הוא מודל דיבור",
       speechModelDescription: "בחר אותו מתפריט המודלים בדף האודיו.",
       noMediaLink: "השרת לא החזיר קישור להפעלת קובץ זה.",
@@ -8078,6 +8123,7 @@ export const he = {
     filesIntro: "קובצי Python שיכולים לרוץ במחשב אם תמשיכו:",
     nothingFlagged:
       "הסורק האוטומטי שלנו לא סימן קבצים מדאיגים, אבל כדאי לבדוק שוב.",
+    notChecked: "הקוד הזה לא נבדק, כי בדיקת הקוד המותאם כבויה בהגדרות > אבטחה.",
     unscannedTitle: "לא ניתן היה לסרוק את קובצי המודל",
     unscannedBody: "{model} כולל משקלי pickle, שיכולים להריץ קוד בזמן הטעינה, ואין עבורם סריקת תוכנות זדוניות זמינה, ולכן לא ניתן לטעון אותו. {note}",
     unscannedIntro: "קבצים שלא ניתן היה לסרוק:",
@@ -8748,7 +8794,7 @@ export const he = {
       mtpPartialOffload:
         "כש-MTP פעיל, חלק מהמודל הזה היה צריך לרוץ על ה-CPU, ושם המצב הנוסף של MTP עולה יותר ממה שהניסוח המוקדם חוסך, ולכן המצב האוטומטי כיבה אותו בטעינה הזו. פנה ב-GPU מקום לכל השכבות כדי להחזיר אותו, או בחר MTP בהגדרות כדי לכפות אותו.",
       drafterNoVram:
-        "המודל הזה נכנס ב-VRAM, אבל המנסח {drafter} שלו לא, ולכן המצב האוטומטי שמר על חלון ההקשר שלך וכיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו, עם הקשר קטן יותר.",
+        "אין ב-VRAM מקום למנסח {drafter} לצד המודל הזה וההקשר שלו, ולכן המצב האוטומטי שמר על חלון ההקשר שלך וכיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו, עם הקשר קטן יותר.",
       drafterMoeSpill:
         "חלק מהמומחים של המודל הזה כבר רצים מה-RAM של המערכת, וה-VRAM שהמנסח {drafter} דורש היה מעביר לשם עוד מהם, כך שהפענוח היה איטי יותר מאשר בלעדיו. המצב האוטומטי כיבה את {drafter} בטעינה הזו. בחר {drafter} בהגדרות כדי לכפות אותו.",
       runtimeError:
@@ -9838,6 +9884,10 @@ export const he = {
       localCounting: "בודק אילו קבצים שייכים למודל הזה…",
       localFiles: "קבצים שיימחקו: {count} ({size})",
       localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
+      foreign: "בתיקייה הזו יש גם קבצים שלא הגיעו מ-Unsloth: {names}. גם הם יימחקו.",
+      foreignMore: "{names} ועוד {count}",
+      foreignFolder: "{name} (תיקייה, {count} קבצים)",
+      foreignFolderOne: "{name} (תיקייה, קובץ אחד)",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",
@@ -9846,8 +9896,11 @@ export const he = {
       deleteAll: "מחיקת כל ה-{count}",
       folder: "תיקייה: {path}",
       reclaimed: "משחרר {size} של שטח דיסק.",
+      ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
+      unread: "Unsloth לא יכול לקרוא כרגע את {path}. ייתכן שמודל שנמצא שם צריך את הקבצים האלה.",
+      ownFiles: "{names} נמצא באחת מהתיקיות שלך. Unsloth יפסיק להתחשב בו גם אם התיקייה תוסר מתיקיות המודלים.",
     },
     transport: {
       title: "מצב העברה שונה",

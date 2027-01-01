@@ -74,7 +74,7 @@ def _run(tmp_path, nproc, *extra):
 
 
 @pytest.mark.parametrize("nproc", [1, 2])
-@pytest.mark.parametrize("kind", ["grpo", "rloo"])
+@pytest.mark.parametrize("kind", ["grpo", "rloo", "distillation"])
 def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
     for name in ("trl", "datasets"):
         if importlib.util.find_spec(name) is None:
@@ -91,6 +91,10 @@ def test_resume_after_an_epoch_keeps_the_prompt_order(tmp_path, kind, nproc):
         config = getattr(trl, "RLOOConfig", None)
         if config is None or "num_generations" not in inspect.signature(config.__init__).parameters:
             pytest.skip("this TRL has the PPO-style RLOO trainer")
+    if kind == "distillation":
+        module = pytest.importorskip("trl.trainer.distillation_trainer")
+        if not hasattr(module, "RepeatSampler"):
+            pytest.skip("this TRL's DistillationTrainer uses another sampler")
     steps_per_epoch = 8 // nproc
     resume_step = steps_per_epoch + 2
     save_steps = resume_step // 2
@@ -182,7 +186,7 @@ def test_train_sampler_source_is_wrapped():
         "return _unsloth_grpo_npr_sampler(self, _unsloth_make_repeat_sampler_resumable("
         "RepeatSampler(a=(1, 2), seed=f(x))))"
     )
-    for trainer in ("grpo_trainer", "rloo_trainer"):
+    for trainer in ("grpo_trainer", "rloo_trainer", "distillation_trainer"):
         assert trainer in src.split("for _sampler_trainer in (", 1)[1].split(")", 1)[0]
     trl_getter = (
         "class T:\n"

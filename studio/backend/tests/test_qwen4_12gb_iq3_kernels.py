@@ -57,9 +57,7 @@ def test_q4_keeps_both(plans):
     assert KERNELS | SHARE <= plans["q4_rtx30"]
 
 
-@pytest.mark.parametrize(
-    "name", ["iq3_rtx50", "iq3_q8", "iq3_ub1024", "iq3_wsl", "iq3_off", "iq3_win"]
-)
+@pytest.mark.parametrize("name", ["iq3_rtx50", "iq3_ub1024", "iq3_wsl", "iq3_off", "iq3_win"])
 def test_untimed_launches_get_neither(plans, name):
     assert not (KERNELS | SHARE) & plans[name]
 
@@ -101,10 +99,59 @@ def test_iq3_long_chain_is_additive(tmp_path):
     for name, c in cases.items():
         before, after = base[c][0]["env_added"], trial[c][0]["env_added"]
         assert base[c][2] == trial[c][2]
-        if name in ("iq3_rtx30", "iq3_pcie4"):
+        if name in ("iq3_rtx30", "iq3_pcie4", "iq3_q8"):
             assert not chain.keys() & before.keys()
             assert after == {**before, **chain}
             assert KERNELS <= after.keys() and not SHARE & after.keys()
             assert killed[c][0]["env_added"] == before
         else:
             assert after == before, name
+
+
+def test_chosen_8_bit_kv_gets_autos_batch_and_kernels(tmp_path):
+    H.needs_fork()
+    typed = {"extra_args": ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]}
+    page = {"kv": "q8_0"}
+    timed = {"typed": dict(RTX30, **typed), "page": dict(RTX30, **page)}
+    untimed = {
+        "two": dict(RTX30, n_parallel = 2, **page),
+        "wsl": dict(RTX30, wsl = True, **page),
+        "held": dict(RTX30, **page, free_mib = 11400),
+        "slow": dict(RTX30, width = 4, **page),
+        "rtx40": dict(CARD, cuda_card = ("NVIDIA GeForce RTX 4070", "8.9"), **page),
+        "batch": dict(RTX30, kv = "q8_0", extra_args = ["--batch-size", "2048"]),
+        "ubatch": dict(RTX30, kv = "q8_0", extra_args = ["--ubatch-size", "2048"]),
+        "ctx64k": dict(RTX30, kv = "q8_0", ctx = 65536),
+        "ctx100k": dict(RTX30, kv = "q8_0", ctx = 100000),
+        "nogroups": dict(RTX30, kv = "q8_0", env = {"UNSLOTH_QWEN4_PROMPT_GROUPS": "0"}),
+        "drafts": dict(RTX30, kv = "q8_0", extra_args = ["--spec-draft-n-max", "3"]),
+        "none": dict(RTX30, kv = "q8_0", extra_args = ["--spec-type", "none"]),
+    }
+    names = [*timed, *untimed, "auto"]
+    cell = {n: f"cuda-linux|qwen4_35b_a3b_iq3xxs|v12|g3|r64|{n}" for n in names}
+    cell["windows"] = "cuda-win|qwen4_35b_a3b_iq3xxs|v12|g3|r64|page"
+    before, now = H.plan_variants(
+        tmp_path,
+        [
+            (list(cell.values()), env, {"LAUNCH_PLAN_RELEASE": "1"})
+            for env in ({"UNSLOTH_QWEN4_IQ3_Q8_AS_AUTO": "0"}, {})
+        ],
+        {**timed, **untimed, "auto": RTX30},
+    )
+    auto = now[cell["auto"]][0]
+    lend = {k for k in auto["env_added"] if k.startswith("LLAMA_KV_LEND_")}
+    for name in timed:
+        row = now[cell[name]][0]
+        argv = row["argv"]
+        assert [H.flag(argv, f) for f in ("-c", "--ubatch-size", "--batch-size")] == [
+            "131072",
+            "1536",
+            "3072",
+        ]
+        assert H.flag(argv, "--cache-type-k") == H.flag(argv, "--cache-type-v") == "q8_0"
+        assert H.flag(argv, "--fit-target") == H.flag(auto["argv"], "--fit-target")
+        assert row["env_added"].keys() == auto["env_added"].keys() - lend
+        assert row["env_added"].keys() > before[cell[name]][0]["env_added"].keys()
+    for name in {*cell} - {*timed}:
+        (was, *_, was_argv), (is_now, *_, argv) = before[cell[name]], now[cell[name]]
+        assert (argv, is_now["env_added"]) == (was_argv, was["env_added"]), name

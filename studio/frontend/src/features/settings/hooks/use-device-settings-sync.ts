@@ -210,7 +210,7 @@ function savedPrompt(value: Prefs | null, fallback?: GlobalSystemPrompt): Global
   };
 }
 
-function accountWatch() {
+export function accountWatch() {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   return () => accountTransitionPending() || !sameBrowserAccount(account);
 }

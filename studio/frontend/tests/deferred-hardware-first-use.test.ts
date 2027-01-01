@@ -31,9 +31,9 @@ globalThis.fetch = (async (url: string) => {
   return response;
 }) as unknown as typeof fetch;
 
-const { fetchDeviceType, forgetMeasuredVerdict, usePlatformStore } = await import("../src/config/env.ts");
+const { fetchDeviceType, forgetMeasuredVerdict, hardwareCheckStarted, usePlatformStore } = await import("../src/config/env.ts");
 const { isServedByMlx } = await import("../src/features/model-picker/model-config/per-model-config.ts");
-const { routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
+const { routeLoadsTorch, routeNeedsHardware } = await import("../src/config/hardware-verdict.ts");
 
 function reset() {
   store.set("unsloth_auth_token", "token");
@@ -72,11 +72,47 @@ test("idle health keeps capabilities unknown and preserves the first real detect
   assert.equal(state.isTrainUnavailable(), false);
 });
 
+test("the server says before any check whether PyTorch is installed, and an older one says nothing", async () => {
+  for (const [sent, kept] of [[{ light_install: false }, false], [{ light_install: true }, true], [{}, null]] as const) {
+    reset();
+    replies = [{ ...DEFERRED, ...sent }];
+    await fetchDeviceType();
+    assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+    assert.equal(usePlatformStore.getState().lightInstall, kept);
+  }
+});
+
+test("a hardware check counts as started only once this server took the request", async (t) => {
+  reset();
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  await fetchDeviceType({ detectHardware: true });
+  t.mock.restoreAll();
+  assert.equal(usePlatformStore.getState().detectionDeferred, false);
+  assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  // The poll after a restart finds a server that waits to be asked, and polling ends there.
+  await fetchDeviceType({ force: true });
+  assert.equal(usePlatformStore.getState().detectionDeferred, true);
+  assert.equal(hardwareCheckStarted(), false);
+
+  replies = [DETECTING, GPU];
+  await fetchDeviceType({ detectHardware: true });
+  assert.equal(hardwareCheckStarted(), true);
+  forgetMeasuredVerdict();
+  assert.equal(hardwareCheckStarted(), false);
+});
+
 test("only a hardware page also asks for the PyTorch import", async () => {
   reset();
   await fetchDeviceType({ detectHardware: true, confirmTorch: true });
   await fetchDeviceType({ force: true, confirmTorch: true });
   assert.deepEqual(urls, ["/api/health?detect_hardware=true&confirm_torch=true", "/api/health"]);
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true, loadTorch: true });
+  assert.equal(urls.at(-1), "/api/health?detect_hardware=true&confirm_torch=true&load_torch=true");
+  assert.deepEqual(["/video", "/video/x", "/studio", "/export", "/chat"].map(routeLoadsTorch), [true, true, false, false, false]);
 });
 
 test("a verdict that PyTorch has not confirmed is read again until it has", async (t) => {
@@ -259,11 +295,11 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   assert.ok(match, "root route guard moved");
   let noted = 0;
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect", "noteHardwarePageOpened",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => true, () => true, () => { throw new Error("unexpected redirect"); }, () => noted++,
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 
@@ -369,11 +405,11 @@ test("a deferred verdict neither redirects nor blocks Train entry points on a gu
   const match = /beforeLoad: async \(\{ location, preload \}\) => \{([\s\S]*?)\n  \},\n  component: RootLayout/.exec(rootSource);
   assert.ok(match, "root route guard moved");
   const beforeLoad = new Function(
-    "fetchDeviceType", "routeNeedsHardware", "usePlatformStore",
+    "fetchDeviceType", "routeLoadsTorch", "routeNeedsHardware", "usePlatformStore",
     "isChatOnlyAllowed", "waitsOutUnknownVerdict", "redirect",
     "return async ({ location, preload }) => {" + match[1] + "};",
   )(
-    fetchDeviceType, routeNeedsHardware, usePlatformStore,
+    fetchDeviceType, routeLoadsTorch, routeNeedsHardware, usePlatformStore,
     () => false, () => false, () => { throw new Error("redirected"); },
   ) as (options: { location: { pathname: string }; preload: boolean }) => Promise<void>;
 

@@ -114,6 +114,97 @@ def test_no_eval_upload_still_returns_no_eval_split(
     assert eval_dataset is None
 
 
+@pytest.mark.parametrize("eval_split", ["train", None])
+@pytest.mark.parametrize("kind", [*CODEC_TYPES, "whisper", "audio_vlm"])
+def test_clips_are_held_out_when_there_is_no_separate_evaluation_split(
+    audio_trainer, monkeypatch, kind, eval_split
+):
+    datasets = pytest.importorskip("datasets")
+    clips = datasets.Dataset.from_dict({"text": [str(i) for i in range(42)]})
+    monkeypatch.setattr(tmod, "load_dataset", lambda **kw: clips)
+    monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
+    monkeypatch.setattr(audio_trainer, "_auto_detect_eval_split_from_hf", lambda **kw: None)
+    audio_trainer.is_audio_vlm = kind == "audio_vlm"
+    audio_trainer._audio_type = None if kind == "audio_vlm" else kind
+    seen = []
+
+    def usable(rows, *args, **kwargs):
+        seen.append(len(rows))
+        return rows.select(range(40)) if len(rows) == 42 else rows
+
+    if kind == "whisper":
+        monkeypatch.setattr(datasets.Dataset, "cast_column", lambda self, *a: self)
+        monkeypatch.setattr(tmod, "require_audio_columns", lambda *a: ("audio", "text", None))
+        monkeypatch.setattr(
+            audio_trainer, "_encode_audio_rows", lambda rows, *a, **k: _NoFormat(rows)
+        )
+        audio_trainer.tokenizer = types.SimpleNamespace(feature_extractor = None)
+    else:
+        method = (
+            "_format_audio_vlm_dataset" if kind == "audio_vlm" else f"_preprocess_{kind}_dataset"
+        )
+        monkeypatch.setattr(audio_trainer, method, usable)
+
+    def load(**kwargs):
+        train, evaluation = audio_trainer.load_and_format_dataset(
+            "org/data", train_split = "train", eval_split = eval_split, **kwargs
+        )
+        if isinstance(train, dict):
+            assert train["final_format"] == f"audio_{kind}"
+            train = train["dataset"]
+        return train["text"], evaluation and evaluation["text"]
+
+    train, evaluation = load(eval_steps = 0.1)
+    assert (len(train), len(evaluation)) == ((39, 3) if kind == "whisper" else (24, 16))
+    assert not set(train) & set(evaluation)
+    assert seen == ([] if kind == "whisper" else [42])
+    assert not audio_trainer.training_progress.warnings
+
+    train, evaluation = load(eval_steps = 0.1, audio_holdout = False)
+    if kind == "whisper" and eval_split:
+        assert (len(train), len(evaluation)) == (39, 3)
+    else:
+        assert evaluation is None
+        assert len(train) == (42 if kind == "whisper" else 40)
+        assert any(
+            "resumes without evaluation" in w for w in audio_trainer.training_progress.warnings
+        )
+
+    assert load(eval_steps = 0)[1] is None
+
+
+@pytest.mark.parametrize("eval_steps", [0.1, 0])
+def test_one_whisper_clip_trains_and_says_that_it_has_no_evaluation(
+    audio_trainer, monkeypatch, eval_steps
+):
+    datasets = pytest.importorskip("datasets")
+    clip = datasets.Dataset.from_dict({"text": ["a"]})
+    monkeypatch.setattr(tmod, "load_dataset", lambda **kw: clip)
+    monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
+    monkeypatch.setattr(datasets.Dataset, "cast_column", lambda self, *a: self)
+    monkeypatch.setattr(tmod, "require_audio_columns", lambda *a: ("audio", "text", None))
+    monkeypatch.setattr(audio_trainer, "_encode_audio_rows", lambda rows, *a, **k: _NoFormat(rows))
+    audio_trainer.tokenizer = types.SimpleNamespace(feature_extractor = None)
+    audio_trainer._audio_type = "whisper"
+    train, evaluation = audio_trainer.load_and_format_dataset(
+        "org/data", eval_split = "train", eval_steps = eval_steps
+    )
+    assert train["text"] == ["a"] and evaluation is None
+    warnings = audio_trainer.training_progress.warnings
+    assert any("only one clip" in w for w in warnings) is bool(eval_steps)
+
+
+class _NoFormat:
+    def __init__(self, rows):
+        self._text = list(rows["text"])
+
+    def __getitem__(self, column):
+        return self._text
+
+    def with_format(self, *args, **kwargs):
+        return self
+
+
 def test_an_unpreparable_eval_split_warns_instead_of_failing_the_run(audio_trainer):
     def explode(dataset, custom_format_mapping = None):
         raise ValueError("no audio column found in dataset")

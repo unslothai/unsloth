@@ -1,4 +1,4 @@
-import { isTauri } from "@/lib/api-base";
+import { getApiPort, isTauri } from "@/lib/api-base";
 import type {
   NativeIntent,
   NativePathLeaseResponse,
@@ -33,6 +33,7 @@ export async function pickNativeDocumentFolder(): Promise<NativeDocumentFolderSe
   }
   return invokeNative<NativeDocumentFolderSelection | null>(
     "pick_native_document_folder",
+    { port: getApiPort() },
   );
 }
 
@@ -93,6 +94,7 @@ export async function consumeNativePathToken(
   return invokeNative<NativePathLeaseResponse>("consume_native_path_token", {
     token,
     operation,
+    port: getApiPort(),
   });
 }
 

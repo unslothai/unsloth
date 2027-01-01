@@ -1044,6 +1044,21 @@ def test_a_value_reads_as_the_type_its_schema_declares(key, text, expected):
 
 
 @pytest.mark.parametrize(
+    "text, declared, expected",
+    [
+        ("3.5", "number", 3.5),
+        ("4.0", "integer", 4.0),
+        ("3.5", "integer", "3.5"),
+        ("nan", "number", "nan"),  # json.dumps would write it bare
+        ("1e999", "number", "1e999"),
+    ],
+)
+def test_a_decimal_number_in_a_string_is_read(text, declared, expected):
+    got = _coerce_one("value", text, {"value": {"type": declared}})
+    assert got == expected and type(got) is type(expected)
+
+
+@pytest.mark.parametrize(
     "spec",
     [
         {"type": "boolean", "$ref": "#/$defs/Flag"},

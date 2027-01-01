@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
 from .diffusion_compiling import is_compiling as _thread_compiling
-from .diffusion_probe_cache import CardStore, race_clear
+from .diffusion_probe_cache import CardStore
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -603,7 +603,12 @@ _VIDEO_RACE_STORE = CardStore(
     extra = _video_race_extra,
     quant_sources = False,
     roots = {
-        "video_minimax_h3_attn.py": ("_stored_video_race", "_video_race_arms", "_video_race_ms"),
+        "video_minimax_h3_attn.py": (
+            "_stored_video_race",
+            "_video_race_won",
+            "_video_race_arms",
+            "_video_race_ms",
+        ),
         # what Studio puts in front of diffusers' native and flash attention on Radeon
         "diffusion_attention.py": (
             "_install_contiguous_native",
@@ -626,7 +631,7 @@ def _stored_video_race(key: tuple, dtype: Any, flash: bool) -> Optional[dict]:
         return None
     if not all(type(v) is float and 0 < v < math.inf for v in ms.values()):
         return None
-    return ms if race_clear(ms["int8"], _video_race_limit(ms, flash)) else None
+    return ms
 
 
 _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
@@ -722,10 +727,8 @@ def install_gfx1151_video_auto(
                     ms, steady = _video_race_ms(arms)
                     arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
-                    stored = (
-                        steady
-                        and race_clear(ms["int8"], _video_race_limit(ms, flash))
-                        and _VIDEO_RACE_STORE.put(index, _video_race_slot(key, dtype), ms)
+                    stored = steady and _VIDEO_RACE_STORE.put(
+                        index, _video_race_slot(key, dtype), ms
                     )
                     logger.info(
                         "video.h3_attn: %s video %d rows, ms=%s (%s)",

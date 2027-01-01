@@ -2,10 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import re
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+from _sparse_file import extend_sparse
 
+from core.inference import llama_cpp as llama_cpp_module
 from core.inference.llama_cpp import LlamaCppBackend
 
 pytestmark = pytest.mark.xdist_group("pinned_moe_ram_notice")
@@ -40,6 +44,7 @@ def backend(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: TOTAL_MIB)
     )
+    monkeypatch.setattr(llama_cpp_module, "_own_private_mib", lambda: 900)
     return b
 
 
@@ -56,6 +61,58 @@ def test_the_reported_host_names_its_free_and_needed_ram(backend):
         notice,
     )
     assert "\u2014" not in notice
+
+
+def test_ram_that_unsloth_itself_keeps_is_named_with_the_restart_that_frees_it(
+    backend, monkeypatch
+):
+    monkeypatch.setattr(llama_cpp_module, "_own_private_mib", lambda: 11 * 1024 + 205)
+    notice = backend._pinned_moe_ram_notice([({"model_size": 1}, 0)])
+    assert notice.endswith(
+        "and reload for full speed. Unsloth itself holds 11.2 GB of RAM: eject image and voice "
+        "models, and if the notice stays, restart Unsloth."
+    )
+    for held in (4095, None):
+        monkeypatch.setattr(llama_cpp_module, "_own_private_mib", lambda held = held: held)
+        notice = backend._pinned_moe_ram_notice([({"model_size": 1}, 0)])
+        assert notice.endswith("and reload for full speed.")
+
+
+@pytest.mark.parametrize("counters, held", [((12288 * MIB, 1024 * MIB), 1024), (None, None)])
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_own_ram_is_the_private_resident_figure(monkeypatch, platform, counters, held):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(llama_cpp_module, "_windows_private_memory", lambda pid: counters)
+    monkeypatch.setattr(LlamaCppBackend, "_darwin_rusage", staticmethod(lambda pid: counters))
+    assert llama_cpp_module._own_private_mib() == held
+
+
+def test_own_ram_leaves_out_mapped_files_and_untouched_commit(tmp_path):
+    code = """
+import mmap, sys
+from core.inference.llama_cpp import _own_private_mib
+size = 256 * 1024 * 1024
+base = _own_private_mib()
+untouched = bytes(size)
+with open(sys.argv[1], "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as m:
+    sum(m[i] for i in range(0, size, 4096))
+    mapped = _own_private_mib()
+held = bytearray(b"x") * size
+print(mapped - base, _own_private_mib() - base)
+"""
+    path = tmp_path / "mapped.bin"
+    with open(path, "wb") as f:
+        extend_sparse(f, 256 * MIB)
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        cwd = Path(llama_cpp_module.__file__).parents[2],
+        capture_output = True,
+        text = True,
+        check = True,
+    ).stdout
+    mapped, held = map(int, out.split()[-2:])
+    assert mapped < 64
+    assert 224 <= held <= 320
 
 
 def test_the_figure_is_the_smallest_free_ram_the_refused_check_admits(backend):

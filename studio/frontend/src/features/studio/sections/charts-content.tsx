@@ -20,7 +20,7 @@ import {
   buildYDomain,
   clamp,
   compressSeries,
-  ema,
+  compressedEma,
   toLog1p,
 } from "./charts/utils";
 
@@ -150,15 +150,9 @@ export function ChartsContent({
     })),
   );
 
-  const smoothedData = useMemo(
-    () =>
-      metrics.lossHistory.length > 0 ? ema(metrics.lossHistory, smoothing) : [],
-    [metrics.lossHistory, smoothing],
-  );
-
   const reducedLossData = useMemo(
-    () => compressSeries(smoothedData, MAX_RENDER_POINTS),
-    [smoothedData],
+    () => compressedEma(metrics.lossHistory, smoothing, MAX_RENDER_POINTS),
+    [metrics.lossHistory, smoothing],
   );
   const reducedGradNormData = useMemo(
     () => compressSeries(metrics.gradNormHistory, MAX_RENDER_POINTS),

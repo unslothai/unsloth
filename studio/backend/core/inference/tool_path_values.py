@@ -1,255 +1,110 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import ast
-import bisect
-import contextlib
-import itertools
+"""Walks a script with the values it spells out, without running it, taking every branch."""
 
-# Per name and rank, so harmless values cannot crowd out one that needs approval.
+import ast
+import collections
+import dataclasses
+import functools
+import itertools
+import math
+import types
+from typing import NamedTuple
+
+_MAX_STEPS = 40_000
+_MAX_UNUSED_STEPS = 5000
+_MAX_CALLS = 12
+_MAX_ROWS = 96
 _MAX_VALUES = 32
 _MAX_ITEMS = 5000
-_MAX_DEPTH = 3
 _MAX_TEXT_CHARS = 1 << 16
-_MAX_LOOK_BACK = 64
-_MAX_RUNS_PER_STEP = 10
 
-_START = (0, 0)
-_OMITTED = object()
-_NEVER = (float("inf"), 0)
-_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
+_UNKNOWN, _MISSING, _OTHERS = object(), object(), object()
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
-_DEFS = (*_FUNCTIONS, ast.ClassDef)
-_SCOPES = (*_DEFS, ast.Lambda, *_COMPREHENSIONS)
-_ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
-_LOOPS = (ast.For, ast.AsyncFor, ast.While)
-_BRANCHES = (ast.If, ast.IfExp, ast.BoolOp, ast.Try, ast.Match)
-_WITHS = (ast.With, ast.AsyncWith)
-_LEAVES = (ast.Constant, ast.Name, ast.expr_context, ast.operator, ast.cmpop, ast.unaryop)
-_SAME_ITEMS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reversed", "iter", "tqdm"})
-_EVERY = frozenset({"range", "len", "enumerate", "keys", "sorted", "reversed", "list"})
-_MIXES = frozenset({"sorted", "set", "frozenset"})
-_MOVES_ITEMS = frozenset("sort reverse shuffle insert append extend".split())
-_DROPS_ITEMS = frozenset({"pop", "remove", "clear", "popitem"})
-_TAKES_ITEMS = frozenset({"items", "values", "get", "pop", "popleft"})
+_LIST_OPS = (ast.Add, ast.Mult, ast.Sub, ast.BitOr, ast.BitAnd, ast.BitXor)
+_QUIET_BASES = frozenset({"", "object", "ABC", "Enum", "NamedTuple", "BaseModel"})
+_COPIES = frozenset("list tuple set frozenset deque sorted reversed iter tqdm".split())
+_CHANGES = frozenset("append insert pop remove clear reverse __setitem__".split())
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
+_TEXT_CHANGES = frozenset(
+    "replace strip lstrip rstrip removeprefix removesuffix lower upper".split()
+)
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
 )
+
+
+class _Spent(Exception):
+    pass
+
+
+class _OneOf(tuple):
+    __slots__ = ()
+
+
+class _Named(_OneOf):
+    """Paths spelled where a branch or an index picks one: Allow opens each for writing."""
+
+    __slots__ = ()
 
 
 class _Pairs(tuple):
     __slots__ = ()
 
 
-class _Update(_Pairs):
-    __slots__ = ()
+class _Items(NamedTuple):
+    values: tuple = ()
+    ordered: bool = True
+    # False when some of the values may not be in the list.
+    whole: bool = True
 
 
-class _Mixed(tuple):
-    __slots__ = ()
+class _Obj:
+    """`_Walk.state` holds the contents, so branches can differ."""
+
+    outer = cls = None
+    bases = fields = ()
+
+    def __init__(self, kind, **about):
+        self.kind, self.shared = kind, {}
+        self.__dict__.update(about)
 
 
-# Maybe the text in this place: enough to ask, but not to open it for writing.
-class _Maybe(str):
-    __slots__ = ()
+@dataclasses.dataclass(frozen = True)
+class _Func:
+    node: ast.AST
+    frame: _Obj
+    owner: "_Obj | None" = None
+    defaults: tuple = ()
+    bound: object = None
 
-
-class _PathText(str):
-    __slots__ = ()
-
-
-def _identity(value):
-    # Plain equality ignores order and uncertainty markers.
-    return type(value), tuple(map(_identity, value)) if isinstance(value, tuple) else value
-
-
-class _Scope:
-    def __init__(self, node, outer):
-        self.node = node
-        self.outer = outer
-        self.is_class = isinstance(node, ast.ClassDef)
-        self.runner = outer.runner if isinstance(node, _COMPREHENSIONS) else self
-        self.takes_self = (
-            isinstance(node, _FUNCTIONS)
-            and outer.is_class
-            and "staticmethod" not in [getattr(d, "id", "") for d in node.decorator_list]
-        )
-        self.names: "set[str]" = set()
-        self.hidden: dict = {}
-        # name -> {source: (position, values)}; names filled together have lists that line up.
-        self.held: dict = {}
-        self.defaults: dict = {}
-        self.rows: list = []
-        self.calls: dict = {}
-        self.indices: dict = {}
-        self.readers: dict = {}
-        self.steps: list = []
-        self.loops: list = []
-
-
-def _begin(node) -> "tuple[int, int]":
-    return node.lineno, node.col_offset
-
-
-def _end(node) -> "tuple[int, int]":
-    return node.end_lineno, node.end_col_offset
+    def marked(self, name) -> bool:
+        return name in [_name_of(d) for d in getattr(self.node, "decorator_list", ())]
 
 
 def _name_of(func) -> str:
     return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
 
 
-def _parameters(node) -> "list[str]":
-    return [p.arg for p in (*node.args.posonlyargs, *node.args.args)]
+def _options(value) -> tuple:
+    return value if isinstance(value, _OneOf) else (value,)
 
 
-def _rows(columns) -> list:
-    return [
-        tuple(values[min(i, len(values) - 1)] if values else None for values in columns)
-        for i in range(max(map(len, columns), default = 0))
-    ]
+def _not_none(value):
+    """A call that needs a path would fail on `None`."""
+    if not isinstance(value, _OneOf) or None not in value:
+        return value
+    kept = [v for v in value if v is not None]
+    return kept[0] if len(kept) == 1 else type(value)(kept)
 
 
-def _items(value) -> tuple:
-    if isinstance(value, _Pairs):
-        return tuple(key for key, _held in value)
-    return value if isinstance(value, tuple) else ()
-
-
-def _maybe(value):
-    if isinstance(value, tuple):
-        return type(value)(map(_maybe, value))
-    return _Maybe(value) if isinstance(value, str) else value
-
-
-def _is_maybe(value) -> bool:
-    return isinstance(value, _Maybe) or isinstance(value, tuple) and any(map(_is_maybe, value))
-
-
-def _is_text(items) -> bool:
-    return bool(items) and all(type(item) is str for item in items)
-
-
-def _placed(value) -> tuple:
-    return tuple(map(_maybe, value)) if isinstance(value, _Mixed) else _items(value)
-
-
-def _positionals(values):
-    rows = [_placed(v) if isinstance(v, tuple) else (None,) for v in values or [None]]
-    return list(map(list, itertools.zip_longest(*rows, fillvalue = _OMITTED)))
-
-
-def _keywords(values):
-    mappings = [dict(v) if isinstance(v, _Pairs) else {None: None} for v in values or [None]]
-    keys = dict.fromkeys(k for mapping in mappings for k in mapping)
-    if len(keys) * len(mappings) > _MAX_ITEMS:
-        return {None: [None]}
-    return {k: [mapping.get(k, _OMITTED) for mapping in mappings] for k in keys}
-
-
-def _merged_pairs(entries):
-    merged = {}
-    for name, value in entries:
-        if name is None:
-            merged = {k: _maybe(v) for k, v in merged.items()}
-        merged[name] = value
-    return _Pairs(merged.items())
-
-
-def _updated(base, edits, optional) -> list:
-    columns = {key: {value: None} for key, value in base}
-    for edit, guarded in zip(edits, optional):
-        for key, value in edit if isinstance(edit, _Update) else ():
-            if key is None:
-                columns = {k: dict.fromkeys(map(_maybe, held)) for k, held in columns.items()}
-            if not guarded:
-                columns[key] = {}
-            columns.setdefault(key, {_OMITTED: None}).setdefault(value)
-    rows = [
-        _Pairs((k, v) for k, v in zip(columns, row) if v is not _OMITTED)
-        for row in _rows([list(held) for held in columns.values()]) or [()]
-    ]
-    return list(map(_maybe, rows)) if len(rows) > 1 else rows
-
-
-def _dictionary(keys, row):
-    size = len(keys)
-    entries = zip(row[:size], row[size:])
-    if None not in keys:
-        return _Pairs(entries)
-    return _merged_pairs(
-        pair
-        for key, (name, value) in zip(keys, entries)
-        for pair in (value if key is None and isinstance(value, _Pairs) else ((name, value),))
-    )
-
-
-def _index(node):
-    if isinstance(node, ast.Slice):
-        ends = (node.lower, node.upper, node.step)
-        return slice(*(None if end is None else ast.literal_eval(end) for end in ends))
-    return ast.literal_eval(node)
-
-
-def _all_held(values) -> list:
-    held = [[x for _k, x in v] if isinstance(v, _Pairs) else _items(v) for v in values]
-    return list(itertools.chain.from_iterable(held))
-
-
-def _picked(
-    values,
-    index,
-    in_turn = False,
-    missing = None,
-) -> list:
-    try:
-        at = _index(index)
-    except ValueError:
-        held = _all_held(values)
-        return held if in_turn or len(held) == 1 else list(map(_maybe, held))
-    out: list = []
-    for value in values:
-        if isinstance(value, _Mixed):
-            if isinstance(at, slice):
-                count = len(value[at])
-                out.append(value if count == len(value) else _maybe(value) if count else ())
-            else:
-                out += _placed(value)
-            continue
-        try:
-            out.append(
-                dict(value).get(at, missing) if isinstance(value, _Pairs) else _items(value)[at]
-            )
-        except (IndexError, TypeError):
-            out.append(None)
-    return out
-
-
-def _spread(targets, items) -> list:
-    star = next((i for i, t in enumerate(targets) if isinstance(t, ast.Starred)), len(targets))
-    after = len(targets[star + 1 :])
-    middle = [items[star : len(items) - after]] if star < len(targets) else []
-    got = [*items[:star], *middle, *(items[len(items) - after :] if after else ())]
-    return got + [None] * (len(targets) - len(got))
-
-
-def _too_big(value) -> bool:
-    left, level = _MAX_ITEMS, [value]
-    for _depth in range(_MAX_DEPTH + 1):
-        level = [item for held in level if isinstance(held, tuple) for item in held]
-        left -= len(level)
-        if not level or left < 0:
-            break
-    return bool(level)
-
-
-def _zipped(row) -> tuple:
-    if not any(isinstance(v, tuple) for v in row):
-        return ()
-    lists = [_items(v) if isinstance(v, tuple) else itertools.repeat(None) for v in row]
-    rows = tuple(zip(*lists))
-    return _maybe(rows) if any(isinstance(v, _Mixed) for v in row) else rows
+def _mro(cls) -> list:
+    order = [cls]
+    for base in cls.bases:
+        for item in _mro(base):
+            order = [c for c in order if c is not item] + [item]
+    return order
 
 
 def _names_a_path(value) -> bool:
@@ -258,9 +113,12 @@ def _names_a_path(value) -> bool:
     return isinstance(value, tuple) and any(map(_names_a_path, value))
 
 
+def _literal_call(node) -> bool:
+    parts = [*node.args, *(kw.value for kw in node.keywords)]
+    return isinstance(node.func, ast.Name) and all(isinstance(p, ast.Constant) for p in parts)
+
+
 def _as_code(value, original = None):
-    if isinstance(original, ast.Starred):
-        return ast.Starred(_as_code(value, original.value))
     if isinstance(value, _Pairs):
         keys, held = [_as_code(k) for k, _ in value], [_as_code(v) for _, v in value]
         return ast.Dict(keys = keys, values = held)
@@ -271,860 +129,1170 @@ def _as_code(value, original = None):
     return original
 
 
-def _skips_items(loop) -> bool:
-    if isinstance(loop, ast.comprehension):
-        return bool(loop.ifs)
-    stack = [(child, True) for child in loop.body]
-    while stack:
-        node, own = stack.pop()
-        if isinstance(node, ast.Return) or own and isinstance(node, (ast.Continue, ast.Break)):
-            return True
-        if not isinstance(node, (ast.expr, *_DEFS)):
-            own = own and not isinstance(node, _LOOPS)
-            stack.extend((child, own) for child in ast.iter_child_nodes(node))
-    return False
+def _with_values(node, row) -> ast.Call:
+    func, (receiver, *row) = node.func, row
+    if isinstance(receiver, str):
+        text = _as_code(receiver)
+        # `path.replace(new)` moves a file, `text.replace(old, new)` does not.
+        if func.attr == "replace" and len(row) == 1:
+            text = ast.Call(ast.Name("Path"), [text], [])
+        func = ast.Attribute(text, func.attr)
+    args, keywords = [], []
+    for arg, raw in zip(node.args, row):
+        if isinstance(arg, ast.Starred) and isinstance(raw, tuple):
+            args.extend(_as_code(value, arg.value) for value in raw)
+        else:
+            args.append(arg if isinstance(arg, ast.Starred) else _as_code(raw, arg))
+    for kw, raw in zip(node.keywords, row[len(node.args) :]):
+        if kw.arg is None and isinstance(raw, _Pairs) and all(isinstance(k, str) for k, _ in raw):
+            keywords.extend(ast.keyword(k, _as_code(v, kw.value)) for k, v in raw)
+        else:
+            keywords.append(ast.keyword(kw.arg, _as_code(raw, kw.value)))
+    return ast.Call(func, args, keywords)
 
 
-def _literal_call(node) -> bool:
-    return (
-        isinstance(node.func, ast.Name)
-        and all(isinstance(arg, ast.Constant) for arg in node.args)
-        and all(isinstance(kw.value, ast.Constant) for kw in node.keywords)
-    )
-
-
-class _Values:
-    def __init__(self, tree, ctors, joins, aliases):
-        self._ctors, self._joins = ctors, joins
-        self._path_objects = ctors | {"joinpath"}
-        self._aliases = aliases
-        self._folds = frozenset(
+class _Walk:
+    def __init__(self, tree, ctors, joins):
+        self.tree, self.ctors, self.joins = tree, ctors, joins
+        self.folds = frozenset(
             (*ctors, *joins, "join", "joinpath", "format", "glob", "rglob", "iglob")
         ) | (_gate._tools._PATH_NAME_REWRITES | _gate._tools._PATH_PASSTHROUGH_ATTRS)
-        self._ranks: dict = {}
-        self._folded_from: dict = {}
-        self._seen: dict = {}
-        self._scopes = {tree: _Scope(tree, None)}
-        self._changed: dict = {}
-        self._shrunk: dict = {}
-        self._conditional = set()
-        self._unclear = set()
-        self._collect(tree)
-        self._handed: list = []
-        self._unsure: list = []
-        self._filling: tuple = (None, False)
-        classes = [scope.node.name for scope in self._scopes.values() if scope.is_class]
-        self._quiet_bases = {*classes, "", "object", "ABC", "Enum", "NamedTuple", "BaseModel"}
-        self._run = {scope: None for scope in self._scopes.values() if self._runs_unasked(scope)}
-        self._waiting = dict(self._run)
-        self._follow()
+        self.state: "dict | None" = {}
+        self.got: dict = {}
+        self.ranks: dict = {}
+        self.steps, self.room, self.partial = 0, 4096, False
+        self.made: "dict[ast.AST, _Func]" = {}
+        self.objects: list = []
+        self.active: list = []
+        self.begun, self.wide = {}, False
+        self.named: "dict[ast.AST, set]" = {}
+        self.ran: set = set()
+        self.trying = False
+        self.raised: list = []
+        # Per file call: {the values it got: [(are they certain, the guarded calls around it)]}.
+        self.rows = collections.defaultdict(lambda: collections.defaultdict(set))
+        self.sent = collections.defaultdict(set)
+        self.maybe, self.links = False, frozenset()
+        self.frame, self.now = self._new("frame", {}), self._begun()
 
-    def _runs_unasked(self, scope) -> bool:
-        node = scope.node
-        if not isinstance(node, (*_FUNCTIONS, ast.Lambda)):
-            return True
-        bases = scope.outer.node.bases if scope.outer.is_class else ()
-        marked = getattr(node, "decorator_list", ()) or getattr(node, "name", "")[:2] == "__"
-        return bool(marked) or any(_name_of(base) not in self._quiet_bases for base in bases)
+    def _begun(self):
+        now = types.SimpleNamespace(guarded = False, skipping = False, leaving = False, loop = None)
+        now.handed, now.given = False, set()
+        now.ends, now.returns, now.yields = [], [], []
+        return now
 
-    def _collect(self, tree) -> None:
-        outside, changes = [], []
-        stack = [(tree, self._scopes[tree], _START, False)]
-        while stack:
-            node, scope, stop, conditional = stack.pop()
-            if isinstance(node, _LEAVES):
-                continue
-            steps, inner = scope.runner.steps, scope
-            if isinstance(node, _SCOPES):
-                inner = self._scopes[node] = _Scope(node, scope)
-                conditional = False
-            conditional = conditional or isinstance(node, _BRANCHES)
-            loops = scope.runner.loops
-            if isinstance(node, _LOOPS) and not (
-                loops and loops[-1][0] < _begin(node) < loops[-1][1]
-            ):
-                loops.append((_begin(node), _end(node)))
-            if isinstance(node, _DEFS):
-                self._bound(ast.Name(node.name, ast.Store()), scope, _begin(node), stop)
-                steps.append((_begin(node), self._define, node, scope))
-            elif isinstance(node, ast.Lambda):
-                steps.append((_begin(node), self._define, node, scope))
-                self._returned(node.body, inner, _end(node))
-            elif isinstance(node, _COMPREHENSIONS):
-                for loop in node.generators:
-                    self._bound(loop.target, inner, _begin(node), _end(node))
-                    steps.append((_begin(node), self._loop, loop, inner))
-            elif isinstance(node, _ASSIGNS):
-                targets, value = getattr(node, "targets", None) or [node.target], node.value
-                if isinstance(node, ast.AugAssign):
-                    value = ast.BinOp(left = node.target, op = node.op, right = value)
-                if value is None:
-                    scope.names.add(_name_of(node.target))
-                    continue
-                for target in targets:
-                    self._bound(target, scope, _end(node), stop)
-                step, names = ast.Assign(targets, value), {_name_of(t) for t in targets}
-                if conditional:
-                    self._conditional.add(step)
-                step.grows = any(getattr(piece, "id", None) in names for piece in ast.walk(value))
-                steps.append((_end(node), self._assign, step, scope))
-            elif isinstance(node, (ast.For, ast.AsyncFor)):
-                self._bound(node.target, scope, _end(node.target), _end(node.body[-1]))
-                steps.append((_end(node.target), self._loop, node, scope))
-            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-                target, at = node.optional_vars, _end(node.optional_vars)
-                self._bound(target, scope, at, stop)
-                steps.append((at, self._assign, ast.Assign([target], node.context_expr), scope))
-            elif isinstance(node, (ast.Return, ast.Yield)) and node.value is not None:
-                given = ast.Set([node.value]) if isinstance(node, ast.Yield) else node.value
-                self._returned(given, scope.runner, _end(node))
-            elif isinstance(node, ast.Call):
-                steps.append((_end(node), self._pass_on, node, scope))
-                if conditional:
-                    self._conditional.add(node)
-                called, lists = _name_of(node.func), (getattr(node.func, "value", None), *node.args)
-                if called in _MOVES_ITEMS or called in _DROPS_ITEMS:
-                    changes += [(part, scope, _end(node), called in _DROPS_ITEMS) for part in lists]
-            elif isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
-                if not (
-                    isinstance(node.ctx, ast.Store)
-                    and isinstance(node.slice, ast.Constant)
-                    and isinstance(node.slice.value, str)
-                ):
-                    changes.append((node.value, scope, _end(node), True))
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                outside.append((scope, node.names))
-            elif isinstance(node, ast.arg):
-                scope.names.add(node.arg)
-            for field, value in ast.iter_fields(node):
-                if isinstance(value, ast.AST):
-                    stack.append((value, inner, stop, conditional))
-                elif isinstance(value, list) and value and isinstance(value[-1], ast.AST):
-                    around = scope if field in ("decorator_list", "bases") else inner
-                    block = isinstance(value[-1], ast.stmt) and not isinstance(node, _WITHS)
-                    last = _end(value[-1]) if block else stop
-                    stack.extend(
-                        (child, around, last, conditional) for child in value if child is not None
-                    )
-        for scope, names in outside:
-            scope.names.difference_update(names)
-        for part, scope, at, drops in sorted(changes, key = lambda change: change[2]):
-            home = self._home(scope, part.id) if isinstance(part, ast.Name) else None
-            for lines in (self._changed, self._shrunk)[: 1 + drops]:
-                lines.setdefault((home, _name_of(part)), []).append(at)
-        for scope in self._scopes.values():
-            # A call passes its values on before the assignment around it reads what comes back.
-            scope.steps.sort(key = lambda step: (step[0], step[1] != self._pass_on))
-            for stretches in (scope.loops, *scope.hidden.values()):
-                stretches.sort()
-
-    def _bound(self, target, scope, begin, stop) -> None:
-        for piece in ast.walk(target):
-            if isinstance(piece, ast.Name) and isinstance(piece.ctx, ast.Store):
-                scope.names.add(piece.id)
-                scope.hidden.setdefault(piece.id, []).append((begin, stop))
-
-    def _returned(self, value, scope, at) -> None:
-        scope.names.add("return")
-        step = ast.Assign([ast.Name("return", ast.Store())], value)
-        scope.steps.append((at, self._assign, step, scope))
-
-    def _follow(self) -> None:
-        left = _MAX_RUNS_PER_STEP * sum(1 + len(s.steps) for s in self._scopes.values())
-        while self._waiting and left > 0:
-            scope = next(iter(self._waiting))
-            del self._waiting[scope]
-            left -= 1 + len(scope.steps)
-            self._seen = {}
-            for at, act, node, inner in scope.steps:
-                with contextlib.suppress(Exception):
-                    act(node, inner, at)
-
-    def _define(self, node, scope, at) -> None:
-        made = self._scopes[node]
-        if isinstance(node, _DEFS):
-            self._put(scope, node.name, node, at, [made])
-        if made.is_class:
-            return
-        if made.takes_self:
-            self._put_self(made, scope)
-        spec = node.args
-        pairs = [*zip(reversed(_parameters(node)), reversed(spec.defaults))]
-        pairs += zip([p.arg for p in spec.kwonlyargs], spec.kw_defaults)
-        made.defaults = {name: self._values(value, scope) for name, value in pairs if value}
-
-    def _assign(self, node, scope, at) -> None:
-        looped = self._loop_end(scope.runner, at) >= at
-        self._filling = node, looped and getattr(node, "grows", False)
+    def calls(self) -> "tuple[list, list]":
         try:
-            values = self._values(node.value, scope)
-        finally:
-            self._filling = None, False
-        for target in node.targets:
-            self._bind(target, values, node, scope, at)
-
-    def _loop(self, node, scope, at) -> None:
-        items = [item for value in self._values(node.iter, scope) for item in _items(value)]
-        if len(items) > 1 and _skips_items(node):
-            items = list(map(_maybe, items))
-        self._bind(node.target, self._kept(items), node, scope, at)
-
-    def _bind(self, target, values, source, scope, at) -> None:
-        if isinstance(target, ast.Name):
-            home = self._home(scope, target.id)
-            self._put(home, target.id, source, at if home is scope else _START, values)
-        elif isinstance(target, ast.Attribute):
-            for owner in self._scopes_in(target.value, scope):
-                if owner.is_class:
-                    self._put(owner, target.attr, source, _START, values)
-        elif isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant):
-            key = target.slice.value
-            if isinstance(key, str):
-                self._bind(
-                    target.value,
-                    [_Update(((key, v),)) for v in values or [None]],
-                    source,
-                    scope,
-                    at,
+            self._block(self.tree.body)
+            self.state = self.state if self.state is not None else self._joined(self.raised)
+            self._run_unasked()
+        except _Spent:
+            self.partial = True
+        handed, unsure = [], []
+        for node, rows in self.rows.items():
+            for row in self._kept(rows) if len(rows) > _MAX_ROWS else rows:
+                # With one candidate a guard only decides whether it is used, as for a literal path.
+                sure = any(
+                    c and all(len(self.sent[n]) < 2 for n in links) for c, links in rows[row]
                 )
-            elif isinstance(key, int):
-                self._bind(target.value, [_Mixed((v,)) for v in values], source, scope, at)
-        elif isinstance(target, (ast.Tuple, ast.List)):
-            if len(values) > 3 * _MAX_VALUES:
-                values = self._kept(values)
-            parts = [t.value if isinstance(t, ast.Starred) else t for t in target.elts]
-            columns = zip(*(_spread(target.elts, _placed(value)) for value in values))
-            for part, column in zip(parts, columns):
-                self._bind(part, list(column), source, scope, at)
+                (handed if sure else unsure).append(_with_values(node, row))
+        if self.partial:
+            texts = [
+                self._on_Constant(n) for n in ast.walk(self.tree) if isinstance(n, ast.Constant)
+            ]
+            texts = (
+                t for t in texts if isinstance(t, str) and "\n" not in t and self._rank(t) == 0
+            )
+            texts = (t for t in texts if _gate._looks_absolute(t) or ".." in t)
+            for text in itertools.islice(texts, _MAX_VALUES):
+                unsure.append(ast.Call(ast.Name("open"), [_as_code(text)], []))
+        return handed, unsure
 
-    def _home(self, scope, name: str) -> "_Scope":
-        first = scope
-        while scope.outer and (name not in scope.names or (scope.is_class and scope is not first)):
-            scope = scope.outer
-        return scope
+    def _run_unasked(self) -> None:
+        """What a decorator, `with` or a base class from elsewhere calls, then what may be unused."""
+        left = [(node, func) for node, func in self.made.items() if node not in self.ran]
+        for node, func in left:
+            owner, asked = func.owner, node.decorator_list or node.name[:2] == "__"
+            if asked or owner and any(cls.asked for cls in _mro(owner)):
+                selves = [o for o in self.objects if owner and owner in _mro(o.cls)]
+                for this in selves or [owner and self._new("object", {}, cls = owner)]:
+                    self._call(dataclasses.replace(func, bound = this), [], {}, True)
+        partial, self.maybe = self.partial, True
+        self.steps = max(self.steps, _MAX_STEPS - _MAX_UNUSED_STEPS)
+        try:
+            for node, func in left:
+                if node not in self.ran:
+                    this = func.owner and self._new("object", {}, cls = func.owner)
+                    self._call(dataclasses.replace(func, bound = this), [], {}, True)
+        except _Spent:
+            pass
+        self.partial = partial
 
-    def _put(self, scope, name: str, source, at, values) -> None:
-        values = [None if _too_big(value) else value for value in values]
-        if len(values) > 3 * _MAX_VALUES:
-            values = self._kept(values)
-        held = scope.held.setdefault(name, {})
-        previous = held.get(source)
-        if previous != (at, values) or any(
-            _identity(a) != _identity(b) for a, b in zip(previous[1], values) if a is not b
-        ):
-            held[source] = at, values
-            self._waiting.update(scope.readers.get(name, {}))
+    def _new(self, kind, held, **about) -> _Obj:
+        made = _Obj(kind, **about)
+        self.state[made] = held
+        return made
 
-    def _put_self(self, method, owner) -> None:
-        for name in _parameters(method.node)[:1]:
-            self._put(method, name, owner, _START, [owner])
+    def _list(self, values, ordered, whole) -> _Obj:
+        return self._new("list", self._filled(values, ordered, whole))
+
+    def _filled(self, values, ordered, whole) -> _Items:
+        self.partial = self.partial or len(values) > _MAX_ITEMS
+        return _Items(tuple(values)[:_MAX_ITEMS], ordered, whole)
+
+    def _tuple(self, values):
+        """Deep nesting becomes a list, since comparing nested tuples can take forever."""
+        inner = [value for value in values if isinstance(value, tuple)]
+        self._step(sum(map(len, inner)) // 64)
+        if len(values) > _MAX_ITEMS or any(isinstance(v, tuple) for part in inner for v in part):
+            return self._list(values, True, True)
+        return tuple(values)
+
+    def _merge(self, held, new) -> None:
+        old = self.state[held]
+        self._step(len(old) // 256)
+        if _OTHERS in new:
+            old = {k: self._one_of(v, new[_OTHERS]) for k, v in old.items()}
+            new = {**new, _OTHERS: old.get(_OTHERS, new[_OTHERS])}
+        self.state[held] = {**old, **new}
+
+    def _either(self, acts):
+        """Each alternative starts from the same state."""
+        before, found, states = self.state, [], []
+        for act in acts:
+            self.state = dict(before)
+            found.append(act())
+            states.append(self.state)
+        same = all(state == before for state in states)
+        self.state = before if same else self._joined(states)
+        return self._one_of(*found)
+
+    def _perhaps(self, act):
+        """For what may not run, or not to its end."""
+        before = dict(self.state)
+        found = act()
+        if self.state != before:
+            self.state = self._joined([before, self.state])
+        return found
+
+    def _on_each(self, holders, act):
+        before = dict(self.state)
+        found = self._one_of(*map(act, holders))
+        if len(holders) > 1:
+            self.state = self._joined([before, self.state])
+        return found
 
     def _rank(self, value) -> int:
+        if isinstance(value, _Obj):
+            return 0
         if not isinstance(value, (str, tuple)):
             return 2
-        if value not in self._ranks:
+        if value not in self.ranks:
             own, parts = 2, value
             if isinstance(value, str):
                 own = _gate._approval_rank(value)
                 parts = filter(_gate._looks_absolute, (w.strip("\"'") for w in value.split()[1:]))
-            self._ranks[value] = min([own, *map(self._rank, parts)])
-        return self._ranks[value]
+            self.ranks[value] = min([own, *map(self._rank, parts)])
+        return self.ranks[value]
 
-    def _loop_end(self, runner, at) -> "tuple[int, int]":
-        index = bisect.bisect_right(runner.loops, (at, _NEVER))
-        return runner.loops[index - 1][1] if index else (-1, 0)
-
-    def _reach(self, runner, at) -> "tuple[int, int]":
-        return max(at, self._loop_end(runner, at))
-
+    # Per rank, so harmless values cannot crowd out one that needs approval.
     def _kept(self, values) -> list:
-        count, out = [0, 0, 0], []
+        ranked: "list[list]" = [[], [], []]
         for value in values:
-            rank = self._rank(value)
-            count[rank] += 1
-            if count[rank] <= _MAX_VALUES:
-                out.append(value)
+            ranked[self._rank(value)].append(value)
+        return [value for values in ranked for value in values[:_MAX_VALUES]]
+
+    def _rows(self, columns) -> list:
+        """Every combination or, if they are too many, some with each value, paths first."""
+        columns = [*map(tuple, columns)]
+        if math.prod(map(len, columns)) <= _MAX_ROWS:
+            return list(itertools.product(*columns))
+        columns = [sorted(column, key = self._rank) for column in columns]
+        longest = min(_MAX_ROWS, max(map(len, columns)))
+        rows = itertools.islice(itertools.product(*columns), _MAX_ROWS)
+        return [tuple(c[i % len(c)] for c in columns) for i in range(longest)] + list(rows)
+
+    def _one_of(self, *values):
+        found = {(type(v), v): v for value in values for v in _options(value)}
+        options = list(found.values())
+        if len(options) > _MAX_ROWS:
+            options = [*self._kept(options), _UNKNOWN]
+        return options[0] if len(options) == 1 else _OneOf(options) if options else _UNKNOWN
+
+    def _joined(self, states) -> "dict | None":
+        first, *rest = [s for s in states if s is not None] or [None]
+        out = dict(first) if rest else first
+        for state in rest:
+            self._step(len(state) // 64)
+            for obj, held in state.items():
+                mine = out.setdefault(obj, held)
+                if mine is held or mine == held:
+                    continue
+                if obj.kind == "list":
+                    values = dict.fromkeys((*mine.values, *held.values))
+                    out[obj] = self._filled(values, False, False)
+                    continue
+                self._step(len(held) // 64)
+                out[obj] = both = dict(mine)
+                differ = [k for k, v in held.items() if mine.get(k, _MISSING) is not v]
+                for key in (*differ, *(mine.keys() - held.keys())):
+                    options = self._one_of(mine.get(key, _MISSING), held.get(key, _MISSING))
+                    if obj.kind == "frame":
+                        options = self._one_of(*(v for v in _options(options) if v is not _MISSING))
+                    both[key] = options
         return out
 
-    def _read(
-        self,
-        home,
-        name: str,
-        scope,
-        since,
-        until,
-        at = _START,
-    ) -> list:
-        home.readers.setdefault(name, {})[scope.runner] = None
-        out: list = []
-        updates, optional, filled = [], [], []
-        filling, grows = self._filling
-        for source, (filled_at, values) in home.held.get(name, {}).items():
-            # `text += more` in a loop builds on what was there before it, or it would never end.
-            fed_back = source is filling or grows and getattr(source, "grows", False)
-            if since <= filled_at <= until and not fed_back:
-                if isinstance(source, (ast.For, ast.AsyncFor)) and len(values) > 1:
-                    values = list(map(_maybe, values)) if at > _end(source.body[-1]) else values
-                if values and isinstance(values[0], _Update):
-                    updates.append(values)
-                    optional.append(
-                        source in self._conditional
-                        or self._loop_end(home.runner, filled_at) >= filled_at
-                    )
-                else:
-                    out += values
-                    filled.append(source)
-        if len(filled) > 1 and not self._conditional.isdisjoint(filled):
-            out = list(map(_maybe, out))
-        if updates:
-            rows = _rows((out or [_Pairs()], *updates))
-            out = []
-            for base, *edits in rows:
-                out += _updated(base, edits, optional) if isinstance(base, _Pairs) else [base]
-        key = None if home.is_class else home, name
-        if self._is_among(self._changed.get(key), since, until):
-            out = [_Mixed(value) if type(value) is tuple else value for value in out]
-        if self._is_among(self._shrunk.get(key), since, until):
-            out = [_maybe(value) if isinstance(value, (_Mixed, _Pairs)) else value for value in out]
-        if len(out) > 3 * _MAX_VALUES:
-            out = list(map(_maybe, self._kept(out)))
-        return out
-
-    def _is_among(self, lines, since, until) -> bool:
-        first = bisect.bisect_left(lines or (), since)
-        return first < len(lines or ()) and lines[first] <= until
-
-    def _member(self, owner, name: str, scope) -> list:
-        todo, visited, out, several = [owner], set(), [], False
-        while todo:
-            cls = todo.pop(0)
-            if cls in visited:
-                continue
-            visited.add(cls)
-            found = self._read(cls, name, scope, _START, _NEVER)
-            for value in found:
-                if isinstance(value, _Scope) and value.takes_self:
-                    self._put_self(value, owner)
-            out += found
-            if out and not several:
-                break
-            bases = [v for b in cls.node.bases for v in self._scopes_in(b, cls.outer)]
-            todo += [v for v in bases if v.is_class]
-            several = several or len(cls.node.bases) > 1
-        return list(map(_maybe, out)) if len(set(out)) > 1 else out
-
-    def _window(self, node, scope) -> tuple:
-        home, at = self._home(scope, node.id), _begin(node)
-        hidden = home.hidden.get(node.id, ())
-        last = bisect.bisect_right(hidden, (at, _NEVER))
-        near = reversed(hidden[max(0, last - _MAX_LOOK_BACK) : last])
-        since = next((begin for begin, stop in near if at <= stop), _START)
-        return home, since, self._reach(home, at) if home is scope.runner else _NEVER
-
-    def _filled_by(self, part, scope) -> set:
-        found: set = set()
-        for piece in ast.walk(part):
-            if isinstance(piece, ast.Name):
-                home, since, until = self._window(piece, scope)
-                held = home.held.get(piece.id, {}).items()
-                found |= {(home, source) for source, (at, _v) in held if since <= at <= until}
-            elif isinstance(piece, ast.Attribute):
-                found.add(piece)
+    def _items(self, value) -> "_Items | None":
+        found = _Items(value) if isinstance(value, tuple) else None
+        if isinstance(value, _OneOf):
+            parts = [part for part in map(self._items, value) if part]
+            values = dict.fromkeys(v for part in parts for v in part.values)
+            found = _Items(tuple(values), False, False) if parts else None
+        elif isinstance(value, _Obj) and value.kind == "list":
+            found = self.state[value]
+        elif isinstance(value, _Obj) and value.kind == "dict":
+            found = _Items(tuple(self._unopened(key) for key in self.state[value]))
+        self._step(len(found.values) // 64 if found else 0)
         return found
 
-    def _roots(
-        self,
-        part,
-        scope,
-        depth = 0,
-    ) -> set:
-        roots: set = set()
-        for found in self._filled_by(part, scope) if depth <= _MAX_DEPTH else ():
-            home, source = found if isinstance(found, tuple) else (None, None)
-            over = getattr(source, "iter", None)
-            if over is not None or source == "args" and len(home.rows) > 1:
-                roots.add(found)
-            value = over or getattr(source, "value", None)
-            if isinstance(value, ast.expr):
-                roots |= self._roots(value, home, depth + 1)
-        return roots
+    def _unopened(self, key):
+        return _UNKNOWN if key is _OTHERS else key
 
-    def _in_turn(self, node, scope) -> bool:
-        if not isinstance(node.slice, ast.Name):
-            return False
-        loops = self._filled_by(node.slice, scope)
-        for _home, loop in loops:
-            over = getattr(loop, "iter", None)
-            while isinstance(over, ast.Call) and _name_of(over.func) in _EVERY:
-                over = over.args[0] if len(over.args) == 1 else getattr(over.func, "value", None)
-            if over is None or _skips_items(loop) or ast.dump(over) != ast.dump(node.value):
-                return False
-        return bool(loops)
+    def _truth(self, value) -> "bool | None":
+        if value is _UNKNOWN or isinstance(value, _OneOf):
+            return None
+        items = self._items(value)
+        if items is None:
+            return True if isinstance(value, (_Obj, _Func)) else bool(value)
+        return bool(items.values) if items.whole else None
 
-    def _scopes_in(self, node, scope) -> "list[_Scope]":
-        return [v for v in self._values(node, scope) if isinstance(v, _Scope)]
+    def _picked(self, value, at, default):
+        if self.wide and isinstance(at, _OneOf):
+            # Later turns may look up what this one finds.
+            at = _UNKNOWN
+        if isinstance(value, _OneOf) or isinstance(at, _OneOf):
+            pairs = self._rows((_options(value), _options(at)))
+            return self._one_of(*(self._picked(v, i, default) for v, i in pairs))
+        if isinstance(value, _Obj) and value.kind == "dict":
+            held = self.state[value]
+            if at is _UNKNOWN:
+                return self._one_of(*held.values())
+            found = held.get(at, held.get(_OTHERS, _MISSING))
+            return self._one_of(*(default if v is _MISSING else v for v in _options(found)))
+        if isinstance(value, str) and isinstance(at, (int, slice)):
+            return value[at]
+        items = self._items(value)
+        if items is None:
+            return _UNKNOWN
+        if isinstance(at, slice):
+            part = items.values[at]
+            if not items.ordered and len(part) < len(items.values):
+                return self._list(items.values if part else (), False, False)
+            return self._list(part, *items[1:])
+        if not isinstance(at, int) or not items.ordered or not items.whole:
+            return self._one_of(*items.values)
+        return items.values[at] if -len(items.values) <= at < len(items.values) else _UNKNOWN
 
-    def _values(self, node, scope) -> list:
-        known = self._seen.get(id(node))
-        if known is None:
-            self._seen[id(node)] = []
-            known = self._evaluated(node, scope)
-            known = known if any(value is not None for value in known) else []
-            self._seen[id(node)] = known
-        return known
+    # A state of None means this point isn't reached.
 
-    def _evaluated(self, node, scope) -> list:
-        if isinstance(node, ast.Constant):
-            text = node.value
-            if isinstance(text, bool):
-                return [text]
-            known = isinstance(text, str) and not _gate._windows_folder_elsewhere(text)
-            return [text] if known else []
-        if isinstance(node, ast.Call):
-            return self._made_by_call(node, scope)
-        if isinstance(node, ast.Name):
-            home, since, until = self._window(node, scope)
-            at = _begin(node) if home is scope.runner else _START
-            return self._read(home, node.id, scope, since, until, at)
-        if isinstance(node, ast.Attribute):
-            owners = self._scopes_in(node.value, scope)
-            found = [v for o in owners if o.is_class for v in self._member(o, node.attr, scope)]
-            return list(map(_maybe, found)) if len(set(owners)) > 1 < len(set(found)) else found
-        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-            if not node.elts:
-                return [()]
-            rows = _rows(self._columns(node.elts, scope).values())
-            stars = [isinstance(e, ast.Starred) for e in node.elts]
-            out = []
-            for row in rows:
-                known = all(type(v) is tuple for s, v in zip(stars, row) if s)
-                kind = tuple if known and not isinstance(node, ast.Set) else _Mixed
-                items = (_items(v) if s else (v,) for s, v in zip(stars, row))
-                out.append(kind(itertools.chain.from_iterable(items)))
-            return out
-        if isinstance(node, ast.Dict):
-            if not node.keys:
-                return [_Pairs()]
-            parts = [*node.keys, *node.values]
-            columns = self._columns(parts, scope)
-            rows = _rows([columns[p] for p in parts])
-            return [_dictionary(node.keys, row) for row in rows]
-        if isinstance(node, ast.Subscript):
-            return _picked(self._values(node.value, scope), node.slice, self._in_turn(node, scope))
-        if isinstance(node, ast.IfExp):
-            branches = self._values(node.body, scope) + self._values(node.orelse, scope)
-            return list(map(_maybe, branches))
-        if isinstance(node, ast.BoolOp):
-            out = []
-            stop = isinstance(node.op, ast.Or)
-            for row in _rows(self._columns(node.values, scope).values()):
-                for i, value in enumerate(row):
-                    if value is None or _is_maybe(value):
-                        out.extend(map(_maybe, row[i:]))
-                        break
-                    if bool(value) == stop or i == len(row) - 1:
-                        out.append(value)
-                        break
-            return out
-        if isinstance(node, (ast.NamedExpr, ast.Await, ast.Starred)):
-            return self._values(node.value, scope)
-        if isinstance(node, ast.Lambda):
-            return [self._scopes[node]]
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
-            inner, loops = self._scopes[node], node.generators
-            mixed = isinstance(node, ast.SetComp) or len(loops) > 1 or loops[0].ifs
-            over = self._values(loops[0].iter, inner)
-            mixed = mixed or len(over) > 1 or any(isinstance(v, _Mixed) for v in over)
-            return [(_Mixed if mixed else tuple)(self._values(node.elt, inner))]
-        return self._texts(node, scope) if isinstance(node, (ast.BinOp, ast.JoinedStr)) else []
+    def _step(self, cost = 1) -> None:
+        self.steps += cost
+        if self.steps > _MAX_STEPS:
+            raise _Spent
 
-    def _made_by_call(self, node, scope) -> list:
-        func, name = node.func, _name_of(node.func)
-        called = self._values(func, scope)
-        own = [v for v in called if isinstance(v, _Scope)]
-        if own:
-            back = [[v] if v.is_class else self._given_back(v, node, scope) for v in own]
-            found = list(itertools.chain.from_iterable(back))
-            return list(map(_maybe, found)) if len(set(called)) > 1 else found
-        given = [self._values(argument, scope) for argument in node.args]
-        first = given[0] if given else []
-        if name in ("str", "fspath"):
-            return [v if isinstance(v, str) else None for v in first]
-        if name in _SAME_ITEMS:
-            lists = [_items(v) if isinstance(v, tuple) else None for v in first]
-            whole = len(lists) == 1 and all(map(_is_text, lists))
-            if name == "sorted" and not node.keywords and whole:
-                return [tuple(sorted(v)) for v in lists]
-            if name in _MIXES:
-                return [v and _Mixed(v) for v in lists]
-            return [type(v)(v[::-1]) if v and name == "reversed" else v for v in lists]
-        if name == "enumerate":
-            return [
-                (_Mixed if isinstance(v, _Mixed) else tuple)((None, item) for item in _items(v))
-                for v in first
-            ]
-        if name == "zip":
-            return [_zipped(row) for row in _rows(given)]
-        if isinstance(func, ast.Attribute) and name in _TAKES_ITEMS:
-            held = self._values(func.value, scope)
-            if name not in ("items", "values"):
-                if not node.args or not any(isinstance(v, _Pairs) for v in held):
-                    return [] if name == "get" else list(map(_maybe, _all_held(held)))
-                mappings = [v if isinstance(v, _Pairs) else None for v in held]
-                found = _picked(mappings, node.args[0], missing = _OMITTED)
-                defaults = given[1] if len(given) > 1 else []
-                return [
-                    default if value is _OMITTED else value
-                    for value, default in _rows((found, defaults))
-                ]
-            return [
-                tuple(v if name == "items" else (item for _k, item in v))
-                if isinstance(v, _Pairs)
-                else None
-                for v in held
-            ]
-        return self._texts(node, scope) if name in self._folds else []
+    def _block(self, body) -> None:
+        for node in body:
+            if self.state is None:
+                return
+            self._step()
+            if self.trying:
+                self._step(len(self.state) // 32)
+                self.raised.append(dict(self.state))
+            try:
+                act = getattr(self, "_do_" + type(node).__name__, None)
+                if act is None:
+                    self._children(node)
+                else:
+                    act(node)
+            except _Spent:
+                raise
+            except Exception:  # noqa: BLE001 - one line it can't follow doesn't cost the others
+                self.partial = True
 
-    def _given_back(self, callee, node, scope) -> list:
-        values = self._read(callee, "return", scope, _START, _NEVER)
-        if len(callee.rows) < 2 and len(values) < 2:
-            return values
-        sent = [callee.indices.get(key) for key in callee.calls.get(node, ())] or [None]
-        sources = callee.held.get("return", ())
-        if len(sources) == 1 and len(values) == len(callee.rows) and None not in sent:
-            expr = next(iter(sources)).value
-            if self._per_argument(expr, callee):
-                return [values[i] for i in sent]
-        return list(map(_maybe, values))
+    def _children(self, node) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.expr):
+                self._value(child)
 
-    def _per_argument(
-        self,
-        expr,
-        scope,
-        depth = 0,
-    ) -> bool:
-        if depth > _MAX_DEPTH:
-            return False
-        if isinstance(expr, ast.Name):
-            sources = self._filled_by(expr, scope)
-            if len(sources) != 1:
-                return False
-            home, source = next(iter(sources))
-            if home is not scope:
-                return False
-            return source == "args" or (
-                isinstance(source, ast.Assign)
-                and self._per_argument(source.value, scope, depth + 1)
-            )
-        if isinstance(expr, ast.Constant):
-            return True
-        if expr in self._folded_from:
-            return all(self._per_argument(p, scope, depth + 1) for p in self._folded_from[expr])
-        if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant):
-            return self._per_argument(expr.value, scope, depth + 1)
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
-            if (
-                expr.func.attr in ("get", "pop")
-                and expr.args
-                and isinstance(expr.args[0], ast.Constant)
-            ):
-                return all(
-                    self._per_argument(p, scope, depth + 1)
-                    for p in (expr.func.value, *expr.args[1:])
-                )
-        return False
+    def _do_FunctionDef(self, node) -> None:
+        for decorator in node.decorator_list:
+            self._value(decorator)
+        self._bind(ast.Name(node.name), self._function(node))
 
-    def _columns(self, parts, scope):
-        return self._combine_loops({part: self._values(part, scope) for part in parts}, scope)
+    _do_AsyncFunctionDef = _do_FunctionDef
 
-    def _combine_loops(self, pieces, scope):
-        if sum(len(values) > 1 for values in pieces.values()) < 2:
-            return pieces
-        groups = {}
-        for part, values in pieces.items():
-            sources = self._filled_by(part, scope) if len(values) > 1 else ()
-            source = next(iter(sources)) if len(sources) == 1 else None
-            loop = source[1] if isinstance(source, tuple) else None
-            key = (
-                source
-                if loop == "args" or isinstance(loop, (ast.For, ast.AsyncFor, ast.comprehension))
-                else None
-            )
-            groups.setdefault(key, {})[part] = values
-        if len(groups) - (None in groups) < 2:
-            return pieces
-        order = [part for group in groups.values() for part in group]
-        choices = itertools.product(
-            *(_rows(group.values()) or [(None,) * len(group)] for group in groups.values())
-        )
-        roots = [self._roots(next(iter(group)), scope) for key, group in groups.items() if key]
-        shared = len(set().union(*roots)) < sum(map(len, roots))
-        combined = {part: [] for part in pieces}
-        for row in itertools.islice(choices, max(1, _MAX_ITEMS // len(order))):
-            for part, value in zip(order, itertools.chain.from_iterable(row)):
-                combined[part].append(_maybe(value) if shared else value)
-        return combined
+    def _function(self, node) -> _Func:
+        spec, inside = node.args, self.frame.kind == "class"
+        names = [p.arg for p in (*spec.posonlyargs, *spec.args)]
+        pairs = [*zip(reversed(names), reversed(spec.defaults))]
+        pairs += zip([p.arg for p in spec.kwonlyargs], spec.kw_defaults)
+        defaults = tuple((name, self._value(value)) for name, value in pairs if value)
+        frame, owner = (self.frame.outer, self.frame) if inside else (self.frame, None)
+        func = _Func(node, frame, owner, defaults)
+        if not isinstance(node, ast.Lambda):
+            self.made[node] = func
+        return func
 
-    def _texts(self, node, scope) -> list:
-        pieces, stack = {}, list(ast.iter_child_nodes(node))
+    def _do_ClassDef(self, node) -> None:
+        bases = [v for v in map(self._value, node.bases) if isinstance(v, _Obj)]
+        made = self._new("class", {}, outer = self.frame, bases = bases)
+        made.asked = len(bases) < len({*map(_name_of, node.bases)} - _QUIET_BASES)
+        made.fields = [_name_of(s.target) for s in node.body if isinstance(s, ast.AnnAssign)]
+        self.frame = made
+        try:
+            self._block(node.body)
+        finally:
+            self.frame = made.outer
+        self._bind(ast.Name(node.name), made)
+
+    def _names(self, node) -> set:
+        if node not in self.named:
+            parts = (part.id for part in ast.walk(node) if isinstance(part, ast.Name))
+            self.named[node] = set(parts)
+        return self.named[node]
+
+    def _do_Assign(self, node) -> None:
+        value, used = self._value(node.value), self._names(node.value)
+        if used & self.now.given:
+            self.now.given.update(*map(self._names, node.targets))
+        if value is _UNKNOWN and not self.now.handed:
+            # `path = clean(path)` may well leave it as it was.
+            same = [t for t in node.targets if isinstance(t, ast.Name) and t.id in used]
+            value = self._one_of(value, *map(self._value, same))
+        for target in node.targets:
+            self._bind(target, value)
+
+    def _do_AnnAssign(self, node) -> None:
+        if node.value is not None:
+            self._do_Assign(ast.Assign([node.target], node.value))
+
+    def _do_Assert(self, node) -> None:
+        self._value(node.test)
+        if node.msg is not None:
+            self._guarded_value(node.msg)
+
+    def _do_AugAssign(self, node) -> None:
+        held = _options(self._value(node.target))
+        shared = all(isinstance(v, _Obj) and v.kind in ("list", "dict") for v in held)
+        if shared and isinstance(node.op, (ast.Add, ast.BitOr)):
+            # Other names for the same list or dict see the change too.
+            more = [self._value(node.value)]
+            self._on_each(held, lambda each: self._method(each, "update", more, {}))
+        else:
+            self._do_Assign(ast.Assign([node.target], ast.BinOp(node.target, node.op, node.value)))
+
+    def _do_Delete(self, node) -> None:
+        for target in node.targets:
+            if isinstance(target, ast.Subscript):
+                holders, at = self._holders(target.value), self._value(target.slice)
+                self._on_each(holders, lambda held: self._method(held, "pop", [at], {}))
+
+    def _do_Global(self, node) -> None:
+        for name in node.names:
+            home, everywhere = self.frame, isinstance(node, ast.Global)
+            while home.outer and (everywhere or home is self.frame or name not in self.state[home]):
+                home = home.outer
+            self.frame.shared[name] = home
+
+    _do_Nonlocal = _do_Global
+
+    def _holders(self, node) -> list:
+        return [v for v in _options(self._value(node)) if isinstance(v, _Obj)]
+
+    def _bind(self, target, value) -> None:
+        if isinstance(target, ast.Name):
+            self._merge(self.frame.shared.get(target.id, self.frame), {target.id: value})
+        elif isinstance(target, ast.Starred):
+            self._bind(target.value, value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            rows = [self._spread(target.elts, self._items(v)) for v in _options(value)]
+            for part, column in zip(target.elts, zip(*rows)):
+                self._bind(part, self._one_of(*column))
+        elif isinstance(target, ast.Attribute):
+            holders = [o for o in self._holders(target.value) if o.kind in ("class", "object")]
+            self._on_each(holders, lambda held: self._merge(held, {target.attr: value}))
+        elif isinstance(target, ast.Subscript):
+            holders, at = self._holders(target.value), self._value(target.slice)
+            self._on_each(holders, lambda held: self._method(held, "__setitem__", [at, value], {}))
+
+    def _spread(self, targets, items) -> list:
+        if items is None:
+            return [_UNKNOWN] * len(targets)
+        values, exact = items.values, items.ordered and items.whole
+        star = next((i for i, t in enumerate(targets) if isinstance(t, ast.Starred)), None)
+        if not exact:
+            rest = self._list(values, False, False)
+            return [rest if i == star else self._one_of(*values) for i in range(len(targets))]
+        if star is not None:
+            end = max(star, len(values) - len(targets) + star + 1)
+            values = (*values[:star], self._list(values[star:end], True, True), *values[end:])
+        return [*values, *[_UNKNOWN] * len(targets)][: len(targets)]
+
+    def _do_Return(self, node) -> None:
+        self.now.returns.append(self._value(node.value) if node.value else None)
+        self.now.leaving = self.now.leaving or self.now.guarded and self.now.loop is not None
+        self._leave(self.now.ends)
+
+    def _do_Raise(self, node) -> None:
+        self._children(node)
+        self.raised.append(self.state)
+        self.state = None
+
+    def _do_Break(self, node) -> None:
+        self._leave(self.now.loop[isinstance(node, ast.Continue)])
+
+    _do_Continue = _do_Break
+
+    def _leave(self, ends) -> None:
+        self.now.skipping = self.now.skipping or self.now.guarded and self.now.loop is not None
+        ends.append(self.state)
+        self.state = None
+
+    def _do_If(self, node) -> None:
+        self._value(node.test)
+        self._branches(self.state, [node.body, node.orelse], [])
+
+    def _do_Match(self, node) -> None:
+        self._value(node.subject)
+        self._branches(self.state, [*(case.body for case in node.cases), []], [])
+
+    def _branches(self, before, bodies, ends) -> None:
+        guarded = self.now.guarded
+        self.now.guarded = True
+        for body in bodies:
+            self.state = dict(before)
+            self._block(body)
+            ends.append(self.state)
+        # What follows a `continue` that may be taken is as uncertain as the branch itself.
+        self.now.guarded = guarded or self.now.skipping
+        self.state = self._joined(ends)
+        if self.state is not None and not self.now.handed:
+            names = self.state[self.frame]
+            new = {k: _Named(v) for k, v in names.items() if type(v) is _OneOf}
+            new = {k: v for k, v in new.items() if v != before[self.frame].get(k)}
+            self.state[self.frame] = {**names, **new}
+
+    def _do_Try(self, node) -> None:
+        exits = [(left, len(left)) for left in (self.now.ends, *(self.now.loop or ()))]
+        outer = self.trying, self.raised
+        self.trying, self.raised = True, []
+        self._block(node.body)
+        starts = self.raised
+        self.trying, self.raised = outer
+        if self.state is not None:
+            starts.append(dict(self.state))
+            self._block(node.orelse)
+        start = self._joined(starts)
+        self.raised += [start] if self.trying else []
+        self._branches(start, [handler.body for handler in node.handlers], [self.state])
+        if node.finalbody:
+            after = self.state
+            for left, count in exits:
+                if len(left) > count:
+                    self.state = dict(self._joined(left[count:]))
+                    self._block(node.finalbody)
+                    left[count:] = [self.state]
+            self.state = dict(start)
+            self._block(node.finalbody)
+            self.raised += [self.state] if self.trying else []
+            self.state = after
+            self._block(node.finalbody)
+
+    _do_TryStar = _do_Try
+
+    def _do_With(self, node) -> None:
+        leave: list = []
+        for item in node.items:
+            value = self._value(item.context_expr)
+            enter = self._attribute(value, "__enter__")
+            if isinstance(self._attribute(value, "__exit__"), _Func):
+                held = ast.Name(f"with {len(leave)} {id(node)}")
+                self._bind(held, value)
+                nothing = [ast.Constant(None)] * 3
+                leave.append(ast.Expr(ast.Call(ast.Attribute(held, "__exit__"), nothing, [])))
+            value = self._call(enter, [], {}, False) if isinstance(enter, _Func) else value
+            if item.optional_vars is not None:
+                self._bind(item.optional_vars, value)
+        names = [_name_of(getattr(item.context_expr, "func", None)) for item in node.items]
+        quiet = "suppress" in names or "raises" in names
+        if quiet or leave:
+            handlers = [ast.ExceptHandler(None, None, [])] if quiet else []
+            self._do_Try(ast.Try(node.body, handlers, [], leave[::-1]))
+        else:
+            self._block(node.body)
+
+    _do_AsyncWith = _do_With
+
+    def _do_For(self, node) -> None:
+        value = self._value(node.iter)
+        self.now.given |= self._names(node.target)
+        items, changed = self._items(value), {}
+
+        def look():
+            now = self._items(value)
+            if now != items:
+                changed.update(dict.fromkeys((*items.values, *now.values)))
+
+        def turn(item):
+            look()
+            self._bind(node.target, item)
+            self._block(node.body)
+
+        left, seen, wide = self._repeat(items, turn, None), 0, self.wide
+        for again in range(3):
+            if self.state is not None:
+                look()
+            if len(changed) == seen:
+                break
+            seen, self.wide = len(changed), wide or again > 0
+            found = (self._one_of(*changed),) if again else (*changed,)
+            left += self._repeat(_Items(found, False, False), turn, None)
+        self.wide = wide
+        self._finish(node, left)
+
+    _do_AsyncFor = _do_For
+
+    def _do_While(self, node) -> None:
+        def test():
+            return self._truth(self._value(node.test))
+
+        self._finish(node, self._repeat(None, lambda _item: self._block(node.body), test))
+
+    def _finish(self, node, left) -> None:
+        if self.state is not None:
+            self._block(node.orelse)
+        self.state = self._joined([self.state, *left])
+
+    def _repeat(self, items, turn, test) -> list:
+        """Runs the turns and returns the states a `break` left with."""
+        outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
+        self.now.loop, self.now.skipping, ends = ([], []), False, []
+        begin, last, stopped = dict(self.state), None, False
+        room = max(2, min(_MAX_ROWS, self.room))
+        # What one turn leaves for the next shows by the third.
+        rounds = [_UNKNOWN] * (room if test else 3)
+        if items is not None:
+            # A library call may have filled a list that looks empty here.
+            rounds = [*items.values] or [_UNKNOWN]
+            if len(rounds) > room:
+                first = self._kept(rounds)[: room - 1]
+                taken = set(map(id, first))
+                rounds = [*first, self._one_of(*(v for v in rounds if id(v) not in taken))]
+                items = items._replace(ordered = False)
+            if not items.ordered:
+                rounds.append(rounds[0])
+            self.now.guarded = self.now.guarded or not items.whole
+        if test is None and not (items and items.whole and items.values):
+            ends.append(dict(self.state))
+        self.room //= max(1, len(rounds) if items else 3)
+        for index, item in enumerate(rounds):
+            if test is not None:
+                truth = test()
+                if truth is not True:
+                    ends.append(dict(self.state))
+                if (
+                    truth is False
+                    and index
+                    or index > 2
+                    and (truth is None or index > 2 * len(self.state))
+                ):
+                    stopped = truth is False
+                    break
+                last = dict(self.state)
+            turn(item)
+            self.state = self._joined([self.state, *self.now.loop[1]])
+            self.now.loop[1].clear()
+            if self.state is None and (items is None or items.ordered and items.whole):
+                break
+            self.state = dict(begin) if self.state is None else self.state
+            if items and not items.ordered:
+                # Any turn may be the last. Lists only grow, so the final one holds them all.
+                ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
+        if test is not None and not stopped and self.state not in (None, last):
+            wide, self.wide = self.wide, True
+            for _again in range(2):
+                self._widen(begin)
+                test()
+                turn(_UNKNOWN)
+                self.state = self._joined([begin, self.state, *self.now.loop[1]])
+            self.wide = wide
+        self.state, left = self._joined([self.state, *ends]), self.now.loop[0]
+        self.now.loop, self.now.guarded, self.now.skipping, self.room = outer
+        self.now.skipping = self.now.skipping or self.now.leaving
+        self.now.guarded = self.now.guarded or self.now.skipping
+        return left
+
+    def _widen(self, begin) -> None:
+        """For any later turn: a list that changed may give any value it ever held."""
+        now, self.state = self.state, self._joined([begin, self.state])
+        for place, held in [*self.state.items()]:
+            if place.kind == "list" or held == now[place]:
+                continue
+            self.state[place] = held = dict(held)
+            for name, value in held.items():
+                if value != now[place].get(name):
+                    held[name] = self._mixed(value)
+
+    def _mixed(self, value):
+        items = isinstance(value, _OneOf) and self._items(value)
+        return self._list(items.values, False, False) if items else value
+
+    def _value(self, node):
+        self._step()
+        act = getattr(self, "_on_" + type(node).__name__, None)
+        if act is None:
+            self._children(node)
+        self.got[id(node)] = found = act(node) if act else _UNKNOWN
+        return found
+
+    def _guarded_value(self, node):
+        guarded, self.now.guarded = self.now.guarded, True
+        try:
+            return self._perhaps(lambda: self._value(node))
+        finally:
+            self.now.guarded = guarded
+
+    def _on_Constant(self, node):
+        text = node.value
+        text = text.decode("latin-1") if isinstance(text, bytes) else text
+        elsewhere = isinstance(text, str) and _gate._windows_folder_elsewhere(text)
+        return _UNKNOWN if elsewhere else text
+
+    def _on_Name(self, node):
+        home = self.frame.shared.get(node.id, self.frame)
+        while home is not None:
+            if node.id in self.state[home]:
+                return self.state[home][node.id]
+            home = home.outer
+        return _UNKNOWN
+
+    def _on_Attribute(self, node):
+        return self._attribute(self._value(node.value), node.attr)
+
+    def _attribute(self, owner, name):
+        if isinstance(owner, _OneOf):
+            return self._either([functools.partial(self._attribute, o, name) for o in owner])
+        if not isinstance(owner, _Obj) or owner.kind not in ("class", "object"):
+            return _UNKNOWN
+        cls, found = owner.cls or owner, []
+        for place in (owner, *_mro(cls)):
+            options = _options(self.state[place].get(name, _MISSING))
+            found += [self._bound(v, owner, cls) for v in options if v is not _MISSING]
+            if _MISSING not in options:
+                break
+        return self._one_of(*found)
+
+    def _bound(self, value, owner, cls):
+        if not isinstance(value, _Func) or value.owner is None or value.marked("staticmethod"):
+            return value
+        if value.marked("classmethod"):
+            return dataclasses.replace(value, bound = cls)
+        if owner is cls:
+            return value
+        value = dataclasses.replace(value, bound = owner)
+        is_property = value.marked("property") or value.marked("cached_property")
+        return self._call(value, [], {}, False) if is_property else value
+
+    def _on_Lambda(self, node):
+        return self._function(node)
+
+    def _on_Await(self, node):
+        return self._value(node.value)
+
+    _on_Starred = _on_Await
+
+    def _on_NamedExpr(self, node):
+        value = self._value(node.value)
+        self._bind(node.target, value)
+        return value
+
+    def _on_Yield(self, node):
+        self.now.yields.append(self._value(node.value) if node.value else _UNKNOWN)
+        self.now.ends.append(dict(self.state))
+        return _UNKNOWN
+
+    def _on_YieldFrom(self, node):
+        items = self._items(self._value(node.value))
+        self.now.yields += items.values if items else [_UNKNOWN]
+        return _UNKNOWN
+
+    def _on_IfExp(self, node):
+        self._value(node.test)
+        return self._one_of(self._guarded_value(node.body), self._guarded_value(node.orelse))
+
+    def _on_BoolOp(self, node):
+        found, stop = [], isinstance(node.op, ast.Or)
+        for index, part in enumerate(node.values):
+            value = self._guarded_value(part) if index else self._value(part)
+            truth = self._truth(value)
+            if truth is None or truth is stop or part is node.values[-1]:
+                found.append(value)
+            if truth is stop:
+                break
+        return self._one_of(*found)
+
+    def _on_UnaryOp(self, node):
+        value = self._value(node.operand)
+        known = isinstance(node.op, ast.USub) and isinstance(value, int)
+        return -value if known else _UNKNOWN
+
+    def _on_Slice(self, node):
+        ends = [None if e is None else self._value(e) for e in (node.lower, node.upper, node.step)]
+        known = all(end is None or isinstance(end, int) for end in ends)
+        return slice(*ends) if known else _UNKNOWN
+
+    def _on_Subscript(self, node):
+        value, at = self._value(node.value), self._value(node.slice)
+        found = self._picked(value, at, _UNKNOWN)
+        named = at is _UNKNOWN and isinstance(found, _OneOf) and not self.now.handed
+        return _Named(found) if named else found
+
+    def _on_Tuple(self, node):
+        found: list = []
+        ordered = whole = True
+        for part in node.elts:
+            value = self._value(part)
+            if isinstance(part, ast.Starred):
+                items = self._items(value) or _Items((), False, False)
+                ordered, whole = ordered and items.ordered, whole and items.whole
+                found += items.values
+            else:
+                found.append(value)
+        if isinstance(node, ast.Tuple) and ordered and whole:
+            return self._tuple(found)
+        return self._list(found, ordered and not isinstance(node, ast.Set), whole)
+
+    _on_List = _on_Set = _on_Tuple
+
+    def _on_Dict(self, node):
+        made = self._new("dict", {})
+        for key, value in zip(node.keys, node.values):
+            name, value = key and self._value(key), self._value(value)
+            if key is None:
+                self._update(made, value)
+            else:
+                self._method(made, "__setitem__", [name, value], {})
+        return made
+
+    def _update(self, held, value) -> None:
+        dicts = [v if isinstance(v, _Obj) and v.kind == "dict" else None for v in _options(value)]
+        new = [self.state[v] if v else {_OTHERS: _UNKNOWN} for v in dicts]
+        self._either([functools.partial(self._merge, held, more) for more in new])
+
+    def _on_ListComp(self, node):
+        found: list = []
+        frame, flags = self.frame, [True, not isinstance(node, ast.SetComp)]
+        self.frame = self._new("frame", {}, outer = frame)
+
+        def level(rest):
+            if not rest:
+                if isinstance(node, ast.DictComp):
+                    found.append((self._value(node.key), self._value(node.value)))
+                else:
+                    found.append(self._value(node.elt))
+                return
+            loop, *rest = rest
+
+            def turn(item):
+                self._bind(loop.target, item)
+                for test in loop.ifs:
+                    self._value(test)
+                self.now.guarded = self.now.guarded or bool(loop.ifs)
+                self._perhaps(lambda: level(rest)) if loop.ifs else level(rest)
+
+            items = self._items(self._value(loop.iter))
+            self.now.given |= self._names(loop.target)
+            flags[0] = flags[0] and bool(items and items.whole and not loop.ifs)
+            flags[1] = flags[1] and bool(items and items.ordered)
+            self._repeat(items, turn, None)
+
+        try:
+            level(node.generators)
+        finally:
+            self.frame = frame
+        if not isinstance(node, ast.DictComp):
+            whole, ordered = flags
+            return self._list(found if whole else dict.fromkeys(found), whole and ordered, whole)
+        made = self._new("dict", {})
+        for key, value in found:
+            self._method(made, "__setitem__", [key, value], {})
+        return made
+
+    _on_SetComp = _on_DictComp = _on_ListComp
+
+    def _on_GeneratorExp(self, node):
+        return self._perhaps(lambda: self._on_ListComp(node))
+
+    def _on_BinOp(self, node):
+        left, right = self._value(node.left), self._value(node.right)
+        a, b = self._items(left), self._items(right)
+        kinds = {getattr(value, "kind", "") for value in (left, right)}
+        if isinstance(node.op, _LIST_OPS) and (a or b) and "dict" not in kinds:
+            a, b = a or _Items((), False, False), b or _Items((), False, False)
+            exact = isinstance(node.op, ast.Add)
+            joined = exact and a.ordered and b.ordered, exact and a.whole and b.whole
+            return self._list(a.values + b.values, *joined)
+        return self._text(node)
+
+    def _on_JoinedStr(self, node):
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue):
+                self._value(part.value)
+        return self._text(node)
+
+    def _text(self, node):
+        pieces, stack = {}, [*ast.iter_child_nodes(node)]
         while stack:
             part = stack.pop()
-            joined = isinstance(part, (ast.BinOp, ast.JoinedStr, ast.Constant))
-            values = [] if joined or not isinstance(part, ast.expr) else self._values(part, scope)
-            texts = [v if isinstance(v, str) else None for v in values]
-            if any(text is not None for text in texts):
-                pieces[part] = texts
+            options = _options(_not_none(self.got.get(id(part), _UNKNOWN)))
+            if any(isinstance(v, str) for v in options):
+                pieces[id(part)] = options
             else:
                 stack.extend(ast.iter_child_nodes(part))
-        self._folded_from[node] = tuple(pieces)
-        path_object = (
-            isinstance(node, ast.Call)
-            and _name_of(node.func) in self._path_objects
-            or isinstance(node, ast.BinOp)
-            and isinstance(node.op, ast.Div)
-        )
-        out: list = []
-        for row in _rows(self._combine_loops(pieces, scope).values()) or [()]:
-            known = {id(part): text for part, text in zip(pieces, row) if text is not None}
-            try:
-                text = _gate._folded_path(node, None, self._ctors, self._joins, known)
-            except Exception:  # noqa: BLE001
-                text = None
+        found = []
+        for row in self._rows(pieces.values()):
+            self._step()
+            known = {part: text for part, text in zip(pieces, row) if isinstance(text, str)}
+            self._step(sum(map(len, known.values())) // 4096)
+            text = _gate._folded_path(node, None, self.ctors, self.joins, known)
             whole = text and "\x00" not in text and "\x02" not in text
-            if whole and path_object:
-                text = _PathText(text)
-            text = _maybe(text) if any(map(_is_maybe, row)) else text
-            out.append(text if whole and len(text) <= _MAX_TEXT_CHARS else None)
-        return out
+            whole = whole and len(text) <= _MAX_TEXT_CHARS
+            found.append(text if whole else _UNKNOWN)
+        text = self._one_of(*found)
+        named = isinstance(text, _OneOf) and all(type(v) is not _OneOf for v in pieces.values())
+        return _Named(text) if named else text
 
-    def _pass_on(self, node, scope, at) -> None:
-        args: "list[list]" = []
-        named: "dict[str | None, list]" = {}
-        parts = [*node.args, *(kw.value for kw in node.keywords)]
-        columns = self._columns(parts, scope)
-        for argument in node.args:
-            if isinstance(argument, ast.Starred):
-                args.extend(_positionals(columns[argument]))
-            else:
-                args.append(columns[argument])
-        for keyword in node.keywords:
-            values = columns[keyword.value]
-            if keyword.arg is not None:
-                named[keyword.arg] = values
-            else:
-                for key, column in _keywords(values).items():
-                    if key in named:
-                        column = [a if b is _OMITTED else b for a, b in _rows((named[key], column))]
-                    named[key] = column
-        called = self._values(node.func, scope)
-        own = any(isinstance(v, _Scope) for v in called)
-        adds = isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add")
-        if adds and args and not own:
-            self._bind(node.func.value, [_Mixed((v,)) for v in args[0]], node, scope, at)
-        if isinstance(node.func, ast.Attribute) and node.func.attr == "update" and not own:
-            base = [v for values in args for v in values if isinstance(v, _Pairs)] or [_Pairs()]
-            changes = [
-                _Update((*pairs, *zip(named, row)))
-                for pairs, *row in _rows((base, *named.values()))
-            ]
-            self._bind(node.func.value, changes, node, scope, at)
-        if own:
-            self._hand_any(called, args, named, node, scope)
-            return
-        for name, values in named.items():
-            positional = _positionals(named.get("args", [()])) if name == "target" else []
-            options = _keywords(named.get("kwargs", [_Pairs()])) if name == "target" else {}
-            self._hand_any(values, positional, options, node, scope)
-        for index, values in enumerate(args):
-            if not any(isinstance(v, _Scope) for v in values):
-                continue
-            rest = args[index + 1 :]
-            if _name_of(node.func) in _MAPS:
-                if _name_of(node.func) != "map":
-                    rest = rest[:1]
-                mapped = itertools.chain.from_iterable(map(_zipped, _rows(rest)))
-                rest = list(zip(*mapped))
-                if not rest:
-                    continue
-            self._hand_any(values, rest, named, node, scope)
+    def _on_Call(self, node):
+        func = node.func
+        receiver = self._value(func.value) if isinstance(func, ast.Attribute) else _UNKNOWN
+        callee = self._attribute(receiver, func.attr) if receiver is not _UNKNOWN else _UNKNOWN
+        callee = callee if isinstance(func, ast.Attribute) else self._value(func)
+        given = [self._value(part) for part in (*node.args, *(k.value for k in node.keywords))]
+        own = [c for c in _options(callee) if self._is_callable(c)]
+        ways, maybe, links = self._signatures(node, given), self.maybe, self.links
+        if not own and getattr(receiver, "kind", "") not in ("list", "dict"):
+            self._record(node, [receiver if isinstance(receiver, (str, _OneOf)) else None, *given])
+        elif own and self.now.guarded:
+            self.sent[node].add(tuple(tuple(self._plain(v, 3)[0]) for v in given))
+            self.links = links | {node}
+        self.maybe = maybe or len(_options(callee)) > 1 or len(ways) > 1
+        try:
+            if own:
+                return self._either(
+                    [functools.partial(self._invoke, c, *w) for w in ways for c in own]
+                )
+            return self._either(
+                [functools.partial(self._outside, node, receiver, *w) for w in ways]
+            )
+        finally:
+            self.maybe, self.links = maybe, links
 
-    def _hand_any(self, values, args, named, node, scope) -> None:
-        callees = dict.fromkeys(v for v in values if isinstance(v, _Scope))
-        if callees and len(set(values)) > 1:
-            self._unclear.add(node)
-        for callee in callees:
-            self._hand(callee, args, named, node, scope)
+    def _is_callable(self, value) -> bool:
+        return isinstance(value, _Func) or isinstance(value, _Obj) and value.kind == "class"
 
-    # With a single candidate a branch only decides whether it is used, as for a path written out.
-    def _is_unclear(self, node, rows) -> bool:
-        return node in self._unclear or node in self._conditional and len(set(rows)) > 1
+    def _signatures(self, node, given) -> list:
+        spread = [isinstance(a, ast.Starred) for a in node.args] + [
+            not k.arg for k in node.keywords
+        ]
+        ways, size = [], len(node.args)
+        for row in self._rows([_options(v) if s else (v,) for s, v in zip(spread, given)]):
+            args, named, opaque = [], {}, False
+            for value, star in zip(row[:size], spread):
+                items = self._items(value) if star else _Items((value,))
+                exact = items is not None and items.ordered and items.whole
+                opaque = opaque or not exact
+                args += items.values if exact else [value] if items is None else []
+            for value, keyword in zip(row[size:], node.keywords):
+                known = isinstance(value, _Obj) and value.kind == "dict"
+                held = self.state[value] if known else {_OTHERS: _UNKNOWN}
+                held = {keyword.arg: value} if keyword.arg else held
+                opaque = opaque or _OTHERS in held
+                named.update((k, v) for k, v in held.items() if isinstance(k, str))
+            ways.append((args, named, opaque))
+        return ways
 
-    def _hand(self, callee, args, named, node, scope) -> None:
-        if callee.is_class:
-            made = [v for v in self._member(callee, "__init__", scope) if isinstance(v, _Scope)]
-            for function in made:
-                self._hand(function, args, named, node, scope)
-            if not made:
-                body = [s for s in callee.node.body if isinstance(s, ast.AnnAssign)]
-                for name, values in (
-                    *zip((_name_of(s.target) for s in body), args),
-                    *named.items(),
-                ):
-                    if self._is_unclear(node, values):
-                        values = list(map(_maybe, values))
-                    self._put(callee, name, node, _START, values)
-            return
-        spec = callee.node.args
-        fields = _parameters(callee.node)[1 if callee.takes_self else 0 :]
-        explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
-        given = dict(zip(fields, args))
-        given.update((k, v) for k, v in named.items() if k in explicit)
-        if spec.vararg is not None:
-            tail = args[len(fields) :]
-            given[spec.vararg.arg] = [
-                tuple(v for v in row if v is not _OMITTED)
-                for row in _rows(tail) or [(None,) * len(tail)]
-            ]
-        names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
-        for name in names:
-            if name not in given and (None not in named or name not in explicit):
-                given[name] = callee.defaults.get(name, [])
-                continue
-            values = given.get(name, [_OMITTED])
-            if _OMITTED in values:
-                defaults = callee.defaults.get(name, ())
-                default = defaults[0] if len(defaults) == 1 else None
-                unknown = named.get(None, []) if name in explicit else []
-                given[name] = [
-                    v if v is not _OMITTED else default if opaque is _OMITTED else None
-                    for v, opaque in _rows((values, unknown or [_OMITTED]))
-                ]
-        if spec.kwarg is not None:
-            extra = {key: values for key, values in named.items() if key not in explicit}
-            options = _rows(extra.values()) or [(None,) * len(extra)]
-            given[spec.kwarg.arg] = [
-                _Pairs((k, v) for k, v in zip(extra, row) if v is not _OMITTED) for row in options
-            ]
-            names.append(spec.kwarg.arg)
-        sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
-        if self._is_unclear(node, sent):
-            sent = list(map(_maybe, sent))
-        keys = tuple(map(_identity, sent))
-        previous = callee.calls.get(node)
-        if previous == keys:
-            return
-        callee.calls[node] = keys
-        if previous is None:
-            unique = {_identity(row): row for row in callee.rows}
+    def _invoke(self, callee, args, named, opaque):
+        if isinstance(callee, _Func):
+            return self._call(callee, args, named, opaque)
+        made = self._new("object", {}, cls = callee)
+        self.objects.append(made)
+        start = self._attribute(made, "__init__")
+        if isinstance(start, _Func):
+            self._call(start, args, named, opaque)
         else:
-            live = set(itertools.chain.from_iterable(callee.calls.values()))
-            unique = {key: callee.rows[i] for key, i in callee.indices.items() if key in live}
-        unique.update(zip(keys, sent))
-        rows = callee.rows = self._kept(unique.values())
-        callee.indices = {_identity(row): index for index, row in enumerate(rows)}
-        if callee not in self._run:
-            self._run[callee] = self._waiting[callee] = None
-        for index, name in enumerate(names):
-            self._put(callee, name, "args", _START, [row[index] for row in rows])
+            fields = [name for cls in reversed(_mro(callee)) for name in cls.fields]
+            self.state[made] = {**dict(zip(fields, args)), **named}
+        return made
 
-    def calls(self) -> "tuple[list, list]":
-        for scope in self._run:
-            self._seen = {}
-            for _at, _act, node, inner in scope.steps:
-                if isinstance(node, ast.Call) and _name_of(node.func) not in _YES_OR_NO:
-                    with contextlib.suppress(Exception):
-                        self._write_out(node, inner)
-        return self._handed, self._unsure
+    def _call(self, func, args, named, opaque):
+        node, again = func.node, self.active.count(func.node)
+        if again > 3 or len(self.active) >= _MAX_CALLS:
+            self.partial = self.partial or again < 4
+            return _UNKNOWN
+        args = args if func.bound is None else [func.bound, *args]
+        held = self._parameters(func, args, named, opaque)
+        if not again:
+            self.begun[node] = dict(self.state), held
+        elif again > 1:
+            # Stand for every deeper call, the second for what the first one collected.
+            begin, first = self.begun[node]
+            self._widen(begin)
+            held = {k: self._mixed(self._one_of(first.get(k, v), v)) for k, v in held.items()}
+        self.ran.add(node)
+        self.active.append(node)
+        wide, self.wide = self.wide, self.wide or again > 1
+        frame, now = self.frame, self.now
+        self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
+        self.now.handed = any(self._holds_a_path(value, 3) for value in held.values())
+        self.now.given.update(held)
+        try:
+            if isinstance(node, ast.Lambda):
+                return self._value(node.body)
+            start = dict(self.state)
+            self._block(node.body)
+            if self.now.returns and self.state is not None:
+                self.now.returns.append(None)
+            self.state = self._joined([self.state, *self.now.ends]) or start
+            if self.now.yields:
+                self.state = self._joined([start, self.state])
+                return self._list(self.now.yields, len(self.now.yields) < 2, True)
+            return self._one_of(*self.now.returns)
+        finally:
+            self.active.pop()
+            self.frame, self.now, self.wide = frame, now, wide
 
-    def _mode_at(self, node, columns) -> int:
-        name = _name_of(node.func)
-        if isinstance(node.func, ast.Name):
-            name = self._aliases.get(name, name)
-        if name not in _gate._PY_MODE_CALLS:
-            return 0
-        for i, keyword in enumerate(node.keywords, len(node.args) + 1):
-            if keyword.arg == "mode":
-                return i
-            if keyword.arg is None and any(
-                isinstance(v, _Pairs) and any(k == "mode" for k, _ in v) for v in columns[i]
-            ):
-                return i
-        at = 1 if columns[0] else 2
-        return at if at <= len(node.args) else 0
+    def _holds_a_path(self, value, depth) -> bool:
+        if isinstance(value, str):
+            return _names_a_path(value)
+        if isinstance(value, _Obj) and value.kind == "dict":
+            parts = self.state[value].values()
+        else:
+            parts = value if isinstance(value, _OneOf) else (self._items(value) or [()])[0]
+        self._step(len(parts) // 16)
+        return depth > 0 and any(self._holds_a_path(part, depth - 1) for part in parts)
 
-    def _is_sure(self, columns, parts, at: int, scope) -> bool:
-        modes = [dict(v).get("mode", "r") if isinstance(v, _Pairs) else v for v in columns[at]]
-        writes = any(_gate._mode_arg_writes(_as_code(mode)) for mode in modes)
-        if not writes:
-            return True
-        if any(map(_is_maybe, modes)):
-            return False
-        if len(set(modes)) < 2:
-            return True
-        source = self._filled_by(parts[at], scope)
-        if isinstance(parts[at], ast.Call) and self._per_argument(parts[at], scope):
-            source = {(scope, "args")}
-        paths = [c for i, c in enumerate(columns) if i != at and len(set(c)) > 1]
-        beside = [self._filled_by(part, scope) for i, part in enumerate(parts) if i != at and part]
-        together = len(source) == 1 and all(source <= other for other in beside if other)
-        return together and all(len(c) == len(modes) for c in paths)
+    def _parameters(self, func, args, named, opaque) -> dict:
+        spec = func.node.args
+        names = [p.arg for p in (*spec.posonlyargs, *spec.args)]
+        by_name = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
+        missing = {} if opaque else dict(func.defaults)
+        held = {name: missing.get(name, _UNKNOWN) for name in (*names, *by_name)}
+        held.update(zip(names, args))
+        held.update((k, v) for k, v in named.items() if k in by_name)
+        if spec.vararg:
+            held[spec.vararg.arg] = _UNKNOWN if opaque else self._tuple(args[len(names) :])
+        if spec.kwarg:
+            rest = {k: v for k, v in named.items() if k not in by_name}
+            rest.update({_OTHERS: _UNKNOWN} if opaque else {})
+            held[spec.kwarg.arg] = self._new("dict", rest)
+        return held
 
-    def _write_out(self, node, scope) -> None:
-        func = node.func
-        if _literal_call(node) or self._scopes_in(func, scope):
+    def _outside(self, node, receiver, args, named, _opaque):
+        name, holders = _name_of(node.func), [v for v in _options(receiver) if isinstance(v, _Obj)]
+        if holders:
+            return self._on_each(holders, lambda held: self._method(held, name, args, named))
+        if name in _MAPS and args:
+            rows = self._zipped(args[1:2] if name == "filter" else args[1:])
+            found: list = []
+
+            def run(callee):
+                self._repeat(
+                    rows, lambda row: found.append(self._invoke(callee, [*row], {}, False)), None
+                )
+
+            for callee in filter(self._is_callable, _options(args[0])):
+                if rows and rows.values:
+                    self._perhaps(lambda: run(callee))
+            if rows and not found:
+                # `map(str, paths)`: a call from elsewhere may well leave them as they were.
+                found = [self._one_of(_UNKNOWN, *row) for row in rows.values]
+            return self._list(found, *rows[1:]) if name != "filter" and rows else _UNKNOWN
+        ways = [(value, args[index + 1 :], named) for index, value in enumerate(args)]
+        ways += [(value, [], {}) for key, value in named.items() if key != "target"]
+        if "target" in named:
+            items, options = self._items(named.get("args", ())), named.get("kwargs")
+            options = self.state[options] if isinstance(options, _Obj) else {}
+            options = {k: v for k, v in options.items() if isinstance(k, str)}
+            ways.append((named["target"], items.values if items else (), options))
+        for value, following, options in ways:
+            for callee in filter(self._is_callable, _options(value)):
+                self._perhaps(lambda: self._invoke(callee, following, options, False))
+        if name in self.folds:
+            return self._text(node)
+        if name in ("encode", "decode", "as_posix"):
+            return receiver
+        if name in _TEXT_CHANGES and (name != "replace" or len(args) == 2):
+            texts = [*_options(receiver), *args]
+            if all(isinstance(t, str) for t in texts):
+                longest = max(map(len, _options(receiver))) + 1
+                if longest * (len(texts[-1]) + 1) <= _MAX_TEXT_CHARS * 16:
+                    return self._one_of(*(getattr(t, name)(*args) for t in _options(receiver)))
+            return self._one_of(receiver, _UNKNOWN)
+        if name == "shuffle" and args and isinstance(args[0], _Obj):
+            return self._method(args[0], name, [], {})
+        return self._one_of(*(self._built(name, v, args, named) for v in _options([*args, ()][0])))
+
+    def _built(self, name, first, args, named):
+        if name in ("str", "fspath", "fsencode", "fsdecode"):
+            return first if isinstance(first, str) else _UNKNOWN
+        if name == "dict":
+            made = self._new("dict", {})
+            if args:
+                self._update(made, first)
+            self.state[made] = {**self.state[made], **named}
+            return made
+        if name == "defaultdict":
+            return self._new("dict", {_OTHERS: self._list((), False, False)})
+        if name == "range":
+            known = args and all(isinstance(end, int) for end in args)
+            numbers = range(*args) if known else ()
+            if len(numbers) > _MAX_ROWS * 8:
+                return self._list((*numbers[: _MAX_ROWS * 8], _UNKNOWN), False, False)
+            return tuple(numbers) if known else _UNKNOWN
+        if name == "zip":
+            rows = self._zipped(args)
+            return self._list(*rows) if rows else _UNKNOWN
+        items = self._items(first)
+        if items is None:
+            return _UNKNOWN
+        values, ordered, whole = items
+        if name == "len":
+            return len(values) if whole else _UNKNOWN
+        if name == "enumerate":
+            start = args[1] if len(args) > 1 else named.get("start", 0)
+            exact = ordered and whole and isinstance(start, int)
+            rows = [(start + i if exact else _UNKNOWN, value) for i, value in enumerate(values)]
+            return self._list(rows, ordered, whole)
+        if name not in _COPIES:
+            return _UNKNOWN
+        values = values[::-1] if name == "reversed" else values
+        mixed = name in ("sorted", "set", "frozenset") and len(values) > 1
+        return self._list(values, ordered and not mixed, whole)
+
+    def _zipped(self, lists) -> "_Items | None":
+        columns = [self._items(value) for value in lists]
+        known = [column for column in columns if column is not None]
+        if not known:
+            return None
+        size = min(len(column.values) for column in known)
+        whole = all(column.whole for column in known)
+        rows = [
+            self._tuple(
+                [
+                    self._picked(value, i, _UNKNOWN) if column else _UNKNOWN
+                    for value, column in zip(lists, columns)
+                ]
+            )
+            for i in range(size)
+        ]
+        return _Items(tuple(rows), True, whole)
+
+    def _method(self, held, name, args, named):
+        first, *rest = args or [_UNKNOWN]
+        if held.kind == "dict":
+            return self._dict_method(held, name, first, rest, named)
+        if held.kind != "list":
+            return _UNKNOWN
+        items = self.state[held]
+        values, exact = [*items.values], items.ordered and items.whole
+        name = {"add": "append", "popleft": "pop", "discard": "remove"}.get(name, name)
+        if name == "__setitem__" and isinstance(first, slice):
+            more = self._items(rest[0]) or _Items()
+            self.state[held] = self._filled((*values, *more.values), False, False)
+        elif name in ("extend", "update"):
+            more = self._items(first) or _Items((), False, False)
+            joined = items.ordered and more.ordered, items.whole and more.whole
+            self.state[held] = self._filled((*values, *more.values), *joined)
+        elif name in ("sort", "shuffle"):
+            self.state[held] = items._replace(ordered = len(values) < 2)
+        elif name == "copy":
+            return self._list(*items)
+        elif name == "append" or name in _CHANGES and exact and _UNKNOWN not in args:
+            try:
+                found = getattr(values, name)(*args)
+            except (IndexError, TypeError, ValueError):
+                return _UNKNOWN
+            self.state[held] = self._filled(values, *items[1:])
+            return _UNKNOWN if found is None else found
+        elif name in _CHANGES:
+            values += args[1:] if name in ("insert", "__setitem__") else ()
+            self.state[held] = self._filled(values, False, False)
+            return self._one_of(*values) if name == "pop" else _UNKNOWN
+        return _UNKNOWN
+
+    def _dict_method(self, held, name, key, rest, named):
+        pairs = [(self._unopened(k), v) for k, v in self.state[held].items()]
+        if name == "__setitem__":
+            self._merge(held, {key if isinstance(key, (str, int)) else _OTHERS: rest[0]})
+        elif name in ("get", "pop", "setdefault"):
+            found = self._picked(held, key, rest[0] if rest else _UNKNOWN)
+            if name == "pop":
+                self.state[held] = {k: v for k, v in self.state[held].items() if k != key}
+            elif name == "setdefault" and isinstance(key, str):
+                self._merge(held, {key: found})
+            return found
+        elif name == "update":
+            if key is not _UNKNOWN:
+                self._update(held, key)
+            self._merge(held, named)
+        elif name == "copy":
+            return self._new("dict", self.state[held])
+        views = {"items": pairs, "values": [v for _k, v in pairs], "keys": [k for k, _v in pairs]}
+        return self._list(views[name], True, True) if name in views else _UNKNOWN
+
+    def _plain(self, value, depth) -> "tuple[list, bool]":
+        if isinstance(value, _OneOf):
+            parts = [self._plain(v, depth) for v in value]
+            return [v for found, _exact in parts for v in found], all(e for _f, e in parts)
+        if isinstance(value, str):
+            return [value], True
+        items = self._items(value)
+        if items is None or not depth:
+            return [None], True
+        self._step(len(items.values) // 4)
+        exact = items.whole and (items.ordered or len(items.values) < 2)
+        values = items.values
+        if isinstance(value, _Obj) and value.kind == "dict":
+            values = [v for pair in self.state[value].items() for v in pair]
+            values = [None if v is _OTHERS or v is _MISSING else v for v in values]
+        parts = [self._plain(v, depth - 1) for v in values]
+        rows = self._rows([found for found, _exact in parts])
+        if isinstance(value, _Obj) and value.kind == "dict":
+            rows = [_Pairs(zip(row[::2], row[1::2])) for row in rows]
+        return rows, exact and all(e for _f, e in parts)
+
+    def _record(self, node, parts) -> None:
+        # Trying a list of places does not ask.
+        tried = _name_of(node.func) in _YES_OR_NO and self._names(node) & self.now.given
+        if tried or _literal_call(node):
             return
-        receiver = self._values(func.value, scope) if isinstance(func, ast.Attribute) else []
-        parts = [*node.args, *(k.value for k in node.keywords)]
-        columns = [receiver, *(self._values(part, scope) for part in parts)]
-        at = self._mode_at(node, columns)
-        target = func.value if receiver else None
-        sure = not at or self._is_sure(columns, [target, *parts], at, scope)
-        sure = sure and not any(
-            isinstance(part, ast.Starred) and any(isinstance(v, _Mixed) for v in column)
-            for part, column in zip(parts, columns[1:])
-        )
-        if at and not sure:
-            columns[at] = ["w"]
-        elif at:
-            columns[at] = [str(mode) if isinstance(mode, str) else mode for mode in columns[at]]
-        rows = {_identity(row): row for row in _rows(columns) if any(map(_names_a_path, row))}
-        sure = sure and not self._is_unclear(node, rows)
-        for row in rows.values():
-            calls = self._handed if sure and not _is_maybe(row) else self._unsure
-            calls.append(self._with_values(node, parts, row))
-
-    def _with_values(self, node, parts, row) -> ast.Call:
-        first, *row = row
-        func = node.func
-        if isinstance(first, str):
-            text = _as_code(first)
-            # `path.replace(new)` moves a file, `text.replace(old, new)` does not.
-            if func.attr == "replace" and len(parts) == 1:
-                text = ast.Call(ast.Name("Path"), [text], [])
-            func = ast.Attribute(text, func.attr)
-        args = []
-        for arg, raw in zip(node.args, row):
-            if isinstance(arg, ast.Starred) and type(raw) is tuple:
-                args.extend(_as_code(item, arg.value) for item in raw)
-            else:
-                args.append(_as_code(raw, arg))
-        keywords = []
-        for kw, raw in zip(node.keywords, row[len(node.args) :]):
-            if (
-                kw.arg is None
-                and isinstance(raw, _Pairs)
-                and all(isinstance(k, str) for k, _ in raw)
-            ):
-                keywords.extend(ast.keyword(k, _as_code(v, kw.value)) for k, v in raw)
-            else:
-                keywords.append(ast.keyword(kw.arg, _as_code(raw, kw.value)))
-        return ast.Call(func, args, keywords)
+        parts = [_not_none(value) for value in parts]
+        named = sum(isinstance(value, _Named) for value in parts) == 1
+        ways = [1 if named and isinstance(v, _Named) else len(_options(v)) for v in parts]
+        parts = [self._plain(value, 3) for value in parts]
+        rows = self._rows([found for found, _exact in parts])
+        certain = max(ways) == 1 and (named or len(rows) == 1)
+        certain = certain and not self.maybe and all(exact for _found, exact in parts)
+        links = self.links | {node} if self.now.guarded else self.links
+        for row in filter(_names_a_path, rows):
+            self.sent[node].add(row)
+            self.rows[node][row].add((certain, links))
 
 
-def calls_with_values(tree, ctors, joins, aliases) -> "tuple[list, list]":
+def calls_with_values(tree, ctors, joins) -> "tuple[list, list]":
     if all(_literal_call(node) for node in _gate._tree_nodes(tree) if isinstance(node, ast.Call)):
         return [], []
-    return _Values(tree, ctors, joins, aliases).calls()
+    return _Walk(tree, ctors, joins).calls()
 
 
 from . import tool_path_approval as _gate  # noqa: E402

@@ -184,4 +184,7 @@ def test_a_float16_language_model_with_a_new_token_runs_without_autocast(name, k
     head = model.get_output_embeddings()
     if head is not None:
         tied = head.weight is model.get_input_embeddings().weight
-        assert head.weight.requires_grad and tied == ("ensure_weight_tying" not in options)
+        # PEFT 0.18 with Transformers 5 trains a copy of BERT's whole head, and merges it right.
+        whole_head = "cls" in (model.peft_config["default"].modules_to_save or [])
+        assert head.weight.requires_grad
+        assert whole_head or tied == ("ensure_weight_tying" not in options)

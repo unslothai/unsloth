@@ -59,6 +59,7 @@ test("another tool can be looked at while a model opens, and the clip waits for 
   const page = await audioPage({ here: [POCKET] });
   await page.type("Hello");
   await page.press();
+  await page.type("Next draft");
   await page.tool("music");
   assert.equal(page.toolNow(), "music");
   assert.equal(page.getting(), null);
@@ -85,6 +86,25 @@ test("each tool gets its own model and its own words when both were pressed", as
   await page.tool("speak");
   await opened(page, POCKET);
   assert.deepEqual(made(page).at(-1), ["speak", POCKET, "Hello"]);
+});
+
+test("switching speech models after Music took over keeps the accepted script", async () => {
+  const page = await audioPage({ here: [POCKET, STABLE, KOKORO] });
+  await page.type("Submitted");
+  await page.press();
+  await page.type("Next draft");
+  await page.tool("music");
+  await page.describe("Piano");
+  await page.press();
+  await opened(page, POCKET);
+  page.world.hold = true;
+  await opened(page, STABLE);
+  await page.tool("speak");
+  await page.pick(KOKORO);
+  page.world.hold = false;
+  await page.act(page.world.release);
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page), [["music", STABLE, "Piano"], ["speak", KOKORO, "Submitted"]]);
 });
 
 test("a model that does not open is said in the tool that asked for it", async () => {
@@ -487,4 +507,183 @@ test("Speech reopens on the side used last, also after Voices, a reload on anoth
   await page3.act(() => page3.find("IntentStrip")[0].props.onPick("story"));
   await page3.act(() => page3.find("StoryStage")[0].props.onClose());
   assert.equal(page3.toolNow(), "speak");
+});
+
+test("Speak keeps the submitted script while a model downloads and leaves the next draft intact", async () => {
+  const page = await audioPage();
+  const first = "Our train leaves at three.";
+  const next = "Welcome to the museum.";
+  await page.type(first);
+  await page.press();
+  await page.get();
+  await page.type(next);
+  await page.act(() => page.world.download?.finish());
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, first]]);
+  assert.equal(page.find("SpeechBox")[0].props.text, next);
+  assert.equal(localStorage.getItem("unsloth_last_prompt:audio"), next);
+  await page.press();
+  assert.deepEqual(made(page).at(-1), ["speak", POCKET, next]);
+});
+
+test("clearing Speech cancels the submitted script even when another draft follows", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("Original");
+  await page.press();
+  await page.type("");
+  assert.equal(page.waits(), false);
+  await page.type("Next");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), []);
+  await page.press();
+  assert.deepEqual(made(page), [["speak", POCKET, "Next"]]);
+});
+
+test("retrying a failed Speech load uses the script at retry", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("First");
+  await page.press();
+  await page.act(() => page.world.loads[0].fail("Out of memory"));
+  await page.type("Retry");
+  await page.get();
+  await page.type("Next");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, "Retry"]]);
+});
+
+test("pressing Speak again replaces the pending script", async () => {
+  const page = await audioPage({ here: [POCKET] });
+  await page.type("First");
+  await page.press();
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await opened(page, POCKET);
+  assert.deepEqual(made(page), [["speak", POCKET, "Second"]]);
+});
+
+test("Speech corrected before a model is accepted or chosen is what gets spoken", async () => {
+  for (const accept of [(page: Page) => page.get(), (page: Page) => page.pick(KOKORO)]) {
+    const page = await audioPage();
+    await page.type("The train leeves at three.");
+    await page.press();
+    await page.type("The train leaves at three.");
+    await accept(page);
+    await page.type("Next");
+    await page.act(() => page.world.download?.finish());
+    await page.act(() => page.world.loads.at(-1)?.finish());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["The train leaves at three."]);
+    assert.equal(page.find("SpeechBox")[0].props.text, "Next");
+  }
+});
+
+test("another model picked during the download still speaks the submitted script", async () => {
+  const page = await audioPage();
+  await page.type("Submitted");
+  await page.press();
+  await page.get();
+  await page.type("Next");
+  await page.pick(KOKORO);
+  await page.act(() => page.world.download?.finish());
+  await page.act(() => page.world.loads.at(-1)?.finish());
+  assert.deepEqual(made(page), [["speak", KOKORO, "Submitted"]]);
+});
+
+test("going back to the open model during a clip queues the submitted script before the next one", async () => {
+  const page = await audioPage({ here: [POCKET, KOKORO], opened: POCKET });
+  page.world.hold = true;
+  await page.type("First");
+  await page.press();
+  await page.pick(KOKORO);
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await page.pick(POCKET);
+  await page.press();
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  assert.deepEqual(made(page), ["First", "Second", "Third"].map((text) => ["speak", POCKET, text]));
+});
+
+test("a model downloaded during a clip still speaks the script that waits for it", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  page.world.hold = true;
+  await page.type("First");
+  await page.press();
+  await page.pick(KOKORO);
+  await page.type("Second");
+  await page.press();
+  await page.type("Third");
+  await page.act(() => page.world.download?.finish());
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page), [["speak", POCKET, "First"], ["speak", KOKORO, "Second"]]);
+});
+
+test("Speech corrected before its model is fetched from the voices is what gets spoken", async () => {
+  type Node = { type?: string; props?: { children?: unknown; onClick?: () => void } } | null | undefined;
+  const link = (node: unknown): (() => void) | undefined => {
+    if (Array.isArray(node)) return node.map(link).find(Boolean);
+    const { type, props } = (node as Node) ?? {};
+    return type === "button" ? props?.onClick : props && link(props.children);
+  };
+  const fromPopover = (page: Page) => {
+    return page.act(link(page.find("VoiceChip")[0].props.voice.list)!);
+  };
+  for (const accept of [fromPopover, (page: Page) => page.act(() => page.voices().onGetReadyMade())]) {
+    const page = await audioPage();
+    await page.type("Our trane leaves.");
+    await page.press();
+    await page.type("Our train leaves.");
+    if (accept !== fromPopover) await page.act(() => page.find("ToolBar")[0].props.onPick("voices"));
+    await accept(page);
+    await page.tool("speak");
+    await page.type("Next");
+    await page.act(() => page.world.download?.finish());
+    await page.act(() => page.world.loads.at(-1)?.finish());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["Our train leaves."]);
+  }
+});
+
+test("Speech corrected before a ready-made voice brings back the open model is what gets spoken", async () => {
+  const readyMade = async (page: Page) => {
+    await page.tool("voices");
+    await page.act(() => page.voices().onUse({ option: "anna", name: "Anna", tags: [] }));
+  };
+  const itsOwn = (page: Page) => page.act(() => page.voice().list.props.children[0].props.onPick(null));
+  for (const accept of [readyMade, itsOwn]) {
+    const page = await audioPage({ here: [KOKORO], opened: KOKORO });
+    page.world.hold = true;
+    await page.type("First");
+    await page.press();
+    await page.tool("voices");
+    await page.act(() => page.voices().onUse({ option: null, name: "Mine", tags: [], saved: { id: "mine" } }));
+    await page.type("Our trane leaves.");
+    await page.press();
+    await page.type("Our train leaves.");
+    await accept(page);
+    page.world.hold = false;
+    await page.act(() => page.world.release());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["First", "Our train leaves."]);
+  }
+});
+
+test("Speech corrected while a model is looked for is what the chosen one speaks", async () => {
+  const page = await audioPage({ here: [POCKET, KOKORO], opened: ACE });
+  page.world.hold = true;
+  await page.tool("music");
+  await page.describe("Calm piano");
+  await page.press();
+  await page.tool("speak");
+  await page.type("Our trane leaves.");
+  await page.press();
+  assert.equal(page.getting()?.id, null);
+  await page.type("Our train leaves.");
+  await page.pick(KOKORO);
+  await page.type("Next");
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page).at(-1), ["speak", KOKORO, "Our train leaves."]);
 });

@@ -109,6 +109,8 @@ def _lora_layers(module: Any) -> list:
 def _plan(denoisers: list) -> Optional[list]:
     import torch
 
+    from .diffusion_native_quant import is_native_linear
+
     plan = []
     for denoiser in denoisers:
         for layer in _lora_layers(denoiser):
@@ -126,6 +128,8 @@ def _plan(denoisers: list) -> Optional[list]:
             ):
                 return None  # DoRA / LoRA bias change more than the weight
             base = layer.get_base_layer()
+            if is_native_linear(base):
+                return None  # its weight is rebuilt on each read: a fold would be lost
             if lora_compute_dtype(base) is not None:
                 return None  # manual cast: folding into bf16 storage would round the fp32 update
             weight = getattr(base, "weight", None)

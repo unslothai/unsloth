@@ -621,3 +621,18 @@ def test_usage_needs_a_sign_in():
     app = FastAPI()
     app.include_router(usage_route.router, prefix = "/api/usage")
     assert TestClient(app).get("/api/usage").status_code in (401, 403)
+
+
+def test_local_tool_prompts_count_in_chats_after_archiving():
+    chat = _reply(
+        NOW,
+        _spent(140, 40, contextTokens = 150, cachedTokens = 20, priorToolInput = 100, priorToolCache = 50),
+        {"modelId": "local-model"},
+    )
+    before = _report(source = "chats")["totals"]
+    assert before["inputTokens"] == 240
+    assert before["outputTokens"] == 40
+    assert before["totalTokens"] == 280
+    assert before["cachedTokens"] == 70
+    _delete_chat(chat)
+    assert _report(source = "chats")["totals"] == before

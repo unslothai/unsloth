@@ -27,7 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,7 @@ from utils.paths.project_folder_identity import (
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
+from utils.valid_unicode import valid_unicode
 
 
 def _extract_project_name_from_config_json(config_json: Optional[str]) -> Optional[str]:
@@ -164,7 +165,7 @@ _schema_lock = threading.Lock()
 _schema_ready: set[Path] = set()
 
 # Opens and closes serialized process-wide against the SQLite 3.51.0-3.51.1 deadlock (#10022).
-connect_studio_db = sqlite_gate.connect
+connect_studio_db = partial(sqlite_gate.connect, factory = sqlite_gate.TextConnection)
 
 
 _SQLITE_IN_CHUNK_SIZE = 900
@@ -267,30 +268,58 @@ def _ensure_project_workspace(root_path: str, *, create_parents: bool = True) ->
     return str(root_resolved)
 
 
+class _ReferenceScan:
+    """Which of these sandboxes a chat still shows, from one read of the messages."""
+
+    def __init__(self, session_ids: Iterable[str]) -> None:
+        self.waiting = {sid for sid in session_ids if isinstance(sid, str) and sid}
+        self.conn: Optional[sqlite3.Connection] = None
+        self._version: Optional[int] = None
+        self._found: set[str] = set()
+
+    def shows(self, session_id: str) -> bool:
+        # Changes with every write of another connection, so a card saved since the scan counts.
+        version = self.conn.execute("PRAGMA data_version").fetchone()[0]
+        if version != self._version:
+            self._found = _referenced_sessions(self.conn, self.waiting)
+            self._version = version
+        self.waiting.discard(session_id)
+        return session_id in self._found
+
+
+_reference_scans = threading.local()
+
+
+@contextmanager
+def one_reference_scan(session_ids: Iterable[str]) -> Iterator[None]:
+    """In this block, sandbox_is_referenced_elsewhere reads the messages once for all these ids."""
+    scan = _reference_scans.current = _ReferenceScan(session_ids)
+    try:
+        yield
+    finally:
+        _reference_scans.current = None
+        if scan.conn is not None:
+            scan.conn.close()
+
+
 def sandbox_is_referenced_elsewhere(
     session_id: str, exclude_thread_id: "str | None" = None
 ) -> bool:
     """Forks keep the source's session id in copied cards, so a surviving chat still needs its sandbox."""
     if not session_id:
         return False
+    scan = getattr(_reference_scans, "current", None)
+    if scan is not None and exclude_thread_id is None and session_id in scan.waiting:
+        if scan.conn is None:
+            scan.conn = get_connection()
+        try:
+            return scan.shows(session_id)
+        except sqlite3.Error:
+            # Ask on a new connection: opening one on a locked db raises, which ends a bulk delete.
+            pass
     conn = get_connection()
     try:
-        # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        pattern = f"%{_like_escape(json.dumps(session_id)[1:-1])}%"
-        rows = conn.execute(
-            """
-            SELECT content_json, metadata_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?)
-              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
-            """,
-            (exclude_thread_id, exclude_thread_id, pattern, pattern),
-        )
-        for row in rows:
-            if _mentions_session(row["content_json"], session_id) or _mentions_session(
-                row["metadata_json"], session_id
-            ):
-                return True
-        return False
+        return bool(_referenced_sessions(conn, {session_id}, exclude_thread_id))
     except sqlite3.Error:
         # A locked db is not an answer: callers delete on False, so keep the files.
         logger.warning("Could not check references for sandbox %s; keeping it", session_id)
@@ -299,29 +328,64 @@ def sandbox_is_referenced_elsewhere(
         conn.close()
 
 
+_SESSION_REF_RE = re.compile(r'"sessionId"\s*:\s*"([^"]*)')
+
+
+def _referenced_sessions(
+    conn: sqlite3.Connection,
+    session_ids: set[str],
+    exclude_thread_id: "str | None" = None,
+) -> set[str]:
+    # LIKE only narrows, on the JSON-escaped id if there is one; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
+    text = json.dumps(next(iter(session_ids)))[1:-1] if len(session_ids) == 1 else '"sessionId"'
+    pattern = f"%{_like_escape(text)}%"
+    found: set[str] = set()
+    # Closed, not left to the collector: an open read would hide later writes from this connection.
+    with closing(
+        conn.execute(
+            """
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
+            """,
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
+        )
+    ) as rows:
+        for row in rows:
+            for stored in row:
+                # Most cards name their own chat; parsing them all would cost more than the scan.
+                if stored and any(
+                    "\\" in ref or ref in session_ids or ref.partition("@")[0] in session_ids
+                    for ref in _SESSION_REF_RE.findall(stored)
+                ):
+                    found |= _mentioned_sessions(stored) & session_ids
+            if len(found) == len(session_ids):
+                break
+    return found
+
+
 def split_import_session(session_id: str) -> tuple[str, str]:
     match = re.fullmatch(r"(unsloth-thread-[0-9a-f]{12})@(workspace-[0-9a-f]{12})", session_id)
     return match.groups() if match else (session_id, "")
 
 
-def _mentions_session(content_json: str, session_id: str) -> bool:
+def _mentioned_sessions(content_json: str) -> set[str]:
+    found: set[str] = set()
     try:
         content = json.loads(content_json)
     except (TypeError, ValueError):
-        return False
+        return found
     stack = [content]
     while stack:
         node = stack.pop()
         if isinstance(node, dict):
             ref = node.get("sessionId")
-            if isinstance(ref, str) and (
-                ref == session_id or split_import_session(ref)[0] == session_id
-            ):
-                return True
+            if isinstance(ref, str):
+                found.update((ref, split_import_session(ref)[0]))
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
-    return False
+    return found
 
 
 def _like_escape(value: str) -> str:
@@ -437,6 +501,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Only takes effect on a new file, and only when set before WAL.
     conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
+    # Before the tables: else an fsync for each.
+    sqlite_gate.apply_wal_synchronous(conn)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS training_runs (
@@ -1791,7 +1857,7 @@ def _prompt_list_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "name": row["name"],
-        "items": json.loads(row["items_json"]),
+        "items": load_json(row["items_json"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -2736,11 +2802,36 @@ def remove_scan_folder(id: int) -> bool:
         conn.close()
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def json_text(value, **kwargs) -> str:
+    """Readable JSON that SQLite and UTF-8 accept: half an emoji stays escaped, so a page can still join the halves."""
+    text = json.dumps(value, ensure_ascii = False, **kwargs)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = _SURROGATE.sub(lambda half: f"\\u{ord(half[0]):04x}", text)
+    return text
+
+
+def _whole_data(data):
+    plain = json.dumps(data, ensure_ascii = False)
+    whole = valid_unicode(plain)
+    return data if whole is plain else json.loads(whole)
+
+
+def load_json(text: str):
+    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
+    data = json.loads(text)
+    return _whole_data(data) if "\\ud" in text else data
+
+
 def _json_loads(value: str | None, fallback):
     if value is None:
         return fallback
     try:
-        return json.loads(value)
+        return load_json(value)
     except (json.JSONDecodeError, TypeError):
         return fallback
 
@@ -4732,7 +4823,7 @@ class CorruptSettingsError(RuntimeError):
 
 def _parse_chat_setting_json(key: str, value_json: str) -> tuple[bool, Any]:
     try:
-        return True, json.loads(value_json)
+        return True, load_json(value_json)
     except (json.JSONDecodeError, TypeError) as exc:
         logger.warning(
             "Corrupt chat_settings JSON; quarantining key=%s error=%s",
@@ -4985,11 +5076,11 @@ def _research_message_would_change(
 
     # created_at compared too, or a re-upsert could reorder the research prompt/response pair.
     return (
-        canon(message.get("content", [])) != canon(json.loads(row["content_json"] or "[]"))
+        canon(message.get("content", [])) != canon(load_json(row["content_json"] or "[]"))
         or canon(message.get("metadata"))
-        != canon(json.loads(row["metadata_json"]) if row["metadata_json"] else None)
+        != canon(load_json(row["metadata_json"]) if row["metadata_json"] else None)
         or canon(message.get("attachments"))
-        != canon(json.loads(row["attachments_json"]) if row["attachments_json"] else None)
+        != canon(load_json(row["attachments_json"]) if row["attachments_json"] else None)
         or parent_changed
         or str(message.get("role")) != str(row["role"])
         or int(message.get("createdAt", row["created_at"])) != int(row["created_at"])
@@ -5004,7 +5095,7 @@ _GENERATION_STATUS_RANK = {"queued": 0, "running": 1, "cancelling": 2}
 def _equals_stored_json(value, stored_json: str) -> bool:
     # Writers store default json.dumps, so equal strings mean equal values; else compare key-order-blind.
     return json.dumps(value) == stored_json or json.dumps(value, sort_keys = True) == json.dumps(
-        json.loads(stored_json), sort_keys = True
+        load_json(stored_json), sort_keys = True
     )
 
 
@@ -5035,7 +5126,7 @@ def _safe_generation_assistant_update(
         return False
 
     incoming = message.get("metadata")
-    stored = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
+    stored = load_json(row["metadata_json"]) if row["metadata_json"] else {}
     if not isinstance(incoming, dict) or not isinstance(stored, dict):
         return False
     if incoming.get("serverManaged") is not True:
@@ -5234,7 +5325,7 @@ def _detach_terminal_generation_for_edit(
     ):
         return False
     stored_attachments = (
-        json.loads(stored["attachments_json"]) if stored["attachments_json"] else None
+        load_json(stored["attachments_json"]) if stored["attachments_json"] else None
     )
     if json.dumps(message.get("attachments"), sort_keys = True) != json.dumps(
         stored_attachments, sort_keys = True
@@ -5626,6 +5717,11 @@ def _ensure_chat_attachment_inventory_current(conn: sqlite3.Connection) -> None:
         raise
 
 
+def _flush_shown_text(messages: Iterable[dict]) -> None:
+    from storage.chat_generation_runs_db import flush_shown_text
+    flush_shown_text(messages)
+
+
 def upsert_chat_message(
     message: dict,
     *,
@@ -5634,6 +5730,8 @@ def upsert_chat_message(
     expected_research_run_id: str | None = None,
     expected_research_attempt: int | None = None,
 ) -> dict | None:
+    _flush_shown_text([message])
+    message = _whole_data(message)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -5899,6 +5997,8 @@ def sync_chat_messages(
     return_rows: bool = True,
 ) -> Optional[list[dict]]:
     """The thread's rows after the write, or None with return_rows=False (skips re-reading them)."""
+    _flush_shown_text(messages)
+    messages = _whole_data(messages)
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -8028,7 +8128,11 @@ def _load_chat_pins_in_conn(
     ).fetchone()
     if row is None:
         return None, False
-    value = _json_loads(row["value_json"], None)
+    try:
+        # As stored: a damaged id is not repaired but kept for recovery.
+        value = json.loads(row["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        value = None
     normalized = _normalized_chat_pin_ids(value)
     pins = _existing_chat_pin_ids(conn, normalized)
     dirty = value != pins
@@ -8194,7 +8298,7 @@ _EDIT_PRESETS_KEY = "editCustomPresets"
 
 
 def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-    updates = dict(updates)
+    updates = valid_unicode(dict(updates))
     edits = updates.pop(_EDIT_PRESETS_KEY, None) or {}
     if edits:
         saved = [preset for preset in edits.values() if preset is not None]

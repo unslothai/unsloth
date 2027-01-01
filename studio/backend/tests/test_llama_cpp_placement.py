@@ -69,6 +69,7 @@ if "httpx" not in sys.modules:
 
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend, _loader_path_var
 import core.inference.llama_cpp as llama_cpp_module
+from core.inference import load_planner
 
 _REAL_POPEN = subprocess.Popen
 
@@ -1922,7 +1923,12 @@ def test_pass_through_llama_server_settings_leave_the_sidecar_alone(
     assert backend.spec_fallback_reason is None
 
 
-def test_a_setting_llama_server_uses_anyway_keeps_autos_choice_about_the_sidecar(tmp_path):
+def test_a_setting_llama_server_uses_anyway_keeps_autos_choice_about_the_sidecar(
+    tmp_path, monkeypatch
+):
+    # The plan is for a graphics card; with a typed argument a Mac plans for its own memory.
+    monkeypatch.setattr(llama_cpp_module.sys, "platform", "linux")
+    monkeypatch.setattr("utils.hardware.is_apple_silicon", lambda: False)
     launches = []
     for name, extra_args in (("auto", None), ("typed", ["--flash-attn", "auto"])):
         (tmp_path / name).mkdir()
@@ -8422,14 +8428,14 @@ def test_the_context_ceiling_holds_a_dgpu_tier_to_each_cards_reserve(tmp_path, m
     memory = [(0, 12_000, 16_384), (1, 300, 0), (2, 2_000, 2_200)]
     backend, gguf = _mixed_auto_backend(tmp_path, monkeypatch, memory, 11, rocm = (1,))
     monkeypatch.setattr(
-        LlamaCppBackend,
-        "_every_gpu_holds_reserve",
-        staticmethod(lambda usable, reserve: len(list(usable)) < 2),
+        load_planner,
+        "every_gpu_holds_reserve",
+        lambda usable, reserve: len(list(usable)) < 2,
     )
     monkeypatch.setattr(
-        LlamaCppBackend,
-        "_cap_ctx_to_per_device_reserve",
-        staticmethod(lambda ctx, usable, fn, min_ctx = 8192, **_kw: min(ctx, 12_288)),
+        load_planner,
+        "cap_ctx_to_per_device_reserve",
+        lambda ctx, usable, fn, min_ctx = 8192, **_kw: min(ctx, 12_288),
     )
     result = _launch(backend, gguf, n_ctx = 0)
     assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,2"

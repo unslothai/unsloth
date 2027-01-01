@@ -2,13 +2,20 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import pytest
-from datasets import Dataset
+from datasets import ClassLabel, Dataset, concatenate_datasets
 from PIL import Image
 
+from hub.utils.dataset_format import check_dataset_format
 from utils.datasets import format_and_template_dataset, llm_assist
+from utils.datasets.format_detection import (
+    detect_custom_format_heuristic,
+    detect_video_structure,
+    detect_vlm_dataset_structure,
+)
 
 HELPER_SENTENCE = "Solve the math problem shown in the image."
 GENERIC_SENTENCE = "Describe this image in detail."
+PICTURE_QUESTION = "Answer the question in this image."
 
 
 @pytest.fixture(autouse = True)
@@ -20,9 +27,13 @@ def _helper_writes_one_sentence(monkeypatch):
     )
 
 
-def _format(rows, mapping = None):
+def _pictures(rows):
     images = [Image.new("RGB", (8, 8), (i * 40, 0, 0)) for i in range(2)]
-    ds = Dataset.from_dict({"image": images, **rows})
+    return Dataset.from_dict({"image": images, **rows})
+
+
+def _format(rows, mapping = None):
+    ds = _pictures(rows)
     info = format_and_template_dataset(
         ds,
         model_name = "unsloth/Qwen2.5-VL-3B-Instruct",
@@ -94,14 +105,14 @@ def test_structured_input_column_is_not_used_as_the_question():
     assert [_turns(sample) for sample in out] == [(HELPER_SENTENCE, a) for a in answers]
 
 
-def test_missing_question_value_uses_the_generic_instruction():
+def test_missing_question_value_asks_for_the_question_in_the_picture():
     questions = ["Find x in the triangle.", None]
     answers = ["x = 42", "3"]
     out = _format({"problem": questions, "answer": answers})
 
     assert [_turns(sample) for sample in out] == [
         (questions[0], answers[0]),
-        (GENERIC_SENTENCE, answers[1]),
+        (PICTURE_QUESTION, answers[1]),
     ]
 
 
@@ -111,7 +122,7 @@ def test_later_question_value_is_kept_when_the_first_is_missing():
     out = _format({"problem": questions, "answer": answers})
 
     assert [_turns(sample) for sample in out] == [
-        (GENERIC_SENTENCE, answers[0]),
+        (PICTURE_QUESTION, answers[0]),
         (questions[1], answers[1]),
     ]
 
@@ -138,3 +149,172 @@ def test_mathvista_keeps_choices_in_the_question():
         (questions[0] + "\nChoices:\n97\n102\n107\n122", "97"),
         (questions[1], "1000"),
     ]
+
+
+def test_an_answer_column_with_a_prefix_is_found():
+    rows = {
+        "question_type": ["none", "none"],
+        "multiple_choice_answer": ["down", "red"],
+        "question": ["Where is he looking?", "What color is it?"],
+    }
+    assert [_turns(row) for row in _format(rows)] == [
+        ("Where is he looking?", "down"),
+        ("What color is it?", "red"),
+    ]
+
+
+@pytest.mark.parametrize("empty", ["", "  ", None])
+def test_a_split_whose_questions_are_all_in_the_pictures_asks_for_answers(empty):
+    rows = {"question": [empty, ""], "answer": ["D", "11.8"]}
+    assert [_turns(row) for row in _format(rows)] == [
+        (PICTURE_QUESTION, "D"),
+        (PICTURE_QUESTION, "11.8"),
+    ]
+
+
+def test_a_filled_prompt_wins_over_an_empty_question():
+    prompts = ["Read the sign.", "Read the other sign."]
+    rows = {"question": ["", ""], "prompt": prompts, "answer": ["5", "C"]}
+    assert [_turns(row) for row in _format(rows)] == list(zip(prompts, ["5", "C"]))
+
+
+@pytest.mark.parametrize(
+    "question_col, text_col",
+    [("prompt", "caption"), ("instruction", "text"), ("question", "caption")],
+)
+def test_a_caption_with_an_empty_prompt_is_still_a_caption(question_col, text_col):
+    rows = {question_col: ["Name the color.", ""], text_col: ["red", "a dark red square"]}
+    assert [_turns(row) for row in _format(rows)] == [
+        ("Name the color.", "red"),
+        (GENERIC_SENTENCE, "a dark red square"),
+    ]
+
+
+_QUESTIONS = ["Which number is missing?", "How many circles are there?"]
+_CAPTIONS = ["A grid with one empty cell.", "Two rows of dots on a white page."]
+
+
+@pytest.mark.parametrize(
+    "question, answer, other, cells",
+    [
+        ("question", "answer", "caption", ["1", "8"]),
+        ("Question", "Answer", "Caption", ["1", "8"]),
+        ("query", "label", "caption", ["1", "8"]),
+        ("question", "response", "caption", ["1", "8"]),
+        ("question", "answer", "text", ["1", "8"]),
+        ("prompt", "response", "description", ["1", "8"]),
+        ("input", "output", "text", ["1", "8"]),
+        ("problem", "solution", "caption", ["1", "8"]),
+        ("question", "multiple_choice_answer", "caption", ["1", "8"]),
+        ("question", "answers", "caption", [["1"], ["8"]]),
+        ("question", "answer", "caption", [1, 8]),
+        ("question", "answer", "caption", [1.5, 8.0]),
+        ("question", "answer", "caption", [True, False]),
+    ],
+)
+def test_the_answer_of_a_question_is_trained_not_the_longer_caption(question, answer, other, cells):
+    rows = {question: _QUESTIONS, answer: cells, other: _CAPTIONS}
+    checked = check_dataset_format(_pictures(rows), is_vlm = True)
+    assert checked["detected_text_column"] == answer and not checked["requires_manual_mapping"]
+
+    want = [cell[0] if isinstance(cell, list) else str(cell) for cell in cells]
+    assert [_turns(row) for row in _format(rows)] == list(zip(_QUESTIONS, want))
+    mapped = _format(rows, {"image": "image", other: "text"})
+    assert [_turns(row) for row in mapped] == list(zip(_QUESTIONS, _CAPTIONS))
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        {"question": _QUESTIONS},
+        {"question": _QUESTIONS, "answer": [" ", ""]},
+        {"question": _QUESTIONS, "answer": [None, None]},
+        {"question": ["", ""], "answer": ["1", "8"]},
+        {"answer": ["1", "8"]},
+        {"question": _QUESTIONS, "label": [0, 1]},
+        {"question": _QUESTIONS, "wrong_answer": ["1", "8"]},
+        {"question": _QUESTIONS, "num_answers": [1, 8]},
+        {"prompt": _QUESTIONS, "output": ["out/1.png", "out/2.png"]},
+        {"question": _QUESTIONS, "choices": [["red", "blue"]] * 2, "answer": [1, 0]},
+        {"question": _QUESTIONS, "choices": [["red", "blue"]] * 2, "answer": ["B", "A"]},
+        {"question": _QUESTIONS, "option_a": ["x"] * 2, "option_b": ["y"] * 2, "answer": ["B"] * 2},
+    ],
+)
+def test_a_caption_stays_the_target_without_a_question_and_its_answer(rows):
+    rows = {**rows, "caption": _CAPTIONS}
+    assert check_dataset_format(_pictures(rows), is_vlm = True)["detected_text_column"] == "caption"
+    assert [_turns(row)[1] for row in _format(rows)] == _CAPTIONS
+
+
+def test_a_class_answer_is_trained_by_its_name():
+    answers = Dataset.from_dict({"answer": [0, 1]}).cast_column(
+        "answer", ClassLabel(names = ["no", "yes"])
+    )
+    ds = concatenate_datasets(
+        [_pictures({"question": _QUESTIONS, "caption": _CAPTIONS}), answers], axis = 1
+    )
+    info = format_and_template_dataset(
+        ds, model_name = "unsloth/Qwen2.5-VL-3B-Instruct", tokenizer = None, is_vlm = True
+    )
+    assert [_turns(row)[1] for row in info["dataset"]] == ["no", "yes"]
+
+
+def test_two_long_texts_have_one_winner():
+    long = {"question": ["Why?"], "description": ["d" * 1100], "caption": ["c" * 1200]}
+    image = {"image": Image.new("RGB", (8, 8))}
+    first = [{**image, **{name: cells[0] for name, cells in long.items()}}]
+    assert detect_vlm_dataset_structure(first)["text_column"] == "description"
+
+
+@pytest.mark.parametrize(
+    "row, target",
+    [
+        ({"question": "How many?", "answer": "8", "caption": "Two dogs run."}, "answer"),
+        ({"question": "How many?", "response": "8", "caption": "Two dogs run."}, "response"),
+        ({"question": "How many?", "output": 8, "text": "Two dogs run."}, "output"),
+        ({"query": "How many?", "label": "8", "caption": "Two dogs run."}, "label"),
+        ({"question": "How many?", "caption": "Two dogs run."}, "caption"),
+        ({"response": "8", "caption": "Two dogs run."}, "caption"),
+        ({"prompt": "Make it run.", "output": "out.mp4", "caption": "Two dogs run."}, "caption"),
+        # A video conversion writes a list as it is, so it is no answer.
+        ({"question": "How many?", "answers": ["8"], "caption": "Two dogs run."}, "caption"),
+    ],
+)
+def test_a_video_question_is_trained_on_its_answer(row, target):
+    found = detect_video_structure({"video": "clip.mp4", **row})
+    assert found["text_column"] == target
+    assert found["question_column"] == next(
+        (col for col in ("question", "query", "prompt") if col in row), None
+    )
+
+
+@pytest.mark.parametrize("media", ["https://example.com/a.png", "clip.mp4"])
+@pytest.mark.parametrize(
+    "column, cell, target", [("answer", "8", "answer"), ("label", "1", "caption")]
+)
+def test_a_csv_number_is_an_answer_but_a_class_in_label(tmp_path, media, column, cell, target):
+    from hub.services.datasets.local import _load_local_preview_slice
+
+    path = tmp_path / "vqa.csv"
+    path.write_text(f"media,question,{column},caption\n{media},How many?,{cell},Two dogs\n")
+    preview, _ = _load_local_preview_slice(dataset_path = path, train_split = "train", preview_size = 10)
+    assert detect_vlm_dataset_structure(preview)["text_column"] == target
+
+
+def test_an_option_shown_in_the_question_is_an_answer():
+    shown = [f"{question} A. red B. blue" for question in _QUESTIONS]
+    for question, answer in ((shown, ["B", "A"]), (_QUESTIONS, ["blue", "red"])):
+        rows = {"question": question, "choices": [["red", "blue"]] * 2, "answer": answer}
+        found = detect_vlm_dataset_structure(_pictures({**rows, "caption": _CAPTIONS}))
+        assert found["text_column"] == "answer"
+
+
+def test_a_class_answer_does_not_replace_its_explanation():
+    rows = {
+        "question": _QUESTIONS,
+        "answer": [0, 1],
+        "explanation": [text * 3 for text in _CAPTIONS],
+    }
+    names = ClassLabel(names = ["no", "yes"])
+    mapping = detect_custom_format_heuristic(Dataset.from_dict(rows).cast_column("answer", names))
+    assert mapping == {"question": "user", "explanation": "assistant"}

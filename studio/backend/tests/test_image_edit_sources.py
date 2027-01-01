@@ -9,9 +9,10 @@ import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from core.inference import image_gallery, image_snapback, image_sources
 
@@ -164,6 +165,224 @@ def test_snapback_restores_only_what_barely_changed(monkeypatch):
     everything = Image.new("RGB", (512, 512), (250, 240, 10))
     for untouched in (everything, Image.new("RGB", (512, 256)), source.convert("RGBA")):
         assert image_snapback.apply(untouched, source) is untouched
+
+
+def _drifted_edit():
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    edited = Image.eval(source, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((60, 60, 160, 160), fill = (230, 40, 40))
+    raw = io.BytesIO()
+    source.save(raw, "PNG")
+    return source, edited, "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    "asked, by_model, restored", [(None, True, True), (False, True, False), (None, False, False)]
+)
+def test_unchanged_areas_follow_the_model_unless_the_request_says(asked, by_model, restored):
+    from routes.inference import _snapback_edit
+
+    source, edited, url = _drifted_edit()
+    request = SimpleNamespace(snapback = asked, init_image = url, init_has_marks = False)
+    result = {"workflow": "edit", "restores_unchanged_areas": by_model}
+    out, recorded = _snapback_edit(request, result, edited)
+    assert (out.getpixel((480, 480)) == source.getpixel((480, 480))) is restored
+    assert recorded == ({"snapback": True} if restored else {})
+
+
+def test_the_model_default_leaves_restyles_other_sizes_and_references_alone():
+    from routes.inference import _snapback_edit
+
+    _, edited, url = _drifted_edit()
+    request = SimpleNamespace(snapback = None, init_image = url, init_has_marks = False)
+    edit = {"workflow": "edit", "restores_unchanged_areas": True}
+    restyled = Image.new("RGB", (512, 512), (250, 240, 10))
+    for result, image in (
+        (edit, restyled),
+        (edit, edited.resize((1024, 1024))),
+        ({**edit, "workflow": "reference"}, edited),
+    ):
+        assert _snapback_edit(request, result, image) == (image, {})
+
+
+def test_a_small_picture_the_model_enlarged_is_restored_by_default():
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGB", (200, 200), (90, 140, 200))
+    ImageDraw.Draw(source).rectangle((120, 120, 180, 180), fill = (30, 90, 60))
+    enlarged = enlarge_small_reference(source)
+    edited = Image.eval(enlarged, lambda v: min(255, v + 6))
+    ImageDraw.Draw(edited).ellipse((20, 20, 70, 70), fill = (230, 40, 40))
+    request = SimpleNamespace(snapback = None, init_image = _png_url(source), init_has_marks = False)
+    out, recorded = _snapback_edit(
+        request, {"workflow": "edit", "restores_unchanged_areas": True}, edited
+    )
+    assert recorded == {"snapback": True} and out.size == (256, 256)
+    assert out.getpixel((190, 190)) == enlarged.getpixel((190, 190))
+
+
+def _png_url(image):
+    raw = io.BytesIO()
+    image.save(raw, "PNG")
+    return "data:image/png;base64," + base64.b64encode(raw.getvalue()).decode()
+
+
+@pytest.mark.parametrize("from_gallery", [True, False])
+@pytest.mark.parametrize("by_model", [True, False])
+@pytest.mark.parametrize("clear", [True, False])
+def test_marks_the_model_copied_are_taken_out_of_the_result(
+    tmp_path, monkeypatch, from_gallery, by_model, clear
+):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGBA", (512, 512), (90, 140, 200, 255))
+    if clear:
+        source.paste((0, 0, 0, 0), (300, 300, 512, 512))
+    marked = Image.new("RGB", source.size, "white")
+    marked.paste(source, mask = source)
+    clean = marked.copy()
+    ImageDraw.Draw(marked).ellipse((60, 60, 240, 240), outline = (255, 32, 32), width = 8)
+    # The model drew the new thing, kept the ring, and drifted a little.
+    edited = Image.eval(marked, lambda v: max(0, v - 4))
+    ImageDraw.Draw(edited).ellipse((110, 110, 190, 190), fill = (250, 220, 40))
+    kept = tmp_path / "kept.png"
+    source.save(kept)
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: kept)
+    request = SimpleNamespace(
+        snapback = None,
+        init_image = _png_url(marked),
+        init_has_marks = True,
+        source_image_id = "kept" if from_gallery else None,
+        source_image = None if from_gallery else _png_url(source),
+    )
+    out, _ = _snapback_edit(
+        request, {"workflow": "edit", "restores_unchanged_areas": by_model}, edited
+    )
+    ring = zip(out.getpixel((150, 64)), clean.getpixel((150, 64)))
+    assert all(abs(got - want) <= 3 for got, want in ring)
+    red, green, blue = out.getpixel((150, 150))
+    assert red > 200 and green > 180 and blue < 90
+    assert (out.getpixel((480, 480)) == clean.getpixel((480, 480))) is by_model
+
+
+def _marked(clean):
+    marked = Image.new("RGB", clean.size, "white")
+    marked.paste(clean, mask = clean.convert("RGBA"))
+    ImageDraw.Draw(marked).ellipse((60, 60, 240, 240), outline = (255, 32, 32), width = 8)
+    return marked
+
+
+def _marks_request(source, marked):
+    return SimpleNamespace(
+        snapback = False,
+        init_image = _png_url(marked),
+        init_has_marks = True,
+        source_image_id = None,
+        source_image = _png_url(source),
+    )
+
+
+@pytest.mark.parametrize("clear_source", [True, False])
+def test_taking_marks_out_keeps_the_transparency_of_the_result(clear_source):
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGBA", (512, 512), (90, 140, 200, 255))
+    if clear_source:
+        source.paste((0, 0, 0, 0), (0, 0, 512, 150))
+    marked = _marked(source)
+    edited = marked.convert("RGBA")
+    edited.paste((0, 0, 0, 0), (300, 300, 512, 512))
+    edited.putpixel((400, 100), (10, 20, 30, 128))
+    out, _ = _snapback_edit(_marks_request(source, marked), {"workflow": "edit"}, edited)
+    assert out.mode == "RGBA"
+    assert out.getpixel((480, 480))[3] == 0 and out.getpixel((400, 100)) == (10, 20, 30, 128)
+    assert out.getpixel((150, 64)) == source.getpixel((150, 64))
+    assert out.getpixel((150, 236)) == source.getpixel((150, 236))
+
+
+@pytest.mark.parametrize("mode", ["LA", "P"])
+def test_taking_marks_out_keeps_the_transparency_of_a_result_that_is_not_rgba(mode):
+    source = Image.new("RGB", (512, 512), (140, 140, 140))
+    marked = source.copy()
+    ImageDraw.Draw(marked).ellipse((60, 60, 240, 240), outline = (20, 20, 20), width = 8)
+    edited = marked.convert("RGBA")
+    edited.paste((0, 0, 0, 0), (300, 300, 512, 512))
+    out = image_snapback.without_marks(edited.convert(mode), marked, source).convert("RGBA")
+    assert out.getpixel((480, 480))[3] == 0
+    assert out.getpixel((150, 64)) == (140, 140, 140, 255)
+
+
+@pytest.mark.parametrize("size", [(256, 256), (1024, 1024)])
+def test_marks_are_taken_out_of_a_result_of_another_size(size):
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    marked = _marked(source)
+    out, _ = _snapback_edit(
+        _marks_request(source, marked), {"workflow": "edit"}, marked.resize(size, Image.LANCZOS)
+    )
+    assert out.size == size
+    assert out.getpixel((150 * size[0] // 512, 64 * size[1] // 512)) == (90, 140, 200)
+
+
+@pytest.mark.parametrize("from_gallery", [True, False])
+def test_marks_are_taken_out_when_the_viewer_shrank_a_very_large_original(
+    tmp_path, monkeypatch, from_gallery
+):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source = Image.new("RGB", (4200, 420), (90, 140, 200))
+    marked = _marked(source.resize((4096, 410)))
+    edited = Image.eval(marked, lambda v: max(0, v - 4))
+    request = _marks_request(source, marked)
+    request.snapback = None
+    if from_gallery:
+        source.save(tmp_path / "kept.png")
+        monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: tmp_path / "kept.png")
+        request.source_image_id, request.source_image = "kept", None
+    ImageDraw.Draw(edited).rectangle((600, 100, 700, 200), fill = (250, 220, 40))
+    result = {"workflow": "edit", "restores_unchanged_areas": True}
+    out, recorded = _snapback_edit(request, result, edited)
+    assert recorded == {"snapback": True} and out.size == (4096, 410)
+    assert out.getpixel((150, 64)) == out.getpixel((3000, 300)) == (90, 140, 200)
+
+
+@pytest.mark.parametrize("stroke", [3, 8, 40])
+@pytest.mark.parametrize("ring_copied", [True, False])
+def test_an_object_drawn_in_the_color_of_the_mark_is_kept(stroke, ring_copied):
+    source = Image.new("RGB", (512, 512), (90, 140, 200))
+    marked, wanted = source.copy(), source.copy()
+    ring = (60, 60, 380, 380)
+    ImageDraw.Draw(marked).ellipse(ring, outline = (255, 32, 32), width = stroke)
+    gap = stroke + 40 if ring_copied else -4
+    ball = (60 + gap, 60 + gap, 380 - gap, 380 - gap)
+    ImageDraw.Draw(wanted).ellipse(ball, fill = (225, 35, 40))
+    edited = wanted.copy()
+    if ring_copied:
+        ImageDraw.Draw(edited).ellipse(ring, outline = (255, 32, 32), width = stroke)
+    out = image_snapback.without_marks(edited, marked, source)
+    assert ImageChops.difference(out, wanted).getbbox() is None
+
+
+def test_a_marked_edit_without_its_clean_picture_is_kept_as_drawn(monkeypatch):
+    from core.inference import image_gallery
+    from routes.inference import _snapback_edit
+
+    source, edited, url = _drifted_edit()
+    monkeypatch.setattr(image_gallery, "owned_image_path", lambda _id: None)
+    request = SimpleNamespace(
+        snapback = False,
+        init_image = url,
+        init_has_marks = True,
+        source_image_id = "gone",
+        source_image = None,
+    )
+    assert _snapback_edit(request, {"workflow": "edit"}, edited) == (edited, {})
+    other_shape = source.resize((256, 128))
+    assert image_snapback.without_marks(edited, source, other_shape) is edited
 
 
 def test_an_edit_too_faint_to_tell_from_drift_is_kept():

@@ -18,6 +18,9 @@ KINDS = ("SFT", "DPO", "KTO", "Reward")
 CASES = ["SFT", *(f"{kind}-{multiple}" for kind in KINDS for multiple in ("128", "auto"))]
 
 
+pytestmark = pytest.mark.xdist_group("test_rows_rounded_up")
+
+
 @pytest.fixture(scope = "module")
 def widths(tmp_path_factory):
     for name in ("torch", "trl", "unsloth_zoo"):

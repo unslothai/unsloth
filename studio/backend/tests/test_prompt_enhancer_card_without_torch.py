@@ -401,3 +401,42 @@ def test_a_running_download_does_not_read_the_card_every_second(host, monkeypatc
         monkeypatch.setattr(module, "download_status", lambda: busy)
         monkeypatch.setattr(pup, "download_status", lambda: {**busy, "downloading": module is pup})
         assert module.status()["memory"] == {"fits": None}
+
+
+@pytest.mark.parametrize("flux", [True, False], ids = ["flux3", "h3-image"])
+def test_edit_warning_before_download_counts_projector_and_context(host, monkeypatch, flux):
+    from core.inference import h3_image_prompt_enhancer as h3
+
+    module = pup if flux else h3
+    for name in (module.ENV_MODEL_OVERRIDE, module.ENV_MMPROJ_OVERRIDE):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(module, "model_path", lambda: None)
+    monkeypatch.setattr(module, "mmproj_path", lambda: None)
+    host.cards = [(6144, 5120)]
+    status = module.status()
+    memory = status["memory"]
+    assert memory["fits"] is True  # Create: 25 layers, enough without PyTorch.
+    context = None if flux else h3.context_tokens_for("", 1)
+    need = (
+        memory["needs_free_bytes"]
+        + status["mmproj_size_bytes"]
+        + int((pup._overhead_mib(context) - pup._overhead_mib()) * (1 << 20))
+    )
+    assert memory["edit_needs_free_bytes"] == need
+    for free in (need >> 20, (need >> 20) + 1):
+        host.cards = [(6144, free)]
+        layers, split, _, _ = pup._plan_start(
+            status["size_bytes"], status["mmproj_size_bytes"], context
+        )
+        assert ("edit_needs_free_bytes" in module.status()["memory"]) == (
+            split and pup._too_few_layers(layers)
+        )
+    host.cards = [(6144, 5120)]
+    monkeypatch.setenv(pup.ENV_ALLOW_PARTIAL_OFFLOAD, "1")
+    assert "edit_needs_free_bytes" not in module.status()["memory"]
+    monkeypatch.delenv(pup.ENV_ALLOW_PARTIAL_OFFLOAD)
+    assert "edit_needs_free_bytes" in module.status()["memory"]
+    # A model that is here without its projector gets the words alone.
+    monkeypatch.setattr(module, "model_path", lambda: __file__)
+    assert "edit_needs_free_bytes" not in module.status()["memory"]
+    assert not host.argv

@@ -206,6 +206,11 @@ export const ko = {
     lensShrink: "축소",
   },
 
+  savedFile: {
+    copy: "{folder}에 사본을 저장했습니다",
+    named: "{name} 파일을 {folder}에 저장했습니다",
+    many: "파일 {count}개를 {folder}에 저장했습니다",
+  },
   linkMenu: {
     openInBrowser: "Unsloth 브라우저에서 열기",
     openExternal: "외부 브라우저에서 열기",
@@ -348,6 +353,7 @@ export const ko = {
     noResult: "모델이 이미지를 반환하지 않았습니다. 다시 시도하세요.",
     loadFailed: "{model} 모델을 불러올 수 없습니다. 이미지 페이지에서 한 번 연 후 다시 시도하세요.",
     cannotEdit: "{model} 모델은 새 이미지만 만들 수 있습니다. 이 이미지를 편집하려면 다른 모델을 선택하세요.",
+    pickGone: "지금은 {model} 모델을 사용할 수 없습니다. 이 편집에 사용할 다른 모델을 선택하세요.",
     notExtended: "이미지를 확장하지 못했습니다",
     notExtendedHint: "모델이 새 가장자리를 비워 두었습니다. 변경된 내용이 없습니다.",
     notExtendedPaid: "모델이 새 가장자리를 비워 두었습니다. 제공업체는 이 주문 요금을 그대로 청구합니다. 이미지는 몇 분 후 갤러리에 “{mark}” 표시와 함께 나타납니다.",
@@ -597,9 +603,15 @@ export const ko = {
     switchToNewTabsSetting: "새 탭으로 바로 전환",
     switchToNewTabsSettingDescription: "⌘ 또는 Ctrl로 링크를 새 탭에서 열 때 백그라운드에서 여는 대신 바로 보여줍니다.",
     switchToNewTabsNative: "데스크톱 앱에서는 페이지가 새 탭을 항상 앞에 엽니다.",
-    blockAdsSetting: "광고 차단",
+    blockAdsSetting: "광고 및 추적기 차단",
     blockAdsSettingDescription:
-      "알려진 광고, 팝업, 리디렉션 서버를 건너뜁니다 (EasyList). 사이트가 작동하지 않으면 끄세요.",
+      "내장 브라우저의 페이지가 알려진 광고, 추적기, 팝업 서버를 건너뜁니다. 사이트가 작동하지 않으면 끄세요.",
+    blockHarmfulSetting: "유해 사이트 차단",
+    blockHarmfulSettingDescription:
+      "내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에 접속할 수 없습니다.",
+    blockHarmfulOffTitle: "유해 사이트 차단을 끌까요?",
+    blockHarmfulOffDescription:
+      "그러면 내장 브라우저의 페이지가 악성코드나 가짜 로그인 페이지로 알려진 서버에서 로드될 수 있습니다.",
     defaultZoomSetting: "기본 확대/축소",
     defaultZoomSettingDescription: "페이지가 열릴 때 표시되는 크기입니다. 페이지의 확대/축소를 재설정하면 이 값으로 돌아갑니다.",
     newTabPageTitle: "새 탭 페이지",
@@ -1266,6 +1278,13 @@ export const ko = {
       "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
     reloadDescription:
       "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
+    pictureTitle: "지금은 이미지 처리가 느립니다",
+    pictureDescription:
+      "다른 프로그램이 그래픽 카드 메모리를 사용하고 있어 카드에서 이미지를 읽기에 {mib} MiB가 부족합니다. 그 프로그램을 닫으면 다음 이미지부터 다시 빨라집니다.",
+    pictureOwnDescription:
+      "다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있어 카드에서 이미지를 읽기에 {mib} MiB가 부족합니다. 그 모델을 언로드하면 다음 이미지부터 다시 빨라집니다.",
+    pictureNoRoomDescription:
+      "이 모델에서 이미지를 읽는 부분이 모델과 함께 그래픽 카드에 들어가지 않습니다({mib} MiB 부족). 대신 프로세서가 이미지를 읽습니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -2657,6 +2676,7 @@ export const ko = {
     },
     sandbox: {
       title: "보안",
+      turnOff: "끄기",
       description: "이 컴퓨터에서 Python 및 터미널 도구 호출을 OS 샌드박스 안에서 실행할지 여부입니다.",
       docs: "문서",
       docsLabel: "샌드박스 문서 열기",
@@ -2745,6 +2765,23 @@ export const ko = {
       trustedFoldersAdd: "폴더 추가",
       trustedFoldersChooseTitle: "신뢰할 수 있는 폴더 선택",
       trustedFoldersInvalidPathError: "경로에 줄바꿈이나 앞뒤 공백이 포함된 폴더는 추가할 수 없습니다.",
+      modelChecks: {
+        title: "모델 검사",
+        gguf: {
+          label: "GGUF 채팅 템플릿 검사",
+          description: "GGUF를 불러오기 전에 채팅 템플릿에 숨겨진 명령과 가중치 뒤에 숨겨진 파일을 찾습니다.",
+          offTitle: "GGUF 검사를 끌까요?",
+          offDescription: "그러면 의심스러운 GGUF 파일도 경고 없이 불러옵니다. 유해한 채팅 템플릿은 모델이 도구로 명령을 실행하게 할 수 있습니다.",
+        },
+        remoteCode: {
+          label: "모델의 사용자 지정 코드 검사",
+          description: "일부 safetensors 모델에 필요한 Python 코드(trust_remote_code)를 실행되기 전에 검사합니다.",
+          offTitle: "사용자 지정 코드 검사를 끌까요?",
+          offDescription: "유해한 코드가 더 이상 표시되거나 차단되지 않으며, 그 코드는 이 컴퓨터에서 사용자가 할 수 있는 모든 일을 할 수 있습니다. Unsloth는 모델의 코드를 실행하기 전에 계속 묻습니다.",
+        },
+        loadError: "모델 검사를 불러올 수 없습니다.",
+        saveError: "모델 검사를 저장할 수 없습니다.",
+      },
       network: {
         title: "네트워크",
         modeLabel: "모델이 접속할 수 있는 범위",
@@ -2812,9 +2849,7 @@ export const ko = {
       downloadAllLogs: "모든 로그 다운로드 (.zip)",
       downloadingAllLogs: "로그를 묶는 중...",
       exportMaskedNote: "내보낸 파일에서는 자격 증명이 가려집니다. 매우 큰 로그는 가장 최근 줄만 남으며, 일부 로그는 아예 빠질 수 있습니다. 아카이브의 EXPORT_WARNINGS.txt를 확인하세요.",
-      downloadedTo: "{path}에 저장했습니다",
       downloadedToBrowser: "다운로드를 시작했습니다.",
-      showInFolder: "폴더에서 보기",
       openLogsFolder: "로그 폴더 열기",
       openLogsFolderFailed: "로그 폴더를 열 수 없습니다.",
       exportFailed: "로그를 다운로드할 수 없습니다.",
@@ -3184,9 +3219,6 @@ export const ko = {
           "이미지와 동영상의 유휴 시 자동 해제까지의 시간(초)",
         mediaIdlePaused:
           "‘모델을 GPU 메모리에 유지’가 켜져 있는 동안 일시 중지됩니다.",
-        idleNeedsEnable: "먼저 ‘요청에 따라 모델 전환’을 켜세요.",
-        idleActiveViaEnv:
-          "유휴 시 자동 해제가 UNSLOTH_MODEL_IDLE_TTL 환경 변수를 통해 활성화되어 있습니다.",
         loadError: "모델 자동 전환 설정을 불러오지 못했습니다.",
         saveError: "모델 자동 전환 설정을 저장하지 못했습니다.",
         idleError: "모델을 로드 상태로 유지하려면 0을, 그렇지 않으면 60초 이상을 입력하세요.",
@@ -3492,17 +3524,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
+        enableFast: "빠른 생성 켜기",
         confirmTitle: "PyTorch를 설치해야 합니다",
-        confirmDescription:
-          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
+        confirmDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
           "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         modelTitle: "이 모델에는 PyTorch가 필요합니다",
-        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
-        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        modelDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 이 모델에는 GGUF 버전이 없습니다.",
         useGguf: "GGUF 사용",
-        installPyTorch: "PyTorch 설치",
+        install: "설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -4032,6 +4064,8 @@ export const ko = {
         title: "GPU 장치",
         memory: "GPU 메모리",
         sharedWithSystemRam: "시스템 RAM과 공유",
+        noGgufKernels:
+          "GGUF 모델은 이 카드를 사용하지 않습니다. 설치된 llama.cpp 엔진에 이 카드용 코드가 없습니다.",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",
@@ -4132,7 +4166,7 @@ export const ko = {
         title: "모델 로딩",
         keepResident: "모델을 GPU 메모리에 유지",
         keepResidentDescription: "프롬프트 사이에도 VRAM에 상주합니다.",
-        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다.",
+        keepResidentHint: "모델이 로드되어 있는 동안 가중치를 시스템 RAM으로 되돌리지 않습니다. 유휴 시 자동 언로드를 끄고, 가중치가 실제로 호스트 RAM에 있는 경우(통합 메모리 또는 부분 GPU 오프로드)에는 --mlock도 전달하여 운영체제가 가중치를 페이지 아웃했다가 다음 프롬프트에서 다시 업로드하지 않도록 합니다. 단, PC가 절전 모드로 들어가면 Windows가 모델을 RAM으로 옮길 수 있습니다.",
         noRamReserve: "모델을 위해 시스템 RAM을 예약하지 않음",
         noRamReserveDescription: "모델 가중치가 차지하는 RAM을 줄입니다.",
         noRamReserveHint: "모델이 GPU에 완전히 오프로드된 경우 지원되는 Windows 빌드에서 메모리 매핑 로딩을 건너뛰어 파일 페이지가 상주하지 않도록 합니다. 그렇지 않으면 메모리 매핑 로딩을 유지합니다. 필요한 CPU 버퍼는 여전히 RAM을 사용할 수 있습니다. --no-mmap과 --mlock을 제거합니다.",
@@ -5998,6 +6032,7 @@ export const ko = {
         "과적합을 줄이기 위한 LoRA 레이어의 드롭아웃 확률입니다.",
       visionLayers: "비전 레이어",
       languageLayers: "언어 레이어",
+      audioLayers: "오디오 레이어",
       attentionModules: "어텐션 모듈",
       mlpModules: "MLP 모듈",
       targetModules: "대상 모듈",
@@ -6184,6 +6219,10 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        audioLoraTargetRequired:
+          "학습할 대상이 없습니다. 언어 또는 오디오 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
+        imageLoraTargetRequired:
+          "학습할 대상이 없습니다. 비전 또는 언어 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         cptLoraTargetRequired:
           "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
@@ -6845,6 +6884,7 @@ export const ko = {
       descriptionPlaceholder: "{{char}}은(는) 은퇴한 등대지기로...",
       greetings: "인사말",
       greetingsHint: "새 채팅이 시작되는 방식입니다.",
+      greetingsOpenWith: "새 채팅은 ‘{greeting}’ 인사말로 시작됩니다. 아래 화살표로 다른 인사말로 바꿀 수 있습니다.",
       mainGreeting: "기본",
       alternateGreeting: "대안 {number}",
       addGreeting: "인사말 추가",
@@ -7665,6 +7705,7 @@ export const ko = {
       chatFilesWaiting: "{count}개는 이를 읽을 수 있는 모델이 로드되면 첨부됩니다.",
       openFilesFailed: "파일을 열지 못했습니다",
       editImageFailed: "편집할 이미지를 열 수 없습니다",
+      notChatModel: "{name}은(는) 채팅 모델이 아닙니다",
       speechModel: "{name}은(는) 음성 모델입니다",
       speechModelDescription: "오디오 페이지의 모델 메뉴에서 선택하세요.",
       noMediaLink: "서버가 이 파일을 재생할 링크를 반환하지 않았습니다.",
@@ -7958,6 +7999,7 @@ export const ko = {
     filesIntro: "계속하면 컴퓨터에서 실행될 수 있는 Python 파일:",
     nothingFlagged:
       "자동 검사기가 우려되는 파일을 발견하지 않았지만, 한 번 더 확인하세요.",
+    notChecked: "설정 > 보안에서 사용자 지정 코드 검사가 꺼져 있어 이 코드는 검사되지 않았습니다.",
     unscannedTitle: "모델 파일을 스캔할 수 없습니다",
     unscannedBody: "{model}에는 로드할 때 코드를 실행할 수 있는 pickle 가중치가 있고 사용할 수 있는 악성코드 스캔 결과가 없어 로드할 수 없습니다. {note}",
     unscannedIntro: "스캔할 수 없는 파일:",
@@ -8623,7 +8665,7 @@ export const ko = {
       mtpPartialOffload:
         "MTP를 켜면 이 모델의 일부를 CPU에서 실행해야 하는데, 그러면 MTP의 추가 상태 비용이 드래프트로 얻는 이득보다 커집니다. 그래서 이번 로드에서는 자동이 MTP를 껐습니다. 다시 쓰려면 GPU에 모든 레이어가 들어갈 공간을 확보하거나, 설정에서 MTP를 선택해 강제로 켜세요.",
       drafterNoVram:
-        "이 모델은 VRAM에 들어가지만 {drafter} 드래프터는 들어가지 않습니다. 그래서 이번 로드에서는 자동이 컨텍스트 창을 유지하고 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요. 대신 컨텍스트가 작아집니다.",
+        "VRAM에 이 모델과 컨텍스트 외에 {drafter} 드래프터를 넣을 공간이 없습니다. 그래서 이번 로드에서는 자동이 컨텍스트 창을 유지하고 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요. 대신 컨텍스트가 작아집니다.",
       drafterMoeSpill:
         "이 모델의 전문가 일부는 이미 시스템 RAM에서 실행되고 있으며, {drafter} 드래프터가 VRAM을 쓰면 더 많은 전문가가 그쪽으로 옮겨져 쓰지 않을 때보다 디코딩이 느려집니다. 이번 로드에서는 자동이 {drafter}을(를) 껐습니다. 강제로 사용하려면 설정에서 {drafter}을(를) 선택하세요.",
       runtimeError:
@@ -9702,6 +9744,10 @@ export const ko = {
       localCounting: "이 모델에 속한 파일을 확인하는 중…",
       localFiles: "삭제될 파일: {count}개 ({size})",
       localKept: "이 모델의 파일이 아니므로 폴더에 남습니다: {names}",
+      foreign: "이 폴더에는 Unsloth에서 만들지 않은 파일도 있습니다: {names}. 이 파일들도 함께 삭제됩니다.",
+      foreignMore: "{names} 외 {count}개",
+      foreignFolder: "{name} (폴더, 파일 {count}개)",
+      foreignFolderOne: "{name} (폴더, 파일 1개)",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",
@@ -9710,8 +9756,11 @@ export const ko = {
       deleteAll: "{count}개 모두 삭제",
       folder: "폴더: {path}",
       reclaimed: "디스크 공간 {size}을(를) 확보합니다.",
+      ownParts: "{assets}에 있는 이 모델의 파일({size})도 포함됩니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
+      unread: "지금 Unsloth가 {path}을(를) 읽을 수 없습니다. 그곳의 모델에 이 파일이 필요할 수 있습니다.",
+      ownFiles: "{names}은(는) 사용자의 폴더에 있습니다. 모델 폴더에서 해당 폴더를 제거해도 Unsloth가 이 파일을 더 이상 고려하지 않습니다.",
     },
     transport: {
       title: "다른 전송 모드",

@@ -9,6 +9,7 @@ import sys
 import contextlib
 import contextvars
 import functools
+import gc
 import importlib
 import logging
 import threading
@@ -321,41 +322,70 @@ class _UncachedReformatters(threading.local):
 
 
 _forks_in_flight = 0
+_thread_scalers: Optional[threading.local] = None
+_held_scalers: list = []
+
+
+def _hold_cached_scalers(cache: threading.local) -> None:
+    """Empty the cache itself: PyAV 19.2+ keeps its own reference, so replacing it is not enough.
+    Freeing releases the GIL, which would let another thread cache a new scaler before the fork."""
+    for per_thread in gc.get_referents(cache):
+        if isinstance(per_thread, dict):
+            for values in list(per_thread.values()):
+                if isinstance(values, dict) and "reformatter" in values:
+                    _held_scalers.append(values.pop("reformatter", None))
 
 
 def _suspend_native_caches() -> None:
     """A forked child would hang waiting on FFmpeg scaler threads it lacks."""
-    global _forks_in_flight
+    global _forks_in_flight, _thread_scalers
     _forks_in_flight += 1
     try:
         frame = sys.modules.get("av.video.frame")
         cache = getattr(frame, "_thread_local", None)
         if isinstance(cache, threading.local) and not isinstance(cache, _UncachedReformatters):
+            _thread_scalers = cache
             frame._thread_local = _UncachedReformatters()
+        if _thread_scalers is not None:
+            with contextlib.suppress(ImportError):
+                import ctypes  # noqa: F401 - loaded here for the child
+            _hold_cached_scalers(_thread_scalers)
     except Exception:  # noqa: BLE001 - a fork hook must not get in the fork's way
         pass
 
 
 def _resume_native_caches() -> None:
+    global _thread_scalers
     try:
         frame = sys.modules.get("av.video.frame")
         if isinstance(getattr(frame, "_thread_local", None), _UncachedReformatters):
-            frame._thread_local = threading.local()
+            frame._thread_local = _thread_scalers or threading.local()
     except Exception:  # noqa: BLE001
         pass
+    _thread_scalers = None
 
 
 def _resume_native_caches_in_parent() -> None:
-    global _forks_in_flight
+    global _forks_in_flight, _held_scalers
     _forks_in_flight = max(0, _forks_in_flight - 1)
     if _forks_in_flight == 0:
         _resume_native_caches()
+        _held_scalers = []
 
 
 def _resume_native_caches_in_child() -> None:
-    global _forks_in_flight
+    global _forks_in_flight, _held_scalers
     _forks_in_flight = 0
     _resume_native_caches()
+    if _held_scalers:
+        try:
+            import ctypes
+
+            # Never freed here, not even at exit: that waits for threads the child lacks.
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(_held_scalers))
+        except Exception:  # noqa: BLE001
+            return
+        _held_scalers = []
 
 
 # Registered at import to cover every fork, including os.fork and those with their own preexec_fn.

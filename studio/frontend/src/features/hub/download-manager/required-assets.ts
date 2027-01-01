@@ -19,6 +19,7 @@ export interface PlannedDownloadEntry {
   repoId: string;
   files?: string[];
   bytes: number;
+  sharedBytes?: number;
   checkpoint?: boolean;
 }
 
@@ -32,6 +33,12 @@ export function downloadBytes(
   entries: readonly PlannedDownloadEntry[],
 ): number {
   return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
+}
+/** Null when no other model here has any of the files. */
+export function sharedFilesNote(entries: readonly PlannedDownloadEntry[]): string | null {
+  const bytes = entries.reduce((sum, entry) => sum + (entry.sharedBytes ?? 0), 0);
+  if (bytes <= 0) return null;
+  return `Another ${formatDownloadBytes(bytes)} of this model is already on this PC and is not downloaded again.`;
 }
 export function selectDownloadEntries<T extends PlannedDownloadEntry>(
   entries: readonly T[],
@@ -89,6 +96,8 @@ export interface ImageCheckpointFile {
   bytes: number | null;
 }
 
+const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
+
 export function imageCheckpointSelection(
   repoId: string,
   files: readonly ImageCheckpointFile[] | undefined,
@@ -102,6 +111,7 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
+    files?.find((file) => !ONE_STEP_FILE.test(file.filename)) ??
     files?.[0];
   return { active, selected };
 }

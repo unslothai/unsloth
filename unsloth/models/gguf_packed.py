@@ -136,13 +136,18 @@ def _resolve_ops(eager = False):
         # Off CUDA the zoo decode is an opaque custom op that torch.compile cannot fuse, so auto uses the reference.
         return (forced or packed.is_cuda) and (zoo_types is None or int(ggml_type) in zoo_types)
 
+    def _zoo_decodes(ggml_type, packed):
+        if eager and not forced and _ON_ROCM and packed.is_cuda:
+            return _zoo_unpacks_with_triton(packed.device) and _zoo_has(ggml_type, packed)
+        return _zoo_has(ggml_type, packed)
+
     def dequantize(
         packed,
         ggml_type,
         shape,
         dtype = torch.float32,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.dequantize_gguf(packed, ggml_type, tuple(shape), dtype)
         return _ref.dequantize_gguf(packed, ggml_type, shape, dtype)
 
@@ -153,7 +158,7 @@ def _resolve_ops(eager = False):
         shape,
         bias = None,
     ):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             # The zoo's dequantize + F.linear path rejects a bias whose dtype differs from x.
             if bias is not None and bias.dtype != x.dtype:
                 bias = bias.to(x.dtype)
@@ -161,7 +166,7 @@ def _resolve_ops(eager = False):
         return _reference_linear(x, packed, ggml_type, shape, bias)
 
     def linear_backward_input(grad_output, packed, ggml_type, shape):
-        if _zoo_has(ggml_type, packed):
+        if _zoo_decodes(ggml_type, packed):
             return zoo_kernels.gguf_linear_backward_input(
                 grad_output, packed, ggml_type, tuple(shape)
             )
@@ -270,6 +275,18 @@ _TIMED_RADEON = ("gfx1151", "gfx1200", "gfx1201")
 
 
 @functools.cache
+def _zoo_unpacks_with_triton(device):
+    """Without Triton the zoo unpacks with PyTorch operations: same bits as _ref, but slower."""
+    if os.environ.get("UNSLOTH_GGUF_TRITON", "1").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    try:
+        from unsloth_zoo.gguf_kernels import gguf_kernels_available
+    except ImportError:
+        return False
+    return bool(gguf_kernels_available(device))
+
+
+@functools.cache
 def _timed_radeon(device):
     if not _ON_ROCM or device.type != "cuda":
         return False
@@ -279,20 +296,16 @@ def _timed_radeon(device):
 
 @functools.cache
 def _nvidia_kernels_launch(device):
-    """Without Triton the zoo unpacks with PyTorch operations of its own: same bits, but slower than _ref and with more memory."""
-    if _ON_ROCM or device.type != "cuda":
-        return False
-    try:
-        from unsloth_zoo.gguf_kernels import gguf_kernels_available
-    except ImportError:
-        return False
-    return gguf_kernels_available(device)
+    return not _ON_ROCM and device.type == "cuda" and _zoo_unpacks_with_triton(device)
 
 
 def _inference_ops(device):
     """Before torch 2.14 the kernels cannot be traced, and gguf_ops() is the slower reference: eager code need not follow it."""
     ops = gguf_ops()
-    if ops.name == "reference" and (_timed_radeon(device) or _nvidia_kernels_launch(device)):
+    if ops.name == "reference" and (
+        _nvidia_kernels_launch(device)
+        or (_timed_radeon(device) and _zoo_unpacks_with_triton(device))
+    ):
         return gguf_eager_ops()
     return ops
 
@@ -824,6 +837,7 @@ class UnslothGGUFLinear(nn.Linear):
         self.register_buffer("input_permutation", permutation, persistent = False)
         inverse = None if permutation is None else torch.argsort(permutation)
         self.register_buffer("input_inverse", inverse, persistent = False)
+        vars(self)["_unsloth_fixed_buffers"] = {"input_permutation", "input_inverse", "_ggml_tag"}
 
     # A str: Dynamo specializes it, but turns an int that varies across layers into a SymInt (graph breaks).
     @property
@@ -1396,16 +1410,21 @@ def _peft_forward_asks_base():
         return False
 
 
+def _swapped_bases(model, modules):
+    try:
+        from .float8_training import _block_swapped_modules
+        return _block_swapped_modules(model, modules)
+    except Exception:
+        return set()
+
+
 def mark_gguf_fused_lora(model, modules = None):
     from ..kernels.fast_lora import int8_gguf_lora_forward, packed_gguf_lora_forward
 
     modules = modules or walk_modules(model)
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
+    # In auto mode, swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
+    swapped = _swapped_bases(model, modules) if mode == "1" else ()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
     marked = 0
@@ -1422,12 +1441,14 @@ def mark_gguf_fused_lora(model, modules = None):
 
 
 def _marked_gguf_bases(model, modules = None):
-    return {
+    modules = modules or walk_modules(model)
+    marked = {
         id(module)
-        for module in modules or walk_modules(model)
+        for module in modules
         if isinstance(module, UnslothGGUFLinear)
         and "_unsloth_fused_lora_forward" in module.__dict__
     }
+    return marked - _swapped_bases(model, modules)  # those never get int8 codes
 
 
 def _gguf_int8_fused_bases(model, modules = None):
@@ -1904,11 +1925,7 @@ def prepare_gguf_int8(model):
 
     if _tensor_parallel_pending() and not _tensor_parallel_shards(model):
         return 0  # each rank prepares its own blocks once tensor parallel has cut them
-    try:
-        from .float8_training import _block_swapped_modules
-        swapped = _block_swapped_modules(model, modules)
-    except Exception:
-        swapped = set()
+    swapped = _swapped_bases(model, modules)
     bases = []
     returned = []
     marked = False
@@ -2295,7 +2312,8 @@ class GgufInt8PackedState(GgufPackedState):
             and (
                 _compiling()
                 or self.offloaded
-                or X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
+                or X.numel() // max(X.shape[-1], 1)
+                >= _int8_kernels()._MIN_ROWS * _int8_kernels().JOINED[0]
             )
         ):
             return False
@@ -2622,14 +2640,13 @@ def gguf_expert_param_class():
 
         def _halves(self, codes):
             """[(ggml type, that half's own blocks)] of a stack whose gate and up rows differ in type."""
+            return [(t, half.contiguous()) for t, half in self._half_views(codes)]
+
+        def _half_views(self, codes):
+            """Strided views where the halves lie; gguf_grouped_mm copies if it has to."""
             half = codes.shape[1] // 2
             return [
-                (
-                    t,
-                    codes[
-                        :, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)
-                    ].contiguous(),
-                )
+                (t, codes[:, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)])
                 for i, t in enumerate(_type_halves(self.ggml_type))
             ]
 
@@ -2637,7 +2654,7 @@ def gguf_expert_param_class():
             E, N, K = shape
             # Rows are [gate; up]: x @ W^T (M, N) joins the halves' outputs, x @ W (M, K) sums them.
             parts = []
-            for i, (t, half) in enumerate(self._halves(blocks)):
+            for i, (t, half) in enumerate(self._half_views(blocks)):
                 inp = x if transpose_b else x[:, i * (N // 2) : (i + 1) * (N // 2)].contiguous()
                 out = grouped(inp, half, t, (E, N // 2, K), counts, transpose_b)
                 if out is None:
@@ -3141,6 +3158,7 @@ _GGUF_METADATA_HOOKED = []
 @contextlib.contextmanager
 def _gguf_metadata_memo():
     _install_gguf_metadata_memo()
+    _read_every_gguf_part()
     if _GGUF_METADATA_MEMO.get() is not None:
         yield
         return
@@ -3181,11 +3199,16 @@ def _install_gguf_metadata_memo():
         memo = _GGUF_METADATA_MEMO.get()
         if memo is None:
             return original(gguf_checkpoint_path, return_tensors, *args, **kwargs)
+        if _SCAN_GGUF_SPLITS.get():  # _TensorsOfEveryPart opens the other parts
+            gguf_checkpoint_path = _first_gguf_part(gguf_checkpoint_path)
+        parts = gguf_checkpoint_path
+        if not isinstance(parts, list):
+            parts = [parts]
         if return_tensors or args or kwargs:
             return fast(gguf_checkpoint_path, return_tensors, *args, **kwargs)
         try:
-            stat = os.stat(gguf_checkpoint_path)
-            key = (os.path.realpath(gguf_checkpoint_path), stat.st_size, stat.st_mtime_ns)
+            stats = [(os.path.realpath(part), os.stat(part)) for part in parts]
+            key = tuple((path, stat.st_size, stat.st_mtime_ns) for path, stat in stats)
         except (OSError, TypeError, ValueError):
             return fast(gguf_checkpoint_path, return_tensors)
         parsed = memo.get(key)
@@ -3193,7 +3216,7 @@ def _install_gguf_metadata_memo():
             with noting_metadata() as notes:
                 parsed = fast(gguf_checkpoint_path, return_tensors)
                 if not notes:  # read by the gguf package's own reader
-                    _open_reader(gguf_checkpoint_path)
+                    _open_reader(parts[0])
             complete_gguf_config(parsed["config"], notes)
             memo[key] = parsed
         # Callers edit the config dict they get: never hand out the kept one.
@@ -3586,7 +3609,11 @@ def gguf_packed_config_scope(fn):
                 notes = _GGUF_DENSE_NOTES.set([])
                 try:
                     # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
-                    with _extra_gguf_tokenizer_overrides(), _gguf_metadata_memo():
+                    with (
+                        _extra_gguf_tokenizer_overrides(),
+                        _gguf_metadata_memo(),
+                        reading_whole_gguf(),
+                    ):
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
@@ -3826,13 +3853,11 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
-    package, saved_read = _split_aware_gguf_metadata()
+    _split_aware_gguf_metadata()
     try:
         with _extra_gguf_tokenizer_overrides():
             yield
     finally:
-        if package is not None:
-            setattr(package, "read_gguf_metadata", saved_read)
         for arch in added:
             table.pop(arch, None)
 
@@ -4437,7 +4462,8 @@ def _with_extra_splits(set_split_regex, splits):
 
 
 def _split_aware_gguf_metadata():
-    """List every shard's tensor names, so lfm2moe's tie check sees the whole model."""
+    """List every shard's tensor names, so lfm2moe's tie check sees the whole model. Stays, but acts only within
+    `_scanning_gguf_splits`."""
     import sys
 
     try:
@@ -4445,11 +4471,13 @@ def _split_aware_gguf_metadata():
         package = sys.modules["transformers.integrations.gguf"]
         saved = getattr(package, "read_gguf_metadata")
     except Exception:
-        return None, None
+        return
+    if getattr(saved, "_unsloth_every_part", False):
+        return
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
-        if not _SCAN_GGUF_SPLITS.get():
+        if not _SCAN_GGUF_SPLITS.get() or isinstance(gguf_path, list):  # a list names every part
             return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
@@ -4457,6 +4485,11 @@ def _split_aware_gguf_metadata():
             # A missing shard is reported by the load itself.
             return metadata, names
         if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
+            return metadata, names
+        # Only native config builders consume these names. The fallback reopens
+        # the file with gguf.GGUFReader, which now sees every shard itself.
+        archs = getattr(package, "GGUF_CONFIG_ARCHS", None)
+        if archs is not None and metadata.get("general.architecture") not in archs:
             return metadata, names
         seen = set(names)
         extra = [
@@ -4467,17 +4500,23 @@ def _split_aware_gguf_metadata():
         ]
         return metadata, tuple(names) + tuple(extra)
 
+    read_gguf_metadata._unsloth_every_part = True
     setattr(package, "read_gguf_metadata", read_gguf_metadata)
-    return package, saved
 
 
 _SPLIT_RE = None
+
+
+def _first_gguf_part(path):
+    """transformers >= 5.28 hands its readers a list with every part of a checkpoint, also for one file."""
+    return path[0] if isinstance(path, (list, tuple)) and path else path
 
 
 def gguf_split_paths(path):
     global _SPLIT_RE
     import re
 
+    path = _first_gguf_part(path)
     if _SPLIT_RE is None:
         _SPLIT_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$")
     match = _SPLIT_RE.match(os.fspath(path))
@@ -4487,36 +4526,65 @@ def gguf_split_paths(path):
     paths = [f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
-        missing = _fetch_hub_snapshot_shards(missing)
+        missing = _parts_not_on_hub(paths[0], missing) or _fetch_hub_snapshot_shards(missing)
     if missing:
-        raise FileNotFoundError(
-            f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
-            f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
-        )
+        raise _missing_parts_error(path, count, missing)
     return paths
+
+
+def _missing_parts_error(path, count, missing):
+    return FileNotFoundError(
+        f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
+        f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
+    )
+
+
+_HUB_SNAPSHOT = r"^((.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/)(.+)$"
+
+
+def _hub_reads_allowed():
+    from huggingface_hub.constants import HF_HUB_OFFLINE
+    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
+    return not (_HUB_OPTIONS.get()[0] or HF_HUB_OFFLINE or offline)
+
+
+def _parts_not_on_hub(first, missing):
+    """After a first part without tensors, the big downloads are still to come: ask for their names before them."""
+    import struct
+
+    found = re.match(_HUB_SNAPSHOT, os.path.abspath(first).replace("\\", "/"))
+    if found is None or len(missing) < 2:  # a single part fails before its own download
+        return []
+    try:
+        with open(first, "rb") as file:
+            if struct.unpack("<4sIQ", file.read(16))[2] or not _hub_reads_allowed():
+                return []
+        from huggingface_hub import HfApi
+
+        snapshot, _, owner, name, revision, _ = found.groups()
+        files = {os.path.abspath(p).replace("\\", "/")[len(snapshot) :]: p for p in missing}
+        infos = HfApi().get_paths_info(
+            f"{owner}/{name}", list(files), revision = revision, token = _HUB_OPTIONS.get()[1]
+        )
+        there = {info.path for info in infos}
+    except Exception:
+        return []  # the download itself reports it
+    return [path for file, path in files.items() if file not in there]
 
 
 def _fetch_hub_snapshot_shards(missing):
     """A repo id load downloads only `gguf_file`, the first shard. Returns the shards still missing."""
-    import re
-
-    found = re.match(
-        r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$",
-        os.path.abspath(os.fspath(missing[0])).replace("\\", "/"),
-    )
+    found = re.match(_HUB_SNAPSHOT, os.path.abspath(os.fspath(missing[0])).replace("\\", "/"))
     if found is None:
         return missing
-    cache_dir, owner, name, revision, _ = found.groups()
+    snapshot, cache_dir, owner, name, revision, _ = found.groups()
     try:
         from huggingface_hub import hf_hub_download
-        from huggingface_hub.constants import HF_HUB_OFFLINE
+        if not _hub_reads_allowed():
+            return missing
     except Exception:
         return missing
-    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
-    local_files_only, token = _HUB_OPTIONS.get()
-    if local_files_only or HF_HUB_OFFLINE or offline:
-        return missing
-    snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
+    token = _HUB_OPTIONS.get()[1]
     print(
         f"Unsloth: fetching {len(missing)} missing shard(s) of a split GGUF from {owner}/{name}: "
         f"{', '.join(os.path.basename(os.fspath(p)) for p in missing[:3])}."
@@ -5230,7 +5298,7 @@ _FOLDED_TRANSFORM_PREFIXES = ("prism.hadamard.",)
 def _gguf_architecture(path):
     from transformers.integrations.gguf.reader import read_gguf_metadata
 
-    metadata, _ = read_gguf_metadata(path)
+    metadata, _ = read_gguf_metadata(_first_gguf_part(path))
     folded = sorted(k for k in metadata if k.startswith(_FOLDED_TRANSFORM_PREFIXES))
     if folded:
         raise NotImplementedError(
@@ -5555,7 +5623,8 @@ def _gguf_disk_load_files(quantizer, model, checkpoint_file):
         or getattr(model, "_unsloth_gguf_load_args", None) is not None
     ):
         return
-    path = getattr(getattr(quantizer, "header", None), "path", None) or checkpoint_file
+    path = getattr(getattr(quantizer, "header", None), "path", None)
+    path = path or _first_gguf_part(checkpoint_file)
     try:
         path = os.path.abspath(os.fspath(path))
     except TypeError:
@@ -5788,6 +5857,11 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
     if split is not None:
         stem, count = split.group(1), split.group(3)
+        cached = first[: -len("-00001-of-00001.gguf")]
+        paths = [f"{cached}-{i:05d}-of-{count}.gguf" for i in range(1, int(count) + 1)]
+        missing = _parts_not_on_hub(paths[0], [p for p in paths if not os.path.exists(p)])
+        if missing:
+            raise _missing_parts_error(gguf_file, int(count), missing)
         for i in range(1, int(count) + 1):
             shard = f"{stem}-{i:05d}-of-{count}.gguf"
             if shard != gguf_file:
@@ -6611,6 +6685,79 @@ def gguf_packed_load(gguf_path = None):
         yield
 
 
+@contextlib.contextmanager
+def reading_whole_gguf():
+    """For a dense load: every part of a split file, and the quantization types that transformers lacks (MXFP4)."""
+    try:
+        import transformers.integrations.gguf.dequant as dequant_module
+        import transformers.integrations.gguf.kernels as kernels_module
+        known, decode = frozenset(dequant_module._DEQUANT), kernels_module._dequantize_chunk
+    except Exception:
+        decode = None
+    if decode is None:  # an older transformers decodes with the gguf package, which has them
+        yield  # not in the except: this error would join the load's own
+        return
+    if decode.__module__ == kernels_module.__name__:
+
+        @functools.wraps(decode)
+        def decode_any(
+            weight,
+            ggml_type,
+            rows,
+            cols,
+            dtype,
+            indices = None,
+        ):
+            if ggml_type in known:
+                return decode(weight, ggml_type, rows, cols, dtype, indices)
+            weight = weight if indices is None else weight.index_select(0, indices)
+            return _ref.dequantize_gguf(weight.reshape(rows, -1), ggml_type, (rows, cols), dtype)
+
+        decode_any.__module__ = __name__
+        kernels_module._dequantize_chunk = decode_any
+    with _gguf_reader_types():
+        yield
+
+
+def _read_every_gguf_part():
+    """transformers' own readers stop at the first part of a split file, which llama.cpp's
+    --no-tensor-first-split leaves without a tensor. Acts only within `_scanning_gguf_splits`."""
+    try:
+        import transformers.quantizers.quantizer_gguf as quantizer_module
+        from transformers.integrations.gguf.reader import GgufHeader  # noqa: F401
+        quantizer_cls = quantizer_module.GgufHfQuantizer
+    except Exception:
+        return  # an older transformers has the legacy reader alone (gguf_fast_metadata.py)
+
+    # Every load comes here before a packed one patches the class, so closing that one restores these.
+    with _READER_TYPES_LOCK:
+        _split_aware_gguf_metadata()
+        read_header, get_state_dict = quantizer_cls.read_header, quantizer_cls.get_state_dict
+        if read_header.__module__ != quantizer_module.__name__:
+            return
+
+        @functools.wraps(read_header)
+        def read_every_header(self, gguf_file):
+            dense = self.quantization_config.dequantize
+            result = read_header(self, gguf_file)
+            if dense and _SCAN_GGUF_SPLITS.get() and getattr(self, "header", None) is not None:
+                if len(gguf_split_paths(gguf_file)) > 1:
+                    self.header, self._unsloth_part_owner = _merged_header(gguf_file)
+            return result
+
+        @functools.wraps(get_state_dict)
+        def read_every_tensor(self, checkpoint_file, model):
+            owners = getattr(self, "_unsloth_part_owner", None)
+            if owners and getattr(self, "supported", False):
+                return _split_state_dict(owners, self.header)
+            return get_state_dict(self, checkpoint_file, model)
+
+        for wrapper in (read_every_header, read_every_tensor):
+            wrapper.__module__ = __name__
+        quantizer_cls.read_header = read_every_header
+        quantizer_cls.get_state_dict = read_every_tensor
+
+
 @_shared_patches
 @contextlib.contextmanager
 def _gguf_packed_patches():
@@ -6674,6 +6821,8 @@ def _gguf_packed_patches():
                     )
                 header = _drop_unmodelled_tensors(header, gguf_file)
                 self.header = header
+                if getattr(self, "headers", None):  # transformers >= 5.28 reads these
+                    self.headers = [header]
                 self._unsloth_tensor_owner = owners
                 self._unsloth_weight_scales = scales
                 if (

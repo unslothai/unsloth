@@ -32,7 +32,7 @@ async function openTab({ share = false, coldFiles = false, ...start }: { link?: 
   const tab = ++tabs;
   const drafts = coldFiles
     ? loadWithStubs<Drafts>(new URL("utils/composer-draft.ts", CHAT), {
-        "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles) },
+        "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles), adoptDraftFiles: async () => (await reading, savedFiles) },
         "./typed-sites.ts": await import("../src/features/chat/utils/typed-sites.ts"),
       })
     : (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;
@@ -41,7 +41,7 @@ async function openTab({ share = false, coldFiles = false, ...start }: { link?: 
     react,
     "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select(chat.getState()), chat) },
     "../utils/composer-draft": drafts,
-    "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles) },
+    "../utils/draft-files": { draftFiles: async () => (await reading, savedFiles), draftFilesRead: () => !reading },
   });
   const box = { incognito: false, threadListItemRemoteId: undefined as string | undefined, draftThreadId: "", composerText: "", composerAttachmentSignature: "", composerHasFiles: false };
   const shares = () => share && !drafts.isQueryDraftId(box.draftThreadId);
@@ -195,7 +195,10 @@ async function privateDraft(waiting: Waiting = { text: "Something private" }, op
 function holdFiles(): () => Promise<void> {
   let done = () => {};
   reading = new Promise((resolve) => (done = resolve));
-  return () => (done(), reading!);
+  return async () => {
+    done();
+    reading = undefined;
+  };
 }
 
 test.beforeEach(() => {
@@ -594,6 +597,40 @@ for (const file of [true, false]) {
     await finish();
     await tab.settle();
     assert.equal(tab.isOff(), file);
+  });
+}
+
+for (const off of [false, true]) {
+  test(`a file shared by another tab during adoption keeps its Memory choice, off=${off}`, async () => {
+    const tab = await openTab({ coldFiles: true });
+    await tab.write({ text: "New text" });
+    const finish = holdFiles();
+    await tab.setShare(true);
+    if (off) localStorage.setItem("chat-draft-memory-off:latest", "other tab");
+    savedFiles = [new File(["x"], "brief.pdf")];
+    await finish();
+    await tab.restoreFiles();
+    assert.equal(tab.isOff(), off);
+  });
+}
+
+for (const add of ["text", "file"]) {
+  test(`adding ${add} while sharing shows Memory off stays private after the copy`, async () => {
+    const tab = await openTab({ coldFiles: true });
+    await tab.write({ text: "New text" });
+    tab.drafts.keepDraftMemoryOff("chat-draft:latest", true);
+    const finish = holdFiles();
+    await tab.setShare(true);
+    assert.equal(tab.isOff(), true);
+    if (add === "text") await tab.type("New text with private details");
+    else {
+      savedFiles = [new File(["private"], "new.pdf")];
+      await tab.restoreFiles();
+      savedFiles = [];
+    }
+    await finish();
+    await tab.settle();
+    assert.equal(tab.isOff(), true);
   });
 }
 

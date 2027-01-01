@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._frame_block import in_one_block
 import torch
 import contextlib
 import math
@@ -83,6 +84,7 @@ from ._utils import (
     raise_if_expert_lora_shortfall,
 )
 from .loader_utils import (
+    _float8_tensor_lora_add,
     _resolved_revision,
     _checkpoint_config_kwargs,
     _checkpoint_tokenizer_dir,
@@ -169,6 +171,7 @@ except ImportError:
     # Older unsloth_zoo: fall back to reading the config fields directly.
     detect_logit_transforms = None
 from .._gc_passes import collect_garbage
+from .._slow_half import SLOW as SLOW_HALF_CARDS
 from ._gc_load_scope import gc_freeze_during_peft
 from ..device_type import (
     xpu_keeps_explicit_bf16,
@@ -849,6 +852,11 @@ def _gqa_decode_scores(Qn, Kn, out):
         # Dynamo graph-breaks on out=; autocast stays off since fp16 over bf16 Q/K overflows.
         with torch.autocast(Qn.device.type, enabled = False):
             out_g.copy_(torch_matmul(Qg, Kn.transpose(2, 3)))
+    elif Qn.device.index in SLOW_HALF_CARDS:
+        # The same product, past the Python kernels of _slow_half.py, which a generated token has to wait for.
+        start = out_g.view(bsz * n_kv_heads, n_groups, cached_len)
+        Kt = Kn.reshape(bsz * n_kv_heads, cached_len, head_dim).transpose(1, 2)
+        torch.baddbmm(start, Qg.reshape(-1, n_groups, head_dim), Kt, beta = 0, out = start)
     else:
         torch_matmul(Qg, Kn.transpose(2, 3), out = out_g)
     return out
@@ -867,6 +875,12 @@ def _gqa_decode_values(A, Vn, out):
         # Autocast off for the same reason as _gqa_decode_scores: match the eager out= dtype.
         with torch.autocast(A.device.type, enabled = False):
             O.copy_(torch.bmm(A, V))
+    elif O.device.index in SLOW_HALF_CARDS:
+        if aligned:
+            torch.baddbmm(O, A[:, :, :aligned], V[:, :aligned], beta = 0, out = O)
+        if aligned < cached_len:
+            beta = int(aligned > 0)
+            torch.baddbmm(O, A[:, :, aligned:], V[:, aligned:], beta = beta, out = O)
     elif aligned == 0 or aligned == cached_len:
         torch.bmm(A, V, out = O)
     else:
@@ -5577,9 +5591,11 @@ class FastLlamaModel:
             model._old_generate = model.generate
             unsloth_fast_generate.__doc__ = model._old_generate.__doc__
             model.generate = types.MethodType(
-                with_generation_blas(
-                    generate_with_decode_promote(
-                        unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                in_one_block(
+                    with_generation_blas(
+                        generate_with_decode_promote(
+                            unsloth_fast_generate, for_training = FastLlamaModel.for_training
+                        )
                     )
                 ),
                 model,
@@ -6496,7 +6512,7 @@ class FastLlamaModel:
             # matmul_lora's rule: narrow FP8 layers train faster in the old order.
             add = module.__dict__.get("_unsloth_lora_add")
             if (
-                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                getattr(add, "__func__", None) is _float8_tensor_lora_add
                 and module.in_features < _FP8_ADD_MIN_WIDTH
             ):
                 del module._unsloth_lora_add

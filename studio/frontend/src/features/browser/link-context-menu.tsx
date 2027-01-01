@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import type { ReactElement, ReactNode } from "react";
+import { Fragment, type ReactElement, type ReactNode } from "react";
 import { useBrowserStore } from "./store";
 
 export const CONTEXT_MENU = "browser-menu unsloth-plus-menu sidebar-row-menu w-56";
@@ -47,6 +47,29 @@ export function MenuRow({
   );
 }
 
+type LinkAction = { icon: IconSvgElement; label: string; onSelect: () => void };
+
+export function useLinkActions(url: string, tabId?: string): LinkAction[][] {
+  const t = useT();
+  const { navigate, openUrl } = useBrowserStore.getState();
+  return [
+    [
+      ...(tabId
+        ? [{ icon: ArrowUpRight01Icon, label: t("browser.suggestedMenu.open"), onSelect: () => navigate(tabId, { url }) }]
+        : []),
+      { icon: PlusSignIcon, label: t("browser.suggestedMenu.openInNewTab"), onSelect: () => openUrl(url, { newTab: true }) },
+      { icon: LinkSquare02Icon, label: t("browser.openExternal"), onSelect: () => openExternalLink(url) },
+    ],
+    [
+      {
+        icon: Copy01Icon,
+        label: t("browser.copyLink"),
+        onSelect: () => void copyToClipboard(url).then((ok) => ok && toast.success(t("browser.linkCopied"))),
+      },
+    ],
+  ];
+}
+
 export function LinkContextMenu({
   url,
   tabId,
@@ -60,45 +83,23 @@ export function LinkContextMenu({
   onCloseAutoFocus?: (event: Event) => void;
   children: ReactElement;
 }) {
-  const t = useT();
-  const { navigate, openUrl } = useBrowserStore.getState();
+  const groups = useLinkActions(url ?? "", tabId);
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild={true}>{children}</ContextMenuTrigger>
       <ContextMenuContent className={CONTEXT_MENU} onCloseAutoFocus={onCloseAutoFocus}>
         {url ? (
           <>
-            {tabId ? (
-              <MenuRow
-                icon={ArrowUpRight01Icon}
-                onSelect={() => navigate(tabId, { url })}
-              >
-                {t("browser.suggestedMenu.open")}
-              </MenuRow>
-            ) : null}
-            <MenuRow
-              icon={PlusSignIcon}
-              onSelect={() => openUrl(url, { newTab: true })}
-            >
-              {t("browser.suggestedMenu.openInNewTab")}
-            </MenuRow>
-            <MenuRow
-              icon={LinkSquare02Icon}
-              onSelect={() => openExternalLink(url)}
-            >
-              {t("browser.openExternal")}
-            </MenuRow>
-            <ContextMenuSeparator />
-            <MenuRow
-              icon={Copy01Icon}
-              onSelect={() =>
-                void copyToClipboard(url).then(
-                  (ok) => ok && toast.success(t("browser.linkCopied")),
-                )
-              }
-            >
-              {t("browser.copyLink")}
-            </MenuRow>
+            {groups.map((group, index) => (
+              <Fragment key={group[0].label}>
+                {index > 0 ? <ContextMenuSeparator /> : null}
+                {group.map(({ icon, label, onSelect }) => (
+                  <MenuRow key={label} icon={icon} onSelect={onSelect}>
+                    {label}
+                  </MenuRow>
+                ))}
+              </Fragment>
+            ))}
             {extra ? <ContextMenuSeparator /> : null}
           </>
         ) : null}

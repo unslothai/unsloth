@@ -21,7 +21,6 @@ _BACKEND = Path(__file__).resolve().parent.parent
 _CORE = _BACKEND / "core"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _IMPORT_FIXES = _REPO_ROOT / "unsloth" / "import_fixes.py"
-_PATCH_MODULE = _CORE / "inference" / "diffusion_torchao_patches.py"
 _INSTALL = install_torchao_int_mm_patch.__name__
 
 # Every module that can be the first thing in its process to reach torchao.
@@ -31,13 +30,6 @@ _ENTRYPOINTS = [
     _CORE / "inference" / "diffusion_transformer_quant.py",
     _CORE / "training" / "diffusion_train_common.py",
 ]
-
-_SHARED_FUNCTIONS = (
-    "_is_fake_tensor",
-    "_int_mm_tn_parity",
-    "_make_safe_int_mm",
-    "_patch_torchao_intmm_module",
-)
 
 
 def _install_call_linenos(node) -> list[int]:
@@ -54,40 +46,6 @@ def test_all_entrypoints_install_the_patch():
             f"{path.relative_to(_BACKEND)} never calls {_INSTALL}() -- torchao's int8 GEMM "
             "keeps syncing the device on every linear and cannot be CUDA-graph captured."
         )
-
-
-def _strip_docstrings(node):
-    for child in ast.walk(node):
-        body = getattr(child, "body", None)
-        if not isinstance(body, list) or not body:
-            continue
-        first = body[0]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            del body[0]
-    return node
-
-
-def _function_dump(path: Path, name: str) -> str:
-    tree = ast.parse(path.read_text(encoding = "utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return ast.dump(_strip_docstrings(node))
-    raise AssertionError(f"{path} has no top-level def {name}")
-
-
-@pytest.mark.parametrize("name", _SHARED_FUNCTIONS)
-def test_studio_copy_matches_unsloth_import_fixes(name):
-    if not _IMPORT_FIXES.is_file():
-        pytest.skip("unsloth/import_fixes.py is not in this checkout")
-    assert _function_dump(_PATCH_MODULE, name) == _function_dump(_IMPORT_FIXES, name), (
-        f"DRIFT: {name}() differs between core/inference/diffusion_torchao_patches.py and "
-        "unsloth/import_fixes.py. The two copies must stay interchangeable, because whichever "
-        "one runs first in a process is the one that patches torchao."
-    )
 
 
 def _fake_intmm_module(safe_int_mm) -> types.ModuleType:

@@ -53,6 +53,25 @@ def test_packed_lengths_reach_device_without_a_device_read():
     packing._PACKED_HOST_LENGTHS_CACHE.clear()
 
 
+@pytest.mark.parametrize(
+    "enable", [packing.enable_padding_free_metadata, packing.enable_sample_packing]
+)
+def test_document_starts_take_the_index_of_the_smoother(enable):
+    from types import SimpleNamespace
+
+    collator = _padding_free_collator()
+    examples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
+    trainers = [type("Trainer", (), {})() for _ in range(2)]
+    for trainer in trainers:
+        trainer.data_collator, trainer.args = collator, SimpleNamespace()
+        enable(torch.nn.Module(), trainer)
+    assert collator(examples)["labels"].tolist() == [[-100, 2, 3, -100, 5]]
+    trainers[1].label_smoother = SimpleNamespace(ignore_index = 60)
+    assert collator(examples)["labels"].tolist() == [[60, 2, 3, 60, 5]]
+    trainers[1].compute_loss_func = lambda outputs, labels, num_items_in_batch = None: None
+    assert collator(examples)["labels"].tolist() == [[-100, 2, 3, -100, 5]]
+
+
 def test_carry_leaves_other_moves_alone():
     # Installed here, not inherited from the test above: xdist can run this one first or alone.
     packing._install_host_lengths_carry()

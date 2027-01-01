@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import json
+import logging
 import os
 import sys
 import traceback
@@ -119,8 +120,22 @@ def remote_code_files(value):
     }
 
 
+class Warnings(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.texts = []
+
+    def emit(self, record):
+        self.texts.append(record.getMessage())
+
+
+WARNINGS = Warnings()
+logging.getLogger("transformers").addHandler(WARNINGS)
+
+
 def load(name = "org/model", **kwargs):
     HUB.take()
+    WARNINGS.texts.clear()
     out = {}
     try:
         with CudaIsHostMemory():
@@ -141,6 +156,7 @@ def load(name = "org/model", **kwargs):
         out["trace"] = traceback.format_exc()[-1500:]
     out["tokens"] = sorted({str(request[2]) for request in HUB.requests})
     out["requests"] = HUB.take()
+    out["new code"] = any("New version" in t or "new version" in t for t in WARNINGS.texts)
     return out
 
 
@@ -182,6 +198,10 @@ def scenarios():
     out["gated"] = load()
     HUB.commit("org/gated", model_files(6.0), gated = True)
     out["gated, not cached"] = load("org/gated")
+    HUB.commit("org/closed", model_files(6.0))
+    load("org/closed")
+    HUB.commit("org/closed", model_files(6.5), gated = True)
+    out["gated since, newer commit"] = load("org/closed")
     HUB.repos["org/model"]["gated"] = False
 
     templates = {"additional_chat_templates/tools.jinja": b"tools"}
@@ -196,6 +216,8 @@ def scenarios():
     out["remote code again"] = load("org/code", trust_remote_code = True)
     HUB.commit("org/code", remote_code_files(10.0))
     out["remote code changed"] = load("org/code", trust_remote_code = True)
+    load(trust_remote_code = True)
+    out["trusted, no code"] = load(trust_remote_code = True)
     del HUB.repos["org/model"]
     out["deleted"] = load()
     out["never existed"] = load("org/nothing")

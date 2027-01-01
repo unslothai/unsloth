@@ -571,7 +571,10 @@ def test_the_recipe_popover_renders_the_build_fields():
     src = (_FRONTEND / "features" / "images" / "images-page.tsx").read_text(encoding = "utf-8")
     popover = src[src.index("function RecipePopover(") :]
     popover = popover[: popover.index("\ntype Busy")]
-    assert '<RecipeRow label="Transformer" value={image.transformer_quant} />' in popover
+    assert (
+        '<RecipeRow label="Transformer" value={formatResolvedValue("transformer_quant", image.transformer_quant)} />'
+        in popover
+    )
     assert '<RecipeRow label="File" value={image.gguf_filename} mono />' in popover
     assert '<RecipeRow label="Workflow" value={recipeWorkflowLabel(image.workflow)} />' in popover
     assert "image.speed_mode" in popover

@@ -28,6 +28,7 @@ export function getImageInputUnavailableReason({
   modelLoaded,
   loadError,
   visionDisabledByUser,
+  visionNeedsGpu,
   mmprojFallbackReason,
 }: {
   activeModel?: ChatModelSummary;
@@ -38,6 +39,7 @@ export function getImageInputUnavailableReason({
   modelLoaded: boolean;
   loadError?: string | null;
   visionDisabledByUser?: boolean | null;
+  visionNeedsGpu?: boolean;
   mmprojFallbackReason?: MmprojFallbackReason | null;
 }): string | null {
   if (isExternalModel) {
@@ -83,6 +85,9 @@ export function getImageInputUnavailableReason({
   const label = activeModel?.name || activeModel?.id || "Current model";
   if (visionDisabledByUser) {
     return `Vision is turned off for ${label}. Turn it back on in the model's Advanced Settings to attach images.`;
+  }
+  if (visionNeedsGpu) {
+    return `${label} reads images only on a GPU, and Unsloth found none here, so it answers text only. Its GGUF version can read images without a GPU.`;
   }
   const suffix = activeModel?.isGguf
     ? " with a valid mmproj before attaching images."

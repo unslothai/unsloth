@@ -26,6 +26,8 @@ def _func_src(rel, name):
 
 def _patch(monkeypatch, *, torch: bool, device, apple: bool):
     monkeypatch.setattr(hw, "_has_torch", lambda: torch)
+    # Without it the answer depends on whether an earlier test imported torch.
+    monkeypatch.setattr(hw, "unloaded_torch", lambda: None)
     monkeypatch.setattr(hw, "get_device", lambda: device)
     monkeypatch.setattr(hw, "is_apple_silicon", lambda: apple)
     monkeypatch.setattr(hw, "_running_under_rosetta", lambda: False)

@@ -141,7 +141,8 @@ def test_push_checks_the_repo_first_and_forwards_hub_arguments(run, monkeypatch)
     calls = []
     create = lambda **kw: calls.append((kw, len(run.seen.merges)))
     upload = lambda **kw: calls.append((kw, os.listdir(kw["folder_path"])))
-    api = SimpleNamespace(create_repo = create, upload_folder = upload)
+    info = lambda **kw: SimpleNamespace(private = True)
+    api = SimpleNamespace(create_repo = create, repo_info = info, upload_folder = upload)
     monkeypatch.setattr(save_mod, "HfApi", lambda token: api)
     hub = dict(private = True, commit_message = "mine", create_pr = True, revision = "dev")
     assert save_mod.unsloth_push_to_hub_openvino(_llama(), "me/m", token = False, **hub) == "me/m"

@@ -56,6 +56,7 @@ export async function confirmRemoteCodeIfNeeded({
       fingerprint: null,
       findings: [],
       findingsSummary: "",
+      scanned: true,
       codeSources: [],
       modelName,
       createdByScan: false,

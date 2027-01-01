@@ -296,7 +296,7 @@ def test_explicit_fp8_refused_with_reason_when_the_dit_must_move(fake_runtime, m
     _streaming_supported(monkeypatch)
     monkeypatch.setenv("UNSLOTH_VIDEO_FP8_STREAM", "0")
     _spoof(monkeypatch, tier_gib = 16)
-    with pytest.raises(RuntimeError, match = r"moves the DiT .*int8 runs torchao-free"):
+    with pytest.raises(RuntimeError, match = r"FP8 weights .* stay on the graphics card.*to Auto"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "fp8")
 
 
@@ -382,7 +382,7 @@ def test_hosted_nvfp4_refused_where_the_dit_must_stream(fake_runtime, monkeypatc
     monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
     _lift_wan5b_nvfp4_deny(monkeypatch)
     spy = _spoof(monkeypatch, tier_gib = 16)
-    with pytest.raises(RuntimeError, match = "moves the DiT"):
+    with pytest.raises(RuntimeError, match = "NVFP4 weights .* stay on the graphics card"):
         VideoBackend().load_pipeline(FAMILIES["wan2.2-ti2v-5b"], transformer_quant = "nvfp4")
     assert not spy.seeded
 

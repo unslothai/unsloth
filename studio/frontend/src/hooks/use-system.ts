@@ -4,6 +4,7 @@
 import { authFetch } from "@/features/auth";
 import { refreshDeviceTypeAfterSystemInfo } from "@/config/env";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { noteGpuCards } from "../features/chat/lib/gpu-placement";
 import { disposableTimeoutSignal } from "../features/hub/lib/abort-signals";
 import {
   isReadingStale,
@@ -85,6 +86,8 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
+  /** Null until the PC has been measured; absent on older backends. */
+  media_offers?: unknown[] | null;
   media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,
@@ -92,6 +95,7 @@ export interface SystemInfoResponse {
       dense_quant_supported?: boolean;
       dense_quant_schemes?: string[];
       slow_media_rows?: Record<string, boolean>;
+      media_offers?: unknown[] | null;
     }
   >;
   nvfp4_diffusion?: boolean;
@@ -143,6 +147,7 @@ export interface SystemInfoResponse {
   } | null;
   gpu: SystemGpuInfo;
   inference_gpu?: SystemGpuInfo;
+  plans_manual_auto_layers?: boolean;
   npu_load_percent?: number | null;
   ml_packages: {
     torch?: string;
@@ -327,6 +332,7 @@ export async function fetchSystemInfo({
       const data = await res.json();
 
       cachedSystem = { ...(data as SystemInfoResponse), status: "ready" };
+      noteGpuCards(cachedSystem.inference_gpu?.devices, cachedSystem.plans_manual_auto_layers);
       refreshDeviceTypeAfterSystemInfo();
       systemSubscribers.forEach((subscriber) => subscriber(cachedSystem!));
       return cachedSystem;
@@ -360,6 +366,34 @@ export async function probeMediaCapabilities(
   }
 }
 
+/** The PC was measured, by this call when nobody asked before; null after `limitMs`. */
+export async function measuredSystemInfo(limitMs = 45_000): Promise<SystemInfoResponse | null> {
+  const known = () =>
+    cachedSystem && (cachedSystem.media_offers || cachedSystem.media_capabilities_pending !== true)
+      ? cachedSystem
+      : null;
+  if (known()) return known();
+  const limit = new AbortController();
+  const timer = window.setTimeout(() => limit.abort(), limitMs);
+  const ask = async () => {
+    // A server that has measured already says so at once; its probe can take many seconds.
+    await fetchSystemInfo();
+    if (!known()) await probeMediaCapabilities(limit.signal);
+  };
+  await Promise.race([
+    ask(),
+    new Promise<void>((done) => limit.signal.addEventListener("abort", () => done(), { once: true })),
+  ]);
+  window.clearTimeout(timer);
+  return known();
+}
+
+/** An answer somebody else asked for replaces an own one only when it says what that one did not know yet. */
+export function newerSystemInfo(previous: SystemInfoResponse, info: SystemInfoResponse): SystemInfoResponse {
+  const measured = previous.media_capabilities_pending === true && info.media_capabilities_pending !== true;
+  return previous.status === "ready" && !measured ? previous : info;
+}
+
 interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
@@ -386,7 +420,7 @@ export function useSystemInfo({
 
     const unsubscribe = subscribeSystemInfo((info) => {
       if (cancelled) return;
-      setSystemInfo((previous) => (previous.status === "ready" ? previous : info));
+      setSystemInfo((previous) => newerSystemInfo(previous, info));
     });
 
     const update = (force: boolean, fresh = false) => {

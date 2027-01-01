@@ -16,8 +16,8 @@ function header(extra: Record<string, unknown>) {
   return loadedMediaName(status as never);
 }
 
-test("an FP8 load of the BF16 Wan row reads FP8, a dense load BF16", () => {
-  assert.equal(header({ transformer_quant: "fp8" })?.quant, "FP8");
+test("an FP8 load of the BF16 Wan row reads Fast FP8, a dense load BF16", () => {
+  assert.equal(header({ transformer_quant: "fp8" })?.quant, "Fast FP8");
   assert.equal(header({ transformer_quant: null })?.quant, "BF16");
 });
 

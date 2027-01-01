@@ -134,6 +134,8 @@ def test_an_interrupted_gguf_upload_leaves_nothing_in_the_current_folder(folders
         os.makedirs(save_directory + "_gguf")
         raise KeyboardInterrupt
 
+    api = types.SimpleNamespace(create_repo = lambda **kwargs: None)
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda token: api)
     monkeypatch.setattr(S, "unsloth_save_pretrained_gguf", convert)
     with pytest.raises(KeyboardInterrupt):
         S.unsloth_push_to_hub_gguf(object(), "me/model", tokenizer = object(), token = "x")

@@ -15,6 +15,7 @@ import { revealCachedModel } from "@/features/chat";
 import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
+  ForeignFilesNote,
   LocalDeletePlanSummary,
   UpdateConfirmDialog,
   deleteConfirmGate,
@@ -89,6 +90,7 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
   local?: { path: string; id?: string };
+  trainedPath?: string;
   successMessage: string;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
@@ -412,6 +414,7 @@ export function ModelRowMenu({
               {del.description}
               <DeleteImpactSummary impact={deleteImpact} />
               <LocalDeletePlanSummary {...localPlan} />
+              <ForeignFilesNote path={deleteOpen ? del.trainedPath : null} />
             </>
           }
           deleting={deleting}

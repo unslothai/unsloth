@@ -432,6 +432,12 @@ def test_a_model_that_stays_on_the_card_is_not_shown_as_offloaded():
     assert not shown("cuda", *CUDA_RESIDENT, *pin) and not shown("cuda", *pin)
     assert shown("cuda", "--offload-to-cpu", *CUDA_RESIDENT, *pin)
     assert shown("vulkan", *CUDA_RESIDENT)
+    # A Vulkan card, or a chip that shares the RAM, with the text encoder on the processor.
+    for device in ("vulkan", "cuda"):
+        for held in (RESIDENT, RESIDENT[1:]):
+            assert not shown(device, *held)
+            assert shown(device, *held, "--vae-on-cpu")
+            assert shown(device, "--offload-to-cpu", *held)
 
 
 @pytest.mark.parametrize(

@@ -2438,7 +2438,8 @@ def run(
         help = (
             "GPU memory strategy for GGUF models. Auto lets Unsloth select GPUs "
             "and cap context to fit VRAM. Manual with default layers and context "
-            "delegates placement and sizing to llama.cpp --fit."
+            "delegates placement and sizing to llama.cpp --fit, which uses every GPU; "
+            "one GPU is planned as auto."
         ),
     ),
     speculative_type: Optional[SpeculativeType] = typer.Option(

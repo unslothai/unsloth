@@ -330,6 +330,7 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if sys.platform != "win32":
         return
     from ._triton_guard import (  # noqa: PLC0415
+        _install_command,
         _too_old_for_smart_app_control,
         note_refusal,
         refusal_fix,
@@ -361,7 +362,7 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
             return
         log.warning(
             "Triton not found on Windows — torch.compile disabled. "
-            f'Install for better performance: pip install "{_triton_windows_spec()}"'
+            f"Install for better performance: {_install_command()}"
         )
         return
 

@@ -174,23 +174,7 @@ def _was_withdrawn(record: dict, latest_tag: Optional[str], token: Optional[str]
     return True
 
 
-_GLIBC_MIN_OS = re.compile(r"glibc-(\d+)\.(\d+)")
-
-
-def _glibc_below(min_os: Optional[str]) -> Optional[str]:
-    if not sys.platform.startswith("linux") or not isinstance(min_os, str):
-        return None
-    floor = _GLIBC_MIN_OS.fullmatch(min_os.strip())
-    if not floor:
-        return None
-    name, version = platform.libc_ver()
-    try:
-        parsed = tuple(int(x) for x in version.split(".")[:2])
-    except ValueError:
-        return None
-    if name != "glibc" or len(parsed) != 2 or parsed >= (int(floor.group(1)), int(floor.group(2))):
-        return None
-    return version
+_glibc_below = core.glibc_below
 
 
 def _accelerator_from_env(install_dir: Path) -> str:

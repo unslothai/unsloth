@@ -15,6 +15,7 @@ const {
   createAudioSearchStore,
   umbrellaFolderFindings,
 } = await import("../src/features/audio/audio-catalog-rows.ts");
+const { visibleInterval } = await import("../src/lib/visible-interval.ts");
 type Row = Parameters<typeof audioRowDescription>[0];
 
 const REPO = "audio-cpp/audio.cpp-gguf";
@@ -239,11 +240,46 @@ test("the picker renders the More group with ListLabel through the row filter", 
   );
 });
 
-test("the persistent Audio page keeps retrying and refreshing the catalog while it is active", () => {
+test("a visible page refreshes the catalog, a hidden one only when it is shown again", async (t) => {
   const hook = readSrc("features/audio/hooks/use-audio-catalog.ts");
-  assert.match(hook, /setInterval\(\(\) => void store\.refresh\(\), CATALOG_POLL_MS\)/);
-  assert.match(hook, /return \(\) => clearInterval\(timer\)/);
+  assert.match(hook, /return visibleInterval\(\(\) => void store\.refresh\(\), CATALOG_POLL_MS\)/);
   assert.match(readSrc("features/audio/audio-page.tsx"), /useAudioCatalog\(active\)/);
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const kept = [globals.document, globals.window];
+  [globals.document, globals.window] = [page, globalThis];
+  let calls = 0;
+  const store = createAudioCatalogStore(async () => {
+    calls += 1;
+    return { source: "hub", fetched_at: 1, runtime_specs: false, models: [row({})] };
+  });
+  const minutes = async (count: number) => {
+    for (let step = 0; step < count * 2; step += 1) {
+      t.mock.timers.tick(30_000);
+      await new Promise((next) => setImmediate(next));
+    }
+  };
+  const show = async (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((next) => setImmediate(next));
+  };
+  try {
+    const stop = visibleInterval(() => void store.refresh(), 30_000);
+    await minutes(15);
+    assert.equal(calls, 3);
+    await show(true);
+    await minutes(15);
+    assert.equal(calls, 3);
+    await show(false);
+    assert.equal(calls, 4);
+    stop();
+    await minutes(15);
+    assert.equal(calls, 4);
+  } finally {
+    [globals.document, globals.window] = kept;
+  }
 });
 
 test("a saved or cached catalog is re-asked after the retry interval, not the TTL", async () => {
@@ -286,17 +322,75 @@ test("a search that ends with rows still pending is not kept as the whole answer
     return { models: [], pending };
   });
   const first = store.search("voice");
-  for (let round = 0; round < 20; round += 1) {
+  for (let round = 0; round < 120; round += 1) {
     await new Promise((done) => setImmediate(done));
-    t.mock.timers.tick(1500);
+    t.mock.timers.tick(250);
   }
   await first;
-  assert.equal(asked, 20);
+  assert.equal(asked, 120);
   pending = 0;
   await store.search("voice");
-  assert.equal(asked, 21);
+  assert.equal(asked, 121);
   await store.search("voice");
-  assert.equal(asked, 21);
+  assert.equal(asked, 121);
+});
+
+test("rows show at once, settled rows all together, and a repeated search never shortens them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const [a, b] = [row({ folder: "A-GGUF" }), row({ folder: "B-GGUF" })];
+  let answers = [
+    { models: [a], pending: 2 },
+    { models: [a, b], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  const store = createAudioSearchStore(async () => answers.shift()!);
+  const seen: string[] = [];
+  store.subscribe(() => {
+    const { rows, settledRows } = store.getSnapshot();
+    const now = `${rows.length}/${settledRows.length}`;
+    if (seen.at(-1) !== now) seen.push(now);
+  });
+  const run = async (step: number) => {
+    const done = store.search("");
+    for (let round = 0; round < 4; round += 1) {
+      await new Promise((next) => setImmediate(next));
+      t.mock.timers.tick(step);
+    }
+    await done;
+  };
+  await run(250);
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2"]);
+  t.mock.timers.tick(300_000);
+  answers = [
+    { models: [a], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  await run(250);
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2"]);
+  t.mock.timers.tick(300_000);
+  answers = [
+    { models: [a, b], pending: 1 },
+    { models: [a], pending: 1 },
+    { models: [a, b], pending: 0 },
+  ];
+  await run(6000);
+  assert.deepEqual(seen, ["0/0", "1/0", "2/0", "2/2", "1/1", "2/2"]);
+});
+
+test("a search that fails halfway still shows the found rows in the settled list", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  let asked = 0;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    if (asked > 1) throw new Error("away");
+    return { models: [row({})], pending: 1 };
+  });
+  const done = store.search("");
+  await new Promise((next) => setImmediate(next));
+  t.mock.timers.tick(250);
+  await done;
+  const { error, settledRows } = store.getSnapshot();
+  assert.deepEqual([error, settledRows.length], ["away", 1]);
 });
 
 test("a search that Hugging Face only partly answered is asked again", async () => {

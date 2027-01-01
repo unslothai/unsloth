@@ -42,6 +42,8 @@ def _grouped_gemm_forward_kernel(
     USE_TMA_STORE: tl.constexpr = False,  # TMA store for output
     acc_dtype: tl.constexpr = tl.float32,  # accumulator dtype
     FLATTEN: tl.constexpr = True,  # flatten the expert loop
+    addend_ptr = None,  # expert-sorted rows the accumulator starts from, so that the sum is rounded once
+    HAS_ADDEND: tl.constexpr = False,  # start from addend_ptr instead of zero
 ) -> None:
     tl.static_assert(K % BLOCK_SIZE_K == 0)
 
@@ -143,7 +145,19 @@ def _grouped_gemm_forward_kernel(
                 if SHOULD_FUSE_MUL:
                     topk_load_idx = expert_token_offsets
 
-                accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = acc_dtype)
+                if HAS_ADDEND:
+                    if SHOULD_PERMUTE_OR_FUSE:
+                        add_rows = indices_to_gather_64[:, None]
+                    else:
+                        add_rows = row_idx
+                    offs_an = tile_n_idx * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+                    accumulator = tl.load(
+                        addend_ptr + add_rows * N + offs_an[None, :],
+                        mask = row_mask & (offs_an[None, :] < N),
+                        other = 0.0,
+                    ).to(acc_dtype)
+                else:
+                    accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype = acc_dtype)
 
                 offs_k = tl.arange(0, BLOCK_SIZE_K)
 

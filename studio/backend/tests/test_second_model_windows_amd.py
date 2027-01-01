@@ -407,6 +407,8 @@ def test_a_typed_context_that_v0_1_942_loaded_is_not_refused(tmp_path, monkeypat
     first, last = ([a for a in c if a != str(t)] for c, t in zip(cmds, targets))
     assert first == last and "524288" in last
     assert "may be slow" in backend.last_load_warning
+    # Closing them alone does not help: this launch keeps its plan (#28094).
+    assert "Close them, then load the model again" in backend.last_load_warning
 
 
 @pytest.mark.parametrize(

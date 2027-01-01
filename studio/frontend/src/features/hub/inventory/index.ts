@@ -26,6 +26,8 @@ export {
   deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
+  fetchSharedBytes,
+  type SharedBytes,
   fetchOrphanCompanions,
   invalidateGgufVariantsCache,
   listGgufVariants,
@@ -41,6 +43,7 @@ export {
   type CachedCopyInfo,
   type CompanionAssetInfo,
   type DeleteImpact,
+  type OrphanCompanions,
   type EngramTableDetail,
   type GgufVariantDetail,
   type GgufVariantsResponse,
@@ -49,6 +52,7 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
+  type ModelPart,
   type ScanFolderInfo,
 } from "./api";
 export {

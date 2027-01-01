@@ -83,7 +83,16 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     assert raised(**{**base, "cmd": [*_cmd("1024"), *ub]}) == [*_cmd("1815"), *ub, *small]
     for retry, want in (("1760", "2839"), ("2784", "3863")):
         assert raised(**{**base, "cmd": [*_cmd(retry), *ub]}) == [*_cmd(want), *ub, *small]
+    files = ("--model", "Nemo-UD-IQ2_XXS.gguf", "--model-draft", "mtp-Nemo-Q8_0.gguf")
+    held = {**base, "cmd": [*cmd, *files], "free_mib": (17500,), "total_mib": (24564,)}
+    assert raised(**held) == [*_cmd("1815"), *ub, *files, *small]
     for other in (
+        {**held, "free_mib": (17408,)},
+        # A free 20 GB card, a 32 GB card that is half full.
+        {**held, "total_mib": (20475,)},
+        {**held, "total_mib": (32607,)},
+        {**held, "cmd": [*cmd, "--model", "Nemo-UD-Q4_K_XL.gguf", *files[2:]]},
+        {"free_mib": (22000,)},
         {"cmd": raised(**base)},
         {"cmd": [*cmd, "--spec-draft-n-ubatch", "512"]},
         {"cmd": [*cmd, "--ubatch-size", "512"]},
@@ -104,6 +113,124 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
     monkeypatch.setattr(L, "_is_wsl", lambda: True)
     assert raised(**base) is None
+
+
+def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    raised = L._nemochonk_card16_fit_target_argv
+    ctx, small = ["-c", "286720"], ("--spec-draft-n-ubatch", "256")
+    ctx += ["-m", "NemoChonk-UD-IQ2_XXS.gguf", "--model-draft", "mtp-NemoChonk-Q8_0.gguf"]
+    base = {"cmd": [*_cmd(), *ctx], "env": LEND, "arch": "nemochonk", "free_mib": (15700,)}
+    assert raised(**base) == [*_cmd("768"), *ctx, *small]
+    for other in (
+        {"cmd": raised(**base)},
+        {"cmd": [*_cmd("1536"), *ctx]},
+        {"cmd": [*_cmd(), *ctx, "--spec-draft-n-ubatch", "512"]},
+        {"cmd": [*_cmd(), *ctx, "-c", "32768"]},
+        {"cmd": [*_cmd(), *ctx, "--ubatch-size", "1024"]},
+        {"cmd": [*_cmd(), *ctx, "-m", "NemoChonk-UD-Q4_K_XL.gguf"]},
+        {"cmd": [*_cmd(spec = ()), *ctx]},
+        {"cmd": [*_cmd(cache = ()), *ctx]},
+        {"cmd": [*_cmd(fit = "off"), *ctx]},
+        {"env": {}},
+        {"arch": "qwen4exp"},
+        {"free_mib": (12000,)},
+        {"free_mib": (24100,)},
+        {"free_mib": (15700, 15700)},
+        {"free_mib": None},
+    ):
+        assert raised(**{**base, **other}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(**base) is None
+    monkeypatch.delenv("UNSLOTH_MEASURED_RESERVE")
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert raised(**base) is None
+
+
+def test_one_nemochonk_chat_on_16gb_keeps_its_context_where_the_card_lends(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    base = ("nemochonk", [(0, 15700)], 286720, "Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    assert L._nemochonk_card16_lends(*base)
+    for at, other in (
+        (0, "qwen4exp"),
+        (1, [(0, 12000)]),
+        (1, [(0, 24000)]),
+        (1, [(0, 15700), (1, 15700)]),
+        (2, 32768),
+        (3, "Nemo-UD-Q4_K_XL.gguf"),
+        (4, "mtp-Nemo-BF16.gguf"),
+        (4, None),
+    ):
+        assert not L._nemochonk_card16_lends(*base[:at], other, *base[at + 1 :]), other
+
+
+def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
+    raised = L._nemochonk_card12_fit_target_argv
+    more = ("--ubatch-size", "1024", "--load-mode", "none")
+    cmd = [*_cmd(spec = ()), *more]
+    assert raised(cmd, {}) == [*_cmd("768", spec = ()), *more]
+    for other in (
+        raised(cmd, {}),
+        # A start that failed asks for 1024 more: that is enough.
+        [*_cmd("1536", spec = ()), *more],
+        [*_cmd(), *more],
+        [*cmd, "--ubatch-size", "512"],
+        [*cmd, "--load-mode", "mmap"],
+        [*_cmd(spec = (), cache = ()), *more],
+        [*_cmd(spec = (), fit = "off"), *more],
+    ):
+        assert raised(other, {}) is None, other
+    assert raised([*cmd, "--load-mode", "mmap"], {}, mapped = True)
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(cmd, {}) is None
+
+
+def test_nemochonk_on_32gb_keeps_more_free(monkeypatch):
+    def raised(
+        cmd,
+        share = "1",
+        arch = "nemochonk",
+        total = (32110,),
+    ):
+        return L._nemochonk_card32_fit_target_argv(
+            cmd, {"LLAMA_SHARE_COMPUTE_BUFFERS": share}, arch, total
+        )
+
+    mtp, more = ("--spec-type", "draft-mtp"), ("--ubatch-size", "2048")
+    cmd = [*_cmd("978", spec = mtp), *more]
+    want = [*_cmd("1170", spec = mtp), *more]
+    assert raised(cmd) == want
+    for other in (
+        want,
+        # Windows keeps more than that already.
+        [*_cmd("2048", spec = mtp), *more],
+        [*cmd, "--ubatch-size", "1024"],
+        [*_cmd("978", spec = ()), *more],
+        [*_cmd("978", spec = mtp, cache = ()), *more],
+        [*_cmd("978", spec = mtp, fit = "off"), *more],
+    ):
+        assert raised(other) is None, other
+    assert raised(cmd, share = "0") is None
+    monkeypatch.setattr(L, "_nemochonk_lends_32gb", lambda cmd, env: True)
+    assert raised(cmd, share = "0") == want
+    # A start that ran out of graphics memory plans with 1024 more: the reserve comes on top, once.
+    for planned, kept in (("2002", "2194"), ("3026", "3218")):
+        kept = [*_cmd(kept, spec = mtp), *more]
+        assert raised([*_cmd(planned, spec = mtp), *more]) == kept
+        assert raised(kept) is None
+    for total in (30720, 32510, 32760, 33792):
+        for more_mib in (0, 1024, 2048):
+            planned = [*_cmd(str(int(total * 0.03) + more_mib), spec = mtp), *more]
+            kept = [*_cmd(str(1170 + more_mib), spec = mtp), *more]
+            assert raised(planned, total = (total,)) == kept
+            assert raised(kept, total = (total,)) is None
+    assert raised(cmd, arch = "qwen4exp") is None
+    assert raised(cmd, total = (24110,)) is None
+    assert raised(cmd, total = (32110, 32110)) is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(cmd) is None
 
 
 @pytest.mark.parametrize("have", ["512", "992"])
@@ -175,6 +302,105 @@ def test_rocm_reserves_sit_on_top_of_memory_the_driver_hides():
 )
 def test_other_launches_on_rocm_keep_their_target(cmd, arch):
     assert L._gemma_rocm_fit_target_argv(cmd, {}, arch) is None
+
+
+def _card16(
+    ft = "512",
+    model = "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+    **kw,
+):
+    cmd = _cmd(ft, **{"cache": (), **kw})
+    cmd[2] = model
+    return cmd
+
+
+CARD16_ROOMS = {
+    "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf": 1024,
+    "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf": 1152,
+    "Qwen3.8-Flash-Next-UD-IQ1_S-00001-of-00003.gguf": 896,
+    "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf": 768,
+}
+
+
+@pytest.mark.parametrize(
+    "platform, hidden, more", [("linux", 0, 0), ("linux", 300, 300), ("win32", 0, 416)]
+)
+@pytest.mark.parametrize("model", CARD16_ROOMS)
+@pytest.mark.parametrize("have", ["512", "700"])
+@pytest.mark.parametrize("free", [(13313,), (16100,)])
+def test_a_16gb_radeon_keeps_room_for_full_chats(
+    monkeypatch, platform, hidden, more, model, have, free
+):
+    monkeypatch.setattr(sys, "platform", platform)
+    got = L._rocm_card16_fit_target_argv(_card16(have, model), {}, hidden, free)
+    small_draft = ["--spec-draft-n-ubatch", "256"] if "IQ2_XXS" in model else []
+    assert got == [*_card16(str(CARD16_ROOMS[model] + more), model), *small_draft]
+    assert L._rocm_card16_fit_target_argv(got, {}, hidden, free) is None
+
+
+def test_the_16gb_radeon_drafter_batch(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    plain = _card16(spec = ())
+    assert L._rocm_card16_fit_target_argv(plain, {}, 0, (16100,)) == _card16("1024", spec = ())
+    typed = [*_card16(), "--spec-draft-n-ubatch", "128"]
+    want = [*_card16("1024"), "--spec-draft-n-ubatch", "128"]
+    assert L._rocm_card16_fit_target_argv(typed, {}, 0, (16100,)) == want
+
+
+@pytest.mark.parametrize(
+    "cmd, free",
+    [
+        (_card16(model = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"), (16100,)),
+        (_card16(model = "Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf"), (16100,)),
+        (_card16("2048"), (16100,)),
+        (_card16(fit = "off"), (16100,)),
+        (_card16(), (13312,)),
+        (_card16(), (17409,)),
+        (_card16(), (16100, 16100)),
+        (_card16(), None),
+    ],
+)
+def test_other_radeon_launches_stay(cmd, free):
+    assert L._rocm_card16_fit_target_argv(cmd, {}, 0, free) is None
+
+
+def test_the_16gb_radeon_room_follows_the_measured_reserve_switch(monkeypatch):
+    monkeypatch.setenv(L._MEASURED_RESERVE_SWITCH, "0")
+    assert L._rocm_card16_fit_target_argv(_card16(), {}, 0, (16100,)) is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_target_on_a_16gb_radeon_starts_as_before(tmp_path):
+    typed = {"extra_args": ("--fit-target", "512")}
+    arms = {"rxtyped": typed, "rxbefore": {**typed, "env": {L._MEASURED_RESERVE_SWITCH: "0"}}}
+    cell = "rocm-linux|qwen38_flash_next_q4kxl|v16|g4|r64|{}".format
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    ids = [cell(arm) for arm in arms]
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    now, before = (plans[cell(arm)][1] for arm in arms)
+    assert " ft=512 " in now and now.split(" env=")[0] == before.split(" env=")[0]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_16gb_radeon_launches_change_only_their_target(tmp_path):
+    arms = {"rxnew": {}, "rxoff": {"env": {L._MEASURED_RESERVE_SWITCH: "0"}}}
+    cell = "{}|{}|v16|g4|r64|{}".format
+    models = {
+        "nemochonk_95b_a7b_q4kxl": 1152,
+        "qwen38_flash_next_q4kxl": 896,
+        "qwen36_35b_a3b_q4kxl": 768,
+    }
+    groups = {"rocm-linux": 0, "rocm-win": 416}
+    ids = [cell(g, m, arm) for g in groups for m in models for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    for group, hidden in groups.items():
+        for model, want in models.items():
+            new, off = (plans[cell(group, model, arm)][0]["argv"] for arm in arms)
+            assert H.flag(new, "--fit-target") == str(want + hidden), (group, model)
+            assert int(H.flag(off, "--fit-target")) < want + hidden, (group, model)
+            for name in ("-c", "--parallel", "--ubatch-size", "--spec-type", "--cache-type-k"):
+                assert H.flag(new, name) == H.flag(off, name), (group, model, name)
 
 
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
@@ -518,6 +744,21 @@ def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, ca
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+@pytest.mark.parametrize(
+    "ctx, reserve", [(32767, None), (65536, 768), (149760, 768), (163841, None)]
+)
+def test_experts_in_the_mapped_file_get_the_reserve_too(monkeypatch, linux, ctx, reserve):
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    cmd, env = _q11(ctx = str(ctx), load = "mmap"), {"LLAMA_MOE_CACHE_DEVICE": "0"}
+    row = L._measured_reserve(cmd, env, "qwen4exp", (12288,))
+    assert (row and (row.fit_target, row.grow_floor)) == (reserve and (reserve, 344))
+    assert L._measured_reserve(cmd, {}, "qwen4exp", (12288,)) is None
+    assert L._measured_reserve(cmd, env, "qwen4exp", (11264,)) is None
+    assert L._measured_reserve(cmd, {**env, "LLAMA_KV_LEND": "8192"}, "qwen4exp", (12288,)) is None
+    monkeypatch.setattr(L, "_is_wsl", lambda: True)
+    assert L._measured_reserve(cmd, env, "qwen4exp", (12288,)) is None
+
+
 @pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
 def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
     b = object.__new__(L.LlamaCppBackend)
@@ -539,8 +780,8 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
         (_card24(), {}, False, None),
         (_card24(), {FLOOR: "300"}, True, "300"),
         (_card24("1740"), {}, True, None),
-        (_card24(ubatch = "1536"), {}, True, None),
-        (_card24(ctx = "32768"), {}, True, None),
+        (_card24(ubatch = "1536"), {}, True, "448"),
+        (_card24(ctx = "32768"), {}, True, "448"),
     ],
 )
 def test_qwen4_on_24gb_groups_prompts_with_the_measured_floor(
@@ -720,6 +961,55 @@ def test_qwen4_without_a_drafter_on_8_gb_keeps_416_mib_free(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_qwen4_mtp_short_draft_head(tmp_path):
+    """Only with a build that reads it, only on the RTX 40 cards it was timed on."""
+    names = ["LLAMA_MTP_DRAFT_HEAD_TYPE", "LLAMA_MTP_DRAFT_HEAD_AGAIN"]
+    ti = {**H.PROFILES["auto"], "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9")}
+    ti.update(total_mib = 16303, free_mib = 15841)
+    x90 = {**ti, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "spec": "mtp"}
+    x90.update(total_mib = 24564, free_mib = 24100)
+    cards = {
+        "ti": ti,
+        "ti_typed": {**ti, "extra_args": ["--fit-target", "608"]},
+        "ti_env": {**ti, "env": {names[0]: "off"}},
+        "ti_env_q2": {**ti, "env": {names[0]: "q2_K"}},
+        "x80": {**ti, "cuda_card": ("NVIDIA GeForce RTX 5080", "12.0")},
+        "x90": x90,
+    }
+    profiles = {**H.PROFILES, **cards}
+    profiles.update({f"{k}_lib": {**v, "lib_names": names} for k, v in cards.items()})
+    vram = {"x90": "v24"}
+    ids = {
+        k + lib: f"cuda-linux|qwen4_35b_a3b_q4kxl_v35|{vram.get(k, 'v16')}|g4|r64|{k}{lib}"
+        for k in cards
+        for lib in ("", "_lib")
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(list(ids.values()), {}, release)], profiles)[0]
+    got = {
+        k: (H.normalize(plans[i][0]["argv"], None), plans[i][0]["env_added"])
+        for k, i in ids.items()
+    }
+    head = {names[0]: "q2_K", names[1]: "64"}
+    for k in cards:
+        assert k.startswith("ti_env") or not head.keys() & got[k][1].keys()
+    assert got["x80_lib"] == got["x80"]
+    assert got["x90_lib"] == (got["x90"][0], {**got["x90"][1], **head})
+    argv, env = got["ti"]
+    assert got["ti_lib"][1] == {**env, **head}
+    assert H.flag(argv, "--fit-target") == "608"
+    assert H.flag(argv, "--spec-draft-n-ubatch") is None
+    want = ["624" if f == "--fit-target" else x for f, x in zip(["", *argv], argv)]
+    assert got["ti_lib"][0] == [*want, "--spec-draft-n-ubatch", "256"]
+    # typed like Studio's own number: the launch of today, which has the room for long prompts
+    argv, env = got["ti_typed"]
+    assert H.flag(argv, "--fit-target") == "608" and "LLAMA_MOE_PROMPT_CHAIN" in env
+    assert got["ti_typed_lib"] == (argv, {**env, **head})
+    for k in ("ti_env", "ti_env_lib", "ti_env_q2"):  # set by the user: Studio adds no room for it
+        assert H.flag(got[k][0], "--spec-draft-n-ubatch") is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_typed_reserve_on_rocm_never_drafts_without_the_room(tmp_path):
     profiles = {**H.PROFILES, "t512": {**H.PROFILES["auto"], "extra_args": ["--fit-target", "512"]}}
     cells = [
@@ -869,7 +1159,9 @@ def test_qwen4_q4_on_a_16_gb_r9700_uploads_beside_the_kernels_with_its_limits_on
     plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **cards})[0]
     rows = {id_: plans[id_][0] for id_ in ids}
     got = {id_: [row["env_added"].get(x) for x in switches] for id_, row in rows.items()}
-    assert got == {id_: ["1"] * 3 if id_ == ids[0] else [None] * 3 for id_ in ids}
+    # With 32 GB of RAM the model file stays mapped and the switches are set too.
+    wanted = (ids[0], cell("q4kxl", 32, "new"))
+    assert got == {id_: ["1"] * 3 if id_ in wanted else [None] * 3 for id_ in ids}
     new, off = rows[ids[0]], rows[ids[1]]
     assert H.normalize(new["argv"], None) == H.normalize(off["argv"], None)
 
@@ -1078,10 +1370,11 @@ def test_a_radeon_card_keeps_room_whatever_is_free_on_it(tmp_path):
         if "gemma4" in cid:
             assert target >= 880 and grow in env, (cid, target)
         else:
-            assert target >= 832 and (pool in env or target >= 1093), (cid, target)
+            lowest = 760 if int(cid.rsplit("|f", 1)[1]) <= 5056 else 832
+            assert target >= lowest and (pool in env or target >= 1093), (cid, target)
             bare = env.get("LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX") == "0"
             groups = 320 if H.flag(argv, "--ubatch-size") in (None, "512") else 384
-            least = (240 if env.get(grow) == "32" else groups) if bare else 416
+            least = (240 if env.get(grow) in ("32", "112") else groups) if bare else 416
             assert int(env.get(pool, 416)) >= least, cid
     assert cached > 300
     for new, old in plain:
@@ -1109,11 +1402,21 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
         for n in ("864", "2048")
         for arm in arms
     }
+    arms |= {f"small{ctx}": {**arms["small"], "ctx": ctx} for ctx in (40960, 65536)}
+    arms |= {f"small_edge{ctx}": {**arms["small"], "ctx": ctx} for ctx in (59136, 59392)}
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    arms["small_kv_arg"] = {**arms["small65536"], "extra_args": [*q8, "--no-kv-offload"]}
+    arms["small_kv_env"] = {
+        **arms["small65536"],
+        "extra_args": q8,
+        "env": {"LLAMA_ARG_KV_OFFLOAD": "0"},
+    }
     typed768 = {**arms["env2048typed32768"], "extra_args": ["--fit-target", "768"]}
     ids = [
         f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|{arm}"
         for quant in ("q4kxl", "iq3xxs")
         for arm in arms
+        if quant == "q4kxl" or not arm.startswith(("small4", "small6", "small_"))
     ]
     own = [f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|own" for quant in ("q4kxl", "iq3xxs")]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
@@ -1129,9 +1432,11 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
             env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB"),
             env.get("LLAMA_MOE_CACHE_DEVICE"),
         )
-        small = ("864", "320", "1") if "iq3" in cid else ("912", "240", "1")
+        small = ("864", "320", "1") if "iq3" in cid else ("760", "240", "1")
+        if cid.endswith(("small40960", "edge59136", "kv_arg", "kv_env")):
+            small = ("896", "240", "1")
         typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
-        assert have == (small if cid.endswith("small") else typed), cid
+        assert have == (small if "small" in cid.rsplit("|", 1)[1] else typed), cid
 
 
 def test_a_renamed_qwen4_file_keeps_its_room_on_a_radeon_card(tmp_path, monkeypatch, linux):
@@ -1172,7 +1477,7 @@ def test_a_renamed_qwen4_file_keeps_its_room_on_a_radeon_card(tmp_path, monkeypa
     ]
     for launch in ({}, {"free": 6500}, {"free": 15900, "kv": "f16"}, {"free": 9000, "kv": "f16"}):
         want = target(plain, **launch)
-        assert want in ("912", "848", "1152", "1024"), launch
+        assert want in ("912", "896", "1152", "1024"), launch
         assert [target(path, **launch) for path in renamed] == [want] * 2, launch
     for path in (
         model("Flash.gguf", name = "Qwen4-Flash-Next"),
@@ -1267,3 +1572,82 @@ def test_radeon_link_counts_the_slowest_bridge(tmp_path):
     assert read(host("igpu", ("8.0", 1), gib = 1, root = "b")) == pytest.approx(31.5, abs = 0.1)
     host("two", ("16.0", 16))
     assert read(host("two", ("8.0", 1), root = "b")) is None
+
+
+def test_nemochonk_keeps_the_small_ubatch_where_a_24gb_card_lends(monkeypatch):
+    lends = L._nemochonk_card24_lends
+    card = ([(0, 23736)], {0: 24564})
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(L, "_is_wsl", lambda: False)
+    assert lends("nemochonk", *card, 131072) is True
+    assert lends("nemochonk", *card, 40960) is True
+    for other in (
+        ("qwen4exp", *card, 131072),
+        ("nemochonk", *card, 32768),
+        ("nemochonk", *card, None),
+        ("nemochonk", [(0, 22000)], {0: 24564}, 131072),
+        ("nemochonk", [(0, 23736)], {0: 32607}, 131072),
+        ("nemochonk", [(0, 23736), (1, 23736)], {0: 24564, 1: 24564}, 131072),
+        ("nemochonk", [], {}, 131072),
+    ):
+        assert lends(*other) is False, other
+    # Other programs on the card: only the files that were timed.
+    held, files = ([(0, 17500)], {0: 24564}), ("Nemo-UD-IQ2_XXS.gguf", "mtp-Nemo-Q8_0.gguf")
+    assert lends("nemochonk", *held, 77568, *files) is True
+    assert lends("nemochonk", [(0, 17408)], {0: 24564}, 77568, *files) is False
+    assert lends("nemochonk", *held, 77568, "Nemo-UD-Q4_K_XL.gguf", files[1]) is False
+    for total in (20475, 32607, 49140):
+        assert lends("nemochonk", [(0, 17500)], {0: total}, 77568, *files) is False
+    assert lends("nemochonk", *held, 77568, files[0], "mtp-Nemo-BF16.gguf") is False
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert lends("nemochonk", *card, 131072) is False
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_keeps_its_cache_on_a_pc_whose_free_ram_barely_holds_the_file(tmp_path):
+    name = "nemochonk_95b_a7b_q4kxl"
+    card = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564, "free_mib": 23736}
+    arms = {
+        f"{off}{gb}": {
+            **card,
+            "ram_mib": 130000,
+            "avail_mib": gb * 1024,
+            "n_parallel": 1,
+            "ctx": 131072,
+        }
+        | ({"env": {"UNSLOTH_KV_LEND": "0"}} if off else {})
+        for gb in range(40, 72, 2)
+        for off in ("", "off")
+    }
+    cells = [f"cuda-linux|{name}|v24|g4|r64|{arm}" for arm in arms]
+    got = H.plan_variants(tmp_path, [(cells, {})], arms)[0]
+    plan = {cid.rsplit("|", 1)[1]: row for cid, row in got.items()}
+    for gb in range(40, 72, 2):
+        now, before = plan[str(gb)], plan[f"off{gb}"]
+        cache = [H.flag(p[2], "--moe-cache-mib") for p in (now, before)]
+        assert cache[0] or not cache[1], gb
+        if H.flag(now[2], "--ubatch-size") != H.flag(before[2], "--ubatch-size"):
+            assert now[0]["env_added"].get("LLAMA_KV_LEND") == "20480", gb
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_nemochonk_with_a_context_set_by_hand_gets_the_measured_24gb_launch(tmp_path):
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|hand"
+    profile = {
+        "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+        "total_mib": 24564,
+        "free_mib": 23736,
+        "ram_mib": 130172,
+        "avail_mib": 114688,
+        "ctx": 200000,
+        "n_parallel": 1,
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    own = cell.replace("|hand", "|hand2048")
+    profiles = {"hand": profile, "hand2048": {**profile, "n_ubatch": 2048}}
+    [plan] = H.plan_variants(tmp_path, [([cell, own], {}, release)], profiles = profiles)
+    assert H.flag(plan[own][2], "--ubatch-size", "-ub") == "2048"
+    argv = plan[cell][2].split() if isinstance(plan[cell][2], str) else list(plan[cell][2])
+    value = lambda flag: argv[argv.index(flag) + 1]  # noqa: E731
+    assert (value("-c"), value("--ubatch-size")) == ("200000", "1024")
+    assert (value("--fit-target"), value("--spec-draft-n-ubatch")) == ("1815", "256")

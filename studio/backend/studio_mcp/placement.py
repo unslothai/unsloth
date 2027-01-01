@@ -270,7 +270,8 @@ def _on_disk_instead(listing: dict, rows: list[dict], default: dict) -> dict:
         if row.get("downloaded") is True and (name := opt_text(row.get("filename")))
     }
     repo_id = opt_text(listing.get("repo_id")) or ""
-    return held.get(keep_files_on_disk(repo_id, None, held), default)
+    pick = opt_text(default.get("filename"))
+    return held.get(keep_files_on_disk(repo_id, pick, held), default)
 
 
 def _split(model: str, variant: Optional[str]) -> tuple[str, Optional[str]]:

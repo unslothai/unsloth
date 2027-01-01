@@ -29,6 +29,8 @@ import {
   hfModelFitsDevice,
   isServedByMlx,
   loadScopedGpu,
+  makeRepoPinRank,
+  usePinnedModelsStore,
   withMediaLoadRam,
   requestModelConfigHandoff,
 } from "@/features/model-picker";
@@ -142,7 +144,8 @@ import {
   hubAudioRunRefused,
   hubAudioTask,
 } from "./lib/model-run-selection";
-import { inventoryRowFormat } from "./catalog/inventory-sort";
+import { inventoryPinId } from "./catalog/inventory-pin";
+import { inventoryRowFormat, orderInventoryItems } from "./catalog/inventory-sort";
 import { matchesInventoryCapabilities } from "./lib/model-type-filter";
 import { matchesRecommendedBrowse } from "./lib/recommended-browse";
 import { subscribeResidentStatusRefresh } from "./lib/resident-status-refresh";
@@ -1800,11 +1803,33 @@ export function ModelsPage() {
     });
   }, [isCompactViewport, allModelsView, urlModel, navigate]);
 
+  const pinnedIds = usePinnedModelsStore((s) => s.pinned);
+  // Not before every list is in: the first one to arrive rarely holds the top row.
+  const firstInventoryId = useMemo(() => {
+    if (isDiscoverTab || !inventorySettled) return undefined;
+    const rank = makeRepoPinRank(isDatasetMode ? [] : pinnedIds);
+    return orderInventoryItems({
+      cachedRows: filteredCachedRows,
+      localRows: filteredLocalRows,
+      pinRank: ({ row }) => rank(inventoryPinId(row) ?? ""),
+      tokens: inventoryTokens,
+      sort: inventorySort,
+    })[0]?.row.id;
+  }, [
+    isDiscoverTab,
+    inventorySettled,
+    isDatasetMode,
+    pinnedIds,
+    filteredCachedRows,
+    filteredLocalRows,
+    inventoryTokens,
+    inventorySort,
+  ]);
   useEffect(() => {
     if (allModelsView !== "split" || urlModel || isCompactViewport) return;
     const firstId = isDiscoverTab
       ? listRows[0]?.id
-      : (filteredCachedRows[0]?.id ?? filteredLocalRows[0]?.id);
+      : firstInventoryId;
     if (!firstId) return;
     autoPreviewIdRef.current = firstId;
     void navigate({
@@ -1818,8 +1843,7 @@ export function ModelsPage() {
     isCompactViewport,
     isDiscoverTab,
     listRows,
-    filteredCachedRows,
-    filteredLocalRows,
+    firstInventoryId,
     navigate,
   ]);
 
@@ -1990,7 +2014,7 @@ export function ModelsPage() {
                   isGguf: selectedModel.isGguf,
                   loadId: selectedModel.loadId,
                 })
-              : diffusionRouteSearch(selectedModel.hubRepoId, selection),
+              : diffusionRouteSearch(selection.repoId ?? selectedModel.hubRepoId, selection),
         });
         return;
       }

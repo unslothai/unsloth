@@ -1455,15 +1455,33 @@ class MultiLoraExperts(nn.Module):
             )
 
         recompute = moe_utils._moe_recompute_enabled(src, dtype = dtype)
-        y = moe_utils._base_grouped_mm(
-            x, offs_expert, provider, recompute, plan if recompute else None
-        )
         if name in self.adapters:
             adapter = self.adapters[name]
             first, second, scales = adapter.grouped_stacks(self.reversed_io, dtype)
             h = moe_utils._grouped_mm_with_backward_fix(x, first, offs_pair).contiguous()
             delta = moe_utils._grouped_mm_with_backward_fix(h, second, offs_pair)
-            y.addcmul_(delta, scales[pair_slots].unsqueeze(-1))
+            scales = scales[pair_slots].unsqueeze(-1)
+            # A small LoRA is rounded away when it is added to the finished product.
+            join = getattr(moe_utils, "base_mm_from_lora", None)
+            y = None
+            if join is not None:
+                y = join(
+                    x,
+                    offs_expert,
+                    provider,
+                    recompute,
+                    plan,
+                    lambda: delta.mul_(scales),
+                    src,
+                    delta.shape[1],
+                )
+            if y is not None:
+                return y
+        y = moe_utils._base_grouped_mm(
+            x, offs_expert, provider, recompute, plan if recompute else None
+        )
+        if name in self.adapters:
+            y.addcmul_(delta, scales)
         return y
 
     def _grouped(

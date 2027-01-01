@@ -14,6 +14,7 @@ import {
   SPEAKER_NAME_MAX_LENGTH,
   sanitizeSpeakerName,
 } from "../transcript-model";
+import { isImeKey } from "@/lib/ime-key";
 
 export function SpeakerName({
   label,
@@ -67,7 +68,7 @@ export function SpeakerName({
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             event.stopPropagation();
-            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            if (event.key !== "Enter" || isImeKey(event.nativeEvent)) return;
             event.preventDefault();
             save();
           }}

@@ -893,6 +893,38 @@ def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(
     assert asks("terminal", f"cat {inside}")
 
 
+def test_a_write_to_a_quoted_full_path_in_the_chosen_folder_does_not_ask(env):
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+
+    def asks(command):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+
+    for shell in ("echo a > {}", "echo a >> {}", "echo a >{}"):
+        assert not asks(shell.format(f'"{env.repo / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo.parent / "notes.txt"}"')), shell
+        assert asks(shell.format(f'"{env.repo / ".ssh" / "id_rsa"}"')), shell
+    for written, opened in (
+        (r'"C:\Users\me\a b.txt"', r"C:\Users\me\a b.txt"),
+        (r'"C:\\Users\\me"', r"C:\Users\me"),
+        (r'"/srv/\$x\"y"', '/srv/$x"y'),
+        (r"/srv/a\ b", "/srv/a b"),
+        (r"'/srv/a\b'", r"/srv/a\b"),
+    ):
+        assert tool_path_approval._raw_redirection_targets(f"echo a > {written}") == [
+            (opened, True)
+        ]
+
+
 @pytest.mark.parametrize("isolated", [True, False, None])
 def test_an_unasked_full_path_is_not_refused_where_nothing_isolates(env, monkeypatch, isolated):
     from core.inference import os_sandbox

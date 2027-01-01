@@ -5,12 +5,13 @@
 
 from __future__ import annotations
 
+import io
 import os
 import stat
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Iterator, Optional, TypeVar
 
-from utils.scan_memo import memoized, remembered
+from utils.scan_memo import memoized, read_from_disk, remembered
 
 _T = TypeVar("_T")
 
@@ -32,12 +33,12 @@ def _once(kind: str, path, compute: Callable[[], _T]) -> _T:
         try:
             return compute(), None
         except OSError as exc:
-            if not isinstance(exc, (FileNotFoundError, NotADirectoryError)):
-                note_unreadable(path)
             return None, exc
 
-    value, error = memoized((kind, os.fspath(path)), attempt)
+    value, error = read_from_disk((kind, os.fspath(path)), attempt)
     if error is not None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            note_unreadable(path)
         raise error.with_traceback(None)
     return value
 
@@ -48,6 +49,30 @@ def scan_stat(path) -> os.stat_result:
 
 def scan_resolve(path: Path) -> Path:
     return _once("scan_resolve", path, path.resolve)
+
+
+# Larger files are read again instead of held in memory for the whole scan.
+_KEPT_FILE_BYTES = 1 << 20
+
+
+def scan_bytes(path, limit: int = -1) -> bytes:
+    """A small file (config.json, refs/main) once per scan; at most ``limit`` bytes of it."""
+
+    def read() -> Optional[bytes]:
+        with open(path, "rb") as handle:
+            data = handle.read(_KEPT_FILE_BYTES + 1)
+        return data if len(data) <= _KEPT_FILE_BYTES else None
+
+    data = read_from_disk(("scan_bytes", os.fspath(path)), read)
+    if data is None:
+        with open(path, "rb") as handle:
+            return handle.read(limit)
+    return data if limit < 0 else data[:limit]
+
+
+def scan_text(path) -> str:
+    """``Path.read_text`` in UTF-8."""
+    return io.StringIO(scan_bytes(path).decode("utf-8"), newline = None).read()
 
 
 def _is_kind(path: Path, kind: Callable[[int], bool], name: str) -> bool:

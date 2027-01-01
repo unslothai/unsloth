@@ -83,7 +83,8 @@ def _kernel_decode_measured(device):
     if device.type != "cuda":
         return False
     arch = str(getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or "")
-    return arch.split(":")[0].strip().lower() in _KERNEL_DECODE_ARCHS
+    arch = arch.split(":")[0].strip().lower()
+    return arch in _KERNEL_DECODE_ARCHS and _gp._zoo_unpacks_with_triton(device)
 
 
 def _head_ops(packed):

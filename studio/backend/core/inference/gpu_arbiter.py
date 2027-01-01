@@ -288,6 +288,12 @@ def _release_idle_restyle_server() -> None:
         raise RestyleRunningError()
 
 
+def _end_kernels_beside_download() -> None:
+    prebuild = sys.modules.get("core.inference.diffusion_vae_prebuild")
+    if prebuild is not None:
+        prebuild.end_beside_download()
+
+
 def _release_idle_decision_worker() -> None:
     module = sys.modules.get("core.systemone.laya_runtime")
     if module is None:
@@ -381,10 +387,12 @@ def refuse_replacing_media(
     """``requested``: model paths the image or video load reads, never a display label."""
     if owner not in (DIFFUSION, VIDEO):
         return []
+    from core.inference.diffusion_families import canonical_base
     from core.inference.model_ids import hf_cache_repo_id
 
     def aliases(name: Optional[str]) -> set:
-        return {alias for alias in (name, hf_cache_repo_id(name) if name else None) if alias}
+        known = [alias for alias in (name, hf_cache_repo_id(name) if name else None) if alias]
+        return {*known, *(canonical_base(alias) for alias in known)}
 
     names = {alias for name in requested for alias in aliases(name)}
     try:
@@ -742,6 +750,7 @@ def acquire_for(
                 note_evictions(unloading, sink)
                 _drop_resident(name)
         _release_idle_restyle_server()
+        _end_kernels_beside_download()
         if owner != VIDEO and not (coreside and VIDEO in _residents):
             _release_idle_video_servers(f"GPU acquired for {owner}")
         if owner != DECISIONS and (register is not None or replacing) and policy == "off":

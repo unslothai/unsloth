@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import {
@@ -20,7 +13,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { fetchGalleryBlob } from "../api";
 import {
@@ -32,6 +24,7 @@ import {
   type CompareContext,
 } from "./compare-axes";
 import { createCompareRun, gridParameters, gridTitles, sliceCells, type CompareRun, type CompareRunState } from "./compare-run";
+import { cellDone, type GridResult, keepGrids, useCompareStore } from "./compare-store";
 import { joinAxisList } from "./compare-values";
 import { drawCellsInTurn, drawGrid, gridLayout, withPngText } from "./compose-grid";
 
@@ -49,20 +42,7 @@ export interface ComparePanelProps {
   onRun: (run: CompareRun) => Promise<void>;
 }
 
-interface GridResult {
-  title: string;
-  url: string;
-  blob: Blob;
-  width: number;
-  height: number;
-}
-
 const AXIS_NAMES = ["X", "Y", "Z"] as const;
-const EMPTY_AXES: AxisInput[] = [
-  { axisId: "steps", text: "" },
-  { axisId: NOTHING, text: "" },
-  { axisId: NOTHING, text: "" },
-];
 
 const HINT =
   "Generate the same prompt across up to three settings and lay the results out as a labelled grid " +
@@ -131,42 +111,25 @@ async function composeGrid(
 
 export default function ComparePanel(props: ComparePanelProps) {
   const { context, busy } = props;
-  const [enabled, setEnabled] = useState(false);
-  const [axes, setAxes] = useState<AxisInput[]>(EMPTY_AXES);
-  const [legend, setLegend] = useState(true);
-  const [keepRandom, setKeepRandom] = useState(false);
-  const [margin, setMargin] = useState(0);
-  const [running, setRunning] = useState<CompareRunState | null>(null);
-  const [progress, setProgress] = useState(0);
-  const [grids, setGrids] = useState<GridResult[]>([]);
-  const [open, setOpen] = useState(false);
-  const mounted = useRef(true);
-  const active = useRef(false);
+  const { enabled, axes, legend, keepRandom, margin, running, grids } = useCompareStore();
+  const set = useCompareStore.setState;
+  const root = useRef<HTMLDivElement>(null);
 
   const defs = useMemo(() => availableAxes(context), [context]);
   const effective = axes.map((a) => (defs.some((d) => d.id === a.axisId) ? a : { axisId: NOTHING, text: "" }));
   // The real plan is drawn again on click for fresh seeds.
   const preview = planCompare(effective, context, { keepRandomSeeds: keepRandom, rng: () => 0 });
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  useEffect(() => () => grids.forEach((g) => URL.revokeObjectURL(g.url)), [grids]);
-
   const setAxis = (i: number, next: Partial<AxisInput>) =>
-    setAxes((prev) => prev.map((a, j) => (j === i ? { ...effective[j], ...next } : effective[j] ?? a)));
-  const swap = (a: number, b: number) =>
-    setAxes(() => {
-      const next = [...effective];
-      [next[a], next[b]] = [next[b], next[a]];
-      return next;
-    });
+    set((prev) => ({ axes: prev.axes.map((a, j) => (j === i ? { ...effective[j], ...next } : effective[j] ?? a)) }));
+  const swap = (a: number, b: number) => {
+    const next = [...effective];
+    [next[a], next[b]] = [next[b], next[a]];
+    set({ axes: next });
+  };
 
   const run = async () => {
-    if (active.current) return;
+    if (useCompareStore.getState().running) return;
     const result = planCompare(effective, context, { keepRandomSeeds: keepRandom });
     if (!result.ok) {
       toast.error(result.error);
@@ -181,16 +144,13 @@ export default function ComparePanel(props: ComparePanelProps) {
       ...state,
       onImages(i, images) {
         state.onImages(i, images);
-        setProgress((n) => n + 1);
+        cellDone();
       },
     };
-    active.current = true;
-    setProgress(0);
-    setRunning(tracked);
+    set({ running: { done: 0, cells: result.plan.cellCount } });
     // Stay busy while composing: a second run would multiply canvas memory and race this result.
     try {
       await props.onRun(tracked);
-      if (!mounted.current) return;
       const done = state.results.filter(Boolean).length;
       if (done === 0) return;
       const plan = result.plan;
@@ -210,27 +170,17 @@ export default function ComparePanel(props: ComparePanelProps) {
           const grid = await composeGrid(state, iz, titles[iz], { legend, margin }, infotext);
           if (grid) made.push(grid);
         }
-        if (!mounted.current) return;
-        setGrids(made);
-        if (made.length) setOpen(true);
+        keepGrids(made);
+        if (made.length && root.current?.offsetParent) set({ open: true });
+        else if (made.length)
+          toast.success("Your compare grid is ready", { action: { label: "Show", onClick: () => set({ open: true }) } });
         if (done < plan.cellCount) toast.info(`Grid made from ${done} of ${plan.cellCount} cells`);
       } catch (err) {
         toast.error(err instanceof Error ? `Could not build the grid: ${err.message}` : "Could not build the grid");
       }
     } finally {
-      active.current = false;
-      if (mounted.current) setRunning(null);
+      set({ running: null });
     }
-  };
-
-  const download = (g: GridResult, i: number) => {
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    void downloadBlobStreaming(g.blob, `compare-grid-${stamp}${grids.length > 1 ? `-${i + 1}` : ""}.png`).catch((err) => {
-      // Cancelling the save dialog is not a failure; a native open / write / finalize error is.
-      if (!isDownloadCancelled(err)) {
-        toast.error(err instanceof Error ? `Could not save the grid: ${err.message}` : "Could not save the grid");
-      }
-    });
   };
 
   const count = preview.ok ? preview.plan.cellCount : preview.cellCount;
@@ -242,7 +192,7 @@ export default function ComparePanel(props: ComparePanelProps) {
     : "";
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div ref={root} className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1">
         <label htmlFor="images-compare-toggle" className="text-xs font-medium text-muted-foreground">
           Compare grid
@@ -250,11 +200,11 @@ export default function ComparePanel(props: ComparePanelProps) {
         <InfoHint>{HINT}</InfoHint>
         <div className="ml-auto flex items-center gap-2">
           {grids.length > 0 && !running && (
-            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => setOpen(true)}>
+            <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => set({ open: true })}>
               Last grid
             </Button>
           )}
-          <Switch id="images-compare-toggle" checked={enabled} onCheckedChange={setEnabled} aria-label="Compare grid" />
+          <Switch id="images-compare-toggle" checked={enabled} onCheckedChange={(on) => set({ enabled: on })} aria-label="Compare grid" />
         </div>
       </div>
       {enabled && (
@@ -301,11 +251,11 @@ export default function ComparePanel(props: ComparePanelProps) {
           })}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
             <label className="flex items-center gap-1.5">
-              <Switch size="sm" checked={legend} onCheckedChange={setLegend} />
+              <Switch size="sm" checked={legend} onCheckedChange={(on) => set({ legend: on })} />
               Draw legend
             </label>
             <label className="flex items-center gap-1.5" title="Every cell draws its own random seed when the Seed box is empty">
-              <Switch size="sm" checked={keepRandom} onCheckedChange={setKeepRandom} />
+              <Switch size="sm" checked={keepRandom} onCheckedChange={(on) => set({ keepRandom: on })} />
               Keep -1 for seeds
             </label>
             <label className="flex items-center gap-1.5">
@@ -316,7 +266,7 @@ export default function ComparePanel(props: ComparePanelProps) {
                 max={200}
                 step={2}
                 value={margin}
-                onChange={(e) => setMargin(Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))))}
+                onChange={(e) => set({ margin: Math.max(0, Math.min(200, Math.round(Number(e.target.value) || 0))) })}
                 className="h-7 w-16 text-xs"
                 aria-label="Grid margin in pixels"
               />
@@ -331,7 +281,7 @@ export default function ComparePanel(props: ComparePanelProps) {
               role={preview.ok ? undefined : "alert"}
             >
               {running
-                ? `${progress} of ${running.cellCount} cells done`
+                ? `${running.done} of ${running.cells} cells done`
                 : preview.ok
                   ? `${shape} = ${count} cell${count === 1 ? "" : "s"} (limit ${MAX_COMPARE_CELLS})`
                   : preview.error}
@@ -342,32 +292,6 @@ export default function ComparePanel(props: ComparePanelProps) {
           </div>
         </div>
       )}
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="corner-squircle dialog-soft-surface gap-4 sm:max-w-5xl">
-          <DialogHeader>
-            <DialogTitle>Compare grid</DialogTitle>
-            <DialogDescription>
-              Each cell is also in the gallery with its own recipe. The PNG carries the grid's parameters.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[70dvh] space-y-4 overflow-auto">
-            {grids.map((g, i) => (
-              <figure key={g.url} className="space-y-2">
-                <img src={g.url} alt={g.title || "Compare grid"} className="mx-auto max-w-full rounded-lg" />
-                <figcaption className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>
-                    {g.title ? `${g.title}, ` : ""}
-                    {g.width} x {g.height}
-                  </span>
-                  <Button type="button" size="sm" variant="secondary" onClick={() => download(g, i)}>
-                    Download PNG
-                  </Button>
-                </figcaption>
-              </figure>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

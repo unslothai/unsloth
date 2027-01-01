@@ -262,7 +262,7 @@ test("the page applies the first-render size when the family loads, behind the m
   assert.ok(start >= 0);
   const effect = page.slice(start, page.indexOf("keptNumFrames(", start));
   const gate = effect.indexOf(
-    "if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {",
+    "if (newModel && applyFamilyDefault && !resolutionChosen.current) {",
   );
   assert.ok(gate >= 0, "the clip-length gate, and never over a size the user chose");
   const apply = effect.slice(gate);

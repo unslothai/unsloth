@@ -88,17 +88,21 @@ def _modules():
     )
 
 
-def _base(seed = 0, num_experts = None):
+def _base(
+    seed = 0,
+    num_experts = None,
+    **sizes,
+):
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
     # Read NUM_EXPERTS at call time: test_ep_one_expert_load_sites_gloo.py sets it.
     num_experts = NUM_EXPERTS if num_experts is None else num_experts
 
+    sizes = dict(hidden_size = 64, moe_intermediate_size = 32) | sizes
     config = Qwen3MoeConfig(
         vocab_size = 128,
-        hidden_size = 64,
         intermediate_size = 64,
-        moe_intermediate_size = 32,
+        **sizes,
         num_hidden_layers = 2,
         num_attention_heads = 2,
         num_key_value_heads = 1,
@@ -398,6 +402,75 @@ def test_ep_nf4_two_experts_per_rank_still_quantizes():
         assert got == pytest.approx(want, rel = 1e-3), r["loss"]
 
 
+def _case_export(rank, world, tmp, fmt, num_experts):
+    from torch.distributed.device_mesh import init_device_mesh
+    from unsloth_models_loader import load_models_module
+
+    _zoo_backend()
+    if fmt == "nf4":
+        _nf4_on_cpu()
+    tpn, epn, _ = _modules()
+    ep_export = load_models_module("ep_export")
+
+    def build():
+        # nf4: whole double-quantized blocks (64 x 256 weights) per expert
+        sizes = dict(hidden_size = 128, moe_intermediate_size = 128) if fmt == "nf4" else {}
+        model = _base(num_experts = num_experts, **sizes)
+        if fmt == "nf4":
+            import unsloth_zoo.packed_experts as pe
+            assert pe.quantize_moe_expert_stacks(model, fmt) == 4
+            return model
+        _quantize(model, fmt)
+        return _lora(model)
+
+    def held(p):
+        kwargs = dict(p._init_kwargs()) if hasattr(p, "_init_kwargs") else {}
+        state = getattr(p, "quant_state", None)
+        if state is not None:
+            absmax = state.absmax
+            if state.nested:
+                import bitsandbytes as bnb
+                absmax = bnb.functional.dequantize_blockwise(absmax, state.state2) + state.offset
+            kwargs.update(absmax = absmax.reshape(-1), code = state.code, shape = tuple(state.shape))
+        return [
+            type(p).__name__,
+            tuple(getattr(p, "_original_shape", p.shape)),
+            p.data.reshape(-1),
+            kwargs,
+        ]
+
+    def same(a, b):
+        if isinstance(a, torch.Tensor):
+            return a.dtype == b.dtype and a.shape == b.shape and torch.equal(a, b)
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+        return all(same(x, y) for x, y in zip(a, b)) if isinstance(a, list) else a == b
+
+    ref, model = build(), build()
+    epn.apply_expert_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
+    )
+    shards = [(n, id(p)) for n, p in model.named_parameters()]
+    with ep_export._whole_experts(model, "export"):
+        got, want = dict(model.named_parameters()), dict(ref.named_parameters())
+        differ = [n for n in want if not same(held(got[n]), held(want[n]))]
+        marked = [n for n, p in got.items() if getattr(p, epn._EP, None) is not None]
+
+    def rollout(**kwargs):
+        got = dict(model.named_parameters())
+        return [n for n, p in ref.named_parameters() if not same(held(got[n]), held(p))]
+
+    model.generate = rollout
+    epn._sync_generate(model)
+    return dict(
+        differ = differ,
+        marked = marked,
+        rollout = [model.generate(input_ids = torch.ones(1, 3)) for _ in range(2)],
+        stacks = sum(hasattr(p, "_original_shape") for p in want.values()),
+        back = shards == [(n, id(p)) for n, p in model.named_parameters()],
+    )
+
+
 def _case_tp_refuses(rank, world, tmp, fmt):
     _zoo_backend()
     tpn, _, _ = _modules()
@@ -497,6 +570,19 @@ def test_ep_packed_experts_match_one_process(fmt):
 @pytest.mark.parametrize("fmt", ("nvfp4", "mxfp4"))
 def test_ep_experts_quantize_after_sharded_load_matches_one_process(fmt):
     _check(_spawn("_case_packed", fmt = fmt, preload = True))
+
+
+@pytest.mark.parametrize(
+    "fmt, num_experts", [*((f, n) for f in FORMATS for n in (2, 4)), ("nf4", 4)]
+)
+def test_an_export_and_a_rollout_see_the_stacks_of_one_process(fmt, num_experts):
+    _requirements()
+    rank0, rank1 = _spawn("_case_export", fmt = fmt, num_experts = num_experts)
+    assert "error" not in rank0 and "error" not in rank1, (rank0, rank1)
+    assert not rank0["differ"] and not rank0["marked"] and rank0["stacks"] == 4, rank0
+    assert rank1["differ"] and rank1["marked"], rank1
+    assert rank0["back"] and rank1["back"]
+    assert rank0["rollout"] == rank1["rollout"] == [[], []], (rank0, rank1)
 
 
 def test_tp_still_refuses_packed_experts():

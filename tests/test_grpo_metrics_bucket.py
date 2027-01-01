@@ -114,6 +114,7 @@ def _inputs():
 )
 def test_metrics_follow_model_training(training, should_evaluate, bucket):
     trainer = _trainer(training, should_evaluate)
+    trainer.beta = 0.04
     _compute_loss(4.0)(trainer, trainer.model, _inputs())
     trainer.log({})
     other = "eval" if bucket == "train" else "train"
@@ -130,3 +131,12 @@ def test_eval_pass_does_not_change_the_logged_train_length():
     trainer.log({})
     lengths = trainer._metrics["train"]["completion_length"]
     assert sum(lengths) / len(lengths) == 8.0
+
+
+@pytest.mark.parametrize(("training", "bucket"), [(True, "train"), (False, "eval")])
+def test_no_kl_when_the_reference_is_disabled(training, bucket):
+    trainer = _trainer(training, should_evaluate = False)
+    _compute_loss(4.0)(trainer, trainer.model, _inputs())
+    trainer.log({})
+    assert trainer._metrics[bucket]["completion_length"] == [4.0]
+    assert "kl" not in trainer._metrics[bucket]

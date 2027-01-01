@@ -462,7 +462,7 @@ def test_a_refused_file_names_the_size_that_loads(mac, monkeypatch):
         message = refused(pick)
         assert "A quant whose own GGUF file has at most 2.1 GB loads on this device" in message
         assert "lower quant" not in message
-    monkeypatch.setattr(route, "largest_gguf_gib", dict)
+    monkeypatch.setattr(route, "largest_gguf_gib_of", lambda *_a: None)
     assert "a lower quant of the main model will not fit" in refused(KLEIN_4B)
 
 
@@ -552,3 +552,143 @@ def test_mlx_becoming_ready_lifts_a_kept_limit(mac, monkeypatch):
     assert "unsloth/z-image-turbo-gguf" in route.largest_gguf_gib()
     monkeypatch.setattr(route, "_mlx_draws", lambda fam: fam.name == "z-image")
     assert "unsloth/z-image-turbo-gguf" not in route.largest_gguf_gib()
+
+
+H3_VIDEO = "unsloth/minimax-h3-gguf"
+
+
+@pytest.fixture
+def all_limits(mac, monkeypatch):
+    import core.inference.video as video
+    import main
+    from core.inference import mac_native_route as route
+
+    def ask(gb, **kwargs):
+        mac(gb, **kwargs)
+        monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: _target())
+        monkeypatch.setattr(main, "_media_stack_ready", lambda *_a: True)
+        monkeypatch.setattr(route, "_LARGEST", {})
+        return main._probe_media_gguf_limits()
+
+    return ask
+
+
+@pytest.mark.parametrize("gb", [8, 16, 24, 48])
+def test_every_gguf_that_is_offered_has_a_limit(all_limits, gb):
+    from core.inference import media_catalog, media_offers, video_families
+
+    offered = {
+        repo.lower() for video in (False, True) for repo in media_offers.offered_ggufs(video)
+    }
+    listed = {*media_catalog._IMAGE_GGUFS, *media_offers._UNLISTED_GGUFS}
+    listed |= {fam.gguf_repo for fam in video_families._FAMILIES if fam.gguf_repo}
+    assert {repo.lower() for repo in listed} <= offered
+    # MiniMax-H3 reads a file of any size from the disk, see h3_gguf_host_fit.
+    assert offered - set(all_limits(gb)) == {H3_VIDEO}
+
+
+def test_the_refusal_names_the_limit_of_the_page_for_every_offer(all_limits, monkeypatch):
+    from core.inference import media_offers
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.diffusion_families import named_variant_base, resolve_base_repo
+
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", lambda *_a, **_k: _target())
+    limits = all_limits(16)
+    asked = 0
+    for repo in (*media_offers.offered_ggufs(video = False), "someone/Qwen-Image-Edit-GGUF"):
+        fam = detect_family(repo)
+        if fam.native_transformer_files_only:
+            continue
+        limit = limits.get(repo.lower(), limits["unsloth/qwen-image-edit-gguf"])
+        files = [("big.gguf", 13 * 1024 * MIB), ("text_encoder/model.safetensors", 9000 * MIB)]
+        message = DiffusionBackend().declared_footprint_shortfall(
+            fam,
+            repo,
+            resolve_base_repo(fam, named_variant_base(fam, repo, None)),
+            kind = "gguf",
+            declared_files = files,
+            gguf_filename = "big.gguf",
+        )
+        size = int(limit * 1.024**3 * 10) / 10
+        assert (
+            f"A quant whose own GGUF file has at most {size} GB loads on this device" in message
+        ), repo
+        assert "up to about" not in message and "lower quant" not in message
+        asked += 1
+    assert asked > 20
+
+
+@pytest.mark.parametrize(
+    "gb, says", [(16, "No GGUF of this model loads on this device"), (48, "at most 4.6 GB loads")]
+)
+def test_the_refusal_of_a_video_names_the_limit_of_the_page(all_limits, gb, says):
+    from core.inference.video import VideoBackend
+    from core.inference.video_families import detect_video_family
+
+    limit = all_limits(gb)["unsloth/ltx-2-gguf"]
+    assert (limit == 0) is (gb == 16)
+    fam = detect_video_family("unsloth/LTX-2-GGUF")
+    message = VideoBackend()._shortfall_before_download(
+        fam,
+        kind = "gguf",
+        base = fam.base_repo,
+        scheme = None,
+        checkpoint_bytes = 12900 * MIB,
+        transformer_bytes = 0,
+        text_encoder_quant = None,
+        memory_mode = None,
+        gpu_ordinal = None,
+        hf_token = None,
+        ltx25_dev = False,
+    )
+    assert says in message
+
+
+def test_a_model_that_only_the_native_engine_loads_has_the_native_engines_limit(
+    all_limits, monkeypatch
+):
+    only_native = ("unsloth/moss-image-sft-gguf", "unsloth/minimax-h3-image-gguf")
+    holds = all_limits(16)[KLEIN[0].lower()]
+    assert [all_limits(16)[repo] for repo in only_native] == [holds] * 2
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MAC_NATIVE_WHEN_SHORT", "0")
+    assert [all_limits(16)[repo] for repo in only_native] == [holds] * 2
+
+
+@pytest.mark.parametrize(
+    "repo, base",
+    [
+        ("someone/HunyuanImage-2.1-GGUF", None),
+        ("unsloth/Qwen-Image-GGUF", "someone/custom-base"),
+    ],
+)
+def test_a_model_of_unknown_size_gets_no_made_up_limit(all_limits, monkeypatch, repo, base):
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", lambda *_a, **_k: _target())
+    all_limits(8)
+    fam = detect_family(repo)
+    message = DiffusionBackend().declared_footprint_shortfall(
+        fam,
+        repo,
+        base or fam.base_repo,
+        kind = "gguf",
+        declared_files = [
+            ("a.gguf", 9 * 1024 * MIB),
+            ("text_encoder/model.safetensors", 5000 * MIB),
+        ],
+        gguf_filename = "a.gguf",
+    )
+    assert "a lower quant of the main model will not fit" in message
+    assert "A quant whose own GGUF" not in message and "No GGUF of this model" not in message
+
+
+def test_a_diffusers_without_the_pipeline_keeps_the_limit(all_limits, monkeypatch):
+    from core.inference import diffusion_families, media_offers
+
+    full = all_limits(16)
+    monkeypatch.setattr(diffusion_families, "family_selectable", lambda _fam: False)
+    media_offers._models.cache_clear()
+    try:
+        assert all_limits(16) == full
+    finally:
+        media_offers._models.cache_clear()

@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, offeredWorkflows } from "../src/features/images/workflows.ts";
+import { generateGate } from "../src/features/images/lib/generate-gate.ts";
+import { CONNECTION_WORKFLOWS, WORKFLOW_TABS, missingToolNotice, offeredWorkflows } from "../src/features/images/workflows.ts";
 
 test("a connection offers Create and Edit, and no other image workflow", () => {
   assert.deepEqual([...CONNECTION_WORKFLOWS], ["create", "edit"]);
@@ -18,4 +19,25 @@ test("the tabs follow the run target: a provider, another computer, the loaded m
   assert.deepEqual(offeredWorkflows({ workflows: ["txt2img", "upscale"] }, loaded), ["create", "upscale"]);
   assert.deepEqual(offeredWorkflows(null, loaded), ["create", "inpaint", "extend"]);
   assert.equal(offeredWorkflows(null, null), null);
+});
+
+test("a tool the model lacks holds Generate and Queue and says why, but not while busy", () => {
+  assert.equal(missingToolNotice("upscale", ["create", "upscale"]), null);
+  const toolProblem = missingToolNotice("upscale", ["create", "edit"]);
+  assert.equal(toolProblem, "Upscale needs another model");
+  const gate = (busy: string | null) =>
+    generateGate({
+      busy,
+      presetsHydrated: true,
+      loaded: true,
+      canRecallModel: false,
+      external: false,
+      switching: false,
+      loraReload: "reload",
+      queueWaiting: true,
+      canQueue: true,
+      toolProblem,
+    });
+  assert.deepEqual(gate(null), { disabled: true, action: "generate", label: "Generate", notice: toolProblem });
+  assert.equal(gate("loading").notice, null);
 });

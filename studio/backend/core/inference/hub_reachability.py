@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from typing import Any, Optional
@@ -12,6 +13,11 @@ METADATA_TIMEOUT_SECONDS = 10.0
 
 _UNREACHABLE: dict[str, float] = {}
 _lock = threading.Lock()
+answer_decides: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hub_answer_decides", default = False
+)
+# Set while a question only looks at a file that the load can do without.
+only_looks: contextvars.ContextVar[bool] = contextvars.ContextVar("hub_only_looks", default = False)
 
 
 class HubUnreachableError(ConnectionError):
@@ -150,12 +156,15 @@ def model_info(
         )
     if _is_hf_api(api):
         kwargs.setdefault("timeout", METADATA_TIMEOUT_SECONDS)
+    decides = answer_decides.set(not skip_when_unreachable)
     try:
         info = api.model_info(repo_id, **kwargs)
     except Exception as exc:
         if not note_hub_failure(exc, at) and _answered(exc):
             note_hub_success(at)
         raise
+    finally:
+        answer_decides.reset(decides)
     note_hub_success(at)
     return info
 
