@@ -6572,10 +6572,10 @@ _NEGATIVE_COLUMN = re.compile(
 )
 
 
-# Left out, these would turn the texts that follow them into the pair.
+# Left out, these would turn the other texts into the pair, or wrong answers into matches.
 _PAIR_COLUMN = re.compile(
-    r"(correct[_ -]?)?(anchor|query|question|prompt|positive|pos|answer|response|completion|output|chosen)"
-    r"([_ -]?(text|\d+))?|(sentence|text)[_ -]?\d+",
+    r"(.*[_ -])?(anchor|query|question|prompt|positive|pos|answer|response|completion|output|chosen|rejected)"
+    r"([_ -]?(text|\d+)|[_ -][a-z])?|(sentence|text)[_ -]?\d+",
     re.I,
 )
 
