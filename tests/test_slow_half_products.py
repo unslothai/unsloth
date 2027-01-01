@@ -502,3 +502,30 @@ def test_attention_without_memory_is_made_in_float16(monkeypatch, full_card):
     out, grads = _there_and_back(q, k, v)
     assert seen == [(2, FULL), "empty", (2, HALF)] * 2 and S.CALLS["no_memory"] == 2
     assert torch.equal(out, q * 2) and torch.equal(grads[0], q * 4) and grads[3] is None
+
+
+@pytest.mark.parametrize("masked", [False, True])
+def test_a_batch_too_large_for_the_attention_kernel_is_split(monkeypatch, masked):
+    sizes = []
+
+    def forward(q, k, v, bias, *rest, scale):
+        sizes.append((len(q), len(k), len(v), None if bias is None else len(bias)))
+        extra = torch.zeros((), dtype = torch.int64)
+        log_sumexp = q.sum(-1).transpose(1, 2).float().contiguous()
+        return (q * 2).contiguous(), log_sumexp, extra, extra, 0, 0
+
+    ops = types.SimpleNamespace(_efficient_attention_forward = forward)
+    monkeypatch.setattr(S.torch, "ops", types.SimpleNamespace(aten = ops))
+    monkeypatch.setattr(S, "SLOW", {torch.empty(1).device.index})
+    q, k, v = (torch.randn(7, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
+    bias = torch.zeros(7, 4, 10, 12, dtype = HALF) if masked else None
+    whole = S._attention(q, k, v, bias, True)
+    monkeypatch.setattr(S, "MOST_BATCHES", 3)
+    split = S._attention(q, k, v, bias, True)
+    assert sizes == [(n,) * 3 + (n if masked else None,) for n in (7, 3, 3, 1)]
+    for a, b in zip(split, whole):
+        assert torch.equal(a, b) and a.dtype == b.dtype and a.stride() == b.stride()
+    sizes.clear()
+    S._attention(q, k, v, bias, True, 0.1)  # the kernel refuses it: the seeds would differ
+    S._attention(q[:0], k[:0], v[:0], None, True)
+    assert [n for n, *_ in sizes] == [7, 0]

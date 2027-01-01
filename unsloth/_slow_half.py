@@ -27,6 +27,8 @@ FEW_ROWS = 2
 # Measured on a GTX 1660 Super (sizes floored as in _wanted).
 LEAST_WORK = 1 << 25
 BATCH_ROWS = 16
+# The attention kernel takes no larger batch; the stock operator splits it as well.
+MOST_BATCHES = (1 << 16) - 1
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 SLOW: set = set()
@@ -319,21 +321,26 @@ def _attention(
     scale = None,
 ):
     def run(q, k, v, bias):
-        out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
-            q.transpose(1, 2),
-            k.transpose(1, 2),
-            v.transpose(1, 2),
-            bias,
-            None,
-            None,
-            None,
-            None,
-            dropout_p,
-            int(is_causal),
-            compute_log_sumexp,
-            scale = scale,
-        )
-        return out.to(query.dtype).transpose(1, 2), log_sumexp, seed, offset
+        tensors, pieces = (q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), bias), []
+        parts = [] if dropout_p else _slices(query.shape[0], MOST_BATCHES)
+        for at in parts or [slice(None)]:
+            out, *rest = torch.ops.aten._efficient_attention_forward(
+                *(None if t is None else t[at] for t in tensors),
+                None,
+                None,
+                None,
+                None,
+                dropout_p,
+                int(is_causal),
+                compute_log_sumexp,
+                scale = scale,
+            )
+            pieces.append((out.to(query.dtype), *rest))
+        out, log_sumexp, seed, offset = pieces[0][:4]
+        if len(pieces) > 1:
+            # Joined before the transpose: compiled graphs count on the layout of the stock result.
+            out, log_sumexp = (torch.cat([piece[i] for piece in pieces]) for i in (0, 1))
+        return out.transpose(1, 2), log_sumexp, seed, offset
 
     if _float32_attention(query):
         try:
