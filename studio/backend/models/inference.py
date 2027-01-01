@@ -7962,7 +7962,9 @@ class ImageGenerationRequest(BaseModel):
         "auto", description = "'auto' or '<width>x<height>' (256-2048, each a multiple of 16)."
     )
     response_format: Literal["url", "b64_json"] = Field(
-        "url", description = "Return each image as a URL or a base64-encoded PNG."
+        "url",
+        description = "Return each image as a URL or a base64-encoded PNG. Omitted: a URL, or base64 when "
+        "model is one of OpenAI's GPT Image names or stream is set.",
     )
     output_format: Literal["png", "jpeg", "webp"] = Field(
         "png",
@@ -7978,9 +7980,14 @@ class ImageGenerationRequest(BaseModel):
         "100 when omitted. Ignored for png.",
     )
     user: Optional[str] = Field(None, description = "End-user identifier (accepted, unused).")
-    # gpt-image-only; declared so we can reject it clearly instead of returning JSON to a client that asked for an SSE stream.
     stream: Optional[bool] = Field(
-        None, description = "Streaming image generation is not supported; omit or set false."
+        None,
+        description = "Return the finished images as OpenAI's image_generation events instead of JSON.",
+    )
+    partial_images: Optional[int] = Field(
+        None,
+        description = "With stream: more than 0 also sends each finished image as one partial_image "
+        "event. There are no unfinished previews.",
     )
     width: Optional[int] = Field(
         None,
