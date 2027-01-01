@@ -35,8 +35,8 @@ def _safetensors(
 _FOLDERS: list = []
 
 
-def register(folder):
-    _FOLDERS.append({"path": str(folder)})
+def register(folder, recursive = False):
+    _FOLDERS.append({"path": str(folder), "recursive": recursive})
 
 
 @pytest.fixture(autouse = True)
@@ -76,6 +76,23 @@ def test_an_export_in_a_custom_folder_is_listed(catalog, tmp_path):
     assert entry.display_name == "mystyle" and entry.id.startswith("mystyle-")
     assert entry.families == ("sdxl",) and entry.fine_tuned
     assert dl.resolve_one(entry.id, 1.0).path == entry.local_path
+
+
+@pytest.mark.parametrize("recursive", [True, False])
+def test_a_recursive_custom_folder_lists_loras_in_nested_folders(catalog, tmp_path, recursive):
+    folder = tmp_path / "models"
+    lora = _safetensors(folder / "hf" / "Loradir" / "style.safetensors")
+    # A model weight beside it makes Loradir a loadable model folder; the
+    # recursive walk must still look inside, without listing the model.
+    _safetensors(folder / "hf" / "Loradir" / "model.safetensors", key = _MODEL_KEY)
+    register(folder, recursive = recursive)
+    if recursive:
+        entry = _by_path(lora)
+        assert entry.display_name == "style"
+        assert dl.resolve_one(entry.id, 1.0).path == str(lora)
+        assert [e.local_path for e in _local().values()] == [str(lora)]
+    else:
+        assert _local() == {}
 
 
 def test_unmarked_weights_in_a_custom_folder_are_ignored(catalog, tmp_path):
