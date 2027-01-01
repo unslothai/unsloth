@@ -20670,6 +20670,34 @@ def _kv_lend_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_launch(cmd, env)
 
 
+# Inkling 2 starts with room for two chats of 20,480 tokens each, so most chats never make the chat memory grow.
+_INKLING2_16GB_LEND_CELLS = 2 * _KV_LEND_CELLS
+
+
+def _inkling2_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The launch that was timed: UD-Q3_K_XL with the DSpark drafter, two chats and 8-bit K/V. Linux keeps
+    1,536 MiB less free there, which was not measured with lent memory."""
+    return (
+        _is_measured_file(last_flag_text(cmd, ("-m", "--model")), "inkling-2-mini-ud-q3_k_xl")
+        and _x86_64_windows()
+        and _argv_moe_cache_auto(cmd)
+        and _kv_lend_keep_pinned_launch(cmd, env)
+        and int(
+            _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+            or env.get("LLAMA_ARG_CTX_SIZE")
+            or 0
+        )
+        >= 2 * _INKLING2_16GB_LEND_CELLS
+        and fit_is_effectively_on(cmd, env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _kv_unified_from_args(cmd, env = env)
+        and _extra_args_n_ubatch(cmd, env) in (None, 512)
+        and _accumulated_spec_types(cmd, env) == {"draft-dspark"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+    )
+
+
 def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
 
@@ -23532,6 +23560,23 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = _KV_LEND_KEEP_SETS,
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    # Inkling 2 on a 16 GB card under Windows, which takes a part of it. With more free the whole model fits.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_16gb_lends,
+        value = str(_INKLING2_16GB_LEND_CELLS),
+        free_mib = _FREE_MIB_16_HELD,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = (
+            *(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
+            ("LLAMA_KV_LEND_STEP", str(_KV_LEND_CELLS)),
+        ),
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+        cuda_sms = frozenset({89, 120}),
     ),
     _PinOptIn(
         "LLAMA_KV_LEND",
