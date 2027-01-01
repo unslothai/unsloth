@@ -1317,13 +1317,13 @@ def _adapter_owners(model):
 def _adapter_containers(model):
     """(owner, attribute, container) of what PEFT keys by adapter name; adapter_layer_names misses DoRA's variants."""
     for owner in _adapter_owners(model):
-        # Not the module's own tables: a layer can be called "ref".
+        # Skip the module's own tables: a submodule named "ref" looks like an adapter.
         fields = [(k, v) for k, v in vars(owner).items() if isinstance(v, (dict, set))]
         for name, value in fields:
             if name not in ("_modules", "_parameters", "_buffers"):
                 yield owner, name, value
         for name, value in owner._modules.items():
-            if hasattr(type(value), "keys"):  # ModuleDict, ParameterDict, PEFT's BufferDict
+            if hasattr(type(value), "keys"):
                 yield owner, name, value
 
 
