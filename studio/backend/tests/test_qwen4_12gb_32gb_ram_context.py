@@ -28,7 +28,10 @@ CELL = "cuda-linux|qwen4_35b_a3b_{}|v12|g4|r32|{}".format
 RTX_40 = {"cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "total_mib": 12282, "free_mib": 11600}
 GROUPED = {"timed": {}, "super": {"cuda_card": ("NVIDIA GeForce RTX 4070 SUPER", "8.9")}}
 GROUPED["on"] = {"ctx": 65536, "env": {"UNSLOTH_MOE_PROMPT_JOIN": "on"}}
+RAM_64 = {"ram_mib": 64000, "avail_mib": 56000}
+GROUPED |= {"pinned": RAM_64, "pinned_128": {"ram_mib": 128000, "avail_mib": 120000}}
 UNGROUPED = {
+    "pinned_panel": {**RAM_64, "ctx": 131072},
     "panel": {"ctx": 65536},
     "argument": {"extra_args": ["--ubatch-size", "1536"]},
     "variable": {"env": {"LLAMA_ARG_N_PARALLEL": "1"}},

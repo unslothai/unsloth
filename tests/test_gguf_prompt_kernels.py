@@ -15,7 +15,7 @@ K, N = 64, 32
 def ops(request, monkeypatch):
     monkeypatch.setattr(gp, "_ON_ROCM", True)
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: request.param)
-    monkeypatch.setattr(gp, "_zoo_unpacks_with_triton", lambda device: True)
+    monkeypatch.setattr(gp, "_zoo_unpacks_well", lambda device, ggml_type: True)
     calls = []
 
     def make(name):
@@ -45,7 +45,17 @@ def ops(request, monkeypatch):
     assert calls == ["kernels" if request.param else "reference"]
 
 
-def _with_triton(monkeypatch, triton):
+def _with_triton(
+    monkeypatch,
+    triton,
+    pieces = False,
+    arch = "gfx1151",
+):
+    monkeypatch.setattr(gp, "_zoo_unpacks_in_pieces", lambda: pieces)
+    monkeypatch.setattr(gp, "_faster_in_pieces", gp._faster_in_pieces.__wrapped__)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda device: types.SimpleNamespace(gcnArchName = arch)
+    )
     kernels = pytest.importorskip("unsloth_zoo.gguf_kernels")
     monkeypatch.setattr(kernels.ops, "_HAS_TRITON", triton)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -71,10 +81,26 @@ def test_which_cards_were_timed(arch, rocm, timed, monkeypatch):
     assert gp._timed_radeon.__wrapped__(torch.device("cpu")) is False
 
 
+@pytest.mark.parametrize(
+    "pieces, arch, ggml_type, faster",
+    [
+        (True, "gfx1151", 8, True),
+        (True, "gfx1151:xnack-", 12, True),
+        (True, "gfx1151", 14, True),
+        # Q5_K was slower in pieces, Q4_0 and the other chips were not measured.
+        (True, "gfx1151", 13, False),
+        (True, "gfx1151", 2, False),
+        (True, "gfx1200", 8, False),
+        (True, "gfx1201", 8, False),
+        (False, "gfx1151", 8, False),
+    ],
+)
 @pytest.mark.parametrize("triton,switch", [(True, None), (True, "0"), (False, None)])
-def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
+def test_a_radeon_without_triton_unpacks_in_pieces_only_where_that_was_faster(
+    monkeypatch, triton, switch, pieces, arch, ggml_type, faster
+):
     reference, eager = types.SimpleNamespace(name = "reference"), object()
-    _with_triton(monkeypatch, triton)
+    _with_triton(monkeypatch, triton, pieces, arch)
     if switch is not None:
         monkeypatch.setenv("UNSLOTH_GGUF_TRITON", switch)
     monkeypatch.setattr(gp, "_ON_ROCM", True)
@@ -83,10 +109,31 @@ def test_radeon_without_triton_keeps_the_reference(monkeypatch, triton, switch):
     monkeypatch.setattr(gp, "_timed_radeon", lambda device: True)
     gp._zoo_unpacks_with_triton.cache_clear()
     try:
-        want = eager if triton and switch is None else reference
-        assert gp._inference_ops(torch.device("cuda", 0)) is want
+        want = eager if faster or triton and switch is None else reference
+        assert gp._inference_ops(torch.device("cuda", 0), ggml_type) is want
     finally:
         gp._zoo_unpacks_with_triton.cache_clear()
+
+
+def test_q8_0_unpacks_in_pieces_on_a_radeon_without_triton(monkeypatch):
+    """The peak of one layer: the whole weight at once needed twice the memory for Q8_0."""
+    zoo_ops = pytest.importorskip("unsloth_zoo.gguf_kernels.ops")
+    if not hasattr(zoo_ops, "_unpack_in_pieces"):
+        pytest.skip("an older unsloth_zoo")
+    assert gp._zoo_unpacks_in_pieces.__wrapped__()
+    monkeypatch.setattr(zoo_ops, "_HAS_TRITON", False)
+    decode, sizes = gp._ref.dequantize_gguf, []
+
+    def dequantize(packed, ggml_type, shape, *args, **kwargs):
+        sizes.append(shape[0] * shape[1])
+        return decode(packed, ggml_type, shape, *args, **kwargs)
+
+    monkeypatch.setattr(gp._ref, "dequantize_gguf", dequantize)
+    shape = (1536, 2048)
+    packed = torch.randint(0, 64, (shape[0], shape[1] // 32 * 34), dtype = torch.uint8)
+    out = zoo_ops._dequantize_impl(packed, 8, shape, torch.float16)
+    assert max(sizes) <= 1 << 21 and sum(sizes) == shape[0] * shape[1]
+    assert torch.equal(out, decode(packed, 8, shape, torch.float16))
 
 
 class _OnCard(torch.Tensor):
@@ -96,13 +143,22 @@ class _OnCard(torch.Tensor):
 
 
 @pytest.mark.parametrize(
-    "rocm,triton", [(True, True), (True, False), (False, True), (False, False)]
+    "rocm,triton,pieces,ggml_type",
+    [
+        (True, True, False, 8),
+        (True, False, False, 8),
+        (True, False, True, 8),
+        (True, False, True, 13),
+        (True, True, True, 13),
+        (False, True, False, 8),
+        (False, False, False, 8),
+    ],
 )
 def test_evaluation_and_training_unpack_with_the_same_choice_in_every_layer(
-    monkeypatch, rocm, triton
+    monkeypatch, rocm, triton, pieces, ggml_type
 ):
     zoo = pytest.importorskip("unsloth_zoo.gguf_kernels")
-    _with_triton(monkeypatch, triton)
+    _with_triton(monkeypatch, triton, pieces)
     decode, calls = gp._ref.dequantize_gguf, []
 
     def unpack(name):
@@ -139,15 +195,17 @@ def test_evaluation_and_training_unpack_with_the_same_choice_in_every_layer(
         gp, "_resident_packed", lambda layer: layer.weight_packed.as_subclass(_OnCard)
     )
     gp._zoo_unpacks_with_triton.cache_clear()
-    layers = []
+    layers, K = [], 256
     for _ in range(5):
-        blocks = torch.zeros(K, K // 32 * 34, dtype = torch.uint8)
-        layer = gp.UnslothGGUFLinear.from_packed(blocks, 8, K, K, compute_dtype = torch.float32)
+        blocks = torch.zeros(K, {8: K // 32 * 34, 13: 176}[ggml_type], dtype = torch.uint8)
+        layer = gp.UnslothGGUFLinear.from_packed(
+            blocks, ggml_type, K, K, compute_dtype = torch.float32
+        )
         layer.__dict__["_unsloth_gguf_packed_home"] = (
             None  # so that the layer reads _resident_packed
         )
         layers.append(layer)
-    want = "reference" if rocm and not triton else "zoo"
+    want = "reference" if rocm and not (triton or pieces and ggml_type == 8) else "zoo"
     try:
         x = torch.randn(1, 7, K)
         with torch.no_grad():
@@ -190,8 +248,8 @@ def test_nvidia_takes_the_eager_kernels_where_they_cannot_be_traced(monkeypatch,
     monkeypatch.setattr(gp, "gguf_ops", lambda: ops)
     monkeypatch.setattr(gp, "gguf_eager_ops", lambda: eager)
     monkeypatch.setattr(gp, "_nvidia_kernels_launch", lambda device: device.type == "cuda")
-    assert gp._inference_ops(torch.device("cuda", 0)) is (ops if traced else eager)
-    assert gp._inference_ops(torch.device("cpu")) is ops
+    assert gp._inference_ops(torch.device("cuda", 0), 12) is (ops if traced else eager)
+    assert gp._inference_ops(torch.device("cpu"), 12) is ops
 
 
 @pytest.mark.parametrize("triton", [True, False])
