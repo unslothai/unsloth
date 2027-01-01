@@ -6,6 +6,12 @@
 import os
 import runpy
 import sys
+from pathlib import Path
+
+# Chat pictures arrive as they were uploaded; spawned servers run this line too.
+runpy.run_path(str(Path(__file__).resolve().parents[2] / "utils" / "security" / "postscript.py"))[
+    "install"
+]()
 
 try:
     from sglang.srt.layers import torchao_utils
