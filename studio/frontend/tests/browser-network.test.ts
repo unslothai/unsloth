@@ -683,6 +683,12 @@ test("a request to a listed host fails as an unreachable one does, and never lea
   const xhr = new t.window.XMLHttpRequest();
   xhr.open("GET", "https://ads.example/bid", true);
   assert.deepEqual(xhr.calls, [["open", "GET", "blob:null/blocked", true]]);
+  const own = setup(NativeXHR, "https://ads.example/", false, () => false, true, blocking);
+  const ownXhr = new own.window.XMLHttpRequest();
+  ownXhr.open("POST", "https://ads.example/track", true);
+  ownXhr.send("x");
+  await tick();
+  assert.equal(own.posted.length, 0);
   const other = new t.window.XMLHttpRequest();
   other.open("GET", "https://cdn.example/data.json");
   assert.deepEqual(other.calls, [["open", "GET", "https://cdn.example/data.json"]]);

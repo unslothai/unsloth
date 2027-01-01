@@ -210,10 +210,11 @@ BROWSER_NETWORK_JS = r"""
             relayed.get(this)?.controller?.abort();
             relayed.delete(this);
             const url = args.length > 1 ? resolve(String(args[1])) : null;
-            if (url !== null && blocking?.refuses(url)) args[1] = blocking.nowhere("xhr");
+            const refused = url !== null && blocking?.refuses(url);
+            if (refused) args[1] = blocking.nowhere("xhr");
             super.open(...args);
             const async = args.length < 3 || Boolean(args[2]);
-            if (async && ownSite(url) && (!cfg.anyOrigin || cfg.siteCookies === true)) relayed.set(this, { method: String(args[0]).toUpperCase(), url, headers: [] });
+            if (async && !refused && ownSite(url) && (!cfg.anyOrigin || cfg.siteCookies === true)) relayed.set(this, { method: String(args[0]).toUpperCase(), url, headers: [] });
           }
           setRequestHeader(name, value) {
             super.setRequestHeader(name, value);

@@ -150,6 +150,15 @@ test("a page's frame gets the lists the switches ask for, which are fetched once
   version = "v2";
   assert.deepEqual(await open({ blockAds: true, blockHarmful: false }), { lists: { ads: "ads v2", harmful: undefined }, rules });
   assert.equal(lists(), 2);
+  // A load the reader left while the lists were on their way does not show.
+  version = "v3";
+  const left = new AbortController();
+  const answer = (globalThis as unknown as { __authFetch: (url: string, init?: { body: string }) => Promise<Response> }).__authFetch;
+  (globalThis as { __authFetch?: unknown }).__authFetch = (url: string, init?: { body: string }) => {
+    if (url.endsWith("/blocklists")) left.abort();
+    return answer(url, init);
+  };
+  await assert.rejects(fetchBrowserPage({ url: "https://a.example/", blocking: { blockAds: true, blockHarmful: true } }, left.signal), { name: "AbortError" });
   // A file or an icon asks for neither.
   assert.equal(await open(), null);
   assert.equal(asked.at(-1)?.[1]?.block_ads, false);

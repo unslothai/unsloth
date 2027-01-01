@@ -170,7 +170,9 @@ export async function fetchBrowserPage(request: BrowserRequest, signal: AbortSig
       block?: Parameters<typeof pageBlock>[0];
     };
     if (clears === cookieClears) mirrorSiteCookies(page.url, page.cookies, asked, page.cookiesVersion);
-    return { kind: "html", ...page, block: request.blocking ? await pageBlock(block, request.blocking) : null };
+    const blocked = request.blocking ? await pageBlock(block, request.blocking) : null;
+    signal.throwIfAborted();
+    return { kind: "html", ...page, block: blocked };
   }
   const finalUrl = response.headers.get("X-Unsloth-Browser-Url");
   const blob = await response.blob();
