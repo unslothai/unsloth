@@ -655,7 +655,6 @@ _SLOWER_LONG = {
     (86, 3): (13, 60),
     (86, 6): (13, MAX_ROWS),
     (86, 13): (13, MAX_ROWS),
-    (86, 29): (1, 12),
     (89, 2): (13, MAX_ROWS),
     (89, 6): (1, MAX_ROWS),
     (89, 13): (1, MAX_ROWS),
@@ -683,8 +682,6 @@ def _pays(rows, K, experts, kind, capability):
         if K < 1024:
             return 4 * rows <= 3 * experts
         return rows <= (100 if capability == 86 else 12)
-    if kind == 29 and capability == 86 and 2560 <= K <= 2816:
-        return rows > 12
     if kind == 29 and capability >= 120 and K >= 1024:
         return rows <= 200
     if kind == 3 and capability == 89 and K > 2560:
