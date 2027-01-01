@@ -81,7 +81,7 @@ def _snapshot(page, requests):
 def _wait_for_page(page, errors):
     """Fails on the first page error, before timeouts use up the job's time."""
     deadline = time.monotonic() + 30
-    while not page.evaluate("Boolean(document.querySelector('#state'))"):
+    while not page.evaluate("Boolean(window.simReady)"):
         assert not errors, f"The page did not start: {errors}"
         assert time.monotonic() < deadline, "The page did not start within 30 s"
         page.wait_for_timeout(50)
@@ -263,7 +263,7 @@ def concurrent_same_content(page):
 
 def materialize(page):
     page.goto(BASE + "/?empty")
-    page.wait_for_selector("#state")
+    _wait_for_page(page, [])
     page.evaluate("window.sim.materialize()")
     complete(page)
 
