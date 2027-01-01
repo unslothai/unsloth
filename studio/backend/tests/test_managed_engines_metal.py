@@ -196,7 +196,8 @@ def test_metal_refuses_turboquant_for_unsupported_architectures(metal, model_typ
 
 
 @pytest.mark.parametrize(
-    "model_type, images", [("gemma4", True), ("qwen3_5", True), ("qwen4_moe", False)]
+    "model_type, images",
+    [("gemma4", True), ("qwen3_5", True), ("gemma4_unified", False), ("qwen4_moe", False)],
 )
 def test_metal_reports_images_only_for_families_it_serves_them_for(metal, model_type, images):
     config = metal({"model_type": model_type, "vision_config": {"depth": 16}})

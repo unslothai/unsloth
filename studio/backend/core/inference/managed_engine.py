@@ -484,7 +484,6 @@ def _validate_server_model(server, config, hf_token) -> dict:
 _METAL_VISION_MODEL_TYPES = frozenset(
     {
         "gemma4",
-        "gemma4_unified",
         "lfm2-vl",
         "lfm2_vl",
         "lfm3_vl",
