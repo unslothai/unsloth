@@ -83,8 +83,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
-    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
-    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+    *("LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",) * 3,
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -2200,6 +2199,45 @@ def test_nemochonk_gives_the_context_memory_back_on_the_measured_24gb_launch(tmp
     assert run() == nothing
 
 
+def test_nemochonk_draft_head_on_a_spark_that_holds_the_model(tmp_path, monkeypatch):
+    head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
+    binary = _build(tmp_path, {"llama.dll": (head, rows)})
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    whole = ["-m", model, "--model-draft", drafter, *MTP, "-ngl", "-1", "--fit", "off"]
+    whole += ["--parallel", "4", "-c", "751872"]
+    spark = {"arch": "nemochonk", "backend": "unified", "cuda_sm": 121}
+    given = ([head], {head: "1", rows: "512"})
+    off = ([], {})
+
+    def host(system, machine):
+        monkeypatch.setattr(lc.sys, "platform", system)
+        monkeypatch.setattr(lc.platform, "machine", lambda: machine)
+
+    for system, machine in (("win32", "ARM64"), ("linux", "aarch64")):
+        host(system, machine)
+        assert _run(binary, whole, **spark) == given
+        for value in ("auto", "on"):
+            monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", value)
+            for args in (
+                [a.replace("IQ2_XXS", "Q4_K_XL") for a in whole],
+                [a.replace("Q8_0", "BF16") for a in whole],
+                [*whole, "--spec-draft-n-max", "3"],
+                [*whole, "--spec-type", "ngram-mod"],
+                [*whole, "-ngl", "20"],
+                [*whole, "--fit", "on"],
+            ):
+                assert _run(binary, args, **spark) == off, (value, args)
+            for other in ({"cuda_sm": 120}, {"cuda_sm": None}, {"backend": "rocm"}):
+                assert _run(binary, whole, **{**spark, **other}) == off, (value, other)
+        monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "off")
+        assert _run(binary, whole, **spark) == off
+        monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    for system, machine in (("darwin", "arm64"), ("linux", "x86_64"), ("win32", "AMD64")):
+        host(system, machine)
+        assert _run(binary, whole, **spark) == off
+
+
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
     mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
     rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
@@ -3124,6 +3162,9 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     assert _run(binary, args, **card) == want
     assert _run(binary, args + ["--ubatch-size", "512"], **card) == want
     assert _run(binary, args + ["--parallel", "4"], **card) == want
+    for quant in ("IQ1_S", "Q3_K_XL", "Q8_K_XL"):
+        file = ["-m", f"Inkling-2-Mini-UD-{quant}.gguf"]
+        assert _run(binary, args + file, **card) == want
     alone = args[: args.index(DSPARK[0])]
     assert _run(binary, alone + ["--parallel", "4", "--spec-default"], **card) == want
     assert skip not in _run(binary, alone, **card)[1]
@@ -3135,7 +3176,7 @@ def test_inkling_r9700_skips_masked_cells_only_in_the_timed_launch(tmp_path, mon
     for extra in (
         ["--parallel", "3"], ["--fit", "on"], ["--no-kv-unified"], ["--ubatch-size", "1024"],
         ["--spec-draft-n-max", "4"], ["-m", "other.gguf"], ["--cache-type-v", "q8_0"],
-        ["--flash-attn", "off"], CACHE, MTP,
+        ["-m", "Inkling-2-Large-UD-Q4_K_XL.gguf"], ["--flash-attn", "off"], CACHE, MTP,
     ):  # fmt: skip
         assert skip not in _run(binary, args + extra, **card)[1]
     assert skip not in _run(binary, args, env = {dense: "4"}, **card)[1]
@@ -3167,9 +3208,13 @@ def test_inkling_strix_halo_skips_masked_cells_only_in_the_timed_launch(tmp_path
         card = {**pool, "backend": backend}
         for ubatch in ([], ["--ubatch-size", "512"], ["--ubatch-size", "1024"]):
             assert _run(binary, args + ubatch, **card) == want
+        assert _run(binary, args + ["-m", "Inkling-2-Mini-UD-Q3_K_XL.gguf"], **card) == want
         alone = args[: args.index(DSPARK[0])]
+        for extra in ([], ["--spec-default"], ["--ubatch-size", "1024"]):
+            assert _run(binary, alone + extra, **card) == want
         for other in (
-            alone, args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
+            alone + ["--parallel", "2"], alone + ["--ubatch-size", "2048"],
+            args + ["--parallel", "2"], args + ["--ubatch-size", "2048"],
             args + ["-m", "other.gguf"], args + ["--cache-type-v", "q8_0"],
         ):  # fmt: skip
             assert skip not in _run(binary, other, **card)[1]
@@ -4635,7 +4680,7 @@ def test_the_link_is_the_one_of_the_launch_card(
 
 LEND = "LLAMA_KV_LEND"
 LENT_24 = {
-    LEND: "8192",
+    LEND: "40960",
     "LLAMA_KV_LEND_KEEP": "2",
     "LLAMA_KV_LEND_SHRINK": "1",
     "LLAMA_KV_LEND_SHRINK_FIRST": "1",
@@ -4691,6 +4736,22 @@ def test_rtx_30_24_gb_lends_its_kv_cache_with_the_prompt_chain(tmp_path, linux, 
     monkeypatch.delenv("UNSLOTH_KV_LEND")
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
     assert switches() == {}
+
+
+def test_rtx_30_24_gb_starts_with_less_chat_memory_in_wsl2(tmp_path, linux, monkeypatch):
+    reads = (LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, *KEPT_LOGS)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": reads})
+
+    def launch(wsl):
+        monkeypatch.setattr(lc, "_is_wsl", lambda: wsl)
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [Q4_24[1]], "cuda_sm": 86, "env": {}}
+        return _run(binary, _qwen4(*Q4_24), **kw)[1]
+
+    for switch in ("auto", "on"):
+        monkeypatch.setenv("UNSLOTH_KV_LEND", switch)
+        native = launch(wsl = False)
+        assert native.items() >= LENT_24.items()
+        assert launch(wsl = True) == {**native, LEND: "8192"}
 
 
 def test_rtx_30_24_gb_lends_only_with_the_raised_fit_target(tmp_path, linux, monkeypatch):
