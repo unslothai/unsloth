@@ -51,6 +51,7 @@ def _env(
 
 @pytest.fixture(autouse = True)
 def _plain(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
     for name in ("UNSLOTH_KV_LEND", SWITCH):
         monkeypatch.delenv(name, raising = False)
 
@@ -65,6 +66,14 @@ def test_inkling_gets_its_cache_back(tmp_path, arch):
 )
 def test_launches_that_lend_nothing_stay(tmp_path, kw):
     assert _env(_build(tmp_path), **kw) == {}
+
+
+@pytest.mark.parametrize("switch", [None, "on"])
+def test_windows_keeps_its_launch(tmp_path, monkeypatch, switch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    if switch:
+        monkeypatch.setenv(SWITCH, switch)
+    assert _env(_build(tmp_path)) == LENDS
 
 
 def test_older_builds_and_the_switches(tmp_path, monkeypatch):
@@ -85,7 +94,6 @@ def test_values_set_by_hand_stay(tmp_path):
 
 @pytest.mark.parametrize("link, switch", [(15.752, None), (31.5, "on")])
 def test_prompt_groups_keep_the_launch_they_were_timed_in(tmp_path, monkeypatch, link, switch):
-    monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
     for name in ("UNSLOTH_MOE_GROUPS", "UNSLOTH_MOE_PROMPT_ONE_PASS"):
