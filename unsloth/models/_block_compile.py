@@ -2847,11 +2847,24 @@ _MEMORY_NOTE = (
 )
 
 
+def _card_memory(device):
+    """(free, total) of the card, held to torch.cuda.set_per_process_memory_fraction: Studio's VRAM budget sets it."""
+    free, total = torch.cuda.mem_get_info(device)
+    try:
+        fraction = float(torch.cuda.get_per_process_memory_fraction(device))
+    except Exception:
+        fraction = 1.0
+    if 0.0 < fraction < 1.0:
+        total = int(total * fraction)
+        free = max(0, min(free, total - torch.cuda.memory_reserved(device)))
+    return free, total
+
+
 def _graph_memory_ok(device, growth = 0):
     if getattr(device, "type", None) != "cuda":
         return True
     try:
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = _card_memory(device)
         reserved, allocated = (
             torch.cuda.memory_reserved(device),
             torch.cuda.memory_allocated(device),
@@ -3562,7 +3575,7 @@ def _graphs_on_again():
 
 def _room_for_a_second_pool(card):
     try:
-        free, total = torch.cuda.mem_get_info(card)
+        free, total = _card_memory(card)
         pool = graph_pool_bytes(card)
         idle = torch.cuda.memory_reserved(card) - torch.cuda.memory_allocated(card) - pool
     except Exception:
@@ -4232,7 +4245,7 @@ def _pipeline_local_reason(layers, device):
 def _pipeline_low_memory(device):
     """The first step runs unpadded and shows its peak: a stage near its limit then refuses for all (_auto_decide's rule)."""
     try:
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = _card_memory(device)
     except Exception:
         return "free memory unknown"
     try:
@@ -4664,7 +4677,7 @@ def _auto_decide(auto, device):
         _auto_off(auto, f"GPU-bound: {detail}")
         return
     try:
-        free, total = torch.cuda.mem_get_info(device)
+        free, total = _card_memory(device)
     except Exception:
         _auto_off(auto, "free memory unknown")
         return

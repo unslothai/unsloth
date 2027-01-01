@@ -158,6 +158,30 @@ def test_auto_keeps_graphs_off_when_gpu_bound(monkeypatch):
     assert compiles == ["plain"]
 
 
+@pytest.mark.parametrize("budget_gb, ends", [(80, "on"), (12, "on"), (1.5, "off")])
+def test_a_memory_budget_counts_as_the_whole_card(monkeypatch, budget_gb, ends):
+    # Studio's VRAM budget caps PyTorch's allocator; the driver still reports 40 free GiB.
+    layers, calls, _, _ = _harness(monkeypatch)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_per_process_memory_fraction",
+        lambda device = None: budget_gb / 80,
+        raising = False,
+    )
+    for _ in range(6):
+        _step(layers, calls)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    assert auto["phase"] == ends, auto.get("why")
+    card = torch.device("cuda", 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 9 * 2**30)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 8 * 2**30)
+    monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: 0)
+    # 12 GiB: 3 never reserved and 1 idle
+    assert bc._graph_memory_ok(card, 2 * 2**30) is (ends == "on")
+    assert bc._graph_memory_ok(card, 3 * 2**30) is (budget_gb == 80)
+    assert bc._room_for_a_second_pool(card) is (ends == "on")
+
+
 def test_auto_ratio_threshold(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
     layers, calls, _, _ = _harness(monkeypatch, host = 0.95e-3, gpu = 1e-3)
