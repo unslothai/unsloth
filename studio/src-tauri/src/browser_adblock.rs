@@ -78,7 +78,7 @@ const SOURCES: [Source; 6] = [
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const RETRY: Duration = Duration::from_secs(5 * 60);
 // Pages wait this long for the first lists, so a first launch blocks from its first request.
-const FIRST_LIST_WAIT: Duration = Duration::from_secs(10);
+const FIRST_LIST_WAIT: Duration = Duration::from_secs(3);
 // A page the reader is opening connects before it is the tab's address.
 const OPENING_FOR: Duration = Duration::from_secs(30);
 // Exceptions that only stop element hiding leave network blocking on.
