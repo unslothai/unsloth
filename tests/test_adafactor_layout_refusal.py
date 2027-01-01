@@ -3,6 +3,7 @@
 
 """An Adafactor checkpoint of cut weights resumes only on the layout it was saved on."""
 
+import os
 import types
 
 import pytest
@@ -81,3 +82,16 @@ def test_the_saved_layout_and_other_optimizers_pass(monkeypatch, tmp_path):
         RuntimeError, match = "saved on"
     ):  # the optimizer decides, not the name in the arguments
         refuse(_trainer(Adafactor(p), optim = "adamw_torch"), checkpoint)
+
+
+@pytest.mark.parametrize("kind", ["tp", "ep"])
+def test_a_one_gpu_run_over_older_rank_files_counts_as_one_gpu(kind, tmp_path):
+    checkpoint = _checkpoint(tmp_path / "checkpoint-2", SAVED[kind][0])
+    folder = os.path.join(checkpoint, f"unsloth_{kind}")
+    with open(os.path.join(folder, "ranks.json"), "w", encoding = "utf-8") as f:
+        f.write("{}")
+    path = os.path.join(checkpoint, "optimizer.pt")
+    torch.save({"state": {}, "param_groups": [{"params": ["weight"]}]}, path)
+    assert adafactor_sharded._saved_layout(checkpoint)[0] == kind
+    torch.save({"state": {}, "param_groups": [{"params": [0]}]}, path)
+    assert adafactor_sharded._saved_layout(checkpoint)[0] == "whole"

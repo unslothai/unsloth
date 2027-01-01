@@ -20,10 +20,6 @@ from utils.paths.storage_roots import cache_root
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
 PROVIDER_TYPE = "claude_agent"
-SDK_MISSING = (
-    "Install the Claude Agent SDK in the Unsloth environment: "
-    f'uv pip install --python "{sys.executable}" --no-binary claude-agent-sdk "claude-agent-sdk==0.2.178"'
-)
 SIGN_IN = "Set ANTHROPIC_API_KEY or configure Bedrock, Vertex AI or Microsoft Foundry before starting Studio."
 CLI_MISSING = f"Install Claude Code. {SIGN_IN}"
 # verbatim_prompts needs it: older CLIs only warn, then run typed "/" commands.
@@ -121,6 +117,11 @@ def outdated_message(version: Optional[str]) -> Optional[str]:
     if version and tuple(int(part) for part in version.split(".")) < MIN_CLI_VERSION:
         return CLI_OUTDATED.format(version)
     return None
+
+
+def sdk_missing() -> str:
+    from utils.claude_agent_runtime import manual_command
+    return f"Install the Claude Agent SDK in the Unsloth environment: {manual_command()}"
 
 
 def _sdk():
@@ -333,7 +334,7 @@ async def claude_agent_status() -> dict[str, Any]:
     }
     sdk = _sdk()
     if sdk is None:
-        status.update(message = SDK_MISSING, problem = "sdk_missing")
+        status.update(message = sdk_missing(), problem = "sdk_missing")
         return status
     cli = find_cli()
     if cli is None:

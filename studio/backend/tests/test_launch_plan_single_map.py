@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
@@ -20,30 +18,24 @@ GPU_LIBS = ("libggml-cuda.so", "ggml-cuda.dll", "libggml-hip.so", "ggml-hip.dll"
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    from _launch_plan_harness import needs_fork
+    import _launch_plan_harness as H
 
-    needs_fork()
+    H.needs_fork()
     out = tmp_path_factory.mktemp("single_map") / "plan.json"
     try:
         jobs = str(max(2, min(8, len(os.sched_getaffinity(0)))))
     except (AttributeError, OSError):
         jobs = "2"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--only",
             ONLY,
             "--out",
             str(out),
             "-j",
             jobs,
-        ],
-        capture_output = True,
-        text = True,
-        timeout = 1800,
+        ]
     )
-    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     with open(out) as f:
         return json.load(f)["results"]
 

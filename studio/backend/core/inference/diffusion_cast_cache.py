@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from . import diffusion_prequant_cache as _cache
 from .diffusion_load_stop import raise_if_load_stopped
@@ -257,6 +257,7 @@ def candidates(
     logger: Any = None,
     narrow: bool = False,
     budget: bool = True,
+    load_class: Optional[Callable[[str, str], Any]] = None,
 ) -> list:
     """Fp32-shard parts loading as 16-bit (narrow: bf16 shards); local reads, never raises; budget=False: all."""
     if not enabled() or not source:
@@ -281,13 +282,15 @@ def candidates(
             dtype = _component_dtype(torch_dtype, component)
             if not _is_half(dtype):
                 continue
-            cls = _load_class(library, class_name)
+            shards = _shards_of(source, component, _STEMS[library], cache_dir, revision)
+            if not shards:
+                continue
+            cls = (load_class or _load_class)(library, class_name)
             if cls is None or not isinstance(cls, type) or not issubclass(cls, torch.nn.Module):
                 continue
-            shards = _shards_of(source, component, _STEMS[library], cache_dir, revision)
-            nbytes = _cast_bytes(shards) if shards else None
+            nbytes = _cast_bytes(shards)
             if narrow:
-                if nbytes is not None or not shards or dtype != torch.float16:
+                if nbytes is not None or dtype != torch.float16:
                     continue
                 nbytes = _narrow_cast_bytes(
                     shards, "F16", getattr(cls, "_keep_in_fp32_modules", None) or ()

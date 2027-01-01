@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import types
+
 import pytest
 import torch
 from unsloth.kernels import dequant_cache as dc
@@ -22,6 +24,7 @@ def _fresh(monkeypatch):
         "_ROWS_SEEN",
         "_ROWS_NEW",
         "_FOREIGN",
+        "_NEXT_CHECK",
         "_CHECKED",
         "_SHRINK_PEAK",
         "_SHRINK_UNSAFE",
@@ -38,7 +41,7 @@ def _fresh(monkeypatch):
         getattr(dc, name, set()).clear()
     yield
     dc.clear_dequant_cache()
-    for name in ("_TRANSIENT", "_SEEN", "_ROWS_SEEN", "_ROWS_NEW", "_FOREIGN"):
+    for name in ("_TRANSIENT", "_SEEN", "_ROWS_SEEN", "_ROWS_NEW", "_FOREIGN", "_NEXT_CHECK"):
         getattr(dc, name, {}).clear()
 
 
@@ -224,6 +227,56 @@ def test_guard_evicts_under_margin(monkeypatch):
     for _ in range(dc._CHECK_EVERY):
         dc._lookup(*weights[0], _decoder([]), torch.bfloat16)
     assert dc.cached_count() == 0 and dc.STATS["evictions"] == 3 and dc._BUDGET[None] == 0
+
+
+def test_guard_asks_the_driver_less_often_with_room(monkeypatch):
+    _memory(monkeypatch, usable = 10 * GiB)
+    dc._BUDGET[None] = GiB
+    W, absmax = _weight()
+    dc._lookup(W, absmax, _decoder([]), torch.bfloat16)
+    clock, free, asked = [100.0], [10 * GiB], []
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda index = None: asked.append(1) or (free[0], 16 * GiB)
+    )
+    monkeypatch.setattr(dc, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
+
+    def hits(n):
+        asked.clear()
+        for _ in range(n * dc._CHECK_EVERY):
+            dc._lookup(W, absmax, _decoder([]), torch.bfloat16)
+        return len(asked)
+
+    assert hits(20) == 1  # once within 10 ms
+    clock[0] += dc._ROOMY_SECONDS
+    free[0] = 2 * GiB
+    assert hits(20) == 20  # close to the margin of 1 GiB: as often as before
+    free[0] = 0
+    _memory(monkeypatch, usable = 0)
+    hits(1)
+    assert dc.cached_count() == 0
+
+
+def test_guard_relaxes_only_the_roomy_uncapped_gpu(monkeypatch):
+    free, fraction, asked = {0: 10 * GiB, 1: 2 * GiB}, {0: 1.0, 1: 1.0}, []
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        lambda index = None: asked.append(index) or (free[index], 16 * GiB),
+    )
+    monkeypatch.setattr(dc, "_fraction", lambda index: fraction[index])
+    monkeypatch.setattr(dc, "_usable", lambda index: (free[index], 16 * GiB, {}))
+    monkeypatch.setattr(dc, "time", types.SimpleNamespace(perf_counter = lambda: 100.0))
+
+    def checks(index):
+        asked.clear()
+        for _ in range(3 * dc._CHECK_EVERY):
+            dc._guard(index)
+        return asked.count(index)
+
+    assert checks(0) == 1 and checks(1) == 3
+    dc._NEXT_CHECK.clear()
+    fraction[0] = 0.5
+    assert checks(0) == 3
 
 
 def test_oom_while_admitting_disables(monkeypatch):
@@ -437,6 +490,31 @@ def test_freed_cache_is_not_counted_as_activation_memory(monkeypatch):
     fake["peak"] = 9 * GiB
     dc._on_optimizer_step(None, (), {})
     assert dc._TRANSIENT[None] == 6 * GiB and None not in dc._SHRINK_PEAK
+
+
+@pytest.mark.parametrize("fraction", [1.0, 0.5])
+def test_graph_pool_is_not_free_memory_under_a_memory_cap_either(monkeypatch, fraction):
+    monkeypatch.setattr(dc, "_free_bytes", lambda index: (9 * GiB, 16 * GiB))
+    monkeypatch.setattr(dc, "_fraction", lambda index: fraction)
+    stats = {"allocated_bytes.all.current": 2 * GiB, "reserved_bytes.all.current": 8 * GiB}
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda index = None: stats)
+    before = dc._usable(None)[0]
+    monkeypatch.setattr(
+        dc, "_idle_reserved", lambda index, reserved, allocated: reserved - allocated - 5 * GiB
+    )
+    assert dc._usable(None)[0] == before - 5 * GiB
+
+
+def test_oom_retry_does_not_refill_from_the_old_transient(monkeypatch):
+    fake = _fake_allocator(monkeypatch)
+    dc.clear_dequant_cache(oom = True)
+    fake["allocated"] = 3 * GiB
+    dc._on_optimizer_step(None, (), {})
+    assert dc._BUDGET[None] == 3 * GiB and dc.STATS["stale_peak_bound"] == 1
+    assert dc._TRANSIENT[None] == GiB and not dc._DISABLED
+    fake["peak"] = 7 * GiB
+    dc._on_optimizer_step(None, (), {})
+    assert dc._TRANSIENT[None] == 4 * GiB and None not in dc._SHRINK_UNSAFE
 
 
 def test_stale_peak_after_a_size_drop_stays_conservative(monkeypatch):

@@ -52,7 +52,7 @@ import {
   ArrowLeftIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Fragment, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   type ProviderIconShape,
@@ -71,6 +71,7 @@ import { openUsage } from "@/features/usage/usage-dialog-store";
 import { UsageIcon } from "@/lib/hugeicons-derived";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
 import { ConnectionServerModels } from "./connection-server-models";
+import { CustomReasoningLevelsField } from "./custom-reasoning-levels-field";
 import { mayManageServerModels } from "./server-models";
 import {
   type ConnectionCheck,
@@ -95,9 +96,11 @@ import {
   type CodexSubscriptionModels,
   type ProviderAuthStatus,
   type ConnectionApiType,
+  type CustomEngineInfo,
   type ProviderRegistryEntry,
   createProviderConfig,
   deleteProviderConfig,
+  detectCustomEngine,
   fetchCodexSubscriptionModels,
   listProviderModels,
   listProviderRegistry,
@@ -106,8 +109,12 @@ import {
 } from "./api/providers-api";
 
 import {
+  CUSTOM_REASONING_STYLES,
   type CustomReasoningConfig,
+  customReasoningForSave,
+  detectedReasoningConfig,
   normalizeCustomReasoningConfig,
+  styleSendsEffort,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
 import {
@@ -529,6 +536,15 @@ export function ChatProvidersSettings({
   );
   const [isReasoningModel, setIsReasoningModel] = useState(false);
   const [reasoningConfig, setReasoningConfig] = useState<CustomReasoningConfig | null>(null);
+  const [customEngine, setCustomEngine] = useState<CustomEngineInfo | null>(null);
+  const reasoningTouchedRef = useRef(false);
+  const engineRequestRef = useRef(0);
+  const clearReasoningDraft = useCallback(() => {
+    engineRequestRef.current += 1;
+    reasoningTouchedRef.current = false;
+    setCustomEngine(null);
+    setReasoningConfig(null);
+  }, []);
   const [autoReloadModels, setAutoReloadModels] = useState(false);
   const [sharedDraft, setSharedDraft] = useState(false);
   const [requestUsage, setRequestUsage] = useState(false);
@@ -634,7 +650,7 @@ export function ChatProvidersSettings({
     checkedKeyRef.current = "";
     setFormCheck(null);
     setProviderType(value);
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setAvailableModels([]);
     setSelectedModelIds([]);
     setManualModelIds("");
@@ -907,7 +923,7 @@ export function ChatProvidersSettings({
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setRequestUsage(false);
     setHoldMcpTools(false);
     setEditingBackendProviderType(null);
@@ -924,7 +940,7 @@ export function ChatProvidersSettings({
     setManualModelIds("");
     setModelSearchQuery("");
     setBaseUrlDraft("");
-  }, [providerType, editingProviderId, registryByType]);
+  }, [providerType, editingProviderId, registryByType, clearReasoningDraft]);
 
   const totalModels = useMemo(
     () =>
@@ -1025,7 +1041,7 @@ export function ChatProvidersSettings({
     setCompactionModeDraft("summary");
     setExtraHeadersDraft("");
     setApiType("chat_completions");
-    setReasoningConfig(null);
+    clearReasoningDraft();
     setEditingBackendProviderType(null);
     setAvailableModels([]);
     setSelectedModelIds([]);
@@ -1176,6 +1192,33 @@ export function ChatProvidersSettings({
     return value;
   }
 
+  function forgetEngine() {
+    engineRequestRef.current += 1;
+    setCustomEngine(null);
+    if (!editingProviderId && !reasoningTouchedRef.current) setReasoningConfig(null);
+  }
+
+  function editReasoningConfig(config: CustomReasoningConfig) {
+    reasoningTouchedRef.current = true;
+    setReasoningConfig(config);
+  }
+
+  async function detectEngine(baseUrl: string | null, typedKey: string, owned: () => boolean) {
+    const request = ++engineRequestRef.current;
+    const found = await detectCustomEngine({
+      providerId: editingProviderId,
+      apiKey: typedKey,
+      baseUrl,
+      extraHeaders: parseExtraHeadersDraft(extraHeadersDraft),
+    }).catch(() => null);
+    if (!owned() || request !== engineRequestRef.current) return;
+    if (!found) return forgetEngine();
+    setCustomEngine(found);
+    const untouched = !editingProviderId && !reasoningTouchedRef.current;
+    setReasoningConfig((current) => detectedReasoningConfig(current, found, untouched));
+    if (untouched && found.reasoning) setAdvancedOpen(true);
+  }
+
   async function loadModels({
     autoLoad,
     keepSelection = false,
@@ -1251,6 +1294,7 @@ export function ChatProvidersSettings({
       setModelsLoading(true);
       setFormCheck({ state: "checking" });
     }
+    const engineRequest = engineRequestRef.current;
     try {
       // Auto-loads can run before the form drops the previous provider's key and Base URL.
       const baseUrl = silent
@@ -1283,6 +1327,10 @@ export function ChatProvidersSettings({
       });
       if (silent && autoLoadedCatalogRef.current !== autoLoad) return null;
       if (!owned()) return null;
+      const detecting =
+        !silent && showCustomReasoning && engineRequest === engineRequestRef.current
+          ? detectEngine(baseUrl, typedKey, owned)
+          : null;
       learnCatalogModelCapabilities(providerType, models, baseUrl);
       learnModelDisplayNames(providerType, models);
       if (editingProviderId) learnServedWindows({ id: editingProviderId, baseUrl }, models);
@@ -1384,6 +1432,8 @@ export function ChatProvidersSettings({
         onProvidersChange(next);
       }
       if (!silent) setModelSearchQuery("");
+      // A new form waits for detecting unless reasoning was touched, so it is filled in before a save.
+      if (!editingProviderId && !reasoningTouchedRef.current) await detecting;
       return { listed: modelIds, ticked };
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -1590,7 +1640,7 @@ export function ChatProvidersSettings({
           ? { compactionMode: compactionModeDraft }
           : {}),
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
@@ -1789,7 +1839,7 @@ export function ChatProvidersSettings({
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
           : undefined,
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft !== (existing.shared === true)
@@ -1958,6 +2008,7 @@ export function ChatProvidersSettings({
     }
     codexCatalogRequestRef.current += 1;
     setModelsLoading(false);
+    forgetEngine();
     setEditingProviderId(provider.id);
     setIconDraft(undefined);
     setShapeDraft(undefined);
@@ -2642,6 +2693,7 @@ export function ChatProvidersSettings({
                   </Label>
                   <p id="provider-reasoning-support-help" className="text-xs leading-snug text-muted-foreground">
                     Turn on only if this endpoint accepts reasoning controls.
+                    {customEngine?.engine ? ` Detected ${customEngine.engine}.` : null}
                   </p>
                 </div>
                 <label htmlFor="provider-reasoning-support" className="flex cursor-pointer items-center gap-2 text-sm">
@@ -2649,9 +2701,13 @@ export function ChatProvidersSettings({
                     id="provider-reasoning-support"
                     checked={reasoningConfig?.enabled === true}
                     aria-describedby="provider-reasoning-support-help"
-                    onCheckedChange={(checked) => setReasoningConfig({
+                    onCheckedChange={(checked) => editReasoningConfig({
+                      ...reasoningConfig,
                       enabled: checked === true,
-                      style: reasoningConfig?.style ?? "reasoning_effort",
+                      style:
+                        reasoningConfig?.style ??
+                        CUSTOM_REASONING_STYLES.find((style) => style === customEngine?.style) ??
+                        "reasoning_effort",
                     })}
                   />
                   Enable reasoning controls
@@ -2670,7 +2726,8 @@ export function ChatProvidersSettings({
                   <div className="mt-[var(--ui-title-cap-inset)] flex min-w-0 flex-col gap-1.5 @max-[520px]:mt-0">
                     <Select
                       value={reasoningConfig.style}
-                      onValueChange={(style) => setReasoningConfig({
+                      onValueChange={(style) => editReasoningConfig({
+                        ...reasoningConfig,
                         enabled: true,
                         style: style as CustomReasoningConfig["style"],
                       })}
@@ -2696,6 +2753,15 @@ export function ChatProvidersSettings({
                     </p>
                   </div>
                 </div>
+              ) : null}
+              {reasoningConfig?.enabled && styleSendsEffort(reasoningConfig.style) ? (
+                <CustomReasoningLevelsField
+                  levels={reasoningConfig.effort_levels}
+                  onChange={(levels) => {
+                    const { effort_levels: _, ...rest } = reasoningConfig;
+                    editReasoningConfig(levels ? { ...rest, effort_levels: levels } : rest);
+                  }}
+                />
               ) : null}
             </>
           ) : null}
@@ -3070,6 +3136,7 @@ export function ChatProvidersSettings({
                     value={apiType}
                     onValueChange={(value) => {
                       setApiType(value as ConnectionApiType);
+                      forgetEngine();
                       if (value !== "chat_completions") setReasoningConfig(null);
                     }}
                   >
@@ -3109,7 +3176,10 @@ export function ChatProvidersSettings({
                     id="provider-base-url"
                     type="text"
                     value={baseUrlDraft}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
+                    onChange={(event) => {
+                      setBaseUrlDraft(event.target.value);
+                      forgetEngine();
+                    }}
                     placeholder={customProviderBaseUrlPlaceholder(providerType)}
                     className="mt-[var(--ui-title-cap-inset)] h-9 text-sm @max-[520px]:mt-0"
                   />

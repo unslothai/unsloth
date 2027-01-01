@@ -117,6 +117,15 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
     return state
 
 
+def keeps_loaded(modality: str, engine: Any, same: Callable[[Any, Any], bool]) -> bool:
+    with _lock:
+        record = _current.get(modality)
+        state = getattr(engine, "_state", None)
+        if record is None or record.key is None or state is None or not _describes(record, engine):
+            return False
+        return same(record.key, state)
+
+
 def rejoin(
     modality: str, engine: Any, load_token: Optional[str], same: Callable[[Any, Any], bool]
 ) -> bool:

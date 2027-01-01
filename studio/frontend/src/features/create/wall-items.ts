@@ -96,6 +96,7 @@ export function pastPromptItems(
         wallMedia(item.id) === kind &&
         item.source === "generated" &&
         !item.archived &&
+        !item.media?.joined &&
         Boolean(item.media?.prompt?.trim()),
     )
     .sort((a, b) => b.createdAt - a.createdAt)

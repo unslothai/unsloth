@@ -2121,6 +2121,7 @@ def _preference_trainer_harness(
     *,
     trl_fields = None,
     experimental_orpo = False,
+    dropped_rows = 0,
 ):
     """Runs UnslothTrainer._train_preference with TRL and Unsloth replaced by recorders."""
     from utils.datasets.chat_templates import allow_null_thinking
@@ -2154,6 +2155,7 @@ def _preference_trainer_harness(
     class FakeTrainer:
         def __init__(self, **kwargs):
             recorded["trainer"] = kwargs
+            self.train_dataset = kwargs["train_dataset"][dropped_rows:]
             recorded["rendered"] = kwargs["processing_class"].apply_chat_template(
                 [{"role": "assistant", "tool_calls": [_call("f", '{"x": 1}')], "name": None}]
             )
@@ -2267,6 +2269,22 @@ def _preference_trainer_harness(
         features = {"chosen": [{"tool_calls": []}]}
 
     return host_cls(), Rows([{"chosen": [], "rejected": []}] * 10), recorded, finalized
+
+
+@pytest.mark.parametrize("dropped_rows, total_steps", [(0, 3), (2, 2)])
+def test_total_steps_count_the_rows_the_trainer_kept(
+    monkeypatch, tmp_path, dropped_rows, total_steps
+):
+    host, dataset, _, _ = _preference_trainer_harness(monkeypatch, dropped_rows = dropped_rows)
+    host._train_preference(
+        dataset,
+        preference = {"method": "dpo"},
+        output_dir = str(tmp_path),
+        batch_size = 2,
+        gradient_accumulation_steps = 2,
+        num_epochs = 1,
+    )
+    assert {p["total_steps"] for p in host.progress if p.get("total_steps")} == {total_steps}
 
 
 def test_train_preference_builds_dpo_with_an_adapter_disabled_reference(monkeypatch, tmp_path):

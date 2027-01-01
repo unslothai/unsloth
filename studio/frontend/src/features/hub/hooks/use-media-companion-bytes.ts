@@ -2,6 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  engineModelKey,
+  engineRequestField,
+  readEngineChoices,
+} from "../../images/lib/engine-choice";
 import type { GgufVariantDetail } from "../inventory";
 import { ggufVariantDownloadSizeBytes } from "../lib/gguf-variant-sort";
 import { inFlightMediaDownloadPlan } from "../lib/media-download-plan";
@@ -63,6 +68,10 @@ export async function resolveCompanionBytes(
     gguf_filename: filename,
     model_kind: "gguf" as const,
     hf_token: hfApiToken(hfToken),
+    engine:
+      page === "images"
+        ? engineRequestField(readEngineChoices()[engineModelKey(repoId, filename)])
+        : undefined,
   };
   const plan = await inFlightMediaDownloadPlan(page, request, inventoryVersion);
   // Throws so the per-card cache drops it and a later rerun retries.

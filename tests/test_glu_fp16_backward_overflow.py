@@ -140,6 +140,11 @@ def test_fp16_traced_swiglu_de_is_finite():
 @pytest.mark.parametrize("kind", list(KERNELS))
 @pytest.mark.parametrize("shape", [(3, 1000), (8, 11008)])
 def test_bf16_is_unchanged(kind, shape):
+    arch = str(getattr(torch.cuda.get_device_properties(0), "gcnArchName", ""))
+    if arch.startswith(("gfx11", "gfx12")):
+        pytest.skip(
+            "the previous kernel's bf16 products may be cut off there: test_glu_bf16_products_radeon.py"
+        )
     gen = torch.Generator(device = "cuda").manual_seed(1)
     for scale in (1.0, 64.0):
         DW = (torch.randn(shape, device = "cuda", generator = gen) * scale).bfloat16()

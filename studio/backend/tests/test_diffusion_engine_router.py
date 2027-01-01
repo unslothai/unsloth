@@ -628,6 +628,34 @@ def test_engine_choice_status(status, eligible, lora):
     }
 
 
+@pytest.mark.parametrize(
+    "engine, cpu_only, named",
+    [
+        ("sd_cpp", False, ["inpaint", "outpaint"]),
+        ("sd_cpp", True, None),
+        ("diffusers", False, None),
+    ],
+)
+def test_a_tool_the_loaded_engine_lacks_names_the_other_engine(
+    monkeypatch, engine, cpu_only, named
+):
+    from core.inference import torch_free
+
+    monkeypatch.setattr(r, "host_runs_gguf_native_only", lambda: cpu_only)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    have = ["txt2img", "reference", "edit", "img2img", "upscale"]
+    out = r.engine_choice_status(
+        {
+            "loaded": True,
+            "model_kind": "gguf",
+            "family": "flux.3-klein",
+            "engine": engine,
+            "workflows": have,
+        }
+    )
+    assert out.get("workflows_on_other_engine") == named
+
+
 def test_the_engine_pick_is_reported_as_resolved_provenance(monkeypatch):
     _set_device(monkeypatch, "cuda")
     _set_binary(monkeypatch, "/usr/bin/sd-cli")

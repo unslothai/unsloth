@@ -323,3 +323,27 @@ test("the free memory is read again after a load, a switch and a picture without
   assert.match(panel, /usePromptUpsamplerStatus\(true, family, `\$\{modelKey\}\|\$\{enabled\}\|\$\{unenhancedRuns\}`\)/);
   assert.match(panel, /\[active, tick, family, readKey\]/);
 });
+
+test("viewer pins need the complete instruction even with prompt enhancement off", () => {
+  const image = { prompt: "blue, red", enhanced_prompt: "At pin 1: blue\nAt pin 2: red", prompt_enhancement: "off" };
+  const viewer = { ...image, sources: { viewer_marked: true } };
+  assert.deepEqual(enhanceRestoreFor(viewer), { prompt: image.enhanced_prompt, enhance: false });
+  assert.deepEqual(enhanceRestoreFor(image), { prompt: image.prompt, enhance: false });
+});
+
+test("a picture can make Generate skip enhancement even when Create fits", () => {
+  const memory = {
+    fits: true,
+    needs_free_bytes: 5_011_442_600,
+    edit_needs_free_bytes: 5_929_608_584,
+    free_bytes: 5_368_709_120,
+  };
+  const fresh = parsePromptUpsamplerStatus({ supported: true, memory });
+  assert.equal(upsamplerNeedsDownload(fresh), true);
+  assert.equal(upsamplerMemoryNote(fresh), null);
+  const note = upsamplerMemoryNote(fresh, true);
+  assert.match(note ?? "", /needs about 5[.]9 GB of free GPU memory and 5[.]4 GB is free/);
+  assert.equal(enhancementNotice("unavailable", { ...fresh, downloaded: true }, true)?.description, note);
+  const old = parsePromptUpsamplerStatus({ memory: { ...memory, edit_needs_free_bytes: undefined } });
+  assert.equal(upsamplerMemoryNote(old, true), null);
+});

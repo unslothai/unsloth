@@ -21,22 +21,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { Ref } from "react";
 import type { HubFailure } from "@/features/hub/lib/network";
 import { useLayoutEffect, useMemo, useState } from "react";
-import {
-  inventoryRowMatches,
-  scoreInventoryRow,
-} from "../lib/inventory-search";
+import { inventoryRowMatches } from "../lib/inventory-search";
 import type {
   CachedInventoryRow,
   DiscoverRow,
   LocalInventoryRow,
 } from "../types";
-import {
-  compareInventoryItemsByRecent,
-  type InventoryItem,
-  inventoryItemFormatRank,
-  inventoryItemSize,
-  inventoryItemTitle,
-} from "./inventory-sort";
+import { type InventoryItem, orderInventoryItems } from "./inventory-sort";
 import { inventoryPinId } from "./inventory-pin";
 import {
   DiscoverFetchMoreFooter,
@@ -305,59 +296,19 @@ export function DownloadedList({
 }) {
   const pinnedIds = usePinnedModelsStore((s) => s.pinned);
   const inventoryItems = useMemo<InventoryItem[]>(() => {
-    const merged: InventoryItem[] = [
-      ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
-      ...localRows.map((row) => ({ variant: "local" as const, row })),
-    ];
     // Pinned rows order by pin recency, not the active sort.
     const rank = makeRepoPinRank(isDataset ? [] : pinnedIds);
     const pinRank = (item: InventoryItem) => {
       const pinId = inventoryPinId(item.row);
       return pinId ? rank(pinId) : Number.MAX_SAFE_INTEGER;
     };
-    if (inventoryTokens.length > 0) {
-      return merged
-        .map((item, index) => ({
-          item,
-          index,
-          score: scoreInventoryRow(item.row, inventoryTokens),
-        }))
-        .sort(
-          (a, b) =>
-            pinRank(a.item) - pinRank(b.item) ||
-            b.score - a.score ||
-            a.index - b.index,
-        )
-        .map((entry) => entry.item);
-    }
-    if (sort === "recent") {
-      return merged
-        .map((item, index) => ({ item, index }))
-        .sort(
-          (a, b) =>
-            pinRank(a.item) - pinRank(b.item) ||
-            compareInventoryItemsByRecent(a.item, b.item) ||
-            a.index - b.index,
-        )
-        .map((entry) => entry.item);
-    }
-    return merged
-      .map((item, index) => ({ item, index }))
-      .sort(
-        (a, b) =>
-          pinRank(a.item) - pinRank(b.item) ||
-          (sort === "size"
-            ? inventoryItemSize(b.item) - inventoryItemSize(a.item)
-            : sort === "format"
-              ? inventoryItemFormatRank(a.item) -
-                inventoryItemFormatRank(b.item)
-              : 0) ||
-          inventoryItemTitle(a.item).localeCompare(
-            inventoryItemTitle(b.item),
-          ) ||
-          a.index - b.index,
-      )
-      .map((entry) => entry.item);
+    return orderInventoryItems({
+      cachedRows,
+      localRows,
+      pinRank,
+      tokens: inventoryTokens,
+      sort,
+    });
   }, [cachedRows, localRows, inventoryTokens, sort, pinnedIds, isDataset]);
   const hasInventoryRows = cachedRows.length > 0 || localRows.length > 0;
   const pinnedCount = useMemo(

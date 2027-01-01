@@ -15,6 +15,7 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { useJoinClips } from "@/features/video/join-clips";
 import { NowPlayingMount } from "@/features/library/now-playing-mount";
 import { useEditDownload } from "@/features/images/edit-bar/edit-download";
 import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
@@ -23,7 +24,7 @@ import { SidebarEdgeTrigger } from "@/components/sidebar-edge-trigger";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { openFullInstall } from "@/lib/full-install-prompt";
-import { noteHardwarePageOpened, routeNeedsHardware } from "@/config/hardware-verdict";
+import { noteHardwarePageOpened, routeLoadsTorch, routeNeedsHardware } from "@/config/hardware-verdict";
 import { ApiMonitorOverlay } from "@/features/api-monitor/api-monitor-overlay";
 import { DownloadApprovalDialog } from "@/features/browser/download-approval";
 import {
@@ -284,6 +285,19 @@ function EditDownloadMount() {
   ) : null;
 }
 
+const JoinClipsDialog = lazy(() => import("@/features/video/join-clips-dialog"));
+
+function JoinClipsMount() {
+  const asked = useJoinClips((state) => state.asked);
+  return asked ? (
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <JoinClipsDialog key={asked.clipIds.join()} asked={asked} />
+      </Suspense>
+    </LazyImportBoundary>
+  ) : null;
+}
+
 const ImagesPage = lazy(() =>
   loadImagesPage().then((m) => ({ default: m.ImagesPage })),
 );
@@ -454,6 +468,7 @@ export const Route = createRootRoute({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
       confirmTorch: true,
+      loadTorch: routeLoadsTorch(location.pathname),
     });
     // Cold checks take seconds, so these pages open at once and wait for the check themselves.
     const opensCold =
@@ -967,6 +982,7 @@ function RootLayout() {
         </LazyImportBoundary>
       )}
       {!isAuthFlowRoute && <EditDownloadMount />}
+      {!isAuthFlowRoute && <JoinClipsMount />}
     </>
   );
 

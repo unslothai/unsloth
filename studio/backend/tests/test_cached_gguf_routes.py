@@ -2377,6 +2377,7 @@ def test_legacy_delete_delegates_to_shared_service(monkeypatch):
         variant,
         hf_token,
         cache_path = None,
+        **_orphan_and_group,
     ):
         calls.append((repo_id, variant, hf_token, cache_path))
         return {"status": "deleted", "repo_id": repo_id}

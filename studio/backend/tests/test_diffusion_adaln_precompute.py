@@ -1396,3 +1396,45 @@ def test_bnb_whole_model_offload_matches_stock(family, kind):
     model, out = render(True)
     assert all(torch.equal(a, b) for a, b in zip(ref, out))
     assert ap.installed(model) is (kind == "nf4")
+
+
+def test_layers_that_stay_in_the_file_are_not_copied_to_ram(monkeypatch):
+    from core.inference.diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    def no_pin(_modules):
+        raise AssertionError("page-locks the layers in RAM")
+
+    model = _qwen()
+    calls = _qwen_calls(torch.float32, steps = 3)
+    want = _run(model, calls)
+    was = {name: p.data_ptr() for name, p in model.named_parameters()}
+    setattr(model, MODULATION_IN_FILE_ATTR, True)
+    monkeypatch.setattr(ap, "_host_pinner", no_pin)
+    assert ap.install(model, _pipe(3), offloaded = True)
+    stands = model.__dict__[ap.STATE_ATTR].stand_ins
+    assert stands and all(
+        s._unsloth_orig.weight.data_ptr() == was[f"{s.site_name}.weight"] for s in stands
+    )
+    got = _run(model, calls)
+    assert all(torch.equal(a, b) for a, b in zip(want, got))
+
+
+@pytest.mark.parametrize("in_file", [True, False])
+def test_a_restore_page_locks_only_layers_that_are_in_ram(monkeypatch, in_file):
+    from core.inference.diffusion_transformer_quant import MODULATION_IN_FILE_ATTR
+
+    model = _qwen()
+    setattr(model, MODULATION_IN_FILE_ATTR, in_file)
+    asked = []
+    copy = ap._group_host_copy
+
+    def seen(go, t, low):
+        asked.append(low)
+        return copy(go, t, True)
+
+    monkeypatch.setattr(ap, "_group_host_copy", seen)
+    assert ap.install(model, _pipe(2), offloaded = True)
+    for group in _group_offloaded(model)[0]:
+        group.low_cpu_mem_usage = False  # streams from page-locked copies
+    assert ap.uninstall(model)
+    assert asked and set(asked) == {in_file}

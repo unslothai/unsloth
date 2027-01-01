@@ -99,7 +99,7 @@ for (const page of PAGES) {
     const attention = src.indexOf('controlKey="attention_backend"');
     const int8 = src.indexOf('<ResolvedBadge status={status} controlKey="int8_attention" />');
     assert.ok(attention > 0 && int8 > attention, "badge-carrying INT8 attention select follows the Attention select");
-    assert.match(src, /label=\{INT8_ATTENTION_LABEL\}[\s\S]{0,400}options=\{INT8_ATTENTION_OPTIONS\}/);
+    assert.match(src, /label=\{INT8_ATTENTION_LABEL\}[\s\S]{0,400}options=\{withPrecisionDenials\(INT8_ATTENTION_OPTIONS, unusedSettings\?\.int8_attention\)\}/);
     assert.match(src, /useState<Int8AttentionChoice>\("auto"\)/);
     assert.match(src, /int8_attention: (controls\.)?int8Attention,/);
     assert.match(src, /int8_attention: advanced\.int8_attention,/);

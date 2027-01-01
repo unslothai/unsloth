@@ -311,9 +311,9 @@ def _build_sh(
         str(bindir / "git"),
         'if [ "$1" = "ls-remote" ]; then\n'
         '  case "$2" in\n'
-        f'    *unsloth-zoo*) echo -e "{_SHA_Z}\\tHEAD" ;;\n'
+        f'    *unsloth-zoo*) echo -e "{_SHA_Z}\\t$3" ;;\n'
         '    *notebooks*) echo "ls-remote notebooks should not run for --rocm" >&2; exit 3 ;;\n'
-        f'    *) echo -e "{_SHA_U}\\tHEAD" ;;\n'
+        f'    *) echo -e "{_SHA_U}\\t$3" ;;\n'
         "  esac\n  exit 0\nfi\nexit 0\n",
     )
     _stub(str(bindir / "curl"), 'echo "curl should not run for --rocm" >&2; exit 1\n')

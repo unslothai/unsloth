@@ -58,6 +58,14 @@ def integer(value: Any) -> Optional[int]:
     return value
 
 
+def size_names(presets: Any) -> list[str]:
+    return [
+        f"{preset[0]}x{preset[1]}"
+        for preset in (presets if isinstance(presets, list) else [])
+        if isinstance(preset, list) and len(preset) == 2 and all(integer(side) for side in preset)
+    ]
+
+
 def opt_text(value: Any) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 

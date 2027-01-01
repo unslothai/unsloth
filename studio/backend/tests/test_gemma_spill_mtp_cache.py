@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -56,10 +55,8 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("gemma_mtp_cache")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -67,12 +64,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())
@@ -112,3 +105,30 @@ def test_windows_cuda_takes_the_same_trade(plans):
     assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert _spec(argv) in (None, "none")
     assert plans["win"]["spec_mtp_dropped_for_cache"] is True
+
+
+def test_a_larger_micro_batch_does_not_cost_the_cache_the_drafter_was_given_up_for(tmp_path):
+    H.needs_fork()
+    card = {"cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"), "total_mib": 10_240}
+    profiles = {
+        "two": {**card, "free_mib": 9_200, "n_parallel": 2},
+        "two_roomy": {**card, "free_mib": 9_500, "n_parallel": 2},
+        "one": {**card, "free_mib": 9_200},
+        "two_8gb": {
+            "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+            "total_mib": 8_192,
+            "free_mib": 7_000,
+            "n_parallel": 2,
+        },
+    }
+    cells = {k: f"cuda-linux|gemma4_26b_a4b_q4kxl|v10|g4|r64|{k}" for k in profiles}
+    cells["two_8gb"] = "cuda-linux|gemma4_26b_a4b_iq3xxs|v08|g4|r64|two_8gb"
+    (rows,) = H.plan_variants(
+        tmp_path, [([*cells.values()], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles
+    )
+    for name, cell in cells.items():
+        argv = rows[cell][2]
+        assert _spec(argv) in (None, "none"), name
+        assert H.flag(argv, "--moe-cache-mib") == "auto", name
+    # One chat keeps the cache with a smaller share, so there the micro-batch still grows.
+    assert H.flag(rows[cells["one"]][2], "--ubatch-size") == "1536"

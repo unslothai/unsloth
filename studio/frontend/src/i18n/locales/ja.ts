@@ -87,6 +87,11 @@ export const ja = {
     lensShrink: "縮小",
   },
 
+  savedFile: {
+    copy: "{folder} にコピーを保存しました",
+    named: "{name} を {folder} に保存しました",
+    many: "{count} 個のファイルを {folder} に保存しました",
+  },
   linkMenu: {
     openInBrowser: "Unsloth ブラウザで開く",
     openExternal: "外部ブラウザで開く",
@@ -229,6 +234,7 @@ export const ja = {
     noResult: "モデルが画像を返しませんでした。もう一度お試しください。",
     loadFailed: "{model} を読み込めませんでした。画像ページで一度開いてから、もう一度お試しください。",
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
+    pickGone: "{model} は現在利用できません。この編集には別のモデルを選んでください。",
     notExtended: "画像を拡張できませんでした",
     notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
     notExtendedPaid: "モデルが新しい端を空のまま残しました。この注文の料金はプロバイダーから請求されます。画像は数分後に「{mark}」の印付きでギャラリーに表示されます。",
@@ -478,9 +484,15 @@ export const ja = {
     switchToNewTabsSetting: "新しいタブにすぐ切り替える",
     switchToNewTabsSettingDescription: "⌘ または Ctrl でリンクを新しいタブで開いたとき、バックグラウンドではなくそのタブを表示します。",
     switchToNewTabsNative: "デスクトップアプリでは、ページは新しいタブを常に前面で開きます。",
-    blockAdsSetting: "広告をブロック",
+    blockAdsSetting: "広告とトラッカーをブロック",
     blockAdsSettingDescription:
-      "既知の広告、ポップアップ、リダイレクトのサーバーを読み込みません (EasyList)。サイトが動作しない場合はオフにしてください。",
+      "内蔵ブラウザーのページは、既知の広告、トラッカー、ポップアップのサーバーを読み込みません。サイトが動作しない場合はオフにしてください。",
+    blockHarmfulSetting: "有害なサイトをブロック",
+    blockHarmfulSettingDescription:
+      "内蔵ブラウザーのページは、マルウェアや偽のログインページで知られるサーバーに接続できません。",
+    blockHarmfulOffTitle: "有害なサイトのブロックをオフにしますか？",
+    blockHarmfulOffDescription:
+      "内蔵ブラウザーのページが、マルウェアや偽のログインページで知られるサーバーから読み込まれる可能性があります。",
     defaultZoomSetting: "既定のズーム",
     defaultZoomSettingDescription: "ページを開いたときの表示サイズです。ページのズームをリセットするとこの値に戻ります。",
     newTabPageTitle: "新しいタブページ",
@@ -1143,6 +1155,17 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
+    pictureTitle: "現在、画像の処理が遅くなっています",
+    pictureDescription:
+      "別のプログラムがグラフィックカードのメモリを使用しているため、画像をカードで読み取るには {mib} MiB 足りません。そのプログラムを閉じると、次の画像から元の速さに戻ります。",
+    pictureOwnDescription:
+      "Unsloth の別のモデルがグラフィックカードのメモリを使用しているため、画像をカードで読み取るには {mib} MiB 足りません。そのモデルをアンロードすると、次の画像から元の速さに戻ります。",
+    pictureNoRoomDescription:
+      "このモデルの画像を読み取る部分が、モデル本体と一緒にはグラフィックカードに収まりません（{mib} MiB 不足）。代わりにプロセッサが画像を読み取ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1304,6 +1327,7 @@ export const ja = {
     cancel: "キャンセル",
     close: "閉じる",
     delete: "削除",
+    remove: "削除",
     discard: "破棄",
     done: "完了",
     error: "エラー",
@@ -2534,6 +2558,7 @@ export const ja = {
     },
     sandbox: {
       title: "セキュリティ",
+      turnOff: "オフにする",
       description: "このコンピューターで Python とターミナルのツール呼び出しを OS サンドボックス内で実行するかどうか。",
       docs: "ドキュメント",
       docsLabel: "サンドボックスのドキュメントを開く",
@@ -2622,6 +2647,23 @@ export const ja = {
       trustedFoldersAdd: "フォルダーを追加",
       trustedFoldersChooseTitle: "信頼済みフォルダーを選択",
       trustedFoldersInvalidPathError: "パスに改行や先頭・末尾の空白を含むフォルダーは追加できません。",
+      modelChecks: {
+        title: "モデルのチェック",
+        gguf: {
+          label: "GGUF のチャットテンプレートをチェック",
+          description: "GGUF を読み込む前に、チャットテンプレートに隠されたコマンドと、重みの後ろに隠されたファイルを探します。",
+          offTitle: "GGUF のチェックをオフにしますか？",
+          offDescription: "検出対象の GGUF ファイルも警告なしで読み込まれるようになります。有害なチャットテンプレートは、モデルにツール経由でコマンドを実行させることがあります。",
+        },
+        remoteCode: {
+          label: "モデルのカスタムコードをチェック",
+          description: "一部の safetensors モデルが必要とする Python コード（trust_remote_code）を、実行前にスキャンします。",
+          offTitle: "カスタムコードのチェックをオフにしますか？",
+          offDescription: "有害なコードが検出もブロックもされなくなり、そのコードはこのコンピューターであなたと同じことをすべて実行できます。モデルのコードを実行する前に、Unsloth は引き続き確認します。",
+        },
+        loadError: "モデルのチェックを読み込めませんでした。",
+        saveError: "モデルのチェックを保存できませんでした。",
+      },
       network: {
         title: "ネットワーク",
         modeLabel: "モデルが接続できる範囲",
@@ -2689,9 +2731,7 @@ export const ja = {
       downloadAllLogs: "すべてのログをダウンロード (.zip)",
       downloadingAllLogs: "ログをまとめています...",
       exportMaskedNote: "書き出したファイルでは認証情報をマスクします。非常に大きなログは直近の行だけを残し、一部のログはまったく含まれないことがあります。アーカイブ内の EXPORT_WARNINGS.txt を確認してください。",
-      downloadedTo: "{path} に保存しました",
       downloadedToBrowser: "ダウンロードを開始しました。",
-      showInFolder: "フォルダーで表示",
       openLogsFolder: "ログフォルダーを開く",
       openLogsFolderFailed: "ログフォルダーを開けませんでした。",
       exportFailed: "ログをダウンロードできませんでした。",
@@ -3043,7 +3083,7 @@ export const ja = {
           "API リクエストで指定されたダウンロード済みのモデルを、応答前に読み込みます。デフォルトではオフです。",
         idleUnload: "アイドル時の自動アンロード",
         idleUnloadDescription:
-          "指定した秒数だけアイドル状態が続くと、モデルをアンロードして VRAM を解放します。0 にすると読み込んだままになります。最小値は 60 秒です。",
+          "指定した秒数だけアイドル状態が続くと、モデルをアンロードして VRAM を解放します。次のメッセージで再び読み込まれます。0 にすると読み込んだままになります。最小値は 60 秒です。",
         idleSecondsAriaLabel: "アイドル時の自動アンロードまでの秒数",
         mediaEnable: "リクエストごとに画像・動画モデルを切り替え",
         mediaEnableDescription:
@@ -3055,8 +3095,6 @@ export const ja = {
           "画像と動画のアイドル時の自動アンロードまでの秒数",
         mediaIdlePaused:
           "「モデルを GPU メモリに保持」がオンの間は一時停止します。",
-        idleNeedsEnable: "アンロードされたモデルが次回使用時に再読み込みされるように、「リクエストごとにモデルを切り替え」をオンにしてください。",
-        idleActiveViaEnv: "アイドル時の自動アンロードは UNSLOTH_MODEL_IDLE_TTL 環境変数によって有効になっています。",
         loadError: "モデル自動切り替え設定の読み込みに失敗しました。",
         saveError: "モデル自動切り替え設定の保存に失敗しました。",
         idleError: "モデルを読み込んだままにするには 0 を、それ以外は 60 秒以上を入力してください。",
@@ -3360,17 +3398,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
+        enableFast: "高速生成を有効にする",
         confirmTitle: "PyTorch のインストールが必要です",
-        confirmDescription:
-          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
+        confirmDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
           "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
         modelTitle: "このモデルには PyTorch が必要です",
-        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
-        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        modelDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。このモデルに GGUF 版はありません。",
         useGguf: "GGUF を使う",
-        installPyTorch: "PyTorch をインストール",
+        install: "インストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -3894,6 +3932,8 @@ export const ja = {
         title: "GPU デバイス",
         memory: "GPUメモリ",
         sharedWithSystemRam: "システムRAMと共有",
+        noGgufKernels:
+          "GGUFモデルはこのカードを使用しません。インストール済みのllama.cppエンジンにこのカード用のコードがありません。",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",
@@ -3996,7 +4036,7 @@ export const ja = {
         title: "モデルの読み込み",
         keepResident: "モデルを GPU メモリに保持",
         keepResidentDescription: "プロンプト間も VRAM に常駐します。",
-        keepResidentHint: "モデルがロードされている間、重みをシステム RAM に戻しません。アイドル時の自動アンロードを無効にし、重みが実際にホスト RAM 上にある場合（ユニファイドメモリ、または GPU への部分オフロード）は --mlock も渡すため、OS が重みをページアウトして次のプロンプトで再アップロードすることがなくなります。",
+        keepResidentHint: "モデルがロードされている間、重みをシステム RAM に戻しません。アイドル時の自動アンロードを無効にし、重みが実際にホスト RAM 上にある場合（ユニファイドメモリ、または GPU への部分オフロード）は --mlock も渡すため、OS が重みをページアウトして次のプロンプトで再アップロードすることがなくなります。ただし、PC がスリープすると、Windows がモデルを RAM に移すことがあります。",
         noRamReserve: "モデル用にシステム RAM を確保しない",
         noRamReserveDescription: "モデルの重みが占有する RAM を減らします。",
         noRamReserveHint: "モデルが GPU に完全にオフロードされている場合、対応する Windows ビルドではメモリマップ読み込みを行わず、ファイルのページが常駐しないようにします。それ以外ではメモリマップ読み込みを維持します。必要な CPU バッファは RAM を使用することがあります。--no-mmap と --mlock を除去します。",
@@ -5666,6 +5706,17 @@ export const ja = {
       endPlaceholder: "終了行",
       clear: "クリア",
       dropFileOrClick: "ここにファイルをドロップするか、クリックしてアップロード",
+      addLocalLabel: "ローカルのファイルまたはフォルダーを使う",
+      dropOrChoose: "ファイルまたはフォルダーをドロップするか選択",
+      inPlaceDetails:
+        "元の場所のまま、コピーせず、サイズに関係なく使います。PDF、DOCX、TXT はそのまま学習できるデータセットではないため、先に Learning Recipes で変換してください。",
+      chooseFolder: "フォルダーを選択",
+      chooseTitle: "データセットを選択",
+      chooseConfirm: "選択",
+      chooseEvalFile: "評価用ファイルを選択",
+      chooseLargeFile: "コピーせずに使うには、ここで {file} を選択してください。",
+      datasetAdded: "データセットを追加しました",
+      usedInPlace: "{file} は元の場所のまま使われます。コピーは作成されていません。",
       uploadDetails: "アップロードの詳細",
       uploadDetailsTooltip: "1ファイルあたり最大 {limit}。PDF、DOCX、TXT はそのままではトレーニング用データセットとして使用できないため、先にレシピで変換してください。",
       viewDataset: "データセットを表示",
@@ -5857,6 +5908,7 @@ export const ja = {
       dropoutTooltip: "過学習を抑えるための LoRA レイヤーのドロップアウト確率。",
       visionLayers: "ビジョンレイヤー",
       languageLayers: "言語レイヤー",
+      audioLayers: "音声レイヤー",
       attentionModules: "Attention モジュール",
       mlpModules: "MLP モジュール",
       targetModules: "ターゲットモジュール",
@@ -6036,6 +6088,10 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        audioLoraTargetRequired:
+          "学習する対象がありません。言語レイヤーまたは音声レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
+        imageLoraTargetRequired:
+          "学習する対象がありません。ビジョンレイヤーまたは言語レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:
@@ -6693,6 +6749,7 @@ export const ja = {
       descriptionPlaceholder: "{{char}} は引退した灯台守で...",
       greetings: "挨拶",
       greetingsHint: "新しいチャットの始まり方。",
+      greetingsOpenWith: "新しいチャットは「{greeting}」で始まります。その下の矢印でほかの挨拶に切り替えられます。",
       mainGreeting: "メイン",
       alternateGreeting: "別案 {number}",
       addGreeting: "挨拶を追加",
@@ -7295,6 +7352,7 @@ export const ja = {
     selectItem: "{name} を選択",
     selection: {
       startChat: "チャットを開始",
+      joinClips: "クリップを結合",
       move: "移動",
       selectAll: "すべて選択",
       countOfTotal: "{total} 件中 {count} 件選択中",
@@ -7306,6 +7364,7 @@ export const ja = {
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
       makeVideo: "動画を作成",
+      joinBefore: "前のクリップと結合",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",
@@ -7511,6 +7570,7 @@ export const ja = {
       chatFilesWaiting: "{count} 個は、読み取れるモデルが読み込まれると添付されます。",
       openFilesFailed: "ファイルを開けませんでした",
       editImageFailed: "編集のために画像を開けませんでした",
+      notChatModel: "{name} はチャットモデルではありません",
       speechModel: "{name} は音声モデルです",
       speechModelDescription: "音声ページのモデルメニューから選択してください。",
       noMediaLink: "サーバーからこのファイルを再生するためのリンクが返されませんでした。",
@@ -7804,6 +7864,7 @@ export const ja = {
     filesIntro: "続行した場合にお使いのコンピューターで実行される可能性がある Python ファイル:",
     nothingFlagged:
       "自動スキャナーは懸念のあるファイルを検出しませんでしたが、念のためご自身でも確認してください。",
+    notChecked: "設定 > セキュリティでカスタムコードのチェックがオフのため、このコードはチェックされていません。",
     unscannedTitle: "モデルファイルをスキャンできませんでした",
     unscannedBody: "{model} には読み込み時にコードを実行できる pickle 重みが含まれており、マルウェアスキャンの結果もないため読み込めません。{note}",
     unscannedIntro: "スキャンできなかったファイル:",
@@ -8470,7 +8531,7 @@ export const ja = {
       mtpPartialOffload:
         "MTP をオンにすると、このモデルの一部を CPU で実行する必要があり、MTP の追加状態のコストがドラフトによる高速化を上回ります。そのため、今回の読み込みでは「自動」が MTP をオフにしました。元に戻すには GPU にすべてのレイヤーが収まる空きを確保するか、設定で MTP を選択して強制してください。",
       drafterNoVram:
-        "このモデルは VRAM に収まりますが、{drafter} ドラフターは収まりません。そのため、今回の読み込みでは「自動」がコンテキストウィンドウを維持し、{drafter} をオフにしました。強制的に使うには設定で {drafter} を選択してください。その場合、コンテキストは小さくなります。",
+        "VRAM には、このモデルとコンテキストに加えて {drafter} ドラフターを置く空きがありません。そのため、今回の読み込みでは「自動」がコンテキストウィンドウを維持し、{drafter} をオフにしました。強制的に使うには設定で {drafter} を選択してください。その場合、コンテキストは小さくなります。",
       drafterMoeSpill:
         "このモデルのエキスパートの一部はすでにシステム RAM から実行されており、{drafter} ドラフターが VRAM を使うとさらに多くがそちらへ移り、使わない場合よりデコードが遅くなります。今回の読み込みでは「自動」が {drafter} をオフにしました。強制的に使うには、設定で {drafter} を選択してください。",
       runtimeError:
@@ -9548,6 +9609,10 @@ export const ja = {
       localCounting: "このモデルのファイルを確認しています…",
       localFiles: "削除されるファイル: {count} ({size})",
       localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
+      foreign: "このフォルダーには Unsloth が作成したものではないファイルも含まれています: {names}。これらも削除されます。",
+      foreignMore: "{names}、ほか {count} 件",
+      foreignFolder: "{name} (フォルダー、{count} ファイル)",
+      foreignFolderOne: "{name} (フォルダー、1 ファイル)",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
@@ -9556,8 +9621,11 @@ export const ja = {
       deleteAll: "{count} 件すべて削除",
       folder: "フォルダー: {path}",
       reclaimed: "{size} のディスク容量を解放します。",
+      ownParts: "{assets} にあるこのモデルのファイル ({size}) も含まれます。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
+      unread: "現在 Unsloth は {path} を読み取れません。そこにあるモデルがこれらのファイルを必要としている可能性があります。",
+      ownFiles: "{names} はご自身のフォルダーにあります。そのフォルダーをモデルフォルダーから外した場合も、Unsloth はこのファイルを対象に含めなくなります。",
     },
     transport: {
       title: "転送方式が異なります",

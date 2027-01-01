@@ -13,7 +13,7 @@ test("a negative prompt counts only above guidance 1", () => {
   assert.equal(usesNegativePrompt(0), false);
   assert.equal(usesNegativePrompt(1.5), true);
   // assert.ok: a failure must not print the page.
-  assert.ok(/usesNegativePrompt\(guidance\)\s*\?\s*negativePrompt\.trim\(\)/.test(page));
+  assert.ok(/usesNegativePrompt\(guidance\)\s*\?\s*requestedNegative\(negativeChoice\)/.test(page));
 });
 
 test("a distilled model says so, the full model does not", () => {

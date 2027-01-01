@@ -130,8 +130,9 @@ if (typeof window !== "undefined")
     useSavedPrompts.setState({ entries: [], loaded: false });
   });
 
-export function useSavedPrompt(text: string, item?: LibraryItem) {
-  const entry = useSavedPrompts((s) => savedAs(s.entries, text, item));
+export function useSavedPrompt(text: string, item?: LibraryItem, savedEntry?: PromptEntry) {
+  // Two named prompts can share words; only the Saved row knows which one to remove.
+  const entry = useSavedPrompts((s) => savedEntry ?? savedAs(s.entries, text, item));
   return {
     saved: entry !== undefined,
     toggle: (kind: PromptKind) =>
@@ -142,7 +143,7 @@ export function useSavedPrompt(text: string, item?: LibraryItem) {
 }
 
 export function promptKindOf(item: LibraryItem): PromptKind | null {
-  if (!item.media?.prompt?.trim()) return null;
+  if (!item.media?.prompt?.trim() || item.media.joined) return null;
   const media = wallMedia(item.id);
   if (media !== "audio") return media;
   const tool = audioWorkflow(item)?.id;

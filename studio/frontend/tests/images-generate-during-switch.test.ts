@@ -45,6 +45,14 @@ test("a pick that is planning or downloading turns Generate off and says why", (
   assert.equal(generateGate({ ...idle, switching: true, external: true }).disabled, false);
 });
 
+test("a first pick turns Generate off without a line about switching", () => {
+  for (const canRecallModel of [false, true]) {
+    const gate = generateGate({ ...idle, loaded: false, canRecallModel, canQueue: false, switching: true });
+    assert.equal(gate.disabled, true);
+    assert.equal(gate.notice, null);
+  }
+});
+
 test("a load, unload or run in flight keeps it off", () => {
   for (const busy of ["loading", "unloading", "generating"]) {
     const gate = generateGate({ ...idle, busy });

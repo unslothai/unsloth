@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("_moe_router_options_worker.py")
 
 
+pytestmark = pytest.mark.xdist_group("test_moe_router_options_at_load")
+
+
 @pytest.fixture(scope = "module")
 def loaded(tmp_path_factory):
     for name in ("torch", "trl", "unsloth_zoo", "transformers.models.qwen3_moe"):
@@ -44,6 +47,8 @@ def test_the_options_reach_the_model(loaded, name, coef):
     if importlib.util.find_spec(f"transformers.models.{name}") is None:
         pytest.skip(f"this transformers version has no {name}")
     got = loaded[f"{name}-{coef}"]
+    if isinstance(got, str) and got.startswith("no card: "):
+        pytest.skip(got)
     assert isinstance(got, dict), got
     assert got["logits"] is True
     assert got["config"] == got["model"] == coef

@@ -1397,6 +1397,67 @@ def test_the_swap_loads_the_build_that_is_on_disk(monkeypatch, missing):
     assert named == build
 
 
+_FULL = {"transformer_quant": "none", "text_encoder_quant": "none"}
+_AUTO = {"transformer_quant": "int8"}
+
+
+@pytest.mark.parametrize(
+    "gguf, build, full_missing, loaded",
+    [
+        (None, "full", 0, _FULL),
+        (None, "full", 9, _AUTO),
+        (None, None, 0, _AUTO),
+        ("m-Q4_K_M.gguf", "sd_cpp", 0, {"engine": "sd_cpp"}),
+        ("m-Q4_K_M.gguf", None, 0, {}),
+    ],
+)
+def test_the_swap_loads_the_build_that_was_chosen(monkeypatch, gguf, build, full_missing, loaded):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    def missing(_owner, _pick, **asked):
+        assert asked == _FULL
+        return full_missing
+
+    monkeypatch.setattr(media_locality, "missing_download_bytes", missing)
+    monkeypatch.setattr(media_locality, "cached_build", lambda *_args: (0, _AUTO))
+    token = swap.request_image_build.set(build)
+    try:
+        assert swap._downloaded_build(MediaModelPick("org/m", "org/m", gguf, None)) == loaded
+    finally:
+        swap.request_image_build.reset(token)
+
+
+@pytest.mark.parametrize("build, loaded", [("full", swap._FULL_BUILD), (None, {})])
+def test_a_complete_pipeline_folder_keeps_the_chosen_build(monkeypatch, tmp_path, build, loaded):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_args: None)
+    token = swap.request_image_build.set(build)
+    try:
+        assert swap._downloaded_build(MediaModelPick("org/m", str(tmp_path), None, None)) == loaded
+    finally:
+        swap.request_image_build.reset(token)
+
+
+def test_the_swap_load_names_its_engine(monkeypatch):
+    from core.inference import media_auto_switch
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_model_index import MediaModelPick
+    from routes import inference
+
+    requests = []
+
+    async def load(request, _subject, **_kwargs):
+        requests.append(request.engine)
+
+    monkeypatch.setattr(inference, "load_diffusion_model_gated", load)
+    pick = MediaModelPick("org/m", "org/m", "m-Q4_K_M.gguf", "gguf")
+    asyncio.run(media_auto_switch._start_load(DIFFUSION, pick, "unsloth", engine = "sd_cpp"))
+    assert requests == ["sd_cpp"]
+
+
 def test_a_beside_load_with_adapters_is_not_kept():
     log = Log()
     chat, media = FakeChat(log), FakeImage(log)

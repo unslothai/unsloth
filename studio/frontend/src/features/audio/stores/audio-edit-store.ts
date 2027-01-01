@@ -14,10 +14,12 @@ interface AudioEditState {
   transcriptFor: string | null;
   edited: string;
   editedTouched: boolean;
+  recipeText: string | null;
+  undo: (() => void) | null;
   mode: EditMode;
   delivery: EditDelivery;
   setSource: (source: AudioSourceSelection | null) => void;
-  setTranscript: (transcript: string, transcriptFor?: string | null) => void;
+  setTranscript: (transcript: string, transcriptFor?: string | null, automatic?: boolean) => void;
   setEdited: (edited: string) => void;
   setMode: (mode: EditMode) => void;
   setDelivery: (delivery: Partial<EditDelivery>) => void;
@@ -31,32 +33,72 @@ export const useAudioEditStore = create<AudioEditState>()(
       transcriptFor: null,
       edited: "",
       editedTouched: false,
+      recipeText: null,
+      undo: null,
       mode: "words",
       delivery: { speed: 1, pitchSteps: 0 },
-      setSource: (source) => set({ source }),
-      setTranscript: (transcript, transcriptFor) =>
+      setSource: (source) => set({ source, undo: null }),
+      setTranscript: (transcript, transcriptFor, automatic = false) =>
         set((state) => ({
           transcript,
+          undo: automatic ? state.undo : null,
           ...(transcriptFor !== undefined ? { transcriptFor } : {}),
           ...(state.editedTouched ? {} : { edited: transcript }),
         })),
-      setEdited: (edited) => set({ edited, editedTouched: true }),
-      setMode: (mode) => set({ mode }),
+      setEdited: (edited) => set({ edited, editedTouched: true, undo: null }),
+      setMode: (mode) => set({ mode, undo: null }),
       setDelivery: (delivery) =>
-        set((state) => ({ delivery: { ...state.delivery, ...delivery } })),
+        set((state) => ({ delivery: { ...state.delivery, ...delivery }, undo: null })),
     }),
     {
       name: AUDIO_EDIT_STORAGE_KEY,
       version: 1,
-      partialize: (state) => ({
-        source: state.source,
-        transcript: state.transcript,
-        transcriptFor: state.transcriptFor,
-        edited: state.edited,
-        editedTouched: state.editedTouched,
-        mode: state.mode,
-        delivery: state.delivery,
-      }),
+      partialize: savedDraft,
     },
   ),
 );
+
+function savedDraft(state: AudioEditState) {
+  return {
+    source: state.source,
+    transcript: state.transcript,
+    transcriptFor: state.transcriptFor,
+    edited: state.edited,
+    editedTouched: state.editedTouched,
+    recipeText: state.recipeText,
+    mode: state.mode,
+    delivery: state.delivery,
+  };
+}
+
+function sameDraft(a: ReturnType<typeof savedDraft>, b: ReturnType<typeof savedDraft>) {
+  const key = ({ source, ...rest }: typeof a) =>
+    JSON.stringify([source?.kind, source?.id, rest]);
+  return key(a) === key(b);
+}
+
+export function replaceEditDraft(replace: () => void) {
+  const state = useAudioEditStore.getState();
+  const before = savedDraft(state);
+  replace();
+  const after = useAudioEditStore.getState();
+  if (sameDraft(before, savedDraft(after))) {
+    useAudioEditStore.setState({ undo: state.undo });
+    return;
+  }
+  const words = before.edited.trim();
+  // Reused recordings also set editedTouched to keep transcription from replacing their words.
+  if (!before.editedTouched || !words || words === (before.recipeText ?? before.transcript).trim())
+    return;
+  if (
+    before.source?.id === after.source?.id &&
+    before.source?.kind === after.source?.kind &&
+    before.edited === after.edited
+  ) return;
+
+  const undo = () => {
+    if (useAudioEditStore.getState().undo === undo)
+      useAudioEditStore.setState({ ...before, undo: null });
+  };
+  useAudioEditStore.setState({ undo });
+}

@@ -16,6 +16,7 @@ import type {
   DiscoverRow,
   ModelFormatFilter,
 } from "../types";
+import { isUnfinishedRow } from "../inventory/inventory-dedupe";
 import { estimateSizeFromDtypes } from "./hf-model-meta";
 import { hubRepoIsGguf } from "./model-identifiers";
 import { ggufRepoParams } from "@/lib/model-size";
@@ -222,10 +223,11 @@ export function discoveryInventorySignature(
     partial?: boolean;
     downloading?: boolean;
     companionPrefetch?: boolean;
+    oneFileReady?: boolean;
   }) =>
     row.companionPrefetch
       ? "x"
-      : row.partial
+      : isUnfinishedRow(row)
         ? row.downloading
           ? "d"
           : "p"
@@ -281,9 +283,7 @@ export function buildDiscoverRows(
         resource.localRow?.companionPrefetch) === true;
     const partial =
       !companionPrefetch &&
-      Boolean(
-        resource.cachedRow?.partial ?? resource.localRow?.partial ?? false,
-      );
+      isUnfinishedRow(resource.cachedRow ?? resource.localRow ?? {});
     const downloading =
       partial &&
       Boolean(

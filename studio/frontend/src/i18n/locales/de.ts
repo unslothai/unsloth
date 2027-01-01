@@ -86,6 +86,11 @@ export const de = {
     lensShrink: "Verkleinern",
   },
 
+  savedFile: {
+    copy: "Kopie in {folder} gespeichert",
+    named: "{name} in {folder} gespeichert",
+    many: "{count} Dateien in {folder} gespeichert",
+  },
   linkMenu: {
     openInBrowser: "Im Unsloth-Browser öffnen",
     openExternal: "Im externen Browser öffnen",
@@ -228,6 +233,7 @@ export const de = {
     noResult: "Das Modell hat kein Bild geliefert. Versuche es erneut.",
     loadFailed: "{model} konnte nicht geladen werden. Öffne es einmal auf der Seite „Bilder“ und versuche es dann erneut.",
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
+    pickGone: "{model} ist gerade nicht verfügbar. Wähle für diese Bearbeitung ein anderes Modell.",
     notExtended: "Bild konnte nicht erweitert werden",
     notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
     notExtendedPaid: "Das Modell hat die neuen Ränder leer gelassen. Der Anbieter berechnet diese Bestellung trotzdem. Das Bild erscheint in ein paar Minuten in deiner Galerie, markiert als „{mark}“.",
@@ -477,9 +483,15 @@ export const de = {
     switchToNewTabsSetting: "Sofort zu neuen Tabs wechseln",
     switchToNewTabsSettingDescription: "Wenn du einen Link mit ⌘ oder Strg in einem neuen Tab öffnest, wird er angezeigt statt im Hintergrund geöffnet.",
     switchToNewTabsNative: "Seiten in der Desktop-App öffnen neue Tabs immer im Vordergrund.",
-    blockAdsSetting: "Werbung blockieren",
+    blockAdsSetting: "Werbung und Tracker blockieren",
     blockAdsSettingDescription:
-      "Seiten überspringen bekannte Werbe-, Pop-up- und Weiterleitungsserver (EasyList). Ausschalten, wenn eine Website nicht funktioniert.",
+      "Seiten im integrierten Browser überspringen bekannte Werbe-, Tracking- und Pop-up-Server. Ausschalten, wenn eine Website nicht funktioniert.",
+    blockHarmfulSetting: "Schädliche Websites blockieren",
+    blockHarmfulSettingDescription:
+      "Seiten im integrierten Browser erreichen keine Server, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
+    blockHarmfulOffTitle: "Blockieren schädlicher Websites ausschalten?",
+    blockHarmfulOffDescription:
+      "Seiten im integrierten Browser könnten dann von Servern laden, die für Malware oder gefälschte Anmeldeseiten bekannt sind.",
     defaultZoomSetting: "Standardzoom",
     defaultZoomSettingDescription: "Wie groß Seiten beim Öffnen erscheinen. Das Zurücksetzen des Zooms einer Seite kehrt hierzu zurück.",
     newTabPageTitle: "Neuer-Tab-Seite",
@@ -1145,6 +1157,17 @@ export const de = {
     title: "Das Modell ist verlangsamt",
     description:
       "Ein anderes Programm nutzt den Speicher der Grafikkarte. Schließe es, um wieder die volle Geschwindigkeit zu bekommen.",
+    ownDescription:
+      "Ein anderes Unsloth-Modell, zum Beispiel das Sprachmodell für die Spracheingabe, nutzt den Speicher der Grafikkarte. Entlade es oder lasse es auf der CPU laufen und lade danach das Chat-Modell neu.",
+    reloadDescription:
+      "Der Speicher der Grafikkarte ist wieder frei, aber ein Teil des Modells liegt noch im Arbeitsspeicher. Lade das Modell neu, um wieder die volle Geschwindigkeit zu bekommen.",
+    pictureTitle: "Bilder sind gerade langsam",
+    pictureDescription:
+      "Ein anderes Programm nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Schließe es, dann geht das nächste Bild wieder schnell.",
+    pictureOwnDescription:
+      "Ein anderes Unsloth-Modell nutzt den Speicher der Grafikkarte, deshalb fehlen dort {mib} MiB zum Lesen von Bildern. Entlade es, dann geht das nächste Bild wieder schnell.",
+    pictureNoRoomDescription:
+      "Der Teil dieses Modells, der Bilder liest, passt neben dem Modell nicht auf die Grafikkarte: Es fehlen {mib} MiB. Stattdessen liest der Prozessor die Bilder.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1309,6 +1332,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    remove: "Entfernen",
     discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
@@ -2561,6 +2585,7 @@ export const de = {
     },
     sandbox: {
       title: "Sicherheit",
+      turnOff: "Ausschalten",
       description: "Ob Python- und Terminal-Tool-Aufrufe auf diesem Computer in einer OS-Sandbox laufen.",
       docs: "Dokumentation",
       docsLabel: "Sandbox-Dokumentation öffnen",
@@ -2648,6 +2673,23 @@ export const de = {
       trustedFoldersAdd: "Ordner hinzufügen",
       trustedFoldersChooseTitle: "Vertrauenswürdigen Ordner auswählen",
       trustedFoldersInvalidPathError: "Ordner, deren Pfade Zeilenumbrüche oder führende bzw. nachgestellte Leerzeichen enthalten, können nicht hinzugefügt werden.",
+      modelChecks: {
+        title: "Modellprüfungen",
+        gguf: {
+          label: "GGUF-Chatvorlagen prüfen",
+          description: "Sucht vor dem Laden einer GGUF-Datei nach Befehlen in ihrer Chatvorlage und nach Dateien, die hinter ihren Gewichten versteckt sind.",
+          offTitle: "GGUF-Prüfung ausschalten?",
+          offDescription: "Auffällige GGUF-Dateien würden dann ohne Warnung geladen. Eine schädliche Chatvorlage kann ein Modell dazu bringen, über seine Tools Befehle auszuführen.",
+        },
+        remoteCode: {
+          label: "Eigenen Modellcode prüfen",
+          description: "Prüft den Python-Code, den manche Safetensors-Modelle brauchen (trust_remote_code), bevor er laufen darf.",
+          offTitle: "Prüfung von eigenem Code ausschalten?",
+          offDescription: "Schädlicher Code würde nicht mehr erkannt oder blockiert, und er kann auf diesem Computer alles tun, was Sie können. Unsloth fragt weiterhin, bevor es den Code eines Modells ausführt.",
+        },
+        loadError: "Die Modellprüfungen konnten nicht geladen werden.",
+        saveError: "Die Modellprüfungen konnten nicht gespeichert werden.",
+      },
       network: {
         title: "Netzwerk",
         modeLabel: "Was das Modell erreichen darf",
@@ -2715,9 +2757,7 @@ export const de = {
       downloadAllLogs: "Alle Protokolle herunterladen (.zip)",
       downloadingAllLogs: "Protokolle werden gepackt...",
       exportMaskedNote: "In den exportierten Dateien werden Zugangsdaten maskiert. Sehr große Logs behalten nur ihre neuesten Zeilen, und einzelne Logs können ganz fehlen; siehe EXPORT_WARNINGS.txt im Archiv.",
-      downloadedTo: "Gespeichert unter {path}",
       downloadedToBrowser: "Download gestartet.",
-      showInFolder: "Im Ordner anzeigen",
       openLogsFolder: "Protokollordner öffnen",
       openLogsFolderFailed: "Der Protokollordner konnte nicht geöffnet werden.",
       exportFailed: "Die Protokolle konnten nicht heruntergeladen werden.",
@@ -3091,7 +3131,7 @@ export const de = {
           "Lädt vor der Verarbeitung einer API-Anfrage ein darin angegebenes, bereits heruntergeladenes Modell. Standardmäßig deaktiviert.",
         idleUnload: "Automatisches Entladen bei Inaktivität",
         idleUnloadDescription:
-          "Gibt VRAM nach der angegebenen Anzahl von Sekunden ohne Aktivität frei. Bei 0 bleibt das Modell geladen; der Mindestwert ist 60.",
+          "Gibt VRAM nach der angegebenen Anzahl von Sekunden ohne Aktivität frei. Die nächste Nachricht lädt das Modell wieder. Bei 0 bleibt das Modell geladen; der Mindestwert ist 60.",
         idleSecondsAriaLabel:
           "Inaktivitätsdauer bis zum automatischen Entladen in Sekunden",
         mediaEnable: "Bild- und Videomodell je Anfrage wechseln",
@@ -3105,9 +3145,6 @@ export const de = {
           "Inaktivitätsdauer bis zum automatischen Entladen von Bild und Video in Sekunden",
         mediaIdlePaused:
           "Pausiert, solange „Modell im GPU-Speicher behalten“ aktiv ist.",
-        idleNeedsEnable: "Aktivieren Sie zuerst „Modell je Anfrage wechseln“.",
-        idleActiveViaEnv:
-          "Automatisches Entladen bei Inaktivität ist über die Umgebungsvariable UNSLOTH_MODEL_IDLE_TTL aktiv.",
         loadError:
           "Einstellungen für automatischen Modellwechsel konnten nicht geladen werden.",
         saveError:
@@ -3432,19 +3469,20 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
+        enableFast: "Schnelle Erzeugung aktivieren",
         confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
           "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
         modelTitle: "Dieses Modell braucht PyTorch",
         modelDescription:
-          "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Die GGUF-Version läuft ohne PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch belegt 5 GB Speicherplatz. Von diesem Modell gibt es keine GGUF-Version.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Von diesem Modell gibt es keine GGUF-Version.",
         useGguf: "GGUF verwenden",
-        installPyTorch: "PyTorch installieren",
+        install: "Installieren",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
       },
@@ -3976,6 +4014,8 @@ export const de = {
         title: "GPU-Geräte",
         memory: "GPU-Speicher",
         sharedWithSystemRam: "Mit dem System-RAM geteilt",
+        noGgufKernels:
+          "GGUF-Modelle nutzen diese Karte nicht: Die installierte llama.cpp-Engine hat keinen Code dafür.",
         estimatedAvailable: "Geschätzt verfügbar: {value}",
         alsoSystemRam: "Kann zusätzlich bis zu {value} System-RAM nutzen",
         llamaCppBuild: "Unsloth optimized llama.cpp-Build für {backend}",
@@ -4080,7 +4120,7 @@ export const de = {
         title: "Modell laden",
         keepResident: "Modell im GPU-Speicher behalten",
         keepResidentDescription: "Zwischen Prompts im VRAM bleiben.",
-        keepResidentHint: "Die Gewichte werden nicht an den System-RAM zurückgegeben, solange das Modell geladen bleibt. Deaktiviert das automatische Entladen im Leerlauf und übergibt zusätzlich --mlock, wenn die Gewichte tatsächlich im Host-RAM liegen (Unified Memory oder teilweises GPU-Offload), damit das Betriebssystem sie nicht auslagert und beim nächsten Prompt neu hochlädt.",
+        keepResidentHint: "Die Gewichte werden nicht an den System-RAM zurückgegeben, solange das Modell geladen bleibt. Deaktiviert das automatische Entladen im Leerlauf und übergibt zusätzlich --mlock, wenn die Gewichte tatsächlich im Host-RAM liegen (Unified Memory oder teilweises GPU-Offload), damit das Betriebssystem sie nicht auslagert und beim nächsten Prompt neu hochlädt. Windows kann das Modell trotzdem in den RAM verschieben, wenn der PC in den Energiesparmodus geht.",
         noRamReserve: "Keinen System-RAM für das Modell reservieren",
         noRamReserveDescription: "Weniger RAM für die Modellgewichte belegen.",
         noRamReserveHint: "Überspringt auf unterstützten Windows-Builds das speicherabgebildete Laden, wenn das Modell vollständig auf die GPU ausgelagert ist, sodass dessen Seiten nicht im Speicher gehalten werden. Andernfalls bleibt das speicherabgebildete Laden erhalten. Erforderliche CPU-Puffer können weiterhin RAM belegen. Entfernt --no-mmap und --mlock.",
@@ -5789,6 +5829,17 @@ export const de = {
       endPlaceholder: "Ende",
       clear: "Leeren",
       dropFileOrClick: "1 Datei hier ablegen oder zum Hochladen klicken",
+      addLocalLabel: "Lokale Datei oder lokalen Ordner verwenden",
+      dropOrChoose: "Datei oder Ordner ablegen oder auswählen",
+      inPlaceDetails:
+        "Wird ohne Kopie und unabhängig von der Größe am aktuellen Ort verwendet. PDF, DOCX und TXT sind keine trainingsfertigen Datensätze; konvertieren Sie sie zuerst in Learning Recipes.",
+      chooseFolder: "Ordner auswählen",
+      chooseTitle: "Datensatz auswählen",
+      chooseConfirm: "Auswählen",
+      chooseEvalFile: "Evaluierungsdatei auswählen",
+      chooseLargeFile: "Wählen Sie {file} hier aus, um die Datei ohne Kopie zu verwenden.",
+      datasetAdded: "Datensatz hinzugefügt",
+      usedInPlace: "{file} wird am aktuellen Ort verwendet. Nichts wurde kopiert.",
       uploadDetails: "Upload-Details",
       uploadDetailsTooltip:
         "Bis zu {limit} pro Datei. PDF-, DOCX- und TXT-Dateien sind keine trainingsfertigen Datensätze; konvertieren Sie sie daher zuerst in den Lernrezepten.",
@@ -5990,6 +6041,7 @@ export const de = {
         "Dropout-Wahrscheinlichkeit für LoRA-Schichten, um Overfitting zu reduzieren.",
       visionLayers: "Vision-Schichten",
       languageLayers: "Sprach-Schichten",
+      audioLayers: "Audio-Schichten",
       attentionModules: "Attention-Module",
       mlpModules: "MLP-Module",
       targetModules: "Ziel-Module",
@@ -6170,6 +6222,10 @@ export const de = {
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        audioLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Sprach- oder Audio-Schichten und Attention- oder MLP-Module.",
+        imageLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Vision- oder Sprach-Schichten und Attention- oder MLP-Module.",
         cptLoraTargetRequired:
           "Wählen Sie mindestens ein Projektionsmodul aus, etwa q_proj. embed_tokens und lm_head trainieren zusammen mit LoRA, nicht allein.",
         decisionColumnsMissing:
@@ -6852,6 +6908,7 @@ export const de = {
       descriptionPlaceholder: "{{char}} ist ein pensionierter Leuchtturmwärter, der...",
       greetings: "Begrüßungen",
       greetingsHint: "So beginnt ein neuer Chat.",
+      greetingsOpenWith: "Neue Chats beginnen mit „{greeting}“. Mit den Pfeilen darunter wechselst du zu den anderen.",
       mainGreeting: "Haupt",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Begrüßung hinzufügen",
@@ -7454,6 +7511,7 @@ export const de = {
     selectItem: "{name} auswählen",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips verbinden",
       move: "Verschieben",
       selectAll: "Alle auswählen",
       countOfTotal: "{count} von {total} ausgewählt",
@@ -7465,6 +7523,7 @@ export const de = {
       chatWithModel: "Mit diesem Modell chatten",
       editImage: "Bild bearbeiten",
       makeVideo: "Video erstellen",
+      joinBefore: "Mit dem Clip davor verbinden",
       addToFavorites: "Zu Favoriten hinzufügen",
       regenerateTitle: "Titel neu generieren",
       removeFromFavorites: "Aus Favoriten entfernen",
@@ -7670,6 +7729,7 @@ export const de = {
       chatFilesWaiting: "{count} werden angehängt, sobald ein Modell geladen ist, das sie lesen kann.",
       openFilesFailed: "Die Dateien konnten nicht geöffnet werden",
       editImageFailed: "Das Bild konnte nicht zum Bearbeiten geöffnet werden",
+      notChatModel: "{name} ist kein Chat-Modell",
       speechModel: "{name} ist ein Sprachmodell",
       speechModelDescription: "Wählen Sie es im Modellmenü auf der Audio-Seite aus.",
       noMediaLink: "Der Server hat keinen Link zum Abspielen dieser Datei zurückgegeben.",
@@ -7963,6 +8023,7 @@ export const de = {
     filesIntro: "Python-Dateien, die auf Ihrem Computer ausgeführt werden können, wenn Sie fortfahren:",
     nothingFlagged:
       "Unser automatischer Scanner hat keine bedenklichen Dateien gefunden, aber bitte prüfen Sie es selbst noch einmal.",
+    notChecked: "Dieser Code wurde nicht geprüft, weil die Prüfung von eigenem Code unter Einstellungen > Sicherheit ausgeschaltet ist.",
     unscannedTitle: "Modelldateien konnten nicht geprüft werden",
     unscannedBody: "{model} enthält Pickle-Gewichte, die beim Laden Code ausführen können, und für sie ist kein Malware-Scan verfügbar. Das Modell kann daher nicht geladen werden. {note}",
     unscannedIntro: "Dateien, die nicht geprüft werden konnten:",
@@ -8654,7 +8715,7 @@ export const de = {
       mtpPartialOffload:
         "Mit MTP müsste ein Teil dieses Modells auf der CPU laufen, wo der zusätzliche Zustand von MTP mehr kostet, als das Drafting einbringt. Auto hat es deshalb für diesen Ladevorgang ausgeschaltet. Schaffe auf der GPU Platz für alle Schichten, um es zurückzubekommen, oder wähle MTP in den Einstellungen, um es zu erzwingen.",
       drafterNoVram:
-        "Dieses Modell passt in den VRAM, sein {drafter}-Drafter aber nicht. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
+        "Im VRAM ist neben diesem Modell und seinem Kontext kein Platz für den {drafter}-Drafter. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
       drafterMoeSpill:
         "Ein Teil der Experten dieses Modells läuft bereits im System-RAM, und der VRAM-Bedarf des {drafter}-Drafters würde noch mehr dorthin verlagern, was die Dekodierung langsamer macht als ohne ihn. Auto hat {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es zu erzwingen.",
       runtimeError:
@@ -9759,6 +9820,10 @@ export const de = {
       localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
       localFiles: "Dateien, die gelöscht werden: {count} ({size})",
       localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
+      foreign: "Dieser Ordner enthält auch Dateien, die nicht von Unsloth stammen: {names}. Sie werden ebenfalls gelöscht.",
+      foreignMore: "{names} und {count} weitere",
+      foreignFolder: "{name} (Ordner, {count} Dateien)",
+      foreignFolderOne: "{name} (Ordner, 1 Datei)",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",
@@ -9767,8 +9832,11 @@ export const de = {
       deleteAll: "Alle {count} löschen",
       folder: "Ordner: {path}",
       reclaimed: "Gibt {size} Speicherplatz frei.",
+      ownParts: "Darin enthalten sind die Dateien dieses Modells in {assets} ({size}).",
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",
       freeable: "Dabei bleiben außerdem {size} an gemeinsam genutzten Dateien ({assets}) zurück, die nichts anderes mehr benötigt. Entferne sie mit „Speicherplatz freigeben“ im Tab „Auf dem Gerät“.",
+      unread: "Unsloth kann {path} gerade nicht lesen. Ein Modell dort braucht diese Dateien vielleicht.",
+      ownFiles: "{names} liegt in einem deiner eigenen Ordner. Unsloth zählt die Datei auch dann nicht mehr mit, wenn du diesen Ordner aus den Modellordnern entfernst.",
     },
     transport: {
       title: "Anderer Übertragungsmodus",

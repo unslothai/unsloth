@@ -298,6 +298,79 @@ def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypa
     assert _files() == [(repo, "")]
 
 
+def _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer):
+    from core.inference import diffusion_prequant
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    folder = library(store, "transformer/config.json", repo_id = store)
+    index_file = {"_class_name": pipeline, "transformer": ["diffusers", transformer]}
+    (folder / "model_index.json").write_text(json.dumps(index_file))
+    whole = [True]
+    monkeypatch.setattr(
+        diffusion_prequant,
+        "cached_prequant_stands_in",
+        lambda name: whole[0] and name in (store, model),
+    )
+    return whole
+
+
+QWEN_TURBO = (
+    "Qwen/Qwen-Image-2.1-Turbo",
+    "unsloth/Qwen-Image-2.1-Turbo-FP8",
+    "QwenImage21Pipeline",
+    "QwenImage21Transformer2DModel",
+)
+MOSS = ("MOSSImagePipeline", "MOSSImageTransformer")
+
+
+@pytest.mark.parametrize(
+    "model, store, pipeline, transformer, edits",
+    [
+        (*QWEN_TURBO, True),
+        ("OpenMOSS-Team/MOSS-Image-SFT", "unsloth/MOSS-Image-SFT-FP8", *MOSS, False),
+        ("OpenMOSS-Team/MOSS-Image-Base", "unsloth/MOSS-Image-Base-FP8", *MOSS, False),
+    ],
+)
+def test_a_model_of_which_only_the_fp8_repo_is_on_disk_is_in_every_list(
+    library, monkeypatch, model, store, pipeline, transformer, edits
+):
+    from core.inference import peer_image_models
+    from routes.inference import chat_image_model_list
+
+    whole = _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer)
+    for edit_list in {False, edits}:
+        rows = asyncio.run(chat_image_model_list("u", False, edits = edit_list)).models
+        assert [(m.repo_id, m.model_path, m.model_kind) for m in rows] == [
+            (model, model, "pipeline")
+        ]
+    peers = peer_image_models._listed()
+    assert [pick.model_path for _label, pick in peers.values()] == [model]
+    for name in (model, store):
+        assert swap.resolve_swap_pick(name).model_path == model
+
+    with monkeypatch.context() as no_mirror:
+        no_mirror.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+        assert not chat_models.chat_image_models()
+    whole[0] = False
+    assert not chat_models.chat_image_models()
+
+
+def test_a_model_with_files_of_its_own_and_an_fp8_repo_is_one_row(library, monkeypatch):
+    model, store, pipeline, transformer = QWEN_TURBO
+    _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer)
+    folder = library(
+        "full",
+        "transformer/config.json",
+        "transformer/diffusion_pytorch_model.safetensors",
+        repo_id = model,
+    )
+    index_file = {"_class_name": pipeline, "transformer": ["diffusers", transformer]}
+    (folder / "model_index.json").write_text(json.dumps(index_file))
+    (row,) = chat_models.chat_image_models(chat_models.EDITS)
+    assert (row.repo_id, row.pick.model_path) == (model, str(folder))
+
+
 def test_a_folder_of_ones_own_never_becomes_a_repo_id(library, monkeypatch):
     from core.inference import diffusion_prequant
 

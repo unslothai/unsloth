@@ -278,6 +278,7 @@ export function useMusicGeneration({
     generationError,
     setGenerationError,
     runStatus,
+    sourceStatus,
     setSourceStatus,
     sourceHandle,
   };

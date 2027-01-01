@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+import unsloth
 from unsloth import FastLanguageModel, FastVisionModel
 from unsloth.chat_templates import get_chat_template
 from transformers import BatchEncoding, TextIteratorStreamer, TextStreamer
@@ -1553,6 +1554,16 @@ class InferenceBackend:
                 mapped = not use_exact_model_name,
                 lora_base_precision = lora_base_precision,
             )
+            text_only = (
+                config.is_vision
+                and not diffusion_lm_profile
+                and getattr(unsloth, "_IS_CPU_BACKEND", False)
+            )
+            if text_only:
+                # The CPU backend loads the text part only, as it does for training.
+                self.models[model_name].update(
+                    is_vision = False, has_audio_input = False, vision_needs_gpu = True
+                )
             if diffusion_lm_profile:
                 # Text-diffusion LMs need their own sampler; DiffusionGemma's vision tower is not used here.
                 from unsloth import FastModel
@@ -1584,7 +1595,7 @@ class InferenceBackend:
                     f"{self.models[model_name]['diffusion_lm_profile']})"
                 )
 
-            elif config.is_vision:
+            elif config.is_vision and not text_only:
                 model, processor = _load_with_offload_fallback(
                     FastVisionModel.from_pretrained,
                     model_name = load_path,

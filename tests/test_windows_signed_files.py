@@ -255,6 +255,69 @@ def test_the_installers_call_fetches_several_packs_at_once(place, load, monkeypa
     assert place.now() == place.new and sorted(fetched) == ["0", "1"] and not signed._ready
 
 
+def _environments(place, kept):
+    home = place.site.parents[1]
+    new = home / "unsloth_studio" / "Lib" / "site-packages"
+    old = home / "unsloth_studio.rollback.20261230120000.4711" / "Lib" / "site-packages"
+    for site, files in ((new, place.old), (old, kept)):
+        for name, raw in files.items():
+            (site / name).parent.mkdir(parents = True, exist_ok = True)
+            (site / name).write_bytes(raw)
+    place.site = new
+    return old
+
+
+@pytest.mark.parametrize("installer", [True, False])
+def test_an_update_takes_the_copies_of_the_old_environment(place, load, monkeypatch, installer):
+    old = _environments(place, place.new)
+    signed = load()
+    monkeypatch.setattr(signed, "_pack_bytes", lambda *a: pytest.fail("fetched a pack"))
+    if installer:
+        signed.main([str(place.site)])
+    else:
+        assert signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.new
+    # Copies, no links: the old environment can come back, or go.
+    assert not os.path.samefile(old / "pkg/_a.pyd", place.site / "pkg/_a.pyd")
+
+
+@pytest.mark.parametrize("installer", [True, False])
+def test_other_files_of_the_old_environment_are_not_taken(place, load, monkeypatch, installer):
+    _environments(place, {"pkg/_a.pyd": place.old["pkg/_a.pyd"], "pkg.libs/b.dll": b"MZ"})
+    signed = load()
+    if installer:
+        signed.main([str(place.site)])
+    else:
+        assert signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.new
+
+
+def test_an_old_environment_that_is_being_deleted_leaves_nothing_unsigned(place, load, monkeypatch):
+    old = _environments(place, place.new)
+    signed = load()
+    digest = signed._sha256
+
+    def deleted_after(path):
+        found = digest(path)
+        if Path(path).is_relative_to(old):
+            os.unlink(path)
+        return found
+
+    monkeypatch.setattr(signed, "_sha256", deleted_after)
+    assert signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.new
+
+
+def test_an_update_without_a_connection_keeps_what_the_old_environment_has(
+    place, load, monkeypatch
+):
+    _environments(place, {"pkg.libs/b.dll": place.new["pkg.libs/b.dll"]})
+    signed = load()
+    monkeypatch.setattr(signed, "_pack_bytes", lambda *a: None)
+    signed.main([str(place.site)])
+    assert place.now() == {**place.old, "pkg.libs/b.dll": place.new["pkg.libs/b.dll"]}
+
+
 def test_large_files_only_after_a_refusal(place, load, monkeypatch, capsys):
     signed = load()
     monkeypatch.setattr(signed, "LARGE", 100)

@@ -333,6 +333,23 @@ def _open_windows_app(settings: dict) -> None:
         raise OSError("Timed out starting Claude Desktop.") from exc
     if result.returncode:
         raise OSError("Windows couldn't start Claude Desktop. Update it, then try again.")
+    if command.startswith("cmd.exe "):
+        _wait_for_windows_app()
+
+
+def _wait_for_windows_app() -> None:
+    # WMI only confirms that cmd.exe started. Seeing one PID twice rules out a crash at startup.
+    deadline = time.monotonic() + 20
+    previous = set()
+    while (remaining := deadline - time.monotonic()) > 0:
+        # A failed check is retried: giving up would revoke the key of an app that did open.
+        with contextlib.suppress(OSError):
+            running = set(pids(timeout = remaining))
+            if previous & running:
+                return
+            previous = running
+        time.sleep(1)
+    raise OSError("Could not confirm Claude Desktop started within 20 seconds. Please retry.")
 
 
 def installed() -> bool:
@@ -347,7 +364,7 @@ def installed() -> bool:
     return bool(display and shutil.which("claude-desktop"))
 
 
-def pids() -> list:
+def pids(timeout: float = 15) -> list:
     if os.name == "nt":
         # claude.exe is also Claude Code, so match the desktop app's install folders.
         command = [
@@ -363,7 +380,7 @@ def pids() -> list:
         name = "Claude" if sys.platform == "darwin" else "claude-desktop"
         command = ["pgrep", "-u", str(os.getuid()), "-x", name]
     try:
-        result = _run(command)
+        result = _run(command, timeout = timeout)
     except (OSError, subprocess.SubprocessError):
         result = None
     if result is None or result.returncode not in (0, 1):

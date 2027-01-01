@@ -1290,10 +1290,12 @@ def comfy_fp8_backend(
 
 
 FP8_STORED_ATTR = "_unsloth_fp8_stored"
+# On a denoiser whose stored layers were checked with a LoRA beside them.
+FP8_STORED_TAKES_LORA_ATTR = "_unsloth_fp8_stored_takes_lora"
 
 
 def fp8_stored_layers(model: Any) -> int:
-    """Count of fp8-stored Linears (they cannot carry a LoRA)."""
+    """Count of fp8-stored Linears."""
     try:
         return int(getattr(model, FP8_STORED_ATTR, 0) or 0)
     except (TypeError, ValueError):

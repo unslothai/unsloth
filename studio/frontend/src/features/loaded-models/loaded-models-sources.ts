@@ -13,6 +13,7 @@ import {
   isAudioWorkflowId,
 } from "../audio/workflows.ts";
 import { loadedMediaName } from "../../lib/loaded-media-name.ts";
+import { engagedQuantLabel, storedPrecisionLabel } from "../../lib/resolved-precision.ts";
 import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
@@ -366,8 +367,9 @@ export function describeDiffusionStatus(
         // Dense fast paths swap the GGUF for a torchao build.
         isGguf && !status.transformer_quant ? "GGUF" : null,
         // `dtype` is compute dtype; prefer the quant.
-        precisionLabel(status.transformer_quant) ??
+        engagedQuantLabel(status) ??
           precisionLabel(status.gguf_variant) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -395,7 +397,8 @@ export function describeVideoStatus(
         status.model_kind === "gguf" || status.gguf_variant ? "GGUF" : null,
         // `dtype` is compute precision, so last.
         precisionLabel(status.gguf_variant) ??
-          precisionLabel(status.transformer_quant) ??
+          engagedQuantLabel(status) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,

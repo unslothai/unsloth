@@ -93,6 +93,26 @@ def test_load_gguf_checkpoint_reads_the_vocabulary_in_bulk(tiny, monkeypatch):
     assert len(parts) < 100
 
 
+def test_legacy_reader_sees_output_on_a_later_shard(tiny, tmp_path):
+    module, path = tiny
+    first = tmp_path / "tiny-00001-of-00002.gguf"
+    Path(path).rename(first)
+    # Reading just the tokenizer must not need the other shard.
+    with gp._gguf_metadata_memo():
+        assert len(module.load_gguf_checkpoint(str(first))["tokenizer"]["tokens"]) == VOCAB
+
+    second = tmp_path / "tiny-00002-of-00002.gguf"
+    writer = gguf.GGUFWriter(str(second), arch = "llama")
+    writer.add_tensor("output.weight", np.ones((VOCAB, 64), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    with gp._scanning_gguf_splits(), gp._gguf_metadata_memo():
+        config = module.load_gguf_checkpoint(str(first))["config"]
+    assert config["tie_word_embeddings"] is False
+
+
 def test_fast_reader_fields_match_the_stock_reader(tiny):
     from unsloth.models.gguf_fast_metadata import _BULK, _fast_reader_class
 

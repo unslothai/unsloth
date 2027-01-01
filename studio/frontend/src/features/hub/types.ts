@@ -73,6 +73,8 @@ export interface SelectedModelView {
   isDownloaded: boolean;
   runtimeCanChat: boolean;
   isPartial?: boolean;
+  /** Whole though "partial": it has no config, so nothing may load the folder as a pipeline. */
+  oneFileReady?: boolean;
   partialTransport?: string | null;
   partialResumable?: boolean;
   /** Only borrowed GGUF companions: deletable, not on device or partial. */
@@ -84,6 +86,8 @@ export interface SelectedModelView {
   /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
   audioType?: string | null;
+  mediaFamily?: string | null;
+  problem?: string | null;
   audioTools?: readonly string[] | null;
   audioUnsupported?: string | null;
   audioAbout?: string | null;
@@ -98,6 +102,7 @@ export interface SelectedModelView {
   totalParams?: number;
   estimatedSizeBytes?: number;
   cachedBytes?: number;
+  cachedTotalBytes?: number;
   updatedAt?: string;
   createdAt?: string;
   localUpdatedAt?: number | null;

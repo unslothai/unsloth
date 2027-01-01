@@ -84,6 +84,22 @@ def test_identical_and_upward_pairs_decide_as_main(monkeypatch):
                 assert new == old and (new is None or getattr(new, "excluded", ()) == ())
 
 
+@pytest.mark.parametrize("triton_off", [None, "off here"])
+def test_the_vae_stays_off_a_helper_that_triton_cannot_serve(monkeypatch, triton_off):
+    from core import _triton_guard
+
+    monkeypatch.setattr(_triton_guard, "triton_off_reason", lambda: triton_off)
+    _cards(monkeypatch, T4, P100, T4)
+    pipe = _Pipe(text_encoder = torch.nn.Linear(2, 2).to(torch.float16), vae = torch.nn.Linear(2, 2))
+    refused = mg.placement_refusal(pipe, ("vae",), 0, 1)
+    if triton_off is None:
+        assert refused == ("vae cannot run on cuda:1 (sm 6.0): its Triton kernels need sm 7.0")
+    else:
+        assert refused is None
+    assert mg.placement_refusal(pipe, ("text_encoder",), 0, 1) is None
+    assert mg.placement_refusal(pipe, ("vae",), 0, 2) is None
+
+
 # main's decision for a 2x T4 post-load companion split (captured on 810ee8c82d with this harness)
 _T4_PAIR_DECISION = {
     "chosen": "companion_split",
@@ -115,6 +131,22 @@ def test_identical_t4_pair_decision_is_unchanged(monkeypatch, te_dtype):
     plan, refined = _refine(monkeypatch, pipe)
     assert refined.secondary_ordinal == 1
     assert mg.placement_decision(pipe).describe() == _T4_PAIR_DECISION
+
+
+def test_an_old_helper_still_takes_the_text_encoder_without_the_vae(monkeypatch):
+    from core import _triton_guard
+
+    monkeypatch.setattr(_triton_guard, "triton_off_reason", lambda: None)
+    _cards(monkeypatch, T4, P100)
+    pipe = _Pipe(
+        transformer = torch.nn.Linear(2, 2).to(torch.float16),
+        text_encoder = torch.nn.Linear(2, 2).to(torch.float16),
+        vae = torch.nn.Linear(2, 2),
+    )
+    _plan, refined = _refine(monkeypatch, pipe)
+    assert refined.secondary_ordinal == 1
+    summary = mg.placement_decision(pipe).describe()["summary"]
+    assert summary.startswith("placement: companion split: text_encoder on cuda:1"), summary
 
 
 def test_identical_pairs_never_inspect_the_weights(monkeypatch):

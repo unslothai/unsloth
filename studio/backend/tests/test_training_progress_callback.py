@@ -133,6 +133,59 @@ def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
     assert owner.training_progress.num_tokens == 384
 
 
+def test_tokens_come_from_trl_when_transformers_counts_none():
+    owner = _make_owner()
+    callback = owner._create_progress_callback()
+    state = _state()
+    callback.on_train_begin(None, state, SimpleNamespace())
+    seen = []
+    for step, logs in (
+        (1, {"loss": 0.5, "rewards/chosen": 0.1, "num_tokens": 1942.0}),
+        (2, {"loss": 0.4, "rewards/chosen": 0.1, "num_tokens": 3968.0}),
+        (2, {"eval_loss": 0.4, "eval_num_tokens": 20.0}),
+        (2, {"train_loss": 0.45, "train_runtime": 1.0}),
+    ):
+        state.global_step = step
+        callback.on_log(None, state, None, logs = logs)
+        seen.append(owner.training_progress.num_tokens)
+    assert seen == [1942, 3968, 3968, 3968]
+
+
+@pytest.mark.parametrize(
+    "step, in_memory, restored",
+    [(2, 0, 3968), (0, 0, 0), (2, 50, 50), (2, None, None)],
+)
+def test_a_resumed_run_continues_trls_token_count(step, in_memory, restored):
+    owner = _make_owner()
+    owner.trainer = SimpleNamespace(_total_train_tokens = in_memory)
+    if in_memory is None:
+        del owner.trainer._total_train_tokens
+    state = _state()
+    state.global_step = step
+    state.log_history = [{"num_tokens": 1942.0}, {"num_tokens": 3968.0}, {"eval_loss": 0.4}]
+    owner._create_progress_callback().on_train_begin(None, state, SimpleNamespace())
+    assert getattr(owner.trainer, "_total_train_tokens", None) == restored
+
+
+def test_transformers_token_count_goes_before_trls():
+    owner = _make_owner()
+    state = _state()
+    state.global_step, state.num_input_tokens_seen = 1, 300
+    owner._create_progress_callback().on_log(
+        None, state, None, logs = {"loss": 0.5, "num_tokens": 260.0}
+    )
+    assert owner.training_progress.num_tokens == 300
+
+
+@pytest.mark.parametrize("logged", [{}, {"num_tokens": float("nan")}, {"num_tokens": 0.0}])
+def test_a_trainer_that_counts_no_tokens_reports_none_instead_of_zero(logged):
+    owner = _make_owner()
+    state = _state()
+    state.global_step = 1
+    owner._create_progress_callback().on_log(None, state, None, logs = {"loss": 0.5, **logged})
+    assert owner.training_progress.num_tokens is None
+
+
 def test_unbounded_run_reports_the_trainer_epoch():
     owner = _make_owner()
 

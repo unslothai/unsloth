@@ -29,8 +29,9 @@ from state import active_generations, run_subscribers
 from storage import chat_generation_runs_db as db
 
 logger = get_logger(__name__)
-# Followers only see appended chunks, so this commit interval is the chat's text frame rate.
-_EVENT_FLUSH_SECONDS = 1 / 60
+_EVENT_PUBLISH_SECONDS = 1 / 60
+# Bounds what a crash or power cut may lose; a commit per frame wrote about 15 KB per token to the SSD.
+_EVENT_FLUSH_SECONDS = 1.0
 # Reading pauses past this many pending events, so a wedged database cannot buffer a generation.
 _MAX_PENDING_EVENTS = 4096
 _SHUTDOWN_GRACE_SECONDS = 10.0
@@ -695,13 +696,14 @@ class ChatGenerationSupervisor:
             activity = InferenceActivityReservation()
             activity.reserve()
         pending: list[tuple[str, dict[str, Any], int]] = []
+        live: db.LiveRun | None = None
         iterator: AsyncIterator[Any] | None = None
         # Never await a commit inline: the GGUF tool loop only advances as fast as this producer pulls.
-        writing: list[tuple[str, dict[str, Any], int]] = []
         write_task: asyncio.Task | None = None
         held_cancel: asyncio.CancelledError | None = None
+        last_publish = -math.inf
         # When the last commit started, so a slow commit does not leave each later chunk its own commit.
-        last_flush = -math.inf
+        last_flush = time.monotonic()
         finish_reason: str | None = None
         error: str | None = None
         # Sent on its own chunk, since the finish chunk still reads `stop`.
@@ -716,16 +718,13 @@ class ChatGenerationSupervisor:
         background_scope: dict[str, Any] | None = None
 
         def start_write() -> None:
-            nonlocal writing, pending, write_task, last_flush
-            writing, pending = pending, []
+            nonlocal write_task, last_flush
             last_flush = time.monotonic()
-            write_task = asyncio.create_task(
-                asyncio.to_thread(db.append_events, run_id, worker_token, writing)
-            )
+            write_task = asyncio.create_task(asyncio.to_thread(db.flush_events, run_id))
 
         async def settle_write() -> BaseException | None:
             """Never cancelled: finish_run must not overtake the write thread, so a cancel is held until the run settles."""
-            nonlocal writing, pending, write_task, held_cancel
+            nonlocal write_task, held_cancel
             if write_task is None:
                 return None
             while not write_task.done():
@@ -734,11 +733,7 @@ class ChatGenerationSupervisor:
                 except asyncio.CancelledError as exc:
                     held_cancel = exc
             task, write_task = write_task, None
-            failure = asyncio.CancelledError() if task.cancelled() else task.exception()
-            if failure is not None:
-                pending = writing + pending
-            writing = []
-            return failure
+            return asyncio.CancelledError() if task.cancelled() else task.exception()
 
         try:
             worker_token = await asyncio.to_thread(db.get_worker_token, run_id)
@@ -816,23 +811,36 @@ class ChatGenerationSupervisor:
             iterator = getattr(response, "body_iterator", None)
             if iterator is None:
                 raise RuntimeError("Local generation did not return an event stream")
+            live = await asyncio.to_thread(db.open_live_run, run_id, worker_token)
+            if live is None:
+                return
             decoder = SSEDecoder()
             last_keepalive = time.monotonic()
             renew_interval = _renew_interval_seconds()
             next_raw_task = asyncio.create_task(iterator.__anext__())
             while True:
-                timeout = None
-                if pending and write_task is None:
+                timeout = renew_interval
+                if pending:
+                    since_publish = time.monotonic() - last_publish
+                    if since_publish >= _EVENT_PUBLISH_SECONDS and live.publish(pending):
+                        pending = []
+                        last_publish = time.monotonic()
+                    else:
+                        timeout = max(0.001, _EVENT_PUBLISH_SECONDS - since_publish)
+                unwritten = len(live.rows)
+                if unwritten and write_task is None:
                     since_flush = time.monotonic() - last_flush
-                    if since_flush >= _EVENT_FLUSH_SECONDS or len(pending) >= _MAX_PENDING_EVENTS:
+                    if since_flush >= _EVENT_FLUSH_SECONDS or unwritten >= _MAX_PENDING_EVENTS:
                         start_write()
                     else:
-                        timeout = _EVENT_FLUSH_SECONDS - since_flush
-                # Wake to renew the lease during a long first-token wait.
-                timeout = renew_interval if timeout is None else min(timeout, renew_interval)
-                waiting = {next_raw_task} if len(pending) < _MAX_PENDING_EVENTS else set()
+                        timeout = min(timeout, _EVENT_FLUSH_SECONDS - since_flush)
+                full = len(pending) + unwritten >= _MAX_PENDING_EVENTS
+                waiting = set() if full else {next_raw_task}
                 if write_task is not None:
                     waiting.add(write_task)
+                if not waiting:
+                    await asyncio.sleep(timeout)
+                    continue
                 ready, _waiting = await asyncio.wait(
                     waiting, timeout = timeout, return_when = asyncio.FIRST_COMPLETED
                 )
@@ -992,4 +1000,6 @@ class ChatGenerationSupervisor:
                     next_raw_task.cancel()
                 await asyncio.gather(next_raw_task, return_exceptions = True)
             await _close_iterator(iterator)
+            if live is not None:
+                live.close()
             activity.finish(background_scope)

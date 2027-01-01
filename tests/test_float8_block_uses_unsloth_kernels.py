@@ -4,14 +4,17 @@
 """load_in_fp8 = "block" layers run in fp8_linear like an FP8 repository, never in torchao's 48-variant kernel."""
 
 import copy
+import io
 import pickle
 import sys
+import types
 import weakref
 
 import pytest
 import torch
+from packaging.version import Version
 
-pytest.importorskip("torchao")
+torchao = pytest.importorskip("torchao")
 
 from unsloth.kernels import fp8 as F8, utils as U
 from unsloth.models import loader_utils
@@ -368,14 +371,14 @@ def test_torchao_searches_for_its_kernel_package_only_once(monkeypatch):
     assert len(searches) == 1
 
 
-def _placed_model(monkeypatch, layout):
+def _placed_model(monkeypatch, layout, **options):
     if layout in ("row", "block"):
         layer = _weight(monkeypatch, layout, 128, 256)
     else:
         import torchao.quantization as tq
 
         layer = torch.nn.Linear(256, 128, bias = False, dtype = torch.bfloat16)
-        tq.quantize_(layer, getattr(tq, layout)())
+        tq.quantize_(layer, getattr(tq, layout)(**options))
         layer.weight.requires_grad_(False)
     layer.bias = torch.nn.Parameter(torch.zeros(128, dtype = torch.bfloat16))
     model = torch.nn.Sequential(layer)
@@ -433,11 +436,36 @@ def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
     assert layer.bias.is_meta and list(layer._parameters) == ["weight", "bias"]
 
 
-def test_a_placed_layer_can_still_be_pickled(monkeypatch):
-    model = _placed_model(monkeypatch, "Int8WeightOnlyConfig")
-    model[0].__dict__.pop("extra_repr", None)  # quantize_ adds a partial that pickle refuses
-    loaded = pickle.loads(pickle.dumps(model)).to("cpu")
-    assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
+@LAYOUTS
+def test_a_placed_layer_can_still_be_saved_whole(monkeypatch, layout):
+    import torchao.quantization as tq
+
+    old = Version(torchao.__version__) < Version("0.17.0")
+    options = {}
+    if (
+        layout == "Int8WeightOnlyConfig"
+    ):  # version 1, the default before torchao 0.18, is not placed
+        if old and "version" not in tq.Int8WeightOnlyConfig.__dataclass_fields__:
+            pytest.skip("this torchao only makes version 1 weights, nothing of ours is saved")
+        options["version"] = 2
+    model = _placed_model(monkeypatch, layout, **options)
+    text = vars(model[0]).get("extra_repr")
+    if old and isinstance(text, types.MethodType) and not hasattr(model[0], text.__name__):
+        pytest.skip("this torchao's own layers cannot be loaded again after torch.save")
+    assert "_unsloth_lora_add" in model[0].__dict__
+    file = io.BytesIO()
+    torch.save(model, file)
+    file.seek(0)
+    copies = [torch.load(file, weights_only = False)]
+    if layout not in ("row", "block"):  # plain pickle has no FP8 storage
+        copies.append(pickle.loads(pickle.dumps(model)))
+    for loaded in copies:
+        loaded = loaded.to("cpu")
+        assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
+        assert getattr(loaded[0], "_unsloth_lora_add", None) is None
+        assert loaded[0].forward.__func__ is torch.nn.Linear.forward
+        loader_utils._enable_float8_tensor_backward(loaded)
+        assert loaded[0]._unsloth_lora_add.__func__ is model[0]._unsloth_lora_add.__func__
 
 
 def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):

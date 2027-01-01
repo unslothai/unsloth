@@ -274,6 +274,29 @@ def test_the_video_marker_follows_the_triton_cache_key_env(monkeypatch, tmp_path
     assert a != b and a.startswith(str(tmp_path)) and b.startswith(str(tmp_path))
 
 
+@pytest.mark.parametrize("dist", ["triton", "triton-windows", "triton-rocm"])
+def test_a_new_triton_builds_the_kernels_again_under_every_name(monkeypatch, tmp_path, dist):
+    import importlib.metadata as metadata
+
+    real, installed = metadata.version, {}
+
+    def version(name):
+        if not name.startswith(("triton", "pytorch-triton")):
+            return real(name)
+        if name not in installed:
+            raise metadata.PackageNotFoundError(name)
+        return installed[name]
+
+    monkeypatch.setattr(metadata, "version", version)
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda d: (8, 9))
+    job = {"name": "x", "config": {}, "dtype": "bf16", "shape": [1], "device": 0}
+    installed[dist] = "3.7.0"
+    before = prebuild._marker_path(job)
+    installed[dist] = "3.8.0"
+    assert before and prebuild._marker_path(job) != before
+
+
 def test_legacy_triton_cache_dir_honours_triton_home(monkeypatch, tmp_path):
     import builtins
 
@@ -319,6 +342,40 @@ _SCRIPT = textwrap.dedent(
         print("RESULT", json.dumps({"before": before, "after": count()}))
     """
 )
+
+
+def test_the_child_builds_its_vae_on_the_card_and_not_in_ram():
+    """LTX-2.5's VAE in float32 took 2.5 GB of RAM while the first prompt was read."""
+    diffusers = pytest.importorskip("diffusers")
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    made = []
+
+    class Watch(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if isinstance(out, torch.Tensor) and out.is_floating_point():
+                made.append((out.device.type, out.dtype, out.numel()))
+            return out
+
+    config = {
+        "block_out_channels": [32, 32],
+        "down_block_types": ["DownEncoderBlock2D"] * 2,
+        "up_block_types": ["UpDecoderBlock2D"] * 2,
+        "latent_channels": 4,
+    }
+    default = torch.get_default_dtype()
+    with Watch():
+        vae = prebuild._untrained(diffusers.AutoencoderKL, config, "meta", torch.bfloat16)
+    assert torch.get_default_dtype() == default
+    assert {(p.device.type, p.dtype) for p in vae.parameters()} == {("meta", torch.bfloat16)}
+    assert [m for m in made if m[2] > 64 and m[:2] != ("meta", torch.bfloat16)] == []
 
 
 def _run(tmp_path: Path, mode: str) -> dict:

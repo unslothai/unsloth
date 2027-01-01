@@ -49,6 +49,7 @@ export function Wave({
   className?: string;
 }) {
   const [box, { width }] = useBoxSize<HTMLDivElement>();
+  const seen = width > 0;
   const count = Math.max(1, Math.floor((width + STEP - BAR) / STEP));
   const path = useMemo(() => {
     if (width === 0) return "";
@@ -71,7 +72,7 @@ export function Wave({
         played.current.style.width = `${share * 100}%`;
         drawn = at;
       }
-      if (playing && loaded) frame = requestAnimationFrame(draw);
+      if (playing && loaded && seen) frame = requestAnimationFrame(draw);
     };
     draw();
     // A paused clip can still be sought from another player.
@@ -85,10 +86,10 @@ export function Wave({
   useEffect(() => {
     const read = () => setNow(loaded ? Math.floor(playbackSeconds()) : 0);
     read();
-    if (!(playing && loaded)) return;
+    if (!(playing && loaded && seen)) return;
     const timer = setInterval(read, 1000);
     return () => clearInterval(timer);
-  }, [playing, loaded]);
+  }, [playing, loaded, seen]);
   const dragging = useRef<0 | 1 | null>(null);
   const shareAt = (event: React.PointerEvent<HTMLElement>) => {
     const { left, width: wide } = event.currentTarget.getBoundingClientRect();

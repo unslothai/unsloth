@@ -17,6 +17,11 @@ from .test_diffusion_apu_pool_offload import OVERRIDE, SWITCH, _busy_gpu, _pc
 from .test_diffusion_apu_pool_windows import _windows_pc
 from .test_video_backend import fake_runtime  # noqa: F401 - fixture
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 GIB = 1024
 GB = 1000**3
 WAN_5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
@@ -54,7 +59,7 @@ def _load(
 ):
     _target(monkeypatch)
     ckpt = tmp_path / "wan2.2-ti2v-5b-Q8_0.gguf"
-    ckpt.write_bytes(b"gguf")
+    write_whole(ckpt)
     monkeypatch.setattr(V, "estimate_gguf_resident_mib", lambda _mib: int(denoiser_gib * GIB))
     monkeypatch.setattr(V.VideoBackend, "_resolve_checkpoint_path", lambda self, *a, **k: ckpt)
     plans = []

@@ -97,6 +97,8 @@ interface LocalOnDeviceCardProps {
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  sizeBytes?: number | null;
+  problem?: string | null;
   isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
@@ -252,6 +254,8 @@ export function LocalOnDeviceCard({
   sourceLabel,
   source,
   path,
+  sizeBytes,
+  problem,
   isStrataPle,
   showMemoryBar = true,
   isGguf,
@@ -515,7 +519,8 @@ export function LocalOnDeviceCard({
         ? formatAdapterLabel(adapterType, trainingMethod)
         : modelFormat === "checkpoint"
           ? "Checkpoint"
-          : modelFormat === "safetensors"
+          : modelFormat === "safetensors" ||
+              path.toLowerCase().endsWith(".safetensors")
             ? "Safetensors"
             : "Model";
   const formatTone =
@@ -559,6 +564,16 @@ export function LocalOnDeviceCard({
             no longer loads (missing config or unsupported quantization). You
             can still keep it on disk, or delete it to free space.
           </span>
+        </div>
+      )}
+      {problem && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/20 bg-amber-500/8 px-3 py-2 text-ui-12 leading-5 text-amber-700 dark:text-amber-300">
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={1.75}
+            className="mt-[1px] size-3.5 shrink-0"
+          />
+          <span className="min-w-0 break-words">{problem}</span>
         </div>
       )}
       <div className="hub-download-card">
@@ -794,6 +809,11 @@ export function LocalOnDeviceCard({
                       </div>
                     </PopoverContent>
                   </Popover>
+                )}
+                {!needsVariantSelection && Boolean(sizeBytes) && (
+                  <span className="shrink-0 tabular-nums">
+                    {formatBytes(sizeBytes ?? 0)}
+                  </span>
                 )}
                 {source !== "hf_cache" && (
                   <span className="truncate text-muted-foreground/85">

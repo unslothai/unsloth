@@ -92,6 +92,7 @@ def rag_available() -> bool:
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode=WAL")
+    sqlite_gate.apply_wal_synchronous(conn)
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS knowledge_bases (

@@ -40,6 +40,9 @@ class _Peft:
     def __init__(self, target_parameters = None):
         self.peft_config = {"default": SimpleNamespace(target_parameters = target_parameters)}
 
+    def named_modules(self):
+        return []
+
 
 def _load(names):
     nodes = []
@@ -148,6 +151,7 @@ def _writer(
         "_lora_gguf_adapter_name",
         "_lora_gguf_adapter_dir",
         "_newer_lora_gguf_converter",
+        "_outside_the_text_decoder",
     }
     nodes = _load(names)
     _assert_save_helpers_resolve(nodes, namespace)

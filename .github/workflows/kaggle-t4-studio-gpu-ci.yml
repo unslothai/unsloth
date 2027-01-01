@@ -138,14 +138,11 @@ jobs:
             RESOLVED="$UNSLOTH_REF"
           else
             RESOLVED=''
+            TAG="refs/tags/$UNSLOTH_REF" HEAD="refs/heads/$UNSLOTH_REF"
+            case "$UNSLOTH_REF" in refs/*) TAG="$UNSLOTH_REF" HEAD="$UNSLOTH_REF" ;; esac
             for attempt in 1 2 3; do
-              LS="$(git ls-remote https://github.com/unslothai/unsloth "$UNSLOTH_REF" "${UNSLOTH_REF}^{}" || true)"
-              PEELED="$(printf '%s\n' "$LS" | grep '\^{}$' | head -n1 | cut -f1)"
-              if [ -n "$PEELED" ]; then
-                RESOLVED="$PEELED"
-              else
-                RESOLVED="$(printf '%s\n' "$LS" | head -n1 | cut -f1)"
-              fi
+              LS="$(git ls-remote https://github.com/unslothai/unsloth "$TAG" "${TAG}^{}" "$HEAD" || true)"
+              RESOLVED="$(printf '%s\n' "$LS" | awk -v t="$TAG" -v h="$HEAD" '{s[$2]=$1} END{p=t "^{}"; print s[p] ? s[p] : s[t] ? s[t] : s[h]}')"
               if [ -n "$RESOLVED" ]; then break; fi
               echo "ls-remote attempt $attempt resolved nothing"
               sleep 10

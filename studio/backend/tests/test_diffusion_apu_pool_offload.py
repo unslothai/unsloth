@@ -13,6 +13,7 @@ import pytest
 import core.inference.diffusion_memory as dm
 from core.inference import diffusion as D
 from core.inference.diffusion_memory import DeviceMemory, UnifiedMemoryShortfallError
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import (  # noqa: F401 - fixture
     _fake_hf_api,
     _FakeSibling,
@@ -63,7 +64,7 @@ def _pc(
 
 def _backend(monkeypatch, tmp_path, *, denoiser_gib, encoder_gib):
     """A real ``load_pipeline`` of a stub checkpoint, priced at the given sizes."""
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     backend = D.DiffusionBackend()
     import torch
 

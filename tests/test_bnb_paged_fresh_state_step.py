@@ -131,6 +131,9 @@ def _run():
     return json.loads(lines[-1][len("RESULT ") :])
 
 
+pytestmark = pytest.mark.xdist_group("test_bnb_paged_fresh_state_step")
+
+
 @pytest.fixture(scope = "module")
 def result():
     return _run()

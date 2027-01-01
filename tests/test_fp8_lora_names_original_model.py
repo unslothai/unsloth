@@ -97,7 +97,9 @@ def test_save_lora_and_named_adapters(tmp_path):
     _check(tmp_path / "named" / "mine", copy)
 
 
-@pytest.mark.parametrize("suffix", ["", "-text-only", "-text-only-own-names"])
+@pytest.mark.parametrize(
+    "suffix", ["", "-text-only", "-text-only-own-names", "-renamed", "-checked", "-renamed-checked"]
+)
 @pytest.mark.parametrize("mode, value", [("row", True), ("block", "block")])
 def test_the_mode_is_read_from_every_name_a_copy_can_have(tmp_path, mode, value, suffix):
     copy = tmp_path / f"tiny-fp8-{mode}-0123456789ab{suffix}"
@@ -269,6 +271,7 @@ def test_a_plain_adapter_is_untouched_and_replaces_an_old_note(tmp_path):
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab",
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-rev-v1_0-0123456789ab-text-only",
         "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-text-only-own-names",
+        "/tmp/unsloth-fp8-1000/tiny-fp8-row-0123456789ab-checked",
         "/tmp/tiny-fp8-row",
         "C:\\Users\\me\\AppData\\Local\\unsloth\\fp8-cache\\tiny-fp8-row-0123456789ab",
     ],

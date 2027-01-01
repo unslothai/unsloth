@@ -943,6 +943,18 @@ pub(crate) fn view<R: Runtime>(app: &AppHandle<R>, tab_id: &str) -> Result<Webvi
         .ok_or_else(|| "no such tab".into())
 }
 
+pub(crate) fn open_hosts<R: Runtime>(app: &AppHandle<R>) -> Vec<String> {
+    let Some(state) = app.try_state::<BrowserViews>() else {
+        return Vec::new();
+    };
+    let inner = state.inner.lock().unwrap();
+    inner
+        .urls
+        .values()
+        .filter_map(|url| Some(Url::parse(url).ok()?.host_str()?.to_string()))
+        .collect()
+}
+
 fn draining<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     let state = app.state::<BrowserViews>();
     let inner = state.inner.lock().unwrap();
@@ -1636,6 +1648,8 @@ async fn create_view<R: Runtime>(
     let window_local = origin.is_some();
 
     let initial = Url::parse("about:blank").unwrap();
+    // WebKit connects to a page the app opens before `on_navigation` hears of it.
+    crate::browser_adblock::opening(&url);
     let deferred = url;
 
     let builder = WebviewBuilder::new(&label, WebviewUrl::External(initial))
@@ -1646,6 +1660,7 @@ async fn create_view<R: Runtime>(
                 |origin| local_navigation_allowed(url, origin),
             ) && reportable(url.as_str())
             {
+                crate::browser_adblock::opening(url);
                 return true;
             }
             if !reportable(url.as_str()) {
@@ -2374,6 +2389,7 @@ pub async fn browser_view_navigate<R: Runtime>(
         }
         return Ok(());
     }
+    crate::browser_adblock::opening(&url);
     page.navigate(url).map_err(|error| error.to_string())
 }
 

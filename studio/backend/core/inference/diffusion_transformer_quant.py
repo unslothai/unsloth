@@ -1232,6 +1232,31 @@ def mark_source_precision(module: Any, precision: str) -> Any:
     return module
 
 
+def _bnb_precision(module: Any) -> Optional[str]:
+    for flag, label in (("is_loaded_in_4bit", "bnb-4bit"), ("is_loaded_in_8bit", "bnb-8bit")):
+        if getattr(module, flag, False) is True:
+            return label
+    return None
+
+
+def stored_text_encoder_precision(pipe: Any) -> Optional[str]:
+    """As stored_transformer_precision, for the largest text encoder that is pre-quantized."""
+    names = ("text_encoder_3", "text_encoder_2", "text_encoder")
+    found = (_bnb_precision(getattr(pipe, name, None)) for name in names)
+    return next((label for label in found if label), None)
+
+
+def stored_transformer_precision(pipe: Any) -> Optional[str]:
+    """The precision a pre-quantized checkpoint was published in; its compute dtype does not say."""
+    for _, module in denoiser_modules(pipe):
+        if label := _bnb_precision(module):
+            return label
+        marked = getattr(module, SOURCE_PRECISION_ATTR, None)
+        if isinstance(marked, str):
+            return marked
+    return None
+
+
 _NARROW_STORED_DTYPES: dict[str, str] = {
     "F8_E4M3": "fp8",
     "F8_E5M2": "fp8",
@@ -3066,6 +3091,123 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
                     pending[0].to(home)
 
 
+def _runtime_leftovers(
+    transformer: Any, scheme: str, family: Optional[str], baked_excludes: Any, min_features: int
+) -> tuple[tuple, list]:
+    runtime = runtime_quant_tokens_for_scheme(scheme, family)
+    if not runtime or not isinstance(baked_excludes, (list, tuple)):
+        return (), []
+    tokens = tuple(t for t in runtime if t in baked_excludes)
+    if not tokens:
+        return (), []
+    import torch
+
+    from .diffusion_quant_pad import is_quantized_linear
+
+    keep = make_filter_fn(
+        min_features,
+        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
+        require_bf16 = True,
+    )
+    return tokens, [
+        (name, module)
+        for name, module in transformer.named_modules()
+        if isinstance(module, torch.nn.Linear)
+        and any(tok in name.lower() for tok in tokens)
+        and not is_quantized_linear(module)
+        and keep(module, name)
+    ]
+
+
+# What the rest of a load and a first picture take beside the copies.
+_RUNTIME_QUANT_RESERVE_MIB = 4096
+# Below this the kernel ends the server: with it, a load that got through before is never refused.
+_RUNTIME_QUANT_LAST_MIB = 1024
+
+
+def runtime_quant_ram_mib(family: Optional[str]) -> int:
+    """Free memory a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
+    if not int8_text_stream_enabled():
+        return 0
+    copies = _profile_table("int8_ram_copies_mib").get(str(family or "").strip().lower(), 0)
+    return copies + _RUNTIME_QUANT_RESERVE_MIB if copies else 0
+
+
+def _runtime_quant_copies_mib(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    device: str = "cpu",
+) -> tuple[int, int]:
+    """MiB of the 8-bit copies of (the layers used in every step, the modulation layers)."""
+
+    def _mib(names: Any) -> int:
+        weights = [transformer.get_submodule(name).weight for name in names]
+        return sum(w.numel() for w in weights if w.device.type == device) >> 20
+
+    leftovers = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)[1]
+    layout = streamed_weight_only_layout(scheme, family)
+    modulation = (
+        _modulation_fqns(
+            transformer, tuple(layout["weight_only_name_tokens"]), min_features, quantized = False
+        )
+        if layout
+        else ()
+    )
+    return _mib(name for name, _module in leftovers), _mib(modulation)
+
+
+# Set on a denoiser whose modulation layers stay 16 bit in the file: read once per picture, never copied to RAM.
+MODULATION_IN_FILE_ATTR = "_unsloth_modulation_in_file"
+
+
+def modulation_stays_in_file(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    *,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    logger: Any = None,
+) -> bool:
+    """Whether the free RAM is too small for the 8-bit copies of all layers, so that the modulation is left out.
+
+    Until they are converted, the layers are clean pages of the file, which cost nothing. MemoryError when RAM and swap
+    together do not hold the copies."""
+    from .diffusion_adaln_precompute import MODE_OFF, mode
+    from .diffusion_memory import linux_host_room_mib
+
+    copies, modulation = _runtime_quant_copies_mib(
+        transformer, scheme, family, baked_excludes, min_features
+    )
+    room = linux_host_room_mib() if copies or modulation else None
+    if room is None or room[0] >= copies + modulation + _RUNTIME_QUANT_RESERVE_MIB:
+        return False
+    import torch
+
+    in_file = bool(modulation) and mode() != MODE_OFF
+    # Blocks spread over several cards hold their modulation there, and in 8 bit they need half the room.
+    if torch.cuda.device_count() > 1:
+        in_file = in_file and sum(room) < copies + modulation + _RUNTIME_QUANT_LAST_MIB
+    need = copies + (
+        _RUNTIME_QUANT_RESERVE_MIB if in_file else modulation + _RUNTIME_QUANT_LAST_MIB
+    )
+    if sum(room) < need:
+        raise MemoryError(
+            f"it needs {need / 1024:.1f} GB of free system memory and {sum(room) / 1024:.1f} GB are free with swap; a "
+            "GGUF build of the model needs less"
+        )
+    if logger is not None and room[0] < need:
+        logger.info(
+            "diffusion.transformer_quant: %d MiB of RAM are free, the 8-bit copies need %d: the swap is used, slowly",
+            room[0],
+            need,
+        )
+    return in_file
+
+
 def quantize_runtime_leftovers(
     transformer: Any,
     scheme: str,
@@ -3076,34 +3218,13 @@ def quantize_runtime_leftovers(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    runtime = runtime_quant_tokens_for_scheme(scheme, family)
-    if not runtime or not isinstance(baked_excludes, (list, tuple)):
-        return 0
-    tokens = tuple(t for t in runtime if t in baked_excludes)
-    if not tokens:
+    tokens, targets = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)
+    if not targets:
         return 0
     import time
 
-    import torch
     from torchao.quantization import quantize_
 
-    from .diffusion_quant_pad import is_quantized_linear
-
-    keep = make_filter_fn(
-        min_features,
-        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
-        require_bf16 = True,
-    )
-    targets = [
-        (name, module)
-        for name, module in transformer.named_modules()
-        if isinstance(module, torch.nn.Linear)
-        and any(tok in name.lower() for tok in tokens)
-        and not is_quantized_linear(module)
-        and keep(module, name)
-    ]
-    if not targets:
-        return 0
     config = _make_quant_config(scheme)
     t0 = time.perf_counter()
     _hop_each(

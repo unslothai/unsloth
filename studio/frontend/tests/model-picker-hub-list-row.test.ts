@@ -355,6 +355,7 @@ test("a media row names what differs, not the precision its repository stores", 
       hostClass: "dense-quant",
       denseQuantSchemes: ["int8", "fp8"],
       slowRows: undefined,
+      mediaOffers: null,
       diffusionLoad,
     });
   const media = row(true);

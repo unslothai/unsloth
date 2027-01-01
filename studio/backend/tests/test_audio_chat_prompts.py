@@ -172,6 +172,29 @@ def test_granite_speech_trains_with_audio_tokens_and_an_end_token(
         assert trained == (answer + "<|eos|>" if completions_only else prompt + answer + "<|eos|>")
 
 
+@pytest.mark.parametrize("completions_only", [True, False])
+def test_short_prompt_predicts_its_first_word_with_either_padding_side(completions_only):
+    class RightPaddedGranite(_Granite):
+        def __call__(self, *args, **kwargs):
+            batch = super().__call__(*args, **kwargs)
+            for ids, mask in zip(batch["input_ids"], batch["attention_mask"]):
+                start = int((mask == 0).sum())
+                ids.copy_(ids.roll(-start))
+                mask.copy_(mask.roll(-start))
+            return batch
+
+    for cls in (_Granite, RightPaddedGranite):
+        batch = _batch(cls(GRANITE_4), train_on_completions = completions_only)
+        for i, answer in enumerate(("one", "a longer answer")):
+            labels = batch["labels"][i]
+            first = (labels == EOS).nonzero().item() - len(answer)
+            assert batch["input_ids"][i, first - 1] == ord(":")
+            assert labels[first] == ord(answer[0])
+            assert labels[first - 1] == (-100 if completions_only else ord(":"))
+            assert labels[first + len(answer)] == EOS
+            assert (labels[first + len(answer) + 1 :] == -100).all()
+
+
 def test_voxtral_trains_on_its_own_prompt_and_an_end_token():
     pytest.importorskip("soundfile")
     processor = VoxtralProcessor()

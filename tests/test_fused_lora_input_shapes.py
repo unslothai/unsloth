@@ -383,12 +383,14 @@ def test_layers_without_a_fused_kernel_add_a_small_lora_first(monkeypatch):
 
 @pytest.mark.parametrize("width", [32, 4096])
 def test_narrow_fp8_layers_keep_the_old_order(monkeypatch, width):
-    def _float8_tensor_lora_add(x):
-        pass
+    import types
+
+    from unsloth.models.loader_utils import _float8_tensor_lora_add
 
     model = _tiny_peft_model("llama")
     layer = model.base_model.model.model.layers[0].self_attn.q_proj.base_layer
-    layer._unsloth_lora_add, layer.in_features = _float8_tensor_lora_add, width
+    layer._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, layer)
+    layer.in_features = width
     _patch_peft_model(monkeypatch, model)
     assert hasattr(layer, "_unsloth_lora_add") == (width >= 2048)
 

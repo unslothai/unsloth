@@ -86,6 +86,15 @@ def test_a_build_that_cannot_start_is_named_until_a_driver_update(pc, klass):
     assert fast.device == klass and fast.processor_notice is None
 
 
+def test_the_native_engine_says_nothing_of_a_missing_triton(pc, monkeypatch):
+    from core import _triton_guard
+
+    monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    pc("cuda", dead = False).image()
+    status = pc.status()
+    assert status.loaded and status.slower_notice is None and status.slower_command is None
+
+
 def test_a_build_that_starts_without_finding_the_card_is_named(pc, monkeypatch):
     pc("vulkan", dead = False)
     _no_card_listed(monkeypatch)
@@ -189,3 +198,17 @@ def test_a_clip_after_the_build_failed_for_pictures_is_explained(
     assert h3_on("linux", card)[0] == "cpu"
     assert "does not run on this PC, so clips" in _video_notice(served.backend.status())
     assert "does not run on this PC, so clips" in _video_notice(served.load(WAN5B))
+
+
+def test_a_clip_on_a_card_the_kept_cuda_build_does_not_know_is_explained(
+    h3_on,  # noqa: F811
+    served,  # noqa: F811
+    monkeypatch,
+):
+    gap = "has no code for this graphics card"
+    monkeypatch.setattr(bk, "_cuda_build_gap", lambda _card = None: gap)
+    monkeypatch.setattr(bk, "_build_for_old_nvidia_card", lambda _card = None: "cuda")
+    assert h3_on("linux", NVIDIA)[0] == "cuda"
+    for status in (served.backend.status(), served.load(WAN5B)):
+        notice = _video_notice(status)
+        assert gap in notice and "clips cannot be made. Connect this PC to the internet" in notice

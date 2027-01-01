@@ -19,6 +19,7 @@ import {
   withoutStreamdownAnimationPlugin,
 } from "../src/components/assistant-ui/streaming-render-schedule.ts";
 import { preprocessLaTeX } from "../src/lib/latex.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 test("an unfinished link stays literal instead of showing Streamdown's blocked placeholder", () => {
   const cache = new IncrementalMarkdownCache();
@@ -563,9 +564,9 @@ test("a bracket-dense reply does not stall the scan", () => {
   for (let run = 0; run < 3; run += 1) markdownRenderScope(reply);
   const samples = [];
   for (let run = 0; run < 5; run += 1) {
-    const started = performance.now();
+    const started = cpuNow();
     markdownRenderScope(reply);
-    samples.push(performance.now() - started);
+    samples.push(cpuNow() - started);
   }
   const median = samples.sort((a, b) => a - b)[2];
   assert.ok(median < 150, `scope took ${median.toFixed(1)}ms on a 100k bracket-dense reply`);
@@ -573,9 +574,9 @@ test("a bracket-dense reply does not stall the scan", () => {
 
 test("malformed inline-link titles do not rescan the remaining reply", () => {
   const reply = `${"[x](/url (".repeat(20_000)}\` [1] \`\n\n[1]: /one\n`;
-  const started = performance.now();
+  const started = cpuNow();
   markdownRenderScope(reply);
-  const elapsed = performance.now() - started;
+  const elapsed = cpuNow() - started;
   assert.ok(
     elapsed < 500,
     `20k malformed inline links took ${elapsed.toFixed(1)}ms`,
@@ -584,9 +585,9 @@ test("malformed inline-link titles do not rescan the remaining reply", () => {
 
 test("unterminated HTML delimiters do not rescan the remaining reply", () => {
   const reply = `${"<!--".repeat(20_000)}\` [1]\n\n[1]: /one\n`;
-  const started = performance.now();
+  const started = cpuNow();
   assert.equal(markdownRenderScope(reply), "document");
-  const elapsed = performance.now() - started;
+  const elapsed = cpuNow() - started;
   assert.ok(
     elapsed < 500,
     `20k unterminated HTML comments took ${elapsed.toFixed(1)}ms`,
@@ -860,11 +861,11 @@ test("an update with unchanged text repeats no work", () => {
   const cache = new IncrementalMarkdownCache();
   const first = cache.update(source);
 
-  const started = performance.now();
+  const started = cpuNow();
   for (let repeat = 0; repeat < 200; repeat += 1) {
     assert.equal(cache.update(source).markdown, first.markdown);
   }
-  assert.ok(performance.now() - started < 100);
+  assert.ok(cpuNow() - started < 100);
 });
 
 test("Streamdown re-renders only when the Markdown string changes", () => {
@@ -960,9 +961,9 @@ test("a reply dense with `]:` and no definition does not pay per occurrence", ()
   for (let i = 0; i < 3; i += 1) markdownRenderScope(dense + " ");
   const runs: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     markdownRenderScope(dense + " ".repeat(i));
-    runs.push(performance.now() - t0);
+    runs.push(cpuNow() - t0);
   }
   const median = runs.sort((a, b) => a - b)[2]!;
   assert.ok(median < 100,
@@ -972,9 +973,9 @@ test("a reply dense with `]:` and no definition does not pay per occurrence", ()
   for (let i = 0; i < 3; i += 1) markdownRenderScope(invalid + " ");
   const invalidRuns: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     markdownRenderScope(invalid + " ".repeat(i));
-    invalidRuns.push(performance.now() - t0);
+    invalidRuns.push(cpuNow() - t0);
   }
   const invalidMedian = invalidRuns.sort((a, b) => a - b)[2]!;
   assert.ok(invalidMedian < 100,
@@ -991,9 +992,9 @@ test("unclosed backtick runs of many widths do not rescan the paragraph", () => 
   for (let i = 0; i < 3; i += 1) markdownRenderScope(reply + " ");
   const samples: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     assert.equal(markdownRenderScope(reply + " ".repeat(i)), "document");
-    samples.push(performance.now() - t0);
+    samples.push(cpuNow() - t0);
   }
   const median = samples.sort((a, b) => a - b)[2]!;
   assert.ok(median < 100, `321k of backtick runs cost ${median.toFixed(1)}ms`);
@@ -1018,9 +1019,9 @@ test("a run of `[` before a reference does not walk the widened label budget", (
   for (let i = 0; i < 3; i += 1) markdownRenderScope(run + " ");
   const runs: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     markdownRenderScope(run + " ".repeat(i));
-    runs.push(performance.now() - t0);
+    runs.push(cpuNow() - t0);
   }
   const median = runs.sort((a, b) => a - b)[2]!;
   assert.ok(median < 150,
@@ -1033,9 +1034,9 @@ test("a reply whose every `]` is escaped does not rescan the tail per seam", () 
   for (let i = 0; i < 3; i += 1) markdownRenderScope(escaped + " ");
   const runs: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     markdownRenderScope(escaped + " ".repeat(i));
-    runs.push(performance.now() - t0);
+    runs.push(cpuNow() - t0);
   }
   const median = runs.sort((a, b) => a - b)[2]!;
   assert.ok(median < 150,
@@ -1047,9 +1048,9 @@ test("a seam whose reference label is past the cap is rejected once, not per `[`
   for (let i = 0; i < 3; i += 1) markdownRenderScope(packed + " ");
   const runs: number[] = [];
   for (let i = 0; i < 5; i += 1) {
-    const t0 = performance.now();
+    const t0 = cpuNow();
     markdownRenderScope(packed + " ".repeat(i));
-    runs.push(performance.now() - t0);
+    runs.push(cpuNow() - t0);
   }
   const median = runs.sort((a, b) => a - b)[2]!;
   assert.ok(median < 150,

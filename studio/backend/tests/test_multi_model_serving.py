@@ -446,15 +446,47 @@ def test_the_status_tells_a_memory_squeeze_of_any_loaded_model(
     async def slot_status(subject):
         llama = inf.get_llama_cpp_backend()
         return InferenceStatusResponse(
-            active_model = llama.model_identifier, gpu_memory_squeezed = llama.gpu_memory_squeezed
+            active_model = llama.model_identifier,
+            gpu_memory_squeezed = llama.gpu_memory_squeezed,
+            gpu_memory_squeeze_cause = llama.gpu_memory_squeeze_cause,
         )
 
     monkeypatch.setattr(inf, "_slot_status", slot_status)
     backends[0].gpu_memory_squeezed = primary
     backends[1].llama.gpu_memory_squeezed = extra
-    assert asyncio.run(inf.get_status("s")).gpu_memory_squeezed is shown
+    backends[0].gpu_memory_squeeze_cause = "other" if primary else None
+    backends[1].llama.gpu_memory_squeeze_cause = "own" if extra else None
+    status = asyncio.run(inf.get_status("s"))
+    assert status.gpu_memory_squeezed is shown
+    assert status.gpu_memory_squeeze_cause == ("own" if extra else "other" if primary else None)
     named = asyncio.run(inf.get_status("s", model = "org/B-GGUF"))
     assert named.gpu_memory_squeezed is extra
+
+
+@pytest.mark.parametrize(
+    "primary, extra, shown",
+    [
+        (None, None, None),
+        (None, {}, 0),
+        ({}, None, 0),
+        ({}, {"missing_mib": 13}, 13),
+        ({"missing_mib": 5}, {"missing_mib": 13}, 5),
+        ({"missing_mib": 5}, {}, 5),
+    ],
+)
+def test_the_status_tells_slow_pictures_of_any_loaded_model(
+    backends, monkeypatch, primary, extra, shown
+):
+    async def slot_status(subject):
+        return InferenceStatusResponse(picture_memory = inf._slot_picture_memory())
+
+    monkeypatch.setattr(inf, "_slot_status", slot_status)
+    backends[0].picture_memory = primary
+    backends[1].llama.picture_memory = extra
+    told = asyncio.run(inf.get_status("s")).picture_memory
+    assert (told and told.missing_mib) == shown
+    named = asyncio.run(inf.get_status("s", model = "org/B-GGUF")).picture_memory
+    assert (named is None) == (extra is None)
 
 
 def test_status_describes_the_named_slot_and_lists_the_rest(backends, monkeypatch):

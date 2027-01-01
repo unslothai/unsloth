@@ -190,12 +190,14 @@ def test_resolve_refuses_another_bases_checkpoint_before_downloading(monkeypatch
     monkeypatch.setattr(
         pq,
         "_remote_header",
-        lambda repo, name, token: seen.append(name) or _header(base = "x/FLUX.2-klein-4B"),
+        lambda repo, name, token: seen.append(name) or _header(base = "x/FLUX.2-klein-9B"),
     )
     monkeypatch.setattr(dp, "_download_checkpoint_name", lambda *a, **k: pytest.fail("downloaded"))
     assert (
         pq.resolve_fp8_checkpoint("flux.2-klein", "black-forest-labs/FLUX.2-klein-base-4B") is None
     )
+    assert seen == []  # no FP8 file of its own
+    assert pq.resolve_fp8_checkpoint("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B") is None
     assert seen == [
         "FLUX.2-klein-4B-FP8.safetensors"
     ]  # Studio's own safetensors only, no comfy / pickle

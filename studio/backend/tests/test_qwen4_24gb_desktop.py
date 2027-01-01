@@ -12,6 +12,8 @@ from core.inference import llama_cpp as lc
 pytestmark = pytest.mark.xdist_group("qwen4_24gb_desktop")
 
 STEP = ("GGML_CUDA_HC_STEP_FUSE", "GGML_CUDA_Q8_1_ONCE", "GGML_CUDA_MOE_STEP_TAIL")
+FLOOR = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+RETRY = "LLAMA_MOE_LAYER_MAJOR_LEND_RETRY"
 # Not timed on a card that a desktop uses, nor under WSL2.
 FREE_LINUX_ONLY = (
     "GGML_CUDA_QSA_INDEX_STEP",
@@ -74,10 +76,27 @@ def plans(tmp_path_factory):
     for target in ("900", "1500"):
         given = [*f16, "--fit-target", target]
         profiles[f"4090_short_{target}"] = card("4090", 21504, extra_args = given)
+    shared = {
+        "mtp": {},
+        "mtp_wsl": {"wsl": True},
+        "mtp_own_target": {"extra_args": ["--fit-target", "733"]},
+        "mtp_target": {"extra_args": ["--fit-target", "800"]},
+        "mtp_reserve_off": {"env": {"UNSLOTH_MEASURED_RESERVE": "0"}},
+    }
+    for n in CARDS:
+        profiles[f"{n}_20800"] = card(n, 20800)
+        profiles.update({f"{n}_{k}": card(n, 19400, **v) for k, v in shared.items()})
+    profiles["3090_q8"] = card("3090", 24116)
+    small = {"cuda_card": ("NVIDIA RTX A4500", "8.6"), "total_mib": 20470, "width": 16}
+    profiles["a4500_mtp_20070"] = {**small, "free_mib": 20070}
     cell = "cuda-{}|qwen4_35b_a3b_{}|v24|g4|r64|{}"
     ids = {k: cell.format("linux", "q4kxl", k) for k in profiles}
     ids["win"] = cell.format("win", "q4kxl", "4090_22200")
     ids["iq3"] = cell.format("linux", "iq3xxs", "4090_22200")
+    # Only the newer files have the MTP drafter inside.
+    mtp = {k: "q4kxl_v35" for k in profiles if "_mtp" in k}
+    mtp["3090_q8"] = "q8kxl_v35"
+    ids.update({k: cell.format("linux", quant, k) for k, quant in mtp.items()})
     (rows,) = H.plan_variants(
         tmp_path_factory.mktemp("desktop"),
         [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": "1"})],
@@ -107,7 +126,9 @@ def test_a_desktop_card_starts_like_a_free_one(plans, free):
 )
 def test_other_launches_do_not_move(plans, cell):
     env = _env(plans[cell])
-    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM", "LLAMA_MOE_PROMPT_CHAIN"))
+    assert not any(k in env for k in (*STEP, "LLAMA_DFLASH2_P_CUM"))
+    # Windows with an RTX 40 card has its own prompt switches.
+    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (cell == "win")
 
 
 def test_a_context_of_65536_gets_the_reserve_too(plans):
@@ -130,8 +151,33 @@ def test_no_launch_has_the_longer_drafts_without_the_reserve(plans, n, wsl, ctx,
     more = free > 22528 or (n == "4090" and not wsl)
     assert ("LLAMA_DFLASH2_P_CUM" in _env(row)) == more
     assert H.flag(row[2], "--spec-draft-n-max") == ("7" if more else "3")
-    assert H.flag(row[2], "--fit-target") == ("1344" if more else "1024")
-    assert _env(row).get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB") == ("448" if more else None)
+    floor = more or not wsl
+    assert H.flag(row[2], "--fit-target") == ("1344" if more else "1376" if floor else "1024")
+    assert _env(row).get(FLOOR) == ("448" if floor else None)
+
+
+@pytest.mark.parametrize("n", CARDS)
+def test_a_card_that_others_use_keeps_memory_free_beside_long_prompts(plans, n):
+    def got(name):
+        row = plans[f"{n}_{name}"]
+        return H.flag(row[2], "--fit-target"), _env(row).get(FLOOR), _env(row).get(RETRY)
+
+    assert got("mtp") == ("960", "304", "1") and got("20800") == ("1376", "448", None)
+    assert H.flag(plans[f"{n}_mtp"][2], "--spec-type") == "draft-mtp"
+    assert got("mtp_wsl") == got("mtp_reserve_off") == ("733", None, None)
+    assert got("mtp_own_target") == ("733", None, None)
+    assert got("mtp_target") == ("800", None, None)
+
+
+def test_a_20gb_card_keeps_its_launch(plans):
+    row = plans["a4500_mtp_20070"]
+    assert H.flag(row[2], "--fit-target") == "614" and FLOOR not in _env(row)
+
+
+def test_the_largest_file_keeps_memory_free_on_a_whole_card(plans):
+    row = plans["3090_q8"]
+    assert H.flag(row[2], "--fit-target") == "960"
+    assert (_env(row)[FLOOR], _env(row)[RETRY]) == ("304", "1")
 
 
 def test_a_typed_target_in_wsl2_stays_and_limits_the_drafts(plans):
@@ -186,9 +232,10 @@ def test_a_3090_beside_a_desktop_keeps_memory_free(plans, free, ubatch, target):
     assert H.flag(row[2], "--ubatch-size") == ubatch
     assert H.flag(row[2], "--fit-target") == target
     assert env["LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"] == "448"
-    assert "LLAMA_KV_LEND" not in env and not any(k in env for k in STEP)
+    assert "LLAMA_KV_LEND" not in env
+    assert all((k in env) == (free > 22400) for k in STEP)
     assert H.flag(row[2], "--spec-draft-n-max") == "7" and "LLAMA_DFLASH2_P_CUM" in env
-    assert ("LLAMA_MOE_PROMPT_CHAIN" in env) == (ubatch == "2048")
+    assert "LLAMA_MOE_PROMPT_CHAIN" in env
 
 
 def test_a_free_3090_and_a_typed_target_do_not_move(plans):
@@ -254,8 +301,8 @@ def test_q4_k_m_gets_the_reserve_with_three_drafts_too(plans, card, quant, free,
     argv[argv.index("--fit-target") + 1] = "1024"
     argv[argv.index("--spec-draft-n-max") + 1] = "3"
     env = {k: v for k, v in _env(row).items() if k != "LLAMA_DFLASH2_P_CUM"}
-    if free < 22529:
-        env.pop("GGML_CUDA_HC_STEP_FUSE")  # this file has no step kernels below 22 GiB
+    if free < 22529 or card == "3090":
+        env.pop("GGML_CUDA_HC_STEP_FUSE", None)
     got = lc._card24_fit_target_argv(argv, env, "qwen4exp", (free,))
     assert (got and H.flag(got, "--fit-target")) == target
 
@@ -291,6 +338,8 @@ def test_longer_drafts_only_where_the_reserve_applies(plans, card, quant, ctx, m
     argv[argv.index("--fit-target") + 1] = "1024"
     sm = {"4090": 89, "3090": 86}[card]
     timed = quant == "UD-Q4_K_XL" or (quant, card) == ("UD-Q4_K_M", "4090")
+    if not timed:
+        env = {k: v for k, v in env.items() if k != "GGML_CUDA_HC_STEP_FUSE"}
     for free in (21504, 22200, 22600, 23200, 24082):
         for kv in ("f16", "q8_0"):
             cmd = [*argv, "--cache-type-k", kv, "--cache-type-v", kv]
@@ -315,3 +364,45 @@ def test_a_short_context_needs_only_the_usual_target(plans):
         assert int(H.flag(row[2], "-c")) <= 65536 and H.flag(row[2], "--fit-target") == target
         assert H.flag(row[2], "--spec-draft-n-max") == drafts
         assert ("GGML_CUDA_HC_STEP_FUSE" in _env(row)) == (drafts == "7")
+
+
+@pytest.mark.parametrize("quant", ["UD-Q3_K_XL", "UD-Q4_K_M", "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0"])
+@pytest.mark.parametrize(
+    "draft, ubatch, room",
+    [
+        ("draft-mtp", "1536", (304, 960, True)),
+        ("draft-mtp", "2048", (304, 960, True)),
+        ("draft-dflash", "1536", (448, 1216, False)),
+        ("draft-dflash", "2048", (448, 1376, False)),
+        ("draft-eagle3", "1536", None),
+    ],
+)
+def test_every_qwen4_file_keeps_memory_free(monkeypatch, quant, draft, ubatch, room):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+
+    def got(
+        total = 24576,
+        free = 22200,
+        target = "737",
+        **env,
+    ):
+        cmd = ["llama-server", "-m", f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf"]
+        cmd += ["--fit", "on", "--fit-target", target, "--moe-cache-mib", "auto"]
+        cmd += ["--spec-type", draft, "--ubatch-size", ubatch]
+        return lc._card24_shared_room(cmd, env, "qwen4exp", [total], [free])
+
+    assert got() == got(23034, 22500) == room
+    assert (
+        got(target = "1500")
+        is got(20470, 20070)
+        is got(16380)
+        is got(32607)
+        is got(free = 12000)
+        is None
+    )
+    assert got(GGML_CUDA_GRAPH_RESERVE_MIB = "224") is None
+    for name in ("POOL", "GROW_FLOOR"):
+        with monkeypatch.context() as typed:
+            typed.setenv(f"LLAMA_MOE_LAYER_MAJOR_{name}_MIB", "304")
+            assert got() is None

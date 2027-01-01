@@ -240,9 +240,9 @@ test("the Images page applies the loaded family recipe only to an untouched fall
   const ready = src.slice(src.indexOf('if (p.phase === "ready")'), src.indexOf('if (p.phase === "error")'));
   assert.match(ready, /loadedRecipeFor\(\s*pickDefaults\.current/);
   assert.match(ready, /!pickRecipeSuperseded\.current\?\.\(\)/);
-  assert.match(ready, /cur === picked\.steps \? loadedRecipe\.steps : cur/);
+  assert.match(ready, /cur === shown\.steps \? own\.steps : cur/);
   assert.match(ready, /picked = pickDefaults\.current \?\? DEFAULT_GEN/);
-  assert.match(ready, /if \(heldLoraRecipe\.current\) heldLoraRecipe\.current\.model = loadedRecipe;\s*else \{\s*setSteps/);
+  assert.match(ready, /const shown = held\?\.preset \?\? picked;/);
   assert.match(src, /pickDefaults\.current = saved \? null : recommended/);
 });
 
@@ -393,7 +393,7 @@ test("distilled checkpoints get their publishers' recipes, not their family's", 
   ]) {
     assert.deepEqual(defaultsFor(id), { steps: 8, guidance: 3.25 }, id);
   }
-  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.25 });
+  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.5 });
   assert.deepEqual(defaultsFor("anima-turbo-v1.1.safetensors"), { steps: 10, guidance: 1 });
   assert.equal(
     defaultsKeyFor("circlestone-labs/Anima", "anima", "split_files/diffusion_models/anima-turbo-v1.1.safetensors"),

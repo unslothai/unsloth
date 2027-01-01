@@ -30,7 +30,7 @@ import {
   toolValueKey,
 } from "../tools/select";
 import type { AudioHostState } from "./audio-host-state";
-import type { AudioSourceStatus } from "./audio-source-state";
+import { type AudioSourceStatus, sourceErrorOf } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 
 export const SEPARATE_TRACK_EXPIRED_MESSAGE = SEPARATE_EXPIRED_MESSAGE;
@@ -130,7 +130,7 @@ export function useSeparateGeneration({
     sourceBusy:
       sourceStatus.phase === "uploading" || sourceStatus.phase === "recording",
     sourceExpired,
-    sourceError: sourceStatus.phase === "error" ? sourceStatus.message : null,
+    sourceError: sourceErrorOf(source, sourceStatus),
   });
   const addTrack = {
     label: "Add a recording",

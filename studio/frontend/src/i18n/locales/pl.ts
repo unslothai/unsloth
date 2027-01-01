@@ -85,6 +85,11 @@ export const pl = {
     lensMagnify: "Powiększ",
     lensShrink: "Pomniejsz",
   },
+  savedFile: {
+    copy: "Zapisano kopię w folderze {folder}",
+    named: "Zapisano {name} w folderze {folder}",
+    many: "Pliki zapisane w folderze {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Otwórz w przeglądarce Unsloth",
     openExternal: "Otwórz w zewnętrznej przeglądarce",
@@ -228,6 +233,7 @@ export const pl = {
     noResult: "Model nie zwrócił obrazu. Spróbuj ponownie.",
     loadFailed: "Nie udało się wczytać {model}. Otwórz go raz na stronie Obrazy i spróbuj ponownie.",
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
+    pickGone: "{model} jest teraz niedostępny. Wybierz inny model do tej edycji.",
     notExtended: "Nie udało się rozszerzyć obrazu",
     notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
     notExtendedPaid: "Model pozostawił nowe krawędzie puste. Dostawca i tak naliczy opłatę za to zamówienie. Obraz pojawi się w galerii za kilka minut z oznaczeniem „{mark}”.",
@@ -500,9 +506,15 @@ export const pl = {
       "Gdy otwierasz link w nowej karcie za pomocą ⌘ lub Ctrl, pokazuj ją zamiast otwierać w tle.",
     switchToNewTabsNative:
       "Strony w aplikacji komputerowej zawsze otwierają nowe karty na pierwszym planie.",
-    blockAdsSetting: "Blokuj reklamy",
+    blockAdsSetting: "Blokuj reklamy i elementy śledzące",
     blockAdsSettingDescription:
-      "Strony pomijają znane serwery reklam, wyskakujących okien i przekierowań (EasyList). Wyłącz, jeśli strona nie działa.",
+      "Strony we wbudowanej przeglądarce pomijają znane serwery reklam, śledzenia i wyskakujących okien. Wyłącz, jeśli strona nie działa.",
+    blockHarmfulSetting: "Blokuj szkodliwe witryny",
+    blockHarmfulSettingDescription:
+      "Strony we wbudowanej przeglądarce nie mogą łączyć się z serwerami znanymi ze złośliwego oprogramowania lub fałszywych stron logowania.",
+    blockHarmfulOffTitle: "Wyłączyć blokowanie szkodliwych witryn?",
+    blockHarmfulOffDescription:
+      "Strony we wbudowanej przeglądarce będą wtedy mogły wczytywać treści z serwerów znanych ze złośliwego oprogramowania lub fałszywych stron logowania.",
     defaultZoomSetting: "Domyślne powiększenie",
     defaultZoomSettingDescription:
       "Jak duże są strony po otwarciu. Zresetowanie powiększenia strony przywraca tę wartość.",
@@ -1248,6 +1260,17 @@ export const pl = {
     title: "Model działa wolniej",
     description:
       "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+    ownDescription:
+      "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
+    reloadDescription:
+      "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
+    pictureTitle: "Obrazy są teraz wolne",
+    pictureDescription:
+      "Inny program używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Zamknij go, a następny obraz znów będzie szybki.",
+    pictureOwnDescription:
+      "Inny model Unsloth używa pamięci karty graficznej i brakuje {mib} MiB, aby czytać tam obrazy. Usuń go z pamięci, a następny obraz znów będzie szybki.",
+    pictureNoRoomDescription:
+      "Część tego modelu, która czyta obrazy, nie mieści się na karcie graficznej obok modelu: brakuje {mib} MiB. Obrazy czyta procesor.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -1412,6 +1435,7 @@ export const pl = {
     cancel: "Anuluj",
     close: "Zamknij",
     delete: "Usuń",
+    remove: "Usuń",
     discard: "Odrzuć",
     done: "Gotowe",
     error: "Błąd",
@@ -2701,6 +2725,7 @@ export const pl = {
     },
     sandbox: {
       title: "Bezpieczeństwo",
+      turnOff: "Wyłącz",
       description:
         "Czy wywołania narzędzi Python i Terminal działają w piaskownicy systemu operacyjnego na tym komputerze.",
       docs: "Dokumentacja",
@@ -2811,6 +2836,23 @@ export const pl = {
       trustedFoldersAdd: "Dodaj folder",
       trustedFoldersChooseTitle: "Wybierz zaufany folder",
       trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
+      modelChecks: {
+        title: "Kontrole modeli",
+        gguf: {
+          label: "Sprawdzaj szablony czatu GGUF",
+          description: "Przed wczytaniem pliku GGUF szuka poleceń ukrytych w szablonie czatu i plików ukrytych za wagami.",
+          offTitle: "Wyłączyć kontrolę GGUF?",
+          offDescription: "Oznaczone pliki GGUF będą wtedy wczytywane bez ostrzeżenia. Szkodliwy szablon czatu może skłonić model do uruchamiania poleceń za pomocą narzędzi.",
+        },
+        remoteCode: {
+          label: "Sprawdzaj własny kod modeli",
+          description: "Skanuje kod Pythona, którego potrzebują niektóre modele safetensors (trust_remote_code), zanim będzie mógł się uruchomić.",
+          offTitle: "Wyłączyć kontrolę własnego kodu?",
+          offDescription: "Szkodliwy kod nie będzie już oznaczany ani blokowany, a na tym komputerze może zrobić wszystko to, co Ty. Unsloth nadal pyta, zanim uruchomi kod modelu.",
+        },
+        loadError: "Nie udało się wczytać kontroli modeli.",
+        saveError: "Nie udało się zapisać kontroli modeli.",
+      },
       network: {
         title: "Sieć",
         modeLabel: "Do czego model może mieć dostęp",
@@ -2886,9 +2928,7 @@ export const pl = {
       downloadingAllLogs: "Pakowanie dzienników...",
       exportMaskedNote:
         "Poświadczenia są maskowane w eksportowanych plikach. Bardzo duże dzienniki zachowują tylko najnowsze wiersze, a niektóre dzienniki mogą zostać całkowicie pominięte; zobacz EXPORT_WARNINGS.txt w archiwum.",
-      downloadedTo: "Zapisano w {path}",
       downloadedToBrowser: "Rozpoczęto pobieranie.",
-      showInFolder: "Pokaż w folderze",
       openLogsFolder: "Otwórz folder dzienników",
       openLogsFolderFailed: "Nie udało się otworzyć folderu dzienników.",
       exportFailed: "Nie udało się pobrać dzienników.",
@@ -3274,7 +3314,7 @@ export const pl = {
           "Pobieraj wskazany w żądaniu API plik GGUF, który nie został jeszcze pobrany. Każdy, kto ma klucz API, może wtedy zużywać miejsce na dysku i przepustowość.",
         idleUnload: "Automatyczne zwalnianie przy bezczynności",
         idleUnloadDescription:
-          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. 0 utrzymuje model wczytany, minimum 60.",
+          "Zwalniaj VRAM po podanej liczbie sekund bezczynności. Następna wiadomość ponownie wczytuje model. 0 utrzymuje model wczytany, minimum 60.",
         idleSecondsAriaLabel:
           "Sekundy do automatycznego zwolnienia przy bezczynności",
         mediaEnable: "Przełączaj model obrazów i wideo według żądania",
@@ -3288,9 +3328,6 @@ export const pl = {
           "Sekundy do automatycznego zwolnienia modeli obrazów i wideo",
         mediaIdlePaused:
           "Wstrzymane, gdy włączona jest opcja Utrzymuj model w pamięci GPU.",
-        idleNeedsEnable:
-          "Najpierw włącz opcję Przełączaj model według żądania.",
-        idleActiveViaEnv: "Aktywne przez UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Nie udało się wczytać ustawień automatycznego przełączania modelu.",
         saveError:
@@ -3638,19 +3675,20 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
+        enableFast: "Włącz szybkie generowanie",
         confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
           "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
         modelTitle: "Ten model wymaga PyTorch",
         modelDescription:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
         modelDescriptionNoGguf:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
         useGguf: "Użyj GGUF",
-        installPyTorch: "Zainstaluj PyTorch",
+        install: "Zainstaluj",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -4171,6 +4209,8 @@ export const pl = {
         title: "Urządzenia GPU",
         memory: "Pamięć GPU",
         sharedWithSystemRam: "Współdzielona z systemową pamięcią RAM",
+        noGgufKernels:
+          "Modele GGUF nie używają tej karty: zainstalowany silnik llama.cpp nie ma dla niej kodu.",
         estimatedAvailable: "Szacunkowo dostępne: {value}",
         alsoSystemRam: "Może dodatkowo pożyczyć do {value} systemowej pamięci RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, kompilacja {backend}",
@@ -4291,7 +4331,7 @@ export const pl = {
         keepResident: "Utrzymuj model w pamięci GPU",
         keepResidentDescription: "Pozostaje w VRAM między promptami.",
         keepResidentHint:
-          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie.",
+          "Nie oddawaj wag do systemowej pamięci RAM, dopóki model jest wczytany. Wyłącza automatyczne zwalnianie przy bezczynności, a gdy wagi znajdują się w pamięci RAM hosta (pamięć zunifikowana lub częściowe odciążenie na GPU), przekazuje też --mlock, aby system nie mógł ich wymieść i ponownie przesłać przy następnym prompcie. Windows nadal może przenieść model do pamięci RAM, gdy komputer przechodzi w stan uśpienia.",
         noRamReserve: "Nie rezerwuj systemowej pamięci RAM dla modelu",
         noRamReserveDescription:
           "Zmniejsz ilość pamięci RAM hosta zajmowanej przez wagi modelu.",
@@ -6075,6 +6115,17 @@ export const pl = {
       endPlaceholder: "Koniec",
       clear: "Wyczyść",
       dropFileOrClick: "Upuść plik lub kliknij, aby przesłać",
+      addLocalLabel: "Użyj lokalnego pliku lub folderu",
+      dropOrChoose: "Upuść lub wybierz plik albo folder",
+      inPlaceDetails:
+        "Używane tam, gdzie jest, bez kopiowania i bez względu na rozmiar. PDF, DOCX i TXT nie są zbiorami gotowymi do trenowania, więc najpierw przekonwertuj je w Learning Recipes.",
+      chooseFolder: "Wybierz folder",
+      chooseTitle: "Wybierz zbiór danych",
+      chooseConfirm: "Wybierz",
+      chooseEvalFile: "Wybierz plik ewaluacyjny",
+      chooseLargeFile: "Wybierz tutaj {file}, aby użyć go bez kopiowania.",
+      datasetAdded: "Dodano zbiór danych",
+      usedInPlace: "{file} jest używany tam, gdzie jest. Niczego nie skopiowano.",
       uploadDetails: "Szczegóły przesyłania",
       uploadDetailsTooltip:
         "Maksymalnie {limit} na plik. Pliki PDF, DOCX i TXT nie są gotowymi do trenowania zbiorami danych, więc najpierw przekonwertuj je w Learning Recipes.",
@@ -6284,6 +6335,7 @@ export const pl = {
         "Prawdopodobieństwo dropoutu warstw LoRA w celu ograniczenia przeuczenia.",
       visionLayers: "Warstwy wizyjne",
       languageLayers: "Warstwy językowe",
+      audioLayers: "Warstwy audio",
       attentionModules: "Moduły uwagi",
       mlpModules: "Moduły MLP",
       targetModules: "Moduły docelowe",
@@ -6449,6 +6501,10 @@ export const pl = {
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        audioLoraTargetRequired:
+          "Nie ma czego trenować. Włącz warstwy językowe lub audio oraz moduły uwagi lub MLP.",
+        imageLoraTargetRequired:
+          "Nie ma czego trenować. Włącz warstwy wizyjne lub językowe oraz moduły uwagi lub MLP.",
         cptLoraTargetRequired:
           "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
@@ -7154,6 +7210,7 @@ export const pl = {
       descriptionPlaceholder: "{{char}} to emerytowany latarnik, który...",
       greetings: "Powitania",
       greetingsHint: "Jak zaczyna się nowy czat.",
+      greetingsOpenWith: "Nowe czaty zaczynają się od „{greeting}”. Strzałki pod spodem przełączają na pozostałe.",
       mainGreeting: "Główne",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Dodaj powitanie",
@@ -7791,6 +7848,7 @@ export const pl = {
     selectItem: "Zaznacz {name}",
     selection: {
       startChat: "Rozpocznij czat",
+      joinClips: "Połącz klipy",
       move: "Przenieś",
       selectAll: "Zaznacz wszystko",
       countOfTotal: "Zaznaczono {count} z {total}",
@@ -7802,6 +7860,7 @@ export const pl = {
       chatWithModel: "Rozmawiaj z tym modelem",
       editImage: "Edytuj obraz",
       makeVideo: "Utwórz wideo",
+      joinBefore: "Połącz z poprzednim klipem",
       addToFavorites: "Dodaj do ulubionych",
       regenerateTitle: "Wygeneruj tytuł ponownie",
       removeFromFavorites: "Usuń z ulubionych",
@@ -8018,6 +8077,7 @@ export const pl = {
         "Zostaną załączone po wczytaniu modelu, który je odczytuje: {count}.",
       openFilesFailed: "Nie udało się otworzyć plików",
       editImageFailed: "Nie udało się otworzyć obrazu do edycji",
+      notChatModel: "{name} nie jest modelem czatu",
       speechModel: "{name} to model mowy",
       speechModelDescription: "Wybierz go z menu modeli na stronie Audio.",
       noMediaLink: "Serwer nie zwrócił linku do odtworzenia tego pliku.",
@@ -8327,6 +8387,7 @@ export const pl = {
     filesIntro: "Pliki Pythona, które mogą zostać uruchomione na Twoim komputerze, jeśli będziesz kontynuować:",
     nothingFlagged:
       "Nasz automatyczny skaner nie wykrył niepokojących plików, ale sprawdź to jeszcze raz.",
+    notChecked: "Ten kod nie został sprawdzony, ponieważ kontrola własnego kodu jest wyłączona w Ustawienia > Bezpieczeństwo.",
     unscannedTitle: "Nie można przeskanować plików modelu",
     unscannedBody: "{model} zawiera wagi pickle, które mogą uruchamiać kod podczas ładowania, a skanowanie pod kątem złośliwego oprogramowania jest dla nich niedostępne, więc nie można go załadować. {note}",
     unscannedIntro: "Pliki, których nie można przeskanować:",
@@ -9012,7 +9073,7 @@ export const pl = {
       mtpPartialOffload:
         "Przy włączonym MTP część tego modelu musiałaby działać na CPU, gdzie dodatkowy stan MTP kosztuje więcej, niż daje szkicowanie, więc tryb automatyczny wyłączył je dla tego wczytania. Zwolnij na GPU miejsce na wszystkie warstwy, aby je przywrócić, albo wybierz MTP w Ustawieniach, aby je wymusić.",
       drafterNoVram:
-        "Ten model mieści się w VRAM, ale jego model szkicujący {drafter} już nie, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
+        "W VRAM nie ma miejsca na model szkicujący {drafter} obok tego modelu i jego kontekstu, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
       drafterMoeSpill:
         "Część ekspertów tego modelu działa już z systemowej pamięci RAM, a VRAM potrzebny na model szkicujący {drafter} przeniósłby tam kolejnych, przez co dekodowanie byłoby wolniejsze niż bez niego. Tryb automatyczny wyłączył {drafter} dla tego wczytania. Aby wymusić działanie, wybierz {drafter} w Ustawieniach.",
       runtimeError:
@@ -10112,6 +10173,10 @@ export const pl = {
       localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
       localFiles: "Pliki do usunięcia: {count} ({size})",
       localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
+      foreign: "Ten folder zawiera też pliki, które nie pochodzą z Unsloth: {names}. One też zostaną usunięte.",
+      foreignMore: "{names} i jeszcze {count}",
+      foreignFolder: "{name} (folder, liczba plików: {count})",
+      foreignFolderOne: "{name} (folder, 1 plik)",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",
@@ -10120,8 +10185,11 @@ export const pl = {
       deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
+      ownParts: "Obejmuje to pliki tego modelu w {assets} ({size}).",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
+      unread: "Unsloth nie może teraz odczytać {path}. Model w tym miejscu może potrzebować tych plików.",
+      ownFiles: "{names} znajduje się w jednym z Twoich folderów. Unsloth przestanie go uwzględniać także wtedy, gdy usuniesz ten folder z folderów modeli.",
     },
     transport: {
       title: "Inny tryb transferu",

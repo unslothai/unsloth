@@ -66,11 +66,11 @@ test("the clip section renders only for a family that declares it, and a clip an
     page.indexOf('data-testid="video-keyframes"'),
     page.indexOf("{supportsReferences && ("),
   );
-  assert.equal(keyframes.match(/if \(next\) dropContinuationClip\(/g)?.length, 2);
+  assert.match(keyframes, /onRead=\{startOn\}[\s\S]*onRead=\{endOn\}/);
   // Late uploads read the live inputs, not the closure they were started with.
   assert.match(section, /liveInputs\.current\.firstFrame \|\| liveInputs\.current\.lastFrame/);
   assert.match(page, /if \(!liveInputs\.current\.continuationClip\) return;\s*setContinuationClip\(null\);/);
-  assert.match(page, /if \(status\?\.loaded && !supportsContinuation\) setContinuationClip\(null\);/);
+  assert.match(page, /usable: status\?\.loaded \? supportsContinuation : null,\s*value: continuationClip,/);
 });
 
 test("the payload spreads the continuation fields and the gallery labels a continued clip", () => {

@@ -15,6 +15,11 @@ from test_diffusion_backend import _load_zimage_backend, fake_runtime  # noqa: F
 from utils import hardware as hardware_package
 from utils.hardware import hardware, lost_card
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 STICKY = (
     "CUDA error: out of memory\nSearch for `cudaErrorMemoryAllocation' in ...\nSticky error detected\n"
     "Returning 2 (CUDA_ERROR_OUT_OF_MEMORY) from cuStreamIsCapturing"
@@ -169,7 +174,7 @@ def test_the_native_video_engine_still_loads_on_a_lost_card(tmp_path, monkeypatc
         "_run_load_h3_native",
         lambda self, **kwargs: loads.append(kwargs),
     )
-    (tmp_path / "minimax_h3_fl2va-Q4_K_M.gguf").write_bytes(b"GGUF")
+    write_whole(tmp_path / "minimax_h3_fl2va-Q4_K_M.gguf")
     pick = {"gguf_filename": "minimax_h3_fl2va-Q4_K_M.gguf", "family_override": "minimax-h3"}
     backend = video_module.VideoBackend()
     backend.load_pipeline(str(tmp_path), **pick)

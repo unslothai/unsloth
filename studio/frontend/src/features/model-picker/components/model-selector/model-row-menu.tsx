@@ -15,6 +15,7 @@ import { revealCachedModel } from "@/features/chat";
 import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
+  ForeignFilesNote,
   LocalDeletePlanSummary,
   UpdateConfirmDialog,
   deleteConfirmGate,
@@ -89,7 +90,9 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   /** A model outside the Hugging Face cache: the dialog says which files go and which stay. */
   local?: { path: string; id?: string };
+  trainedPath?: string;
   successMessage: string;
+  keepsFiles?: boolean;
   disabled?: boolean;
   /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
   onConfirm: (together: CachedCopyInfo[]) => Promise<LocalDeleteResult | void> | void;
@@ -378,7 +381,7 @@ export function ModelRowMenu({
                   strokeWidth={1.75}
                   className="size-icon"
                 />
-                <span>{t("common.delete")}</span>
+                <span>{t(del.keepsFiles ? "common.remove" : "common.delete")}</span>
               </DropdownMenuItem>
             </>
           )}
@@ -412,9 +415,11 @@ export function ModelRowMenu({
               {del.description}
               <DeleteImpactSummary impact={deleteImpact} />
               <LocalDeletePlanSummary {...localPlan} />
+              <ForeignFilesNote path={deleteOpen ? del.trainedPath : null} />
             </>
           }
           deleting={deleting}
+          confirmLabel={del.keepsFiles ? t("common.remove") : undefined}
           {...deleteConfirmGate(deleteImpact)}
           {...(localPlan.blocked ? { blocked: true } : {})}
           onConfirm={() => void handleDeleteConfirm()}

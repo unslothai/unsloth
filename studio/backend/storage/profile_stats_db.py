@@ -303,13 +303,10 @@ def _fork_clones(
     pruned: Optional[set[str]] = None,
 ):
     # Walking every chat's ancestry is slow, and only forks need it.
-    if (
-        pruned is not None
-        and not conn.execute(
-            "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
-            "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
-        ).fetchone()
-    ):
+    if not conn.execute(
+        "SELECT 1 FROM chat_threads WHERE forked_from_thread_id IS NOT NULL "
+        "UNION ALL SELECT 1 FROM chat_usage_links LIMIT 1"
+    ).fetchone():
         return {}, {}
     clones = {}
     sources = {}
@@ -385,6 +382,8 @@ def _fork_clones(
 
 _USAGE_FIELDS = {
     "contextUsage": (
+        "priorToolInput",
+        "priorToolCache",
         "promptTokens",
         "completionTokens",
         "totalTokens",
@@ -534,7 +533,8 @@ def _token_counts(usage, server, timing):
     )
     total = _as_int(usage.get("totalTokens")) or prompt + completion
     cached = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
-    return prompt, completion, total, cached
+    prior = _as_int(usage.get("priorToolInput"))
+    return prompt + prior, completion, total + prior, cached + _as_int(usage.get("priorToolCache"))
 
 
 def _usage_parts(metadata: dict[str, Any]) -> list[tuple[str, tuple[int, ...], list[UsageCall]]]:

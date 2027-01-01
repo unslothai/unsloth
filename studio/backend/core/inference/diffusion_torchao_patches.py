@@ -155,6 +155,10 @@ def _make_safe_int_mm(mod, original):
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )
+            rows = input.shape[0]
+            if rows <= 16:  # torch._int_mm refuses so few rows, and a graph has no eager fallback
+                padded = torch.nn.functional.pad(input, (0, 0, 0, 24 - rows))
+                return out_dtype(torch.ops.aten.mm.default, torch.int32, padded, mat2)[:rows]
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
 
         assert (

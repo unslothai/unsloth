@@ -99,6 +99,16 @@ def focused_label(page, label: str) -> None:
     until(page, "l => document.activeElement?.getAttribute('aria-label') === l", arg = label)
 
 
+def focused_item(page, text: str) -> None:
+    """Radix moves the focus after the key press: a key sent earlier reaches the item before."""
+    until(
+        page,
+        "t => document.activeElement?.getAttribute('role') === 'menuitem'"
+        " && document.activeElement.textContent.trim() === t",
+        arg = text,
+    )
+
+
 def raw_click(page, selector: str) -> None:
     """Playwright's click refuses under a modal body's pointer-events: none."""
     box = page.locator(selector).bounding_box()
@@ -346,13 +356,14 @@ def check_keyboard(page, checks: Checks) -> None:
     page.get_by_label("Row options 2", exact = True).focus()
     frames(page)
     page.keyboard.press("Enter")
-    # Flat wait: a keyboard-opened menu drops an early ArrowDown; no DOM state marks readiness.
-    page.wait_for_timeout(300)
+    focused_item(page, "Rename")
     checks.record("Enter opens the menu", menus_open(page) >= 1)
     page.keyboard.press("ArrowDown")
+    focused_item(page, "Export")
     page.keyboard.press("ArrowRight")
     until_menus(page, ">= 2")
     checks.record("ArrowRight opens the submenu", menus_open(page) >= 2, menus_open(page))
+    focused_item(page, "Format item-0")
     page.keyboard.press("ArrowLeft")
     until_menus(page, "== 1")
     checks.record("ArrowLeft closes only the submenu", menus_open(page) == 1, menus_open(page))

@@ -817,6 +817,39 @@ def test_any_subquadratic_kernel_means_not_math_only(kernels, monkeypatch):
     assert att.sdpa_math_only(_target()) is False
 
 
+@pytest.mark.parametrize(
+    "capability, kernels",
+    [
+        ((5, 2), ("mem_efficient", "math")),
+        ((6, 1), ("mem_efficient", "math")),
+        ((8, 9), ("flash", "mem_efficient", "math")),
+        ((13, 0), ()),
+    ],
+)
+def test_a_plan_names_the_attention_kernels_without_running_one(monkeypatch, capability, kernels):
+    torch = pytest.importorskip("torch")
+    from core.inference.media_plan import media_plan_scope
+
+    ran = []
+
+    def zeros(*_a, **_k):
+        ran.append(True)
+        raise RuntimeError("no card in this test")
+
+    monkeypatch.setattr(torch, "zeros", zeros)
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)
+    monkeypatch.setattr(att, "_enabled_sdpa_kernels", lambda found: found)
+    target = types.SimpleNamespace(device = "cuda", ordinal = 1, dtype = torch.bfloat16)
+    with media_plan_scope():
+        assert att.available_sdpa_kernels(target) == kernels
+        assert bool(ran) is (not kernels)  # a card newer than PyTorch knows is asked
+    ran.clear()
+    att.available_sdpa_kernels(target)
+    assert ran and att._SDPA_PROBE_CACHE == {}
+
+
 def test_a_fused_launch_that_fails_late_is_not_reported_available(monkeypatch):
     # Windows ROCm gfx1151: hipErrorInvalidValue surfaces on the next checked kernel; probe takes it.
     torch = pytest.importorskip("torch")

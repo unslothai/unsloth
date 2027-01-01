@@ -147,6 +147,7 @@ def test_mlx_twin_matches_save_guard(monkeypatch, public, private):
             return str(exc)
 
     assert outcome(twin) == outcome(save_guard)
+    assert (outcome(twin) is None) == (public is False or not private)
 
 
 @pytest.mark.parametrize("public, private", [(True, True), (True, False), (False, True)])

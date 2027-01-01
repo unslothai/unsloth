@@ -43,6 +43,7 @@ class CheckFormatResponse(BaseModel):
     preview_samples: Optional[List[Dict]] = None
     total_rows: Optional[int] = None
     warning: Optional[str] = None
+    grpo_warning: Optional[str] = None
 
 
 class AiAssistMappingRequest(BaseModel):

@@ -711,7 +711,7 @@ async def load_media(
     if token:
         body["hf_token"] = token
 
-    async def prepare() -> None:
+    async def prepare(job: LoadJob) -> None:
         if variant or "gguf" in model.lower():
             entry = await _gguf_filename(caller, model, variant, knobs.get("h3_task"))
             if entry:
@@ -730,9 +730,16 @@ async def load_media(
                     ):
                         body["gguf_filename"] = entry["gguf_filename"]
                         break
+            from studio_mcp import model_downloads
+
+            staged = [] if plan.get("plan_failed") else model_downloads.plan_files(plan)
+            if staged:
+                await model_downloads.fetch_before_load(
+                    caller, job, model = model, kind = kind, staged = staged
+                )
 
     async def run(job: LoadJob, before: dict[str, list[str]]) -> LoadResult:
-        await prepare()
+        await prepare(job)
         # Wait for this process's sent unloads for the slot: run later, they could cancel this load.
         while unloading := {u for u in _MEDIA_UNLOADING.get(kind, ()) if not u.done()}:
             await asyncio.wait(unloading)

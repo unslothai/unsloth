@@ -361,7 +361,7 @@ test("LoRAs past the request's adapter limit are named as not applied", () => {
   );
   assert.deepEqual(lorasOverLimit({ prompt: "p" }), []);
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /const settings = recipeSettings\(merged, \{ width, height, steps, guidance \}\);/);
+  assert.match(page, /recipeSettings\(merged, \{ width, height, steps, guidance \}\),/);
   assert.match(
     page,
     /\.\.\.lorasOverLimit\(merged\)\.map\(\(id\) => `LoRA \$\{id\} \(over the \$\{MAX_LORAS\} adapter limit\)`\),/,
@@ -411,7 +411,7 @@ test("a paste is reported applied only once its settings land, and a later impor
     /\(\) => listDiffusionLoras\([^\n]*\),\n\s+\);\n\s+if \(seq !== importSeq\.current\) return false;/,
   );
   assert.match(page, /\n\s+return true;\n\s+\},\n\s+\[restoreSettings, width, height,/);
-  assert.match(page, /await applyImportedRecipe\(recipe\);\n\s+\},\n\s+\[applyImportedRecipe\],/);
+  assert.match(page, /await applyImportedRecipe\(recipe\);\n\s+\},\n\s+\[applyImportedRecipe, external, status\?\.family\],/);
   const dialog = readSrc("features/images/paste-parameters-dialog.tsx");
   assert.match(dialog, /onApply: \(text: string\) => Promise<boolean>;/);
   assert.match(

@@ -16,6 +16,7 @@ function aboutTab() {
     {
       react,
       "react/jsx-runtime": jsxRuntime,
+      "@/components/monitor-cards": { extraVramCards: () => [] },
       "@/components/shutdown-dialog": named("ShutdownDialog"),
       "@/components/ui/button": named("Button"),
       "@/config/env": { usePlatformStore: () => "linux" },

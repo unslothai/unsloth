@@ -114,15 +114,24 @@ _ACTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])a(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _r
 _EFFECTIVE_SIZE_RE = _re.compile(r"(?:^|[-_/])e(\d+\.?\d*)\s*([bm])(?:$|[-_/])", _re.IGNORECASE)
 
 
-def extract_model_size_b(model_id: str) -> float | None:
+def _first_size_b(model_id: str, patterns: tuple) -> float | None:
     mid = (model_id or "").lower()
-    # First match wins, in priority order: active > effective > total.
-    for pattern in (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE):
+    for pattern in patterns:
         m = pattern.search(mid)
         if m:
             val = float(m.group(1))
             return val / 1000.0 if m.group(2).lower() == "m" else val
     return None
+
+
+def extract_model_size_b(model_id: str) -> float | None:
+    return _first_size_b(model_id, (_ACTIVE_SIZE_RE, _EFFECTIVE_SIZE_RE, _MODEL_SIZE_RE))
+
+
+def extract_model_total_size_b(model_id: str) -> float | None:
+    if _ACTIVE_SIZE_RE.search(model_id or ""):
+        return _first_size_b(model_id, (_MODEL_SIZE_RE, _ACTIVE_SIZE_RE))
+    return extract_model_size_b(model_id)
 
 
 # The canonical YAML file name derives from the first listed name.
@@ -2733,7 +2742,14 @@ from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
 from utils.paths.path_utils import is_appledouble_metadata, names_own_place
-from utils.scan_listing import folder_entries, relative_name, scan_is_dir, scan_stat, tree_entries  # noqa: E402
+from utils.scan_listing import (  # noqa: E402
+    folder_entries,
+    relative_name,
+    scan_is_dir,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
 
 
 def dspark_preference_key(name: str) -> Tuple[int, int, str]:
@@ -3395,16 +3411,17 @@ def _iter_hf_cache_snapshots(repo_id: str, cache_dir: Optional[str | Path] = Non
 
 
 def _list_gguf_variants_from_hf_cache(repo_id: str) -> Optional[tuple[list[GgufVariantInfo], bool]]:
-    """Scan older snapshots too: a projector-only newest one must not hide quants."""
+    """Quants and projector may sit in different snapshots: one commit downloaded after the other."""
+    from core.inference.llama_cpp import _cached_gguf_snapshots
+
+    found: list[GgufVariantInfo] = []
     any_vision = False
-    for snap in _iter_hf_cache_snapshots(repo_id):
+    for snap in _cached_gguf_snapshots(repo_id):
         variants, has_vision = list_local_gguf_variants(str(snap))
-        any_vision = any_vision or has_vision
-        if variants:
-            return variants, any_vision
-    if any_vision:
-        return [], True
-    return None
+        found, any_vision = found or variants, any_vision or has_vision
+        if found and any_vision:
+            break
+    return (found, any_vision) if found or any_vision else None
 
 
 def list_gguf_variants(
@@ -3727,13 +3744,10 @@ def _main_gguf_rel_files(folder: Path) -> list[str]:
 
 
 def _hf_cache_main_gguf_files(repo_id: str, *, every_snapshot: bool = False) -> list[str]:
+    from core.inference.llama_cpp import _cached_gguf_snapshots
+
     found: list[str] = []
-    if every_snapshot:
-        from core.inference.llama_cpp import _cached_gguf_snapshots
-        snapshots = _cached_gguf_snapshots(repo_id)
-    else:
-        snapshots = _iter_hf_cache_snapshots(repo_id)
-    for snap in snapshots:
+    for snap in _cached_gguf_snapshots(repo_id):
         rel_files = _main_gguf_rel_files(snap)
         if rel_files and not every_snapshot:
             return rel_files
@@ -4061,7 +4075,7 @@ def clef_files_kind(has) -> Optional[str]:
 
 def is_d1_folder(folder: Path) -> bool:
     try:
-        config = json.loads((folder / "config.json").read_text(encoding = "utf-8"))
+        config = json.loads(scan_text(folder / "config.json"))
     except (OSError, ValueError):
         return False
     if not isinstance(config, dict):

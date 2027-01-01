@@ -206,6 +206,10 @@ def spill_bytes_for(numels: list) -> int:
 _ST_DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
 
 
+def dtype_of_tag(tag: str) -> str:
+    return _ST_DTYPES.get(str(tag), str(tag).lower())
+
+
 def _safetensors_bytes_by_dtype(path: Path, keep: tuple[str, ...] = ()) -> dict[str, int]:
     return _header_sizes(path, keep)[0]
 
@@ -224,7 +228,7 @@ def _header_sizes(path: Path, keep: tuple[str, ...] = ()) -> tuple[dict[str, int
             continue
         try:
             start, end = meta["data_offsets"]
-            key = _ST_DTYPES.get(str(meta.get("dtype")), str(meta.get("dtype")).lower())
+            key = dtype_of_tag(meta.get("dtype"))
             out[key] = out.get(key, 0) + int(end) - int(start)
             if keep and any(f".{k}." in f".{name}." for k in keep):
                 out["kept"] = out.get("kept", 0) + int(end) - int(start)
@@ -245,7 +249,7 @@ class StoredComponent:
     name: str
     mib: int
     dtype: str
-    # Stored MiB of _keep_in_fp32_modules tensors, converted to fp32 on the host even on the route.
+    # Stored MiB of _keep_in_fp32_modules tensors.
     kept_fp32_mib: int = 0
     library: str = ""
     # largest embedding (text encoders), converted on the host
@@ -578,11 +582,11 @@ def decide_small_host(
     if not converted:
         return SmallHostDecision(False, "no large bf16 component to convert")
     dense = _dense_mib(converted, compute)
-    # Encoders stay memory-mapped except fp32-kept layers and a token embedding widened to float32.
+    # Encoders stay memory-mapped, T5's fp32 layers too, except a token embedding widened to float32.
     route = sum(
         c.mib // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES and not dense_denoiser
-        else c.kept_fp32_mib * 4 // _itemsize(c.dtype) + _widened_embed_mib(c, compute)
+        else _widened_embed_mib(c, compute)
         if n.startswith("text_encoder")
         else c.kept_fp32_mib * 4 // _itemsize(c.dtype)
         if n in INT8_DENOISER_NAMES
@@ -729,10 +733,27 @@ def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
     return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
 
 
-def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> str:
-    return (
+def _refusal(
+    need: int,
+    reserve: int,
+    available: Optional[int],
+    what: str,
+    total: Optional[int] = None,
+    instead: Optional[str] = None,
+) -> str:
+    """With ``total``, a need above all the RAM says so: closing other applications would not help there."""
+    needs = (
         f"Not enough system RAM to load this model: {what} needs about {(need + reserve) / 1024:.1f} GB "
-        f"of host memory and {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
+        f"of host memory and"
+    )
+    if total and need + reserve > int(total):
+        advice = instead or "Pick a smaller or GGUF model"
+        return (
+            f"{needs} this computer has {int(total) / 1024:.1f} GB. {advice}, or set "
+            f"{HOST_RAM_CHECK_ENV}=0 to try anyway."
+        )
+    return (
+        f"{needs} {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
         f"pick a smaller or GGUF model, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )
 
@@ -1129,6 +1150,25 @@ def _mapped_cast_hook_class() -> Any:
     return MappedCastHook
 
 
+def _map_kept_linear_(layer: Any) -> None:
+    """T5 casts its input to ``wo.weight.dtype``: that read finds float32 while the bf16 weight stays in its file."""
+    import torch
+    from diffusers.hooks import HookRegistry
+
+    class KeptCastHook(_mapped_cast_hook_class()):
+        def new_forward(self, module: Any, x: Any) -> Any:
+            if x.dtype is not self.compute_dtype:
+                raise RuntimeError(f"a float32 layer of the text encoder was handed {x.dtype}")
+            weight = module._parameters["weight"]
+            return torch.nn.functional.linear(x, weight.to(x.dtype))
+
+    HookRegistry.check_if_exists_or_initialize(layer).register_hook(
+        KeptCastHook(layer.weight.dtype, torch.float32, False), "layerwise_casting"
+    )
+    layer.__dict__["weight"] = torch.empty(0, dtype = torch.float32)
+    layer._unsloth_mmap_streamed = True
+
+
 _WEIGHT_DTYPE_READ = re.compile(r"\bself\.([\w.\[\]]+)\.weight\.dtype\b")
 
 
@@ -1219,6 +1259,17 @@ def prepare_streamed_encoder_(
     with torch.no_grad():
         for mname, sub in module.named_modules():
             want = _want(mname)
+            if (
+                keep_mapping
+                and type(sub) is torch.nn.Linear
+                and _kept(mname)
+                and mname != first_owner
+                and sub.bias is None
+                and sub.weight.dtype == torch.bfloat16
+            ):
+                streamed += sub.weight.numel() * sub.weight.element_size()
+                _map_kept_linear_(sub)
+                continue
             # kept-fp32 Linears convert now: T5 casts its input to ``wo.weight.dtype`` before the hook runs
             if (
                 type(sub) in streamable
@@ -1449,7 +1500,8 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
             fresh = torch.empty_like(t, memory_format = torch.contiguous_format)
             fresh.copy_(t)
             if kind == "p":
-                getattr(sub, name).data = fresh
+                # not getattr: a float32 layer kept in its file shows a float32 stand-in there
+                sub._parameters[name].data = fresh
             else:
                 sub._buffers[name] = fresh
             copied += int(t.numel()) * int(t.element_size())

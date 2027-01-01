@@ -153,8 +153,8 @@ def off_torch_sd_cpp_device(backend: Optional[str] = None) -> Optional[OffTorchD
     if cuda_build_lacks_card(accelerator):
         _warn_off_torch_once(
             raw,
-            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build has no code for "
-            "this graphics card; ignoring it",
+            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build does not run on "
+            "this graphics card or its driver; ignoring it",
             raw,
         )
         return None
@@ -244,16 +244,21 @@ def _reachable_intel_arc_render_node() -> bool:
     return False
 
 
+def _vulkan_mask_selects() -> bool:
+    """ggml reads this mask itself; anything but a list of ordinals selects nothing or throws."""
+    mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
+    return mask is None or bool(re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", mask))
+
+
 def _vulkan_gpu_for_cpu_torch() -> bool:
     if not sd_cpp_vulkan_fallback_enabled():
         return False
     if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
         return False
-    # ggml reads this one itself; anything but a list of ordinals selects nothing or throws. Its
-    # ordinals index the raw Vulkan list, so it never vouches for which card a mixed host gets.
-    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
-    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+    if not _vulkan_mask_selects():
         return False
+    # Its ordinals index the raw Vulkan list, so it never vouches for which card a mixed host gets.
+    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
     inventory = _physical_inventory()
     if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):
         return False
@@ -336,6 +341,8 @@ def nvidia_runs_vulkan_build() -> bool:
     """Whether our Vulkan sd.cpp build can draw on this PC's NVIDIA card."""
     if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
         return False
+    if not _vulkan_mask_selects():
+        return False
     if "nvidia" in _masked_vendors():
         cards = [
             d
@@ -389,12 +396,20 @@ def _cuda_gpu_for_cpu_torch() -> bool:
     mask = os.environ.get("CUDA_VISIBLE_DEVICES")
     if mask is not None and mask.strip() in ("", "-1"):
         return False
+    inventory = _physical_inventory()
+    if not any(
+        isinstance(device, dict) and device.get("vendor") == "nvidia"
+        for device in inventory.get("devices") or ()
+    ):
+        return False
     from core.inference.sd_cpp_engine import llama_cpp_cuda_major
 
     cuda_major = llama_cpp_cuda_major()
+    arm64 = platform.machine().lower() == "aarch64"
     if not cuda_major:
-        return False
-    if platform.machine().lower() == "aarch64":
+        # An older card or driver runs llama.cpp's Vulkan build; preferred_accelerator then picks ours. None on arm64.
+        return not arm64 and cuda_build_lacks_card("cuda")
+    if arm64:
         # The arm64 build needs a newer CUDA and glibc than the others.
         try:
             from core.inference.sd_cpp_backend import _installer_module
@@ -403,13 +418,8 @@ def _cuda_gpu_for_cpu_torch() -> bool:
             )
         except Exception:  # noqa: BLE001
             ships = None
-        if ships is not True:
-            return False
-    inventory = _physical_inventory()
-    return any(
-        isinstance(device, dict) and device.get("vendor") == "nvidia"
-        for device in inventory.get("devices") or ()
-    )
+        return ships is True
+    return True
 
 
 def _windows_arm64_vulkan_gpu() -> bool:
@@ -426,8 +436,7 @@ def _windows_arm64_vulkan_gpu() -> bool:
         ships = None
     if ships is not True:
         return False
-    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
-    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+    if not _vulkan_mask_selects():
         return False
     inventory = _physical_inventory()
     if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):
@@ -1602,9 +1611,25 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         "native_engine_eligible": native_eligible,
         "lora_via_native": lora_via_native,
     }
+    from .torch_free import torch_absent
+
+    # The pages grey these for a load that runs on the native engine; without PyTorch that is every load.
+    runs_native = status.get("loaded") and status.get("engine") == ENGINE_SD_CPP
+    if native_eligible or runs_native or torch_absent():
+        from .native_unused_settings import IMAGE_SPEEDS, unused_settings
+        out["native_unused_settings"] = unused_settings(IMAGE_SPEEDS)
     if native_eligible:
         # Only when eligible: on an idle poll this would import torch for every open chat page.
         out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
+        if (
+            runs_native
+            and out["gguf_diffusers_allowed"]
+            and out["engine_forced"] != ENGINE_SD_CPP
+            and not torch_absent()
+        ):
+            from .diffusion import _family_workflows
+            have = status.get("workflows") or ()
+            out["workflows_on_other_engine"] = [w for w in _family_workflows(fam) if w not in have]
     if status.get("loaded") and status.get("engine"):
         resolved = dict(status.get("resolved") or {})
         resolved["engine"] = _engine_resolved(status.get("engine"))

@@ -78,3 +78,21 @@ export function inpaintOptionsNotApplied(
       : INPAINT_PADDING_DEFAULT;
   return [`inpaint area only masked (padding ${padding})`];
 }
+
+export interface ExtendCanvas {
+  percent: number;
+  left: boolean;
+  right: boolean;
+  top: boolean;
+  bottom: boolean;
+}
+
+// A downloaded PNG may have been made on another version of Studio.
+export function extendCanvasOf(value: unknown): ExtendCanvas | undefined {
+  if (!value || typeof value !== "object") return;
+  const { percent, top, bottom, left, right } = value as Partial<ExtendCanvas>;
+  if (typeof percent !== "number" || !(percent >= 10 && percent <= 100 && percent % 5 === 0)) return;
+  if (typeof top !== "boolean" || typeof bottom !== "boolean" ||
+      typeof left !== "boolean" || typeof right !== "boolean") return;
+  if (top || bottom || left || right) return { percent, top, bottom, left, right };
+}

@@ -145,6 +145,10 @@ test("new inventories only build file groups and rows while the popover content 
       "../image-normalize": { MAX_CHAT_IMAGE_BYTES },
       "../lib/match-ranges": { matchRanges: () => [] },
       "@/components/ui/button": { Button: "button" },
+      "react-dom": {},
+      "@/lib/build-later": {
+        useBuilt: (_: unknown, order: number, { first }: { first: number }) => (order < first ? "built" : "text"),
+      },
       "@/lib/chevron-icons": {},
       "@/lib/sort-icon": { SortIcon: [] },
       "@/features/settings": { useShortcut: () => {} },
@@ -196,6 +200,14 @@ test("new inventories only build file groups and rows while the popover content 
   assert.deepEqual(skipped("section"), [60, 60]);
   files = Array.from({ length: 60 }, (_, i) => prompted(i, "p"));
   assert.deepEqual(skipped("li"), [60, 60]);
+
+  files = Array.from({ length: 100 }, (_, i) => prompted(i, `p${i >> 1}`));
+  const html = renderToStaticMarkup(
+    React.createElement(ActivityPages, { page: "files", docked: true }),
+  );
+  assert.equal(html.match(/data-chat-file=/g)?.length, 100);
+  assert.equal(html.match(/chatFiles\.download/g)?.length, 40);
+  assert.match(html.replace(/<[^>]*>/g, " "), /file-0 +\.txt/, "a row that is not near keeps its name");
 });
 
 test("a clicked file opens in the browser panel, as a page or as a file", async () => {
@@ -292,6 +304,8 @@ test("a clicked file opens in the browser panel, as a page or as a file", async 
     "../stores/chat-edits-store": {},
     "../hooks/use-chat-projects": {},
     "../stores/activity-sidebar-store": {},
+    "react-dom": {},
+    "@/lib/build-later": {},
     "@/lib/chevron-icons": {},
     "@/lib/native-files": {},
     "@/lib/toast": {},

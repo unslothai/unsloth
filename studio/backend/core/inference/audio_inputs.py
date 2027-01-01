@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
 import threading
@@ -15,16 +16,20 @@ import time
 import uuid
 import wave
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, AsyncIterable, Optional
 
 from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
-from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.audio_resampler import AudioResampler, first_aac_frame, freed_encoders
 from utils.code_integrity import refused_library_message
-from utils.media_tracks import UnreadableTrack, sound_track as default_audio_stream
+from utils.media_tracks import (
+    PictureClock,
+    UnreadableTrack,
+    sound_track as default_audio_stream,
+)
 from utils.paths.storage_roots import account_path
 from utils.upload_limits import audio_input_max_bytes
 
@@ -38,6 +43,7 @@ TTL_SECONDS = 24 * 60 * 60
 BYTE_CAP = 2 * 1024 * 1024 * 1024
 REFERENCE_MAX_SECONDS = 30.0
 REFERENCE_RATE = 24000
+_DENSE_SECONDS = REFERENCE_MAX_SECONDS + 1
 _MAX_CHANNELS = 2
 # Not in audio_process, which loads NumPy; routes import these without it.
 DEFAULT_AMOUNT = 0.6
@@ -78,6 +84,10 @@ class AudioInputError(ValueError):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+class _TooLongWithSilence(AudioInputError):
+    pass
 
 
 def load_av():
@@ -206,7 +216,15 @@ def _decoded_frames(av, container):
         yield from frames
 
 
-def transcode(
+def transcode(src: Path, dst: Path, **options: Any) -> dict[str, Any]:
+    try:
+        return _transcode(src, dst, **options)
+    except _TooLongWithSilence:
+        logger.info("audio_inputs: read without the pauses of the video, they pass the limit")
+        return _transcode(src, dst, keep_clock = False, **options)
+
+
+def _transcode(
     src: Path,
     dst: Path,
     *,
@@ -216,32 +234,40 @@ def transcode(
     max_seconds: Optional[float] = None,
     cut: bool = False,
     max_bytes: Optional[int] = None,
+    keep_clock: bool = True,
 ) -> dict[str, Any]:
     """Resamples via FFmpeg (no aliasing). Past max_seconds: cut if cut, else 413. A WAV over max_bytes: 413."""
     av = load_av()
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
-    out = resampler = source = None
+    out = resampler = source = clock = None
+    gaps: list[list[int]] = []
+    silence = 0
+
+    def add(count: int, block = None) -> bool:
+        nonlocal frames
+        take = min(count, ceiling - frames)
+        too_long = _TooLongWithSilence if silence else AudioInputError
+        if take < count and not cut:
+            raise too_long(413, f"Audio is longer than {length_words(max_seconds)}.")
+        if max_bytes is not None and (frames + take) * channels * 2 > max_bytes:
+            raise too_long(
+                413,
+                "This audio is too long to keep: its WAV copy would pass the "
+                f"{_size_words(max_bytes)} an account can hold. Trim it, or upload it as "
+                "mono or at a lower sample rate.",
+            )
+        if block is None:
+            for start in range(0, take, rate):
+                out.writeframesraw(bytes(min(rate, take - start) * channels * 2))
+        else:
+            out.writeframesraw(block.to_ndarray().reshape(-1)[: take * channels].tobytes())
+        frames += take
+        return cut and frames >= ceiling
 
     def write(blocks) -> bool:
-        nonlocal frames
-        for block in blocks:
-            take = min(block.samples, ceiling - frames)
-            if take < block.samples and not cut:
-                raise AudioInputError(413, f"Audio is longer than {length_words(max_seconds)}.")
-            if max_bytes is not None and (frames + take) * channels * 2 > max_bytes:
-                raise AudioInputError(
-                    413,
-                    "This audio is too long to keep: its WAV copy would pass the "
-                    f"{_size_words(max_bytes)} an account can hold. Trim it, or upload it as "
-                    "mono or at a lower sample rate.",
-                )
-            out.writeframesraw(block.to_ndarray().reshape(-1)[: take * channels].tobytes())
-            frames += take
-            if cut and frames >= ceiling:
-                return True
-        return False
+        return any(add(block.samples, block) for block in blocks)
 
     try:
         try:
@@ -252,6 +278,7 @@ def transcode(
             if not container.streams.audio:
                 raise AudioInputError(400, "This file has no audio stream.")
             try:
+                clock = PictureClock(container) if keep_clock else None
                 for frame in _decoded_frames(av, container):
                     if out is None:
                         rate = rate or min(int(frame.sample_rate or 0), MAX_RATE)
@@ -270,9 +297,21 @@ def transcode(
                         out.setnchannels(channels)
                         out.setsampwidth(2)
                         out.setframerate(rate)
-                    if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                    missing = clock.missing(frame, frames / rate) if clock is not None else 0.0
+                    if (
+                        frame.format.name,
+                        frame.layout.name,
+                        frame.sample_rate,
+                    ) != source or missing:
+                        due = frames + round(missing * rate)
                         if resampler is not None and write(resampler.resample(None)):
                             break
+                        if missing and due > frames:
+                            count = due - frames
+                            gaps.append([frames, count])
+                            silence += count
+                            if add(count):
+                                break
                         source = (frame.format.name, frame.layout.name, frame.sample_rate)
                         resampler = AudioResampler(av, format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
@@ -298,7 +337,8 @@ def transcode(
         if out is not None:
             out.close()
         tmp.unlink(missing_ok = True)
-    return {"duration_s": round(frames / rate, 3), "sample_rate": rate, "channels": channels}
+    info = {"duration_s": round(frames / rate, 3), "sample_rate": rate, "channels": channels}
+    return {**info, "gaps": gaps} if gaps else info
 
 
 # Values: (container, encoder, media type, required sample rate).
@@ -370,8 +410,14 @@ def encode_file(
                 frame_size = stream.frame_size or None,
             )
 
+            first_aac = fmt == "aac"
+
             def mux(frames) -> None:
+                nonlocal first_aac
                 for frame in frames:
+                    if first_aac and frame is not None:
+                        frame = first_aac_frame(av, frame)
+                        first_aac = False
                     for packet in stream.encode(frame):
                         dst.mux(packet)
 
@@ -424,6 +470,25 @@ async def save_stream(
         tmp.unlink(missing_ok = True)
 
 
+def _voice_gaps(
+    info: dict[str, Any],
+    first: int = 0,
+    last: float = math.inf,
+) -> list[list[int]]:
+    """The gaps of transcode() inside [first, last), as far as a voice sample reads."""
+    kept: list[list[int]] = []
+    silence = 0
+    for start, count in info.get("gaps", ()):
+        begin, end = max(start, first), min(start + count, last)
+        if end <= begin:
+            continue
+        if begin - first - silence >= _DENSE_SECONDS * info["sample_rate"]:
+            break
+        kept.append([begin - first, end - begin])
+        silence += end - begin
+    return kept
+
+
 def save_from_media(
     src: Path,
     name: Optional[str],
@@ -470,6 +535,7 @@ def save_from_media(
             "duration_s": round((last - first) / rate, 3),
             "sample_rate": rate,
             "channels": channels,
+            "gaps": _voice_gaps(info, first, last),
         }
         return _finish_upload(
             directory,
@@ -485,10 +551,11 @@ def save_from_media(
 
 
 def _find_by_sha(directory: Path, sha: str) -> Optional[tuple[str, dict[str, Any]]]:
+    """Skips records without "gaps": they were read before the sound kept the picture's clock."""
     now = _now()
     for sidecar in directory.glob("*.json"):
         meta = _read_sidecar(sidecar)
-        if meta is None or meta.get("sha256") != sha or _expired(meta, now):
+        if meta is None or meta.get("sha256") != sha or "gaps" not in meta or _expired(meta, now):
             continue
         if (directory / f"{sidecar.stem}.wav").is_file():
             return sidecar.stem, meta
@@ -525,6 +592,7 @@ def _finish_upload(
         meta = {
             "name": name,
             **info,
+            "gaps": _voice_gaps(info),
             "sha256": sha,
             "bytes": size,
             "created_at": _iso(now),
@@ -758,6 +826,33 @@ def resolve_source(ref: dict[str, Any]) -> Source:
     return Source("voice", source_id, path, str(voice.get("name") or "Saved voice"))
 
 
+def resolve_voice(ref: dict[str, Any]) -> Source:
+    source = resolve_source(ref)
+    if source.kind != "input":
+        return source
+    gaps = (_read_sidecar(_sidecar(source.path.parent, source.id)) or {}).get("gaps")
+    if not gaps:
+        return source
+    dense = source.path.with_name(f"{source.id}.voice.wav")
+    if not dense.is_file():
+        tmp = dense.with_name(f".{dense.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with wave.open(str(source.path), "rb") as reader, wave.open(str(tmp), "wb") as writer:
+                writer.setparams(reader.getparams())
+                left = int(_DENSE_SECONDS * reader.getframerate())
+                for start, count in [*gaps, [reader.getnframes(), 0]]:
+                    take = min(left, start - reader.tell())
+                    writer.writeframes(reader.readframes(take))
+                    left -= take
+                    if not left:
+                        break
+                    reader.setpos(start + count)
+            os.replace(tmp, dense)
+        finally:
+            tmp.unlink(missing_ok = True)
+    return replace(source, path = dense)
+
+
 def prepared_path(
     source: Source,
     rate: int,
@@ -765,10 +860,11 @@ def prepared_path(
     stereo: bool = False,
 ) -> Path:
     """Input copies go with their input; clip and voice copies (c-/v-) are swept after the TTL."""
-    prefix = {"input": "", "clip": "c-", "voice": "v-"}[source.kind]
+    prefix = {"clip": "c-", "voice": "v-"}.get(source.kind)
     cap = f".m{max_seconds:g}" if max_seconds is not None else ""
     layout = "stereo" if stereo else "mono"
-    dst = inputs_dir() / f"{prefix}{source.id}.{int(rate)}.{layout}{cap}.wav"
+    stem = source.path.stem if source.kind == "input" else f"{prefix}{source.id}"
+    dst = inputs_dir() / f"{stem}.{int(rate)}.{layout}{cap}.wav"
     if dst.is_file() and _mtime(dst) >= _mtime(source.path):
         os.utime(dst)
         return dst
@@ -799,5 +895,5 @@ def wav_info(path: Path) -> dict[str, Any]:
 
 
 def prepare_reference(ref: dict[str, Any]) -> tuple[Source, Path]:
-    source = resolve_source(ref)
+    source = resolve_voice(ref)
     return source, prepared_path(source, REFERENCE_RATE, REFERENCE_MAX_SECONDS)

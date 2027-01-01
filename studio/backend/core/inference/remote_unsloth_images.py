@@ -134,6 +134,8 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
         "max_images": 32,
         "supports_negative_prompt": status.get("supports_negative_prompt") is not False,
         "negative_prompt_min_guidance": status.get("negative_prompt_min_guidance"),
+        "default_negative_prompt": status.get("default_negative_prompt"),
+        "default_negative_prompt_workflows": status.get("default_negative_prompt_workflows") or [],
         "supports_guidance": status.get("supports_guidance") is not False,
         "supports_inpaint_only_masked": bool(status.get("supports_inpaint_only_masked")),
         "prompt_hint": status.get("prompt_hint"),
@@ -251,6 +253,8 @@ _LOCAL_ONLY_FIELDS = frozenset(
         "source_image_id",
         "saved_prompt",
         "source_image",
+        "init_has_marks",
+        "extend_canvas",
         "temporary_chat",
         "unfinished",
         "snapback",
@@ -262,7 +266,11 @@ _LOCAL_ONLY_FIELDS = frozenset(
 
 def peer_body(request: Any) -> dict[str, Any]:
     body = request.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
-    return {k: v for k, v in body.items() if k not in _LOCAL_ONLY_FIELDS}
+    sent = {k: v for k, v in body.items() if k not in _LOCAL_ONLY_FIELDS}
+    if request.snapback is not None:
+        # Unset, the other computer's model decides. A choice is carried out here, so not there as well.
+        sent["snapback"] = False
+    return sent
 
 
 _RECIPE_FIELDS = (
@@ -300,6 +308,7 @@ _RECIPE_FIELDS = (
     "reference_image_count",
     "reference_resolution",
     "edit_match_source",
+    "snapback",
     "localized_edit",
     "sampler",
     "schedule_type",

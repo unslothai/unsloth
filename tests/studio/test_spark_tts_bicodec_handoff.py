@@ -100,6 +100,7 @@ def _run(
         "_load_adapter_aware_tokenizer": lambda *args, **kwargs: object(),
         "_spark_tts_tokenizer_kwargs": lambda *args: {},
         "_tokenizer_is_empty": lambda tokenizer: False,
+        "with_loader_repairs": lambda tokenizer: tokenizer,
         "ensure_spark_tts_source": lambda root: "<source>",
         "import_sparktts_module": import_module,
         "ArrowRows": _ArrowRows,

@@ -31,7 +31,16 @@ from studio_mcp.outputs import (
     VideoSlot,
     audio_options,
 )
-from studio_mcp.tools import READ_ONLY, as_dict, integer, leaf_name, number, opt_text, try_json
+from studio_mcp.tools import (
+    READ_ONLY,
+    as_dict,
+    integer,
+    leaf_name,
+    number,
+    opt_text,
+    size_names,
+    try_json,
+)
 
 SLOT_ROUTES = {
     "chat": "/api/inference/status",
@@ -99,16 +108,9 @@ def _media(slot: type, payload: dict) -> Any:
             ],
         }
     else:
-        presets = as_dict(payload.get("defaults")).get("resolution_presets")
         overrides = {
             "references": payload.get("supports_references") is True,
-            "size_presets": [
-                f"{preset[0]}x{preset[1]}"
-                for preset in (presets if isinstance(presets, list) else [])
-                if isinstance(preset, list)
-                and len(preset) == 2
-                and all(integer(side) for side in preset)
-            ],
+            "size_presets": size_names(as_dict(payload.get("defaults")).get("resolution_presets")),
         }
     return slot.from_route(payload, loaded = True, model = model, **family, **overrides)
 

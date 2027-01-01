@@ -333,7 +333,13 @@ def fallback_shift_control(family: Any, status: dict[str, Any]) -> Optional[dict
     return shift_control(node, pipe.scheduler)
 
 
-_GUIDANCE_KEYS = ("supports_guidance", "supports_negative_prompt", "negative_prompt_min_guidance")
+_GUIDANCE_KEYS = (
+    "supports_guidance",
+    "supports_negative_prompt",
+    "negative_prompt_min_guidance",
+    "default_negative_prompt",
+    "default_negative_prompt_workflows",
+)
 
 
 def _parameters(fn: Any) -> dict[str, inspect.Parameter]:
@@ -609,6 +615,9 @@ class RoutedMlxEngine:
             repo_id = kwargs.pop("repo_id")
             if "hf_token" in kwargs:  # Load again on the same model may have brought another one
                 kwargs["hf_token"] = getattr(mlx._state, "hf_token", kwargs["hf_token"])
+                with self._lock:
+                    if self._epoch == epoch and self._load_kwargs is not None:
+                        self._load_kwargs["hf_token"] = kwargs["hf_token"]  # a restore uses it too
             if cancel.is_set() or self._epoch != epoch:
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
 
