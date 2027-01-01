@@ -75,7 +75,6 @@ SAME = {
     "set_mmap": ("cuda-linux|" + Q3, _card(load_mode = "mmap")),
     "set_mlock": ("cuda-linux|" + Q3, _rtx3070(load_mode = "mlock")),
     "two_chats": ("cuda-linux|" + Q3, _card(n_parallel = 2)),
-    "no_pictures": ("cuda-linux|" + Q3, _card(disable_vision = True)),
     "set_cache_ram": ("cuda-linux|" + Q3, _card(cache_ram = 4096)),
     **{
         f"set_drafter_{spec}": ("cuda-linux|" + Q3, _card(spec = spec))
@@ -122,6 +121,8 @@ FASTER = {
     "least_free": _card(free = 7480),
     "one_chat_set": _card(n_parallel = 1),
     "auto_ubatch_set": _card(n_ubatch = 2048),
+    # The same context with and without pictures.
+    "no_pictures": _card(disable_vision = True),
     "rtx_3070": _card("NVIDIA GeForce RTX 3070", "8.6", width = 16),
     "rtx_4060_ti": _card("NVIDIA GeForce RTX 4060 Ti"),
     "rtx_5060": _card("NVIDIA GeForce RTX 5060", "12.0"),

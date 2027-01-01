@@ -22041,7 +22041,6 @@ def _inkling2_8gb_nothing_set(intent: GgufLoadIntent, env: Mapping[str, str]) ->
         and (_canonicalize_spec_mode(intent.speculative_type) or "auto") == "auto"
         and intent.gpu_memory_mode == "auto"
         and not intent.n_cpu_moe
-        and not intent.disable_vision
         and not args_set_by_hand(intent.extra_args)
         and not any(map(_steers_a_launch, env))
     )
