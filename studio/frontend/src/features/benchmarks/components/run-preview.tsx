@@ -42,14 +42,15 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
       setFeatures(null);
       return;
     }
-    let alive = true;
+    let revision = 0;
     let timer: number | undefined;
     const read = () => {
+      const current = ++revision;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         snapshotChatTurn()
-          .then((r) => alive && setFeatures(r.features))
-          .catch(() => alive && setFeatures(null));
+          .then((r) => current === revision && setFeatures(r.features))
+          .catch(() => current === revision && setFeatures(null));
       }, 250);
     };
     // Only the settings a turn's request depends on; the store also changes on every status poll.
@@ -57,6 +58,8 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
       JSON.stringify([
         st.params.checkpoint,
         st.params.systemPrompt,
+        st.params.seed,
+        st.loadedEngine,
         st.supportsTools,
         st.toolsEnabled,
         st.codeToolsEnabled,
@@ -79,7 +82,7 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
       read();
     });
     return () => {
-      alive = false;
+      revision++;
       window.clearTimeout(timer);
       unsubscribe();
     };
