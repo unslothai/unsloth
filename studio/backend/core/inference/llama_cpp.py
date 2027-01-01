@@ -19576,9 +19576,13 @@ _NEMOCHONK_CARD12_FIT_TARGET_MIB = 768
 
 
 def _nemochonk_card12_fit_target_argv(
-    cmd: Sequence[str], env: Mapping[str, str]
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    mapped: bool = False,
 ) -> Optional[list[str]]:
-    """For the launch that _spill_mtp_cache_12gb_scope took from the drafter to the expert cache."""
+    """For the launch that _spill_mtp_cache_12gb_scope took from the drafter to the expert cache.
+
+    `mapped`: also with the file mapped, as in a PC with 32 GB of RAM. Timed on a 16 GB card only (205 -> 327 MiB)."""
     flags = frozenset({"--fit-target", "-fitt"})
     try:
         have = int(_last_flag_value(cmd, flags) or 0)
@@ -19590,7 +19594,7 @@ def _nemochonk_card12_fit_target_argv(
         or _accumulated_spec_types(cmd, env)
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != str(_SPILL_MTP_CACHE_12GB_UBATCH)
         or not _moe_cache_on(cmd, env)
-        or not _argv_loads_pinned(cmd, env)
+        or not (mapped or _argv_loads_pinned(cmd, env))
         or not fit_is_effectively_on(cmd, env)
     ):
         return None
@@ -53747,11 +53751,10 @@ class LlamaCppBackend:
             or _nemochonk_card16_fit_target_argv(
                 cmd, _env, _arch, getattr(self, "_detected_gpu_free_mib", None)
             )
-            or (
-                getattr(self, "_spill_cache_12gb", False)
-                or getattr(self, "_spill_cache_16gb", False)
-            )
+            or getattr(self, "_spill_cache_12gb", False)
             and _nemochonk_card12_fit_target_argv(cmd, _env)
+            or getattr(self, "_spill_cache_16gb", False)
+            and _nemochonk_card12_fit_target_argv(cmd, _env, mapped = True)
         )
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
@@ -54141,7 +54144,9 @@ class LlamaCppBackend:
                 or _nemochonk_card24_fit_target_argv(cmd, env, arch, free_mib)
                 or _nemochonk_card16_fit_target_argv(cmd, env, arch, free_mib)
                 or (
-                    _nemochonk_card12_fit_target_argv(cmd, env)
+                    _nemochonk_card12_fit_target_argv(
+                        cmd, env, mapped = getattr(self, "_spill_cache_16gb", False)
+                    )
                     if getattr(self, "_spill_cache_12gb", False)
                     or getattr(self, "_spill_cache_16gb", False)
                     else None

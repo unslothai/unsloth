@@ -173,6 +173,7 @@ def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
         [*_cmd(spec = (), fit = "off"), *more],
     ):
         assert raised(other, {}) is None, other
+    assert raised([*cmd, "--load-mode", "mmap"], {}, mapped = True)
     monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
     assert raised(cmd, {}) is None
 
