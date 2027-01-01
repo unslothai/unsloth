@@ -284,7 +284,7 @@ def test_a_video_question_is_trained_on_its_answer(row, target):
     found = detect_video_structure({"video": "clip.mp4", **row})
     assert found["text_column"] == target
     assert found["question_column"] == next(
-        (col for col in ("question", "query") if col in row), None
+        (col for col in ("question", "query", "prompt") if col in row), None
     )
 
 
@@ -310,7 +310,11 @@ def test_an_option_shown_in_the_question_is_an_answer():
 
 
 def test_a_class_answer_does_not_replace_its_explanation():
-    rows = {"question": _QUESTIONS, "answer": [0, 1], "explanation": _CAPTIONS}
+    rows = {
+        "question": _QUESTIONS,
+        "answer": [0, 1],
+        "explanation": [text * 3 for text in _CAPTIONS],
+    }
     names = ClassLabel(names = ["no", "yes"])
     mapping = detect_custom_format_heuristic(Dataset.from_dict(rows).cast_column("answer", names))
     assert mapping == {"question": "user", "explanation": "assistant"}
