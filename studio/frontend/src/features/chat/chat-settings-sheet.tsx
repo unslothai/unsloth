@@ -160,6 +160,7 @@ import {
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
+import { isImeKey } from "@/lib/ime-key";
 
 // Only character chats show it, so ordinary chats do not load it.
 const CharacterChatPanel = lazy(() =>
@@ -1253,6 +1254,7 @@ export function ChatSettingsPanel({
                       onKeyDown={(e) => {
                         if (
                           e.key === "Enter" &&
+                          !isImeKey(e.nativeEvent) &&
                           settingsHydrated &&
                           presetSaveState.canSubmit
                         ) {

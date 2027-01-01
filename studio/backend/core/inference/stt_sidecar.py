@@ -21,7 +21,7 @@ import uuid
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
@@ -46,6 +46,7 @@ _HF_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Bounds decoded PCM length against crafted uploads exhausting memory.
 _MAX_AUDIO_SECONDS = 30 * 60
 _TARGET_SAMPLE_RATE = 16000
+_LONG_SILENCE_SECONDS = 10
 _STT_WINDOW_SECONDS = 30
 _STT_WINDOW_SILENCE_LOOKBACK_SECONDS = 3
 _STT_ENERGY_FRAME_SECONDS = 0.02
@@ -1414,6 +1415,50 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
     return decoded
 
 
+def pcm_blocks(samples) -> Iterator[bytes]:
+    """Without NumPy: dictation of a WAV starts without it."""
+    data = memoryview(samples)
+    size = _TARGET_SAMPLE_RATE // 100 * data.itemsize
+    data = data.cast("B")
+    for start in range(0, len(data), size):
+        yield bytes(data[start : start + size])
+
+
+def is_silent(samples) -> bool:
+    """Digital silence only: speech models write words for it, but the quietest recording is not zero."""
+    return not any(block.strip(b"\0") for block in pcm_blocks(samples))
+
+
+def sounding_parts(blocks: Iterable[bytes], rate: int, total: int) -> list[tuple[int, int]]:
+    step, long = rate // 100, _LONG_SILENCE_SECONDS * 100
+    parts = []
+    first = last = None
+    for index, block in enumerate(blocks):
+        if not block.strip(b"\0"):
+            continue
+        if last is None:
+            first = 0 if index < long else index
+        elif index - last > long:
+            parts.append((first * step, (last + 1) * step))
+            first = index
+        last = index
+    if last is not None:
+        end = (last + 1) * step
+        parts.append((first * step, end if total - end >= long * step else total))
+    return parts
+
+
+def without_long_silence(samples):
+    parts = sounding_parts(pcm_blocks(samples), _TARGET_SAMPLE_RATE, len(samples))
+    if parts == [(0, len(samples))]:
+        return samples
+    if isinstance(samples, memoryview):
+        return memoryview(b"".join(samples[a:b] for a, b in parts)).cast(samples.format)
+    import numpy as np
+
+    return np.concatenate([samples[a:b] for a, b in parts] or [samples[:0]])
+
+
 class WhisperSttSidecar:
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._engine = None
@@ -1873,8 +1918,11 @@ class WhisperSttSidecar:
                     # Whisper's long-form seek: keep only finished segments and resume where the last one ended.
                     window_generate_kwargs["return_timestamps"] = True
             segment = decoded_audio[start:end]
-            pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
-            text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
+            if is_silent(segment):
+                text, consumed = "", len(segment)
+            else:
+                pcm = np.ascontiguousarray(segment, dtype = np.float32).tobytes()
+                text, consumed = engine.transcribe_window(pcm, window_generate_kwargs, cancel_event)
             parts.append(text)
             start += consumed
             if on_progress is not None:

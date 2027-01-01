@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useState } from "react";
+import { pause } from "@/components/file-viewer/file-text";
 import type { LibraryItem } from "@/features/library/api";
 import { fetchLibraryBlob, fetchLibraryPeaks } from "@/features/library/api";
 import { itemVersion, streamsPreview } from "@/features/library/file-name";
@@ -24,7 +25,13 @@ const AT_ONCE = 3;
 const KEPT = 400;
 
 const known = new Map<string, RecordSound>();
-const loading = new Map<string, Promise<RecordSound | null>>();
+
+interface Load {
+  sound: Promise<RecordSound | null>;
+  leave: () => void;
+}
+const loading = new Map<string, { sound: Load["sound"]; users: number; stop: AbortController }>();
+const STAYS = () => undefined;
 
 let running = 0;
 const waiting: (() => void)[] = [];
@@ -44,18 +51,27 @@ function remember(key: string, sound: RecordSound) {
   if (known.size > KEPT) known.delete(known.keys().next().value as string);
 }
 
-export async function soundOfBlob(blob: Blob): Promise<RecordSound> {
+export async function soundOfBlob(blob: Blob, signal?: AbortSignal): Promise<RecordSound> {
   const context = new OfflineAudioContext(1, 1, 22050);
-  const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-  return soundFromSamples(
+  const data = await blob.arrayBuffer();
+  signal?.throwIfAborted();
+  const buffer = await context.decodeAudioData(data);
+  signal?.throwIfAborted();
+  const sound = await soundFromSamples(
     Array.from({ length: buffer.numberOfChannels }, (_, i) =>
       buffer.getChannelData(i),
     ),
     buffer.sampleRate,
+    () => pause(signal),
   );
+  if (!sound) throw new DOMException("Closed", "AbortError");
+  return sound;
 }
 
-export async function readItemSound(item: LibraryItem): Promise<RecordSound> {
+export async function readItemSound(
+  item: LibraryItem,
+  signal?: AbortSignal,
+): Promise<RecordSound> {
   let seconds = item.audio?.durationS ?? item.media?.durationS ?? null;
   const most =
     seconds === null && streamsPreview(item.id, "audio")
@@ -63,11 +79,13 @@ export async function readItemSound(item: LibraryItem): Promise<RecordSound> {
       : MAX_BYTES;
   if ((seconds ?? 0) <= MAX_SECONDS && (item.sizeBytes ?? 0) <= most) {
     try {
-      const blob = await fetchLibraryBlob(item, item.contentType, most);
+      const blob = await fetchLibraryBlob(item, item.contentType, most, signal);
       seconds ??= await secondsOf(blob);
       if ((seconds ?? blob.size / UNKNOWN_BYTES_PER_SECOND) <= MAX_SECONDS)
-        return await soundOfBlob(blob);
-    } catch {}
+        return await soundOfBlob(blob, signal);
+    } catch {
+      signal?.throwIfAborted();
+    }
   }
   const outline = await fetchLibraryPeaks(item);
   return soundFromPeaks(outline.peaks, seconds ?? outline.seconds);
@@ -75,29 +93,49 @@ export async function readItemSound(item: LibraryItem): Promise<RecordSound> {
 
 function loadOnce(
   key: string,
-  read: () => Promise<RecordSound>,
-): Promise<RecordSound | null> {
+  read: (signal: AbortSignal) => Promise<RecordSound>,
+): Load {
   const had = known.get(key);
-  if (had) return Promise.resolve(had);
-  const busy = loading.get(key);
-  if (busy) return busy;
-  const next = oneOfFew<RecordSound | null>(read)
-    .catch(() => null)
-    .then((sound) => {
-      if (sound) remember(key, sound);
-      loading.delete(key);
-      return sound;
-    });
-  loading.set(key, next);
-  return next;
+  if (had) return { sound: Promise.resolve(had), leave: STAYS };
+  let busy = loading.get(key);
+  if (!busy) {
+    const stop = new AbortController();
+    const sound = oneOfFew<RecordSound | null>(async () => {
+      stop.signal.throwIfAborted();
+      return read(stop.signal);
+    })
+      .catch(() => null)
+      .then((made) => {
+        if (made) remember(key, made);
+        if (loading.get(key) === own) loading.delete(key);
+        return made;
+      });
+    const own = { sound, users: 0, stop };
+    busy = own;
+    loading.set(key, own);
+  }
+  const mine = busy;
+  mine.users += 1;
+  return {
+    sound: mine.sound,
+    leave: () => {
+      mine.users -= 1;
+      // Another card may take the same clip over in the same redraw.
+      queueMicrotask(() => {
+        if (mine.users > 0 || loading.get(key) !== mine) return;
+        loading.delete(key);
+        mine.stop.abort();
+      });
+    },
+  };
 }
 
-export const loadItemSound = (item: LibraryItem) =>
-  loadOnce(itemVersion(item), () => readItemSound(item));
+const loadItemSound = (item: LibraryItem) =>
+  loadOnce(itemVersion(item), (signal) => readItemSound(item, signal));
 
 const outlineKey = (item: LibraryItem) => `outline:${itemVersion(item)}`;
-const loadItemOutline = (item: LibraryItem) =>
-  loadOnce(outlineKey(item), async () => {
+const loadItemOutline = (item: LibraryItem): Load => ({
+  ...loadOnce(outlineKey(item), async () => {
     try {
       const { peaks, seconds } = await fetchLibraryPeaks(item);
       return soundFromPeaks(
@@ -107,22 +145,26 @@ const loadItemOutline = (item: LibraryItem) =>
     } catch {
       return readItemSound(item);
     }
-  });
+  }),
+  leave: STAYS,
+});
 
 function useSounds(
   items: readonly LibraryItem[],
   read: (item: LibraryItem) => RecordSound | undefined,
-  load: (item: LibraryItem) => Promise<RecordSound | null>,
+  load: (item: LibraryItem) => Load,
 ): readonly (RecordSound | null)[] {
   const key = items.map(itemVersion).join("|");
   const [, redraw] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the items change on every refresh
   useEffect(() => {
     let live = true;
-    for (const item of items)
-      if (!read(item)) void load(item).then(() => live && redraw((n) => n + 1));
+    const loads = items.filter((item) => !read(item)).map(load);
+    for (const { sound } of loads)
+      void sound.then(() => live && redraw((n) => n + 1));
     return () => {
       live = false;
+      for (const { leave } of loads) leave();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
@@ -154,19 +196,19 @@ export function useBlobSound(
     if (!url) return;
     const had = known.get(url);
     if (had) return setSound({ url, sound: had });
-    let live = true;
-    void oneOfFew(async () =>
-      soundOfBlob(await (read ? read() : blobAt(url))),
-    ).then(
+    const closed = new AbortController();
+    const { signal } = closed;
+    void oneOfFew(async () => {
+      signal.throwIfAborted();
+      return soundOfBlob(await (read ? read() : blobAt(url)), signal);
+    }).then(
       (made) => {
         remember(url, made);
-        if (live) setSound({ url, sound: made });
+        if (!signal.aborted) setSound({ url, sound: made });
       },
       () => undefined,
     );
-    return () => {
-      live = false;
-    };
+    return () => closed.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
   return url && sound?.url === url ? sound.sound : null;

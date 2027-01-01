@@ -10,7 +10,7 @@ import json
 import os
 import re
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -589,8 +589,7 @@ def mapped_encoder_decision(
         return None
     skip = set(skip)
     encoders = {
-        # T5's fp32 layers stay in the file as well
-        name: replace(comp, kept_fp32_mib = 0)
+        name: comp
         for name, comp in stored_components(Path(index).parent).items()
         if name.startswith("text_encoder") and name not in skip
     }
@@ -635,6 +634,6 @@ def cast_mapped_encoders_(
         if resident_device is not None:
             cast_resident_(module, resident_device, dtype)
             continue
-        mib = prepare_streamed_encoder_(module, dtype, map_kept = True)
+        mib = prepare_streamed_encoder_(module, dtype)
         if logger is not None:
             logger.info("video.small_host: %s casts %d MiB layer by layer", name, mib)

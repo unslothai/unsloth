@@ -54,6 +54,7 @@ import {
   useGitAction,
 } from "./git-common";
 import { GitSignIn } from "./git-sign-in";
+import { isImeKey } from "@/lib/ime-key";
 
 const WRITE_MESSAGE = [
   "You write Git commit messages from a diff. Reply with the commit message only, in plain text.",
@@ -263,7 +264,7 @@ function CommitBox({
           if (
             event.key === "Enter" &&
             (event.metaKey || event.ctrlKey) &&
-            !event.nativeEvent.isComposing
+            !isImeKey(event.nativeEvent)
           ) {
             event.preventDefault();
             submit(false);

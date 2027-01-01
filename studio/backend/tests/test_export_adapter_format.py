@@ -306,6 +306,21 @@ def test_gguf_converter_log_names_the_layers_left_out(monkeypatch, tmp_path):
     assert warnings == [said]
 
 
+def test_gguf_converter_refusal_is_shown_without_the_log(monkeypatch, tmp_path):
+    backend, adapter, _calls = _converter_harness(monkeypatch, tmp_path, True)
+    refusal = "This LoRA trained only the vision / audio layers, and more."
+    failed = SimpleNamespace(
+        returncode = 1, stdout = "", stderr = f"INFO:exported to x.gguf\nRuntimeError: {refusal}\n"
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: failed)
+    with pytest.raises(RuntimeError) as error:
+        backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+    assert str(error.value) == refusal
+    failed.stderr = "INFO:x\nValueError: Can not map tensor\n"
+    with pytest.raises(RuntimeError, match = r"failed \(exit 1\): INFO:x\nValueError: Can not map"):
+        backend._convert_peft_dir_to_gguf(adapter, "q8_0", None)
+
+
 def test_gguf_converter_rejects_missing_outfile(monkeypatch, tmp_path):
     backend, adapter, _calls = _converter_harness(monkeypatch, tmp_path, True)
     monkeypatch.setattr(

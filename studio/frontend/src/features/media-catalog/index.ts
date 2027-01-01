@@ -7,7 +7,7 @@ export type { DownloadOffer } from "./download-offers";
 export { bestOffer, modelFiles, noteForSize, offerPickMeta, offerRows, offerTitle } from "./download-offers";
 export type { DownloadOffersRequest, OfferPlan, PickedEngine } from "./offer-plans";
 export { planSize, useOfferPlans } from "./offer-plans";
-export { offersInstead, refusalOf, refused } from "./refused-build";
+export { HOST_RAM_REFUSAL, offersInstead, refusalOf, refused } from "./refused-build";
 export { useDownloadOffers } from "./use-download-offers";
 export { useMediaGgufHost } from "./use-media-gguf-host";
 export type { StarterOption } from "./starter-choice";
