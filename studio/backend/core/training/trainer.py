@@ -125,6 +125,7 @@ from utils.datasets.completion_masking import (
     count_truncated_drops,
     truncated_drop_cause,
 )
+from utils.datasets.format_detection import has_message_prompt_completion
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
 from utils.datasets.own_pictures import own_pictures
@@ -556,14 +557,18 @@ def _raise_if_empty_train_split(dataset, stage: str) -> None:
         )
 
 
-def _without_unpaired_prompt(dataset):
-    """Drop prompt/chosen/rejected from text datasets that TRL mishandles; keep messages, or TRL adds a second BOS."""
+def _without_columns_read_before_text(dataset, answers_only):
+    """SFTTrainer reads a prompt / completion pair before "text", which Studio rendered and showed: it then finds no
+    chat markers to mask by, and masks the prompt when masking is off. With masking a pair of messages stays, as it
+    tells the answer from the history; `messages` always stays, or TRL adds a second BOS."""
     if dataset is None:
         return dataset
     columns = resolve_column_names(dataset)
-    if "text" not in columns or {"completion", "input_ids"} & set(columns):
+    if "text" not in columns or "input_ids" in columns:
         return dataset
-    unused = [c for c in ("prompt", "chosen", "rejected") if c in columns]
+    if answers_only and has_message_prompt_completion(dataset):
+        return dataset
+    unused = [c for c in ("prompt", "completion", "chosen", "rejected") if c in columns]
     return dataset.remove_columns(unused) if unused else dataset
 
 
@@ -5678,8 +5683,9 @@ class UnslothTrainer:
                         logger.info("Raw-text packing strategy: wrapped\n")
                     train_dataset, sft_eval_dataset = dataset["dataset"], eval_dataset
                     if not online_decision.enabled:
-                        train_dataset = _without_unpaired_prompt(train_dataset)
-                        sft_eval_dataset = _without_unpaired_prompt(eval_dataset)
+                        masks = bool(training_args.get("train_on_completions", False))
+                        train_dataset = _without_columns_read_before_text(train_dataset, masks)
+                        sft_eval_dataset = _without_columns_read_before_text(eval_dataset, masks)
                     trainer_kwargs = {
                         "model": self.model,
                         "tokenizer": sft_tokenizer,

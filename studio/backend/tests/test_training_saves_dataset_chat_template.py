@@ -106,6 +106,7 @@ def _train_with(
     captured = None,
     format_type = "auto",
     with_eval = False,
+    train_on_completions = False,
 ):
     captured = {} if captured is None else captured
     monkeypatch.setattr(tmod, "SFTConfig", lambda **kwargs: kwargs, raising = False)
@@ -135,6 +136,7 @@ def _train_with(
             max_steps = 1,
             output_dir = str(tmp_path),
             eval_dataset = dataset_info["dataset"] if with_eval else None,
+            train_on_completions = train_on_completions,
         )
     assert captured, "SFTTrainer was never built, so this asserts nothing"
     assert captured["tokenizer"] is trainer.tokenizer
@@ -183,6 +185,7 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
     assert trainer.tokenizer.eos_token == BASE_EOS
 
 
+@pytest.mark.parametrize("masks", [False, True])
 @pytest.mark.parametrize(
     "rows, format_type, dropped",
     [
@@ -203,13 +206,23 @@ def test_a_model_with_its_own_template_keeps_it(trainer, tmp_path, monkeypatch):
             ["prompt", "chosen", "rejected"],
         ),
         (CONVERSATION.to_dict(), "auto", []),
-        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", []),
+        ({"prompt": ["Say hi"], "completion": ["Hello!"]}, "auto", ["prompt", "completion"]),
+        (
+            {**CONVERSATION.to_dict(), "prompt": ["Hi"], "completion": ["Hello!"]},
+            "auto",
+            ["prompt", "completion"],
+        ),
+        (
+            {"text": ["A plain document."], "prompt": ["web"], "completion": ["page"]},
+            "raw",
+            ["prompt", "completion"],
+        ),
         ({"input_ids": [[1, 2, 3]], "labels": [[-100, 2, 3]], "text": ["Hi"]}, "auto", []),
         ({"text": ["A plain document."], "source": ["web"]}, "raw", []),
     ],
 )
-def test_sft_trainer_gets_no_unpaired_prompt_column(
-    rows, format_type, dropped, trainer, tmp_path, monkeypatch
+def test_sft_trainer_gets_no_column_it_reads_before_text(
+    rows, format_type, dropped, masks, trainer, tmp_path, monkeypatch
 ):
     captured = {}
     dataset_info = _train_with(
@@ -220,8 +233,34 @@ def test_sft_trainer_gets_no_unpaired_prompt_column(
         captured = captured,
         format_type = format_type,
         with_eval = True,
+        train_on_completions = masks,
     )
 
     kept = [c for c in dataset_info["dataset"].column_names if c not in dropped]
     assert captured["train_dataset"].column_names == kept
     assert captured["eval_dataset"].column_names == kept
+
+
+@pytest.mark.parametrize("masks", [False, True])
+def test_a_pair_of_messages_reaches_the_sft_trainer_only_to_mask_its_history(
+    masks, trainer, tmp_path, monkeypatch
+):
+    history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]
+    rows = {
+        "prompt": [[*history, {"role": "user", "content": "Sky?"}]],
+        "completion": [[{"role": "assistant", "content": "Blue"}]],
+    }
+    captured = {}
+    _train_with(
+        trainer,
+        Dataset.from_dict(rows),
+        tmp_path,
+        monkeypatch,
+        captured = captured,
+        with_eval = True,
+        train_on_completions = masks,
+    )
+
+    for split in ("train_dataset", "eval_dataset"):
+        assert "assistant\nBlue" in captured[split]["text"][0]
+        assert ({"prompt", "completion"} <= set(captured[split].column_names)) is masks
