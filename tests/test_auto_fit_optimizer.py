@@ -438,13 +438,14 @@ def test_trainers_that_generate_inside_the_step_are_not_repeated(
             return super()._prepare_inputs(inputs)
 
     assert not af._can_repeat_step(object.__new__(Sampling))
+    assert not af._generates_in_step(object.__new__(Sampling))
     model = _fp32_model()
     base = torch.optim.SGD(model.parameters(), lr = 1e-3)
     trainer = object.__new__(GRPOTrainer)
     trainer.training_step = lambda *a, **k: None
     wrapper = af.InBackwardOptimizer(base, max_grad_norm = 1.0, clip = "exact")
     af._arm_training_step(trainer, wrapper)
-    assert wrapper.clip == "estimate" and not wrapper.calibrate
+    assert wrapper.clip == "estimate" and not wrapper.calibrate and wrapper.generates
     assert "generates its inputs" in capsys.readouterr().out
 
 
@@ -1187,6 +1188,7 @@ def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
         model.enable_input_require_grads()
     wrapper = af.InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 1e-3))
     wrapper._watch_reuse(model)
+    wrapper.generates = True
     ids = torch.randint(3, 96, (2, 12))
     with wrapper.armed():
         if before == "generate":
@@ -1206,8 +1208,10 @@ def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
     wrapper.step()
 
 
-@pytest.mark.parametrize("how", ["grad cache", "checkpoint around the model"])
-def test_model_calls_repeated_inside_backward_are_uses(af, how):
+@pytest.mark.parametrize(
+    "how", ["grad cache", "grad cache in a hook", "checkpoint around the model"]
+)
+def test_model_calls_repeated_with_gradients_are_uses(af, how):
     from torch.utils.checkpoint import checkpoint
 
     batches = [torch.randint(3, 96, (2, 12)) for _ in range(2)]
@@ -1225,11 +1229,13 @@ def test_model_calls_repeated_inside_backward_are_uses(af, how):
         loss = (outputs[0] * outputs[1]).mean()
         loss.backward()
 
-        def repeat(_):
+        def repeat(_ = None):
             with torch.enable_grad():
                 for ids, output in zip(batches, outputs):
                     (logits(ids) * output.grad).sum().backward()
 
+        if how == "grad cache":
+            return repeat()
         loss = loss.detach().requires_grad_()
         loss.register_hook(repeat)
         loss.backward()
