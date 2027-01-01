@@ -3,6 +3,7 @@
 
 """SFTTrainer says it when a vision model would train on picture chats without the pictures."""
 
+import sys
 import warnings
 from types import SimpleNamespace
 
@@ -76,8 +77,11 @@ def test_rows_for_trls_own_vision_collator_stay_quiet(key):
     stored = datasets.Dataset.from_list([row])
     made = datasets.Dataset.from_dict({"id": [0]})
     made.set_transform(lambda batch: {k: [v] * len(batch["id"]) for k, v in row.items()})
+    before = set(sys.modules)
     for train in (stored, [row], made):
         assert _warned(VISION, None, train, _rows(PICTURE)) == []
+    # On a Mac, unsloth.models would put the GPU trainer over the MLX one.
+    assert "unsloth.models" in before or "unsloth.models" not in sys.modules
     # TRL looks at the training rows alone, and takes no vision collator for videos.
     assert len(_warned(VISION, None, _rows(), stored)) == 1
     videos = _rows({"type": "video"}).add_column("videos", [["a.mp4"]])

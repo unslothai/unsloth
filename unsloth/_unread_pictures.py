@@ -108,10 +108,8 @@ def warn_unread_pictures(model, data_collator, train_dataset, *others):
     # A stream is not read ahead.
     if not hasattr(train_dataset, "__len__") or not _is_first_rank():
         return
-    from .models._utils import _unsloth_dataset_column_names
-
-    # TRL takes its own vision collator when the training rows have one of these.
-    if not {"image", "images"}.isdisjoint(_unsloth_dataset_column_names(train_dataset)):
+    # As TRL: its own vision collator is taken when the first training row has one of these.
+    if not {"image", "images"}.isdisjoint(next(iter(train_dataset), None) or ()):
         return
     for part in _parts_of((train_dataset, *others)):
         if not hasattr(part, "__len__"):
