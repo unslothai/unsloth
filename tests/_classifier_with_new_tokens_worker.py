@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib
 import sys
 from pathlib import Path
 
 import pytest
 import torch
-import transformers.models.deberta_v2.modeling_deberta_v2  # noqa: F401  its torch.jit code cannot see the spoof
+
+# Loaded before the spoof, which its torch.jit code cannot see.
+importlib.import_module("transformers.models.deberta_v2.modeling_deberta_v2")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch, _require_stack  # noqa: E402, F401
