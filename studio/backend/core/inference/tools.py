@@ -18509,10 +18509,10 @@ def _build_rag_autoinject(
             logger.info("RAG auto-inject: no matching passage; skipping")
             return None
         text, sources = found
-        # Only surviving hits can supply a shared line after coverage and budget cuts.
-        text = render_autoinject_passages(text, sources)
     if text is None:
         return None
+    # Only surviving hits can supply a shared line after coverage and budget cuts.
+    text = render_autoinject_passages(text, sources)
     from core.rag.citation_numbers import cite_reminder, first_citation, last_citation, renumber
 
     # A file sent again keeps its numbers, which earlier replies cite.

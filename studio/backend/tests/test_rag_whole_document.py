@@ -6,6 +6,7 @@
 import json
 import re
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -490,6 +491,43 @@ def test_autoinject_overlap_only_after_budget_cuts(rag_conn, monkeypatch, revers
     monkeypatch.setattr(inf_tools, "_text_token_cost", lambda text, _: text.count("<chunk "))
     result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "autoinject": False})
     assert _injected_text(result) == tool.render_sources(hits[:1])
+
+
+@pytest.mark.parametrize("filename, mark", [("parts.csv", ","), ("parts.xlsx", " | ")])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_autoinject_sends_shared_table_rows_once(rag_conn, monkeypatch, filename, mark, reverse):
+    rows = [mark.join([f"part{i}", f"A{i % 9}", str(i * 3), "" if i % 4 else "ok"]) for i in range(90)]
+    rows[70] = rows[2]
+    page = "\n".join([mark.join(["Part", "Bin", "Pieces", "State"]), *rows])
+    page = page if mark == "," else f"Sheet: Store\n{page}"
+    chunks = chunking.chunk_pages(
+        parsers.parse_text(page), max_tokens = 120, overlap = 30, count = lambda t: len(t) // 4
+    )
+    scope = store.kb_scope("K1")
+    store.create_document(rag_conn, scope = scope, filename = filename, sha256 = "h1", document_id = "d1")
+    store.add_chunks(rag_conn, scope, "d1", chunks, [list(_VEC) for _ in chunks])
+    ids = [row["id"] for row in rag_conn.execute("SELECT id FROM chunks ORDER BY chunk_index")]
+    hits = [SimpleNamespace(chunk_id = i, score = 1.0) for i in (reversed(ids) if reverse else ids)]
+    named = tool.with_column_names(rag_conn, tool.store_rows(rag_conn, hits), "Pieces of part25?")
+    found = tool._format(named, hits)
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **_: found)
+    result = inf_tools.build_rag_autoinject(_convo("Pieces of part25?"), {"kb_id": "K1"})
+    text = _injected_text(result)
+    assert len(ids) > 2 and text.count("Part: part25; Bin: A7; Pieces: 75") == 1
+    shown = re.findall(r"^(?:Part: )?(part\d+)\b", text, re.M)
+    assert sorted(shown) == sorted(row.split(mark)[0] for row in rows)
+    end = next(e for e in result["events"] if e["type"] == "tool_end")
+    sources = json.loads(end["result"].split(inf_tools.RAG_SOURCES_SENTINEL)[1])
+    assert [s["text"] for s in sources] == [named[hit.chunk_id]["text"] for hit in hits]
+
+
+def test_autoinject_overlap_of_project_passages_beside_a_whole_file(rag_conn, monkeypatch):
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "note.txt", "h1", ["short note"])
+    _rank_passages(monkeypatch, [_passage("a", 0, "Mae\nTheo"), _passage("b", 4, "Theo\nLee")])
+    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "project_id": "P1"})
+    text = _injected_text(result)
+    assert result["whole_document"]
+    assert re.findall(r">\n(.*?)\n</chunk>", text, re.S) == ["short note", "Mae\nTheo", "Lee"]
 
 
 def test_build_rag_autoinject_uses_whole_doc(rag_conn):

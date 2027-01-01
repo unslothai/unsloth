@@ -260,13 +260,29 @@ def render_sources(sources: list[dict]) -> str:
     return "\n\n".join(blocks)
 
 
+_LINE_END = re.compile(r"[^\S\n]*\n")
+
+
+def _indexed_texts(chunk_ids: list[str]) -> dict[str, str]:
+    if not chunk_ids:
+        return {}
+    try:
+        conn = rag_db.get_connection()
+        try:
+            return {i: row["text"] for i, row in store.chunks_by_id(conn, chunk_ids).items()}
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - without them the passages are sent as they are
+        return {}
+
+
 def render_autoinject_passages(text: str, sources: list[dict]) -> str:
     """Remove shared lines in page order, preserving retrieval order and full citations."""
     pages: dict[tuple[str, int], list[int]] = {}
     for i, source in enumerate(sources):
         document, page = source.get("documentId"), source.get("sourcePage")
         start, end = source.get("start"), source.get("end")
-        # Openings lack offsets, and added spreadsheet labels can invalidate them.
+        # Openings lack offsets.
         if (
             isinstance(document, str)
             and document
@@ -274,21 +290,36 @@ def render_autoinject_passages(text: str, sources: list[dict]) -> str:
             and page >= 0
             and 0 <= start < end
             and isinstance(source.get("text"), str)
-            and end - start == len(source["text"])
         ):
             pages.setdefault((document, page), []).append(i)
 
+    groups = [indices for indices in pages.values() if len(indices) > 1]
+    raw = {i: sources[i]["text"] for indices in groups for i in indices}
+    length = {i: sources[i]["end"] - sources[i]["start"] for i in raw}
+    # Column names added to table rows change a passage, not its offsets.
+    changed = {i: sources[i].get("chunkId") for i in raw if len(raw[i]) != length[i]}
+    indexed = _indexed_texts([chunk_id for chunk_id in changed.values() if chunk_id])
+    raw.update((i, indexed.get(chunk_id, "")) for i, chunk_id in changed.items())
+
     trimmed = {}
-    for indices in pages.values():
-        indices.sort(key = lambda i: sources[i]["start"])
+    for indices in groups:
+        indices = sorted(
+            (i for i in indices if len(raw[i]) == length[i]), key = lambda i: sources[i]["start"]
+        )
         for i, j in zip(indices, indices[1:]):
             previous, current = sources[i], sources[j]
             if not previous["start"] < current["start"] < previous["end"] < current["end"]:
                 continue
             overlap = previous["end"] - current["start"]
-            body = current["text"]
-            if body[overlap] in "\r\n" and previous["text"].endswith("\n" + body[:overlap]):
-                trimmed[j] = body[overlap:].lstrip("\r\n")
+            body, lines = raw[j], current["text"].split("\n")
+            line_end = _LINE_END.match(body, overlap)
+            heading = len(lines) - body.count("\n") - 1
+            if not line_end or heading < 0 or not raw[i].endswith("\n" + body[:overlap]):
+                continue
+            rest = heading + body.count("\n", 0, line_end.end())
+            if previous["text"].endswith("\n" + "\n".join(lines[heading:rest]).rstrip()):
+                kept = "\n".join(lines[rest:]).lstrip("\r\n")
+                trimmed[j] = "\n".join([*lines[:heading], kept])
     if not trimmed:
         return text
     model_sources = [dict(source) for source in sources]
