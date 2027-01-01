@@ -12,6 +12,8 @@ import time
 
 import torch
 
+from .out_of_memory import out_of_memory_errors
+
 logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SLOW_HALF_FLOAT32"
 # Spawned workers inherit this; timing again would cost each 190 MiB of GPU memory.
@@ -85,7 +87,7 @@ def _product(out, start, a, b, beta, alpha):
                         _multiply(total, left, right, scale, alpha, total)
                         scale = 1
                         left = right = None
-                except torch.OutOfMemoryError:
+                except out_of_memory_errors():
                     total = left = right = None
                 if total is None:  # after the handler, which keeps the float32 copies alive
                     CALLS["no_memory"] += 1
@@ -338,7 +340,7 @@ def _attention(
             found = run(query.to(FULL), key.to(FULL), value.to(FULL), _wide_mask(attn_bias))
             CALLS["attention"] += 1
             return found
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         _give_back()
     return run(query, key, value, attn_bias)
@@ -392,7 +394,7 @@ def _attention_backward(
             found = run(*wide, _wide_mask(attn_bias), out.to(FULL))
             CALLS["attention"] += 1
             return found
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         _give_back()
     return run(grad_out, query, key, value, attn_bias, out)
@@ -436,7 +438,7 @@ def _convolution(input, weight, padding, stride, dilation, *rest):
             out = run(input.to(FULL), weight.to(FULL)).to(HALF)
             CALLS["convolution"] += 1
             return out
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         _give_back()
     return run(input, weight)
@@ -448,7 +450,7 @@ def _convolution_backward(grad, input, weight, *rest):
             wide = _convolve_backward(grad.to(FULL), input.to(FULL), weight.to(FULL), *rest)
             CALLS["convolution"] += 1
             return tuple(None if t is None else t.to(HALF) for t in wide)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             pass
         _give_back()
     return _convolve_backward(grad, input, weight, *rest)

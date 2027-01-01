@@ -7,6 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from tests._card_errors import FULL_CARD, full_card_errors  # noqa: E402
 from unsloth import _gtx10_attention as G  # noqa: E402
 from unsloth import _slow_half as S  # noqa: E402
 
@@ -233,8 +234,9 @@ def test_no_float32_copy_is_larger_than_the_limit(monkeypatch, on_the_cpu):
     assert 0 < max(seen) <= limit
 
 
+@FULL_CARD
 @pytest.mark.parametrize("beta", [0, 1])
-def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta):
+def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta, full_card):
     on_the_cpu()
     monkeypatch.setattr(S, "PART_BYTES", 60_000)
     import weakref
@@ -247,7 +249,7 @@ def test_a_part_without_memory_is_made_in_float16(monkeypatch, on_the_cpu, beta)
             assert copies and all(copy() is None for copy in copies)
         copies[:] = [weakref.ref(t) for t in (a, b, out) if t.dtype == FULL]
         if out.dtype == FULL and len(calls) % 3 == 0:
-            raise torch.OutOfMemoryError("CUDA out of memory")
+            raise full_card_errors()[full_card]
         return _stock(start, a, b, beta, alpha, out)
 
     monkeypatch.setattr(S, "_multiply", stock)
@@ -429,13 +431,13 @@ def test_rows_of_a_float32_mask_are_aligned_and_shared_by_the_heads(columns):
     assert torch.equal(S._wide_mask(one_column), one_column.float())
 
 
-def _attention_without_memory(monkeypatch):
+def _attention_without_memory(monkeypatch, full_card):
     seen = []
 
     def checked(q):
         seen.append((q.shape[0], q.dtype))
         if q.dtype == FULL:
-            raise torch.OutOfMemoryError("CUDA out of memory")
+            raise full_card_errors()[full_card]
 
     def forward(q, k, v, bias, *rest, scale):
         checked(q)
@@ -461,8 +463,9 @@ def _there_and_back(q, k, v):
     return out, S._attention_backward(out, q, k, v, None, out, log_sumexp, seed, offset, 0.0, mask)
 
 
-def test_attention_without_memory_is_made_in_float16(monkeypatch):
-    seen = _attention_without_memory(monkeypatch)
+@FULL_CARD
+def test_attention_without_memory_is_made_in_float16(monkeypatch, full_card):
+    seen = _attention_without_memory(monkeypatch, full_card)
     q, k, v = (torch.randn(2, 4, n, 8, dtype = HALF) for n in (10, 12, 12))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: seen.append("empty"))
     out, grads = _there_and_back(q, k, v)
