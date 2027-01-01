@@ -1030,13 +1030,17 @@ def _new_auto_state():
 
 
 def _new_clock():
-    """Seconds of whole training passes, before graphs ("plain", per shape) and with them (share of "plain")."""
+    """Seconds of whole training passes before graphs ("plain", per shape). Then passes that replay graphs ("graphs":
+    their share of those) or whose layers all run without them ("beside"), and per shape how many seconds "more"."""
     return {
         "open": None,
         "marks": deque(),
         "uses": {},
         "plain": {},
         "graphs": [],
+        "more": {"graphs": {}, "beside": {}},
+        "before": {"graphs": 0.0, "beside": 0.0},  # seconds all these passes took before graphs
+        "replayed": False,
         "done": False,
     }
 
@@ -1279,6 +1283,36 @@ def _packed_rows_graphable_here():
         return True
 
 
+def _packed_rows_never_static(model):
+    """True if any stock layer lacks a static layout; padding would recompile every layer with graphs off."""
+    auto, module = _CUDAGRAPH_STATE["auto"], sys.modules.get(_PACKED_MODULE)
+    if module is None:
+        return False
+    known, wrapped = auto.get("stock_layers"), len(_WRAPPED_CLASSES)
+    if known is None or known[0]() is not model or known[1] != wrapped:
+        known = auto["stock_layers"] = weakref.ref(model), wrapped, _stock_layer_configs(model)
+    return any(
+        config is None
+        or not module._static_enabled(getattr(config, "_attn_implementation", None), moe)
+        for config, moe in known[2]
+    )
+
+
+def _stock_layer_configs(model):
+    configs = {}
+    for layer, _ in _layers(model):
+        original = getattr(type(layer).forward, "_unsloth_block_original", None)
+        if original is None or layer.__dict__.get("_unsloth_block_mode") == _OFF:
+            continue
+        if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
+            continue  # packed by prepare_packed_block
+        config = getattr(getattr(layer, "self_attn", None), "config", None)
+        # Not auto["moe"]: the last loaded model's, unset in mode "on".
+        moe = in_moe_model(layer)
+        configs[id(config), moe] = config, moe
+    return list(configs.values())
+
+
 def _router_aux_loss_on(model, inputs):
     """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
@@ -1376,7 +1410,7 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and not _packed_rows_graphable_here():
+        if packed and (not _packed_rows_graphable_here() or _packed_rows_never_static(model)):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
@@ -3449,7 +3483,7 @@ def _clock_starts(auto, shape):
     """Marks the GPU at a training pass's last first-block call, until training_pass_ended()."""
     clock = auto["clock"]
     graphs = auto["phase"] == "on"
-    clock["open"] = None
+    clock["open"], clock["replayed"] = None, False
     if _SHAPE_PAYBACK <= 0 or (graphs and not clock["plain"]):  # graphs asked for, or no Trainer
         clock["done"] = True
     if clock["done"]:
@@ -3479,6 +3513,8 @@ def training_pass_ended():
     shape, graphs, mark, compiled, recorded = started
     try:
         if (compiled, recorded) == (_GRAPH_COSTS["compile"], _GRAPH_COSTS["graphs"]):
+            if graphs:
+                graphs = "graphs" if clock["replayed"] else "beside"
             clock["marks"].append((shape, graphs, mark, _gpu_mark(auto["device"])))
         while clock["marks"]:
             shape, graphs, start, end = clock["marks"][0]
@@ -3488,21 +3524,39 @@ def training_pass_ended():
             clock["marks"].popleft()
             if graphs:
                 if shape in clock["plain"]:
-                    clock["graphs"].append(seconds / statistics.median(clock["plain"][shape]))
+                    before = statistics.median(clock["plain"][shape])
+                    clock["before"][graphs] += before
+                    clock["more"][graphs].setdefault(shape, []).append(seconds - before)
+                    if graphs == "graphs":
+                        clock["graphs"].append(seconds / before)
             else:
                 clock["plain"].setdefault(shape, []).append(seconds)
     except Exception:
         clock["done"] = True
         return
-    if len(clock["graphs"]) < _GAIN_PASSES:
+    replayed, beside = clock["graphs"], clock["more"]["beside"]
+    timed = len(replayed) + sum(map(len, beside.values()))
+    if len(replayed) < _GAIN_PASSES and timed < 4 * _GAIN_PASSES:
         return
     clock["done"] = True
-    cut = _GAIN_PASSES // 6  # a busy host slows a pass now and then
-    share = statistics.fmean(sorted(clock["graphs"])[cut:-cut])
-    if share > _GAIN_SHARE:
-        _graphs_off("no gain", _NO_GAIN_NOTE.format(share))
+    short, long = clock["before"]["graphs"], clock["before"]["beside"]
+    if beside:
+        # Passes beside the graphs gain nothing, but the pool may leave the longest ones fewer kept layers.
+        share = 1 + _seconds_more(clock["more"]["graphs"]) / (short or 1.0)
+        lost = max(0.0, _seconds_more(beside))
     else:
-        _auto_note(f"Unsloth: with CUDA graphs training steps take {share:.0%} of their time.")
+        cut = _GAIN_PASSES // 6  # a busy host slows a pass now and then
+        share, lost = statistics.fmean(sorted(replayed)[cut:-cut]), 0.0
+    steps = (share * short + long + lost) / (short + long)
+    if share + lost / (short or 1.0) > _GAIN_SHARE:
+        _graphs_off("no gain", _NO_GAIN_NOTE.format(steps))
+    else:
+        _auto_note(f"Unsloth: with CUDA graphs training steps take {steps:.0%} of their time.")
+
+
+def _seconds_more(passes):
+    """A shape's median leaves out the passes a busy host slowed."""
+    return sum(len(more) * statistics.median_low(more) for more in passes.values())
 
 
 def _plain_passes_missing(auto, needed = _GAIN_PLAIN):
@@ -4318,8 +4372,13 @@ def pipeline_step_begins(stage, trainer = None):
 
 
 @contextlib.contextmanager
-def pipeline_schedule_step(stage, micro_batches):
-    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+def pipeline_schedule_step(
+    stage,
+    micro_batches,
+    trains = True,
+):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite.
+    `trains` is False for a pass without a backward, like DPO's reference."""
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
@@ -4332,10 +4391,12 @@ def pipeline_schedule_step(stage, micro_batches):
         yield
         return
     session["active"] += 1
+    session["reads"] = not trains
     try:
         yield
     finally:
         session["active"] -= 1
+        session["reads"] = False
 
 
 _NOT_OURS = object()
@@ -4596,8 +4657,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if session and session.get("reads"):
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # The reference pass launches less: only what trains decides. SFT's checkpointed layers run without gradients too.
+        # Checkpointed layers are not timed with pairs: no padding either, unless the plan may still keep them.
+        if auto["first"]() is layer and not auto["passes"] and not _keep_plan_unsettled():
+            _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
@@ -5750,7 +5815,7 @@ def _route_fla_kernel():
 def _gc_thawed_standalone():
     import gc
 
-    frozen = gc.get_freeze_count() > 0
+    frozen = gc.get_freeze_count() > 2048  # Python 3.12 alone reaches ~375
     if frozen:
         gc.unfreeze()
     try:
@@ -8191,6 +8256,7 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         _CUDAGRAPH_STATE["recorded_by"].add(self)
+        _CUDAGRAPH_STATE["auto"]["clock"]["replayed"] = True
         device = hidden_states.device.index
         shared_kv = None if kv_unread[0] else _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):

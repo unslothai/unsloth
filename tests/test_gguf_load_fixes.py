@@ -148,7 +148,7 @@ def _mlx_from_pretrained(stub):
     )
     # The relative import resolves against a stand-in package.
     package = types.ModuleType("_gguf_mlx_pkg")
-    package.__path__ = []
+    package.__path__ = [str(ROOT / "unsloth")]
     sys.modules["_gguf_mlx_pkg"] = package
     if (ROOT / "unsloth" / "_gguf_load.py").is_file():
         sys.modules["_gguf_mlx_pkg._gguf_load"] = _gguf_load()

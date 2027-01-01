@@ -1439,6 +1439,7 @@ export const nl = {
     cancel: "Annuleren",
     close: "Sluiten",
     delete: "Verwijderen",
+    remove: "Verwijderen",
     discard: "Verwerpen",
     done: "Gereed",
     error: "Fout",
@@ -6055,13 +6056,13 @@ export const nl = {
       streaming: {
         label: "Streamen inschakelen",
         description:
-          "Hugging Face-tekstdatasets streamen in plaats van ze te downloaden.",
+          "Lees tekstdatasets van Hugging Face of uit lokale bestanden tijdens het trainen, in plaats van eerst alle gegevens te downloaden of voor te bereiden.",
         unavailable: "Streamen niet beschikbaar. Zo schakel je het in:",
         completionsUnavailable:
           "Niet beschikbaar terwijl het streamen van datasets is ingeschakeld.",
         blockers: {
           source:
-            "Gebruik een Hugging Face-dataset (geen lokale upload of S3-bron).",
+            "Gebruik een Hugging Face-dataset of een lokale dataset (geen S3-bron).",
           maxSteps:
             "Stel Max. stappen > 0 in — gestreamde datasets hebben geen bekende lengte.",
           trainOnCompletions: "Schakel “Alleen assistentaanvullingen” uit.",
@@ -6104,6 +6105,17 @@ export const nl = {
       endPlaceholder: "Einde",
       clear: "Wissen",
       dropFileOrClick: "Sleep een bestand hierheen of klik om te uploaden",
+      addLocalLabel: "Lokaal bestand of lokale map gebruiken",
+      dropOrChoose: "Sleep of kies een bestand of map",
+      inPlaceDetails:
+        "Wordt gebruikt waar het staat, zonder kopie en ongeacht de grootte. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training; zet ze eerst om in Learning Recipes.",
+      chooseFolder: "Map kiezen",
+      chooseTitle: "Kies een dataset",
+      chooseConfirm: "Kiezen",
+      chooseEvalFile: "Evaluatiebestand kiezen",
+      chooseLargeFile: "Kies {file} hier om het zonder kopie te gebruiken.",
+      datasetAdded: "Dataset toegevoegd",
+      usedInPlace: "{file} wordt gebruikt waar het staat. Er is niets gekopieerd.",
       uploadDetails: "Uploaddetails",
       uploadDetailsTooltip:
         "Maximaal {limit} per bestand. PDF, DOCX en TXT zijn geen datasets die klaar zijn voor training, dus converteer ze eerst in Learning Recipes.",

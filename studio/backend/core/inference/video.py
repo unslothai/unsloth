@@ -479,6 +479,7 @@ from .stop_pacing import (
 )
 from .video_encode import encode_x264
 from .video_nvenc import encode_nvenc, nvenc_gpu, nvenc_requested
+from .gpu_residency import chat_makes_room
 from .windows_free_pages import make_room_for_load
 from .video_stream_encode import (
     claim_stream,
@@ -2049,6 +2050,7 @@ def _h3_settle_host_plan(
         h3_host_capacity_bytes,
         h3_host_total_bytes,
         h3_settle_small_plan,
+        h3_released_host_ram_gb,
         h3_small_plan_wanted,
     )
 
@@ -2058,7 +2060,15 @@ def _h3_settle_host_plan(
             return
         capacity_gb = h3_host_capacity_bytes() / 1e9
         released_gb = _h3_default_clip_release_gb(fam, denoiser, target.device, te_scheme, pipe)
-        if h3_small_plan_wanted(capacity_gb, released_gb, adapter_bytes / 1e9):
+        adapter_gb = adapter_bytes / 1e9
+        small = h3_small_plan_wanted(capacity_gb, released_gb, adapter_gb)
+        if small is None:
+            # Neither plan fits the whole load: the small one if its clips do.
+            clip_gb = h3_released_host_ram_gb(
+                released_gb, 0.0, adapter_gb = adapter_gb, budgeted_pins = True, small = True
+            )
+            small = capacity_gb + 0.5 >= clip_gb
+        if small:
             h3_settle_small_plan(True)
             logger.info(
                 "video.h3_host_plan: %.1f of %.1f GB of RAM is free, so this load follows the plan of a PC with 32 GB",
@@ -9142,8 +9152,8 @@ def _stream_encoder_for_clip(
         if residency.release("a clip that does not fit beside them") <= 0:
             return False
         landed = _floors(True)
-        if landed is None:
-            residency.restore("a move that freed nothing")
+        if landed is None or not fits(*landed):
+            residency.restore("a move that freed too little")
             return False
         floor, decode_floor = landed
         setattr(pipe, _ENCODER_STREAMED_ATTR, True)
@@ -17424,7 +17434,9 @@ class VideoBackend:
                 from .video_ltx25_lowram import gguf_dit_dtype
 
                 refuse_cast_without_ram(
-                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                    checkpoint_path,
+                    gguf_dit_dtype(kind, dtype, lowram_target is not None),
+                    partner_path,
                 )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
@@ -19345,7 +19357,9 @@ class VideoBackend:
                     if token is not None and token != self._load_token:
                         raise RuntimeError("Video load was cancelled or superseded.")
                     current = self._state is state
-                yield current
+                # A load thread starts on the first card: the sizes and waits below are for the model's own.
+                with diffusion_device_scope(getattr(state, "placed_ordinal", None)):
+                    yield current
         finally:
             with self._lock:
                 self._teardown_waiters -= 1
@@ -22470,8 +22484,15 @@ class VideoBackend:
                 live_preview = False,
             )
 
-        return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        from .gpu_residency import _comparing_speed
 
+        token = _comparing_speed.set(True)
+        try:
+            return run_race(render, state, idle = idle, steps = steps, repeats = repeats)
+        finally:
+            _comparing_speed.reset(token)
+
+    @chat_makes_room("video")
     @keeps_system_awake
     @holds_inference
     @vram_budget_scope("video")
@@ -23018,7 +23039,8 @@ class VideoBackend:
 
                     shortfall = ask_again(state.device, _split_refusal(), _split_refusal, bool)
                     if shortfall is not None:
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 elif (
                     state.engine == "diffusers"
                     and not fam.modular_workflow
@@ -23384,7 +23406,8 @@ class VideoBackend:
                         if batch_rows > 1:
                             from .video_batch import BatchDoesNotFit
                             raise BatchDoesNotFit(shortfall)
-                        raise RuntimeError(shortfall)
+                        from .video_batch import ClipDoesNotFit
+                        raise ClipDoesNotFit(shortfall)
                 if (
                     ltx25_fused is not None
                     and ltx25_fused.get("on")
@@ -25231,6 +25254,18 @@ class VideoBackend:
                 return False
             self._gen = {"active": False}
             return True
+
+    def hear_stop_between_tries(self, stop: Any) -> Callable[[], None]:
+        with self._lock:
+            if self._active_generate_cancel is None:
+                self._active_generate_cancel = stop
+
+        def release() -> None:
+            with self._lock:
+                if self._active_generate_cancel is stop:
+                    self._active_generate_cancel = None
+
+        return release
 
     def cancel_generate(
         self,

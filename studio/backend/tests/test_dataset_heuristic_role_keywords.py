@@ -89,6 +89,40 @@ _CASES = [
 
 _ASSISTANT_LEFTOVER_CASES = [
     (
+        {"question": _MID, "answer": "8", "explanation": _LONG},
+        {"question": "user", "answer": "assistant"},
+    ),
+    (
+        {"question": _MID, "answer": "8", "explanation": "Two rows of four."},
+        {"question": "user", "answer": "assistant"},
+    ),
+    (
+        {"question": _MID, "answer": " ", "explanation": _LONG},
+        {"question": "user", "explanation": "assistant"},
+    ),
+    (
+        {"problem": _MID, "solution": _LONG, "answer": "8"},
+        {"problem": "user", "solution": "assistant"},
+    ),
+    *(
+        (
+            {"question": _MID, column: cell, "explanation": _LONG},
+            {"question": "user", "explanation": "assistant"},
+        )
+        for column, cell in [
+            ("answer_idx", 3),
+            ("answer_type", "multiple"),
+            ("has_answer", True),
+            ("response_time", 1.5),
+            ("output_tokens", 120),
+            ("answers", []),
+        ]
+    ),
+    (
+        {"question": _MID, "option_a": "x", "option_b": "y", "answer": "B", "explanation": _LONG},
+        {"question": "user", "explanation": "assistant"},
+    ),
+    (
         {"context": _LONG, "answer": _MID, "explanation": _MID},
         {"answer": "assistant", "context": "user"},
     ),
