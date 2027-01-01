@@ -171,11 +171,11 @@ def choose(**overrides):
 
 
 def test_selection_order_and_reserves():
-    assert choose(budget = 13000, host = 25000) == (32768, 4, False, 3, 8192, False)
+    assert choose(budget = 13000, host = 25000) == (32768, 4, False, 2, 8192, False)
     assert choose(budget = 12300, host = 25000).slots == 2
     assert choose(budget = 12200, host = 25000).slots == 1
     two = choose(budget = 12300, host = 20600)
-    assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7752)
+    assert (two.ctx, two.slots, two.q8, two.cache) == (32768, 2, False, 7952)
     assert choose(budget = 12200, host = 20600).slots == 1
     one = choose(budget = 12200, host = 13000)
     assert (one.ctx, one.slots, one.q8) == (32768, 1, False)
@@ -183,7 +183,7 @@ def test_selection_order_and_reserves():
     assert (plan.ctx, plan.slots, plan.q8) == (32768, 4, True)
     assert plan.cache >= 256 and plan.checkpoints < 2
     assert 11424 + plan.cache + plan.checkpoints * 400 <= 12000
-    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 276, 3), (12000, 576, 0)):
+    for host, cache, copies in ((12464, 640, 1), (12463, 639, 1), (12900, 676, 2), (12000, 576, 0)):
         plan = choose(host = host)
         assert (plan.cache, plan.checkpoints) == (cache, copies), host
     small = lambda n, q: (lambda c: 10000 + 100 * n + c / (32 if q else 16), 24, 25)
@@ -218,15 +218,14 @@ def _gemma_12b(n, q):
         (9100, (2, True, 0), (2, True, 0)),  # only one chat would hold them: both chats stay
     ],
 )
-def test_the_same_chats_keep_three_rewind_points(monkeypatch, host, before, now):
-    def start():
-        plan = choose(current = 3328, budget = 9400, host = host, layout = _gemma_12b)
+def test_the_same_chats_keep_three_rewind_points(host, before, now):
+    def start(points):
+        plan = choose(current = 3328, budget = 9400, host = host, layout = _gemma_12b, points = points)
         assert plan.ctx == 32768 and plan.cache >= 256
         return plan.slots, plan.q8, plan.checkpoints
 
-    assert start() == now
-    monkeypatch.setattr(L, "_METAL_LONG_REPLY_POINTS", 0)
-    assert start() == before
+    assert start(3) == now
+    assert start(0) == before
 
 
 def test_q8_needs_a_metal_kernel():
@@ -262,6 +261,7 @@ def _launch_beside_little_memory(
     launches = None,
     starts = None,
     extra_args = None,
+    **by_hand,
 ):
     from utils.hardware import hardware
 
@@ -304,6 +304,7 @@ def _launch_beside_little_memory(
         kv_per_token = 1024,
         launches = launches,
         extra_args = extra_args,
+        **{"n_parallel_from_default": True, **by_hand},
     )
 
 
@@ -327,6 +328,22 @@ def test_a_typed_size_for_saved_chats_keeps_todays_plan(tmp_path, monkeypatch, t
     cmd = _launch_beside_little_memory(tmp_path, monkeypatch, 0, extra_args = typed)["cmd"]
     size = L._last_flag_value(cmd, L._CACHE_RAM_FLAGS)
     assert (guard._ctx_values(cmd)[-1], size) == (("8192", "256") if longer else ("2048", "8192"))
+
+
+@pytest.mark.parametrize(
+    "by_hand, points",
+    [
+        ({}, 3),
+        ({"n_parallel": 2, "n_parallel_from_default": False}, 0),
+        ({"n_ubatch": 512}, 0),
+        ({"speculative_type": "off"}, 0),
+    ],
+)
+def test_only_automatic_starts_ask_for_three_points(tmp_path, monkeypatch, by_hand, points):
+    asked = []
+    monkeypatch.setattr(L, "_metal_short_context", lambda *a, **k: asked.append(k["points"]))
+    _launch_beside_little_memory(tmp_path, monkeypatch, 0, **by_hand)
+    assert asked == [points]
 
 
 @pytest.mark.parametrize("planned, by_ram, want", [(3, 2, 3), (1, 2, 1), (5, 2, 3), (3, 8, 3)])

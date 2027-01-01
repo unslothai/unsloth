@@ -9831,6 +9831,7 @@ def _metal_short_context(
     q8: bool,
     layout: Callable,
     split: Optional[Callable[[], int]] = None,
+    points: int = 0,
 ) -> Optional[_MetalContext]:
     """Try without an Auto drafter before sacrificing context. MiB; budget: wired room; host: RAM after host-only weights."""
     goal = min(_REASONING_SLOT_CTX_FLOOR, ceiling)
@@ -9872,7 +9873,7 @@ def _metal_short_context(
     for quant in [False, True] if q8 else [False]:
         for n in counts:
             price, count, size = layout(n, quant)
-            copies = count and max(count, _METAL_LONG_REPLY_POINTS)
+            copies = count and max(count, points)
             need = price(goal)
             if need <= 0:
                 continue
@@ -9881,7 +9882,7 @@ def _metal_short_context(
             if n > 1 and need <= limit and not any(p(goal) <= limit for _, _, p, _, _ in layouts):
                 # A second live chat beats the last few hundred MiB of saved chats, unless an earlier layout fits.
                 plan = saved(goal, n, quant, copies, n * size, need)
-                if not copies or plan.checkpoints >= _METAL_LONG_REPLY_POINTS:
+                if not copies or plan.checkpoints >= points:
                     return plan
             layouts.append((n, quant, price, copies, n * size))
 
@@ -9889,7 +9890,7 @@ def _metal_short_context(
     fits = [layout for layout in layouts if layout[2](goal) <= limit]
     for n, quant, price, copies, per in fits:
         plan = saved(goal, n, quant, copies, per, price(goal))
-        if n == fits[0][0] and (not copies or plan.checkpoints >= _METAL_LONG_REPLY_POINTS):
+        if n == fits[0][0] and (not copies or plan.checkpoints >= points):
             return plan
 
     for n, quant, price, copies, per in layouts:
@@ -62153,6 +62154,21 @@ class LlamaCppBackend:
                                         ),
                                         layout = layout,
                                         split = split if _METAL_CONTEXT_SPLIT else None,
+                                        # Settings made by hand keep the launch they had.
+                                        points = _METAL_LONG_REPLY_POINTS
+                                        if intent.n_parallel_from_default
+                                        and intent.speculative_type in (None, "auto")
+                                        and cache_type_kv is None
+                                        and not any(
+                                            (
+                                                intent.n_batch,
+                                                intent.n_ubatch,
+                                                intent.spec_draft_n_max,
+                                                intent.spec_draft_cache_type,
+                                                load_mode,
+                                            )
+                                        )
+                                        else 0,
                                     )
                                 finally:
                                     (
