@@ -12351,7 +12351,6 @@ _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT_MUSE = {"cuda": 7, "rocm": 7, "apu": 7, "metal": 7}
 # RTX Spark on Windows, UD-Q4_K_XL: 7 beat 5 (1.035x at temperature 0, 1.060x at 0.7); 10 was slower.
 _DFLASH_DRAFT_N_MAX_MUSE_SPARK = 7
-# The launch is planned with 5 to keep its context and chats; 7 only where that plan leaves room.
 _DFLASH_MUSE_SPARK_TYPED_CTX_MAX = 262144
 _DFLASH_MUSE_DEEP_ENV = "UNSLOTH_MUSE_DFLASH_DEEP"
 # Qwen4 only: a positive integer here replaces the class default, never an explicit depth.
