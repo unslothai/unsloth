@@ -489,9 +489,9 @@ test("only the first private input channel from this page can report edits", () 
     body: { appendChild() {} }, head: { appendChild() {} },
     addEventListener: (_: string, callback: typeof violation) => { violation = callback; },
   };
-  new Function("window", "document", "parent", "performance", "boot", "escapeAttr", "inject", relay)(
+  new Function("window", "document", "parent", "performance", "boot", "blocker", "escapeAttr", "inject", relay)(
     { addEventListener: (_: string, callback: typeof listener) => { listener = callback; } },
-    document, parent, { now: () => now }, () => {}, (text: string) => text, () => "",
+    document, parent, { now: () => now }, () => {}, () => null, (text: string) => text, () => "",
   );
   const send = (source: unknown, data: unknown, ports: Port[] = []) => listener({ source, data, ports });
   send(parent, { type: "unsloth:browser-html", html: "" });

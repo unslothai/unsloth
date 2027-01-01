@@ -12,7 +12,7 @@ const source = readFileSync(
   new URL("../../backend/routes/browser.py", import.meta.url),
   "utf8",
 )
-  .split("const boot = (cfg) => {")[1]
+  .split("const boot = (cfg, blocking) => {")[1]
   .split("const resolve = ")[0];
 
 function setup(
