@@ -19,7 +19,9 @@ def _cards(
     *cards,
     hip = None,
 ):
-    monkeypatch.delenv(S.ENV, raising = False)
+    for name in (S.ENV, S._FOUND, "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.setenv(name, "")  # so that what the code sets is undone
+        monkeypatch.delenv(name)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: len(cards))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = 0: cards[index][0])
@@ -78,6 +80,19 @@ def test_a_gtx16_that_is_quick_in_float16_keeps_it(monkeypatch):
     timed, registered = _cards(monkeypatch, ((7, 5), 16, 1.1))
     assert S.float32_products_on_gtx16() is False
     assert (timed, registered, G.TIMED_SLOW) == ([0], [], set())
+
+
+@pytest.mark.parametrize("ratio, slow", [(4.7, {0, 2}), (1.1, set())])
+def test_a_spawned_worker_takes_the_answer_of_its_parent(monkeypatch, ratio, slow):
+    card = ((7, 5), 24, ratio)
+    timed, _ = _cards(monkeypatch, card, RTX_3060, card)
+    assert S.float32_products_on_gtx16() is bool(slow) and timed == [0, 2]
+    monkeypatch.setattr(S, "SLOW", set())
+    assert S.float32_products_on_gtx16() is bool(slow)
+    assert (timed, S.SLOW) == ([0, 2], slow)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,1,0")
+    S.float32_products_on_gtx16()
+    assert timed == [0, 2, 0, 2]
 
 
 def test_switches_rocm_and_a_failed_timing(monkeypatch):

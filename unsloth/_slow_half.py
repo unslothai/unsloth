@@ -14,6 +14,8 @@ import torch
 
 logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_SLOW_HALF_FLOAT32"
+# Inherited by spawned workers: timing again would cost each of them 190 MiB on the card.
+_FOUND = "_UNSLOTH_SLOW_HALF_FOUND"
 _TURING = (7, 5)
 # TU116 has 24 processors at most and TU117 has 16; the smallest Turing chip with tensor cores comes with 30.
 _MOST_PROCESSORS = 24
@@ -521,6 +523,8 @@ def _timed(index: int) -> float:
                 torch.baddbmm(a, a, b, beta = 0, out = torch.empty_like(a))
                 torch.cuda.synchronize(device)
                 best[dtype] = min(best[dtype], time.perf_counter() - begin)
+    del a, b, pairs
+    torch.cuda.empty_cache()
     return best[HALF] / best[FULL]
 
 
@@ -531,8 +535,18 @@ def without_tensor_cores(index: int) -> bool:
     )
 
 
-def _slow(index: int) -> bool:
-    return without_tensor_cores(index) and _timed(index) >= _LEAD
+def _find(cards) -> set:
+    if not without_tensor_cores(0):
+        return set()
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "") + "|"
+    found = os.environ.get(_FOUND, "")
+    if found.startswith(visible):
+        return {int(index) for index in found[len(visible) :].split()}
+    slow = {i for i in cards if without_tensor_cores(i) and _timed(i) >= _LEAD}
+    # Python kernels answer for every visible card, so a quicker first card, where models load, goes without.
+    slow = slow if 0 in slow else set()
+    os.environ[_FOUND] = visible + " ".join(map(str, sorted(slow)))
+    return slow
 
 
 def _asked() -> str:
@@ -551,9 +565,8 @@ def float32_products_on_gtx16() -> bool:
         cards = range(torch.cuda.device_count())
         if asked in ("1", "on", "true", "yes"):
             SLOW.update(cards)
-        elif _slow(0):
-            # Python kernels answer for every visible card, so a quicker first card, where models load, goes without.
-            SLOW.update(i for i in cards if i == 0 or _slow(i))
+        else:
+            SLOW.update(_find(cards))
         if not SLOW:
             return False
         register()
