@@ -62,14 +62,12 @@ class Flux3Redraw:
         from PIL import Image
 
         how = os.environ.get("UNSLOTH_X_REDRAW_REF", "none")
-        if how == "none" or (how == "hole" and self.mask is None):
+        if how == "none":
             return None
-        if how == "full":
-            return self.image
-        hole = self.mask.convert("L").point(lambda v: 255 if v else 0)
-        return Image.composite(
-            Image.new("RGB", self.image.size, (128, 128, 128)), self.image.convert("RGB"), hole
-        )
+        w, h = self.image.size
+        scale = {"full": 1.0, "half": 0.5}.get(how) or min(1.0, (1024 * 1024 / (w * h)) ** 0.5)
+        size = tuple(max(TOKEN, round(side * scale / TOKEN) * TOKEN) for side in (w, h))
+        return self.image if size == (w, h) else self.image.resize(size, Image.LANCZOS)
 
     def _crop(self, padding: int) -> None:
         width, height = self.image.size
@@ -81,10 +79,12 @@ class Flux3Redraw:
         )
 
     def finish(self, images: Any) -> Any:
+        """Only masked: each render goes back into its box, in the colours of what surrounds the mark."""
         if self.box is None:
             return images
-        proc = _image_processor()
-        return [proc.apply_overlay(self.whole_mask, self.whole, im, self.box) for im in images]
+        from .diffusion_mask import redraw_in_box
+
+        return [redraw_in_box(image, self.whole, self.whole_mask, self.box) for image in images]
 
     def sigmas(self, steps: int, shift: Optional[float]) -> list[float]:
         """The schedule of Create with the same steps, from the strength's own step on."""

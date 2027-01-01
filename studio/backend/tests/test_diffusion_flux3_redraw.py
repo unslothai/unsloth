@@ -113,7 +113,12 @@ def test_only_masked_changes_nothing_outside_its_box(distilled):
     )
     moved = np.abs(out[0].astype(int) - np.asarray(picture)).max(-1) > 0
     assert out[0].shape == (H, W, 3)
-    assert moved[24:32, 44:52].any() and not moved[np.asarray(mask) == 0].any()
+    left, top, right, bottom = redraw_mod.Flux3Redraw(
+        picture, strength = 1.0, mask = mask, padding = 8
+    ).box
+    assert moved[24:32, 44:52].any()
+    moved[top:bottom, left:right] = False
+    assert (right - left, bottom - top) != (W, H) and not moved.any()
 
 
 def test_thin_and_blurred_marks_are_redrawn():

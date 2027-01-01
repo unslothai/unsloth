@@ -935,7 +935,8 @@ class _Flux3KleinPipelineMixin:
                 kwargs["generator"] = one_generator
             if image is not None:
                 refs = list(image) if isinstance(image, (list, tuple)) else [image]
-                refs = prepare_references(refs, width, height)
+                if redraw is None:
+                    refs = prepare_references(refs, width, height)
                 kwargs["image"] = refs if len(refs) > 1 else refs[0]
             elif row_refs is not None and row_refs[call_index]:
                 refs = row_refs[call_index]
