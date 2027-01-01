@@ -40,7 +40,8 @@ const INDEX_HTML = `<!doctype html><html><head>
 const folders: string[] = [];
 
 afterEach(() => {
-  for (const folder of folders.splice(0))
+  // A link before its target: Node 23 does not remove a dangling one.
+  for (const folder of folders.splice(0).reverse())
     rmSync(folder, { recursive: true, force: true });
 });
 
