@@ -23485,25 +23485,36 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-def _qwen4_12gb_mapped_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A PC with about 32 GB of RAM: word for word the launch that the groups were timed with."""
+def _qwen4_12gb_rtx40_prompt_groups(
+    cmd: Sequence[str], env: Mapping[str, str], *, pinned: bool
+) -> bool:
+    """Word for word the launch that the groups were timed with, in a PC with 64 GB (pinned) or 32 GB of RAM."""
+    ctx, start, keep, launch = (
+        (_QWEN4_LONG_CTX_PICKED, _KV_LEND_CELLS, None, _qwen4_12gb_wide_prompt_groups)
+        if pinned
+        else (_QWEN4_LEAN_RAM_CTX, _QWEN4_LEAN_RAM_START, "2", _qwen4_q4_k_xl_mapped_prompts)
+    )
     want = (
-        (frozenset({"-c", "--ctx-size"}), str(_QWEN4_LEAN_RAM_CTX)),
+        (frozenset({"-c", "--ctx-size"}), str(ctx)),
         (frozenset(_BATCH_FLAGS), str(_QWEN4_PROMPT_GROUP_BATCH)),
         (frozenset({"--spec-draft-n-max"}), "1"),
     )
     fitted = _cache_fit_target_argv(cmd, env, min(_QWEN4_ARCHS)) or cmd
     return (
-        _qwen4_q4_k_xl_mapped_prompts(cmd, env)
+        launch(cmd, env)
         and all(_last_flag_value(cmd, flags) == value for flags, value in want)
         and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
         and _last_flag_value(fitted, frozenset({"--fit-target", "-fitt"})) == "1024"
-        and env.get("LLAMA_KV_LEND") == str(_QWEN4_LEAN_RAM_START)
-        and env.get(_KV_LEND_KEEP_ENV) == _KV_LEND_KEEP_SETS[1][1]
+        and env.get("LLAMA_KV_LEND") == str(start)
+        and env.get(_KV_LEND_KEEP_ENV) == keep
         and all(env.get(name) == mib for name, mib in _QWEN4_PROMPT_ROOM.items())
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
         and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
     )
+
+
+_QWEN4_RTX40_GROUPS_MAPPED = functools.partial(_qwen4_12gb_rtx40_prompt_groups, pinned = False)
+_QWEN4_RTX40_GROUPS_PINNED = functools.partial(_qwen4_12gb_rtx40_prompt_groups, pinned = True)
 
 
 def _qwen4_windows_mapped_prompts(
@@ -26934,24 +26945,31 @@ _PIN_OPT_INS = (
     ),
     # RTX 4070 at PCIe 3.0 x16, 31 GB of RAM, 2027-01-01: 8K / 16K / 32K / 64K prompts 1.20x / 1.47x / 1.42x / 1.19x,
     # writing 1.00x, at least 474 MiB free, also with the context filled.
-    _PinOptIn(
-        "LLAMA_MOE_PROMPT_JOIN",
-        "UNSLOTH_MOE_PROMPT_JOIN",
-        _LLAMA_LIB_GLOBS,
-        _QWEN4_ARCHS,
-        value = "2",
-        requires = (
-            "LLAMA_MOE_PROMPT_CHAIN",
-            "LLAMA_MOE_EXPERTS_AT",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
-        ),
-        when = _qwen4_12gb_mapped_prompt_groups,
-        host = lambda: _x86_64_linux() and not _is_wsl(),
-        free_mib = _KV_LEND_FREE_MIB,
-        sets = _QWEN4_12GB_GROUP_SETS,
-        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
-        cuda_sms = frozenset({89}),
-        min_link_gbps = _PCIE_4_X8_GBPS,
+    # Pinned experts and 131,072 tokens, RTX 4070 Ti at PCIe 3.0 x16: 1.25x / 1.58x / 1.50x at 8K / 16K / 32K, 1.19x with
+    # the context filled, writing 0.99x, 477 MiB free. With the lookup table in RAM (128 GB): 1.35x / 1.65x / 1.52x.
+    *(
+        _PinOptIn(
+            "LLAMA_MOE_PROMPT_JOIN",
+            "UNSLOTH_MOE_PROMPT_JOIN",
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = "2",
+            requires = (
+                "LLAMA_MOE_PROMPT_CHAIN",
+                "LLAMA_MOE_EXPERTS_AT",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+            ),
+            when = when,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            free_mib = _KV_LEND_FREE_MIB,
+            sets = _QWEN4_12GB_GROUP_SETS,
+            markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+            cuda_sms = frozenset({89}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+            table_in_ram = extra_mib > 0,
+            table_ram_extra_mib = extra_mib,
+        )
+        for when, extra_mib in ((_QWEN4_RTX40_GROUPS_MAPPED, 0), (_QWEN4_RTX40_GROUPS_PINNED, 300))
     ),
     *(
         _PinOptIn(
@@ -55522,7 +55540,8 @@ class LlamaCppBackend:
             rows = (*rows[:at], _QWEN4_SPILL_PIN, *rows[at:])
         if getattr(self, "_qwen4_by_hand", False):
             # Only Studio's own launch was timed.
-            rows = tuple(r for r in rows if r.when is not _qwen4_12gb_mapped_prompt_groups)
+            timed = (_QWEN4_RTX40_GROUPS_MAPPED, _QWEN4_RTX40_GROUPS_PINNED)
+            rows = tuple(r for r in rows if r.when not in timed)
         if sys.platform == "win32" and _arch in _QWEN4_ARCHS:
             lends = {**_env, "LLAMA_KV_LEND": str(_KV_LEND_CELLS)}
             raised = margin is None and fit_is_effectively_on(cmd, _env)
