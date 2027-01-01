@@ -928,6 +928,43 @@ def first_packed_batch_diff(model, rows, targets, row_logps):
     return diff
 
 
+@contextlib.contextmanager
+def hooks_that_step_wait(params):
+    """Step hooks only free gradients; armed in-backward optimizers do not count the forward."""
+
+    def free(p):
+        p.grad = None
+
+    params = list(params)
+    active = getattr(sys.modules.get("unsloth.optimizers.auto_fit"), "_ACTIVE", {})
+    armed = {id(opt): opt for opt in (active.get(id(p)) for p in params) if opt and opt._armed}
+    waiting, handles = [], []
+    try:
+        for opt in armed.values():
+            opt._armed = False
+        for p in params:
+            for name, stand_in in (
+                ("_post_accumulate_grad_hooks", free),
+                ("_backward_hooks", lambda grad: None),
+            ):
+                hooks = getattr(p, name, None) or {}
+                for key, hook in list(hooks.items()):
+                    if not getattr(hook, "_unsloth_only_looks", False):
+                        waiting.append((hooks, key, hook))
+                        hooks[key] = stand_in
+                        if stand_in is not free:
+                            handles.append(p.register_post_accumulate_grad_hook(free))
+        yield
+    finally:
+        for opt in armed.values():
+            opt._armed = True
+        for handle in handles:
+            handle.remove()
+        for hooks, key, hook in waiting:
+            if key in hooks:
+                hooks[key] = hook
+
+
 def packed_texts_stay_apart(
     model,
     input_ids,
@@ -957,7 +994,11 @@ def packed_texts_stay_apart(
     devices = [device] if device.type == "cuda" else []
     handle = model.get_input_embeddings().register_forward_hook(start_here)
     try:
-        with torch.random.fork_rng(devices = devices), torch.enable_grad():
+        with (
+            torch.random.fork_rng(devices = devices),
+            torch.enable_grad(),
+            hooks_that_step_wait(p for p, _ in trained),
+        ):
             with autocast if autocast is not None else contextlib.nullcontext():
                 states = model(
                     input_ids = input_ids,

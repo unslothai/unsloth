@@ -78,6 +78,34 @@ def test_metadata_lookups_never_initialise_torch_cuda(host):
     assert len(host.queries) == 1
 
 
+def test_without_pytorch_the_driver_names_the_shared_card(host, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert LlamaCppBackend._integrated_cuda_gpu_ids() == set() and host.queries == []
+    assert not LlamaCppBackend._is_datacenter_gpu([0])
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert LlamaCppBackend._is_datacenter_gpu([0]) and not LlamaCppBackend._is_datacenter_gpu([6])
+    assert LlamaCppBackend._integrated_cuda_gpu_ids() == {6}
+    assert LlamaCppBackend._integrated_cuda_pool_total_mib() == {6: 120 * 1024}
+    assert len(host.queries) == 1
+
+
+@pytest.mark.parametrize("build", ["absent", "cpu"])
+def test_a_lone_spark_without_cuda_pytorch_is_all_shared(host, monkeypatch, build):
+    if build == "absent":
+        monkeypatch.setitem(sys.modules, "torch", None)
+    else:
+        host.torch.version.cuda = None
+        host.torch.cuda.is_available = lambda: False
+        host.torch.cuda.device_count = lambda: 0
+    monkeypatch.setattr(sys, "platform", "linux")
+    spark = [("0000:0f:00.0", True, 120 * GIB, "NVIDIA GB10")]
+    monkeypatch.setattr(nvidia, "_query_cuda_device_info", lambda: list(spark))
+    monkeypatch.setattr(nvidia, "_CUDA_DEVICE_INFO_CACHE", {})
+    assert LlamaCppBackend._integrated_cuda_gpu_ids() == {0}
+    assert LlamaCppBackend._integrated_cuda_selection_is_all_shared(None)
+
+
 def _torch_cannot_answer_either(host, count):
     def _raise(ordinal):
         raise RuntimeError("no properties")

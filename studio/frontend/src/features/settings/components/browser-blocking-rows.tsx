@@ -2,18 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Switch } from "@/components/ui/switch";
-import { useBrowserPrefsStore, useNativeBrowser } from "@/features/browser";
+import { useBrowserPrefsStore } from "@/features/browser";
 import { useT } from "@/i18n";
 import { ProtectionSwitchRow } from "./protection-switch-row";
 import { SettingsRow } from "./settings-row";
 
 export function BrowserBlockingRows() {
   const t = useT();
-  const native = useNativeBrowser((state) => state.enabled);
   const blockAds = useBrowserPrefsStore((state) => state.blockAds);
   const blockHarmful = useBrowserPrefsStore((state) => state.blockHarmful);
   const { setBlockAds, setBlockHarmful } = useBrowserPrefsStore.getState();
-  if (!native) return null;
   return (
     <>
       <SettingsRow label={t("browser.blockAdsSetting")} description={t("browser.blockAdsSettingDescription")}>

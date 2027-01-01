@@ -124,16 +124,16 @@ function describeOffer({ entry, option }: StarterCard, plan: Plan | undefined, t
     name: mediaModelName(option.id, option.meta.ggufFilename, option.meta.ggufVariant),
     about: {
       text: offer ? `${size} · ${t(option.usesSystemMemory ? "imageEdit.fitsWithMemory" : "imageEdit.fits")}` : size,
-      refused: Boolean(plan?.incompatible_reason),
+      wraps: offer === null && plan !== undefined,
       note: entry.note,
     },
   };
 }
 
-function About({ about: { text, refused, note } }: { about: { text: string; refused: boolean; note?: string } }) {
+function About({ about: { text, wraps, note } }: { about: { text: string; wraps: boolean; note?: string } }) {
   return (
     <span className="flex min-w-0 items-center gap-1">
-      <span title={refused ? undefined : text} className={refused ? "text-balance" : "min-w-0 truncate"}>{text}</span>
+      <span title={wraps ? undefined : text} className={wraps ? "text-balance" : "min-w-0 truncate"}>{text}</span>
       {note && (
         <span className="inline-flex shrink-0 [&_[data-slot=info-hint]]:pointer-events-auto! [&_[data-slot=info-hint]]:opacity-100!">
           <InfoHint>{note}</InfoHint>

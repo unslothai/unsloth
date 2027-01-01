@@ -941,6 +941,7 @@ def convert_to_vlm_format(
         instruction_column = None
         uses_dynamic = False
 
+    as_label = getattr((getattr(dataset, "features", None) or {}).get(text_column), "int2str", None)
     _repo_files = {}  # name -> downloaded file, so that reading a picture again asks no server
 
     def _fetch_repo_image(name):
@@ -995,6 +996,10 @@ def convert_to_vlm_format(
         if isinstance(text_data, list) and len(text_data) > 0:
             import random
             text_data = random.Random(f"{seed}:{index}").choice(text_data)
+        if isinstance(text_data, int) and as_label and text_data >= 0:
+            text_data = as_label(text_data)
+        elif isinstance(text_data, (int, float)):
+            text_data = cell_text(text_data)
 
         if uses_dynamic and instruction_column:
             current_instruction = sample[instruction_column]

@@ -489,11 +489,12 @@ class EncoderResidency:
             if not self.streamed and self.kind != KIND_GROUPS:
                 return None
             live = live_free_mib(self.device)
-            if not self.streamed:
+            if self.kind == KIND_GROUPS and (not self.streamed or self.resident_mib() > 0):
                 from .diffusion_memory import _ENCODE_SLACK_MIB
                 if live is not None and live[0] < _ENCODE_SLACK_MIB:
                     # too little even for the encode itself: what the render needs leaves now, not after it
                     return self.after_encode(need_mib)
+            if not self.streamed:
                 return None
             if live is None or need_mib is None:
                 return self._record(

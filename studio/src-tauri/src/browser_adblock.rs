@@ -93,12 +93,14 @@ const COSMETIC_ONLY: [&str; 8] = [
     "genericblock",
 ];
 
-// Fox News, TechCrunch and others cover the page with "Disable your adblocker" when this host is refused. The ad
-// servers that fill it stay refused.
-const BAIT: &str = "tpc.googlesyndication.com";
+// Sites show "Disable your adblocker" when these are refused, so they are allowed; the ads that fill them stay refused.
+const BAIT: [&str; 2] = ["tpc.googlesyndication.com", "img.3lift.com"];
 
 const THIRD_PARTY: [&str; 2] = ["third-party", "3p"];
 const WHOLE_PAGE: [&str; 4] = ["popup", "document", "doc", "all"];
+// `$document,popup` is skipped on purpose: EasyList has it only for ad loaders (html-load.com), and without their script
+// Tom's Guide, PC Gamer and others replace the page with "Please allow ads on this site".
+const PAGES_ONLY: [&str; 2] = ["document", "popup"];
 
 #[derive(Default, PartialEq)]
 struct Scope {
@@ -182,7 +184,9 @@ fn parse(text: &str, third_party: bool) -> List {
             &mut list.allowed
         } else {
             let away = |option: &&str| THIRD_PARTY.contains(option);
-            if !options.iter().all(|o| away(o) || WHOLE_PAGE.contains(o)) {
+            let pages_only = PAGES_ONLY.iter().all(|o| options.contains(o))
+                && options.iter().all(|o| PAGES_ONLY.contains(o));
+            if pages_only || !options.iter().all(|o| away(o) || WHOLE_PAGE.contains(o)) {
                 continue;
             }
             // A page of its own (`popup`, `document`) is refused wherever it opens.
@@ -259,7 +263,7 @@ fn listed(lists: &[Option<List>], host: &str, pages: &Pages, on: [bool; 2]) -> b
             .flatten()
             .filter(|list| list.harmful == harmful);
         on[harmful as usize]
-            && (harmful || host != BAIT)
+            && (harmful || !BAIT.contains(&host))
             && !of_kind.clone().any(|list| list.allowed.name(host, pages))
             && of_kind.any(|list| list.blocked.name(host, pages))
     })
@@ -437,7 +441,7 @@ mod tests {
     fn keeps_whole_host_rules_only() {
         let list = parse(
             "[Adblock Plus 2.0]\n! comment\n||ads.example^\n||popup.example^$popup\n\
-             ||doc.example^$document,popup\n||site.example^$third-party\n\
+             ||doc.example^$document\n||loader.example^$document,popup\n||site.example^$third-party\n\
              ||scoped.example^$domain=a.example|~b.a.example\n||path.example/ad.js\n##.ad-banner\n\
              ||image.example^$image\n||popup.site.example^$third-party,popup\n\
              ||bad.example^$all\n||other.example^$3p\n\
@@ -505,22 +509,21 @@ mod tests {
     }
 
     #[test]
-    fn the_server_sites_look_for_blockers_with_passes() {
+    fn the_servers_sites_look_for_blockers_with_pass() {
+        let listed = "||tpc.googlesyndication.com^\n||3lift.com^\n";
         let mut lists = [
-            Some(parse("||tpc.googlesyndication.com^\n", false)),
+            Some(parse(listed, false)),
             Some(parse("||googlesyndication.com^\n", true)),
             None,
         ];
-        assert!(!refused(&lists, BAIT, &["news.example"]));
-        assert!(refused(
-            &lists,
-            "pagead2.googlesyndication.com",
-            &["news.example"]
-        ));
-        let mut harmful = parse("||tpc.googlesyndication.com^\n", false);
+        let page = ["news.example"];
+        assert!(BAIT.iter().all(|host| !refused(&lists, host, &page)));
+        assert!(refused(&lists, "pagead2.googlesyndication.com", &page));
+        assert!(refused(&lists, "tlx.3lift.com", &page));
+        let mut harmful = parse(listed, false);
         harmful.harmful = true;
         lists[2] = Some(harmful);
-        assert!(refused(&lists, BAIT, &["news.example"]));
+        assert!(BAIT.iter().all(|host| refused(&lists, host, &page)));
     }
 
     #[test]

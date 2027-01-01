@@ -210,15 +210,23 @@ def test_what_is_left_alone(slow):
     assert [dtype for _n, dtype, _r in slow] == [torch.float32, torch.float16, torch.float16]
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        torch.OutOfMemoryError("CUDA out of memory"),
+        RuntimeError("cuBLAS error: CUBLAS_STATUS_ALLOC_FAILED"),
+    ],
+    ids = ["torch", "cublas"],
+)
 @pytest.mark.parametrize("name", ["linear", "conv2d"])
-def test_a_full_card_goes_on_in_float16(monkeypatch, name):
+def test_a_full_card_goes_on_in_float16(monkeypatch, name, error):
     monkeypatch.setattr(maths, "half_is_slow", lambda _device: True)
     dtypes = []
 
     def stock(input, *args, **kwargs):
         dtypes.append(input.dtype)
         if input.dtype == torch.float32:
-            raise torch.OutOfMemoryError("CUDA out of memory")
+            raise error
         return STOCK[name](input, *args, **kwargs)
 
     monkeypatch.setattr(

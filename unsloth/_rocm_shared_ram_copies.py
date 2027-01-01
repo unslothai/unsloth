@@ -54,10 +54,12 @@ def install(
         chips = _gpu_chips(nodes)
         if not chips or not chips <= SHARED_RAM_CHIPS:
             return False
-        rocm = re.search(r"rocm(\d+)\.(\d+)", torch_version())
-        if rocm is None:
+        torch_build = torch_version()
+        if "rocm" not in torch_build:
             return False
-        if chips == {GFX1151} and tuple(map(int, rocm.groups())) >= GFX1151_FIXED_IN:
+        # AMD's own wheels say rocmsdk20251116: no number that shows the repair
+        rocm = re.search(r"rocm(\d+)\.(\d+)", torch_build)
+        if rocm and chips == {GFX1151} and tuple(map(int, rocm.groups())) >= GFX1151_FIXED_IN:
             return False
         environ[ENV] = NEVER
         logging.getLogger(__name__).info(MESSAGE)

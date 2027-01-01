@@ -1371,6 +1371,7 @@ export const zhTW = {
     cancel: "取消",
     close: "關閉",
     delete: "刪除",
+    remove: "移除",
     discard: "捨棄",
     done: "完成",
     error: "錯誤",
@@ -5756,11 +5757,11 @@ export const zhTW = {
       streamingInfoAriaLabel: "資料集串流資訊",
       streaming: {
         label: "啟用串流",
-        description: "以串流方式讀取 Hugging Face 文字資料集，而不下載。",
+        description: "在訓練時讀取 Hugging Face 或本機檔案中的文字資料集，而不先下載或準備全部資料。",
         unavailable: "無法使用串流。若要啟用：",
         completionsUnavailable: "啟用資料集串流時無法使用。",
         blockers: {
-          source: "使用 Hugging Face 資料集（而非本機上傳或 S3 來源）。",
+          source: "使用 Hugging Face 或本機資料集（而非 S3 來源）。",
           maxSteps: "將「最大步數」設為大於 0：串流資料集的長度未知。",
           trainOnCompletions: "關閉「僅訓練助理回覆」。",
           evalSplit:
@@ -5797,6 +5798,16 @@ export const zhTW = {
       endPlaceholder: "終點",
       clear: "清除",
       dropFileOrClick: "拖放檔案或按一下以上傳",
+      addLocalLabel: "使用本機檔案或資料夾",
+      dropOrChoose: "拖放或選擇檔案或資料夾",
+      inPlaceDetails: "直接在原位置使用，不複製，大小不限。PDF、DOCX 和 TXT 不是可直接訓練的資料集，請先在 Learning Recipes 中轉換。",
+      chooseFolder: "選擇資料夾",
+      chooseTitle: "選擇資料集",
+      chooseConfirm: "選擇",
+      chooseEvalFile: "選擇評估檔案",
+      chooseLargeFile: "在此選擇 {file}，無須複製即可使用。",
+      datasetAdded: "已新增資料集",
+      usedInPlace: "{file} 會在原位置使用，沒有複製任何內容。",
       uploadDetails: "上傳詳細資料",
       uploadDetailsTooltip:
         "每個檔案最大 {limit}。PDF、DOCX 和 TXT 並非可直接訓練的資料集，請先在「學習配方」中轉換。",
