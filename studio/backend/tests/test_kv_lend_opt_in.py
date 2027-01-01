@@ -81,11 +81,12 @@ def _run(
     n_gpus = 1,
     free = FREE12,
     model = "m.gguf",
+    **kw,
 ):
     env = {} if env is None else env
     cmd = [binary, "-m", model, *args]
     done = lc._pin_opt_in_env(
-        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free
+        cmd, env, architecture = arch, backend = backend, n_gpus = n_gpus, gpu_free_mib = free, **kw
     )
     return [d for d in done if d == ENV], env
 
@@ -104,6 +105,64 @@ def test_inkling_2_lends_on_16gb_cuda(tmp_path, arch):
     assert _run(binary, I16, arch = arch, free = FREE16)[1][ENV] == "20480"
     assert _run(binary, I16, arch = arch, free = FREE24) == ([], {})
     assert _run(binary, I16, arch = arch, backend = "rocm", free = FREE16) == ([], {})
+
+
+INKLING_SETS = {
+    "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
+    "LLAMA_KV_LEND_KEEP": "2",
+    "LLAMA_KV_LEND_SHRINK": "1",
+    "LLAMA_KV_LEND_SHRINK_FIRST": "1",
+    "LLAMA_KV_LEND_STEP": "20480",
+}
+INKLING_Q3 = [
+    "-m", "Inkling-2-Mini-UD-Q3_K_XL.gguf", "-c", "145920", "--parallel", "2", "--kv-unified", "--fit", "on",
+    "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--load-mode", "none", *CACHE,
+    "--spec-type", "draft-dspark", "--spec-draft-n-max", "2",
+]  # fmt: skip
+
+
+def test_inkling_2_lends_on_16gb_under_windows(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: True)
+    binary = _build(tmp_path, kept = True)
+
+    def lent(
+        extra = (),
+        free = 14500,
+        arch = "inkling2_loop",
+        sm = 120,
+        **kw,
+    ):
+        return _run(binary, [*INKLING_Q3, *extra], arch = arch, free = (free,), cuda_sm = sm, **kw)[1]
+
+    want = {ENV: "40960", **INKLING_SETS}
+    assert lent() == {}  # a llama.cpp that frees the logits too soon
+    _repaired(binary)
+    # With pictures: the encoder is in RAM there.
+    assert lent(["--mmproj", "mmproj-F16.gguf", "--no-mmproj-offload"]) == want
+    assert lent() == lent(arch = "inkling2") == lent(["--ubatch-size", "512"]) == want
+    assert lent(free = 14337) == lent(free = 15360) == lent(["-c", "81920"]) == want
+    for extra in (
+        ["-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf"], ["-c", "81664"], ["--parallel", "4"], ["--parallel", "1"],
+        ["--cache-type-v", "f16"], ["--no-kv-unified"], ["--fit", "off"], ["--ubatch-size", "1024"],
+        ["--spec-draft-n-max", "3"], ["--spec-type", "ngram-mod"], ["--load-mode", "mmap"],
+        ["--moe-cache-mib", "4096"],
+    ):  # fmt: skip
+        assert lent(extra) == {}, extra
+    assert (
+        lent(sm = 86)
+        == lent(sm = 89)
+        == lent(free = 14336)
+        == lent(backend = "rocm")
+        == lent(n_gpus = 2)
+        == {}
+    )
+    # A card with nothing on it: a context typed by the user lends as before.
+    assert lent(free = 15361) == {ENV: "20480", SHARE: "0"}
+    monkeypatch.setenv(SWITCH, "0")
+    assert lent() == {}
+    monkeypatch.delenv(SWITCH)
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: False)
+    assert lent() == {}
 
 
 @pytest.mark.parametrize(
@@ -612,6 +671,12 @@ def test_every_lending_plan_needs_the_growth_fix(tmp_path, monkeypatch, arch, ar
 
 def test_every_lend_row_keeps_the_shared_conditions():
     rows = [r for r in lc._PIN_OPT_INS if r.env == ENV]
+    inkling = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_16gb_lends))
+    assert inkling.archs == lc._INKLING2_ARCHS and inkling.cuda_sms == {120}
+    assert inkling.switch == SWITCH and inkling.single_gpu and inkling.value == "40960"
+    assert inkling.free_mib == (14336, 15360) and dict(inkling.sets) == INKLING_SETS
+    assert inkling.drops == ((SHARE, "1"),)
+    assert inkling.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
     ink12 = rows.pop(next(i for i, r in enumerate(rows) if r.when is lc._inkling2_12gb_lends))
     assert ink12.archs == lc._INKLING2_ARCHS and ink12.cuda_sms == {89, 120} and ink12.single_gpu
     assert (ink12.free_mib, ink12.value, ink12.switch) == ((11264, 12288), "20480", SWITCH)
