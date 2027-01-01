@@ -257,13 +257,15 @@ def test_cp_x_pp_training_modes_match_one_process(trainer, mode, tmp_path):
         ("grpo", "qlora-block"),
     ],
 )
-def test_cp_x_pp_moe_training_modes_match_one_process(trainer, mode, tmp_path):
+def test_cp_x_pp_moe_training_modes_match_one_process(trainer, mode, tmp_path, monkeypatch):
     pytest.importorskip("trl")
     path = str(tmp_path / "model")
     _moe_checkpoint("qwen4_moe", path)
     kw = dict({"packed-eager": dict(args = {"packing": True}), **_MODES}[mode])
     if kw.get("four"):
         pytest.importorskip("bitsandbytes")
+        # bf16 products round differently per processor, and two updates later another expert may be chosen.
+        monkeypatch.setenv("ONEDNN_MAX_CPU_ISA", "AVX512_CORE")
     grpo = trainer == "grpo"  # context parallel forms no router loss for GRPO
     kw["args"] = {
         **(_GRPO if grpo else {}),
