@@ -1286,6 +1286,11 @@ def _defaults_from_lora(fam: Any, pipe: Any) -> bool:
     return video_lora.recommended_params(pipe) is not None
 
 
+def _native_fixed_sigmas(state: Any, dmd_timesteps: Optional[tuple[int, ...]]) -> bool:
+    """The native engine draws FastWan at its trained noise levels and ignores a shift."""
+    return dmd_timesteps is not None and isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime)
+
+
 def _default_flow_shift(fam: Any, pipe: Any) -> Optional[float]:
     turbo = _h3_turbo_recipe(fam, pipe)
     if turbo is not None and turbo.flow_shift is not None:
@@ -22666,7 +22671,7 @@ class VideoBackend:
                         first_frame = first_pil,
                         last_frame = last_pil,
                         conditioning = conditioning,
-                        flow_shift = shift,
+                        flow_shift = None if _native_fixed_sigmas(state, dmd_ts) else shift,
                         dmd_timesteps = dmd_ts,
                         sampler = sampler,
                         live_preview = live_preview,
@@ -25513,6 +25518,7 @@ class VideoBackend:
         from .video_dmd import state_dmd_timesteps
 
         default_steps, default_guidance = _generation_defaults(state)
+        dmd_ts = state_dmd_timesteps(state)
         card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
         next_load_target = precision_target(state.device, state.dtype, card)
         return {
@@ -25620,7 +25626,7 @@ class VideoBackend:
                 "steps": default_steps,
                 "guidance": default_guidance,
                 "negative_prompt": _default_negative_prompt(state),
-                "fixed_recipe": state_dmd_timesteps(state) is not None,
+                "fixed_recipe": dmd_ts is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 **video_family_limits(fam),
                 "canvas_short_edge": _keyframe_canvas(fam)[0],
@@ -25630,7 +25636,9 @@ class VideoBackend:
                 "keyframe_match_source": not getattr(fam, "keyframes_keep_canvas", False)
                 or h3_start_shape_enabled(),
                 "default_resolution": _ui_default_resolution(fam),
-                "flow_shift": _default_flow_shift(fam, getattr(state, "pipe", None)),
+                "flow_shift": None
+                if _native_fixed_sigmas(state, dmd_ts)
+                else _default_flow_shift(fam, getattr(state, "pipe", None)),
                 "audio_flow_shift": fam.default_audio_flow_shift,
                 "supports_audio_flow_shift": fam.default_audio_flow_shift is not None
                 and _h3_shift_check_engine(state) != "sd_cpp",
