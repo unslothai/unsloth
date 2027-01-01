@@ -25,8 +25,6 @@ FEW_ROWS = 2
 # Measured on a GTX 1660 Super (sizes floored as in _wanted).
 LEAST_WORK = 1 << 25
 BATCH_ROWS = 16
-# The attention kernel of older PyTorch versions takes no larger batch.
-MOST_BATCHES = (1 << 16) - 1
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 SLOW: set = set()
@@ -297,10 +295,6 @@ def _wide_mask(mask):
     return wide[..., :columns].expand(mask.shape)
 
 
-def _joined(pieces):
-    return [None if t[0] is None else torch.cat(t) for t in zip(*pieces)]
-
-
 def _float32_attention(query):
     return query.dtype == HALF and query.device.index in SLOW and query.shape[2] > 1
 
@@ -316,15 +310,6 @@ def _attention(
     *,
     scale = None,
 ):
-    rest = compute_log_sumexp, dropout_p, is_causal
-    tensors = query, key, value, attn_bias
-    if query.shape[0] > MOST_BATCHES and not dropout_p:
-        pieces = [
-            _attention(*(None if t is None else t[at] for t in tensors), *rest, scale = scale)
-            for at in _slices(query.shape[0], MOST_BATCHES)
-        ]
-        return *_joined([piece[:2] for piece in pieces]), *pieces[0][2:]
-
     def run(q, k, v, bias):
         out, log_sumexp, seed, offset, _, _ = torch.ops.aten._efficient_attention_forward(
             q.transpose(1, 2),
@@ -349,7 +334,7 @@ def _attention(
             return found
         except torch.OutOfMemoryError:
             CALLS["no_memory"] += 1
-    return run(*tensors)
+    return run(query, key, value, attn_bias)
 
 
 def _attention_backward(
@@ -370,16 +355,6 @@ def _attention_backward(
 ):
     if grad_out is None:
         return None, None, None, None
-    tensors = grad_out, query, key, value, attn_bias, out, log_sumexp
-    rest = philox_seed, philox_offset, dropout_p, grad_input_mask, is_causal
-    if query.shape[0] > MOST_BATCHES and not dropout_p:
-        pieces = [
-            _attention_backward(
-                *(None if t is None else t[at] for t in tensors), *rest, scale = scale
-            )
-            for at in _slices(query.shape[0], MOST_BATCHES)
-        ]
-        return tuple(_joined(pieces))
 
     def run(grad, q, k, v, bias, o):
         dq, dk, dv, dbias = torch.ops.aten._efficient_attention_backward(
@@ -412,7 +387,7 @@ def _attention_backward(
             return found
         except torch.OutOfMemoryError:
             CALLS["no_memory"] += 1
-    return run(*tensors[:6])
+    return run(grad_out, query, key, value, attn_bias, out)
 
 
 def _convolve(out, *arguments):
