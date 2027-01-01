@@ -43,7 +43,7 @@ on:
       - 'studio/frontend/src/features/chat/types/api.ts'
       - 'studio/frontend/src/features/chat/types/runtime.ts'
       - 'studio/frontend/src/features/chat/utils/studio-backup-import.ts'
-      - 'studio/frontend/src/features/data-recipes/learning-recipes/books-and-documents.json'
+      - 'studio/frontend/src/features/data-recipes/learning-recipes/*.json'
       - 'studio/frontend/src/features/export/constants.ts'
       - 'studio/frontend/src/features/export/stores/export-runtime-store.ts'
       - 'studio/frontend/src/features/hub/lib/dataset-size.ts'

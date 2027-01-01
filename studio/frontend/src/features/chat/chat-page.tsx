@@ -285,6 +285,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { provideModelReload } from "./hooks/use-gpu-memory-notice";
 import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
@@ -4932,6 +4933,13 @@ export function ChatPage({
       activeModelIsDiffusion,
       handleCheckpointChange,
     ],
+  );
+  useEffect(
+    () =>
+      provideModelReload(() =>
+        handleReloadActiveModel(currentRuntimePerModelConfig({ includeMaxSeqLength: true })),
+      ),
+    [handleReloadActiveModel],
   );
   const handleLoadFailedModel = useCallback(
     (config: PerModelConfig, isDiffusion?: boolean) => {

@@ -1062,7 +1062,10 @@ def _classify_local_path(
     has_adapter_config = (
         scan_is_file(scan_path / "adapter_config.json") if scan_is_dir(scan_path) else False
     )
-    adapter_config = _read_adapter_config(scan_path) if has_adapter_config else {}
+    adapter_config = {}
+    if has_adapter_config:
+        from utils.models.checkpoints import with_run_precision
+        adapter_config = with_run_precision(scan_path, _read_adapter_config(scan_path))
     adapter_base_model = _clean_optional_string(adapter_config.get("base_model_name_or_path"))
     adapter_type = _clean_optional_string(adapter_config.get("peft_type"))
     training_method = _clean_optional_string(adapter_config.get("unsloth_training_method"))

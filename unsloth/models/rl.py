@@ -508,6 +508,9 @@ def PatchRL(FastLanguageModel):
             return_loss = self.can_return_loss
         loss_without_labels = True if len(self.label_names) == 0 and return_loss else False
 
+        from unsloth.models._gc_train_scope import drop_whole_weights
+
+        drop_whole_weights(self)
         inputs = self._prepare_inputs(inputs)
         # With a cache, transformers drops its packed-sequence mask and packed rows attend across (#3470).
         if "packed_seq_lengths" in inputs and "use_cache" not in inputs:
@@ -2943,6 +2946,25 @@ def _install_grpo_hidden_states_forward_wrapper(model):
     return True
 
 
+def _calls_the_trained_model(model, trained):
+    if not isinstance(model, torch.nn.Module) or not isinstance(trained, torch.nn.Module):
+        return False
+    if (
+        model is trained
+        or any(True for _ in model.children())
+        or any(True for _ in model.parameters())
+    ):
+        return False
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        return False
+    inside = {id(module) for module in trained.modules()}
+    # object.__setattr__ modules are not children; a held one outside the trained model is a teacher of its own.
+    held = [value for value in vars(model).values() if isinstance(value, torch.nn.Module)]
+    return id(head) in inside and all(id(module) in inside for module in held)
+
+
 def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_model")):
     original_init = trainer_cls.__init__
     if getattr(original_init, "_unsloth_grpo_hidden_states_init_wrapped", False):
@@ -2951,7 +2973,10 @@ def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_m
     def wrapped_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         for attribute in attributes:
-            _install_grpo_hidden_states_forward_wrapper(getattr(self, attribute, None))
+            model = getattr(self, attribute, None)
+            # The trained model already returns the head input; a wrapper would find no hidden states and rerun it.
+            if not _calls_the_trained_model(model, getattr(self, "model", None)):
+                _install_grpo_hidden_states_forward_wrapper(model)
 
     wrapped_init._unsloth_grpo_hidden_states_init_wrapped = True
     trainer_cls.__init__ = wrapped_init
@@ -6114,6 +6139,8 @@ def patch_functions(
     init = re.sub(add_adapter_block_pattern, comment_out_block, init, flags = re.DOTALL)
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
         init = _skip_rl_ref_adapter(init)
+        from ._reward_model_placement import add_reward_model_placement
+        init = add_reward_model_placement(init)
 
     if trainer_file in ("dpo_trainer", "kto_trainer"):
         init = _guard_ref_adapter_for_tp(init, RLTrainer_name)
@@ -7691,6 +7718,8 @@ def _unsloth_patch_tree_gdn(original):
             return False
         if not plan:
             return stock
+        from ..utils.prefix_grouper_hf import use_fla_autotuner
+
         # TRL >= 1.18 trl.kernels; TRL 1.17 next to its packing module.
         errors = []
         for name in (
@@ -7698,7 +7727,7 @@ def _unsloth_patch_tree_gdn(original):
             original.__module__.rsplit(".", 1)[0] + ".tree_gated_delta_rule",
         ):
             try:
-                kernels = importlib.import_module(name)
+                kernels = use_fla_autotuner(importlib.import_module(name))
                 tree_conv = kernels.tree_causal_conv1d
                 tree_chunk = kernels.tree_chunk_gated_delta_rule
                 break
@@ -7780,15 +7809,18 @@ def _unsloth_patch_tree_recurrent(original):
             return False
         if not plan:
             return stock
+        from ..utils.prefix_grouper_hf import use_fla_autotuner
+
         package = original.__module__.rsplit(".", 1)[0]
         errors, tree_ops = [], {}
         for name in dict.fromkeys(name for _, family in plan for name in family):
             module_name, attr = _TREE_RECURRENT_OPS[name]
             for prefix in ("trl.kernels", package):
                 try:
-                    tree_ops[name] = getattr(
-                        importlib.import_module(f"{prefix}.{module_name}"), attr
-                    )
+                    kernels = importlib.import_module(f"{prefix}.{module_name}")
+                    if module_name == "tree_gated_delta_rule":
+                        use_fla_autotuner(kernels)
+                    tree_ops[name] = getattr(kernels, attr)
                     break
                 except Exception as error:
                     errors.append(f"{prefix}.{module_name}.{attr}: {error}")

@@ -48,6 +48,18 @@ test("a variant that is not partial shows its plain size", () => {
   assert.equal(ggufVariantTransferLabel(variant), "18 GB");
 });
 
+test("a quant that shares files with another model names what is left to download", () => {
+  const variant = {
+    size_bytes: 17 * GB,
+    download_size_bytes: 18 * GB,
+    download_remaining_bytes: 17 * GB,
+    partial: false,
+  };
+
+  assert.equal(ggufVariantTransferLabel(variant), "17 GB");
+  assert.equal(ggufVariantTransferLabel({ ...variant, downloaded: true }), "18 GB");
+});
+
 test("an unmeasured partial falls back to the total, never to a smaller guess", () => {
   for (const remaining of [null, undefined, -1]) {
     const variant = {

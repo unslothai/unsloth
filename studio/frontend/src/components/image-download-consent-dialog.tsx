@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { assetLabel, formatDownloadBytes } from "@/features/hub";
+import { assetLabel, formatDownloadBytes, sharedFilesNote } from "@/features/hub";
 import {
   type DownloadOffersRequest,
   type OfferPlan,
@@ -201,6 +201,7 @@ export function ImageDownloadConsentDialog({
       : { plan, entries };
   const files = selected?.entries ?? [];
   const size = selected && planSize(selected);
+  const shared = sharedFilesNote(files);
   const cached =
     !blocked &&
     needsOnlyAssets(plan.entries) &&
@@ -268,6 +269,7 @@ export function ImageDownloadConsentDialog({
             lookup={upgrade ? lookup : null}
           />
         )}
+        {canConfirm && shared && <p className="text-sm">{shared}</p>}
         {canConfirm && selected.plan.folder_notice && (
           <p className="text-sm [overflow-wrap:anywhere]">{selected.plan.folder_notice}</p>
         )}

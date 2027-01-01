@@ -761,7 +761,12 @@ class _Rows(torch.utils.data.Dataset):
         return {"input_ids": self.ids[i], "labels": self.ids[i]}
 
 
-def _trainer_args(tmp, bs, **overrides):
+def _trainer_args(
+    tmp,
+    bs,
+    cls = None,
+    **overrides,
+):
     import transformers
 
     kwargs = dict(
@@ -785,7 +790,7 @@ def _trainer_args(tmp, bs, **overrides):
         disable_tqdm = True,
     )
     kwargs.update(overrides)
-    return transformers.TrainingArguments(**kwargs)
+    return (cls or transformers.TrainingArguments)(**kwargs)
 
 
 def _case_trainer(
@@ -1187,7 +1192,7 @@ def _case_load_best(rank, world, tmp, dp, lora):
         "cached": "_unsloth_tp_resume" in trainer.__dict__,
         "evals": [h["eval_loss"] for h in trainer.state.log_history if "eval_loss" in h],
         "refused": refused,
-        "mapped": len(mapped),
+        "mapped": [os.path.basename(path) for path in mapped],
     }
 
 
@@ -2076,7 +2081,7 @@ def test_trainer_load_best_model_at_end_restores_every_rank(dp, lora):
         assert any(not torch.equal(res["final"][n], last[n]) for n in last), rank
         assert res["optimizer_steps"] == [4] and not res["cached"], (rank, res["optimizer_steps"])
         assert "save_only_model" in (res["refused"] or ""), res["refused"]
-        assert res["mapped"] == 1, (rank, res["mapped"])
+        assert res["mapped"] == [f"rank{rank:05d}.pt", "optimizer.pt"], (rank, res["mapped"])
 
 
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():
