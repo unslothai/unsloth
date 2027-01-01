@@ -22541,6 +22541,32 @@ def _kv_lend_keep_pinned_launch(cmd: Sequence[str], env: Mapping[str, str]) -> b
     return _argv_loads_pinned(cmd, env) and _kv_lend_keep_launch(cmd, env)
 
 
+# The plans timed have 155,904 tokens (RTX 5070) and 157,696 (RTX 4070).
+_INKLING_12GB_LEND_CTX = (131072, 163840)
+_INKLING_12GB_LEND_FREE_MIB = (11 * 1024, 12 * 1024)
+
+
+def _inkling2_12gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """UD-Q3_K_XL with one chat, the launch timed on an RTX 5070 and an RTX 4070 under Linux."""
+    low, high = _INKLING_12GB_LEND_CTX
+    return (
+        _x86_64_linux()
+        and not _is_wsl()
+        and "ud-q3_k_xl" in _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+        and _argv_moe_cache_auto(cmd)
+        and _kv_lend_keep_pinned_launch(cmd, env)
+        and low <= int(str(_last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or "0")) <= high
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == str(_MOE_SPILL_N_UBATCH)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        # --spec-default is the same n-gram drafter, for a model without a DSpark file beside it.
+        and _accumulated_spec_types(cmd, env)
+        == (set() if "--spec-default" in cmd else {"ngram-mod"})
+        and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
+        and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
+    )
+
+
 def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """Restricted to what was measured on a 10 GB card."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
@@ -26055,6 +26081,23 @@ _PIN_OPT_INS = (
             b"LLAMA_MOE_PROMPT_CHAIN",
             _MOE_CACHE_PLACED_MARKER,
         ),
+    ),
+    # RTX 5070 and RTX 4070: writing 1.08x to 1.20x, prompts 1.09x to 1.20x, at least 413 MiB free with pictures and a
+    # full context. It starts with 20480 tokens, which hold a 16K prompt and its reply without growing.
+    _PinOptIn(
+        "LLAMA_KV_LEND",
+        "UNSLOTH_KV_LEND",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _inkling2_12gb_lends,
+        value = str(_KV_LEND_CELLS),
+        free_mib = _INKLING_12GB_LEND_FREE_MIB,
+        drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
+        sets = _KV_LEND_KEEP_SETS,
+        cuda_sms = frozenset({89, 120}),
+        measured_card_only = True,
+        min_link_gbps = _PCIE_4_X8_GBPS,
+        markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
     ),
     # Needs a build whose growth keeps the MoE cache; older builds take the next row.
     _PinOptIn(
@@ -31254,6 +31297,8 @@ class LlamaCppBackend:
         self._qwen4_wide_prompt: bool = False
         self._inkling2_seqs: bool = False
         self._inkling2_one_slot: bool = False
+        self._inkling2_12gb_is_auto: bool = False
+        self._inkling2_12gb_lent: bool = False
         # None resolves the installed build on first use.
         self._inkling2_banded_support: Optional[_Inkling2BandedSupport] = None
         # Memory the plan leaves unused: (GPU, RAM behind a GPU that shares it); None when the plan spills experts.
@@ -55370,6 +55415,15 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if r.when is not _projector_on_cpu or _moe_switch(r.switch) == "on"
             )
+        if _arch in _INKLING2_ARCHS:
+            _total = getattr(self, "_detected_gpu_total_mib", None) or ()
+            if not (
+                getattr(self, "_inkling2_12gb_is_auto", False)
+                and len(_total) == 1
+                and 11 * 1024 < _total[0] <= 12 * 1024
+                and "Laptop" not in (_pin_cuda_name() or "Laptop")
+            ):
+                rows = tuple(r for r in rows if r.when is not _inkling2_12gb_lends)
         if _arch in _INKLING2_ARCHS and getattr(self, "_kv_type_picked", False):
             # A picked f16 is not in the command.
             autos_f16 = (
@@ -55625,6 +55679,8 @@ class LlamaCppBackend:
             table_in_ram = functools.partial(self._lookup_table_in_ram, cmd, env),
             cuda_name = _pin_cuda_name,
         )
+        if "LLAMA_KV_LEND" in _set and any(r.when is _inkling2_12gb_lends for r in rows):
+            self._inkling2_12gb_lent = _arch in _INKLING2_ARCHS
         if (
             getattr(self, "_nemochonk_rocm_cache", False)
             and _arch in _NEMOCHONK_ARCHS
@@ -56275,6 +56331,7 @@ class LlamaCppBackend:
                 backend = _nc_backend,
                 n_gpus = _nemochonk_prefetch_n_gpus(child_gpu_physical_ids, detected_gpus),
             )
+        self._inkling2_12gb_is_auto = False  # this start follows one that failed
         _pin_env = self._pin_opt_in_spawn_env(
             cmd, env, child_gpu_physical_ids, user_args = user_args, room_used = room_used
         )
@@ -57867,6 +57924,14 @@ class LlamaCppBackend:
                 self._architecture in _QWEN4_ARCHS
                 and _moe_switch("UNSLOTH_MOE_PROMPT_JOIN") != "on"
                 and launch_set_by_hand(intent, os.environ, beside = ("UNSLOTH_MOE_PROMPT_JOIN",))
+            )
+            self._inkling2_12gb_lent = False
+            self._inkling2_12gb_is_auto = not (
+                launch_set_by_hand(
+                    intent, os.environ, own = {"n_ubatch": _MOE_SPILL_N_UBATCH, "n_parallel": 1}
+                )
+                or load_tuning.INKLING_8GB.switch in os.environ
+                or self._gpu_oom_headroom_mib(intent)
             )
             self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
@@ -76448,6 +76513,8 @@ class LlamaCppBackend:
                         if _as_auto_trial and (label or _spawn_attempt):
                             # Retries of an Auto launch may change the context, which here is the user's.
                             raise _as_auto.again(tries = ())
+                        if label or _spawn_attempt:
+                            self._inkling2_12gb_is_auto = False
                         if _spawn_attempt:
                             run_cmd = self._drop_managed_lazy_mode(run_cmd, "startup")
                         # Drops an orphan Popen a concurrent load may have stored before we overwrite it (#5161).
@@ -80168,6 +80235,9 @@ class LlamaCppBackend:
                                 and _vision_gpu_env[0] == _vision_gpu_cmd
                             ):
                                 _retry_env = _vision_gpu_env[1].copy()
+                                if self._inkling2_12gb_lent:
+                                    for _name in ("LLAMA_KV_LEND", *dict(_KV_LEND_KEEP_SETS)):
+                                        _retry_env.pop(_name, None)
                                 # The snapshot predates repricing without the projector.
                                 if "GGML_CUDA_ENABLE_UNIFIED_MEMORY" not in env:
                                     _retry_env.pop("GGML_CUDA_ENABLE_UNIFIED_MEMORY", None)
