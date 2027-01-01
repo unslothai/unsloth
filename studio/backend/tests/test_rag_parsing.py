@@ -1478,6 +1478,21 @@ def test_docx_reads_strikes_that_come_from_a_style(tmp_path):
     assert text == "9:00 ~~Yoga~~ and ~~Choir~~ Tea\n~~Last year~~ kept\nThis year"
 
 
+def test_docx_character_style_decides_a_double_strike(tmp_path):
+    document, _, parsers = _shared_setup_1()
+    from docx.enum.style import WD_STYLE_TYPE as TYPE
+
+    document.styles.add_style("Old", TYPE.PARAGRAPH).font.double_strike = True
+    document.styles.add_style("Current", TYPE.CHARACTER).font.double_strike = False
+    document.styles.add_style("Dropped", TYPE.CHARACTER).font.double_strike = True
+    line = document.add_paragraph("Yoga", style = "Old")
+    line.add_run(" Choir").style = "Dropped"
+    line.add_run(" Tea").style = "Current"
+    path = tmp_path / "styles.docx"
+    document.save(str(path))
+    assert parsers.parse(str(path))[0].text == "~~Yoga Choir~~ Tea"
+
+
 def test_docx_strike_respects_hidden_runs_and_line_breaks(tmp_path):
     text = _docx_from_xml(
         tmp_path,

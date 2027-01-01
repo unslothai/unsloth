@@ -2352,19 +2352,19 @@ def _docx_write_style_strikes(document) -> None:
         style_id,
         name,
         depth = 0,
-    ) -> bool:
+    ) -> bool | None:
         style = by_id.get(style_id)
         if style is None or depth > 20:
-            return False
+            return None
         flag = style.find(f"{_W}rPr/{_W}{name}")
         if flag is not None:
             return _docx_on(flag)
         base = style.find(_W + "basedOn")
-        return base is not None and strikes(base.get(_W + "val"), name, depth + 1)
+        return None if base is None else strikes(base.get(_W + "val"), name, depth + 1)
 
     for name in ("strike", "dstrike"):
-        ids = {style_id for style_id in by_id if strikes(style_id, name)}
-        for run in list(document.element.body.iter(_W + "r")) if ids else ():
+        set_by = {style_id: strikes(style_id, name) for style_id in by_id}
+        for run in list(document.element.body.iter(_W + "r")) if any(set_by.values()) else ():
             if run.find(f"{_W}rPr/{_W}{name}") is not None:
                 continue
             p = next(run.iterancestors(_W + "p"), None)
@@ -2372,8 +2372,10 @@ def _docx_write_style_strikes(document) -> None:
                 run.find(f"{_W}rPr/{_W}rStyle"),
                 None if p is None else p.find(f"{_W}pPr/{_W}pStyle"),
             )
-            # Word shows text plain when both its styles cross it out.
-            if sum(style is not None and style.get(_W + "val") in ids for style in used) == 1:
+            values = [set_by.get(style.get(_W + "val")) for style in used if style is not None]
+            values = [value for value in values if value is not None]
+            # Word shows text plain when both its styles cross it out, but not for a double line.
+            if sum(values if name == "strike" else values[:1]) == 1:
                 run.get_or_add_rPr().append(OxmlElement(f"w:{name}"))
 
 
