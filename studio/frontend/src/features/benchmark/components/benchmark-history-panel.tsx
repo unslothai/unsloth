@@ -222,7 +222,7 @@ function RunRow({
             {[
               modelName(run.model),
               t("benchmark.history.samples", { count: run.n_samples }),
-              run.num_fewshot
+              run.num_fewshot != null
                 ? t("benchmark.history.shotCount", { count: run.num_fewshot })
                 : null,
               formatDate(run.created_at),
@@ -373,7 +373,11 @@ function RunFacts({ detail }: { detail: BenchmarkRunDetail }) {
             className="text-ui-12p5 text-muted-foreground"
             title={detail.model}
           >
-            {modelName(detail.model)} ·{" "}
+            {modelName(detail.model)}
+            {detail.num_fewshot != null && " · "}
+            {detail.num_fewshot != null &&
+              t("benchmark.history.shotCount", { count: detail.num_fewshot })}
+            {" · "}
             <span className="whitespace-nowrap">
               {formatDate(detail.created_at)}
             </span>

@@ -13,9 +13,10 @@ async function history(failOnce?: string, delayedList = 0) {
   const runtime = { phase: "running", runsVersion: 0, bumpRunsVersion: () => { runtime.runsVersion++; } };
   let listCalls = 0;
   let release!: () => void;
-  const t = (key: string) => key;
-  const runs = ["A", "B"].map((id) => ({
-    id, task: id, model: id, created_at: "2026-12-01", metrics: [], samples: [],
+  const t = (key: string, options?: { count: number }) =>
+    key === "benchmark.history.shotCount" ? `${options?.count}-shot` : key;
+  const runs = ["A", "B"].map((id, num_fewshot) => ({
+    id, num_fewshot, task: id, model: id, created_at: "2026-12-01", metrics: [], samples: [],
   }));
   let visible = runs;
   const calls: string[] = [];
@@ -162,3 +163,18 @@ for (const mode of ["selected", "detail", "compare", "loading"]) {
     view.close();
   });
 }
+
+test("the list and comparison identify both zero-shot and few-shot scores", async () => {
+  const { view, finish } = await history();
+  finish();
+  for (const [model, shots] of [["A", "0-shot"], ["B", "1-shot"]]) {
+    assert.match(view.find("span", { title: model })[0].props.children, new RegExp(shots));
+  }
+  for (const box of view.find("Checkbox")) box.props.onCheckedChange(true);
+  await view.settle();
+  await view.click("benchmark.history.compare");
+  for (const [model, shots] of [["A", "0-shot"], ["B", "1-shot"]]) {
+    assert.ok(view.find("p", { title: model })[0].props.children.includes(shots));
+  }
+  view.close();
+});
