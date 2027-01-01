@@ -94,7 +94,9 @@ def _sh_pin(
     version: str,
     wrapper: str = "",
 ) -> subprocess.CompletedProcess:
-    functions = _sh_functions("_pin_fetch_failed", "_pinned_zoo_floor", "_pin_unsloth_version")
+    functions = _sh_functions(
+        "_pin_fetch_failed", "_pin_probe", "_pin_overridden", "_pin_unsloth_version"
+    )
     values = {
         "_VENV_PY": Path(sys.executable).as_posix(),
         "_PIN_VERSION": version,
@@ -145,52 +147,146 @@ def test_sh_pins_the_release_and_the_zoo_it_shipped_with(release_index, tmp_path
     assert not (tmp_path / "unsloth_version_pin.json").exists()
 
 
-@needs_uv
-@pytest.mark.parametrize(
+both_shells = pytest.mark.parametrize(
     "shell", [pytest.param("sh", marks = needs_sh), pytest.param("powershell", marks = needs_pwsh)]
 )
-@pytest.mark.parametrize("requested", ["2026.10.6", "2026.10.6.0"])
-def test_marker_uses_installed_version(release_index, tmp_path, shell, requested):
+
+
+def _ps1_function(name: str) -> str:
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    match = re.search(rf"(?ms)^    function {name} \{{.*?^    \}}", source)
+    assert match is not None, name
+    return match.group(0)
+
+
+def _venv_with(tmp_path: Path, *packages: str) -> tuple[Path, Path]:
     venv = tmp_path / "venv"
     subprocess.run(["uv", "venv", "--python", sys.executable, str(venv)], check = True)
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    subprocess.run(
-        ["uv", "pip", "install", "--python", str(python), "--no-deps", f"unsloth=={requested}"],
-        check = True,
-    )
-    marker = venv / "unsloth_version_pin.json"
+    if packages:
+        subprocess.run(
+            ["uv", "pip", "install", "--python", str(python), "--no-deps", *packages], check = True
+        )
+    return python, venv / "unsloth_version_pin.json"
+
+
+def _record_version(
+    shell: str,
+    python: Path,
+    marker: Path,
+    pin: str = "",
+    zoo: str = "unsloth-zoo",
+) -> subprocess.CompletedProcess:
+    """The installers' own code from reading the installed version up to the pin it leaves."""
     if shell == "sh":
         source = INSTALL_SH.read_text(encoding = "utf-8")
         start = source.index("_installed_package_version_exit=0")
-        end = source.index("\n\n", start)
         script = (
-            "step() { :; }\nsubstep() { :; }\n_warn_if_unsloth_stayed_behind() { :; }\nPACKAGE_NAME=unsloth\n"
-            + "_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n"
-            + source[start:end]
+            'step() { :; }\nsubstep() { printf "%s\\n" "$1"; }\ntauri_log() { :; }\nC_ERR=\nC_WARN=\n'
+            + "_warn_if_unsloth_stayed_behind() { :; }\nPACKAGE_NAME=unsloth\n"
+            + _sh_functions("_pin_probe", "_pin_overridden")
+            + "\n_VENV_PY=$1\n_PIN_VERSION=$2\n_UNSLOTH_VERSION_PIN_MARKER=$3\n"
+            + "_unsloth_zoo_install_spec=$4\n"
+            + source[start : source.index("\n\n", start)]
         )
-        subprocess.run(
-            ["sh", "-c", script, "probe", python.as_posix(), requested, marker.as_posix()],
-            check = True,
-        )
-    else:
-        source = INSTALL_PS1.read_text(encoding = "utf-8")
-        start = source.index("$installedPackageVersion = (& $VenvPython")
-        end = source.index("\n\n", start)
-        script = (
-            "function step {}\nfunction substep {}\nfunction Write-UnslothStayedBehind {}\n$PackageName = 'unsloth'\n"
-            + "$VenvPython = $env:TEST_PYTHON\n$VenvDir = Split-Path -Parent $env:TEST_MARKER\n"
-            + "$PinVersion = $env:TEST_PIN\n"
-            + source[start:end]
-        )
-        run_pwsh(
-            [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
-            env = dict(
-                os.environ, TEST_PYTHON = str(python), TEST_MARKER = str(marker), TEST_PIN = requested
-            ),
+        return subprocess.run(
+            ["sh", "-c", script, "probe", python.as_posix(), pin, marker.as_posix(), zoo],
+            capture_output = True,
+            encoding = "utf-8",
             timeout = 60,
-            check = True,
         )
+    source = INSTALL_PS1.read_text(encoding = "utf-8")
+    start = source.index("$installedPackageVersion = (& $VenvPython")
+    script = (
+        "function step {}\nfunction substep { param($Text) Write-Output $Text }\n"
+        + "function Write-TauriLog {}\nfunction Write-UnslothStayedBehind {}\n"
+        + "function Write-StudioLine { param($Text) Write-Output $Text }\n"
+        + "function Exit-InstallFailure { exit 1 }\n"
+        + _ps1_function("Invoke-PinProbe")
+        + "\n"
+        + _ps1_function("Exit-PinOverridden").replace("return (Exit-Ins", "(Exit-Ins")
+        + "\n$PackageName = 'unsloth'\n$VenvPython = $env:TEST_PYTHON\n"
+        + "$VenvDir = Split-Path -Parent $env:TEST_MARKER\n$PinVersion = $env:TEST_PIN\n"
+        + "$_unslothZooInstallSpec = $env:TEST_ZOO\n"
+        + source[start : source.index("\n\n", start)].replace(
+            "return (Exit-PinOverridden $_pinFound.Text)", "Exit-PinOverridden $_pinFound.Text"
+        )
+        + "\nexit 0\n"
+    )
+    return run_pwsh(
+        [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
+        env = dict(
+            os.environ,
+            TEST_PYTHON = str(python),
+            TEST_MARKER = str(marker),
+            TEST_PIN = pin,
+            TEST_ZOO = zoo,
+        ),
+        capture_output = True,
+        text = True,
+        timeout = 60,
+    )
+
+
+@needs_uv
+@both_shells
+@pytest.mark.parametrize("requested", ["2026.10.6", "2026.10.6.0"])
+def test_marker_uses_installed_version(release_index, tmp_path, shell, requested):
+    python, marker = _venv_with(tmp_path, f"unsloth=={requested}", "unsloth-zoo==2026.10.5")
+    result = _record_version(shell, python, marker, requested, "unsloth-zoo==2026.10.5")
+    assert result.returncode == 0, result.stdout + result.stderr
     assert json.loads(marker.read_text(encoding = "utf-8")) == {"version": "2026.10.6"}
+
+
+@needs_uv
+@both_shells
+@pytest.mark.parametrize(
+    "installed, found",
+    [
+        (("2026.10.7", "2026.10.5"), "unsloth 2026.10.7 instead of 2026.10.6"),
+        (("2026.10.6", "2026.10.7"), "unsloth-zoo 2026.10.7 instead of 2026.10.5"),
+    ],
+)
+def test_an_overridden_release_is_refused_and_not_pinned(
+    release_index, tmp_path, shell, installed, found
+):
+    python, marker = _venv_with(
+        tmp_path, f"unsloth=={installed[0]}", f"unsloth-zoo=={installed[1]}"
+    )
+    result = _record_version(shell, python, marker, "2026.10.6", "unsloth-zoo==2026.10.5")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert found in result.stdout
+    assert "UV_OVERRIDE" in result.stdout
+    assert not marker.exists()
+
+
+@needs_uv
+@both_shells
+@pytest.mark.parametrize("packages", [("unsloth==2026.10.9",), ()])
+def test_an_unpinned_install_drops_the_pin_only_once_it_is_there(
+    release_index, tmp_path, shell, packages
+):
+    python, marker = _venv_with(tmp_path, *packages)
+    marker.write_text('{"version": "2026.10.6"}', encoding = "utf-8")
+    result = _record_version(shell, python, marker)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert marker.exists() == (not packages)
+
+
+@needs_uv
+@needs_sh
+def test_sh_refuses_an_overridden_release_before_installing_it(
+    release_index, tmp_path, monkeypatch
+):
+    override = tmp_path / "override.txt"
+    override.write_text("unsloth==2026.10.7\n", encoding = "utf-8")
+    monkeypatch.setenv("UV_OVERRIDE", str(override))
+    result = _sh_pin(tmp_path, "2026.10.6")
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "uv took unsloth 2026.10.7 instead of 2026.10.6" in result.stderr
+    assert not list(tmp_path.glob("unsloth-pin.*"))
 
 
 @needs_uv
@@ -267,21 +363,20 @@ def test_sh_pin_survives_a_mirror_without_the_release(release_index, tmp_path, m
 
 
 def _ps1_floor(version: str, wrapper: str = "") -> str:
-    source = INSTALL_PS1.read_text(encoding = "utf-8")
-    match = re.search(r"(?ms)^    function Get-PinnedZooFloor \{.*?^    \}", source)
-    assert match is not None
     quote = lambda value: "'" + str(value).replace("'", "''") + "'"
     script = (
         '$ErrorActionPreference = "Stop"\n'
-        + match.group(0)
+        + _ps1_function("Invoke-PinProbe")
+        + "\n"
+        + _ps1_function("Get-PinnedRelease")
         + f"\n$VenvPython = {quote(sys.executable)}\n$script:UvExe = {quote(shutil.which('uv'))}\n"
         + (
             wrapper
             or "function Invoke-InstallCommandRetry { param([ScriptBlock]$Command, [string]$Label)\n"
             + "    $null = & $Command 2>&1; return $LASTEXITCODE }\n"
         )
-        + f"$r = Get-PinnedZooFloor -Version {quote(version)}\n"
-        + 'if ($null -eq $r) { "<null>" } else { "[$r]" }\n'
+        + f"$r = Get-PinnedRelease -Version {quote(version)}\n"
+        + 'if ($null -eq $r) { "<null>" } else { "$($r.Exit)[$($r.Text)]" }\n'
     )
     result = run_pwsh(
         [PWSH, "-NoProfile", "-NonInteractive", "-Command", script],
@@ -296,11 +391,27 @@ def _ps1_floor(version: str, wrapper: str = "") -> str:
 @needs_uv
 @needs_pwsh
 def test_ps1_reads_the_same_zoo_floor(release_index):
-    assert _ps1_floor("2026.10.6") == "[2026.10.5]"
-    assert _ps1_floor("2026.10.7") == "[2026.10.6]"
-    assert _ps1_floor("2026.10.8") == "[]"
-    assert _ps1_floor("2026.10.9") == "[2026.10.6]"
+    assert _ps1_floor("2026.10.6") == "0[2026.10.5]"
+    assert _ps1_floor("2026.10.7") == "0[2026.10.6]"
+    assert _ps1_floor("2026.10.8") == "0[]"
+    assert _ps1_floor("2026.10.9") == "0[2026.10.6]"
     assert _ps1_floor("2026.10.99") == "<null>"
+
+
+@needs_uv
+@needs_pwsh
+def test_ps1_sees_an_overridden_release_before_installing_it(release_index, tmp_path, monkeypatch):
+    override = tmp_path / "override.txt"
+    override.write_text("unsloth==2026.10.7\n", encoding = "utf-8")
+    monkeypatch.setenv("UV_OVERRIDE", str(override))
+    assert _ps1_floor("2026.10.6") == "3[unsloth 2026.10.7 instead of 2026.10.6]"
+
+
+def test_both_installers_probe_a_release_with_the_same_code():
+    sh = INSTALL_SH.read_text(encoding = "utf-8")
+    probe = re.search(r"(?s)<<'UNSLOTH_PIN_PY'\n(.*?)UNSLOTH_PIN_PY\n", sh)
+    assert probe is not None
+    assert "$probeCode = @'\n" + probe.group(1) + "'@\n" in INSTALL_PS1.read_text(encoding = "utf-8")
 
 
 @needs_uv
@@ -409,7 +520,7 @@ def test_every_with_deps_install_carries_the_pinned_zoo():
     assert '-- "$_unslothPkg" "$_typerCapSpec"' not in ps1
     assert re.search(
         r'if \[ -n "\$_PIN_VERSION" \]; then\n    _pin_unsloth_version \|\| exit 1\nelse\n'
-        r'    rm -f "\$_UNSLOTH_VERSION_PIN_MARKER"\n    _read_newest_unsloth\n    _relax_unsloth_floors_to_index\nfi',
+        r"    _read_newest_unsloth\n    _relax_unsloth_floors_to_index\nfi",
         sh,
     )
 
@@ -468,7 +579,6 @@ def test_desktop_gate_and_installers_agree_on_the_pin_marker():
     ps1 = INSTALL_PS1.read_text(encoding = "utf-8")
     assert 'const VERSION_PIN_MARKER: &str = "unsloth_version_pin.json";' in managed
     assert '_UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"' in sh
-    assert 'rm -f "$_UNSLOTH_VERSION_PIN_MARKER"\n    _read_newest_unsloth' in sh
     assert ps1.count('(Join-Path $VenvDir "unsloth_version_pin.json")') == 2
 
 
@@ -541,4 +651,4 @@ def test_ps1_pin_survives_a_mirror_without_the_release(release_index, tmp_path, 
         + f"    $env:UV_CONFIG_FILE = '{real_config}'; $null = & $Command 2>&1; return $LASTEXITCODE }}\n"
     )
 
-    assert _ps1_floor("2026.10.6", wrapper) == "[2026.10.5]"
+    assert _ps1_floor("2026.10.6", wrapper) == "0[2026.10.5]"

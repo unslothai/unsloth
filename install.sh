@@ -8252,29 +8252,53 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
-# Zoo floor named by the unsloth wheel unpacked in $1; empty when it names none (#24367).
-_pinned_zoo_floor() {
-    "$_VENV_PY" -I - "$1" <<'UNSLOTH_PIN_PY'
+# Exits 3 and says what is there instead when $1 does not hold the release; else prints its zoo floor (#24367).
+_pin_probe() {
+    "$_VENV_PY" -I - "$@" <<'UNSLOTH_PIN_PY'
 import re
 import sys
 from importlib.metadata import distributions
 
-for dist in distributions(path=[sys.argv[1]]):
-    if re.sub(r"[-_.]+", "-", dist.metadata["Name"]).lower() != "unsloth":
-        continue
-    # Floors may sit under extras (this repo's pyproject.toml puts them there); they agree, so take the
-    # highest. Any clause of the specifier counts: "unsloth-zoo<2027,>=2026.10.6" has its floor second.
-    floors = []
-    for req in dist.requires or []:
-        m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
-        for clause in (m.group(1).split(",") if m else []):
-            c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
-            if c:
-                floors.append(c.group(1))
-    if floors:
-        print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
+# A fetched release's folder, or "-" for what is installed, and the name==version pairs it must hold.
+folder, *pairs = sys.argv[1:]
+
+
+def parts(version):
+    release, rest = re.match(r"([0-9.]*)(.*)", version.lower()).groups()
+    numbers = [int(n) for n in release.split(".") if n]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()
+    return numbers, re.sub(r"[-_.]", "", rest)
+
+
+found = {}
+for dist in distributions(**({} if folder == "-" else {"path": [folder]})):
+    found.setdefault(re.sub(r"[-_.]+", "-", dist.metadata["Name"] or "").lower(), dist)
+for pair in pairs:
+    name, _, want = pair.partition("==")
+    have = found[name].version if name in found else "none"
+    if want and parts(have if "+" in want else have.split("+")[0]) != parts(want):
+        print(f"{name} {have} instead of {want}")
+        raise SystemExit(3)
+if folder == "-":
     raise SystemExit(0)
+# The zoo floor may sit under extras; they agree, so take the highest. Any clause counts.
+floors = []
+for req in found["unsloth"].requires or []:
+    m = re.match(r"(?i)\s*unsloth[-_.]zoo(?=\s*(?:[\[(<>=!~;]|$))\s*(?:\[[^\]]*\])?\s*\(?([^;)]*)", req)
+    for clause in (m.group(1).split(",") if m else []):
+        c = re.fullmatch(r"\s*(?:>=|~=|==)\s*([0-9][0-9A-Za-z.+!-]*)\s*", clause)
+        if c:
+            floors.append(c.group(1))
+if floors:
+    print(max(floors, key=lambda v: [int(x) for x in re.findall(r"[0-9]+", v)]))
 UNSLOTH_PIN_PY
+}
+_pin_overridden() {
+    set -- "${1:-something that could not be read}"
+    tauri_log "ERROR" "--version was overridden: uv took $1"
+    substep "[ERROR] --version was overridden: uv took $1." "$C_ERR"
+    substep "Take unsloth and unsloth-zoo out of UV_OVERRIDE (or uv's own configuration) and run this again." "$C_ERR"
 }
 # Read by Desktop's version gate (managed.rs).
 _UNSLOTH_VERSION_PIN_MARKER="$VENV_DIR/unsloth_version_pin.json"
@@ -8288,13 +8312,19 @@ _pin_unsloth_version() {
         uv pip install --python "$_VENV_PY" --no-deps --target "$_PIN_FETCH_DIR" "unsloth==$_PIN_VERSION" \
         || _puv_rc=$?
     _puv_zoo=""
-    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pinned_zoo_floor "$_PIN_FETCH_DIR") || _puv_zoo=""
+    _puv_probe=0
+    [ "$_puv_rc" -ne 0 ] || _puv_zoo=$(_pin_probe "$_PIN_FETCH_DIR" "unsloth==$_PIN_VERSION") || _puv_probe=$?
     [ -z "${_PIN_FETCH_DIR:-}" ] || rm -rf "$_PIN_FETCH_DIR"
     _PIN_FETCH_DIR=""
     if [ "$_puv_rc" -ne 0 ]; then
         _pin_fetch_failed
         return 1
     fi
+    if [ "$_puv_probe" -eq 3 ]; then
+        _pin_overridden "$_puv_zoo"
+        return 1
+    fi
+    [ "$_puv_probe" -eq 0 ] || _puv_zoo=""
     _unsloth_release_install_spec="unsloth==$_PIN_VERSION"
     _unsloth_desktop_install_spec=$_unsloth_release_install_spec
     _unsloth_zoo_install_spec="unsloth-zoo${_puv_zoo:+==$_puv_zoo}"
@@ -8303,7 +8333,6 @@ _pin_unsloth_version() {
 if [ -n "$_PIN_VERSION" ]; then
     _pin_unsloth_version || exit 1
 else
-    rm -f "$_UNSLOTH_VERSION_PIN_MARKER"
     _read_newest_unsloth
     _relax_unsloth_floors_to_index
 fi
@@ -8658,9 +8687,13 @@ fi
 if [ "$_installed_package_version_exit" -eq 2 ]; then
     substep "duplicate metadata found for $PACKAGE_NAME; the dependency pass will repair it"
 elif [ -n "$_installed_package_version" ]; then
-    # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
     if [ -n "$_PIN_VERSION" ]; then
+        # A failed install puts the previous environment back, its pin included.
+        _pin_found=$(_pin_probe - "unsloth==$_PIN_VERSION" "$_unsloth_zoo_install_spec") || { _pin_overridden "$_pin_found"; exit 1; }
+        # Desktop compares against the installed version, which uv may normalize (e.g. X.Y.Z.0).
         printf '{"version": "%s"}\n' "$_installed_package_version" > "$_UNSLOTH_VERSION_PIN_MARKER" 2>/dev/null || true
+    else
+        rm -f "$_UNSLOTH_VERSION_PIN_MARKER"
     fi
     _installed_package_change=""
     if [ "${_PREV_PACKAGE_VERSION:-}" = "$_installed_package_version" ]; then

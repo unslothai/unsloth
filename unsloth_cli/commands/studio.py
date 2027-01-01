@@ -4585,11 +4585,11 @@ def update(
             launcher_transaction.enabled = False
         with launcher_transaction as launcher_update:
             _run_setup_script(verbose = verbose, repo_root = repo_root)
-            _drop_version_pin()
             # Runs even with --no-verify: a successful update must leave its own launcher usable.
             launcher_update.validate_launcher()
             if verify:
                 _fail_if_install_damaged(package)
+            _drop_version_pin()
     # Tauri desktop owns its own bundle entries; refreshing here would duplicate shortcuts.
     if staging or os.environ.get("UNSLOTH_TAURI_UPDATE") == "1":
         if verbose:

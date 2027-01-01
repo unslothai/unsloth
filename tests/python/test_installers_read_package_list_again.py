@@ -259,7 +259,7 @@ def test_a_version_that_stayed_behind_is_named(index, installer, installed, newe
 @pytest.mark.parametrize(
     "path, read, install",
     [
-        ("install.sh", "\n_read_newest_unsloth\n", "\n_relax_unsloth_floors_to_index\n"),
+        ("install.sh", "\n    _read_newest_unsloth\n", "\n    _relax_unsloth_floors_to_index\n"),
         (
             "install.ps1",
             "$_newestUnsloth = Get-NewestUnsloth",
