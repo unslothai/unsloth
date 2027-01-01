@@ -100,7 +100,8 @@ def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merg
     assert "Subtotal" in text and "$119.00" in text
 
 
-def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch):
+@pytest.mark.parametrize("full_row", [True, False])
+def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch, full_row):
     import pymupdf
     pytest.importorskip("pymupdf4llm")
     from core.rag import config, parsers
@@ -108,9 +109,10 @@ def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch):
     monkeypatch.setattr(config, "PDF_MARKDOWN", True)
     with pymupdf.open() as doc:
         page = doc.new_page()
-        for y, row in enumerate([
-            ("", "Basic", "Plus", "Pro"), ("Seats", "1", "5", "25"), ("Support", "Email", None, "Phone")
-        ]):
+        rows = [("", "Basic", "Plus", "Pro"), ("Support", "Email", None, "Phone")]
+        if full_row:
+            rows.insert(1, ("Seats", "1", "5", "25"))
+        for y, row in enumerate(rows):
             for x, text in enumerate(row):
                 if text:
                     wide = x + 1 < 4 and row[x + 1] is None
@@ -120,6 +122,28 @@ def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch):
         pdf = doc.tobytes()
 
     assert "|Support|Email|Email|Phone|" in parsers.parse_pdf_bytes(pdf)[0][0].text
+
+
+def test_a_box_above_the_last_invoice_column_does_not_repeat_its_prices(monkeypatch):
+    import pymupdf
+    pytest.importorskip("pymupdf4llm")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, row in enumerate([
+            [(410, "No."), (460, "A-118")],
+            [(50, "Item"), (200, "Rate"), (410, "Amount")],
+            [(50, "Desk"), (200, "$24.00"), (410, "$48.00")],
+        ]):
+            for (left, text), right in zip(row, [x for x, _ in row[1:]] + [510]):
+                page.draw_rect((left, 72 + y * 24, right, 96 + y * 24))
+                page.insert_text((left + 5, 88 + y * 24), text, fontsize = 10)
+        pdf = doc.tobytes()
+
+    text = parsers.parse_pdf_bytes(pdf)[0][0].text
+    assert "Desk" in text and text.count("$48.00") == 1
 
 
 def test_pdf_markdown_keeps_text_drawn_over_a_picture(tmp_path, monkeypatch):

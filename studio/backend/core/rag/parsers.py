@@ -1696,10 +1696,13 @@ def _keep_narrow_table_rows(table) -> None:
         if cells and (cells[0][0] > left + _TABLE_SNAP or cells[-1][2] < right - _TABLE_SNAP):
             narrow = True
     # Two full-width grids with different dividers may also be joined.
-    if any(all(row.cells) for row in rows):
-        if not narrow:
-            return
-        # All rows share these dividers, so a cell drawn across one is a merged cell.
+    whole = any(all(row.cells) for row in rows)
+    if whole and not narrow:
+        return
+    header = rows[0].cells
+    corner = next((col for col, cell in enumerate(header) if cell), 0)
+    if whole or (2 * corner < len(header) and all(header[corner:])):
+        # These dividers belong to one grid, so a cell drawn across one is a merged cell.
         columns = sorted({cell[0] for cell in table.cells})
         for row in rows:
             for col in range(1, len(columns)):
