@@ -108,15 +108,13 @@ def run_worker(
 
 @contextlib.contextmanager
 def warm_ranks(folder, most = None):
-    """A `launch` for run_worker whose ranks fork from a process that already imported unsloth."""
     from tests._shared.warm_script import WarmScripts
 
-    # On a CPU the import does not depend on the rank: one warm process for all ranks saves gigabytes.
+    # CPU import is rank-independent; one warm process saves gigabytes.
     warm = WarmScripts(folder, ("unsloth", "datasets"), most = most, per_run = ("RANK", "LOCAL_RANK"))
 
     def launch(args, env, cwd, world, port):
-        # The warm server imports unsloth with this env. The import binds the MoE code of that folder:
-        # with a folder per run, a later run would choose its backend while compiling, and compile again.
+        # Shared compile folder: import binds MoE code to it; per-run folders trigger extra recompiles.
         env = dict(env, UNSLOTH_FORCE_CPU = "1", UNSLOTH_COMPILE_LOCATION = str(folder / "compiled"))
         if world > 1:
             env.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), TORCHELASTIC_RUN_ID = "none")
@@ -236,7 +234,6 @@ def reference(tmp_path_factory):
 
 @pytest.fixture(scope = "module")
 def warm_reference(tmp_path_factory):
-    """One process stays warm for the runs of one process, one for the ranks of the last layout."""
     with warm_ranks(tmp_path_factory.mktemp("warm"), most = 2) as launch:
         yield _references(tmp_path_factory, launch)
 
@@ -547,7 +544,7 @@ def check_pp_layout_run(reference, arch, kind, layout, mode):
     check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
 
 
-# Grouped by layout so warm_reference(most=2) never evicts one layout for the other.
+# Grouped by layout to avoid thrashing warm_reference(most=2).
 FULL_RUNS = (
     ("sft", "pp2"),
     ("dpo", "pp2-router_loss"),
@@ -565,7 +562,7 @@ def full_finetuning_runs(arch):
         for kind, run in FULL_RUNS
     ]
     grid = pytest.mark.parametrize("arch, kind, run", runs, ids = map("-".join, runs))
-    # One worker per model: its tests share the warm processes and the runs of one process.
+    # Keep one model on one worker to share warm servers and reference runs.
     group = pytest.mark.xdist_group(f"moe_full_finetuning_{arch}")
     return lambda test: group(grid(test))
 
