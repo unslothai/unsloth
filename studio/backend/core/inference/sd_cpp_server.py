@@ -104,6 +104,7 @@ _TERMINAL_CANCELLED = "cancelled"
 
 # Grace for the best-effort native cancel; uncapped, a lost cancel holds the generate lock.
 _CANCEL_GRACE_S = 5.0
+_CRASH_EXIT_WAIT_S = 3.0
 
 
 _LOG_WAKE_FLOOR_S = 0.02
@@ -906,6 +907,8 @@ class SdCppServer:
                     f"{self.base_url}{path}", json = payload, timeout = submit_timeout
                 )
             except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
+                if not isinstance(exc, httpx.TimeoutException):
+                    self._await_exit()
                 raise RuntimeError(self._died_message(f"{kind} submit", exc)) from exc
             if resp.status_code not in (200, 202):
                 gpu_stop.end_work(pid)
@@ -1096,6 +1099,12 @@ class SdCppServer:
         if not out:
             raise SdCppLatentFormatError("sd-server completed the job but returned no latents.")
         return out
+
+    def _await_exit(self) -> None:
+        """A crashing engine closes its connection a moment before its process is gone."""
+        end = time.monotonic() + _CRASH_EXIT_WAIT_S
+        while self.is_alive() and not self._stopped and time.monotonic() < end:
+            time.sleep(0.05)
 
     def _died_message(self, where: str, exc: Optional[Exception]) -> str:
         tail = _diagnostic_tail(self._tail)

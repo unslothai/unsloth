@@ -78,9 +78,14 @@ def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
     _on_rocm(monkeypatch, "gfx1151")
     for name in ("flux.1", "qwen-image"):
         assert cc.family_filters_reductions(_family(name)) is False
-    assert cc.family_filters_reductions(_family("z-image")) is True
-    _on_rocm(monkeypatch, "gfx1100")
-    assert cc.family_filters_reductions(_family("z-image")) is False
+    for arch, pinned in (
+        ("gfx1151", True),
+        ("gfx1200", True),
+        ("gfx1201", False),
+        ("gfx1100", False),
+    ):
+        _on_rocm(monkeypatch, arch)
+        assert cc.family_filters_reductions(_family("z-image")) is pinned, arch
 
 
 def test_gfx_names_match_case_and_suffix_insensitively(monkeypatch):
