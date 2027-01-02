@@ -371,3 +371,27 @@ test("deleting the last question stops playback only for removed messages", asyn
     assert.equal(headOf(t.result()), "a1");
   }
 });
+
+test("duplicate reply ids in an export are deleted once without failing", async () => {
+  const dup = message("a2", "assistant");
+  const t = threadOver({
+    headId: "a3",
+    messages: [
+      ...linear(1).messages,
+      { parentId: "a1", message: message("u2", "user") },
+      { parentId: "u2", message: toolStep("search") },
+      { parentId: "search", message: dup },
+      { parentId: "search", message: dup },
+      { parentId: "a2", message: message("u3", "user") },
+      { parentId: "u3", message: message("a3", "assistant") },
+    ],
+  } as ExportedMessageRepository);
+  await deleteThreadMessage({
+    thread: t.thread,
+    messageId: "u2",
+    remoteId: undefined,
+  });
+  assert.deepEqual(idsOf(t.result()), ["u1", "a1", "u3", "a3"]);
+  assert.equal(parentOf(t.result(), "u3"), "a1");
+  assert.equal(headOf(t.result()), "a3");
+});

@@ -207,29 +207,30 @@ type ThreadImportExport = {
 function messageIdsToDelete(
   messages: ExportedMessageRepository["messages"],
   messageId: string,
-): string[] {
-  const ids = [messageId];
+): Set<string> {
+  const deleted = new Set([messageId]);
   const target = messages.find(({ message }) => message.id === messageId);
-  if (target?.message.role !== "user") return ids;
+  if (target?.message.role !== "user") return deleted;
 
-  const replies = new Map<string, ThreadMessage[]>();
+  const replies = new Map<string, string[]>();
   for (const { parentId, message } of messages) {
     if (parentId === null || message.role !== "assistant") continue;
     const siblings = replies.get(parentId);
-    if (siblings) siblings.push(message);
-    else replies.set(parentId, [message]);
+    if (siblings) siblings.push(message.id);
+    else replies.set(parentId, [message.id]);
   }
 
-  // Imports can split one reply into several messages. Follow each branch to the next user message.
+  // Imported replies can span chained assistant messages; stop at the next non-assistant role.
   const pending = [messageId];
   while (pending.length) {
     const parentId = pending.pop()!;
-    for (const reply of replies.get(parentId) ?? []) {
-      ids.push(reply.id);
-      pending.push(reply.id);
+    for (const replyId of replies.get(parentId) ?? []) {
+      if (deleted.has(replyId)) continue;
+      deleted.add(replyId);
+      pending.push(replyId);
     }
   }
-  return ids;
+  return deleted;
 }
 
 export async function deleteThreadMessage(args: {
@@ -243,11 +244,11 @@ export async function deleteThreadMessage(args: {
   const repo = new MessageRepository();
   repo.import(exported);
 
-  const deletedMessageIds = messageIdsToDelete(exported.messages, messageId);
-  for (const id of deletedMessageIds) repo.deleteMessage(id);
+  const deleted = messageIdsToDelete(exported.messages, messageId);
+  for (const id of deleted) repo.deleteMessage(id);
 
   // Deleting unmounts the only Stop reading control.
-  if (speech && deletedMessageIds.includes(speech.messageId)) {
+  if (speech && deleted.has(speech.messageId)) {
     try {
       speech.stop();
     } catch {
@@ -272,7 +273,7 @@ export async function deleteThreadMessage(args: {
   if (remoteId) {
     await syncExportedRepositoryToBackend(remoteId, next, {
       pruneMissing: true,
-      deletedMessageIds,
+      deletedMessageIds: [...deleted],
     });
   }
   thread.import(next);
