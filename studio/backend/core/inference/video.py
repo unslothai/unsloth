@@ -19688,7 +19688,7 @@ class VideoBackend:
             raise ValueError("MiniMax-H3 Diffusers loading requires the pipeline artifact.")
         comfy_scan = None
         if comfy_checkpoint:
-            from .video_minimax_h3_comfy import h3_comfy_fixed_task
+            from .video_minimax_h3_comfy import h3_comfy_fixed_task, h3_comfy_task
 
             comfy_scan = refuse_comfy_quant(comfy_checkpoint)
             if comfy_scan is None:
@@ -19700,7 +19700,7 @@ class VideoBackend:
                     f"'{Path(comfy_checkpoint).name}' is the {file_task} partition, but the load asked for "
                     f"{h3_task}. Pick the matching checkpoint."
                 )
-            h3_task = file_task or h3_task or "fl2va"
+            h3_task = file_task or h3_task or h3_comfy_task(comfy_checkpoint)
         umem_target = target if target is not None else self._device_target()
         # Kept before the tri-state rewrite; an unset request must not read back as a pin.
         transformer_quant_requested = transformer_quant

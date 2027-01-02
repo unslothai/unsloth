@@ -207,7 +207,8 @@ export function normalizePresetLoadConfig(
   };
 
   const coalesced = coalesceDefaultLoadKnobs(normalized);
-  return hasPresetLoadConfig(coalesced) ? coalesced : undefined;
+  // A stored null context is a saved Auto, which picking the preset has to restore.
+  return partial.customContextLength === null || hasPresetLoadConfig(coalesced) ? coalesced : undefined;
 }
 
 export function hasPresetLoadConfig(
@@ -244,7 +245,8 @@ export function capturePresetLoadConfig(): PresetLoadConfig | undefined {
   );
   const effectiveContextLength = requestableContextLength(
     capturedContextLength({
-      isGguf,
+      fixedLayers:
+        isGguf && snapshot.gpuMemoryMode === "manual" && (snapshot.gpuLayers ?? -1) >= 0,
       controlPin: snapshot.customContextLength,
       loadedContextLength: store.loadedContextLength,
     }),
@@ -284,7 +286,7 @@ export function capturePresetLoadConfig(): PresetLoadConfig | undefined {
       : {}),
   };
   const coalesced = coalesceDefaultLoadKnobs(captured);
-  return hasPresetLoadConfig(coalesced) ? coalesced : undefined;
+  return isGguf || hasPresetLoadConfig(coalesced) ? coalesced : undefined;
 }
 
 function coalesceDefaultLoadKnobs(
