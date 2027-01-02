@@ -121,7 +121,7 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
-import { setCodeBlockExpanded } from "./code-block-expand";
+import { exceedsFoldCap, setCodeBlockExpanded } from "./code-block-expand";
 import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
@@ -776,13 +776,13 @@ export function CodeBlockActions({
       (typeof document !== "undefined" && document.documentElement.hasAttribute("data-code-wrap")),
   );
   const wrapLabel = wrapped ? "Disable word wrap" : "Enable word wrap";
-  const [expanded, setExpanded] = useState(() => remembered?.expanded ?? false);
+  const [expanded, setExpanded] = useState(() => remembered?.expanded ?? true);
   // biome-ignore lint/correctness/useExhaustiveDependencies: restores a remembered view once, on mount
   useLayoutEffect(() => {
     const wrapper = actionsRef.current?.parentElement;
-    if (!wrapper || !remembered) return;
-    if (remembered.wrapped !== undefined) wrapper.setAttribute("data-wrap", remembered.wrapped ? "on" : "off");
-    if (remembered.expanded) wrapper.toggleAttribute("data-code-expanded", true);
+    if (!wrapper || !wrappable) return;
+    if (remembered?.wrapped !== undefined) wrapper.setAttribute("data-wrap", remembered.wrapped ? "on" : "off");
+    wrapper.toggleAttribute("data-code-expanded", expanded);
   }, []);
   const [overflowing, setOverflowing] = useState(false);
   useEffect(() => {
@@ -791,8 +791,7 @@ export function CodeBlockActions({
     const check = () => {
       const body = wrapper.querySelector<HTMLElement>('[data-streamdown="code-block-body"]');
       wrapper.toggleAttribute("data-scrolls-x", body !== null && body.scrollWidth > body.clientWidth + 1);
-      if (wrapper.hasAttribute("data-code-expanded")) return;
-      setOverflowing(body !== null && body.scrollHeight > body.clientHeight + 1);
+      setOverflowing(body !== null && exceedsFoldCap(body));
     };
     // A capped body's code can change without the wrapper resizing, so recheck on hover.
     const observer = new ResizeObserver(check);
@@ -830,7 +829,7 @@ export function CodeBlockActions({
         >
           <HugeiconsIcon icon={wrapped ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-icon" />
         </button>}
-        {wrappable && (overflowing || expanded) && <button
+        {wrappable && overflowing && <button
           type="button"
           className={ACTION_BUTTON_CLASS}
           title={expandLabel}

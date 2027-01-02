@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { setCodeBlockExpanded } from "../src/components/assistant-ui/code-block-expand.ts";
+import { exceedsFoldCap, setCodeBlockExpanded, unpinBar } from "../src/components/assistant-ui/code-block-expand.ts";
 import { part } from "./helpers/chat-host.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -87,4 +87,27 @@ test("the bar of a code block follows the chat's scroll on screen", () => {
   assert.match(css, /@media screen \{\s*\.aui-thread-root \[data-streamdown="code-block"\] \{\s*overflow: clip;/);
   assert.match(css, /\[data-streamdown="code-block-header"\] \{\s*position: sticky;/);
   assert.match(css, /\[data-code-block-actions="pinned"\] > div \{\s*position: sticky;/);
+});
+
+test("code blocks start open, and only one taller than the folded box can be collapsed", () => {
+  const source = readSrc("components/assistant-ui/markdown-text.tsx");
+  assert.match(source, /useState\(\(\) => remembered\?\.expanded \?\? true\);/);
+  const box = (scrollHeight: number, cap: string) => {
+    Object.assign(globalThis, { getComputedStyle: () => ({ getPropertyValue: () => cap }) });
+    return exceedsFoldCap({ scrollHeight, clientHeight: scrollHeight } as HTMLElement);
+  };
+  assert.equal(box(2600, "512px"), true, "open, so its own height says nothing");
+  assert.equal(box(60, "512px"), false);
+  assert.equal(box(2600, ""), false, "no cap to compare with");
+});
+
+test("closing under a pinned bar leaves the bar in place, and an unpinned one does not scroll", () => {
+  const moves: number[] = [];
+  const at = (top: number) => ({ getBoundingClientRect: () => ({ top }) });
+  const viewport = { overflowY: "auto", scrollBy: ({ top }: { top: number }) => moves.push(top) };
+  Object.assign(globalThis, { getComputedStyle: (node: { overflowY: string }) => node });
+  const block = (top: number) => ({ ...at(top), parentElement: viewport }) as unknown as HTMLElement;
+  unpinBar(block(-890), at(86) as unknown as Element);
+  unpinBar(block(210), at(210) as unknown as Element);
+  assert.deepEqual(moves, [-976]);
 });

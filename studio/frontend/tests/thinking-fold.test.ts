@@ -259,8 +259,8 @@ test("opening reasoning or tools detaches only after the reply stops running", (
   const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
   assert.match(reasoning, /messageRunning = useAuiState\(\s*\(\{ message \}\) => message\.status\?\.type === "running"/);
   assert.match(reasoning, /detachIfComplete = useCallback\(\(\) => \{\s*if \(!messageRunning\) detachFromBottom\(\);/);
-  assert.match(reasoning, /if \(open\) detachIfComplete\(\);/);
-  assert.match(reasoning, /if \(!tailExpanded\) detachIfComplete\(\);/);
+  assert.match(reasoning, /if \(open\) \{\s*detachIfComplete\(\);/);
+  assert.match(reasoning, /const next = !tailExpanded;\s*detachIfComplete\(\);/);
   for (const file of ["tool-group.tsx", "tool-fallback.tsx"]) {
     const source = readSrc(`components/assistant-ui/${file}`);
     assert.match(

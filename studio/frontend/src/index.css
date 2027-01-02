@@ -4761,7 +4761,8 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [data-streamdown="code-block-body"] {
 		padding-bottom: calc(0.75rem * var(--ui-space-scale, 1)) !important;
-		max-height: var(--unsloth-code-block-max-height, min(36rem, 64vh));
+		--fold-cap: var(--unsloth-code-block-max-height, min(36rem, 64vh));
+		max-height: var(--fold-cap);
 		overflow-y: auto;
 		padding-left: var(--spacing) !important;
 		margin-inline-end: calc(-0.75rem * var(--ui-space-scale, 1));
@@ -4835,6 +4836,38 @@ html[data-chat-font] .aui-root {
 		.aui-thread-root [data-code-block-actions="pinned"] > div {
 			position: sticky;
 			top: calc(0.25rem * var(--ui-space-scale, 1));
+		}
+	}
+
+	/* The open thinking trace's bar pins like a code block's; code bars inside it pin below it. */
+	@media screen {
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] {
+			--trace-bar: calc(1.5rem * var(--ui-space-scale, 1));
+			overflow-y: clip;
+		}
+
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"] {
+			position: sticky;
+			top: calc(0.25rem * var(--ui-space-scale, 1));
+			z-index: 2;
+			min-height: var(--trace-bar);
+			padding-bottom: calc(0.25rem * var(--ui-space-scale, 1));
+			margin-bottom: calc(-0.25rem * var(--ui-space-scale, 1));
+			margin-inline: calc(-1.25rem * var(--ui-space-scale, 1)) calc(-0.5rem * var(--ui-space-scale, 1));
+			padding-inline: calc(1.25rem * var(--ui-space-scale, 1)) calc(0.5rem * var(--ui-space-scale, 1));
+			background: var(--background);
+		}
+
+		.aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"]::before {
+			content: "";
+			position: absolute;
+			inset: auto 0 100%;
+			height: calc(5rem * var(--ui-space-scale, 1));
+			background: inherit;
+		}
+
+		.aui-thread-root [data-slot="reasoning-tail"]:not([data-capped]) :is([data-streamdown="code-block-header"], [data-code-block-actions="pinned"] > div) {
+			top: calc(0.25rem * var(--ui-space-scale, 1) + var(--trace-bar));
 		}
 	}
 
@@ -6565,6 +6598,12 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	padding-right: var(--overlay-scrollbar-gutter, 0px);
 }
 
+/* Registered so script reads it in px. */
+@property --fold-cap {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 @property --thread-scrollbar-gutter {
 	syntax: "<length>";
 	inherits: false;
@@ -8093,6 +8132,16 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
 }
 html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-streamdown="code-block-header"] {
   background: var(--glass-composer-fill);
+}
+/* Over a wallpaper the trace's bar is a band only while text passes behind it. */
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"] {
+  background: transparent;
+}
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-slot="reasoning-root"][data-state="open"] > [data-slot="reasoning-header"][data-pinned] {
+  background: var(--glass-composer-fill, var(--background));
+}
+:is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-root [data-slot="reasoning-root"] > [data-slot="reasoning-header"]:not([data-pinned])::before {
+  content: none;
 }
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-glass-frame]::after,

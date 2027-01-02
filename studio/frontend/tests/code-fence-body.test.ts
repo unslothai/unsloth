@@ -401,7 +401,7 @@ test("chat code blocks cap their height and scroll inside, except on paper", () 
   const css = readSrc("index.css");
   const at = css.indexOf('.aui-thread-root [data-streamdown="code-block-body"] {');
   const rule = css.slice(at, css.indexOf("}", at));
-  assert.match(rule, /max-height: var\(--unsloth-code-block-max-height, min\(36rem, 64vh\)\);/);
+  assert.match(rule, /--fold-cap: var\(--unsloth-code-block-max-height, min\(36rem, 64vh\)\);\s*max-height: var\(--fold-cap\);/);
   assert.match(rule, /overflow-y: auto;/);
   assert.match(css, /@media print \{\s+\.aui-thread-root \[data-streamdown="code-block-body"\] \{\s+max-height: none;/);
 });
