@@ -7500,7 +7500,6 @@ const ComposerToolsMenu: FC<{
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const threadStorage = useContext(ThreadPromptStorageContext);
-  // ProjectComposer has no Thread and keeps its own dialog.
   const [localPromptOpen, setLocalPromptOpen] = useState(false);
   const setPromptStorageOpen = threadStorage?.setOpen ?? setLocalPromptOpen;
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);

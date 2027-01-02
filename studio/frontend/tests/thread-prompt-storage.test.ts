@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-test("one saved prompt dialog spans both composers under the runtime thread key", () => {
+test("one saved prompt dialog spans both composers in Thread and ProjectLanding", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   const start = thread.indexOf("<GeneratedImageOverlayProvider key={runtimeThreadId}");
   const end = thread.indexOf("</GeneratedImageOverlayProvider>", start);
@@ -22,26 +22,52 @@ test("one saved prompt dialog spans both composers under the runtime thread key"
     assert.ok(host >= 0 && host < scope.indexOf(child) && scope.indexOf(child) < close, child);
   }
   assert.match(thread, /useContext\(ThreadPromptStorageContext\)/);
+
+  const page = readSrc("features/chat/chat-page.tsx");
+  const landingStart = page.indexOf("function ProjectLanding({");
+  const landingEnd = page.indexOf("\n}\n", landingStart);
+  const landing = page.slice(landingStart, landingEnd);
+  const runtimeHost = landing.indexOf("<RuntimeThreadPromptStorage>");
+  const runtimeClose = landing.indexOf("</RuntimeThreadPromptStorage>");
+  for (const child of ["<SingleContent threadId={pendingNewThreadId}", "<ProjectComposer"]) {
+    assert.ok(
+      runtimeHost >= 0 && runtimeHost < landing.indexOf(child) && landing.indexOf(child) < runtimeClose,
+      child,
+    );
+  }
 });
 
-test("docking retains the dialog instance and forwards Use and Run to the live composer", () => {
+test("dialog mounts lazily, skips parent redraws, and survives composer and project swaps", () => {
   type Dialog = {
     open: boolean;
     onUse: (text: string) => void;
     onRunList: (items: string[]) => void;
   };
-  let dialog!: Dialog;
-  let instance!: object;
+  let dialog: Dialog | undefined;
+  let instance: object | undefined;
+  let dialogRenders = 0;
+  let activeRuntimeThreadId = "a";
+
   function PromptStorageDialog(props: Dialog) {
     dialog = props;
     instance = React.useRef(null);
+    dialogRenders += 1;
     return null;
   }
-  const { ThreadPromptStorage, ThreadPromptStorageContext } = loadWithStubs<
+
+  const {
+    RuntimeThreadPromptStorage,
+    ThreadPromptStorage,
+    ThreadPromptStorageContext,
+  } = loadWithStubs<
     typeof import("../src/components/assistant-ui/thread-prompt-storage.tsx")
   >(new URL("../src/components/assistant-ui/thread-prompt-storage.tsx", import.meta.url), {
     react: React,
     "react/jsx-runtime": jsxRuntime,
+    "@assistant-ui/react": {
+      useAuiState: (selector: (s: { threadListItem: { id: string } }) => string) =>
+        selector({ threadListItem: { id: activeRuntimeThreadId } }),
+    },
     "@/features/chat/prompt-storage/prompt-storage-dialog": { PromptStorageDialog },
   });
 
@@ -58,29 +84,96 @@ test("docking retains the dialog instance and forwards Use and Run to the live c
   }
 
   const root = createRoot(createContainer() as unknown as Element);
-  const render = (key: string, name: string) => React.act(() => {
+  const render = (key: string, name: string, tick = 0) => React.act(() => {
     root.render(React.createElement(ThreadPromptStorage, {
       key,
-      children: React.createElement(Composer, { key: name, name }),
+      children: React.createElement(Composer, { key: name, name, "data-tick": tick } as { name: string }),
     }));
   });
+
   render("a", "welcome");
-  const original = instance;
-  React.act(() => setOpen(true));
-  dialog.onUse(" draft");
+  assert.equal(dialogRenders, 0);
   React.act(() => setOpen(false));
-  render("a", "dock");
+  assert.equal(dialogRenders, 0);
+
+  React.act(() => setOpen(true));
+  assert.equal(dialogRenders, 1);
+  const original = instance;
+  dialog!.onUse(" draft");
+
+  React.act(() => setOpen(false));
+  assert.equal(dialogRenders, 2);
+
+  render("a", "dock", 1);
+  render("a", "dock", 2);
+  assert.equal(dialogRenders, 2);
+
   React.act(() => setOpen(true));
   assert.equal(instance, original);
-  assert.equal(dialog.open, true);
-  dialog.onUse(" edited");
-  dialog.onRunList([" one", "two"]);
+  assert.equal(dialog!.open, true);
+  dialog!.onUse(" edited");
+  dialog!.onRunList([" one", "two"]);
   assert.deepEqual(events, ["welcome draft", "dock edited", "dock one,two"]);
 
   const reopenAfterAbort = setOpen;
   render("b", "welcome");
   React.act(() => reopenAfterAbort(true));
+  assert.equal(dialogRenders, 3);
+
+  React.act(() => setOpen(true));
   assert.notEqual(instance, original);
-  assert.equal(dialog.open, false);
+  assert.equal(dialog!.open, true);
+
+  // ProjectLanding wraps ProjectComposer -> SingleContent/Thread, which nests ThreadPromptStorage.
+  activeRuntimeThreadId = "proj-1";
+  const renderProject = (sent: boolean) => React.act(() => {
+    root.render(
+      React.createElement(
+        RuntimeThreadPromptStorage,
+        null,
+        sent
+          ? React.createElement(ThreadPromptStorage, null, React.createElement(Composer, { key: "dock", name: "proj-dock" }))
+          : React.createElement(Composer, { key: "project", name: "proj" }),
+      ),
+    );
+  });
+
+  renderProject(false);
+  const rendersBeforeProjectOpen = dialogRenders;
+  React.act(() => setOpen(true));
+  const projectInstance = instance;
+  assert.equal(dialogRenders, rendersBeforeProjectOpen + 1);
+  React.act(() => setOpen(false));
+
+  renderProject(true);
+  assert.equal(dialogRenders, rendersBeforeProjectOpen + 2);
+  React.act(() => setOpen(true));
+  assert.equal(instance, projectInstance);
+  dialog!.onUse(" saved");
+  assert.equal(events.at(-1), "proj-dock saved");
+
+  activeRuntimeThreadId = "proj-2";
+  renderProject(false);
+  React.act(() => setOpen(true));
+  assert.notEqual(instance, projectInstance);
+
+  // hideComposer skips hosting a dialog.
+  const rendersBeforeHidden = dialogRenders;
+  let hiddenContext: unknown = "unset";
+  function Reader() {
+    hiddenContext = React.useContext(ThreadPromptStorageContext);
+    return null;
+  }
+  React.act(() => {
+    root.render(
+      React.createElement(ThreadPromptStorage, {
+        hideComposer: true,
+        children: React.createElement(Reader),
+      }),
+    );
+  });
+  assert.equal(hiddenContext, null);
+  assert.equal(dialogRenders, rendersBeforeHidden);
+
   React.act(() => root.unmount());
 });
