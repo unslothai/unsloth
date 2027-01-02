@@ -1309,6 +1309,25 @@ function mergeSameRoleTurns(turns: FineTuneMessage[]): FineTuneMessage[] {
   return merged;
 }
 
+/** Distinguish omitted output from an empty assistant placeholder. */
+function hasNonTextOutput(
+  msg: { content: unknown; attachments?: unknown },
+  text: string,
+): boolean {
+  return (
+    text.length > 0 ||
+    (Array.isArray(msg.content) &&
+      msg.content.some(
+        (block) =>
+          block &&
+          typeof block === "object" &&
+          typeof block.type === "string" &&
+          block.type !== "text",
+      )) ||
+    (Array.isArray(msg.attachments) && msg.attachments.length > 0)
+  );
+}
+
 /** Merges same-role turns and drops leading assistant and trailing non-assistant turns. */
 function messagesToFineTuneTurns(
   messages: Array<{ role: unknown; content: unknown; attachments?: unknown }>,
@@ -1317,24 +1336,48 @@ function messagesToFineTuneTurns(
   let dropExchange = false;
   let mediaOnlyExchanges = 0;
   let previousRole: string | undefined;
+  let sawNonTextAssistant = false;
+  const discardPendingUsers = () => {
+    let discarded = false;
+    for (let i = raw.length - 1; i >= 0 && raw[i].role !== "assistant"; i--) {
+      if (raw[i].role === "user") {
+        raw.splice(i, 1);
+        discarded = true;
+      }
+    }
+    return discarded;
+  };
+  const finishAssistantExchange = () => {
+    if (!dropExchange && sawNonTextAssistant && discardPendingUsers()) {
+      mediaOnlyExchanges += 1;
+    }
+    sawNonTextAssistant = false;
+  };
   for (const msg of messages) {
     const role = msg.role as FineTuneMessage["role"];
     if (!FINE_TUNE_ROLES.has(role)) continue;
     const text = messageToPlainText(msg);
     const content = role === "assistant" ? withoutSourceMarks(text).trim() : text;
-    // Any assistant turn, even one without text, answers the prompts before it.
-    if (role === "user" && previousRole === "assistant") dropExchange = false;
+    // A run of assistant messages may have tool or image output before its text reply.
+    if (role === "user" && previousRole === "assistant") {
+      finishAssistantExchange();
+      dropExchange = false;
+    }
+    if (role === "assistant" && !content && hasNonTextOutput(msg, text)) {
+      sawNonTextAssistant = true;
+    }
     if (role !== "system") previousRole = role;
     // A reply to a media-only prompt would become the target of the previous text prompt.
     if (role === "user" && !content && !dropExchange) {
-      for (let i = raw.length - 1; i >= 0 && raw[i].role !== "assistant"; i--) {
-        if (raw[i].role === "user") raw.splice(i, 1);
-      }
+      discardPendingUsers();
       dropExchange = true;
       mediaOnlyExchanges += 1;
     }
     if ((dropExchange && role !== "system") || !content) continue;
     raw.push({ role, content });
+  }
+  if (previousRole === "assistant") {
+    finishAssistantExchange();
   }
   const firstUser = raw.findIndex((t) => t.role === "user");
   if (firstUser === -1) return { turns: null, mediaOnlyExchanges };
