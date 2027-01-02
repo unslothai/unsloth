@@ -7493,10 +7493,9 @@ FLASHNEXT_24_ONE_PASS = {
     "LLAMA_MTP_HROWS_LEND": "1",
 }
 SHARED_GROUP = "LLAMA_SERVER_PROMPT_GROUP_SHARED"
-FLASHNEXT_SHARED_ONE_PASS = {
+FLASHNEXT_NEWER_ONE_PASS = {
     **FLASHNEXT_24_ONE_PASS,
     "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "704",
-    SHARED_GROUP: "4096",
 }
 FLASHNEXT_LEND_LIBS = {
     **GRAPH_LIBS,
@@ -7589,7 +7588,7 @@ def test_flashnext_lends_chat_memory_on_16_gb(tmp_path, linux, monkeypatch, card
         marks = [m for m in FLASHNEXT_LEND_LIBS["libllama.so.1.1.1"] if m != SHARED_GROUP]
         monkeypatch.setitem(FLASHNEXT_LEND_LIBS, "libllama.so.1.1.1", marks)
     else:
-        want |= {**FLASHNEXT_24_ONE_PASS, SHARED_GROUP: "4096"}
+        want |= FLASHNEXT_24_ONE_PASS
     target = "672" if card["sm"] == 120 else "800"
     assert _flashnext_lends(tmp_path, monkeypatch, **card) == (want, target)
 
@@ -7617,13 +7616,16 @@ def test_a_pool_set_by_hand_keeps_the_flashnext_fit_target(tmp_path, linux, monk
     assert _flashnext_lends(tmp_path, monkeypatch, env = env, **card) == (env, card["target"])
 
 
-@pytest.mark.parametrize("name", [*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_SHARED_ONE_PASS])
+@pytest.mark.parametrize(
+    "name", [*FLASHNEXT_24, *FLASHNEXT_24_LENDS, *FLASHNEXT_NEWER_ONE_PASS, SHARED_GROUP]
+)
 @pytest.mark.parametrize("value", ["same", "0"])
 @pytest.mark.parametrize("card", [{"sm": 86}, {**RTX5080, "sm": 89}])
 def test_a_flashnext_value_set_by_hand_keeps_the_launch(
     tmp_path, linux, monkeypatch, name, value, card
 ):
-    auto = {**FLASHNEXT_3090, **FLASHNEXT_24_LENDS, **FLASHNEXT_SHARED_ONE_PASS}
+    auto = {**FLASHNEXT_3090, **FLASHNEXT_24_LENDS, **FLASHNEXT_NEWER_ONE_PASS}
+    auto[SHARED_GROUP] = "4096"
     typed = {name: auto[name] if value == "same" else value}
     monkeypatch.setenv(name, typed[name])
     env, target = _flashnext_lends(tmp_path, monkeypatch, env = typed, **card)
@@ -7677,9 +7679,9 @@ def _flashnext_lends(
 @pytest.mark.parametrize(
     "card,room,one_pass,target",
     [
-        ({"free": 24131}, FLASHNEXT_24, FLASHNEXT_SHARED_ONE_PASS, "864"),
-        ({"free": 22000, "ctx": "108544"}, FLASHNEXT_24, FLASHNEXT_SHARED_ONE_PASS, "864"),
-        ({"sm": 86}, FLASHNEXT_3090, FLASHNEXT_SHARED_ONE_PASS, "928"),
+        ({"free": 24131}, FLASHNEXT_24, FLASHNEXT_NEWER_ONE_PASS, "864"),
+        ({"free": 22000, "ctx": "108544"}, FLASHNEXT_24, FLASHNEXT_NEWER_ONE_PASS, "864"),
+        ({"sm": 86}, FLASHNEXT_3090, FLASHNEXT_NEWER_ONE_PASS, "928"),
         (RTX5090, FLASHNEXT_24, FLASHNEXT_24_ONE_PASS, "1074"),
         (
             {**RTX5090, "free": 30200, "ctx": "192000"},

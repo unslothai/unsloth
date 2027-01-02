@@ -24413,7 +24413,7 @@ class _FlashnextCard(NamedTuple):
     fit_target: int
     drafter: Optional[str] = "draft-mtp"
     grow_floor: str = "304"
-    # MiB kept free while a long prompt borrows expert memory, and whether _FLASHNEXT_SHARED_SETS go with it
+    # MiB kept free while a long prompt borrows expert memory, and whether only a build with _PROMPT_GROUP_SHARED_ENV gets it
     one_pass: tuple = (("576", False),)
     # one of its variables set by hand leaves the whole launch alone
     by_hand_stays: bool = False
@@ -24973,8 +24973,8 @@ _FLASHNEXT_ONE_PASS_SETS = (
     ("LLAMA_BATCH_CUTS_BALANCE", "0"),
     ("LLAMA_MTP_HROWS_LEND", "1"),
 )
-# A chat that writes meanwhile would stop for 3.7 (RTX 4090) to 7 seconds (RTX 3090, 16 GB), so it gets 4096 as before.
-_FLASHNEXT_SHARED_SETS = ((_PROMPT_GROUP_SHARED_ENV, "4096"),)
+# LLAMA_SERVER_PROMPT_GROUP_SHARED=4096 is left out: on an RTX 5090 a chat wrote at 0.76x while another one's
+# 100,000-token prompt was read. Without it that chat stops for 3.7 (RTX 4090) to 7 seconds (RTX 3090, 16 GB) at a time.
 _FLASHNEXT_ENV = frozenset(
     {
         _LM_POOL_ENV,
@@ -24984,7 +24984,8 @@ _FLASHNEXT_ENV = frozenset(
         _PROMPT_LEND_FLOOR_ENV,
         *(name for row in _PROMPT_FREE_FLOORS if row.by_hand_stays for name, _ in row.sets),
         *(name for name, _ in _FLASHNEXT_LEND_SETS),
-        *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS + _FLASHNEXT_SHARED_SETS),
+        *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS),
+        _PROMPT_GROUP_SHARED_ENV,
     }
 )
 
@@ -25022,7 +25023,8 @@ def _flashnext_one_pass(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
             for name in (
                 "LLAMA_ARG_BATCH",
                 _PROMPT_LEND_FLOOR_ENV,
-                *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS + _FLASHNEXT_SHARED_SETS),
+                *(name for name, _ in _FLASHNEXT_ONE_PASS_SETS),
+                _PROMPT_GROUP_SHARED_ENV,
             )
         )
     )
@@ -26213,18 +26215,17 @@ _PIN_OPT_INS = (
             when = _flashnext_one_pass,
             value = "6144",
             free_mib = card.free_mib,
-            sets = (*_FLASHNEXT_ONE_PASS_SETS, (_PROMPT_LEND_FLOOR_ENV, lend_floor), *shared),
+            sets = (*_FLASHNEXT_ONE_PASS_SETS, (_PROMPT_LEND_FLOOR_ENV, lend_floor)),
             cuda_sms = frozenset({card.cuda_sm}),
             min_link_gbps = _PCIE_4_X16_GBPS,
             markers = (
                 _PROMPT_LEND_REPAIRED_MARKER,
                 b"LLAMA_MTP_HROWS_LEND",
-                *(name.encode() for name, _ in shared),
+                *((_PROMPT_GROUP_SHARED_ENV.encode(),) if newer else ()),
             ),
         )
         for card in _FLASHNEXT_LENDERS
-        for lend_floor, slow in card.one_pass
-        for shared in [_FLASHNEXT_SHARED_SETS if slow else ()]
+        for lend_floor, newer in card.one_pass
     ),
     # Lending alone reads 150K prompts 1% slower, so the build must also have LLAMA_MOE_PROMPT_CHAIN.
     _PinOptIn(
