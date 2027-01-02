@@ -118,6 +118,8 @@ class JobRunner:
                     continue
                 if not await self.takes_model(job):
                     continue
+                if claw.ending:
+                    break
                 task = asyncio.create_task(self.run_job(job, run), name = f"claw-job-{job['slug']}")
                 self.tasks[job["id"]] = task
                 self.slugs[job["id"]] = job["slug"]

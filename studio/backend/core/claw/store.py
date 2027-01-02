@@ -302,6 +302,14 @@ def mark_inbound(ids: list[str], status: str) -> None:
         )
 
 
+def set_inbound_text(inbound_id: str, text: str, files: list[dict]) -> None:
+    with connect() as conn:
+        conn.execute(
+            "UPDATE claw_inbound SET text = ?, files_json = ? WHERE id = ?",
+            (text, json.dumps(files), inbound_id),
+        )
+
+
 def claim_inbound(ids: list[str]) -> list[str]:
     with connect() as conn:
         return [

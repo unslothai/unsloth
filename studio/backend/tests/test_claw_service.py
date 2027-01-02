@@ -800,6 +800,29 @@ async def test_what_keeps_killing_studio_is_given_up(claw):
     await _settled("done")
 
 
+async def test_the_owners_stop_begins_nothing_that_waited(claw, monkeypatch):
+    service, script, fake = claw
+    service.config["jobs"]["max_parallel"] = 1
+    script.delay = 30
+    _add_job("going")
+    _add_job("waits")
+    _run_job(service, "going")
+    assert await _until(lambda: len(script.calls) == 1)
+    fake.inject_text("first")
+    assert await _until(lambda: len(script.calls) == 2)
+    _run_job(service, "waits")
+    fake.inject_text("second")
+    assert await _until(lambda: _inbound_statuses() == ["running", "queued"])
+    await service.stop(disable = True)
+    assert len(script.calls) == 2 and _inbound_statuses() == ["done", "queued"]
+    (left,) = store.recent_runs(store.get_job("waits")["id"])
+    assert left["status"] == "queued"
+    # They are there for the next start.
+    script.delay = 0
+    await _start(service)
+    assert await _until(lambda: len(script.calls) >= 4 and _inbound_statuses() == ["done", "done"])
+
+
 @pytest.mark.parametrize("phase", ["model", "chat_turn", "generating", "nudge", "retry", "slot"])
 async def test_stop_ends_a_run_in_every_phase_for_good(claw, monkeypatch, phase):
     service, script, fake = claw

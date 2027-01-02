@@ -298,6 +298,37 @@ async def test_a_voice_message_is_written_out_and_answered(claw, monkeypatch, tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_telegram_goes_on_while_a_voice_message_is_written_out(
+    claw, monkeypatch, tmp_path, stopped
+):
+    service, script, fake = claw
+    recording = tmp_path / "voice.oga"
+    recording.write_bytes(b"OggS voice")
+    hearing, heard = asyncio.Event(), asyncio.Event()
+
+    async def transcribe(claw, data):
+        hearing.set()
+        await heard.wait()
+        return "First the plants."
+
+    monkeypatch.setattr(voice, "transcribe", transcribe)
+    fake.inject_voice(str(recording))
+    await asyncio.wait_for(hearing.wait(), 10)
+    fake.inject_text("Then the dishes.")
+    fake.inject_text("/stop" if stopped else "/jobs")
+    said = "Stopped." if stopped else "No jobs"
+    assert await _until(lambda: any(said in str(m) for m in fake.sent_after(0)))
+    assert stopped or script.calls == []
+    heard.set()
+    assert await _until(lambda: script.calls and not service.lane.turn_active)
+    asked = "\n".join(m["content"] for m in script.calls[0]["messages"] if m["role"] == "user")
+    assert "Then the dishes." in asked and ("First the plants." in asked) is not stopped
+    if not stopped:
+        assert asked.index("First the plants.") < asked.index("Then the dishes.")
+
+
+@pytest.mark.asyncio
 async def test_a_new_conversation_can_reuse_an_empty_one(service):
     first = service.conversation.ensure_thread()
     assert await service.new_conversation("studio", True) == first

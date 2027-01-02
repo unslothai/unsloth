@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import carry, engine, fit, memory_view, prompt, store, workspace
+from core.claw import carry, engine, fit, memory_view, prompt, store, voice, workspace
 from core.claw.channels.base import Outgoing
 from core.claw.conversation import USAGE_PREFIX, add_note
 from core.claw import history as history_search
@@ -48,6 +48,7 @@ class ChatLane:
         self.thread_id: Optional[str] = None
         self.mirror: Optional[RunMirror] = None
         self.stop_requested = False
+        self.hearing: Optional[asyncio.Task] = None
         self.acked: set[str] = set()
         self.live_count = 0
         self.live_sent = False
@@ -67,6 +68,9 @@ class ChatLane:
         return time.monotonic() - self.turn_started if self.turn_active else 0.0
 
     def request_stop(self) -> bool:
+        if self.hearing is not None:
+            self.hearing.cancel()
+            return True
         if not self.turn_active:
             return False
         self.stop_requested = True
@@ -83,10 +87,41 @@ class ChatLane:
             self.wake.clear()
             await claw.conversation.drain_deliveries()
             queued = await asyncio.to_thread(store.queued_inbound, claw.telegram_binding())
-            if queued:
-                await self.chat_turn(queued)
-            else:
+            if claw.ending or not queued:
                 await self.wake.wait()
+            elif spoken := next((item for item in queued if voice.waits(item)), None):
+                await self.hear(spoken)
+            else:
+                await self.chat_turn(queued)
+
+    async def hear(self, item: dict) -> None:
+        """Writes a voice message out before the turn that answers it."""
+        claw, problem = self.claw, None
+        origin = [channel for channel in claw.channels if channel.name == item["channel"]]
+        self.hearing = asyncio.create_task(voice.write_out(claw, item))
+        try:
+            for channel in origin:
+                await channel.typing(True)
+            await asyncio.wait({self.hearing})
+            if self.hearing.cancelled():
+                problem = "Stopped."
+            elif error := self.hearing.exception():
+                problem = "A voice message could not be read. Please send it again."
+                if isinstance(error, voice.VoiceUnavailable):
+                    problem = str(error)
+                else:
+                    logger.error("claw: voice message not written out: %r", error)
+        finally:
+            self.hearing.cancel()
+            self.hearing = None
+            for channel in origin:
+                await channel.typing(False)
+        if problem is not None:
+            await asyncio.to_thread(store.remove_queued, item["id"])
+            await claw.delivery.notify(
+                f"[Agent] {problem}", origins = (item["channel"],), durable = True
+            )
+        claw.emit_queue()
 
     async def chat_turn(self, queued: list[dict]) -> None:
         claw = self.claw

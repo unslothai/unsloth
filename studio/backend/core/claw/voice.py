@@ -38,6 +38,26 @@ def _choose(status: dict) -> Optional[tuple[str, str]]:
     return None
 
 
+def waits(inbound: dict) -> bool:
+    """A voice message that is not written out yet."""
+    return any("voice" in file for file in inbound["files"])
+
+
+async def write_out(claw: "ClawService", inbound: dict) -> None:
+    from core.claw import store, workspace
+    from core.claw.channels.telegram import DOWNLOAD_LIMIT
+    from core.claw.files import forwarded
+
+    *others, saved = inbound["files"]
+    data = await asyncio.to_thread(workspace.read_file, saved["path"], DOWNLOAD_LIMIT)
+    text = await transcribe(claw, data or b"")
+    if (sender := saved["voice"]["from"]) is not None:
+        text = forwarded(sender, text)
+    saved = {key: value for key, value in saved.items() if key != "voice"}
+    files = [*others, {**saved, "note": NOTE}]
+    await asyncio.to_thread(store.set_inbound_text, inbound["id"], text, files)
+
+
 async def transcribe(claw: "ClawService", data: bytes) -> str:
     from fastapi import HTTPException
 

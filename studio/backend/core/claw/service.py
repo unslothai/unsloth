@@ -130,6 +130,8 @@ class ClawService:
     def __init__(self, app: Any) -> None:
         self.app = app
         self.running = False
+        # The owner stops the agent: what goes on is ended, and nothing new begins.
+        self.ending = False
         self.starting = False
         self.controller: Optional[str] = None
         self.lease_id: Optional[str] = None
@@ -470,7 +472,11 @@ class ClawService:
             if not self.running:
                 return self.status()
             if disable:
-                await self._end_work()
+                self.ending = True
+                try:
+                    await self._end_work()
+                finally:
+                    self.ending = False
             if lease_id is not None and lease_id != self.lease_id:
                 raise ClawConflict("The agent was started by another session.")
             self.running = False

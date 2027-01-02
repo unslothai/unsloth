@@ -13,7 +13,6 @@ from loggers import get_logger
 from core.claw import config as claw_config
 from core.claw import store, workspace
 from core.claw.commands import is_command
-from core.claw.voice import VoiceUnavailable
 from core.claw.channels.base import (
     Channel,
     ChannelRefused,
@@ -327,19 +326,16 @@ class TelegramChannel(Channel):
             await self.claw.run_command(self.name, text.strip())
             return
         files = await self._download(message)
-        if files and (message.get("voice") or message.get("video_note")):
-            try:
-                text = await self._written_out(files[-1])
-            except VoiceUnavailable as exc:
-                await self.claw.delivery.notify(
-                    f"[Agent] {exc}", origins = (self.name,), durable = True
-                )
-                return
+        spoken = bool(files and (message.get("voice") or message.get("video_note")))
+        if spoken:
+            # Written out when its turn comes: until then, /stop and the approval buttons must go on working.
+            files[-1]["voice"] = {"from": sender_name}
+            text = ""
         if not text.strip() and not files:
             if message.get("sticker"):
                 await self.notice("[Agent] Stickers are not supported.")
             return
-        if sender_name is not None:
+        if sender_name is not None and not spoken:
             text = forwarded(sender_name, text)
         reply_to = None
         quoted = message.get("reply_to_message")
@@ -384,16 +380,6 @@ class TelegramChannel(Channel):
             await self.client.edit_message_text(
                 self.owner_chat, int(message["message_id"]), "Expired: this request is gone."
             )
-
-    async def _written_out(self, saved: dict) -> str:
-        from core.claw import voice
-        from core.claw.channels.telegram import DOWNLOAD_LIMIT
-
-        await self.client.send_chat_action(self.owner_chat, "typing")
-        data = await asyncio.to_thread(workspace.read_file, saved["path"], DOWNLOAD_LIMIT)
-        text = await voice.transcribe(self.claw, data or b"")
-        saved["note"] = voice.NOTE
-        return text
 
     async def _download(self, message: dict) -> list[dict]:
         from core.claw.files import describe_file
