@@ -9,6 +9,7 @@ import struct
 from dataclasses import dataclass
 from typing import Any, Optional
 
+# Tags of stable-diffusion.cpp releases that fail on reshaped tensors; empty this once a pinned one loads them.
 ENGINES_WITHOUT_TRUE_SHAPES: tuple[str, ...] = ("-u948c5de", "-u12fa72a")
 _ORIGINAL_SHAPE_PREFIX = "comfy.gguf.orig_shape."
 _GGUF_ARRAY, _GGUF_INT32 = 9, 5
