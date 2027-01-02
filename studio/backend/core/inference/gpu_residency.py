@@ -1934,7 +1934,9 @@ def _free_steps(
         return bool(freed)
 
     def overlapping() -> list[str]:
-        return [n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)]
+        return [
+            n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)
+        ]
 
     # Residents still loading can't be sized.
     for name in overlapping():
@@ -2385,7 +2387,9 @@ def coreside_locked(
     )
     _release_image_copy(owner, target)
     overlap = [
-        name for name, gpus in _overlap_view(owner).items() if name != owner and _overlaps(gpus, target)
+        name
+        for name, gpus in _overlap_view(owner).items()
+        if name != owner and _overlaps(gpus, target)
     ]
     for name in [n for n in overlap if n not in arb._KEPT_UNDER_ALWAYS]:
         if not allow_evict:
@@ -2446,7 +2450,9 @@ def coreside_locked(
         media_only = spare_chat or (owner == arb.CHAT and _on_metal()),
     )
     if not can_load_alongside(owner, need_mib)[0]:
-        rest = [n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)]
+        rest = [
+            n for n, gpus in _overlap_view(owner).items() if n != owner and _overlaps(gpus, target)
+        ]
         if spare_chat and arb.CHAT in rest:
             raise arb.GpuOwnerBusyError(arb.CHAT)
         for name in rest:

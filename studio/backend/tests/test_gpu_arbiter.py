@@ -382,7 +382,9 @@ def test_image_after_chat_policy_change(cores, pinned_chat, policy):
         assert arb.residents() == {arb.CHAT: None, arb.DIFFUSION: frozenset({3})}
 
 
-@pytest.mark.parametrize("case", ["rejected", "stale", "worker", "extra", "stuck", "unreadable", "both"])
+@pytest.mark.parametrize(
+    "case", ["rejected", "stale", "worker", "extra", "stuck", "unreadable", "both"]
+)
 def test_unknown_chat_stays_protected(cores, pinned_chat, monkeypatch, case):
     from core.inference import llama_cpp, model_slots
     import routes.inference as inf
@@ -404,8 +406,10 @@ def test_unknown_chat_stays_protected(cores, pinned_chat, monkeypatch, case):
     elif case == "stuck":
         monkeypatch.setattr(model_slots, "stuck", [object()])
     elif case == "unreadable":
+
         def broken():
             raise RuntimeError("unavailable")
+
         monkeypatch.setattr(llama_cpp, "chat_load_active", broken)
     elif case == "both":
         llama._child_gpu_physical_ids = (2, 3)
