@@ -6934,12 +6934,10 @@ def _unsloth_vllm_iter_runtime(
 def _unsloth_vllm_sync_peft_merged(trainer):
     """TRL's PEFT sync (merged weights under the base-layer names), without mutating the model."""
     model = trainer.model
-    # TRL 0.18 has no vllm_mode: its in-process engine is the colocated one. VLLMGeneration calls it `mode`.
-    mode = (
-        getattr(trainer, "vllm_mode", None)
-        or getattr(trainer, "mode", None)
-        or ("server" if getattr(trainer, "vllm_client", None) is not None else "colocate")
-    )
+    # VLLMGeneration calls it `mode`. TRL 0.18 has neither: its in-process engine is the colocated one.
+    mode = getattr(trainer, "vllm_mode", None) or getattr(trainer, "mode", None)
+    if mode not in ("server", "colocate"):
+        mode = "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     is_main = getattr(trainer.accelerator, "is_main_process", True)
     # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:

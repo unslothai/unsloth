@@ -303,3 +303,35 @@ def test_real_trl_server_sync_before_iter_named_params(main_process):
     assert sorted(sent) == sorted(want) and bool(resets) == main_process
     for name, tensor in want.items():
         assert torch.equal(sent[name], tensor), name
+
+
+@pytest.mark.parametrize("case", ["lora", "zero3", "fsdp", "4bit", "quantization_config"])
+def test_only_an_unsharded_16bit_base_is_merged_by_unsloth(monkeypatch, case):
+    from unsloth.models import rl_replacements
+
+    sent = []
+    monkeypatch.setattr(rl_replacements, "_unsloth_vllm_sync_peft_merged", sent.append)
+    model = _tiny_lora()
+    generation = _TrlGeneration(model, sharded = case == "zero3")
+    if case == "fsdp":
+        generation.accelerator.state.fsdp_plugin = types.SimpleNamespace(fsdp_version = 2)
+    elif case == "4bit":
+        model.is_loaded_in_4bit = True
+    elif case == "quantization_config":
+        model.config.quantization_config = {"quant_method": "gptq"}
+    merged = rl_replacements._unsloth_vllm_generation_sync_merged(generation)
+    assert merged == bool(sent) == (case == "lora")
+
+
+def test_unrelated_mode_attribute_does_not_stop_the_sync():
+    """TRL 0.18 trainers have no vllm_mode; a subclass may use `mode` for something else."""
+    from unsloth.models.rl_replacements import _unsloth_vllm_sync_peft_merged
+
+    model = _tiny_lora()
+    trainer = _TrlGeneration(model)
+    trainer.mode = "train"
+    _unsloth_vllm_sync_peft_merged(trainer)
+    want = _reference(model)
+    assert sorted(trainer.engine.state) == sorted(want)
+    for name, tensor in want.items():
+        assert torch.equal(trainer.engine.state[name], tensor), name
