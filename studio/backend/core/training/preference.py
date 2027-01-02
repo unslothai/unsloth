@@ -556,7 +556,6 @@ def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]
 
 
 def _is_reading_text(dataset, column: str) -> bool:
-    """False when every cell is an id, a link or a one-word label, such as a topic."""
     for batch in dataset.select_columns([column]).iter(100):
         for cell in batch[column]:
             if cell is not None and not isinstance(cell, str):
@@ -568,7 +567,6 @@ def _is_reading_text(dataset, column: str) -> bool:
 
 
 def _reading_column(dataset, used: Iterable[Optional[str]]) -> Optional[str]:
-    """The text a `question` is about, by the names and the order build_prompt_dataset uses for GRPO."""
     by_name = {c.lower(): c for c in dataset.column_names}
     context = by_name.get("context")
     if context is not None and context in used:
@@ -604,7 +602,6 @@ def _prompt_cell(example: dict, cols: dict) -> Any:
 def _prompt_turns(
     example: dict, cols: dict, responses: tuple, system_prompt: Optional[str]
 ) -> tuple[list[dict], list[list[dict]]]:
-    """The prompt, and every form of it a response may repeat."""
     raw = _prompt_cell(example, cols)
     prompts = _prompt_prefixes(example, cols, raw)
     system_prompt = system_prompt or _responses_system(responses, prompts)
@@ -705,7 +702,6 @@ def build_preference_dataset(
         if context is not None and context not in cols.values() and text_pair:
             cols["context"] = context
     elif not settings.get("prompt_column") and _asks_question(cols) and len(dataset):
-        # A question means nothing without the text it is about; GRPO shows both too.
         text = _reading_column(dataset, cols.values())
         question = dataset.select_columns([cols["prompt"]])[0][cols["prompt"]]
         if text is not None and isinstance(question, (str, type(None))):
@@ -786,11 +782,11 @@ def fit_rows_with_tools(
 
 
 def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
-    """What TRL did to the prompts that are too long; it says nothing itself. `dataset` is the trainer's own."""
-    if not hasattr(dataset, "__len__"):  # streamed
+    """Warns about long prompts TRL dropped or cut; `dataset` must be the trainer's own."""
+    if not hasattr(dataset, "__len__"):
         return None
     dropped = given - len(dataset)
-    if dropped > 0:  # TRL 1.x
+    if dropped > 0:
         return (
             f"Left out {dropped:,} of {given:,} rows: the prompt alone fills the context length "
             f"({config['max_length']:,} tokens). Raise the context length to train on them."

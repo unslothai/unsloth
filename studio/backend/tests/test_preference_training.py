@@ -297,7 +297,6 @@ def _user_prompts(
     method,
     settings = None,
 ):
-    """The user text of every pair, for all three ways a file reaches a trainer, and the columns used."""
     build = _pref().build_preference_dataset
     if method == "kto labels":
         rows = [{**{k: v for k, v in r.items() if k != "rejected"}, "label": True} for r in rows]
@@ -323,8 +322,7 @@ def test_a_question_keeps_the_text_it_is_about(method, name):
     ]
     prompts, cols = _user_prompts(rows, method)
     assert prompts == ["A beat B.\n\nWho won?", "A beat B.\nWho won?", "Who won?", "Who won?"]
-    assert cols["context"] == name  # named in the run's "Dataset ready" message
-    # A prompt column the user names is used as it is.
+    assert cols["context"] == name
     prompts, cols = _user_prompts(rows[:1], method, {"prompt_column": "question"})
     assert prompts == ["Who won?"] and "context" not in cols
 
@@ -2407,7 +2405,7 @@ def test_a_run_names_the_prompts_trl_cut():
     rows = _dataset([{"prompt_input_ids": [1] * length} for length in (7, 8, 9, 12)])
     config = {"max_length": 16, "max_prompt_length": 8}
     assert warn(4, rows, config).startswith("The start of 2 of 4 prompts is cut off")
-    assert warn(1, rows.select([0]), config) is None  # the rows in use, not the whole table
+    assert warn(1, rows.select([0]), config) is None
     assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), {"max_length": 16}) is None
     assert warn(4, rows.rename_column("prompt_input_ids", "prompt_ids"), config) is None
     assert warn(4, rows.to_iterable_dataset(), config) is None
