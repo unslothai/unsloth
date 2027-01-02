@@ -294,6 +294,29 @@ def test_the_first_packed_batch_is_compared_before_anything_compiles(packing_mod
     assert diff(_Counts(leak = 1.0), rows, [2, 1, 30], score) is None
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_first_check_leaves_no_weights_without_a_gradient(fails, packing_module, monkeypatch):
+    _block_compile(monkeypatch, [])
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    layer, x = torch.nn.Linear(4, 4), torch.ones(2, 4)
+
+    def model(**inputs):
+        layer(x)
+        if fails:
+            raise RuntimeError("no packed forward")
+        return _Counts()(**inputs)
+
+    rows = [torch.arange(1, 6), torch.arange(2, 40)]
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        with torch.no_grad():
+            diff = _packing().first_packed_batch_diff(
+                model, rows, [2, 30], lambda states, ids: states[0, :, 0]
+            )
+        layer(x).sum().backward()
+    assert diff == (None if fails else 0.0)
+    assert layer.weight.grad is not None and bool(layer.weight.grad.any())
+
+
 @pytest.mark.parametrize("fault", [None, "training", "evaluation"])
 def test_gpt_oss_must_keep_the_window_in_training_and_evaluation(
     fault, packing_module, monkeypatch

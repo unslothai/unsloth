@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 from collections.abc import Mapping
+from functools import partial
 
 
 def is_own_collator(collator, base):
@@ -180,3 +181,63 @@ def loss_is_masked_later(
         )
 
     return any(masked(names) for names in (train, *evals))
+
+
+def _is_stock(collator):
+    from transformers import DataCollatorForLanguageModeling, DataCollatorForSeq2Seq
+    if isinstance(collator, DataCollatorForSeq2Seq):
+        return not is_own_collator(collator, DataCollatorForSeq2Seq)
+    return (
+        isinstance(collator, DataCollatorForLanguageModeling)
+        and not is_own_collator(collator, DataCollatorForLanguageModeling)
+        and not collator.mlm
+    )
+
+
+def plain_rows_collator(collator, args, tokenizer):
+    """For datasets without labels or masks: what a run with only such datasets would use."""
+    from transformers import DataCollatorForLanguageModeling
+
+    if not _is_stock(collator):
+        return None
+    if not hasattr(tokenizer, "pad") and hasattr(tokenizer, "tokenizer"):
+        tokenizer = tokenizer.tokenizer
+    elif isinstance(collator, DataCollatorForLanguageModeling):
+        return collator
+    return DataCollatorForLanguageModeling(
+        tokenizer, mlm = False, pad_to_multiple_of = getattr(args, "pad_to_multiple_of", None)
+    )
+
+
+def _plain_rows_apart(collator, torch_call, plain, rows):
+    read = {"labels"}
+    if hasattr(collator, "completion_only_loss"):  # newer TRL collators read no masks
+        read.update(_mask_names(collator.completion_only_loss))
+    if not read.isdisjoint(rows[0]):
+        return torch_call(rows)
+    if collator.padding_free or "seq_lengths" in rows[0]:
+        batch = torch_call(rows)
+        padding = batch["input_ids"] == plain.tokenizer.pad_token_id
+        batch["labels"] = batch["labels"].masked_fill(padding, -100)
+        return batch
+    unread = _mask_names(True)
+    return plain([{k: v for k, v in row.items() if k not in unread} for row in rows])
+
+
+def keep_plain_rows_collator(trainer, plain):
+    """One dataset with labels or masks decides the trainer's collator. For rows without them, TRL's trains
+    padding that is already in `input_ids`, and Seq2Seq makes no labels."""
+    from transformers import DataCollatorForSeq2Seq
+
+    from ._utils import _unsloth_dataset_column_names
+
+    used = trainer.data_collator
+    if hasattr(used, "pad_token_id") and hasattr(used, "torch_call"):
+        used.torch_call = partial(_plain_rows_apart, used, used.torch_call, plain)
+    elif isinstance(used, DataCollatorForSeq2Seq):
+        evals = trainer.eval_dataset
+        evals = evals.values() if isinstance(evals, dict) else [evals]
+        columns = [set(_unsloth_dataset_column_names(rows)) for rows in evals if rows is not None]
+        if any("input_ids" in x and not x & {"labels", "image", "images"} for x in columns):
+            completion_only = bool(getattr(trainer.args, "completion_only_loss", None))
+            trainer.data_collator = _Labelled(used, completion_only)
