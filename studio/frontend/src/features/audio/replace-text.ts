@@ -8,18 +8,23 @@ export function replaceText(
     before: string;
     text: string;
     put: (text: string) => void;
+    onUndo?: () => void;
+    lostVoice?: boolean;
   }[]
 ): void {
   for (const { text, put } of fields) put(text);
-  const lost = fields.filter(
+  const lost = fields.some(
     ({ before, text }) => before.trim() && before.trim() !== text.trim(),
   );
-  if (lost.length === 0) return;
-  toast("Your text was replaced", {
+  if (!lost && !fields.some(({ lostVoice }) => lostVoice)) return;
+  toast(lost ? "Your text was replaced" : "The voice was replaced", {
     action: {
       label: "Undo",
       onClick: () => {
-        for (const { before, put } of fields) put(before);
+        for (const { before, text, put, onUndo } of fields) {
+          if (before !== text) put(before);
+          onUndo?.();
+        }
       },
     },
   });
