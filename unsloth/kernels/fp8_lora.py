@@ -235,6 +235,7 @@ def _launch(
     constexprs,
     device_index,
     enable_fp_fusion = True,
+    same = None,
     **options,
 ):
     if _fast_launch is not None and not _compiling():
@@ -245,6 +246,7 @@ def _launch(
             n_tensors,
             constexprs,
             device_index,
+            same,
             enable_fp_fusion = enable_fp_fusion,
             **options,
         )

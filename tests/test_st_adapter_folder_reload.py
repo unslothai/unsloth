@@ -647,3 +647,59 @@ def test_an_encoder_in_its_own_folder_is_exported_there(base_dir, tmp_path, quan
     reloaded = SentenceTransformer(out, device = "cpu")
     assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
     torch.testing.assert_close(_forward(reloaded), want, atol = 2e-2, rtol = 2e-2)
+
+
+def _with_projection(
+    base_dir,
+    tmp_path,
+    frozen = False,
+):
+    """EmbeddingGemma has trainable Dense layers after the pooling, outside of the LoRA."""
+    from sentence_transformers import (
+        SentenceTransformerTrainer,
+        SentenceTransformerTrainingArguments,
+    )
+    from sentence_transformers.models import Dense
+
+    model = _add_lora(_load(base_dir))
+    dense = Dense(16, 8, bias = False, activation_function = torch.nn.Identity())
+    dense.requires_grad_(not frozen)
+    model.add_module(str(len(model)), dense)
+    args = SentenceTransformerTrainingArguments(
+        output_dir = str(tmp_path / "run"), use_cpu = True, report_to = "none"
+    )
+    trainer = SentenceTransformerTrainer(model = model, args = args)
+    trainer.create_optimizer()
+    folder = str(tmp_path / "checkpoint")
+    trainer.save_model(folder)
+    return trainer, dense, folder
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_resuming_keeps_the_projection_the_optimizer_trains(base_dir, tmp_path, frozen):
+    trainer, dense, folder = _with_projection(base_dir, tmp_path, frozen)
+    weight = dense.linear.weight
+    saved = weight.detach().clone()
+    with torch.no_grad():
+        weight.zero_()
+    trainer._load_from_checkpoint(folder)
+    assert trainer.model[-1] is dense and dense.linear.weight is weight
+    torch.testing.assert_close(weight, saved, check_stride = False)
+    assert weight.requires_grad is not frozen
+    held = any(weight is p for group in trainer.optimizer.param_groups for p in group["params"])
+    assert held is not frozen
+
+
+@pytest.mark.parametrize("change", ["shape", "activation"])
+def test_resuming_takes_another_projection_from_the_checkpoint(base_dir, tmp_path, change):
+    from sentence_transformers.models import Dense
+
+    trainer, dense, folder = _with_projection(base_dir, tmp_path)
+    saved = dense.linear.weight.detach().clone()
+    act = torch.nn.Tanh() if change == "activation" else torch.nn.Identity()
+    other = Dense(16, 4 if change == "shape" else 8, bias = False, activation_function = act)
+    trainer.model[len(trainer.model) - 1] = other
+    trainer._load_from_checkpoint(folder)
+    now = trainer.model[-1]
+    assert now is not other and isinstance(now.activation_function, torch.nn.Identity)
+    torch.testing.assert_close(now.linear.weight, saved)

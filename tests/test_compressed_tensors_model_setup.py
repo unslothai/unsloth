@@ -397,10 +397,11 @@ def test_a_model_saved_in_16bit_loads_again(
 @pytest.mark.parametrize(
     "own, other, shared, want",
     [
-        ("re:.*b$", "re:.*", ("x.b",), "re:(?!.*b$).*"),
+        ("re:.*b$", "re:.*", ("x.b",), "re:(?!.*b$)(?:.*)"),
         # The pattern of the right group also takes a layer of the other one.
-        ("re:.*", "re:x.*", ("x.b",), r"re:(?!x\.b$)x.*"),
-        ("Linear", "re:x.*", ("x.a", "x.b"), r"re:(?!x\.a$|x\.b$)x.*"),
+        ("re:.*", "re:x.*", ("x.b",), r"re:(?!x\.b$)(?:x.*)"),
+        ("re:.*b$", r"re:x\.a|x\.b|.*c$", ("x.b",), r"re:(?!.*b$)(?:x\.a|x\.b|.*c$)"),
+        ("Linear", "re:x.*", ("x.a", "x.b"), r"re:(?!x\.a$|x\.b$)(?:x.*)"),
     ],
 )
 def test_a_layer_is_named_in_one_group_only(own, other, shared, want):

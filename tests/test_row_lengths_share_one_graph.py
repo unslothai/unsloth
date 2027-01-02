@@ -93,6 +93,9 @@ MODELS = {
     ),
 }
 
+# Kimi's default chunk of 64 compiles for a minute per graph.
+KIMI_CHUNK = 16
+
 
 def _model(kind):
     try:
@@ -143,18 +146,29 @@ def counted(monkeypatch):
 
 @needs_pass
 @pytest.mark.parametrize("kind", MODELS)
-def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
+def test_new_row_lengths_reuse_the_first_graphs(counted, monkeypatch, kind):
     if kind == "qwen3_next" and torch.__version__.startswith(("2.10.", "2.11.")):
         pytest.skip(
             "this torch writes C++ that does not compile for it, with PyTorch's convolution too"
         )
+    # Plain C++ compiles faster; the convolution tests below keep vector code.
+    monkeypatch.setattr("torch._inductor.config.cpp.simdlen", 1)
     M = _load("_block_compile")
     torch.manual_seed(0)
     model = _model(kind).train()
     layers = [layer for found, _ in M._find_layer_lists(model) for layer in found]
     assert layers
-    rows = {n: torch.randint(3, 250, (1, n)) for n in LENGTHS}
-    losses = {n: model(input_ids = ids, labels = ids, use_cache = False).loss for n, ids in rows.items()}
+    lengths, extra = LENGTHS, {}
+    if kind == "kimi_linear":
+        # Shorter rows as well: another number of chunks is another graph.
+        lengths, extra = [n * KIMI_CHUNK // 64 for n in LENGTHS], {"chunk_size": KIMI_CHUNK}
+    rows = {n: torch.randint(3, 250, (1, n)) for n in lengths}
+    assert len(rows) == len(LENGTHS)
+
+    def loss_of(ids):
+        return model(input_ids = ids, labels = ids, use_cache = False, **extra).loss
+
+    losses = {n: loss_of(ids) for n, ids in rows.items()}
     grads = {}
     for n, loss in losses.items():
         model.zero_grad()
@@ -171,7 +185,7 @@ def test_new_row_lengths_reuse_the_first_graphs(counted, kind):
         for n, ids in rows.items():
             before = counted.graphs
             model.zero_grad()
-            loss = model(input_ids = ids, labels = ids, use_cache = False).loss
+            loss = loss_of(ids)
             loss.backward()
             counts.append(counted.graphs - before)
             torch.testing.assert_close(loss, losses[n], rtol = 1e-4, atol = 1e-5)

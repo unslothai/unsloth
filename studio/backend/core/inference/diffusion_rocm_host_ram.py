@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any, Callable, Optional
+
+_MIB_PER_GB = 1000.0**3 / 2**20
+# Their loaders do not convert the weights, or have a RAM rule of their own.
+_OWN_RULE = ("flux.3", "minimax-h3-image", "ideogram-4")
+# Their GGUF loads skip the check, as the loaders of diffusion.load_pipeline do.
+_GGUF_UNCHECKED = ("anima", "krea-2")
+# The smallest download that also edits pictures.
+_SMALL_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+
+
+def converts_in_ram(target: Any) -> bool:
+    import torch
+
+    from .host_pinning import rocm_is_integrated
+    return (
+        getattr(target, "backend", None) == "rocm"
+        and getattr(target, "dtype", None) in (torch.float16, torch.float32)
+        and not rocm_is_integrated(getattr(target, "torch_device", None))
+    )
+
+
+def _checked(fam: Any, gguf: bool) -> bool:
+    from .diffusion_engine_router import native_gguf_only
+
+    name = str(getattr(fam, "name", "") or "")
+    if name.startswith(_OWN_RULE) or getattr(fam, "denoiser_attr", "transformer") != "transformer":
+        return False
+    return not gguf or not (name in _GGUF_UNCHECKED or native_gguf_only(fam, "gguf"))
+
+
+def _replaced(fam: Any, base: str, target: Any, text_encoder_quant: Optional[str]) -> set:
+    from .diffusion_precision import resolve_te_quant_request
+    from .diffusion_te_prequant import te_prequant_sources_for_base
+
+    mode, _ = resolve_te_quant_request(text_encoder_quant, getattr(fam, "te_quant_auto", None))
+    return set(te_prequant_sources_for_base(fam, base, te_quant_mode = mode, target = target))
+
+
+def _replaceable(fam: Any, target: Any, text_encoder_quant: Optional[str]) -> set:
+    """As _replaced where RAM is short: the INT8 encoder is picked by the RAM that is free right now."""
+    from .diffusion_precision import te_quant_is_auto
+    from .diffusion_te_prequant import _fp16_family_target, _te_int8_switch
+
+    auto = te_quant_is_auto(text_encoder_quant) and _te_int8_switch(fam) is not False
+    return {"text_encoder"} if auto and _fp16_family_target(fam, target) else set()
+
+
+def _refusal(stored: dict, dtype: Any, total: Optional[int], room: Optional[int]) -> Optional[str]:
+    from .diffusion_small_host import decide_small_host
+    return decide_small_host(
+        stored,
+        dtype,
+        device = "rocm",
+        host_total_mib = total,
+        host_available_mib = room,
+        refuse_when_ineligible = True,
+    ).refuse
+
+
+def table_refusal(
+    fam: Any,
+    base: str,
+    target: Any,
+    *,
+    gguf: bool,
+    total_mib: Optional[int],
+    room_mib: Optional[int],
+    text_encoder_quant: Optional[str] = None,
+) -> Optional[str]:
+    import torch
+
+    from .diffusion_auto_policy import family_bf16_components_gb
+    from .diffusion_fp16_guard import fp16_promotes_to_fp32
+    from .diffusion_small_host import StoredComponent
+
+    table = family_bf16_components_gb(fam, base)
+    if not table or not converts_in_ram(target) or not _checked(fam, gguf):
+        return None
+    left_out = _replaceable(fam, target, text_encoder_quant) | ({"transformer"} if gguf else set())
+    stored = {
+        name: StoredComponent(name, int(gb * _MIB_PER_GB), "bfloat16")
+        for name, gb in zip(("transformer", "text_encoder"), table)
+        if name not in left_out
+    }
+    dtype = torch.float32 if fp16_promotes_to_fp32(fam) else target.dtype
+    return _refusal(stored, dtype, total_mib, room_mib)
+
+
+def refusal_before_download(
+    fam: Any,
+    base: str,
+    target: Any,
+    *,
+    gguf: bool,
+    outgoing_mib: int,
+    converted: Callable[[str], tuple],
+    text_encoder_quant: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    allow_hub: bool = True,
+) -> Optional[str]:
+    import torch
+    from utils.hf_cache_settings import active_hf_hub_cache
+    from utils.host_memory import ram_for_a_load_mib
+
+    from .diffusion_auto_policy import family_bf16_components_gb
+    from .diffusion_comfy_components import TEXT_ENCODER_COMPONENTS
+    from .diffusion_component_sizes import component_sizes
+    from .diffusion_families import detect_family, prefer_ungated_mirror
+    from .diffusion_small_host import (
+        INT8_DENOISER_NAMES,
+        StoredComponent,
+        dtype_of_tag,
+        host_ram_mib,
+        small_host_components,
+    )
+
+    if not converts_in_ram(target) or not _checked(fam, gguf):
+        return None
+    total, free = host_ram_mib()
+    room = ram_for_a_load_mib(total, (free or 0) + outgoing_mib)
+    asked = {"gguf": gguf, "text_encoder_quant": text_encoder_quant}
+    if (
+        family_bf16_components_gb(fam, base)
+        and table_refusal(fam, base, target, total_mib = total, room_mib = room, **asked) is None
+    ):
+        return None
+    fetched = prefer_ungated_mirror(base, hf_token) or base
+    sizes = component_sizes(
+        fetched,
+        components = (*(() if gguf else INT8_DENOISER_NAMES), *TEXT_ENCODER_COMPONENTS),
+        allow_hub = allow_hub,
+        cache_dir = active_hf_hub_cache(),
+        token = hf_token,
+    )
+    stored = {
+        name: StoredComponent(
+            name,
+            size.stored_bytes >> 20,
+            dtype_of_tag(max(size.bytes_by_dtype, key = lambda row: row[1])[0]),
+        )
+        for name, size in (sizes.components if sizes else {}).items()
+        if size.bytes_by_dtype
+    }
+    supplied = _replaced(fam, base, target, text_encoder_quant) | set(converted(fetched))
+    refusal = _refusal(small_host_components(stored, supplied), target.dtype, total, room)
+    ram = {"gguf": True, "total_mib": total, "room_mib": room}
+    if refusal is None or table_refusal(fam, base, target, **ram) is None:
+        return refusal
+    small = replace(target, dtype = torch.float16)
+    if table_refusal(detect_family(_SMALL_MODEL), _SMALL_MODEL, small, **ram) is not None:
+        return refusal
+    return refusal.replace("pick a smaller or GGUF model", "pick FLUX.2 klein 4B as GGUF")

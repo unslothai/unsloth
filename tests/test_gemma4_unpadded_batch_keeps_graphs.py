@@ -78,6 +78,14 @@ def test_tiny_gemma4_compiles_nothing_at_the_first_unpadded_batch(monkeypatch):
         settle(layer, kwargs, hidden_states)
 
     monkeypatch.setattr(B, "_settle_mask_flags", settle_and_note)
+    # An earlier test's copy of this module may have wrapped the attention already.
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    router = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    while B._BAND_CHECK[0] is None and getattr(router, "_unsloth_block_band", False):
+        router = router.__wrapped__
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", router)
+    monkeypatch.setattr(B, "_BAND_CHECK", list(B._BAND_CHECK))
 
     config = transformers.Gemma4TextConfig(
         hidden_size = 32,

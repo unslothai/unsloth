@@ -87,7 +87,9 @@ def _ask(path):
 
 
 @pytest.fixture
-def outputs():
+def outputs(monkeypatch):
+    # A busy machine can take longer than Studio waits. The limit has a test of its own.
+    monkeypatch.setattr(local_model_actions, "_FOREIGN_SECONDS", 60)
     return Path(storage_roots.outputs_root())
 
 

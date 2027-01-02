@@ -83,7 +83,8 @@ def test_cpu_rl_configs_honour_unsloth_optimizers_like_sft(tmp_path):
             checked += 1
     names = {key.split(":")[0] for key in result}
     missing = {"RewardConfig", "CPOConfig", "ORPOConfig", "GKDConfig"} - names
-    if importlib.util.find_spec("trl.experimental.online_dpo"):  # TRL 1.21 removed it
+    experimental = importlib.util.find_spec("trl.experimental")
+    if experimental and importlib.util.find_spec("trl.experimental.online_dpo"):
         missing |= {"OnlineDPOConfig"} - names
     assert not missing, f"configs not probed: {sorted(missing)}, probed {sorted(names)}"
     assert checked >= 4 * (

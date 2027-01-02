@@ -1033,3 +1033,67 @@ def test_a_marker_after_a_token(monkeypatch, tmp_path, case):
         assert len(kept) == len(theirs.train_dataset) < ROWS
     finally:
         _loaded.clear()
+
+
+@pytest.mark.parametrize("case", ["second turn", "third turn", "marker in the system turn"])
+def test_an_answer_past_the_limit_does_not_keep_the_row(monkeypatch, tmp_path, case):
+    from datasets import Dataset
+
+    monkeypatch.setitem(_loaded, "tokenizer", _bytes_and())
+    question, answer = PARTS["instruction_part"], PARTS["response_part"]
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    empty = f"{question}What is the next question on file?{answer}"
+    more = {
+        "second turn": f"{question}next?{answer}five",
+        "third turn": f"{question}a{answer}{question}b{answer}five",
+        "marker in the system turn": f"{question}What is the next question on this file?{answer}five",
+    }[case]
+    if case == "marker in the system turn":
+        empty = f"Write it after{answer}"
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = empty + more
+    texts[150] = f"{question}a{answer}{question}b{answer}c"
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    assert _same(_batches(ours, 40), _batches(theirs, 40))
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert 150 in kept
+
+
+@pytest.mark.parametrize(
+    "question, answer, turns",
+    [
+        (
+            "### Question:\n",
+            "\n### Answer:\n",
+            ["a", "", "What is the next question on this file?"],
+        ),
+        ("\nUser:", "\nAssistant:", ["a", "What is the next one on this list?", "And which one?"]),
+    ],
+    ids = ["empty question", "two empty answers"],
+)
+def test_a_later_empty_answer_does_not_keep_the_row(monkeypatch, tmp_path, question, answer, turns):
+    from datasets import Dataset
+    from tokenizers import pre_tokenizers
+
+    tokenizer = _bytes_and(("\u010a", "\u010a"))
+    # As GPT-2 does: two newlines are one token at the end of a text, but not before a word.
+    tokenizer.backend_tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space = False)
+    monkeypatch.setitem(_loaded, "tokenizer", tokenizer)
+    monkeypatch.setitem(PARTS, "instruction_part", question)
+    monkeypatch.setitem(PARTS, "response_part", answer)
+    texts = [f"{question}sum {i}{answer}it is {i}" for i in range(ROWS)]
+    lost = range(200, ROWS, 9)
+    for i in lost:
+        texts[i] = "".join(question + turn + answer for turn in turns) + "five"
+    ours, theirs = _both(
+        monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 80
+    )
+    assert _kind(ours) == "RowsOnRequest"
+    kept = ours.train_dataset._preparation.rows_to_train_on()
+    assert len(kept) == len(theirs.train_dataset) == ROWS - len(lost)
+    assert _same(_batches(ours, 40), _batches(theirs, 40))

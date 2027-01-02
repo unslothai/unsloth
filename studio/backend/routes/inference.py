@@ -205,7 +205,7 @@ from core.inference.tool_stream_exec import TOOL_APPROVAL_FLUSH_DELAY_S
 from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
-from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
+from core.inference.sd_cpp_args import ENGINE_RESTARTS_HINT, LOW_VRAM_BUDGET_HINT
 from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
@@ -45763,6 +45763,8 @@ from core.inference.tools import (
     _NEAR_PATH_SEGMENTS,
     _SNAPSHOT_SKIP_DIRS,
     _deeper_walk_skips_dir,
+    _is_app_data,
+    _is_app_file,
     _is_compiled,
     _servable_segment,
     _user_path_parts,
@@ -45820,6 +45822,9 @@ def _listing_walk(
         relative = base[len(sandbox_dir) :].strip(os.sep)
         depth = len(_user_path_parts(relative.split(os.sep) if relative else []))
         parent = f"{relative}/".replace(os.sep, "/") if relative else ""
+        if _is_app_data(parent[:-1], entries):
+            dirs[:] = []
+            continue
         dirs[:] = (
             []
             if depth >= limit - 1
@@ -45841,6 +45846,8 @@ def _listing_walk(
             if base == sandbox_dir and entry in _INTERNAL_SANDBOX_FILES:
                 continue
             if not _servable_segment(entry) or (deeper and _is_compiled(entry)):
+                continue
+            if _is_app_file(parent[:-1], entry):
                 continue
             path = os.path.join(base, entry)
             try:
@@ -60016,7 +60023,7 @@ async def _outgrows_torch_kwarg(
     allow_network: bool = True,
     gpu_ordinal: Optional[int] = None,
 ) -> dict[str, bool]:
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.mac_native_route import gguf_outgrows_torch, memory_is_picked
     outgrows = await asyncio.to_thread(
         gguf_outgrows_torch,
         fam,
@@ -60030,6 +60037,7 @@ async def _outgrows_torch_kwarg(
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
         gpu_ordinal = gpu_ordinal,
+        memory_picked = memory_is_picked(request),
     )
     return {"outgrows_torch": True} if outgrows else {}
 
@@ -61422,6 +61430,7 @@ _GENERATE_FAILURE_CLASSES: tuple[tuple[tuple[str, ...], str], ...] = (
         "The model or VAE overflowed at this resolution and precision. Try a smaller resolution or another "
         "quant of this model.",
     ),
+    ((ENGINE_RESTARTS_HINT.lower(),), ENGINE_RESTARTS_HINT),
     (
         ("sd-server connection lost", "sd-cli exited", "process exited", "ggml_abort", "signal"),
         "The native image renderer stopped unexpectedly. Switch the engine to diffusers, or see "

@@ -3984,10 +3984,23 @@ def _converter_matches(conversion, names):
     return False
 
 
-def _packed_4bit(value):
-    """bitsandbytes stores a packed 4-bit stack as [n, 1] bytes."""
+def _packed_4bit(value, has_quant_state = False):
     shape = getattr(value, "shape", None)
-    return shape is not None and len(shape) == 2 and shape[1] == 1
+    if shape is None or not shape or shape[-1] != 1:
+        return False
+    return len(shape) == 2 or (len(shape) == 3 and has_quant_state)
+
+
+def _flat_float_stacks(state_dict):
+    """Flatten joined float-storage experts to [n, 1]: unsloth_zoo loads a 3-D float stack as dense."""
+    return {
+        name: value.reshape(-1, 1)
+        if len(getattr(value, "shape", ())) == 3
+        and value.is_floating_point()
+        and _packed_4bit(value, f"{name}.absmax" in state_dict)
+        else value
+        for name, value in state_dict.items()
+    }
 
 
 def _dense_param_names(
@@ -4002,7 +4015,7 @@ def _dense_param_names(
             if not isinstance(name, str):
                 continue
             if name in skip:
-                if not _packed_4bit(value):
+                if not _packed_4bit(value, f"{name}.absmax" in state_dict):
                     names.add(name)
             elif not any(name.startswith(f"{s}.") for s in skip):
                 names.add(name)
@@ -4070,6 +4083,12 @@ def fix_transformers_bnb_prequantized_save():
         skipped = _skipped(model, conversions, state_dict)
         if not skipped:
             return original(model, *args, **kwargs)
+        if isinstance(state_dict, dict):
+            state_dict = _flat_float_stacks(state_dict)
+            if "state_dict" in kwargs:
+                kwargs["state_dict"] = state_dict
+            else:
+                args = (state_dict, *args[1:])
         # An empty list, never None: None makes transformers rebuild the default mapping.
         model._weight_conversions = [c for c in conversions if not any(c is x for x in skipped)]
         try:
@@ -6894,7 +6913,13 @@ _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtra
 
 def fix_transformers_voxtral_realtime_inplace_audio_add():
     """`inputs_embeds += audio_embeds` raises on a leaf requiring grad (#3013, transformers <= 5.19)."""
-    cls = getattr(sys.modules.get(_VOXTRAL_REALTIME_MODULE), "VoxtralRealtimeModel", None)
+    module = sys.modules.get(_VOXTRAL_REALTIME_MODULE)
+    # Transformers 5.5 has no inner model; its sum is in the class with the head.
+    for name in ("VoxtralRealtimeModel", "VoxtralRealtimeForConditionalGeneration"):
+        _fix_inplace_audio_add(getattr(module, name, None))
+
+
+def _fix_inplace_audio_add(cls):
     if cls is None or getattr(cls.forward, "_unsloth_inplace_audio_fix", False):
         return
     try:
@@ -17651,7 +17676,8 @@ def _ct_name_layers_once(model, config, moved):
                     skipped = [t[3:] for t in owned]
                 else:
                     skipped = [re.escape(name) + "$" for name in sorted(taken)]
-                scheme.targets[index] = f"re:(?!{'|'.join(skipped)}){target[3:]}"
+                # The group: in `a|b` the lookahead would belong to `a` alone.
+                scheme.targets[index] = f"re:(?!{'|'.join(skipped)})(?:{target[3:]})"
 
 
 def _ct_ignored_under_another_name(model, config):
