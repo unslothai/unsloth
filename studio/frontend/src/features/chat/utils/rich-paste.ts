@@ -15,13 +15,14 @@ type Ctx = {
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
+  hidden?: boolean;
 };
 
 const STRUCTURE =
-  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b/i;
+  /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b|<input\b(?=[^<>]*\bcheckbox\b)[^<>]*\bdisabled\b|<li\b(?=[^<>]*\brole\s*=\s*["']?checkbox\b)[^<>]*\baria-checked\s*=\s*["']?(?:true|false)\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
-  "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
+  "SVG", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
   "AUDIO", "IFRAME", "OBJECT", "CANVAS",
 ]);
 const BLOCK = new Set([
@@ -37,8 +38,10 @@ const CODE_BLOCK = "\u0005";
 const STRIKE = "\u0006";
 const BOLD = "\u0007";
 const ITALIC = "\u000e";
+const DONE = "\u000f";
+const TODO = "\u0010";
 const PAIRED: Record<string, string> = { [STRIKE]: "~~", [BOLD]: "**", [ITALIC]: "*" };
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}]`, "g");
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}${DONE}${TODO}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
@@ -102,7 +105,20 @@ function children(node: PasteNode, ctx: Ctx): string {
   if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
-  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
+  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") {
+    let out = "";
+    let afterLi = false;
+    for (const part of parts) {
+      const piece = convert(part, ctx);
+      if (afterLi && piece.replace(MARKS, "").trim()) {
+        if (!piece.startsWith("\n")) out += "\n";
+        afterLi = false;
+      }
+      out += piece;
+      if (part.nodeType === 1 && part.nodeName.toUpperCase() === "LI") afterLi = true;
+    }
+    return out;
+  }
   // Button parts copy with no space, so add one where the parts are visibly apart.
   let said = "";
   const inner = parts.map((part, i) => {
@@ -151,10 +167,82 @@ function trimLineEnd(line: string): string {
   return line.slice(0, end);
 }
 
+const NOT_STYLE = new RegExp(`[^${STRIKE}${BOLD}${ITALIC}]`, "g");
+const TASK_PREFIX = new RegExp(`(^|\\n)([ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])`, "g");
+const INLINE_GAP = new RegExp(`(?:[ \\t\\u00a0]|${FENCE_OPEN}[ \\t\\u00a0]*${FENCE_CLOSE})+`, "y");
+const MULTI_GAP = new RegExp(`(?:\\s|${FENCE_OPEN}\\s*${FENCE_CLOSE})+`, "y");
+const FENCE_SPACE = new RegExp(`${FENCE_OPEN}[ \\t\\u00a0]+`, "y");
+const KEEP_BREAK = new RegExp(
+  `${FENCE_OPEN}${CODE_BLOCK}|(?:[-|>]|#+|\\d+\\.) |(?:${FENCE_OPEN}\\s*${FENCE_CLOSE}|[${STRIKE}${BOLD}${ITALIC}])*[${DONE}${TODO}]`,
+  "y",
+);
+const BLANK = `(?:\\s|${FENCE_OPEN}\\s*${FENCE_CLOSE})`;
+const TASK_START = new RegExp(`^(?:${BLANK}|[${STRIKE}${BOLD}${ITALIC}])*[${DONE}${TODO}]`);
+const BLANK_ENDS = new RegExp(`^${BLANK}+|${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`, "g");
+const TRAILING_BLANK = new RegExp(`${FENCE_OPEN}\\s+${FENCE_CLOSE}\\s*$`);
+const STRAY_BOX = new RegExp(`[${DONE}${TODO}]`, "g");
+const EMPTY_FENCE = `${FENCE_OPEN}${FENCE_CLOSE}`;
+const HIDDEN_STYLE = /(?:^|;)\s*(?:display:\s*none|visibility:\s*hidden)(?=$|[\s;!])/i;
+
+const matchAt = (pattern: RegExp, value: string, index: number) => {
+  pattern.lastIndex = index;
+  return pattern.exec(value)?.[0] ?? "";
+};
+
+const isHidden = (node: PasteNode, parent: Ctx, style = attr(node, "style")) =>
+  Boolean(parent.hidden || node.getAttribute?.("hidden") != null || HIDDEN_STYLE.test(style));
+
+// Only at the start of a line. Tasks of a GitHub issue can arrive without their list.
+function taskMarkers(item: string): string {
+  if (!item.includes(DONE) && !item.includes(TODO)) return item;
+  let out = "";
+  let pos = 0;
+  TASK_PREFIX.lastIndex = 0;
+  for (let m = TASK_PREFIX.exec(item); m; m = TASK_PREFIX.exec(item)) {
+    const [full, start, prefix, box] = m;
+    out += item.slice(pos, m.index);
+    const fences = prefix.replace(NOT_MARKS, "");
+    let marks = prefix.replace(NOT_STYLE, "");
+    let end = m.index + full.length;
+    while (marks) {
+      while (item.startsWith(EMPTY_FENCE, end)) end += EMPTY_FENCE.length;
+      if (item[end] !== marks.at(-1)) break;
+      marks = marks.slice(0, -1);
+      end++;
+    }
+    const gap = matchAt(MULTI_GAP, item, end);
+    const afterGap = end + gap.length;
+    let open = "";
+    let keepBreak = false;
+    if (!gap.includes("\n") || afterGap === item.length || !matchAt(KEEP_BREAK, item, afterGap)) {
+      end = afterGap;
+      const lead = matchAt(FENCE_SPACE, item, end);
+      if (lead) {
+        open = FENCE_OPEN;
+        end += lead.length;
+      }
+    } else {
+      keepBreak = true;
+      end += matchAt(INLINE_GAP, item, end).length;
+      while (end < afterGap && item[end] === FENCE_OPEN) {
+        const close = item.indexOf(FENCE_CLOSE, end);
+        const nextNl = close < 0 ? -1 : item.indexOf("\n", close + 1);
+        if (nextNl < 0 || nextNl >= afterGap) break;
+        end = close + 1;
+      }
+    }
+    const sep = !keepBreak && end < item.length && item[end] !== "\n" && !item.startsWith(`${FENCE_OPEN}\n`, end) ? " " : "";
+    out += `${start}${fences}[${box === DONE ? "x" : " "}]${sep}${marks}${open}`;
+    pos = end;
+    TASK_PREFIX.lastIndex = end;
+  }
+  return (out + item.slice(pos)).replace(STRAY_BOX, "");
+}
+
 function clean(text: string): string {
   const fences: string[] = [];
   // Trim per line: a `[ \t\u00a0]+ ` regex is quadratic on long space runs.
-  return text
+  return taskMarkers(text)
     .replace(FENCED, (block) => `${FENCE_OPEN}${fences.push(block) - 1}${FENCE_CLOSE}`)
     .split("\n")
     .map(trimLineEnd)
@@ -289,7 +377,18 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
     }
     const marker = ordered ? `${index++}.` : "-";
     let fenced = false;
-    const body = clean(children(item, resolve(item, ctx)))
+    const itemHidden = isHidden(item, ctx);
+    const itemCtx = resolve(item, itemHidden && !ctx.hidden ? { ...ctx, hidden: true } : ctx);
+    // Google Docs keeps the state on the item itself, and its box is a picture.
+    const ticked = !itemHidden && attr(item, "role").toLowerCase() === "checkbox" ? attr(item, "aria-checked").toLowerCase() : "";
+    const box = ticked === "true" ? DONE : ticked === "false" ? TODO : "";
+    const inner = children(item, itemCtx);
+    const marked = TASK_START.test(inner)
+      ? inner.replace(BLANK_ENDS, "")
+      : box
+        ? box + inner.replace(TRAILING_BLANK, "")
+        : inner;
+    const body = clean(marked)
       .split("\n")
       .filter((line) => {
         const keep = fenced || line.trim() !== "";
@@ -447,7 +546,14 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
-  const ctx = resolve(node, parent);
+  const hidden = isHidden(node, parent, style);
+  if (tag === "INPUT") {
+    // An interactive checkbox's checked attribute can describe its initial state, not the current one.
+    const isTask = !hidden && attr(node, "type").toLowerCase() === "checkbox" && node.getAttribute?.("disabled") != null;
+    if (!isTask) return "";
+    return node.getAttribute?.("checked") != null ? DONE : TODO;
+  }
+  const ctx = resolve(node, hidden && !parent.hidden ? { ...parent, hidden } : parent);
   switch (tag) {
     case "BR":
       return "\n";
@@ -511,6 +617,9 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "UL":
     case "OL":
       return `\n\n${list(node, ctx, tag === "OL")}\n\n`;
+    // Firefox copies items without their list when the selection starts inside one.
+    case "LI":
+      return `\n${list({ nodeType: 1, nodeName: "UL", childNodes: [node], textContent: null }, ctx, false)}`;
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {

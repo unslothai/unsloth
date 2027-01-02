@@ -438,6 +438,143 @@ test("lists, nesting, headings, quotes and emphasis", () => {
   );
 });
 
+test("pasting a rendered checklist keeps the state of each task, including Studio's wrapped boxes", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const parse = () => el("body", el("ul",
+    el("li", "  ", el("input", { ...box, checked: "" }), " Pack shirts"),
+    el("li", el("span", el("input", box)), " Pack socks"),
+    el("li", el("p", el("input", { ...box, checked: "checked" }), " Book hotel")),
+  ));
+  const data = clipboard("<ul>...</ul>", "Pack shirts\nPack socks\nBook hotel");
+  assert.equal(richPasteMarkdown(data, parse), "- [x] Pack shirts\n- [ ] Pack socks\n- [x] Book hotel");
+});
+
+test("a checklist copied from a GitHub issue keeps every box, though one item holds all its tasks", () => {
+  const row = (label: string, attrs: Record<string, string>) =>
+    el("div", { class: "position-relative" }, el("div", { "data-testid": "tasklist-item" }, el("div", { class: "left-aligned-content" },
+      el("div", { class: "drag-drop-container" }),
+      el("div", { class: "checkbox-items" },
+        el("input", { disabled: "", "data-component": "Checkbox", type: "checkbox", ...attrs }),
+        el("div", { class: "task-list-html" }, " ", el("strong", label), " today")),
+    )));
+  const body = el("body", el("ul", { class: "contains-task-list" },
+    el("li", { class: "base-task-list-item" }, el("div", { class: "container" }, el("div", { class: "base-list-item" },
+      row("Pack", { checked: "", "aria-checked": "true" }), row("Book", { "aria-checked": "false" }), row("Pay", { checked: "", "aria-checked": "true" }))))));
+  assert.equal(htmlNodeToMarkdown(body), "- [x] **Pack** today\n  [ ] **Book** today\n  [x] **Pay** today");
+});
+
+test("a task keeps its box inside a label or a crossed-out item, and with no text", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const struck = el("li", el("input", { ...box, checked: "" }), " Pay rent");
+  struck.style = { textDecorationLine: "line-through" };
+  const emptyStruck = el("li", el("input", { ...box, checked: "" }));
+  emptyStruck.style = { textDecorationLine: "line-through" };
+  const sameLineBlock = el("li", el("input", { ...box, checked: "" }), " > 50%");
+  sameLineBlock.style = { textDecorationLine: "line-through" };
+  const body = el("body", el("ul",
+    el("li", el("label", el("input", box), " Call")),
+    struck,
+    emptyStruck,
+    sameLineBlock,
+    el("li", el("strong", el("input", { ...box, checked: "" })), " Sign"),
+    el("li", el("div", el("input", { ...box, checked: "" })), el("div", el("strong", el("input", box), " Next"))),
+  ));
+  assert.equal(htmlNodeToMarkdown(body), "- [ ] Call\n- [x] ~~Pay rent~~\n- [x]\n- [x] ~~> 50%~~\n- [x] Sign\n- [x]\n  [ ] **Next**");
+});
+
+test("tasks keep their boxes when only part of a list was selected and its tags stayed behind", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const paste = (plain: string, ...parts: Child[]) =>
+    richPasteMarkdown(clipboard('<input type="checkbox" disabled="">', plain), () => el("body", ...parts));
+  const row = (label: string, attrs: Record<string, string>) => el("div", el("div", el("input", { ...box, ...attrs }), el("div", " ", label)));
+  assert.equal(paste("Pack\nBook", row("Pack", { checked: "" }), row("Book", {})), "[x] Pack\n\n[ ] Book");
+  assert.equal(
+    paste("Shirts\nSocks\nHat", el("li", " Shirts"), el("li", el("input", { ...box, checked: "" }), " Socks"), el("li", el("input", box), " Hat")),
+    "- Shirts\n- [x] Socks\n- [ ] Hat",
+  );
+  assert.equal(
+    paste("First\ntrailing", el("li", el("input", { ...box, checked: "" }), " First"), "trailing"),
+    "- [x] First\ntrailing",
+  );
+  assert.equal(
+    richPasteMarkdown(
+      clipboard('<li role="checkbox" aria-checked="true">Pack</li><li aria-checked="false" role="checkbox">Book</li>', "Pack\nBook"),
+      () => el("body", el("li", { role: "checkbox", "aria-checked": "true" }, "Pack"), el("li", { "aria-checked": "false", role: "checkbox" }, "Book")),
+    ),
+    "- [x] Pack\n- [ ] Book",
+  );
+  assert.equal(richPasteMarkdown(clipboard("<li>Plain</li>", "Plain"), () => el("body", el("li", "Plain"))), null);
+});
+
+test("a Google Docs checklist keeps its boxes, nested tasks included", () => {
+  const task = (state: string, label: string, level = "1") => {
+    const item = el("li", { dir: "ltr", role: "checkbox", "aria-checked": state, "aria-level": level, style: "white-space:pre;" },
+      el("img", { alt: state === "true" ? "checked" : "unchecked", "aria-roledescription": "checkbox" }),
+      el("p", { role: "presentation" }, el("span", { style: "white-space:pre-wrap;" }, label)));
+    if (state === "true") item.style = { textDecorationLine: "line-through" };
+    return item;
+  };
+  const body = el("body", el("b", { style: "font-weight:normal;", id: "docs-internal-guid-1" }, el("ul",
+    task("true", "Passport"), task("false", "Charger"), el("ul", task("false", "Cable", "2")), el("li", el("p", "Plain")))));
+  assert.equal(htmlNodeToMarkdown(body), "- [x] ~~Passport~~\n- [ ] Charger\n  - [ ] Cable\n- Plain");
+  const dual = el("ul", el("li", { role: "checkbox", "aria-checked": "true" }, el("input", { type: "checkbox", disabled: "", checked: "" }), " Both"));
+  assert.equal(htmlNodeToMarkdown(dual), "- [x] Both");
+});
+
+test("preserved whitespace hides no task box and stays in an ordinary item", () => {
+  const box = { type: "checkbox", disabled: "", checked: "" };
+  const pre = { style: "white-space:pre-wrap" };
+  const struck = el("li", pre, " ", el("input", box), " Pay rent");
+  struck.style = { textDecorationLine: "line-through" };
+  assert.equal(htmlNodeToMarkdown(el("ul", pre,
+    el("li", " ", el("span", " "), el("input", box), " Shirts"),
+    el("li", el("strong", " ", el("input", box), " Bold")),
+    struck,
+    el("li", el("input", box), "\nPay rent"),
+    el("li", el("div", el("input", box), "Socks"), el("div", "  ", el("input", box), "Hat")),
+  )), "- [x] Shirts\n- [x] **Bold**\n- [x] ~~Pay rent~~\n- [x]\n  Pay rent\n- [x] Socks\n  [x] Hat");
+  assert.equal(
+    htmlNodeToMarkdown(el("div", pre, el("input", box), el("span", "\n"), el("input", { type: "checkbox", disabled: "" }), " Next")),
+    "[x]\n[ ] Next",
+  );
+  assert.equal(
+    htmlNodeToMarkdown(el("ul", pre, el("li", "    ", el("span", "if x:\n        return 1")))),
+    "-     if x:\n          return 1",
+  );
+});
+
+test("a list, code block or table under a box with no label stays its own block", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const body = el("body", el("ul",
+    el("li", el("input", box), el("ul", el("li", el("input", { ...box, checked: "" }), " Subtask"))),
+    el("li", el("input", box), el("ol", el("li", "First"))),
+    el("li", el("input", box), el("pre", "npm test")),
+    el("li", el("input", box), el("table", el("tr", el("th", "Day")), el("tr", el("td", "Monday")))),
+    el("li", { role: "checkbox", "aria-checked": "true" }, el("ul", el("li", "Child"))),
+    el("li", { role: "checkbox", "aria-checked": "true" }, el("pre", "npm test")),
+  ));
+  assert.equal(
+    htmlNodeToMarkdown(body),
+    "- [ ]\n  - [x] Subtask\n- [ ]\n  1. First\n- [ ]\n  ```\n  npm test\n  ```\n- [ ]\n  | Day |\n  | --- |\n  | Monday |\n- [x]\n  - Child\n- [x]\n  ```\n  npm test\n  ```",
+  );
+});
+
+test("form controls and hidden or trailing inputs are not task markers", () => {
+  const box = { type: "checkbox", disabled: "", checked: "" };
+  const body = el("body", el("ol",
+    el("li", el("input", { type: "checkbox", checked: "" }), "Editable"),
+    el("li", el("input", { type: "text", disabled: "", value: "skip" }), "Field"),
+    el("li", el("span", { hidden: "" }, el("input", box)), "Hidden"),
+    el("li", { hidden: "" }, el("input", box), "Hidden item"),
+    el("li", { hidden: "", role: "checkbox", "aria-checked": "true" }, "Hidden aria"),
+    el("li", el("input", { ...box, style: "display: none" }), "Invisible"),
+    el("li", { style: "--my-display: none" }, el("input", box), "Custom var"),
+    el("li", "After", el("input", box)),
+    el("li", "Tasks", el("ul", el("li", el("input", box), "Done"))),
+  ));
+  assert.equal(htmlNodeToMarkdown(body), "1. Editable\n2. Field\n3. Hidden\n4. Hidden item\n5. Hidden aria\n6. Invisible\n7. [x] Custom var\n8. After\n9. Tasks\n   - [x] Done");
+});
+
 test("code blocks keep their indentation and language", () => {
   const body = el("body", el("pre", el("code", { class: "language-python" }, "def f():\n    return 1\n")));
   assert.equal(htmlNodeToMarkdown(body), "```python\ndef f():\n    return 1\n```");
@@ -654,6 +791,10 @@ test("long whitespace runs convert in linear time", () => {
   for (const body of bodies) htmlNodeToMarkdown(body);
   const plain = run(" ");
   richPasteMarkdown({ types: ["text/html"], getData: (type: string) => (type === "text/html" ? "<b>x</b>" : plain) }, () => el("body", el("b", "q")));
+  for (const open of ["<input ", "<li "]) {
+    const repeated = open.repeat(20_000);
+    assert.equal(richPasteMarkdown(clipboard(repeated, "x"), () => assert.fail("unclosed tag should not parse")), null);
+  }
   assert.ok(cpuNow() - start < 1000);
 });
 
@@ -688,14 +829,18 @@ test("random nested markup never leaks internal markers", () => {
   const pick = <T>(items: T[]) => items[Math.floor(rnd() * items.length)];
   const atoms = ["a", " ", "  ", "\n", "\n\n", "\n\n\n", "\t", " ", "    x", "`", "|", "*"];
   const styles = ["", "white-space:pre-wrap", "white-space:pre-line", "white-space:normal", "font-weight:700", "font-style:italic"];
-  const tags = ["b", "i", "s", "span", "p", "div", "code", "a", "br", "ul", "li", "table", "tr", "td", "caption", "pre", "blockquote", "h2"];
-  const gen = (depth: number): Child =>
-    depth <= 0 || rnd() < 0.3
-      ? Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => pick(atoms)).join("")
-      : el(pick(tags), { style: pick(styles), href: "https://x.com" }, ...Array.from({ length: Math.floor(rnd() * 4) }, () => gen(depth - 1)));
+  const tags = ["b", "i", "s", "span", "p", "div", "code", "a", "br", "ul", "li", "table", "tr", "td", "caption", "pre", "blockquote", "h2", "input"];
+  const gen = (depth: number): Child => {
+    if (depth <= 0 || rnd() < 0.3) return Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => pick(atoms)).join("");
+    const tag = pick(tags);
+    if (tag === "input") return el("input", { type: "checkbox", disabled: "", ...(rnd() < 0.5 ? { checked: "" } : {}) });
+    const attrs: Record<string, string> = { style: pick(styles), href: "https://x.com" };
+    if (tag === "li" && rnd() < 0.3) Object.assign(attrs, { role: "checkbox", "aria-checked": rnd() < 0.5 ? "true" : "false" });
+    return el(tag, attrs, ...Array.from({ length: Math.floor(rnd() * 4) }, () => gen(depth - 1)));
+  };
   for (let i = 0; i < 3000; i++) {
     const out = htmlNodeToMarkdown(el("body", gen(5)));
-    assert.doesNotMatch(out, /[\u0001-\u0003]/);
+    assert.doesNotMatch(out, /[\u0001-\u0007\u000e-\u0010]/);
   }
 });
 
