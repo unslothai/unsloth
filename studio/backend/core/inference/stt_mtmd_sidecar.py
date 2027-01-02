@@ -1147,9 +1147,7 @@ class MtmdSttSidecar:
             # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
             if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
                 raise SttAudioDecodeError("Audio is too short (min 1 ms).")
-            duration = (
-                (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
-            )
+            duration = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
             decoded_audio = without_long_silence(decoded_audio)
             if not len(decoded_audio):
                 return self._transcription("", language, duration, model_id)
