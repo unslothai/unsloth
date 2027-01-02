@@ -1196,7 +1196,7 @@ def _ep_note_for_trainer(model, training_args, optimizer):
         f"Unsloth: this run trains {trained / 1e6:.1f}M LoRA parameters"
         + ("" if routed else ", none of them on the experts")
         + f", so expert parallel would fit too ({_gib(most)} of {_gib(capacity)} on each GPU) and is usually faster "
-        f'than FSDP2. To use it, start again with {FLAG}="ep={size}". Merged and GGUF export then needs a run of its own.'
+        f'than FSDP2. To use it, start again with {FLAG}="ep={size}".'
     )
     print(note)
     return note
