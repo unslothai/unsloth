@@ -5,7 +5,11 @@ import sys
 
 import pytest
 
-from tests._cp_tp_rl_runs import check_full_finetuning, full_finetuning_runs, reference  # noqa: F401
+from tests._cp_tp_rl_runs import (  # noqa: F401
+    check_full_finetuning,
+    full_finetuning_runs,
+    warm_reference,
+)
 
 pytestmark = [
     pytest.mark.timeout(900),
@@ -14,5 +18,5 @@ pytestmark = [
 
 
 @full_finetuning_runs("mm:qwen4_exp")
-def test_two_cards_match_one_process(reference, arch, kind, run):  # noqa: F811
-    check_full_finetuning(reference, arch, kind, run)
+def test_two_cards_match_one_process(warm_reference, arch, kind, run):  # noqa: F811
+    check_full_finetuning(warm_reference, arch, kind, run)

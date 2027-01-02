@@ -7,11 +7,10 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _cp_tp_rl_runs import WORKER  # noqa: E402
 from _cp_tp_rl_runs import _without_checkpointing  # noqa: E402
 from _cp_tp_rl_runs import close as _close  # noqa: E402
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
-from _shared.warm_script import WarmScripts  # noqa: E402
+from _cp_tp_rl_runs import warm_ranks  # noqa: E402
 from pp_gloo_train import moe_layer_modes  # noqa: E402
 
 pytestmark = [
@@ -39,32 +38,8 @@ RUNS = {
 
 @pytest.fixture(scope = "module")
 def launch(tmp_path_factory):
-    # On a CPU the import does not depend on the rank: one warm process for all ranks saves gigabytes.
-    warm = WarmScripts(
-        tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"), per_run = ("RANK", "LOCAL_RANK")
-    )
-
-    def run(args, env, cwd, world, port):
-        env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the warm server imports unsloth with this env
-        if world > 1:
-            env.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port), TORCHELASTIC_RUN_ID = "none")
-        ranks = []
-        for rank in range(world):
-            if world > 1:
-                env.update(RANK = str(rank), LOCAL_RANK = str(rank))
-                env.update(WORLD_SIZE = str(world), LOCAL_WORLD_SIZE = str(world))
-            ranks.append(warm.start(WORKER, args, env, cwd, cwd / f"{world}.{rank}.log"))
-        code = 0
-        try:
-            for rank in ranks:
-                code = rank.wait(60 if code else 900) or code
-        finally:
-            for rank in ranks:
-                rank.kill()
-        return code, "\n".join(open(rank.log, errors = "replace").read() for rank in ranks)
-
-    yield run
-    warm.close()
+    with warm_ranks(tmp_path_factory.mktemp("warm")) as run:
+        yield run
 
 
 @pytest.mark.parametrize(
