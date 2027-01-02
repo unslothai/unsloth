@@ -79,15 +79,30 @@ export function scriptRunsWithoutAsking(access: ScriptAccess, url: string, permi
   return Boolean(hostOf(url)) && ruleFor(url, permissions).rule.scripts === "allow";
 }
 
-/** "Always allow" on a script prompt saves a rule for the page's host. */
-export function scriptSiteRule(url: string, permissions: AgentPermissions): { site: string; rule: SiteRule } | null {
+function hostRule(url: string, permissions: AgentPermissions, rule: (current: SiteRule, saved: boolean) => SiteRule) {
   const site = normalizeSitePattern(url);
   if (!site || !hostOf(url)) return null;
   const saved = permissions.sites[site];
-  if (saved) return { site, rule: { ...saved, scripts: "allow" } };
+  if (saved) return { site, rule: rule(saved, true) };
   if (Object.keys(permissions.sites).length >= MAX_SITE_RULES) return null;
-  const { rule } = ruleFor(url, permissions);
-  return { site, rule: { ...rule, browsing: rule.browsing === "block" ? "block" : "allow", scripts: "allow", hostOnly: true } };
+  return { site, rule: { ...rule(ruleFor(url, permissions).rule, false), hostOnly: true } };
+}
+
+export function scriptSiteRule(url: string, permissions: AgentPermissions): { site: string; rule: SiteRule } | null {
+  return hostRule(url, permissions, (rule, saved) => ({
+    ...rule,
+    browsing: saved || rule.browsing === "block" ? rule.browsing : "allow",
+    scripts: "allow",
+  }));
+}
+
+export function localSiteRule(url: string, permissions: AgentPermissions): { site: string; rule: SiteRule } | null {
+  return hostRule(url, permissions, (rule) => ({ ...rule, browsing: "allow" }));
+}
+
+export function siteAlwaysAllowed(url: string, permissions: AgentPermissions): boolean {
+  const { rule, site } = ruleFor(url, permissions);
+  return site !== null && rule.browsing === "allow";
 }
 
 const BROWSING = new Set(["allow", "ask", "block"]);

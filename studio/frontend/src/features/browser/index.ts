@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isLoopbackUrl } from "./address";
+import { localOriginOf } from "./address";
 import { browserPanelAvailable, panelViewsAvailable } from "./panel-availability";
 import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-type";
 import { useBrowserPrefsStore } from "./prefs-store";
@@ -71,7 +71,7 @@ export type { PinnedPage } from "./pinned-pages-store";
 export function openUrlInBrowser(url: string): boolean {
   if (!browserPanelAvailable() || !useBrowserPrefsStore.getState().openLinksInBrowser) return false;
   // A local page opens in the panel only when typed there (browser-panel.tsx): its links go to the default browser.
-  if (isLoopbackUrl(url)) return false;
+  if (localOriginOf(url)) return false;
   useBrowserStore.getState().openUrl(url);
   return true;
 }
