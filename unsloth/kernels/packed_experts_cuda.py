@@ -38,7 +38,8 @@ GRIDS = {
 }
 # These read whole units of 64 weights on WIDE_CARDS, one row of N per lane (WIDE).
 UNITS = {*GRIDS, 10, 11}
-WIDE_CARDS = {86}  # the NVIDIA generations where that was timed; the others read one code at a time
+WIDE_CARDS = {86, 89, 120}
+WIDE_PROCESSORS = 84
 TYPES = {
     **G.TYPES,
     2: (32, 18),  # Q4_0
@@ -641,11 +642,12 @@ def _config(rows, K, kind, capability):
     return tiles[0], E._split(tiles[1], K), tiles[2]
 
 
-def _share(rows, processors):
-    """Rows of one expert that share a block of the kernel that reads whole units. 0: so few blocks that a large card
-    idles, and the kernel that reads one code at a time was up to 1.5x as fast."""
+def _share(rows, processors, kind, capability):
+    """Rows of one expert per wide block; 0 (not wide) above 24 rows if blocks are few, or sm_120+ except Q2_K, IQ2_XXS."""
     if rows <= 24:
-        return 1 if rows <= 12 or processors > 3 * rows else 2
+        return 1 if rows <= 12 or processors > 3 * rows or capability >= 120 else 2
+    if capability >= 120 and kind not in (10, 16):
+        return 0
     return 4 if 4 * rows >= 3 * processors else 0
 
 
@@ -658,20 +660,22 @@ _SLOWER_LONG = {
     (89, 2): (13, MAX_ROWS),
     (89, 6): (1, MAX_ROWS),
     (89, 13): (1, MAX_ROWS),
-    (89, 22): (1, 12),
-    (89, 29): (1, 60),
+    (89, 29): (25, 60),
     (120, 2): (1, 60),
     (120, 13): (1, MAX_ROWS),
 }
+_SLOWER_LONG_BY_CODE = {(89, 22): (1, 12), (89, 29): (1, 60)}
 
 
-def _pays(rows, K, experts, kind, capability):
+def _pays(rows, K, experts, kind, capability, index):
     """Whether it was faster than the kernels before it, also with 60% of the rows on a tenth of the experts: those
     read long rows of plain 4, 5 and 8-bit blocks at the speed of the memory, and an expert once for all of its rows."""
     if 2 * rows > 3 * experts:
         return False
     if K > 2816:
-        first, last = _SLOWER_LONG.get((capability, kind), (0, 0))
+        long = capability, kind
+        by_code = long in _SLOWER_LONG_BY_CODE and C.processors(index) > WIDE_PROCESSORS
+        first, last = (_SLOWER_LONG_BY_CODE if by_code else _SLOWER_LONG).get(long, (0, 0))
         if first <= rows <= last:
             return False
     if kind == 8:
@@ -702,7 +706,11 @@ def takes(x, kind, shape):
         and kind in TYPES
         and 0 < x.shape[0] <= MAX_ROWS
         and n <= 1024
-        and (_ENV == "all" or capability in E._CARDS and _pays(x.shape[0], K, n, kind, capability))
+        and (
+            _ENV == "all"
+            or capability in E._CARDS
+            and _pays(x.shape[0], K, n, kind, capability, x.device.index)
+        )
         and K % 64 == 0
         and x.dtype in (torch.bfloat16, torch.float16)
         and x.data_ptr() & 15 == 0
@@ -733,7 +741,9 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     wn, split, share = config or _config(M, K, kind, capability)
     wide = kind in UNITS and (capability in WIDE_CARDS or _ENV == "all")
     if wide and config is None:
-        together = _share(M, C.processors(index))
+        processors = C.processors(index)
+        timed = processors <= WIDE_PROCESSORS or _ENV == "all"
+        together = _share(M, processors, kind, capability) if timed else 0
         wide, share = together > 0, together or share
     if wide:
         wn = max(1, WIDE_WARPS // split)

@@ -1158,6 +1158,7 @@ def h3_on(served, monkeypatch):
     ):
         monkeypatch.setattr(sd_cpp_backend, name, answer)
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: None)
     for name, answer in (
         ("_nvidia_adapter_present", lambda: False),
         ("_accessible_render_vendors", lambda vendors: set(vendors)),

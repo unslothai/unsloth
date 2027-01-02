@@ -155,6 +155,14 @@ def register_busy(check: Callable[[], bool]) -> None:
         _BUSY.append(ref)
 
 
+def render_locks() -> list:
+    """The render lock of every registered backend; on a Mac their background copies take it too."""
+    owners = [getattr(ref(), "__self__", None) for ref in list(_BUSY)]
+    return [
+        lock for lock in (getattr(o, "_generate_lock", None) for o in owners) if lock is not None
+    ]
+
+
 def _busy() -> bool:
     for ref in list(_BUSY):
         check = ref()

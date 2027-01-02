@@ -462,8 +462,15 @@ def _keep_4bit_dtype(call):
     @functools.wraps(call)
     def wrapper(self, *args, **kwargs):
         base = self.get_base_layer()
-        dtype = getattr(getattr(base.weight, "quant_state", None), "dtype", None)
-        out = call(self, *args, **kwargs)
+        weight = base.weight
+        dtype = getattr(getattr(weight, "quant_state", None), "dtype", None)
+        # PEFT hands a vLLM weight's own `to` to Params4bit, which bitsandbytes < 0.50 rejects.
+        own_to = vars(weight).pop("to", None)
+        try:
+            out = call(self, *args, **kwargs)
+        finally:
+            if own_to is not None and base.weight is weight:
+                weight.to = own_to
         state = getattr(base.weight, "quant_state", None)
         if dtype is not None and state is not None:
             state.dtype = dtype
@@ -500,6 +507,19 @@ def _patch_bnb_merge():
             merge, cls.unmerge = _keep_4bit_dtype(merge), _keep_4bit_dtype(cls.unmerge)
         merge._unsloth_lora_merge_patched = True
         cls.merge = merge
+
+
+def _bnb_4bit_layer(base):
+    """With fast_inference = True, PEFT wraps a packed bnb 4-bit base in its 16-bit class, which would add the delta to the packed codes."""
+    peft_bnb = sys.modules.get("peft.tuners.lora.bnb")
+    cls = getattr(peft_bnb, "Linear4bit", None)
+    if (
+        cls is None
+        or not isinstance(base, peft_bnb.bnb.nn.Linear4bit)
+        or getattr(base.weight, "quant_state", None) is None
+    ):
+        return None
+    return cls
 
 
 def _plain_weight(base):
@@ -639,6 +659,9 @@ def patch_peft_lora_merge() -> bool:
         from .lora_rounding import keep_lora_enabled, round_16bit, sample_rows
 
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.merge(self, *args, **kwargs)
         names = _FINAL_MERGE.get()
         key = names.get(id(self)) if names is not None and keep_lora_enabled() else None
         dtype = _merge_dtype(self, base)
@@ -713,8 +736,11 @@ def patch_peft_lora_merge() -> bool:
 
     @functools.wraps(original_unmerge)
     def unmerge(self, *args, **kwargs):
-        result = original_unmerge(self, *args, **kwargs)
         base = self.get_base_layer()
+        four_bit = _bnb_4bit_layer(base)
+        if four_bit is not None:
+            return four_bit.unmerge(self, *args, **kwargs)
+        result = original_unmerge(self, *args, **kwargs)
         if _FP8_MERGE_STATE in base.__dict__ and not self.merged_adapters:
             _restore_fp8(base)
         return result

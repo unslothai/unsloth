@@ -9,6 +9,7 @@ import { getAuthToken } from "@/features/auth";
 import { useNpuStatus } from "@/features/npu";
 import { openOnboarding } from "@/features/onboarding/store";
 import { removeTrainingUnloadGuard } from "@/features/training";
+import { extraVramCards } from "@/components/monitor-cards";
 import { hardwareGpuMemoryGb } from "@/hooks/gpu-vram";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type HardwareInfo, useHardwareInfo } from "@/hooks/use-hardware-info";
@@ -168,8 +169,19 @@ export function AboutTab() {
   const t = useT();
   const deviceType = usePlatformStore((s) => s.deviceType);
   const defaultShell = deviceType === "windows" ? "windows" : "unix";
-  const hw = useHardwareInfo();
+  const hardware = useHardwareInfo();
   const systemInfo = useSystemInfo();
+  // /api/system/hardware lists PyTorch's cards (llama.cpp's only if PyTorch has none).
+  const hw = {
+    ...hardware,
+    gpus: [
+      ...hardware.gpus,
+      ...extraVramCards(systemInfo).map((card) => ({
+        name: card.name ?? null,
+        vramTotalGb: card.memory_total_gb ?? null,
+      })),
+    ],
+  };
   const [llamaStatus, setLlamaStatus] = useState<LlamaUpdateStatus | null>(
     null,
   );

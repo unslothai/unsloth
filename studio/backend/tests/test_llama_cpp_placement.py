@@ -8478,7 +8478,7 @@ def test_a_user_device_selection_keeps_the_base_placement(tmp_path, monkeypatch,
 @pytest.mark.parametrize("path", ["filesize", "auto_ctx", "explicit_ctx"])
 def test_an_unmappable_mask_keeps_the_base_placement(tmp_path, monkeypatch, path):
     # UUID tokens cannot be mapped back, so ordinal 1 would name hidden physical GPU 1.
-    import torch
+    torch = pytest.importorskip("torch")
 
     monkeypatch.setattr(torch.version, "hip", "6.4.0", raising = False)
     monkeypatch.setattr(sys, "platform", "linux")

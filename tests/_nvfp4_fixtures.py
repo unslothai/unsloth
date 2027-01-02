@@ -121,9 +121,13 @@ def nvfp4_tensors(w):
             **{k: v for k, v in _FP4.items() if v is not None and k not in ("observer_kwargs",)}
         ),
     )
-    out = NVFP4PackedCompressor.compress(
-        {"weight": w, "weight_scale": scale, "weight_global_scale": global_scale}, scheme
-    )
+    if hasattr(NVFP4PackedCompressor, "compress_weight"):
+        args = scheme.weights.model_copy(update = {"scale_dtype": torch.float8_e4m3fn})
+        out = NVFP4PackedCompressor().compress_weight(w, scale, global_scale, args)
+    else:
+        out = NVFP4PackedCompressor.compress(
+            {"weight": w, "weight_scale": scale, "weight_global_scale": global_scale}, scheme
+        )
     return out["weight_packed"], out["weight_scale"], global_scale
 
 

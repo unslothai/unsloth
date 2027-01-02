@@ -1435,6 +1435,7 @@ export const pl = {
     cancel: "Anuluj",
     close: "Zamknij",
     delete: "Usuń",
+    remove: "Usuń",
     discard: "Odrzuć",
     done: "Gotowe",
     error: "Błąd",
@@ -6055,13 +6056,13 @@ export const pl = {
       streaming: {
         label: "Włącz strumieniowanie",
         description:
-          "Strumieniuj tekstowe zbiory danych Hugging Face zamiast je pobierać.",
+          "Odczytuj tekstowe zbiory danych z Hugging Face lub plików lokalnych podczas treningu, zamiast najpierw pobierać lub przygotowywać wszystkie dane.",
         unavailable: "Strumieniowanie niedostępne. Aby je włączyć:",
         completionsUnavailable:
           "Niedostępne, gdy włączone jest strumieniowanie zbioru danych.",
         blockers: {
           source:
-            "Użyj zbioru danych Hugging Face (a nie przesłanego pliku lokalnego ani źródła S3).",
+            "Użyj zbioru danych Hugging Face lub lokalnego (a nie źródła S3).",
           maxSteps:
             "Ustaw Maks. liczba kroków > 0 — strumieniowane zbiory danych nie mają znanej długości.",
           trainOnCompletions: "Wyłącz „Tylko odpowiedzi asystenta”.",
@@ -6104,6 +6105,17 @@ export const pl = {
       endPlaceholder: "Koniec",
       clear: "Wyczyść",
       dropFileOrClick: "Upuść plik lub kliknij, aby przesłać",
+      addLocalLabel: "Użyj lokalnego pliku lub folderu",
+      dropOrChoose: "Upuść lub wybierz plik albo folder",
+      inPlaceDetails:
+        "Używane tam, gdzie jest, bez kopiowania i bez względu na rozmiar. PDF, DOCX i TXT nie są zbiorami gotowymi do trenowania, więc najpierw przekonwertuj je w Learning Recipes.",
+      chooseFolder: "Wybierz folder",
+      chooseTitle: "Wybierz zbiór danych",
+      chooseConfirm: "Wybierz",
+      chooseEvalFile: "Wybierz plik ewaluacyjny",
+      chooseLargeFile: "Wybierz tutaj {file}, aby użyć go bez kopiowania.",
+      datasetAdded: "Dodano zbiór danych",
+      usedInPlace: "{file} jest używany tam, gdzie jest. Niczego nie skopiowano.",
       uploadDetails: "Szczegóły przesyłania",
       uploadDetailsTooltip:
         "Maksymalnie {limit} na plik. Pliki PDF, DOCX i TXT nie są gotowymi do trenowania zbiorami danych, więc najpierw przekonwertuj je w Learning Recipes.",

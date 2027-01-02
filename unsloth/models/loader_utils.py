@@ -6388,7 +6388,8 @@ def _remove_same_device_compressed_tensors_offload(model):
     split = len(onload_devices) > 1
     for module in same_device:
         remove_module_offload(module)
-        if split:
+        # Unsloth's rotary classes answer on their input's device, so they need no wrapper.
+        if split and not hasattr(module, "multi_gpu_cos_cached"):
             # The original mover disables autograd and compares data pointers.
             module.forward = _compressed_tensors_input_forward(
                 module.forward.__func__, module
@@ -6446,7 +6447,14 @@ def unpack_compressed_tensors_while_loading(state):
 
     def unpack_and_evict(i, force = False):
         layer = state.layers[i]
-        if i not in state.done and all(p.device.type != "meta" for p in layer.parameters()):
+        # A layer that misses only its expert stacks leaves for RAM now: unpacked later, the CPU would do it.
+        waiting = getattr(
+            state, "waiting", None
+        )  # an older unsloth_zoo keeps such a layer on the card
+        if i not in {*state.done, *(waiting or ())} and all(
+            p.device.type != "meta" or (waiting is not None and "unsloth_packed_" in name)
+            for name, p in layer.named_parameters()
+        ):
             if not unpacker:
                 unpacker.append(_compressed_tensors_unpacker(state.model_ref()))
             if unpacker[0] is None:
@@ -6991,13 +6999,14 @@ def _freeze_layers_on_disk(model):
 
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
+    # Must run before unpacking, which reads the layer names recorded here for the saved ignore list.
+    _tag_compressed_tensors_modules(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
         _decompress_compressed_tensors_model(model)
         _prepare_compressed_tensors_full_finetuning(model)
         return
-    _tag_compressed_tensors_modules(model)
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
         # The layers on the card stay packed; the offloaded ones run and save as plain 16-bit layers.
         for module in offloaded:
