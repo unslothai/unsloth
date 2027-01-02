@@ -1417,7 +1417,7 @@ def _run(
             member.output_dir = _unique_output_dir(cfg, model_name, taken)
         _send(event_queue, "output_dir", member, output_dir = member.output_dir)
         # A later resume must read the same rows back; no marker reads as unbounded.
-        if member.row_bound and not _record_row_bound(member):
+        if not _record_row_bound(member) and member.row_bound:
             logger.warning(
                 "Could not record the max_steps row bound in %s: resuming this run later "
                 "will read it as unbounded",

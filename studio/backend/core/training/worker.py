@@ -65,6 +65,7 @@ from core.training.dataset_bounds import (
     bound_dataset_rows,
     max_train_rows_for_config,
     record_row_bound,
+    resumes_ungraded_run,
     row_bound_for_resume,
     slice_dataset_rows,
     world_size_from_env,
@@ -3785,11 +3786,12 @@ def _run_mlx_training(
         mlx_kept_row_fraction[0] = kept / total
         _send("status", status_message = f"Using {kept} of {total} rows (max_steps run)")
 
-    def _slice(ds):
+    def _slice(ds, keep = lambda rows: rows):
         if dataset_streaming:
-            return _slice_streaming_dataset(ds, slice_start, slice_end)
+            return keep(_slice_streaming_dataset(ds, slice_start, slice_end))
         if slice_start is not None or slice_end is not None:
-            return slice_dataset_rows(ds, slice_start, slice_end)[0]
+            return keep(slice_dataset_rows(ds, slice_start, slice_end)[0])
+        ds = keep(ds)
         if mlx_split_names_rows:
             return ds
         return bound_dataset_rows(
@@ -3799,7 +3801,29 @@ def _run_mlx_training(
             on_bound = _on_bound,
         )
 
-    dataset = _slice(dataset)
+    def _right_answers(ds):
+        nonlocal eval_dataset, eval_enabled
+        if not config.get("format_type") or mlx_raw_text_mode or is_vlm or is_dataset_audio:
+            return ds
+        from utils.datasets.graded_answers import keep_right_answers
+
+        ds, kept, _ = keep_right_answers(
+            ds,
+            eval_dataset,
+            lambda message: _send("warning", message = message),
+            mapping = config.get("custom_format_mapping"),
+            sources = config.get("local_datasets"),
+            eval_sources = config.get("local_eval_datasets"),
+            format_type = config["format_type"],
+            resumes_older_run = resumes_ungraded_run(resume_from_checkpoint),
+        )
+        if kept is None and eval_dataset is not None:
+            # Held-out training rows must not take the place of the user's own evaluation data.
+            eval_enabled = False
+        eval_dataset = kept
+        return ds
+
+    dataset = _slice(dataset, _right_answers)
 
     if not _emit_resource_provenance(
         event_queue,
@@ -4223,8 +4247,12 @@ def _run_mlx_training(
 
     def _record_mlx_row_bound():
         # Pin the subset before any checkpoint lands here; a resume reads it back.
-        if not record_row_bound(output_dir, mlx_max_train_rows, mlx_max_train_rows_seed) and (
-            mlx_max_train_rows
+        reads_grades = not resumes_ungraded_run(resume_from_checkpoint)
+        if (
+            not record_row_bound(
+                output_dir, mlx_max_train_rows, mlx_max_train_rows_seed, reads_grades
+            )
+            and mlx_max_train_rows
         ):
             _send(
                 "warning",
@@ -5596,6 +5624,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 hf_token = hf_token,
                 max_train_rows = max_train_rows,
                 max_train_rows_seed = max_train_rows_seed,
+                resumes_ungraded_run = resumes_ungraded_run(config.get("resume_from_checkpoint")),
                 grpo = grpo_settings,
                 preference = preference_settings,
             )
@@ -6064,7 +6093,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         # Pinned before any checkpoint so resume reads it back rather than re-deriving it.
         if (
             _studio_main_rank()
-            and not record_row_bound(output_dir, max_train_rows, max_train_rows_seed)
+            and not record_row_bound(
+                output_dir,
+                max_train_rows,
+                max_train_rows_seed,
+                not resumes_ungraded_run(resume_from_checkpoint),
+            )
             and max_train_rows
         ):
             # Not fatal: the dataset is already bounded.

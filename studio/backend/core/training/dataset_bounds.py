@@ -149,6 +149,7 @@ def record_row_bound(
     output_dir: Any,
     max_train_rows: Optional[int],
     seed: Any = 3407,
+    reads_grades: bool = True,
 ) -> bool:
     run_dir = run_dir_for_checkpoint(output_dir)
     if not run_dir:
@@ -160,6 +161,7 @@ def record_row_bound(
             {
                 "max_train_rows": _positive_int(max_train_rows, 0) or None,
                 "seed": _seed_int(seed, 3407),
+                "reads_grades": reads_grades,
             }
         )
         handle, tmp_path = tempfile.mkstemp(dir = run_dir, prefix = ".row_bound_", suffix = ".tmp")
@@ -199,6 +201,17 @@ def row_bound_for_resume(
     except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError):
         return None, fallback_seed
     return _positive_int(recorded, 0) or None, _seed_int(marker.get("seed"), fallback_seed)
+
+
+def resumes_ungraded_run(checkpoint_path: Any) -> bool:
+    run_dir = run_dir_for_checkpoint(checkpoint_path)
+    if not run_dir:
+        return False
+    try:
+        with open(os.path.join(run_dir, ROW_BOUND_MARKER_FILE), encoding = "utf-8") as handle:
+            return json.load(handle).get("reads_grades") is not True
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 def bound_dataset_rows(
