@@ -1934,3 +1934,36 @@ def test_an_explicitly_empty_companion_scope_is_not_recomputed():
     assert "_gguf_companion_roots_set" not in pinned.model_dump()
     injected = LoadRequest(model_path = "/models/x", _gguf_companion_roots_set = True)
     assert injected._gguf_companion_roots_set is False
+
+
+def test_a_bare_quant_loads_its_own_build_before_a_newer_tagged_one(hf_cache):
+    from core.inference.llama_cpp import cached_gguf_for_load
+
+    tagged = _build_cache(
+        hf_cache, REPO, {"Q4_K_M-Paired/m-Q4_K_M-Paired.gguf": 64}, snapshot_sha = "b" * 40
+    )
+    assert Path(cached_gguf_for_load(REPO, "Q4_K_M")).is_relative_to(tagged)
+
+    plain = _build_cache(hf_cache, REPO, {"Q4_K_M/m-Q4_K_M.gguf": 64})
+    os.utime(plain, (1, 1))
+    assert Path(cached_gguf_for_load(REPO, "Q4_K_M")).is_relative_to(plain)
+
+    whole = plain / "Q4_K_M" / "m-Q4_K_M.gguf"
+    whole.rename(whole.with_name("m-Q4_K_M-00001-of-00002.gguf"))
+    assert cached_gguf_for_load(REPO, "Q4_K_M") is None
+
+
+def test_an_unreadable_snapshot_does_not_hide_a_readable_one(hf_cache, monkeypatch):
+    from core.inference import llama_cpp
+
+    good = _build_cache(hf_cache, REPO, {"m-Q4_K_M.gguf": 64})
+    _build_cache(hf_cache, REPO, {"m-Q4_K_M.gguf": 64}, snapshot_sha = "b" * 40)
+    read = llama_cpp._gguf_snapshot_files
+
+    def files(snapshot):
+        if snapshot.name == "b" * 40:
+            raise PermissionError(snapshot)
+        return read(snapshot)
+
+    monkeypatch.setattr(llama_cpp, "_gguf_snapshot_files", files)
+    assert Path(llama_cpp.cached_gguf_for_load(REPO, "Q4_K_M")).is_relative_to(good)

@@ -18,22 +18,27 @@ def vllm_gen_lora_name():
     return name
 
 
-def _caller_bound_a_lora(bound, args, kwargs):
-    """A None lora_request kwarg does not count: on a shared engine it means base-model rollouts."""
-    if kwargs.get("lora_request", None) is not None:
-        return True
+def _lora_position(bound, args):
     try:
-        positional = inspect.signature(bound).bind_partial(*args).arguments
+        signature = inspect.signature(bound)
+        if "lora_request" in signature.bind_partial(*args).arguments:
+            return list(signature.parameters).index("lora_request")
     except (TypeError, ValueError):
-        return False
-    return "lora_request" in positional
+        pass
+    return None
 
 
 def with_lora(bound, load_lora):
     @functools.wraps(bound)
     def generate_with_lora(*args, **kwargs):
-        if load_lora is not None and not _caller_bound_a_lora(bound, args, kwargs):
+        if load_lora is None or kwargs.get("lora_request", None) is not None:
+            return bound(*args, **kwargs)
+        position = _lora_position(bound, args)
+        if position is None:
             kwargs["lora_request"] = load_lora(vllm_gen_lora_name(), load_tensors = True)
+        elif args[position] is None:
+            request = load_lora(vllm_gen_lora_name(), load_tensors = True)
+            args = (*args[:position], request, *args[position + 1 :])
         return bound(*args, **kwargs)
 
     return generate_with_lora

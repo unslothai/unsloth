@@ -2377,6 +2377,8 @@ export function ModelsPage() {
     isDatasetMode,
     feedTrendingRows,
     trendingFeed.isLoading,
+    handleRetrySearch,
+    isLoading,
     deviceType,
     handleSelect,
     handleOpenList,

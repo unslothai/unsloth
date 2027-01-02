@@ -14,6 +14,9 @@ const { chatLocalModelOptions } =
 const { localGgufKindFor } =
   await import("../src/features/model-picker/components/model-selector/local-gguf-policy.ts");
 
+const { audioPickIsRoutable, audioPipelineTagFor } =
+  await import("../src/features/model-picker/components/model-selector/audio-picker-policy.ts");
+
 function row(over: Record<string, unknown> = {}) {
   return {
     id: "/models/demo",
@@ -100,6 +103,95 @@ test("a directory with two weight formats yields one option per load id", () => 
 
 test("hf_cache rows stay out of the local list", () => {
   assert.deepEqual(chatLocalModelOptions([row({ source: "hf_cache" })]), []);
+  assert.deepEqual(
+    chatLocalModelOptions([
+      snapshot("/hub/models--org--a/snapshots/1", { active_cache: true }),
+      snapshot("/hub/models--org--b/snapshots/1", { active_cache: null }),
+    ]),
+    [],
+  );
+});
+
+function snapshot(id: string, over: Record<string, unknown> = {}) {
+  return row({
+    id,
+    path: id,
+    source: "hf_cache",
+    active_cache: false,
+    model_format: "safetensors",
+    ...over,
+  });
+}
+
+test("snapshots in a custom folder are listed once, under Custom Folders, with their format", () => {
+  const id = String.raw`E:\models\hub\models--org--Foo-GGUF\snapshots\abc`;
+  const gguf = { model_id: "org/Foo-GGUF", model_format: "gguf" };
+  const options = chatLocalModelOptions([
+    snapshot(id, gguf),
+    snapshot("e:/models/hub/models--org--Foo-GGUF/snapshots/abc/", gguf),
+    snapshot("/hub/models--org--Bar/snapshots/1", { format_variant: "bf16" }),
+    snapshot("/hub/models--org--Bar/snapshots/2/4bit", {
+      capabilities: { can_chat: true, requires_variant: true },
+    }),
+    snapshot("/hub/models--org--bar/snapshots/1"),
+  ]);
+  assert.deepEqual(
+    options.map((o) => [o.id, o.modelFormat, o.isGguf, o.formatVariant, o.requiresVariant]),
+    [
+      [id, "gguf", true, undefined, undefined],
+      ["/hub/models--org--Bar/snapshots/1", "safetensors", undefined, "bf16", undefined],
+      ["/hub/models--org--Bar/snapshots/2/4bit", "safetensors", undefined, undefined, true],
+      ["/hub/models--org--bar/snapshots/1", "safetensors", undefined, undefined, undefined],
+    ],
+  );
+  const [first] = options;
+  assert.equal(first?.baseModel, "Custom Folders");
+  assert.equal(first?.localSource, "hf_cache");
+  assert.equal(first?.modelId, "org/Foo-GGUF");
+  assert.equal(first?.snapshotPath, id);
+  assert.equal(localGgufKindFor(first, true), "variants");
+});
+
+test("snapshots that cannot chat are left out, except audio; other sources are listed as before", () => {
+  const cannotChat = { capabilities: { can_chat: false } };
+  const speech = { ...cannotChat, task: "text-to-speech", audio_type: "snac" };
+  const left = [
+    cannotChat,
+    { companion_prefetch: true },
+    { partial: true },
+    { task: "text-to-image" },
+    { task: "feature-extraction" },
+    { task: "automatic-speech-recognition" },
+    { id: "org/not-a-path", path: "org/not-a-path" },
+  ].map((over, n) => snapshot(`/hub/models--org--m${n}/snapshots/1`, over));
+  const options = chatLocalModelOptions([
+    ...left,
+    row({ id: "/models/bge", path: "/models/bge", ...cannotChat }),
+    row({ id: "/models/tts", path: "/models/tts", source: "custom", ...speech }),
+    snapshot("/hub/models--org--tts/snapshots/1", speech),
+  ]);
+  assert.deepEqual(
+    options.map((option) => [option.id, option.audioType]),
+    [
+      ["/models/bge", undefined],
+      ["/models/tts", "snac"],
+      ["/hub/models--org--tts/snapshots/1", "snac"],
+    ],
+  );
+  const speechSnapshot = options[2];
+  const task = audioPipelineTagFor(speechSnapshot?.audioType, true, false);
+  assert.equal(task, "text-to-speech");
+  assert.equal(
+    audioPickIsRoutable({
+      id: speechSnapshot?.id ?? "",
+      task,
+      isGguf: false,
+      isCurated: false,
+      isLocalCheckpoint: true,
+      audioType: speechSnapshot?.audioType,
+    }),
+    true,
+  );
 });
 
 test("LM Studio rows use the model name without the publisher folder", () => {
@@ -173,7 +265,7 @@ test("a GGUF directory without gguf in its name is still offered as GGUF", () =>
 test("an oMLX folder with a plain name is an MLX row in the On Device picker", async () => {
   const { readFileSync } = await import("node:fs");
   const { localRowIsMlx } = await import("../src/features/hub/lib/format-filters.ts");
-  const { matchesFormat } = await import(
+  const { matchesFormat, nameLooksGguf } = await import(
     "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
   );
   const source = readFileSync(
@@ -185,19 +277,18 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
   );
   const body = /function loraFormat\(lora: LoraModelOption\): FormatTone \{([\s\S]*?)\n\}/.exec(source);
   assert.ok(body, "loraFormat moved");
-  const looksGguf = /const LOOKS_GGUF = (\/[^\n]+\/[a-z]*);/.exec(source);
   const mlxSegment = /const MLX_PATH_SEGMENT = (\/[^\n]+\/[a-z]*);/.exec(source);
-  assert.ok(looksGguf && mlxSegment, "the format regexes moved");
+  assert.ok(mlxSegment, "the format regex moved");
   const loraFormat = new Function(
     "localRowIsMlx",
-    "LOOKS_GGUF",
+    "nameLooksGguf",
     "MLX_PATH_SEGMENT",
     "lora",
     body[1],
   ).bind(
     null,
     localRowIsMlx,
-    new Function(`return ${looksGguf[1]}`)(),
+    nameLooksGguf,
     new Function(`return ${mlxSegment[1]}`)(),
   ) as (lora: unknown) => string;
 
@@ -219,5 +310,33 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
     row({ id: "/models/Qwen3-8B-4bit", path: "/models/Qwen3-8B-4bit", source: "custom" }),
   ]);
   assert.equal(custom?.localSource, "custom");
+
+  const formatOf = (folder: string, repo: string) =>
+    loraFormat(
+      chatLocalModelOptions([
+        snapshot(`/${folder}/hub/models--${repo.replace("/", "--")}/snapshots/abc`, {
+          model_id: repo,
+        }),
+      ])[0],
+    );
+  assert.equal(formatOf("gguf-cache", "org/Text"), "checkpoint");
+  assert.equal(formatOf("mlx/old", "org/Text"), "checkpoint");
+  assert.equal(formatOf("old", "mlx-community/Text-4bit"), "mlx");
   assert.equal(loraFormat(custom), "checkpoint");
+});
+
+test("a cache snapshot with GGUF and safetensors files is offered as GGUF, whichever row comes first", () => {
+  const id = String.raw`E:\hub\models--org--mixed\snapshots\1`;
+  const both = ["safetensors", "gguf"].map((model_format) => snapshot(id, { model_format }));
+  for (const rows of [both, [both[1], both[0]]]) {
+    assert.deepEqual(
+      chatLocalModelOptions(rows).map((option) => [option.id, option.isGguf]),
+      [[id, true]],
+    );
+  }
+  const [weights] = chatLocalModelOptions([
+    both[0],
+    snapshot(id, { model_format: "gguf", partial: true }),
+  ]);
+  assert.equal(weights?.modelFormat, "safetensors");
 });

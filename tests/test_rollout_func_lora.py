@@ -76,6 +76,7 @@ def _rollout(prompts, trainer):
     llm.generate(prompts, lora_request = None)
     llm.chat(prompts)
     llm.chat(prompts, None, False, "mine")
+    llm.chat(prompts, None, False, None)
     llm.generate(prompts, lora_request = "mine")
     llm.collective_rpc("reload_weights")
     llm.collective_rpc("sleep")
@@ -86,7 +87,7 @@ def test_every_direct_call_gets_the_live_lora():
     trainer = _trainer(_rollout)
     engine = trainer.vllm_generation.llm
     assert _module().call_rollout_func(trainer, ["p"], trainer) == "rows"
-    assert engine.requests == ["lora 1", "lora 2", "lora 3", "mine", "mine"]
+    assert engine.requests == ["lora 1", "lora 2", "lora 3", "mine", "lora 4", "mine"]
     assert all(load_tensors for _, load_tensors in trainer.loads)
     assert engine.rpc == ["sleep"]
 
@@ -118,7 +119,7 @@ def test_nothing_changes_without_a_shared_engine(case):
     assert _module().call_rollout_func(trainer, ["p"], trainer) == "rows"
     assert trainer.loads == []
     if case != "server":
-        assert engine.requests == [None, None, None, "mine", "mine"]
+        assert engine.requests == [None, None, None, "mine", None, "mine"]
 
 
 def test_the_helper_inside_a_rollout_loads_once_per_call():

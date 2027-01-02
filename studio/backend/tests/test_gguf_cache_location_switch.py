@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from hub.services.models import cache_inventory, deletion, gguf_variants
+from hub.services.models import cache_inventory, deletion, gguf_variants, local_inventory
 from hub.utils import inventory_scan
 from .gguf_cache_location_fixtures import cache_client, cache_locations
 from utils import hf_cache_settings
@@ -208,6 +208,26 @@ def test_listing_requires_opt_in(cache_locations, cache_client):
         if repo.parent == hf_cache_settings.get_hf_cache_paths().hub_cache
     }
     assert {v["quant"] for v in response.json()["variants"] if v["downloaded"]} == active
+
+
+@pytest.mark.parametrize("quant, extra_rows", [("Q4_K_M", 1), ("Q6_K", 0), ("Q8_0", 0)])
+def test_a_custom_folder_adds_a_row_only_for_a_quant_no_models_folder_has(
+    cache_locations, cache_client, monkeypatch, tmp_path, quant, extra_rows
+):
+    repo_id, _ = cache_locations
+    folder = tmp_path / "scan"
+    repo = folder / "models--Org--Model-GGUF"
+    snapshot = repo / "snapshots" / ("d" * 40)
+    snapshot.mkdir(parents = True)
+    (snapshot / f"Model-{quant}.gguf").write_bytes(b"\0" * 256)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("d" * 40)
+    monkeypatch.setattr(local_inventory, "list_scan_folders", lambda: [{"path": str(folder)}])
+    inventory_scan.invalidate_hf_cache_scans()
+    listing = cache_client.get("/api/hub/local").json()["models"]
+    rows = [m for m in listing if m.get("model_id") == repo_id]
+    assert [m["path"] for m in rows if str(folder) in m["path"]] == [str(snapshot)] * extra_rows
+    assert len(rows) == 1 + extra_rows
 
 
 def test_reveal_opens_the_on_device_rows_copy(cache_locations, cache_client, monkeypatch):

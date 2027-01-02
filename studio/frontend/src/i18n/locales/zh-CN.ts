@@ -4835,6 +4835,10 @@ export const zhCN = {
       fineTuneExport: "将聊天用作训练数据",
       fineTuneExportDescription:
         "用你的聊天创建用于微调的 JSONL 数据集。可以在“训练”中加载，在“配方”中调整，或直接导出。",
+      fineTuneIncludes:
+        "包含推理、工具调用和工具结果，但不包含可用工具的列表。",
+      fineTuneLimits:
+        "许多模型只保留聊天中最后一个回答的推理。较长的工具结果可能超出上下文长度，超出部分会被截断。“训练”中的“查看 Token”会显示哪些内容参与训练。",
       fineTuneExportAction: "导出 JSONL",
       fineTuneRunAction: "运行",
       fineTuneExportingAction: "正在导出...",

@@ -5211,6 +5211,10 @@ export const cs = {
       fineTuneExport: "Použít chaty jako trénovací data",
       fineTuneExportDescription:
         "Vytvořte z chatů datovou sadu JSONL pro doladění. Načtěte ji v části Trénování, upravte v Receptech nebo ji exportujte.",
+      fineTuneIncludes:
+        "Obsahuje uvažování, volání nástrojů a jejich výsledky, ale ne seznam dostupných nástrojů.",
+      fineTuneLimits:
+        "Mnoho modelů zachovává uvažování jen v poslední odpovědi chatu. Dlouhé výsledky nástrojů mohou přesáhnout délku kontextu a zbytek se ořízne. Co se trénuje, ukáže Náhled tokenů v části Trénování.",
       fineTuneExportAction: "Exportovat JSONL",
       fineTuneRunAction: "Spustit",
       fineTuneExportingAction: "Exportování...",

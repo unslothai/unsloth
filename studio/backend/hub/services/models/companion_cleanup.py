@@ -225,14 +225,14 @@ def _variant_bytes(
     freed: bool = True,
 ) -> int:
     from hub.services.models.deletion import (
-        _audio_cpp_package_scope,
+        _variant_package_scope,
         _main_gguf_variant_keys,
         _main_key,
     )
 
     wanted = _variant_keys(repo_info, variant, preferred_path)
     main_keys = _main_gguf_variant_keys(repo_info, preferred_path)
-    package_files, protected = _audio_cpp_package_scope(repo_info, variant)
+    package_files, protected = _variant_package_scope(repo_info, variant, preferred_path)
 
     def _matches(name: str, path: Optional[Path]) -> bool:
         return (
@@ -254,14 +254,16 @@ def _remaining_main_gguf_variants(
     preferred_path: Optional[str] = None,
 ) -> set[str]:
     from hub.services.models.deletion import (
-        _audio_cpp_package_scope,
+        _variant_package_scope,
         _main_gguf_variant_keys,
         _repo_file_matches,
     )
 
     skip = _variant_keys(repo_info, excluding, preferred_path) if excluding else set()
     package_files, protected = (
-        _audio_cpp_package_scope(repo_info, excluding) if excluding else (frozenset(), frozenset())
+        _variant_package_scope(repo_info, excluding, preferred_path)
+        if excluding
+        else (frozenset(), frozenset())
     )
     removed_package_paths = {
         snap

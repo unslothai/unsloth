@@ -1044,3 +1044,76 @@ def test_builds_under_quant_named_directories_stay_apart(tmp_path):
     _delete_gguf_variant_from_repos(repo.repo_id, "Q4_K_M", [repo], None, root = tmp_path)
     assert not (snap / "alpha-Q4_K_M/model.gguf").is_symlink()
     assert (snap / "beta-Q4_K_M/model.gguf").is_symlink()
+
+
+def test_deleting_a_bare_quant_never_takes_the_tagged_build(tmp_path):
+    from hub.services.models.deletion import (
+        _delete_gguf_variant_from_repos,
+        _variant_keys_to_delete,
+    )
+
+    paired = "Q4_K_M-Paired/model-Q4_K_M-Paired"
+    repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf", "Q8_0/model-Q8_0.gguf"])
+    assert _variant_keys_to_delete(repo, "Q4_K_M") == {"q4_k_m"}
+
+    _delete_gguf_variant_from_repos(repo.repo_id, paired, [repo], None, root = tmp_path)
+    assert [entry.name for entry in snapshot.iterdir()] == ["Q8_0"]
+
+
+def test_deleting_a_root_build_without_a_record_keeps_a_sibling_partial(tmp_path, monkeypatch):
+    from hub.services.models.deletion import _delete_gguf_variant_from_repos
+    from hub.utils import download_manifest
+    from utils import hf_cache_settings
+
+    paths = SimpleNamespace(hub_cache = tmp_path)
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
+    repo, snapshot = _cache_repo(tmp_path, ["Q4_K_M.gguf"])
+    (snapshot / "Q4_K_M").mkdir()
+    key = ("model", repo.repo_id, "Q4_K_M")
+    assert download_manifest.write_cancel_marker(*key, "http", hub_cache = tmp_path)
+    _delete_gguf_variant_from_repos(repo.repo_id, "Q4_K_M", [repo], None, root = tmp_path)
+    assert (snapshot / "Q4_K_M").is_dir()
+    assert download_manifest.has_cancel_marker(*key, hub_cache = tmp_path)
+
+
+def test_an_empty_tagged_folder_is_not_the_bare_quant(tmp_path):
+    from hub.utils.gguf import list_empty_gguf_variant_dirs
+
+    _repo, snapshot = _cache_repo(tmp_path, ["Q8_0-X/m-Q8_0-X.gguf"])
+    for name in ("Q4_K_M-Paired", "Q8_0"):
+        (snapshot / name).mkdir()
+    assert list_empty_gguf_variant_dirs("huihui-ai/Model-GGUF", root = tmp_path) == {"Q8_0"}
+
+
+def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted(tmp_path):
+    from hub.services.models.deletion import _loaded_repo_variant_blocks_delete
+
+    def blocks(loaded_folder):
+        path = f"/cache/snapshots/rev/{loaded_folder}/m-{loaded_folder.split('/')[-1]}.gguf"
+        return _loaded_repo_variant_blocks_delete(
+            "org/repo", "org/repo", "Q4_K_M-Paired/m-Q4_K_M-Paired", "Q4_K_M", path
+        )
+
+    assert blocks("Q4_K_M-Paired")
+    assert not blocks("Q4_K_M")
+    assert not blocks("distilled/Q4_K_M-Paired")
+
+    paired = "Q4_K_M-Paired/m-Q4_K_M-Paired"
+    folder = tmp_path / "models"
+    loaded = {"Q4_K_M": False, "Q4_K_M-Paired": True}
+    for name, blocked in loaded.items():
+        file = str(folder / name / f"m-{name}.gguf")
+        args = (str(folder), str(folder), paired, "Q4_K_M", file)
+        assert _loaded_repo_variant_blocks_delete(*args) == blocked
+
+    repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf"])
+    folder_link, file_link = tmp_path / "current", tmp_path / "m-Q4_K_M.gguf"
+    try:
+        folder_link.symlink_to(snapshot, target_is_directory = True)
+        file_link.symlink_to(snapshot / f"{paired}.gguf")
+    except OSError:
+        return
+    for file in (folder_link / f"{paired}.gguf", file_link):
+        assert _loaded_repo_variant_blocks_delete(
+            repo.repo_id, repo.repo_id, paired, "Q4_K_M", str(file)
+        )

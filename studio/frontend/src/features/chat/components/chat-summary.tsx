@@ -54,6 +54,7 @@ import { LoadedModelMark } from "@/components/assistant-ui/composer-model-picker
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { BookIcon, GitBranchIcon } from "lucide-react";
 import { Reorder, useDragControls } from "motion/react";
+import { holdGlides, useSectionGlide } from "../hooks/use-section-glide";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
   Fragment,
@@ -299,9 +300,12 @@ function SummarySection({
       dragConstraints={bounds ?? undefined}
       dragElastic={0}
       layout="position"
+      layoutRoot={true}
+      onBeforeLayoutMeasure={holdGlides}
       onDragStart={() => setLifted(true)}
       onDragTransitionEnd={() => setLifted(false)}
       data-summary-section={id}
+      data-lifted={lifted ? "" : undefined}
       className={cn(
         "relative rounded-2xl py-[calc(12px*var(--ui-space-scale,1))] [&+&]:before:absolute [&+&]:before:inset-x-3 [&+&]:before:top-0 [&+&]:before:border-t [&+&]:before:border-[rgb(0_0_0_/_calc(0.08*var(--contrast-wash-gain,1)))] dark:[&+&]:before:border-[rgb(255_255_255_/_calc(0.08*var(--contrast-wash-gain,1)))]",
         lifted && "z-10! bg-popover shadow-lg before:hidden",
@@ -988,6 +992,7 @@ export function ChatSummaryPage({
   const git = useProjectGit();
   const order = useSummaryOrder((state) => state.order);
   const group = useRef<HTMLDivElement>(null);
+  useSectionGlide(group, order);
   const create = () => afterClose(onClose, () => triggerShortcut("openComposerMenu"));
   const sections: Record<SummarySectionId, ReactNode> = {
     environment: <EnvironmentSection git={git} onClose={onClose} />,

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useRef, useState } from "react";
+import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth/session-events";
 import type { SystemGpuDevice } from "@/hooks/gpu-selection";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { extraArgFlags, tensorSplitOverrideCount } from "../model-config/llama-extra-args";
@@ -35,6 +36,10 @@ function refreshSplitProbe() {
 const ESTIMATE_CACHE_LIMIT = 32;
 
 const estimateCache = new Map<string, MemoryEstimate>();
+
+if (typeof window !== "undefined") {
+  window.addEventListener(AUTH_SESSION_CLEARED_EVENT, () => estimateCache.clear());
+}
 
 export function cachedMemoryEstimate(key: string | null): MemoryEstimate | null {
   return key == null ? null : (estimateCache.get(key) ?? null);
@@ -92,6 +97,7 @@ export function estimateKey(
   if (!request) return null;
   return JSON.stringify([
     request.modelPath,
+    request.loaded ?? false,
     request.ggufVariant ?? null,
     request.engramPrecision ?? null,
     tokenIdentity(request.hfToken),

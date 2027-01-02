@@ -7,15 +7,19 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type * as HookModule from "../src/features/model-picker/hooks/use-memory-estimate.ts";
 import type { MemoryEstimate } from "../src/features/model-picker/api/memory-estimate.ts";
+import * as sessionEvents from "../src/features/auth/session-events.ts";
 import * as llamaExtraArgs from "../src/features/model-picker/model-config/llama-extra-args.ts";
 import * as estimateContext from "../src/features/model-picker/model-config/estimate-context.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 let fetches = 0;
+const session = new EventTarget();
+Object.assign(globalThis, { window: session });
 const hook = loadWithStubs<typeof HookModule>(
   new URL("../src/features/model-picker/hooks/use-memory-estimate.ts", import.meta.url),
   {
     react: React,
+    "@/features/auth/session-events": sessionEvents,
     "@/hooks/use-system": { fetchSystemInfo: async () => ({ memory_refreshed: true }) },
     "../api/memory-estimate": {
       fetchMemoryEstimate: async () => {
@@ -27,6 +31,8 @@ const hook = loadWithStubs<typeof HookModule>(
     "../model-config/estimate-context": estimateContext,
   },
 );
+
+Reflect.deleteProperty(globalThis, "window");
 
 const estimate = { available: true, totalBytes: 7 } as MemoryEstimate;
 
@@ -121,6 +127,7 @@ test("only a model's first estimate skips the debounce; edits while it runs are 
     new URL("../src/features/model-picker/hooks/use-memory-estimate.ts", import.meta.url),
     {
       react: harness.fakeReact,
+      "@/features/auth/session-events": sessionEvents,
       "@/hooks/use-system": { fetchSystemInfo: async () => ({ memory_refreshed: true }) },
       "../api/memory-estimate": {
         fetchMemoryEstimate: () => {
@@ -142,4 +149,16 @@ test("only a model's first estimate skips the debounce; edits while it runs are 
   assert.equal(calls, 1, "a drag before the first answer does not fire per step");
   t.mock.timers.tick(250);
   assert.equal(calls, 2, "the settled value is priced once");
+});
+
+test("a model that starts or stops running is priced again at the same settings", () => {
+  const settings = { modelPath: "org/pinned-GGUF", nCtx: 8192, nParallel: 1 };
+  assert.notEqual(hook.estimateKey({ ...settings, loaded: true }), hook.estimateKey(settings));
+});
+
+test("signing out forgets the estimates, so the next account never sees them", () => {
+  const key = hook.estimateKey({ modelPath: "org/model-GGUF", loaded: true })!;
+  hook.rememberMemoryEstimate(key, estimate);
+  session.dispatchEvent(new Event(sessionEvents.AUTH_SESSION_CLEARED_EVENT));
+  assert.equal(hook.cachedMemoryEstimate(key), null);
 });

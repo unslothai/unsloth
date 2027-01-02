@@ -142,6 +142,15 @@ class TestTableFromAnotherQuant:
             _shard("UD-Q4_K_XL", 1),
             [_shard("UD-Q4_K_XL", 2)],
         )
+        tagged = tmp_path / "tagged" / "UD-Q4_K_XL-X" / "m-UD-Q4_K_XL-X-00001-of-00002.gguf"
+        tagged.parent.mkdir(parents = True)
+        tagged.write_bytes((snap / _shard("UD-Q4_K_XL", 1)).read_bytes())
+        with monkeypatch.context() as patch:
+            both = [tmp_path / "tagged", snap]
+            patch.setattr(lc, "_cached_gguf_snapshots", lambda repo_id: iter(both))
+            patch.setattr("core.inference.engram_tables.table_shard_skipped", lambda *a: True)
+            main, _shards = lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL")
+            assert main == _shard("UD-Q4_K_XL", 1)
         (snap / _shard("UD-Q8_K_XL", 2)).unlink()
         assert lc._cached_engram_split_resolution(REPO, "UD-Q4_K_XL") == (None, [])
 

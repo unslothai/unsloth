@@ -20,10 +20,13 @@ import {
   filterRows,
   findChosenRow,
   isChatTask,
+  isShadowedByActiveCacheRow,
   isTestFixtureRepo,
   SECTION_LABEL,
   localSection,
   mergeChanged,
+  nameLooksGguf,
+  normalizePathId,
   orderBySection,
   pickerAlignOffset,
   pickerDropOffset,
@@ -34,6 +37,7 @@ import {
   quantUpdateCachePath,
   readBounded,
   repoSection,
+  rowMatchesCheckpoint,
   sectionsHaveRows,
   sliderLevels,
   sliderValue,
@@ -2571,4 +2575,184 @@ test("a pick reaches the page once, a media pick opens its page instead, and a p
   assert.deepEqual(pick(), [["open", false]]);
   phone.current = false;
   assert.deepEqual(pick(), []);
+});
+
+test("custom-folder cache snapshots are listed unless the Models folder holds the same download", async () => {
+  const { registerBundlerResolver } = await import("./helpers/kit.ts");
+  registerBundlerResolver();
+  const { chatLocalModelOptions } = await import(
+    "../src/features/chat/local-model-options.ts"
+  );
+  const snapshot = (id: string, model_id: string, model_format: string) => ({
+    id,
+    path: id,
+    display_name: model_id.split("/")[1],
+    source: "hf_cache",
+    active_cache: false,
+    model_id,
+    model_format,
+  });
+  const options = chatLocalModelOptions([
+    snapshot(String.raw`D:\a\models--org--Foo-GGUF\snapshots\1`, "org/Foo-GGUF", "gguf"),
+    snapshot("e:/HUB/models--org--Foo-GGUF/snapshots/2", "Org/foo-gguf", "gguf"),
+    snapshot(String.raw`D:\a\models--org--Bar\snapshots\3`, "org/Bar", "safetensors"),
+  ] as never);
+  const cached = [
+    {
+      repo_id: "org/Foo-GGUF",
+      cache_path: String.raw`E:\hub\models--org--Foo-GGUF`,
+      partial: false,
+    },
+  ];
+  assert.deepEqual(
+    options
+      .filter((option) => !isShadowedByActiveCacheRow(option, cached, []))
+      .map((o) => [o.name, localSection(o.source, o.baseModel), o.isGguf]),
+    [
+      ["Foo-GGUF", "custom", true],
+      ["Bar", "custom", undefined],
+    ],
+  );
+});
+
+test("a custom-folder snapshot is hidden only by the same download in the Models folder", () => {
+  const repo = String.raw`C:\hub\models--org--repo`;
+  const elsewhere = String.raw`E:\custom\models--org--repo\snapshots\a`;
+  const shadowed = (
+    lora: Record<string, unknown>,
+    held: Record<string, unknown> = {},
+  ) => {
+    const cached = [{ repo_id: "org/repo", cache_path: repo, partial: false, ...held }];
+    const option = {
+      id: elsewhere,
+      localSource: "hf_cache",
+      modelId: "Org/Repo",
+      modelFormat: "gguf",
+      ...lora,
+    };
+    return isShadowedByActiveCacheRow(
+      option,
+      held.model_format ? [] : cached,
+      held.model_format ? cached : [],
+    );
+  };
+  const weights = { model_format: "safetensors" };
+  const posix = { cache_path: "/hub/models--org--repo" };
+  const cases: [string, boolean, Parameters<typeof shadowed>][] = [
+    ["GGUF in another folder", false, [{}]],
+    ["same folder", true, [{ id: `${repo}\\snapshots\\a` }]],
+    ["same folder, other spelling", true, [{ id: "c:/HUB/models--org--repo/snapshots/a/" }]],
+    ["the repo folder itself", true, [{ id: repo }]],
+    ["repo-2 is not repo", false, [{ id: `${repo}-2\\snapshots\\a` }]],
+    ["same POSIX folder", true, [{ id: "/hub/models--org--repo/snapshots/a" }, posix]],
+    ["POSIX paths keep their case", false, [{ id: "/hub/models--org--Repo/snapshots/a" }, posix]],
+    ["other source", false, [{ id: repo, localSource: "custom" }]],
+    ["no repo id", false, [{ id: repo, modelId: undefined }]],
+    ["other repo", false, [{ id: repo, modelId: "org/other" }]],
+    ["partial download", false, [{ id: repo }, { partial: true }]],
+    ["unknown completeness", false, [{ id: repo }, { partial: undefined }]],
+    ["other quant", false, [{ id: repo, formatVariant: "Q4_K_M" }]],
+    ["other format", false, [{ id: repo, modelFormat: "safetensors" }]],
+    ["GGUF of unknown format", true, [{ id: repo, modelFormat: undefined, isGguf: true }]],
+    ["no cache path, same load id", true, [{ id: "ref:1" }, { cache_path: "", load_id: "ref:1" }]],
+    ["no cache path, other load id", false, [{ id: "ref:2" }, { cache_path: "", load_id: "ref:1" }]],
+    ["whole checkpoint in another folder", true, [{ modelFormat: "checkpoint" }, weights]],
+    ["GGUF beside a checkpoint", false, [{}, weights]],
+    ["other checkpoint", false, [{ modelFormat: "checkpoint", modelId: "org/other" }, weights]],
+    ["checkpoint of unknown format", true, [{ modelFormat: "unknown" }, weights]],
+    ["checkpoint of unknown completeness", false, [{ modelFormat: "checkpoint" }, { ...weights, partial: undefined }]],
+    ["MLX beside a checkpoint", false, [{ modelFormat: "mlx" }, weights]],
+    ["partial checkpoint", false, [{ modelFormat: "safetensors" }, { ...weights, partial: true }]],
+    ["other precision", false, [{ modelFormat: "safetensors", formatVariant: "bf16" }, weights]],
+    ["precision folder elsewhere", false, [{ modelFormat: "safetensors", requiresVariant: true }, weights]],
+    [
+      "precision folder in the same repo",
+      true,
+      [{ id: `${repo}\\snapshots\\a\\4bit`, modelFormat: "safetensors", requiresVariant: true }, weights],
+    ],
+    [
+      "cached repo made of precision folders",
+      false,
+      [{ modelFormat: "safetensors" }, { ...weights, capabilities: { requires_variant: true } }],
+    ],
+  ];
+  for (const [name, expected, args] of cases) {
+    assert.equal(shadowed(...args), expected, name);
+  }
+});
+
+test("every listed custom-folder snapshot can be revealed", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.indexOf("const revealFor = (");
+  const end = picker.indexOf("\n  };", start) + 5;
+  const revealed: string[][] = [];
+  const revealFor = new Function(
+    "fineTunedSource",
+    "revealLocalModel",
+    "localInfo",
+    `${stripTypeScriptTypes(picker.slice(start, end))}\nreturn revealFor;`,
+  )(
+    () => null,
+    (path: string, id: string) => revealed.push([path, id]),
+    new Map([["/models/a", { id: "/models/a", path: "/models/a/x.gguf" }]]),
+  );
+  revealFor({ id: "/hub/s/1", lora: { source: "local", snapshotPath: "/hub/s/1" } })();
+  revealFor({ id: "/models/a", lora: { source: "local" } })();
+  assert.equal(revealFor({ id: "/models/b", lora: { source: "local" } }), undefined);
+  assert.deepEqual(revealed, [
+    ["/hub/s/1", "/hub/s/1"],
+    ["/models/a/x.gguf", "/models/a"],
+  ]);
+});
+
+test("path ids ignore case and slashes on Windows only, everywhere rows are matched", () => {
+  const backslash = String.raw`/mnt/models/Foo\Bar`;
+  const cases: [string, string][] = [
+    [String.raw`C:\Models\Qwen`, "c:/models/qwen"],
+    ["c:/models/qwen/", "c:/models/qwen"],
+    ["C:\\", "c:/"],
+    [String.raw`\\server\share\Model`, "//server/share/model"],
+    ["//SERVER/share/model", "//server/share/model"],
+    ["/mnt/Models/Qwen/", "/mnt/Models/Qwen"],
+    [`${backslash}/`, backslash],
+    [`//${backslash}/`, `//${backslash}`],
+    ["/", "/"],
+    ["//", "//"],
+    ["///", "///"],
+    ["Org/Repo", "org/repo"],
+  ];
+  for (const [id, expected] of cases) {
+    assert.equal(normalizePathId(id), expected, id);
+  }
+
+  const local = (id: string) => row({ key: id, id, kind: "local", section: "custom" });
+  const upper = local("/models/Foo");
+  const lower = local("/models/foo");
+  const windows = local(String.raw`C:\models\Foo`);
+  const rows = [upper, lower, local("/models/foo/"), windows, local("c:/models/foo/")];
+  assert.deepEqual(dedupeRows(rows), [upper, lower, windows]);
+  assert.deepEqual(filterRows(rows, FAVORITES_TAB, "", () => true), [upper, lower, windows]);
+  assert.equal(findChosenRow(rows, "/models/foo/"), lower);
+  assert.equal(findChosenRow(rows, "C:/Models/foo"), windows);
+  assert.equal(rowMatchesCheckpoint(upper, "/models/foo"), false);
+  assert.equal(rowMatchesCheckpoint({ id: "x", aliases: [windows.id] }, "c:/models/foo"), true);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /loaded\.set\(normalizePathId\(servedAs\(m\)\), m\)/);
+  assert.match(picker, /loaded\.get\(normalizePathId\(row\.id\)\)/);
+  assert.match(
+    picker,
+    /isShadowedByActiveCacheRow\(\s*lora,\s*inventory\.cachedGguf,\s*inventory\.cachedModels/,
+  );
+});
+
+test("a cache snapshot under a folder named gguf is not taken for a GGUF", () => {
+  const id = "/archive/gguf-cache/hub/models--org--Text/snapshots/abc";
+  assert.equal(nameLooksGguf(id, "hf_cache"), false);
+  assert.equal(nameLooksGguf(id, "custom"), true);
+  assert.equal(nameLooksGguf("/models/Foo-GGUF", undefined), true);
 });

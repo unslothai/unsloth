@@ -862,8 +862,8 @@ export function ImportExportTab() {
         </SettingsRow>
         <SettingsRow
           label={t("settings.data.fineTuneExport")}
-          description={t("settings.data.trainingSummary")}
-          hint={t("settings.data.fineTuneExportDescription")}
+          description={`${t("settings.data.trainingSummary")} ${t("settings.data.fineTuneIncludes")}`}
+          hint={`${t("settings.data.fineTuneExportDescription")} ${t("settings.data.fineTuneLimits")}`}
         >
           <div className="flex items-center gap-2">
             <DropdownMenu>

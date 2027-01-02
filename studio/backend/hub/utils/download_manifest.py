@@ -183,6 +183,23 @@ def _read_state_payload(path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _names_tagged_build(payload: Optional[dict]) -> bool:
+    from utils.gguf_names import in_tagged_quant_folder, is_mmproj_filename, is_mtp_drafter_path
+
+    variant, files = (payload or {}).get("variant"), (payload or {}).get("expected_files")
+    if not isinstance(variant, str) or "/" in variant or not isinstance(files, list):
+        return False
+    paths = (file.get("path") for file in files if isinstance(file, dict))
+    return any(
+        isinstance(path, str)
+        and in_tagged_quant_folder(path)
+        # A plain build may use the projector or drafter of a tagged folder.
+        and not is_mmproj_filename(path)
+        and not is_mtp_drafter_path(path)
+        for path in paths
+    )
+
+
 def _manifest_from_payload(
     data: Optional[dict], repo_type: RepoType, repo_id: str
 ) -> Optional[Manifest]:
@@ -508,6 +525,9 @@ def write_manifest(
             commit: _expected_files_payload(files) for commit, files in (older_copies or {}).items()
         },
     }
+    if _names_tagged_build(payload):
+        # The repo has no plain build, so the bare name meant this one.
+        payload["tagged_build"] = True
     return _atomic_write_json(path, payload)
 
 
@@ -561,7 +581,8 @@ def read_manifest(
     if path is None:
         return None
     data = _read_state_payload(path)
-    if data is None:
+    # Older versions filed Q4_K_M-Paired under Q4_K_M; such a record does not describe Q4_K_M.
+    if data is None or (_names_tagged_build(data) and not data.get("tagged_build")):
         return None
     payload_identity = _state_payload_identity(data)
     if payload_identity is None or not _state_payload_identity_matches_entry(path, data, repo_type):
@@ -1379,6 +1400,8 @@ def _state_file_records(
     except OSError:
         return ()
     payload = _read_state_payload(entry)
+    if not fail_closed and _names_tagged_build(payload):
+        return ()
     lower_stem, separator = stem.lower(), "--variant--"
     matches: list[tuple[tuple[RepoType, str], str]] = []
     offset = lower_stem.find(separator)
@@ -1614,6 +1637,8 @@ def _iter_variant_state_files(
             fallback = stem[len(prefix) :]
             if fallback:
                 payload = _read_state_payload(entry)
+                if not cancel_markers and _names_tagged_build(payload):
+                    continue
                 payload_identity = _state_payload_identity(payload)
                 variant_payload = payload
                 if payload_identity is not None:

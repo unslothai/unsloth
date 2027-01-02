@@ -96,7 +96,7 @@ export function resolveResidentEstimateRequest(
     ggufVariant: source.ggufVariant,
     hfToken: source.hfToken,
     nativePathToken: source.nativePathToken,
-    ...(settings ?? {}),
+    ...(settings ? { ...settings, loaded: true } : {}),
     nCtx: Math.floor(context),
     ...(mlx
       ? {

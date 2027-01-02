@@ -22,6 +22,31 @@ GGUF_QUANT_RE = re.compile(
 )
 
 
+BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
+_FILE_ENDING_RE = re.compile(r"(?:-[0-9]+-of-[0-9]+)?(?:\.gguf)?$", re.IGNORECASE)
+
+
+def in_tagged_quant_folder(path: str) -> bool:
+    *folders, name = path.replace("\\", "/").lower().split("/")
+    return any(
+        folder in name and is_tagged_quant_folder(folder, _FILE_ENDING_RE.sub("", name, count = 1))
+        for folder in folders
+    )
+
+
+def is_tagged_quant_folder(folder: str, stem: str) -> bool:
+    """A tagged folder (Q4_K_M-Paired/) is its own build, judged on this path alone."""
+    if not folder or not stem.lower().endswith(folder.lower()):
+        return False
+    quant = GGUF_QUANT_RE.search(folder)
+    if quant is None:
+        return False
+    if quant.start():
+        before = stem[: -len(folder)]
+        return folder[quant.start() - 1] in "-_" and before.endswith(("-", "_", "."))
+    return BPW_SUFFIX_RE.sub("", folder[quant.end() :], count = 1)[:1] in ("-", "_")
+
+
 def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 
