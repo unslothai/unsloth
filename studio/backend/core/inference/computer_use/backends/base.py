@@ -38,7 +38,6 @@ class FrontWindow:
     title: str = ""
     pid: int = 0
     bounds: Optional[tuple[float, float, float, float]] = None
-    # The system's own number for it, where there is one.
     handle: int = field(default = 0, compare = False)
 
     def contains(self, x: float, y: float) -> bool:
@@ -131,7 +130,6 @@ class Backend:
         return None
 
     def bring_forward(self, window: FrontWindow) -> bool:
-        """Ask for this window to be in front again; False if it cannot be raised."""
         return False
 
     def resolve_app(self, name: str) -> str:

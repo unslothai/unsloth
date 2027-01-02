@@ -1091,7 +1091,6 @@ def asked_about(
     call,
     window = CALCULATOR,
 ):
-    """The question is shown over `window`, and clicking Allow puts Unsloth in front."""
     desktop.front = window
     asks = policy.call_asks(call, SESSION)
     desktop.behind, desktop.front = [window], OWN
@@ -1109,7 +1108,6 @@ def test_after_allow_the_window_the_question_was_about_comes_back(desktop):
     assert asked_about(desktop, typing)["apps"] == ["Calculator"]
     assert run(typing, approved = True).startswith("Done:")
     assert done(desktop) == [("bring_forward", "Calculator"), ("type", "47*23=")]
-    # It is known to the chat now, and only an answer brings a window back.
     desktop.front = OWN
     assert "own window" in run(typing)
     desktop.front = CALCULATOR
@@ -1143,7 +1141,6 @@ def test_a_question_asked_over_unsloth_brings_no_window_back(desktop):
     look()
     typing = {"action": "type", "text": "x"}
     asked_about(desktop, typing)
-    # The user said no; the next question comes while Unsloth is in front.
     policy.call_asks(typing, SESSION)
     assert "own window" in run(typing, approved = True)
     assert done(desktop) == []

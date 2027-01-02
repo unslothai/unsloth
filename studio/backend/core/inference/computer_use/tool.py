@@ -303,7 +303,6 @@ class _Run:
                 )
 
     def _return_to_asked(self) -> None:
-        """Clicking Allow put Unsloth in front: the window the question was about comes back."""
         asked = self.asked
         if asked is None or self._stopped() or policy.blocked_window(asked):
             return

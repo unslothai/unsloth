@@ -347,7 +347,6 @@ def test_windows_brings_a_store_app_back_after_a_click_on_another_window(windows
         assert settings.app_id == "systemsettings.exe", settings
         assert settings.app and "Frame Host" not in settings.app and settings.handle
         with _tk_window(tmp_path):
-            # Another process takes the front, as Unsloth does when Allow is clicked.
             _wait_for(lambda: windows.front_window().handle != settings.handle, 10)
             over = next(
                 (hwnd, bounds) for hwnd, bounds in windows.window_stack() if hwnd != settings.handle

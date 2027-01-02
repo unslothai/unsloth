@@ -437,7 +437,6 @@ class MacBackend(Backend):
         return number.value
 
     def _windows(self, on_screen: bool = True) -> list[tuple[int, int, FrontWindow]]:
-        """Windows, topmost first, as (level, window number, window)."""
         found: list[tuple[int, int, FrontWindow]] = []
         options = _WINDOW_LIST_NO_DESKTOP | (_WINDOW_LIST_ON_SCREEN if on_screen else 0)
         windows = self._lib.CGWindowListCopyWindowInfo(options, 0)

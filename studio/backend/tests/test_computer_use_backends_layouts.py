@@ -509,7 +509,6 @@ SYSTEM_APPS = r"C:\Windows\SystemApps"
 
 
 def _framed(backend, app_pid):
-    """A Store app's window: the frame belongs to ApplicationFrameHost, the app is a child window."""
     programs = {
         4: (r"C:\Windows\System32\ApplicationFrameHost.exe", ""),
         7: (SYSTEM_APPS + r"\CalculatorApp.exe", CALCULATOR_ID),
@@ -538,7 +537,6 @@ def test_windows_names_a_store_app_and_not_the_frame_around_it(start_menu):
     start_menu.lists["blocked_apps"] = ["Calculator"]
     assert policy.blocked_window(shown) == "Calculator"
     assert policy.asks_every_time(*dataclasses.astuple(_framed(backend, 8))[:2])
-    # Not the host's name: allowing that once would allow every Store app.
     unknown = _framed(backend, 0)
     assert (unknown.app, unknown.app_id) == ("", "")
 
@@ -870,7 +868,6 @@ def test_macos_front_window_records_handle_and_bring_forward_checks_window_exist
     assert seen_on_screen[-1] is False
     assert len(opened) == 1
 
-    # Window closed (Cmd+W) while app stays alive, or PID reused by another window.
     all_windows[:] = [(0, 99, other)]
     assert backend.bring_forward(front) is False
     assert len(opened) == 1

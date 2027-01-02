@@ -532,7 +532,6 @@ class WindowsBackend(Backend):
         )
 
     def _program(self, pid: int) -> tuple[str, str]:
-        """A process's file, and its Start menu AppID if it is a Store app."""
         handle = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return "", ""
@@ -549,7 +548,6 @@ class WindowsBackend(Backend):
             self._kernel32.CloseHandle(handle)
 
     def _framed_process(self, hwnd: Any, host: int) -> int:
-        """The Store app shown in this frame, 0 while it has none (starting, or minimised)."""
         user32, found = self._user32, []
         name = ctypes.create_unicode_buffer(64)
 
@@ -565,7 +563,6 @@ class WindowsBackend(Backend):
         return found[0] if found else 0
 
     def _start_names(self, wait: bool = True) -> dict[str, str]:
-        """Start menu names by executable or Store AppID, read in background; the last list serves meanwhile, `wait` awaits the first."""
         with self._start_lock:
             cached = self._start_index
             if cached is not None and time.monotonic() - cached[0] < _START_INDEX_TTL_S:

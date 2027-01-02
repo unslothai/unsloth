@@ -36,7 +36,6 @@ _UNICODE_KEYSYM = 0x01000000
 _ANY_PROPERTY_TYPE = 0
 _CLIENT_MESSAGE = 33
 _FROM_PAGER = 2
-# SubstructureNotify and SubstructureRedirect.
 _TO_WINDOW_MANAGER = (1 << 19) | (1 << 20)
 # Clients re-read the keyboard map lazily; typing straight after a change lands the old symbol.
 _REMAP_SETTLE_S = 0.03
@@ -845,7 +844,6 @@ class LinuxBackend(Backend):
         )
 
     def bring_forward(self, window: FrontWindow) -> bool:
-        """As a taskbar asks the window manager for it; without one nothing covers the window."""
         if self._problem or not window.handle or (not window.pid and not window.app_id):
             return False
         with self._lock:
