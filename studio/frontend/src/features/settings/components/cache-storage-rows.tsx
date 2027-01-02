@@ -30,6 +30,7 @@ import {
   loadCacheBreakdown,
   loadCacheInventory,
   purgeCaches,
+  storedBytes,
 } from "../api/caches";
 import { SettingsCardRow } from "./storage-overview";
 import { HfCacheModelClear } from "./hf-cache-model-clear";
@@ -421,6 +422,8 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
     if (await cache.runPurge(keys)) setTarget(null);
   };
 
+  const stored = storedBytes(inventory);
+
   const confirmTitle =
     target?.kind === "single"
       ? t("settings.resources.storage.caches.confirmOneTitle", {
@@ -441,14 +444,23 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
       <SettingsCardRow
         label={t("settings.resources.storage.caches.label")}
         description={
-          loadError
-            ? loadError
-            : loading && !inventory
-              ? t("settings.resources.storage.caches.measuring")
-              : t("settings.resources.storage.caches.description", {
-                  size: formatCacheSize(inventory?.totalBytes ?? 0),
-                  reclaimable: formatCacheSize(reclaimable),
-                })
+          loadError ? (
+            loadError
+          ) : loading && !inventory ? (
+            t("settings.resources.storage.caches.measuring")
+          ) : (
+            <>
+              {t("settings.resources.storage.caches.description", {
+                size: formatCacheSize(stored.caches),
+                reclaimable: formatCacheSize(reclaimable),
+              })}
+              {stored.models > 0 ? (
+                <span className="block">
+                  {`${t("settings.resources.storage.segmentModels")}: ${formatCacheSize(stored.models)}`}
+                </span>
+              ) : null}
+            </>
+          )
         }
         hint={t("settings.resources.storage.caches.hint")}
       >

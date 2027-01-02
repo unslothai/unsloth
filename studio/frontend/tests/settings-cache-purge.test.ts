@@ -26,6 +26,7 @@ type CachesApi = {
     freeBytes: number | null;
   };
   bulkPurgeKeys: (inventory: unknown) => string[];
+  storedBytes: (inventory: unknown) => { models: number; caches: number };
 };
 
 type Request = { url: string; init: RequestInit | undefined };
@@ -143,6 +144,21 @@ const apiInventory = (
   reclaimable_bytes: 1000,
   free_bytes: 42,
   total_disk_bytes: 100,
+});
+
+test("downloaded models are counted apart from the caches", () => {
+  const { api } = loadApi(() => json({}));
+  const inventory = api.inventoryFromApi(
+    apiInventory([
+      apiEntry("uv", { size_bytes: 8 }),
+      apiEntry("hf_datasets", { size_bytes: 16, opt_in: true }),
+      apiEntry("hf_hub", { size_bytes: 1300, opt_in: true }),
+      apiEntry("npu_models", { size_bytes: 5, opt_in: true }),
+      apiEntry("pip", { size_bytes: 99, present: false }),
+    ]),
+  );
+  assert.deepEqual(api.storedBytes(inventory), { models: 1305, caches: 24 });
+  assert.deepEqual(api.storedBytes(null), { models: 0, caches: 0 });
 });
 
 test("a purge posts cache keys and nothing that could be a path", async () => {

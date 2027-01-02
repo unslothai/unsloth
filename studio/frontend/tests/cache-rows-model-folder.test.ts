@@ -46,6 +46,7 @@ function loadRows(): Rows {
     "@hugeicons/react": { HugeiconsIcon: noop },
     "../api/caches": {
       bulkPurgeKeys: () => [],
+      storedBytes: () => ({ models: 0, caches: 0 }),
       loadCacheInventory: async () => null,
       purgeCaches: async () => null,
     },
@@ -197,6 +198,7 @@ function driveRows(options: {
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "../api/caches": {
       bulkPurgeKeys: () => ["uv"],
+      storedBytes: () => ({ models: 0, caches: 0 }),
       loadCacheInventory: options.load,
       purgeCaches: options.purge ?? (async () => ({})),
     },
