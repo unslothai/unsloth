@@ -1340,7 +1340,7 @@ export function ModelsPage() {
             (key) =>
               matchesHubCapability(row, key) &&
               (key !== "audio" ||
-                (linkedAudioTool === null || !showsAudioCpp
+                (linkedAudioTool === null
                   ? matchesHubAudioTask(row.result.pipelineTag, linkedAudioTask)
                   : resultServesTool(
                       row.result,
@@ -1365,7 +1365,6 @@ export function ModelsPage() {
     deferredCapabilityFilters,
     linkedAudioTask,
     linkedAudioTool,
-    showsAudioCpp,
     audioCppModels.catalog,
     activeChannel,
     fitOnDeviceOnly,
