@@ -60036,6 +60036,7 @@ async def _outgrows_torch_kwarg(
         load_blocker = _mlx_load_blocker(request),
         allow_oversized = bool(request.allow_oversized_load),
         allow_network = allow_network,
+        local_only = not allow_network or bool(request.local_files_only),
         gpu_ordinal = gpu_ordinal,
         memory_picked = memory_is_picked(request),
     )

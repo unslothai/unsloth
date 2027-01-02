@@ -57,6 +57,8 @@ def pc(monkeypatch):
     monkeypatch.delenv(df.SD_CPP_TEXT_ENCODER_QUANT_ENV, raising = False)
     monkeypatch.delenv(diffusion_small_host.HOST_RAM_LIMIT_ENV, raising = False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: False)
     return _pc
 
@@ -271,6 +273,61 @@ def test_the_room_check_counts_the_file_that_is_loaded(pc, ram_gib, quant, mib):
     pc(ram_gib)
     gguf = _gguf(quant) if quant else None
     assert route._windows_encoder_mib(FAM, FAM.base_repo, gguf_filename = gguf) == mib
+
+
+@pytest.mark.parametrize(
+    "on_disk, mib",
+    [
+        ((FULL,), 16733),
+        ((LARGE,), 9411),
+        ((LARGE, FULL), 9411),
+        ((SMALL, FULL), 6015),
+    ],
+)
+def test_the_room_check_counts_the_cached_encoder_used_offline(pc, monkeypatch, on_disk, mib):
+    pc(32.0, on_disk = on_disk)
+    gguf = _gguf("Q4_K_M")
+    assert route._windows_encoder_mib(FAM, FAM.base_repo, gguf_filename = gguf) == 6015
+    assert (
+        route._windows_encoder_mib(FAM, FAM.base_repo, gguf_filename = gguf, local_only = True) == mib
+    )
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert route._windows_encoder_mib(FAM, FAM.base_repo, gguf_filename = gguf) == mib
+
+
+def test_offline_windows_apu_refuses_native_when_cached_bf16_encoder_outgrows_ram(pc, monkeypatch):
+    pc(24.0, on_disk = (FULL,))
+    target = types.SimpleNamespace(backend = "rocm")
+    best = (types.SimpleNamespace(free_mib = 18000, total_mib = 18000), 18000)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(diffusion_memory, "apu_dedicated_mib", lambda: 2048)
+    monkeypatch.setattr(diffusion_memory, "SHARED_GPU_KEEP_FREE_MIB", 1024)
+    gguf_bytes = 4005 << 20
+    assert (
+        route._native_holds(
+            FAM, FAM.base_repo, gguf_bytes, target, best, gguf_filename = _gguf("Q4_K_M")
+        )
+        is True
+    )
+    assert (
+        route._native_holds(
+            FAM,
+            FAM.base_repo,
+            gguf_bytes,
+            target,
+            best,
+            gguf_filename = _gguf("Q4_K_M"),
+            local_only = True,
+        )
+        is False
+    )
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert (
+        route._native_holds(
+            FAM, FAM.base_repo, gguf_bytes, target, best, gguf_filename = _gguf("Q4_K_M")
+        )
+        is False
+    )
 
 
 def test_a_4_bit_file_on_disk_downloads_nothing_and_loads_it(pc, monkeypatch):

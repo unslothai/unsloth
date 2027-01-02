@@ -152,17 +152,24 @@ def _windows_encoder_mib(
     fam: DiffusionFamily,
     base: str,
     gguf_filename: Optional[str] = None,
+    *,
+    local_only: bool = False,
 ) -> Optional[int]:
     name = "flux.2-klein-9b" if fam.name == "flux.2-klein" and "9b" in base.lower() else fam.name
     sizes = _ENGINE_ENCODER_MIB.get(name)
     if sizes is None:
         return None
     if fam.name == "qwen-image-2.1":
-        llm = next(
-            file
-            for _repo, file, kind in sd_cpp_text_encoders_for(fam, gguf_filename = gguf_filename)
-            if kind == "llm"
+        repo, llm, kind = next(
+            entry
+            for entry in sd_cpp_text_encoders_for(fam, gguf_filename = gguf_filename)
+            if entry[2] == "llm"
         )
+        from utils.utils import hf_env_offline
+
+        if local_only or hf_env_offline():
+            from core.inference.sd_cpp_backend import _cached_text_encoder_alternative
+            llm = _cached_text_encoder_alternative(repo, llm, kind) or llm
         return next(size for mark, size in zip(("Q4_K", "Q8_0", "BF16"), sizes) if mark in llm)
     tag = sd_cpp_text_encoder_quant()
     if tag in ("Q4_K_M", "BF16"):
@@ -177,6 +184,7 @@ def _native_holds(
     target: Any,
     best: Any = None,
     gguf_filename: Optional[str] = None,
+    local_only: bool = False,
 ) -> bool:
     from core.inference import diffusion_memory as dm
 
@@ -185,7 +193,9 @@ def _native_holds(
             return False
         need = gguf_bytes // 1024**2 + _ENGINE_COMPUTE_MIB
         if sys.platform == "win32":
-            encoder = _windows_encoder_mib(fam, base, gguf_filename = gguf_filename)
+            encoder = _windows_encoder_mib(
+                fam, base, gguf_filename = gguf_filename, local_only = local_only
+            )
             room = best[1] + dm.apu_dedicated_mib() - dm.SHARED_GPU_KEEP_FREE_MIB
             if encoder is None or need + encoder > room:
                 return False
@@ -253,6 +263,7 @@ def gguf_outgrows_torch(
     load_blocker: Optional[str] = None,
     allow_oversized: bool = False,
     allow_network: bool = True,
+    local_only: bool = False,
     gpu_ordinal: Optional[int] = None,
     memory_picked: bool = False,
 ) -> bool:
@@ -306,7 +317,15 @@ def gguf_outgrows_torch(
             return False
         return (
             bool(size)
-            and _native_holds(fam, base, size, target, best, gguf_filename = gguf_filename)
+            and _native_holds(
+                fam,
+                base,
+                size,
+                target,
+                best,
+                gguf_filename = gguf_filename,
+                local_only = local_only,
+            )
             and _outgrows(fam, base, size, target, best)
         )
     except Exception as exc:  # noqa: BLE001 -- unread: PyTorch stays the engine

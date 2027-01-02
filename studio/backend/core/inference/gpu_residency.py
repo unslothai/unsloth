@@ -959,6 +959,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         load_blocker = blocker,
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
+        local_only = bool(getattr(request, "local_files_only", False)),
         gpu_ordinal = gpu_ordinal,
         memory_picked = memory_is_picked(request),
     )
