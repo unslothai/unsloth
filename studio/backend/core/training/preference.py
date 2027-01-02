@@ -650,6 +650,34 @@ def _row_features(dataset, cols: dict, method: str) -> dict:
     return {"prompt": turns, "chosen": turns, "rejected": turns}
 
 
+def _graded_reply(dataset, cols: dict) -> str:
+    """The column that the label of a KTO row grades: `answer` can be the reference beside a graded attempt.
+    With a rejected reply in the row it shows, as a reply with a false label is the rejected one."""
+    columns = list(dataset.column_names)
+    completion = cols["completion"]
+    rejected = _pick(columns, None, REJECTED_COLUMN_CANDIDATES, "rejected")
+    if rejected is None or _pick(columns, None, CHOSEN_COLUMN_CANDIDATES, "chosen") is None:
+        return completion
+    features = dataset.features
+    replies = [
+        name
+        for name in columns
+        if name not in (cols["prompt"], cols["label"], rejected)
+        and getattr(features[name], "dtype", None) in ("string", "large_string")
+    ]
+    if completion not in replies or len(replies) < 2:
+        return completion
+    wrong, same = 0, dict.fromkeys(replies, 0)
+    rows = dataset.select(range(min(len(dataset), 10_000)))
+    for row in rows.select_columns([cols["label"], rejected, *replies]):
+        if row[rejected] and str(row[cols["label"]]).strip().lower() in _FALSE | {"0.0"}:
+            wrong += 1
+            for name in replies:
+                same[name] += row[name] == row[rejected]
+    found = [name for name in replies if 2 * same[name] > wrong]
+    return found[0] if len(found) == 1 and not same[completion] else completion
+
+
 def build_preference_dataset(
     dataset,
     method: str,
@@ -663,6 +691,8 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
+    if "completion" in cols and not settings.get("completion_column") and len(dataset):
+        cols["completion"] = _graded_reply(dataset, cols)
     asked = "" if settings.get("prompt_column") else str(cols["prompt"]).lower()
     context = next((c for c in columns if c.lower() == "input"), None)
     if asked == "instruction" and context is not None:

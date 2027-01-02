@@ -1614,6 +1614,49 @@ def test_kto_column_selection_with_both_formats(settings, expected):
     assert [(r["completion"][0]["content"], r["label"]) for r in mapped] == expected
 
 
+def _graded_attempts(**more):
+    """`answer` is the reference; the label grades the attempt in `generated`."""
+    wrong = {"answer": "12", "generated": "8", "label": False, "chosen": "12", "rejected": "8"}
+    right = {"answer": "12", "generated": "Twelve", "label": True, "chosen": "12", "rejected": "9"}
+    return [{"question": "How many edges has a cube?", **row, **more} for row in (wrong, right)]
+
+
+def _graded_replies(rows, settings = None):
+    mapped, cols = _pref().build_preference_dataset(_dataset(rows), "kto", settings)
+    return [(r["completion"][0]["content"], r["label"]) for r in mapped], cols
+
+
+@pytest.mark.parametrize("name", ["generated", "student_solution"])
+@pytest.mark.parametrize("wrong, right", [(False, True), (0, 1), ("false", "true")])
+def test_kto_reads_the_reply_that_the_label_grades(name, wrong, right):
+    rows = [
+        {(name if k == "generated" else k): v for k, v in row.items()} for row in _graded_attempts()
+    ]
+    rows = [{**row, "label": right if row["label"] else wrong} for row in rows]
+    assert _graded_replies(rows)[0] == [("8", False), ("Twelve", True)]
+    by_hand = _graded_replies(rows, {"completion_column": "answer"})[0]
+    assert by_hand == [("12", False), ("12", True)]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # The answer itself is graded.
+        _graded_attempts(answer = "8"),
+        # No rejected reply shows what the label is about.
+        [{k: v for k, v in row.items() if k != "rejected"} for row in _graded_attempts()],
+        _graded_attempts(rejected = "7"),
+        _graded_attempts(rejected = None),
+        _graded_attempts(label = True),
+        # Two columns hold the rejected reply.
+        _graded_attempts(generated = "8", draft = "8", rejected = "8"),
+    ],
+    ids = ["graded answer", "no pair", "other reply", "empty", "no wrong row", "two copies"],
+)
+def test_kto_keeps_the_answer_without_proof_that_another_reply_is_graded(rows):
+    assert _graded_replies(rows)[1]["completion"] == "answer"
+
+
 def test_kto_label_values():
     pref = _pref()
     assert [pref.label_value(v) for v in (True, False, 1, 0, 1.0, "Yes", " bad ")] == [
