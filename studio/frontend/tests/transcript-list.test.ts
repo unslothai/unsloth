@@ -37,7 +37,20 @@ const text = (node: unknown): string =>
       : text((node as Element | null)?.props?.children ?? "");
 
 async function list(kept: TranscriptRecord[]) {
-  const server = { kept, asked: [] as string[] };
+  let pending: (() => void) | null = null;
+  let holdNext = false;
+  const server = {
+    kept,
+    asked: [] as string[],
+    holdNext: () => {
+      holdNext = true;
+    },
+    release: () => {
+      const done = pending;
+      pending = null;
+      done?.();
+    },
+  };
   const view$ = zustandCreate(() => ({
     query: "",
     sorts: { audio: { by: "updated", ascending: false } },
@@ -93,18 +106,25 @@ async function list(kept: TranscriptRecord[]) {
         offers.push(offer),
     },
     "./api": {
-      listTranscripts: async (
+      listTranscripts: (
         archived: boolean,
         _before: string | null,
         search = "",
       ) => {
         server.asked.push(search);
-        return {
+        const page = {
           transcripts: server.kept.filter(
             (item) => item.archived === archived && item.text.includes(search),
           ),
           next_cursor: null,
         };
+        if (holdNext) {
+          holdNext = false;
+          return new Promise<typeof page>((resolve) => {
+            pending = () => resolve(page);
+          });
+        }
+        return Promise.resolve(page);
       },
       archiveTranscript: async (id: string, archived: boolean) => {
         server.kept = server.kept.map((item) =>
@@ -127,10 +147,15 @@ async function list(kept: TranscriptRecord[]) {
     latest: null as TranscriptRecord | null,
     currentId: null as string | null,
   };
+  const selected: string[] = [];
+  let focusedCurrent = 0;
   const view = open(TranscriptGallery, () => ({
     active: true,
     canSelect: () => true,
-    onSelect: () => undefined,
+    onSelect: (record: TranscriptRecord) => selected.push(record.id),
+    onFocusCurrent: () => {
+      focusedCurrent += 1;
+    },
     onDelete: () => {
       Object.assign(props, { latest: null, currentId: null });
     },
@@ -162,8 +187,14 @@ async function list(kept: TranscriptRecord[]) {
   };
   return {
     server,
+    selected,
+    focusedCurrent: () => focusedCurrent,
     offers,
     view,
+    setQuery: async (query: string) => {
+      view$.setState({ query });
+      await view.settle();
+    },
     search,
     shown,
     ids: () =>
@@ -240,4 +271,69 @@ test("the last transcript deleted is gone, not archived", async () => {
   away.server.kept.push(row("c", "New"));
   await away.show(row("c", "New"));
   assert.equal(away.shown(), undefined);
+});
+
+test("search includes a matching open transcript without reopening it", async () => {
+  const budget = row("a", "our budget");
+  const travel = row("b", "our travel");
+  const page = await list([budget, travel]);
+  await page.show(budget);
+  assert.deepEqual(page.ids(), ["b"]);
+  await page.search("budget");
+  assert.deepEqual(page.ids(), ["a"]);
+  page.shown().onOpen(budget);
+  assert.deepEqual([page.selected, page.focusedCurrent()], [[], 1]);
+  await page.search("our");
+  assert.deepEqual(page.ids(), ["a", "b"]);
+  page.shown().onOpen(travel);
+  assert.deepEqual([page.selected, page.focusedCurrent()], [["b"], 1]);
+  await page.search("missing");
+  assert.deepEqual(page.ids(), []);
+  await page.search("");
+  assert.deepEqual(page.ids(), ["b"]);
+});
+
+test("pending and whitespace searches do not flash stale open rows or empty states", async () => {
+  const budget = row("a", "our budget");
+  const travel = row("b", "our travel");
+  const page = await list([budget, travel]);
+  await page.show(budget);
+
+  page.server.holdNext();
+  await page.search("missing");
+  assert.deepEqual(page.ids(), ["b"]);
+  assert.equal(page.shown().loading, true);
+  page.server.release();
+  await page.view.settle();
+  assert.deepEqual(page.ids(), []);
+  assert.equal(page.shown().loading, false);
+
+  await page.search("budget");
+  assert.deepEqual(page.ids(), ["a"]);
+
+  page.server.holdNext();
+  await page.setQuery("");
+  await new Promise((done) => setTimeout(done, 20));
+  await page.view.settle();
+  assert.deepEqual(page.ids(), ["a"]);
+  assert.equal(page.shown().loading, true);
+  assert.equal(page.shown().onClear, null);
+  page.server.release();
+  await page.view.settle();
+  assert.deepEqual(page.ids(), ["b"]);
+  assert.equal(page.shown().loading, false);
+  assert.ok(page.shown().onClear);
+
+  const solo = await list([budget]);
+  await solo.show(budget);
+  assert.equal(solo.shown(), undefined);
+  await solo.setQuery("budget");
+  assert.equal(solo.shown().loading, true);
+  await new Promise((done) => setTimeout(done, 260));
+  await solo.view.settle();
+  assert.deepEqual(solo.ids(), ["a"]);
+  assert.equal(solo.shown().loading, false);
+
+  await solo.search("   ");
+  assert.equal(solo.shown(), undefined);
 });

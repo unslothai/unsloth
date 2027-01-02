@@ -162,6 +162,7 @@ export function TranscriptGallery({
   currentId,
   latest,
   onSelect,
+  onFocusCurrent,
   onDelete,
   canSelect,
   sendHandlersFor,
@@ -174,6 +175,7 @@ export function TranscriptGallery({
   currentId: string | null;
   latest: TranscriptRecord | null;
   onSelect: (record: TranscriptRecord) => void;
+  onFocusCurrent?: () => void;
   onDelete: (ids: string[] | null) => void;
   canSelect: () => boolean;
   sendHandlersFor: TranscriptSendHandlers;
@@ -190,11 +192,13 @@ export function TranscriptGallery({
   const [menuOf, setMenuOf] = useState<string | null>(null);
   const [leaving, setLeaving] = useState<readonly string[]>([]);
   const query = useCreateView((state) => state.query);
+  const trimmedQuery = query.trim();
   const [search, setSearch] = useState("");
+  const [searched, setSearched] = useState("");
   useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), query ? 250 : 0);
+    const timer = setTimeout(() => setSearch(trimmedQuery), trimmedQuery ? 250 : 0);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [trimmedQuery]);
   const generation = useRef(0);
   const loadingRef = useRef(false);
   const currentIdRef = useRef(currentId);
@@ -210,6 +214,7 @@ export function TranscriptGallery({
       .then((page) => {
         if (ticket !== generation.current) return;
         setRecords(page.transcripts);
+        setSearched(search);
         setCursor(page.next_cursor);
         setFailed(false);
         if (page.transcripts.length > 0) setArchivedIds([]);
@@ -223,6 +228,7 @@ export function TranscriptGallery({
         if (ticket !== generation.current) return;
         // Rows and cursor belong to the view just left; keeping them mislabels and mispages.
         setRecords([]);
+        setSearched(search);
         setCursor(null);
         setFailed(true);
         toast.error(
@@ -248,7 +254,7 @@ export function TranscriptGallery({
     };
   }, [active, latest, refresh]);
   const loadMore = async () => {
-    if (!cursor || loadingRef.current) return;
+    if (!cursor || loadingRef.current || trimmedQuery !== searched) return;
     const ticket = generation.current;
     loadingRef.current = true;
     setLoading(true);
@@ -393,11 +399,11 @@ export function TranscriptGallery({
     (latest && latest.id === currentId ? latest : null);
   const topRow = top(current ? recordMenu(current, true) : null);
   const others = records.filter(
-    ({ id }) => !(leaving.includes(id) || (topRow && id === currentId)),
+    ({ id }) => !(leaving.includes(id) || (!searched && topRow && id === currentId)),
   );
   const hasArchived = archivedIds.some((id) => !leaving.includes(id));
   const listShown =
-    listed && (others.length > 0 || cursor || archived || hasArchived || query !== "");
+    listed && (others.length > 0 || cursor || archived || hasArchived || trimmedQuery !== "");
   const rows = listed && failed ? (
     <LoadFailed
       busy={loading}
@@ -412,12 +418,16 @@ export function TranscriptGallery({
     <SimpleTranscripts
       records={others}
       query={query}
-      loading={loading}
+      loading={loading || trimmedQuery !== searched}
       archived={archived}
       byDay={sort.by === "updated"}
-      onClear={!archived && !query.trim() && records.length > 0 ? () => void askClear() : null}
+      onClear={!archived && !trimmedQuery && !searched && records.length > 0 ? () => void askClear() : null}
       onMore={cursor ? () => void loadMore() : null}
       onOpen={(record) => {
+        if (topRow && record.id === currentId) {
+          onFocusCurrent?.();
+          return;
+        }
         if (canSelect()) onSelect(record);
       }}
       menuOf={(record) => recordMenu(record, false)}
