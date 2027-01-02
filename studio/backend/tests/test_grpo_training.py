@@ -4078,6 +4078,8 @@ def test_grpo_leaves_ids_links_and_topics_out_of_the_prompt(cells):
     rows = [{"context": cell, "question": "Who?", "answer": "A"} for cell in cells * 3]
     train, selector, _ = _grpo_module().build_prompt_dataset(_dataset(rows))
     assert selector == "question" and train[0]["prompt"][-1]["content"] == "Who?"
+    both = _dataset(rows).add_column("passage", ["A text to read."] * len(rows))
+    assert _grpo_module().build_prompt_dataset(both)[1] == ("passage", "question")
     rows.append({"context": "A text to read.", "question": "Who?", "answer": "A"})
     assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
 
