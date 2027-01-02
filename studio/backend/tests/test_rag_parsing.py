@@ -52,6 +52,113 @@ def test_pdf_extracts_markdown_table(tmp_path, monkeypatch):
     assert "#" in text or "|" in text
 
 
+@pytest.mark.parametrize(
+    "gap, left, merged", [(0, 290, False), (20, 290, False), (0, 50, False), (0, 290, True)]
+)
+def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merged):
+    import pymupdf
+
+    pytest.importorskip("pymupdf4llm")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+
+        def cell(
+            x,
+            y,
+            right,
+            value,
+            height = 24,
+        ):
+            page.draw_rect((x, y, right, y + height))
+            page.insert_text((x + 5, y + 16), value, fontsize = 10)
+
+        if merged:
+            cell(50, 48, 260, "Order")
+            cell(260, 48, 510, "Costs")
+        for y, row in [
+            (72, ("Item", "Qty", "Rate", "Amount")),
+            (96, ("Labour", "3", "$30.00", "$90.00")),
+            (120, ("Packing", "1", "$24.00", "$24.00")),
+        ]:
+            for x, right, text in zip((50, 200, 260, 390), (200, 260, 390, 510), row):
+                if merged and x == 50 and y > 72:
+                    if y == 96:
+                        cell(x, y, right, "Service", height = 48)
+                else:
+                    cell(x, y, right, text)
+        for i, (label, amount) in enumerate(
+            [("Subtotal", "$114.00"), ("Tax", "$5.00"), ("Total", "$119.00")]
+        ):
+            y = 144 + gap + i * 24
+            cell(left, y, 415, label)
+            cell(415, y, 510, amount)
+        pdf = doc.tobytes()
+
+    text = parsers.parse_pdf_bytes(pdf)[0][0].text
+    assert "|" in text
+    if merged:
+        assert "Order" in text and "Costs" in text
+        assert text.count("Service") == 2
+    else:
+        assert text.count("Packing") == 1
+    assert text.count("$24.00") == 2
+    assert text.count("$30.00") == 1
+    assert "Subtotal" in text and "$119.00" in text
+
+
+@pytest.mark.parametrize("full_row", [True, False])
+def test_pdf_table_with_a_blank_corner_keeps_merged_cells(monkeypatch, full_row):
+    import pymupdf
+
+    pytest.importorskip("pymupdf4llm")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        rows = [("", "Basic", "Plus", "Pro"), ("Support", "Email", None, "Phone")]
+        if full_row:
+            rows.insert(1, ("Seats", "1", "5", "25"))
+        for y, row in enumerate(rows):
+            for x, text in enumerate(row):
+                if text:
+                    wide = x + 1 < 4 and row[x + 1] is None
+                    left, top = 50 + x * 100, 72 + y * 24
+                    page.draw_rect((left, top, left + (200 if wide else 100), top + 24))
+                    page.insert_text((left + 5, top + 16), text, fontsize = 10)
+        pdf = doc.tobytes()
+
+    assert "|Support|Email|Email|Phone|" in parsers.parse_pdf_bytes(pdf)[0][0].text
+
+
+def test_a_box_above_the_last_invoice_column_does_not_repeat_its_prices(monkeypatch):
+    import pymupdf
+
+    pytest.importorskip("pymupdf4llm")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        for y, row in enumerate(
+            [
+                [(410, "No."), (460, "A-118")],
+                [(50, "Item"), (200, "Rate"), (410, "Amount")],
+                [(50, "Desk"), (200, "$24.00"), (410, "$48.00")],
+            ]
+        ):
+            for (left, text), right in zip(row, [x for x, _ in row[1:]] + [510]):
+                page.draw_rect((left, 72 + y * 24, right, 96 + y * 24))
+                page.insert_text((left + 5, 88 + y * 24), text, fontsize = 10)
+        pdf = doc.tobytes()
+
+    text = parsers.parse_pdf_bytes(pdf)[0][0].text
+    assert "Desk" in text and text.count("$48.00") == 1
+
+
 def test_pdf_markdown_keeps_text_drawn_over_a_picture(tmp_path, monkeypatch):
     pytest.importorskip("pymupdf4llm")
     import pymupdf
