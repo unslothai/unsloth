@@ -247,10 +247,22 @@ _ROCM_GFX_TORCH211_LEAVES: frozenset[str] = frozenset(
 
 _ROCM_KNOWN_TORCH211_VERSIONS: frozenset[tuple[int, int]] = frozenset({(7, 2)})
 
+# AMD per-arch leaves and Windows pins: those indexes stop at 2.11. Matches install.sh's gfx* case.
+_ROCM_TORCH211_PKG_SPEC: tuple[str, str, str] = (
+    "torch>=2.11.0,<2.12.0",
+    "torchvision>=0.26.0,<0.27.0",
+    "torchaudio>=2.11.0,<2.12.0",
+)
+# Kept in step with install.sh's rocm7.2 case.
+_ROCM72_TORCH_CEILING: tuple[int, int] = (2, 15)
+# WSL stays on 2.11: 2.12+ bundles a librocprofiler-sdk that aborts on DXG at the first CUDA call.
+_ROCM72_WSL_TORCH_CEILING: tuple[int, int] = (2, 12)
+
 _ROCM_TORCH_PKG_SPECS: dict[str, tuple[str, str, str]] = {
+    # 2.11 floor (the _grouped_mm bug), 2.12-2.14 too (#9932); torchaudio 2.11 is its last release.
     "rocm7.2": (
-        "torch>=2.11.0,<2.12.0",
-        "torchvision>=0.26.0,<0.27.0",
+        "torch>=2.11.0,<2.15.0",
+        "torchvision>=0.26.0,<0.30.0",
         "torchaudio>=2.11.0,<2.12.0",
     ),
     # rocm7.1 also serves 2.11: a <2.11 cap would force-reinstall 2.10 over it.
@@ -266,22 +278,22 @@ _ROCM_TORCH_PKG_SPECS: dict[str, tuple[str, str, str]] = {
     ),
 }
 _WINDOWS_ROCM_TORCH_PKG_SPECS: dict[str, tuple[str, str, str]] = {
-    "gfx1201": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1200": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1151": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1150": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1152": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1030": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1031": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1032": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1033": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1034": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1035": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1036": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1100": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1101": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1102": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
-    "gfx1103": _ROCM_TORCH_PKG_SPECS["rocm7.2"],
+    "gfx1201": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1200": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1151": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1150": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1152": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1030": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1031": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1032": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1033": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1034": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1035": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1036": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1100": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1101": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1102": _ROCM_TORCH211_PKG_SPEC,
+    "gfx1103": _ROCM_TORCH211_PKG_SPEC,
 }
 # Not rocm7.14.1: its AOTriton mismatch breaks fused SDPA (TheRock#7992).
 _ROCM_WINDOWS_MULTIARCH_INDEX_BASE = (
@@ -2239,6 +2251,12 @@ def _is_wsl() -> bool:
         return False
 
 
+def _wsl_rocm72_torch_unsafe(installed_ver: str) -> bool:
+    """2.12+rocm7.2 on WSL: its bundled librocprofiler-sdk aborts on DXG at the first CUDA call."""
+    m = re.match(r"^(\d+)\.(\d+)[^+]*\+rocm7\.2(?!\d)", installed_ver or "")
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (2, 12) and _is_wsl()
+
+
 def _wsl_rocm_runtime_present() -> bool:
     dirs = ["/opt/rocm/lib", "/opt/rocm/lib64"]
     dirs += glob.glob("/opt/rocm-*/lib") + glob.glob("/opt/rocm-*/lib64")
@@ -3545,7 +3563,8 @@ def _rocm_pin_family_mismatch(pin_url: str, installed_ver: str) -> bool:
         if _pin_ver != _inst_ver:
             return True
         if _pin_is_211 and _inst_rel is not None:
-            if (int(_inst_rel.group(1)), int(_inst_rel.group(2))) != (2, 11):
+            _ceiling = _ROCM72_WSL_TORCH_CEILING if _is_wsl() else _ROCM72_TORCH_CEILING
+            if not ((2, 11) <= (int(_inst_rel.group(1)), int(_inst_rel.group(2))) < _ceiling):
                 return True
         return False
     if not _inst_has_rocm:
@@ -4937,6 +4956,8 @@ def _amd_torch_needs_dependency_pass() -> bool:
         return False
     if not (_hip or "rocm" in _version.lower()):
         return True
+    if _wsl_rocm72_torch_unsafe(_version.lower()):
+        return True
     # Ask only what _ensure_rocm_torch asks; under a pin, only the family.
     _pin = _explicit_rocm_torch_index_url()
     if _pin is not None:
@@ -5290,7 +5311,11 @@ def _ensure_rocm_torch() -> "bool | None":
         else False
     )
 
-    rocm_torch_ready = has_hip_torch and not _rocm_pin_mismatch
+    rocm_torch_ready = (
+        has_hip_torch
+        and not _rocm_pin_mismatch
+        and not _wsl_rocm72_torch_unsafe(_installed_torch_ver)
+    )
 
     # Like install.sh, infer gfx only if no GPU is enumerated (spares APU+dGPU) or env override is set.
     _gfx_override_env = (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip().lower()
@@ -5465,7 +5490,7 @@ def _ensure_rocm_torch() -> "bool | None":
                 elif _leaf is not None:
                     _arch_index_url = _amd_arch_index_url(_runtime_gfx)
                     _arch_index_pkgs = (
-                        _ROCM_TORCH_PKG_SPECS["rocm7.2"]
+                        _ROCM_TORCH211_PKG_SPEC
                         if _leaf.lower() in _ROCM_GFX_TORCH211_LEAVES
                         else _ROCM_ARCH_INDEX_TORCH_PKG_SPEC
                     )
@@ -5513,7 +5538,7 @@ def _ensure_rocm_torch() -> "bool | None":
                         _arch_index_url = _amd_arch_index_url(_runtime_gfx)
                         if _arch_index_url is not None:
                             _arch_index_pkgs = (
-                                _ROCM_TORCH_PKG_SPECS["rocm7.2"]
+                                _ROCM_TORCH211_PKG_SPEC
                                 if _want in _ROCM_GFX_TORCH211_LEAVES
                                 else _ROCM_ARCH_INDEX_TORCH_PKG_SPEC
                             )
@@ -5644,9 +5669,11 @@ def _ensure_rocm_torch() -> "bool | None":
             )
             # Only _grouped_mm-bug arches take 2.11; matches install.ps1 / setup.ps1.
             if tag in _ROCM_GFX_TORCH211_LEAVES:
-                _torch_pkg, _vision_pkg, _audio_pkg = _ROCM_TORCH_PKG_SPECS["rocm7.2"]
+                _torch_pkg, _vision_pkg, _audio_pkg = _ROCM_TORCH211_PKG_SPEC
             elif tag.startswith("gfx"):
                 _torch_pkg, _vision_pkg, _audio_pkg = _ROCM_TORCH_PKG_SPECS["_default"]
+            elif tag == "rocm7.2" and _is_wsl():
+                _torch_pkg, _vision_pkg, _audio_pkg = _ROCM_TORCH211_PKG_SPEC
             else:
                 _torch_pkg, _vision_pkg, _audio_pkg = _ROCM_TORCH_PKG_SPECS.get(
                     tag, _ROCM_TORCH_PKG_SPECS["_default"]

@@ -184,10 +184,10 @@ def test_the_reroute_is_not_gated_on_the_rocm_version_floor():
 def test_the_companion_pins_carry_the_211_floor_on_a_grouped_mm_leaf():
     """2.10 faults in _grouped_mm (unslothai/unsloth issue 11814)."""
     calls = _run_install(gfx_devices = ("gfx1103",))
-    for spec in stack_mod._ROCM_TORCH_PKG_SPECS["rocm7.2"]:
+    for spec in stack_mod._ROCM_TORCH211_PKG_SPEC:
         assert spec in calls, (spec, calls)
     assert "torch>=2.11.0" in calls, calls
-    assert all("<" in spec for spec in stack_mod._ROCM_TORCH_PKG_SPECS["rocm7.2"])
+    assert all("<" in spec for spec in stack_mod._ROCM_TORCH211_PKG_SPEC)
     assert all("<" in spec for spec in stack_mod._ROCM_ARCH_INDEX_TORCH_PKG_SPEC)
 
 
