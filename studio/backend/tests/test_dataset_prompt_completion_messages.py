@@ -339,7 +339,9 @@ def test_label_mapping_preserves_messages_next_to_a_scalar_label():
 def test_system_prompt_keeps_existing_system_and_tool_calls():
     call = {"role": "assistant", "content": None, "tool_calls": [_CALL]}
     data = Dataset.from_list([{"prompt": [_SYSTEM, _user("Weather?")], "completion": [call]}])
-    result = format_dataset(data, custom_format_mapping = {**_MAPPING, "__system_prompt": "Be helpful."})
+    result = format_dataset(
+        data, custom_format_mapping = {**_MAPPING, "__system_prompt": "Be helpful."}
+    )
     system, question, assistant = result["dataset"][0]["conversations"]
     assert system["content"] == "Be helpful.\n\nAnswer in one word."
     assert system["role"] == "system"
@@ -351,13 +353,15 @@ def test_system_prompt_keeps_existing_system_and_tool_calls():
 
 def test_metadata_mapping_keeps_wrapped_history_between_scalar_columns():
     data = Dataset.from_list(
-        [{
-            "topic": "Math",
-            "task": "Practice",
-            "history": {"turns": [_user("1+1?"), _assistant("2")]},
-            "question": "2+2?",
-            "answer": "4",
-        }]
+        [
+            {
+                "topic": "Math",
+                "task": "Practice",
+                "history": {"turns": [_user("1+1?"), _assistant("2")]},
+                "question": "2+2?",
+                "answer": "4",
+            }
+        ]
     )
     mapping = {
         "topic": "user",
@@ -369,5 +373,10 @@ def test_metadata_mapping_keeps_wrapped_history_between_scalar_columns():
     }
     result = format_dataset(data, custom_format_mapping = mapping)
     assert result["dataset"][0]["conversations"] == [
-        _SYSTEM, _user("Math\nPractice"), _user("1+1?"), _assistant("2"), _user("2+2?"), _assistant("4")
+        _SYSTEM,
+        _user("Math\nPractice"),
+        _user("1+1?"),
+        _assistant("2"),
+        _user("2+2?"),
+        _assistant("4"),
     ]

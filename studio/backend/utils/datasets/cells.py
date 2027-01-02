@@ -262,7 +262,11 @@ def message_turns(value, empty_is_messages = False):
     return None
 
 
-def cell_turns(value, role, empty_is_messages = False):
+def cell_turns(
+    value,
+    role,
+    empty_is_messages = False,
+):
     messages = message_turns(value, empty_is_messages)
     if messages is not None:
         return messages
