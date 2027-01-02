@@ -16,7 +16,6 @@ export type GgufVariantPresentationGroup<T extends PresentableGgufVariant> = {
   variants: T[];
 };
 
-// `.gguf` optional (an H3 quant key is the file stem); lazy quant group so the suffix wins.
 const H3_FILENAME =
   /(?:^|[-_. ])(?:minimax[-_. ]?)?h3[-_. ]+(fl2va|ref2va)(?![a-z0-9])(?:[-_. ]pruned(?![a-z0-9]))?[-_. ]+(.+?)(?:\.gguf)?$/i;
 const H3_TASKS = [/(?:^|[-_. ])fl2va?(?![a-z0-9])/i, /(?:^|[-_. ])ref2va?(?![a-z0-9])/i];

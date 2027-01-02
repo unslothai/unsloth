@@ -134,7 +134,6 @@ def test_the_chosen_mode_reaches_the_load_in_every_way(tmp_path, monkeypatch):
     backend.load_pipeline(str(tmp_path), gguf_filename = name, model_kind = "gguf", h3_task = "ref2va")
     assert modes == ["ref2va"]
 
-    # A graphics card that is declined sends the load to the processor.
     monkeypatch.setattr(vid, "h3_gguf_engine", lambda *a, **k: ("vulkan", "vulkan"))
     monkeypatch.setattr(vid, "_h3_vulkan_card_unproven", lambda _b: True)
     monkeypatch.setattr(vid, "_h3_vulkan_card_declined", False)
