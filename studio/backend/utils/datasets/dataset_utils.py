@@ -48,6 +48,7 @@ from .cells import (
     join_question_options,
     paragraph_needs_options,
     message_list_columns,
+    message_turns,
     system_column,
     unwrap_message_column,
 )
@@ -180,6 +181,8 @@ def _apply_template_mapping(
         if canonical in role_groups:
             role_groups[canonical].append(col)
 
+    message_columns = _mapped_message_columns(dataset, column_roles)
+
     import logging as _log
 
     _log.getLogger(__name__).info(
@@ -208,22 +211,30 @@ def _apply_template_mapping(
                 for part in (system_prompt, "\n".join(p for p in system_parts if p.strip()))
                 if part
             )
+            for role in ("user", "assistant"):
+                # Join adjacent scalar columns, but keep a message list as individual turns.
+                parts = []
+                for col in role_groups[role]:
+                    if col not in examples:
+                        continue
+                    value = examples[col][i]
+                    turns = message_turns(value, empty_is_messages = col in message_columns)
+                    if turns is None:
+                        parts.append(_extract_column_value(value, col, label_mapping))
+                    elif turns:
+                        if parts:
+                            convo.append({"role": role, "content": "\n".join(parts)})
+                            parts = []
+                        convo.extend(turns)
+                if parts:
+                    convo.append({"role": role, "content": "\n".join(parts)})
+
             if system_text:
-                convo.append({"role": "system", "content": system_text})
-
-            user_parts = []
-            for col in role_groups["user"]:
-                if col in examples:
-                    user_parts.append(_extract_column_value(examples[col][i], col, label_mapping))
-            if user_parts:
-                convo.append({"role": "user", "content": "\n".join(user_parts)})
-
-            asst_parts = []
-            for col in role_groups["assistant"]:
-                if col in examples:
-                    asst_parts.append(_extract_column_value(examples[col][i], col, label_mapping))
-            if asst_parts:
-                convo.append({"role": "assistant", "content": "\n".join(asst_parts)})
+                if convo and convo[0]["role"] == "system":
+                    content = "\n\n".join(filter(None, (system_text, convo[0]["content"])))
+                    convo[0] = {**convo[0], "content": content}
+                else:
+                    convo.insert(0, {"role": "system", "content": system_text})
 
             conversations.append(convo)
         mapped = {"conversations": conversations}
