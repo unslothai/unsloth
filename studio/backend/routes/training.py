@@ -1156,7 +1156,8 @@ def _reject_untrainable_model_request(
     offline_mode = False
     if is_local_path(request.model_name):
         try:
-            path = Path(normalize_path(request.model_name)).expanduser().resolve(strict = True)
+            given_path = Path(normalize_path(request.model_name)).expanduser()
+            path = given_path.resolve(strict = True)
         except (OSError, RuntimeError, ValueError) as error:
             raise _training_start_error(
                 400,
@@ -1173,7 +1174,8 @@ def _reject_untrainable_model_request(
         from hub.utils.hf_cache_state import cached_repo_ref_for_path
 
         # Any repo type counts: dataset or space snapshots can hold config.json plus weights.
-        cached_ref = cached_repo_ref_for_path(path)
+        # Not the resolved path: several repos can share a file in the cache's blobs folder.
+        cached_ref = cached_repo_ref_for_path(given_path)
         if cached_ref is not None and cached_read_refused(
             hf_token,
             repo_id = cached_ref[0],
@@ -2355,6 +2357,7 @@ async def token_preview(
     from core.training.training import should_use_mlx_training_backend
     from routes.models import _require_model_access_or_caller_token
     from utils.account_context import current_account_id
+    from utils.datasets.recipe_columns import run_mapping
     from hub.utils.hf_tokens import recording_a_request_token_fetch
     from utils.models.unsloth_mirror import unsloth_public_mirror
     from utils.paths import is_local_path
@@ -2382,6 +2385,9 @@ async def token_preview(
         if gguf_file is not None:
             _ensure_token_preview_gguf_sidecar(gguf_file)
         rows = None if request.text is not None else _token_preview_rows(request, hf_token)
+        mapping = request.custom_format_mapping
+        if rows and not mapping and request.format_type == "auto":
+            mapping = run_mapping([request.dataset_name], rows)
         payload = {
             "rows": rows,
             "text": request.text,
@@ -2389,7 +2395,7 @@ async def token_preview(
             "alpaca_serialization": request.alpaca_serialization,
             "dataset_name": request.dataset_name,
             "format_type": request.format_type,
-            "custom_format_mapping": request.custom_format_mapping,
+            "custom_format_mapping": mapping,
             "raw_text": request.is_cpt or request.format_type == "raw",
             "is_cpt": request.is_cpt,
             # The trainer never masks audio models or DeepSeek OCR.
@@ -2937,10 +2943,15 @@ async def _admit_training_request(
     _validate_training_platform(request)
 
     if request.dataset_streaming:
-        if not request.hf_dataset:
+        if request.s3_config is not None:
             raise HTTPException(
                 status_code = 400,
-                detail = "dataset_streaming requires hf_dataset; streaming is not supported for local datasets.",
+                detail = "dataset_streaming is not supported with S3 datasets; remove s3_config.",
+            )
+        if bool(request.hf_dataset) == bool(request.local_datasets):
+            raise HTTPException(
+                status_code = 400,
+                detail = "dataset_streaming requires either hf_dataset or local_datasets.",
             )
         if request.is_dataset_image or request.is_dataset_audio:
             raise HTTPException(
@@ -2964,28 +2975,20 @@ async def _admit_training_request(
             )
         if evaluation_enabled(request.eval_steps):
             train_split = request.train_split or "train"
-            if not request.eval_split or request.eval_split == train_split:
+            if request.local_datasets:
+                if not request.local_eval_datasets or any(
+                    path in request.local_datasets and os.path.isfile(path)
+                    for path in request.local_eval_datasets
+                ):
+                    raise HTTPException(
+                        status_code = 422,
+                        detail = "dataset_streaming with evaluation requires separate local_eval_datasets.",
+                    )
+            elif not request.eval_split or request.eval_split == train_split:
                 raise HTTPException(
                     status_code = 422,
                     detail = "dataset_streaming with evaluation requires a separate eval_split.",
                 )
-        # HF's loader cannot stream local datasets or S3 sources.
-        if request.local_datasets:
-            raise HTTPException(
-                status_code = 400,
-                detail = (
-                    "dataset_streaming is HF-only; remove local_datasets / S3 source. "
-                    "Streaming is not supported with local file paths."
-                ),
-            )
-        if request.s3_config is not None:
-            raise HTTPException(
-                status_code = 400,
-                detail = (
-                    "dataset_streaming is HF-only; remove local_datasets / S3 source. "
-                    "Streaming is not supported with S3 datasets."
-                ),
-            )
         if request.dataset_known_cached or request.dataset_local_path:
             raise HTTPException(
                 status_code = 422,

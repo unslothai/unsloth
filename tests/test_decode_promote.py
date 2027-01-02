@@ -899,6 +899,89 @@ def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows,
     assert seen[1] is seen[0] and seen[0].calls[-1] is False
 
 
+@pytest.mark.parametrize(
+    "rows, top_k, experts, lends",
+    [
+        (4, 4, 64, False),
+        (5, 4, 64, True),
+        (16, 8, 128, True),
+        (17, 8, 128, False),
+        (32, 8, None, True),
+    ],
+)
+def test_no_copies_of_experts_no_step_can_read_in_place(
+    mod, monkeypatch, rows, top_k, experts, lends
+):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    monkeypatch.setattr(routed, "nf4_slot_limit", lambda count: count)
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    text = types.SimpleNamespace(num_local_experts = experts, num_experts_per_tok = top_k)
+    model.config.text_config = types.SimpleNamespace(**{**vars(model.config), **vars(text)})
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 256)
+    assert sw._experts.asked is lends and sw._experts.calls[0] is lends
+
+
+def test_a_generate_in_the_range_gets_its_loan_after_one_outside_it(mod, monkeypatch):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    monkeypatch.setattr(routed, "nf4_slot_limit", lambda count: count)
+    sw = _LendingSwapper(layers = 12)
+    model = _Model(sw)
+    model.config.num_experts, model.config.num_experts_per_tok = 64, 4
+    seen = []
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
+    for rows in (4, 4, 8, 4, 8):
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 256)
+    assert [e.asked for e in seen] == [False, False, True, True, True]
+    assert seen[0] is seen[1] and seen[2] is seen[3] is seen[4]
+    assert seen[4].calls == [True, "rest", False, True, "rest"]
+
+
+@pytest.mark.parametrize("name", ["num_experts", "num_local_experts", "num_experts_per_tok"])
+def test_sizes_that_differ_by_layer_keep_the_old_way(mod, name):
+    pytest.importorskip("transformers.integrations.heterogeneity")
+    pytest.importorskip("unsloth_zoo.offloaded_experts")
+    from transformers import Qwen3MoeConfig
+
+    sizes = dict(num_hidden_layers = 4, num_experts = 64, num_experts_per_tok = 4)
+    same = types.SimpleNamespace(config = Qwen3MoeConfig(**sizes))
+    assert not mod._reads_in_place(same, 4, {})
+    mixed = Qwen3MoeConfig(**sizes, per_layer_config = {1: {name: 32}})
+    assert mod._reads_in_place(types.SimpleNamespace(config = mixed), 4, {})
+
+
+@pytest.mark.parametrize("top_k, experts", [(4, 64), (8, 128), (10, 512)])
+def test_a_chain_of_layers_is_lent_exactly_when_the_reader_leaves_experts_in_place(
+    mod, monkeypatch, top_k, experts
+):
+    routed = pytest.importorskip("unsloth_zoo.temporary_patches.moe_routed")
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    if not hasattr(offloaded.OffloadedExperts, "_placed_tables"):
+        pytest.skip("this unsloth_zoo reads no experts in place")
+    monkeypatch.setattr(
+        routed, "prepare_stacked_nf4", lambda m: {k: {"w": m[k]} for k in ("gate_up", "down")}
+    )
+    monkeypatch.setattr(routed, "placed_nf4", lambda state, table: state)
+    monkeypatch.setenv("UNSLOTH_MOE_ROUTED_KERNEL", "1")
+    layers = []
+    for _ in range(12):
+        m = {k: torch.zeros(1) for k in ("gate_up", "down")}
+        e = types.SimpleNamespace(module = m, experts = experts, params = list(m.values()))
+        e.source, e.home = [object(), object()], "cpu"
+        layers.append([e])
+    reader = types.SimpleNamespace(layers = layers, tables = {})
+    config = types.SimpleNamespace(num_experts = experts, num_experts_per_tok = top_k)
+    model, placed = types.SimpleNamespace(config = config), 0
+    for rows in range(1, 80):
+        tables = offloaded.OffloadedExperts._placed_tables(reader, rows * top_k)
+        assert mod._reads_in_place(model, rows, {}) is (tables is not None)
+        placed += len(tables or ()) == len(layers)
+    assert 0 < placed < 79
+
+
 @pytest.mark.parametrize("why", ["disk", "cards"])
 def test_disk_layers_and_several_cards_do_not_borrow(mod, why):
     sw = _LendingSwapper(layers = 12)

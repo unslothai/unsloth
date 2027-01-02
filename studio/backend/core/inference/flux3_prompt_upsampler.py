@@ -28,6 +28,7 @@ from loggers import get_logger
 from core.inference import torch_free
 from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
+from utils.image_files import has_transparency
 from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
@@ -395,7 +396,7 @@ def prepare_reference(image: Any, num_references: int) -> bytes:
     from .image_color import condition_srgb
 
     image = ImageOps.exif_transpose(image)
-    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info):
+    if image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and has_transparency(image)):
         rgba = condition_srgb(image.convert("RGBA"), in_place = True)
         image = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
         image = image.convert("RGB")
@@ -914,7 +915,13 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(UPSAMPLER_FILE_SIZES.get(name, 0) for name in missing),
         "override": overridden,
-        "memory": memory_status(size, download["downloading"]),
+        "memory": memory_status(
+            size,
+            download["downloading"],
+            projector_bytes = _edit_projector_bytes(
+                mmproj, 0 if model or overridden else UPSAMPLER_FILE_SIZES[UPSAMPLER_MMPROJ_FILE]
+            ),
+        ),
         "download": download,
     }
 
@@ -1359,8 +1366,25 @@ def _reading_needs_a_cuda_context() -> bool:
     return torch is None or (torch.cuda.is_available() and not torch.cuda.is_initialized())
 
 
-def memory_status(model_bytes: int, downloading: bool = False) -> dict:
-    """Whether a start now would fit in free memory; ``fits`` is None when unknown or when something else decides."""
+def _edit_projector_bytes(path: Optional[str], before_download: int) -> int:
+    """0 for a model that is here without its projector: it rewrites an edit from the words alone."""
+    if path is None:
+        return before_download
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def memory_status(
+    model_bytes: int,
+    downloading: bool = False,
+    *,
+    projector_bytes: int = 0,
+    edit_context: Optional[int] = None,
+) -> dict:
+    """Whether a start now would fit in free memory; ``fits`` is None when unknown or when something else decides.
+    ``edit_needs_free_bytes``: only when a prompt with one picture would be used as typed, as the picture takes more."""
     from core.inference.stt_sidecar import _training_active
 
     sidecar = get_sidecar()
@@ -1377,17 +1401,25 @@ def memory_status(model_bytes: int, downloading: bool = False) -> dict:
             or _reading_needs_a_cuda_context()
         ):
             return {"fits": None}
-        layers, split, free_mib, _device = _plan_start(model_bytes, 0)
+        layers, split, free_mib, device = _plan_start(model_bytes, 0)
     except Exception:  # noqa: BLE001
         return {"fits": None}
     if free_mib is None:
         return {"fits": None}
     share = _MOST_GPU_LAYERS / _NUM_LAYERS if torch_free.torch_absent() else 1.0
-    return {
+    memory = {
         "fits": not (split and _too_few_layers(layers)),
         "needs_free_bytes": int(model_bytes * share + _overhead_mib() * (1 << 20)),
         "free_bytes": int(free_mib) << 20,
     }
+    if projector_bytes and device == "cuda":
+        overhead = _overhead_mib(edit_context)
+        layers = plan_gpu_layers(free_mib, model_bytes, projector_bytes, overhead_mib = overhead)
+        if layers != 99 and _too_few_layers(layers):
+            memory["edit_needs_free_bytes"] = int(
+                model_bytes * share + projector_bytes + overhead * (1 << 20)
+            )
+    return memory
 
 
 def vram_is_tight(

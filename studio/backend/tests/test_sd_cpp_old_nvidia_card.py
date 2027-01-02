@@ -124,6 +124,7 @@ def test_a_vulkan_build_that_cannot_start_steps_down_to_the_processor(old_card, 
 
 @pytest.mark.parametrize("sms", ["70", "75", "86", "120", "61,86"])
 def test_other_cards_keep_the_cuda_build(old_card, monkeypatch, sms):
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_major", lambda: "12")
     monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sms)
     assert bk.preferred_accelerator("cuda") == "cuda"
 

@@ -81,6 +81,8 @@ def offline_base_snapshot(
     revision: Optional[str] = None,
 ) -> Optional[str]:
     """Offline, the base's cached folder or None. ``denoisers`` come from the user's file: config only."""
+    from hub.utils.hf_cache_state import snapshot_selection_key
+
     from .diffusion import hub_cache_dir
     from .diffusion_families import (
         _cached_revisions,
@@ -125,13 +127,14 @@ def offline_base_snapshot(
                     if any((rev / name).is_file() for name in indexes)
                 ]
                 whole = [rev for rev in found if complete(rev)]
-                if len(whole) == 1:
+                if whole:
+                    newest = max(whole, key = snapshot_selection_key)
                     named = (
                         root == active
                         and (revision or (folder / "refs" / "main").is_file())
-                        and not loads_only_by_folder(whole[0])
+                        and not loads_only_by_folder(newest)
                     )
-                    return None if named else str(whole[0])
+                    return None if named else str(newest)
                 partial += [(root, rev) for rev in found]
         if partial and partial[0][0] != active:
             return str(partial[0][1])

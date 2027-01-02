@@ -1981,7 +1981,10 @@ class _CompileGuard:
                 try:
                     return compiled(*args, **kwargs)
                 except Exception as exc:  # noqa: BLE001 - reraised unless a compile-time failure
-                    if not is_compile_failure(exc) and (
+                    from .diffusion_native_quant import product_refused  # noqa: PLC0415
+
+                    # Eager layers cut a refused int8 product into sizes the card takes.
+                    if not (is_compile_failure(exc) or product_refused(exc)) and (
                         guard.passes_limit or not recompile_limit_hit(exc)
                     ):
                         raise
@@ -2169,12 +2172,14 @@ def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     vae = getattr(pipe, "vae", None)
     if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
+    raw = os.environ.get(COMPILE_VAE_ENV, "").strip().lower()
     if _denoiser_unet(pipe) is not None:
-        return True
+        # A Radeon decodes SDXL in under 1 s uncompiled; the compile adds 21 to 28 s to one image and saves at most
+        # 0.05 s on later ones (gfx1151, gfx1200). On gfx1151 a fresh compile can also change the image.
+        return compile_config._rocm_gfx_arch() is None or raw in _VAE_TRUE_TOKENS
     # H3's fused decoder never calls the blocks, so compiling them would be reported but never run.
     if getattr(getattr(pipe, "vae", None), "_unsloth_decode_blocks_bypassed", False):
         return False
-    raw = os.environ.get(COMPILE_VAE_ENV, "").strip().lower()
     if raw in _VAE_FALSE_TOKENS:
         return False
     if raw in _VAE_TRUE_TOKENS:

@@ -2,12 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  confirmedCheckComplete,
   confirmedSdxlCheckpoints,
+  forgetSdxlCheckpoints,
   rememberedSdxlCheckpoints,
   rememberSdxlCheckpoints,
 } from "../lib/sdxl-checkpoints";
 import {
   formatDownloadBytes,
+  sharedFilesNote,
   imageCheckpointSelection,
   type ImageCheckpointFile,
 } from "../download-manager/required-assets";
@@ -25,6 +28,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useHttpPartialsResumable, useRepoDownload } from "../download-manager";
 import { useOnlineStatus } from "../hooks/use-online-status";
+import { useSharedBytes } from "../hooks/use-shared-bytes";
 import { deleteCachedModel } from "../inventory";
 import type { ModelInventoryFormat } from "../inventory";
 import {
@@ -97,7 +101,9 @@ export function SafetensorsDownloadCard({
   onRunPlanned,
   runPending = false,
   onChange,
-  assetRuntime,
+  assetRuntime: taggedRuntime,
+  untagged = false,
+  revision,
   checkMlxUpdate = false,
   loadId,
 }: {
@@ -124,6 +130,8 @@ export function SafetensorsDownloadCard({
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
+  untagged?: boolean;
+  revision?: string;
   /** A downloaded MLX root checkpoint: offer Update when the Hub has newer weights. */
   checkMlxUpdate?: boolean;
   loadId?: string | null;
@@ -131,7 +139,7 @@ export function SafetensorsDownloadCard({
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
   const discoverCheckpoints =
-    assetRuntime === "images" &&
+    (taggedRuntime === "images" || untagged) &&
     !repoId.toLowerCase().startsWith("unsloth/") &&
     !groupForRepoId(repoId, IMAGE_CATALOG);
   const hfEndpoint = useHfEndpoint();
@@ -139,14 +147,15 @@ export function SafetensorsDownloadCard({
   const [metadata, setMetadata] = useState<{ key: string; info: ModelSizeInfo | null; choices?: ImageCheckpointFile[] }>();
   const info = metadata?.key === sizeKey ? metadata.info : undefined;
   const remembered = useMemo(
-    () => (discoverCheckpoints && !online ? rememberedSdxlCheckpoints(repoId) : undefined),
-    [discoverCheckpoints, online, repoId],
+    () => (discoverCheckpoints && !online ? rememberedSdxlCheckpoints(repoId, revision) : undefined),
+    [discoverCheckpoints, online, repoId, revision],
   );
   const choices = !discoverCheckpoints
     ? undefined
     : metadata?.key === sizeKey
       ? metadata.choices
       : remembered;
+  const assetRuntime = taggedRuntime ?? (choices?.length ? "images" : undefined);
   const job = useRepoDownload({
     kind: "model",
     repoId,
@@ -228,20 +237,24 @@ export function SafetensorsDownloadCard({
     if (!repoId) return;
     const controller = new AbortController();
     const { signal } = controller;
-    void fetchModelSize(repoId, hfToken || undefined, signal)
+    void fetchModelSize(repoId, hfToken || undefined, signal, revision)
       .then(async (info) => {
         if (signal.aborted) return;
+        const currentRevision = info?.revision ?? revision;
+        if (currentRevision) forgetSdxlCheckpoints(repoId, currentRevision);
         const choices = discoverCheckpoints && info
-          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal)
+          ? await confirmedSdxlCheckpoints(repoId, info, hfToken || undefined, signal, untagged)
           : undefined;
         if (signal.aborted) return;
-        if (choices?.length) rememberSdxlCheckpoints(repoId, choices);
+        if (choices?.length) rememberSdxlCheckpoints(repoId, choices, currentRevision);
+        else if (choices && info && confirmedCheckComplete(info)) forgetSdxlCheckpoints(repoId);
         setMetadata({ key: sizeKey, info, choices });
         const upstream = info?.weightsBytes ?? info?.totalBytes;
         if (!knownBytes && upstream) setJobExpectedBytes(upstream);
       })
       .catch((err) => {
         if (signal.aborted) return;
+        if (revision) forgetSdxlCheckpoints(repoId, revision);
         setMetadata({ key: sizeKey, info: null });
         if (import.meta.env.DEV) {
           console.debug("Model size lookup failed", err);
@@ -250,7 +263,13 @@ export function SafetensorsDownloadCard({
     return () => {
       controller.abort();
     };
-  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints]);
+  }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints, untagged, revision]);
+
+  // The size of a planned model has them left out already.
+  const shared = useSharedBytes(
+    online && !assetRuntime && !checkpoint && !installed && !isPartial ? repoId : null,
+    hfToken,
+  );
 
   const repoDownloading = isRepoDownloadProgress(progress);
   const downloading = repoDownloading &&
@@ -278,7 +297,9 @@ export function SafetensorsDownloadCard({
       : modelTotalBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
   const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
-  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
+  const ownSize = shared
+    ? formatBytes(shared.downloadBytes)
+    : ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
     ? planned === null ? "Size not known" : null
@@ -391,7 +412,12 @@ export function SafetensorsDownloadCard({
               <DotTag tone={formatModelTone(modelFormat)} label={offer && !isDownloaded ? offerTitle(offer) : formatModelLabel(modelFormat)} />
             )}
             {sizeLabel && (
-              <span className="tabular-nums">{sizeLabel}</span>
+              <span
+                className="tabular-nums"
+                title={(shared && sharedFilesNote([{ repoId, bytes: 0, ...shared }])) ?? undefined}
+              >
+                {sizeLabel}
+              </span>
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">

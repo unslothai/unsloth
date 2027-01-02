@@ -181,6 +181,22 @@ def quick(on, monkeypatch):
     return compiled
 
 
+@pytest.mark.parametrize("fuse", ["0", "1"])
+def test_a_layer_trains_with_the_functions_of_its_file_compiled(quick, on, monkeypatch, fuse):
+    """As unsloth_zoo loads the model: whole graphs for the free functions, none for the connection."""
+    monkeypatch.setenv("UNSLOTH_DSV41_FUSED_STREAMS", fuse)
+    model = _checkpointed_model()
+    expected = _train_step(model)
+    connection = modeling.DeepseekV41HyperConnection
+    monkeypatch.setattr(connection, "forward", torch.compiler.disable(connection.forward))
+    for name in ("_mixing", "_fused_pre", "_fused_post", "hc_pre", "hc_post"):
+        function = getattr(modeling, name, None)
+        if getattr(function, "__module__", None) == modeling.__name__:
+            compiled = torch.compile(function, backend = "eager", dynamic = True, fullgraph = True)
+            monkeypatch.setattr(modeling, name, compiled)
+    assert torch.allclose(_train_step(model), expected, rtol = 1e-3, atol = 1e-5)
+
+
 def test_every_layer_of_a_chain_is_fused(quick, on, monkeypatch):
     model, seen = _checkpointed_model(), []
     mixing = fused.fused_mixing
@@ -190,7 +206,7 @@ def test_every_layer_of_a_chain_is_fused(quick, on, monkeypatch):
         seen.append((id(hc), out is not None))
         return out
 
-    monkeypatch.setattr(modeling, "fused_mixing", watched)
+    monkeypatch.setattr(fused, "fused_mixing", watched)
     grad = _train_step(model)
     streams = {id(hc) for layer in model.model.layers for hc in (layer.attn_hc, layer.ffn_hc)}
     assert {hc for hc, _ in seen} == streams and all(fast for _, fast in seen)

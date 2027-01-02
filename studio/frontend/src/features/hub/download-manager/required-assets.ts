@@ -19,6 +19,7 @@ export interface PlannedDownloadEntry {
   repoId: string;
   files?: string[];
   bytes: number;
+  sharedBytes?: number;
   checkpoint?: boolean;
 }
 
@@ -32,6 +33,12 @@ export function downloadBytes(
   entries: readonly PlannedDownloadEntry[],
 ): number {
   return entries.reduce((sum, entry) => sum + Math.max(0, entry.bytes), 0);
+}
+/** Null when no other model here has any of the files. */
+export function sharedFilesNote(entries: readonly PlannedDownloadEntry[]): string | null {
+  const bytes = entries.reduce((sum, entry) => sum + (entry.sharedBytes ?? 0), 0);
+  if (bytes <= 0) return null;
+  return `Another ${formatDownloadBytes(bytes)} of this model is already on this PC and is not downloaded again.`;
 }
 export function selectDownloadEntries<T extends PlannedDownloadEntry>(
   entries: readonly T[],
@@ -89,6 +96,17 @@ export interface ImageCheckpointFile {
   bytes: number | null;
 }
 
+const ONE_STEP_FILE = /(?<![0-9])1[-_ ]?steps?(?![a-z])/i;
+const UNOFFICIAL_FOLDER = /(?:^|\/)(?:non[-_ ]?|un)official\//i;
+const nameWords = (name: string) => name.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+
+/** Shared name words, minus one for an unofficial folder, so it never outranks an official file sharing as many. */
+function nameMatch(repoId: string, filename: string): number {
+  const words = nameWords(filename.replace(/^.*\/|\.safetensors$/gi, ""));
+  const shared = new Set(nameWords(repoId.replace(/^.*\//, "")).filter((word) => words.includes(word)));
+  return shared.size - (UNOFFICIAL_FOLDER.test(filename) ? 1 : 0);
+}
+
 export function imageCheckpointSelection(
   repoId: string,
   files: readonly ImageCheckpointFile[] | undefined,
@@ -102,6 +120,8 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
+    files?.filter((file) => !ONE_STEP_FILE.test(file.filename))
+      .sort((a, b) => nameMatch(repoId, b.filename) - nameMatch(repoId, a.filename))[0] ??
     files?.[0];
   return { active, selected };
 }

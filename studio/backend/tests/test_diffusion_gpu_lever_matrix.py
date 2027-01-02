@@ -2558,6 +2558,10 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (MIOpen fold measured on gfx1151)",
     "gfx1250.z-image.inductor_reduction_filter": _NEEDS.format("gfx1250")
     + " (the Z-Image W8A8 cross-process race was measured on gfx1151)",
+    "gfx1250.flux.1.inductor_reduction_filter": _NEEDS.format("gfx1250")
+    + " (fresh compiles drew different images on gfx1151)",
+    "gfx1250.qwen-image.inductor_reduction_filter": _NEEDS.format("gfx1250")
+    + " (fresh compiles drew different images on gfx1151)",
     "gfx1250.*.rocm_weight_pitch": _NEEDS.format("gfx1250")
     + " (Linear row pitch K + 64 is gated to gfx11xx, default-on only where measured: gfx1151)",
 }
@@ -2846,7 +2850,11 @@ INT8_ATTENTION_AUTO_TABLES = {
             {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
         ),
         ("gfx1200", "linux"): frozenset(
-            {"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}
+            {
+                "Flux3Transformer2DModel",
+                "QwenImage21Transformer2DModel",
+                "ZImageTransformer2DModel",
+            }
         ),
         ("gfx1151", "linux"): frozenset(
             {

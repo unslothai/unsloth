@@ -56,12 +56,13 @@ def plans(tmp_path_factory):
         )
         for k in {**WITH, **WITHOUT}
     }
-    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    release, keep = {"LAUNCH_PLAN_RELEASE": "1"}, {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}
     on, off = H.plan_variants(
         tmp_path_factory.mktemp("rows50"),
         [
-            ([*cells.values()], {}, release),
-            ([*cells.values()], {"UNSLOTH_ROWS_AHEAD": "0"}, release),
+            # A switch set by hand keeps the projector in VRAM, so both plans do.
+            ([*cells.values()], keep, release),
+            ([*cells.values()], {**keep, "UNSLOTH_ROWS_AHEAD": "0"}, release),
         ],
         profiles,
     )

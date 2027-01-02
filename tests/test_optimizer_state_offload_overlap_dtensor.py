@@ -67,6 +67,7 @@ _SCRIPT = textwrap.dedent(
 
     def run(overlap):
         os.environ["UNSLOTH_OFFLOAD_OPTIMIZER_STATE_OVERLAP"] = overlap
+        os.environ["UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB"] = "1"
         g = torch.Generator().manual_seed(0)
         params = [
             torch.nn.Parameter(DTensor.from_local(torch.randn(s, generator = g).cuda(), mesh, [Shard(0)], run_check = False))

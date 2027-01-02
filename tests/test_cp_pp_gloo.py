@@ -38,6 +38,7 @@ _SFT = {
         ("llama", "qlora"),
         ("llama", "packed"),
         ("gemma3_text", "lora"),
+        ("gemma3_text", "qlora"),
         ("gemma3_text", "full"),
     ],
 )
@@ -165,12 +166,11 @@ def test_cp_x_pp_resumes_a_checkpoint(trainer, tmp_path):
 
 def test_cp_x_pp_refuses_what_cp_refuses(tmp_path):
     pytest.importorskip("trl")
-    pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
-    checkpoint("gemma3_text", path, hidden_size = 128, head_dim = 32)
+    checkpoint("gemma3_text", path, attention_dropout = 0.1)
     for layout, world in (("cp=2", 2), ("pp=2,cp=2", 4)):
-        with pytest.raises(AssertionError, match = "does not support sliding_attention layers"):
-            train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft", four = True)
+        with pytest.raises(AssertionError, match = "does not support attention dropout"):
+            train(str(tmp_path), f"refused{world}", path, layout, world, trainer = "sft")
 
 
 @pytest.mark.parametrize(
@@ -257,13 +257,15 @@ def test_cp_x_pp_training_modes_match_one_process(trainer, mode, tmp_path):
         ("grpo", "qlora-block"),
     ],
 )
-def test_cp_x_pp_moe_training_modes_match_one_process(trainer, mode, tmp_path):
+def test_cp_x_pp_moe_training_modes_match_one_process(trainer, mode, tmp_path, monkeypatch):
     pytest.importorskip("trl")
     path = str(tmp_path / "model")
     _moe_checkpoint("qwen4_moe", path)
     kw = dict({"packed-eager": dict(args = {"packing": True}), **_MODES}[mode])
     if kw.get("four"):
         pytest.importorskip("bitsandbytes")
+        # bf16 products round differently per processor, and two updates later another expert may be chosen.
+        monkeypatch.setenv("ONEDNN_MAX_CPU_ISA", "AVX512_CORE")
     grpo = trainer == "grpo"  # context parallel forms no router loss for GRPO
     kw["args"] = {
         **(_GRPO if grpo else {}),

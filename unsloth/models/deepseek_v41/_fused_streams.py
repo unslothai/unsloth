@@ -175,3 +175,67 @@ def read_streams(x, pre):
 
 def write_streams(x, residual, post, comb):
     return _guarded(_run, _write, x, residual, post, comb)
+
+
+# Not in modeling.py: unsloth_zoo compiles that file's functions as whole graphs; before PyTorch 2.13 those cannot call hc.
+_MIXING_ROUNDS = {"kernel": None, "failed": False}
+
+
+def _token_mixing(hc, x):
+    """Runs hc's rounds in one kernel for a one-token step; hc keeps its loop for unsloth_zoo's compiler and training"""
+    if (
+        not x.is_cuda
+        or torch.version.hip is not None
+        or _MIXING_ROUNDS["failed"]
+        or hc.hc_mult & (hc.hc_mult - 1)
+        or hc.fn.is_meta  # offloaded: accelerate loads the weights in the module's forward hook
+    ):
+        return hc(x)
+    try:
+        if _MIXING_ROUNDS["kernel"] is None:
+            from ._mixing_kernel import mixing_rounds
+            _MIXING_ROUNDS["kernel"] = mixing_rounds
+        with torch.cuda.device(x.device):
+            return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
+    except out_of_memory_errors():
+        raise
+    except Exception:
+        _MIXING_ROUNDS["failed"] = True
+        return hc(x)
+
+
+def _mixing_in_one_kernel(hc, x, rounds):
+    from .modeling import fp32_linear
+
+    n, eps = hc.hc_mult, hc.hc_eps
+    flat = x.flatten(2).float()
+    rsqrt = torch.rsqrt(flat.square().mean(-1, keepdim = True) + hc.norm_eps)
+    mixes = fp32_linear(flat, hc.fn) * rsqrt
+    scale, base = hc.scale.float(), hc.base.float()
+    pre = torch.sigmoid(mixes[..., :n] * scale[0] + base[:n]) + eps
+    post = 2 * torch.sigmoid(mixes[..., n : 2 * n] * scale[1] + base[n : 2 * n])
+    comb = (mixes[..., 2 * n :] * scale[2] + base[2 * n :]).unflatten(-1, (n, n))
+    return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
+
+
+def mixing(hc, x, one_token, fuse):
+    from . import modeling
+
+    if one_token:
+        return _token_mixing(hc, x), modeling.hc_pre, modeling.hc_post
+    out = fused_mixing(hc, x, fuse)
+    if out is None:
+        return hc(x), modeling.hc_pre, modeling.hc_post
+    return out, _pre, _post
+
+
+def _pre(x, pre_mix):
+    from . import modeling
+    out = read_streams(x, pre_mix)
+    return modeling.hc_pre(x, pre_mix) if out is None else out
+
+
+def _post(x, residual, post, comb):
+    from . import modeling
+    out = write_streams(x, residual, post, comb)
+    return modeling.hc_post(x, residual, post, comb) if out is None else out

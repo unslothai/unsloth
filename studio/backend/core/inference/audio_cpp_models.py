@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import io
 import json
@@ -42,7 +43,7 @@ from core.inference.audio_cpp_voices import (
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
 from utils.paths.path_utils import left_unread_in_a_list
-from utils.scan_memo import memoized
+from utils.scan_memo import in_scan_memo, memoized, scan_memo_active
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -3438,6 +3439,8 @@ def resolve(
         _token_id(hf_token),
         tuple(tags),
         gguf_hint or "",
+        # A list leaves online-only files unread, so a load must not take its answer.
+        scan_memo_active(),
     )
     with _resolve_lock:
         hit = _resolve_cache.get(key)
@@ -3585,8 +3588,10 @@ def _read_groups(
     if len(asked) < 2:
         headers = [read(group) for group in asked]
     else:
+        # Pool threads start outside the list's scan scope, and would open online-only files.
         with ThreadPoolExecutor(_GROUP_READERS, thread_name_prefix = "audio-headers") as pool:
-            headers = list(pool.map(read, asked))
+            jobs = [pool.submit(contextvars.copy_context().run, read, group) for group in asked]
+            headers = [job.result() for job in jobs]
     return [*headers, *(None for _ in groups[_MAX_GROUP_READS:])]
 
 
@@ -4527,6 +4532,7 @@ def downloaded_models(task: Optional[str] = None) -> list[AudioCppModel]:
     return list(out)
 
 
+@in_scan_memo
 def _scan_downloaded(task: Optional[str]) -> list[AudioCppModel]:
     from core.inference import audio_cpp_files
 

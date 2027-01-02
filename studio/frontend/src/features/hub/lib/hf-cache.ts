@@ -19,7 +19,8 @@ type CachedAdditionalField =
   | "library_name"
   | "config"
   | "createdAt"
-  | "downloadsAllTime";
+  | "downloadsAllTime"
+  | "sha";
 
 const DEFAULT_FIELDS: CachedAdditionalField[] = [
   "safetensors",
@@ -28,6 +29,7 @@ const DEFAULT_FIELDS: CachedAdditionalField[] = [
   "config",
   "createdAt",
   "downloadsAllTime",
+  "sha",
   // The SDK's expandable-field type omits gguf.
   "gguf" as CachedAdditionalField,
 ];
@@ -40,6 +42,7 @@ export type CachedResult = ModelEntry & {
   config?: { quantization_config?: { quant_method?: string } };
   createdAt?: string | Date;
   downloadsAllTime?: number;
+  sha?: string;
 };
 
 interface CacheEntry {

@@ -504,6 +504,38 @@ def test_a_planned_download_loads_without_the_hub(tmp_path, monkeypatch, repo, n
     assert found == str(snapshot)
 
 
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
+def test_a_planned_download_counts_as_downloaded_by_name(tmp_path, monkeypatch, repo):
+    import huggingface_hub
+    from core.inference import diffusion, gpu_arbiter, media_locality
+    from core.inference.media_model_index import MediaModelPick
+    from routes.models import _snapshot_can_serve_a_load
+
+    def _no_hub(*_args, **_kwargs):
+        raise AssertionError("a complete download must not be planned against the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_hub)
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    root = _write_planned_tree(Path(_snapshot_path(repo, str(tmp_path))), repo)
+    parts = {
+        name: [
+            *spec,
+            {"pretrained_model_name_or_path": repo.removesuffix("-FP8"), "subfolder": name},
+        ]
+        for name, spec in _ckpt(repo)["model_index"].items()
+        if isinstance(spec, list) and spec[0] and name != "vision_encoder"
+    }
+    _write_json(
+        root / "modular_model_index.json", {"_class_name": "Cosmos3OmniModularPipeline", **parts}
+    )
+    pick = MediaModelPick(repo, str(root))
+    assert media_locality.missing_download_bytes(gpu_arbiter.VIDEO, pick) == 0
+    assert _snapshot_can_serve_a_load(root)
+    (root / "vae").rename(root / "held")
+    assert media_locality.missing_download_bytes(gpu_arbiter.VIDEO, pick) != 0
+    assert not _snapshot_can_serve_a_load(root)
+
+
 class _FakeScheduler:
     def __init__(self, config):
         self.config = dict(config)

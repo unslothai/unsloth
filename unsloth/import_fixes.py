@@ -3984,10 +3984,23 @@ def _converter_matches(conversion, names):
     return False
 
 
-def _packed_4bit(value):
-    """bitsandbytes stores a packed 4-bit stack as [n, 1] bytes."""
+def _packed_4bit(value, has_quant_state = False):
     shape = getattr(value, "shape", None)
-    return shape is not None and len(shape) == 2 and shape[1] == 1
+    if shape is None or not shape or shape[-1] != 1:
+        return False
+    return len(shape) == 2 or (len(shape) == 3 and has_quant_state)
+
+
+def _flat_float_stacks(state_dict):
+    """Flatten joined float-storage experts to [n, 1]: unsloth_zoo loads a 3-D float stack as dense."""
+    return {
+        name: value.reshape(-1, 1)
+        if len(getattr(value, "shape", ())) == 3
+        and value.is_floating_point()
+        and _packed_4bit(value, f"{name}.absmax" in state_dict)
+        else value
+        for name, value in state_dict.items()
+    }
 
 
 def _dense_param_names(
@@ -4002,7 +4015,7 @@ def _dense_param_names(
             if not isinstance(name, str):
                 continue
             if name in skip:
-                if not _packed_4bit(value):
+                if not _packed_4bit(value, f"{name}.absmax" in state_dict):
                     names.add(name)
             elif not any(name.startswith(f"{s}.") for s in skip):
                 names.add(name)
@@ -4070,6 +4083,12 @@ def fix_transformers_bnb_prequantized_save():
         skipped = _skipped(model, conversions, state_dict)
         if not skipped:
             return original(model, *args, **kwargs)
+        if isinstance(state_dict, dict):
+            state_dict = _flat_float_stacks(state_dict)
+            if "state_dict" in kwargs:
+                kwargs["state_dict"] = state_dict
+            else:
+                args = (state_dict, *args[1:])
         # An empty list, never None: None makes transformers rebuild the default mapping.
         model._weight_conversions = [c for c in conversions if not any(c is x for x in skipped)]
         try:
@@ -4969,9 +4988,12 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
                 mixed.append(key)
             elif f"{stem}weight_scale" not in input_dict:
                 plain[key] = input_dict[key]
-            elif _is_int8(input_dict[key]):
-                # transformers up to 5.27 joins experts in FP8 or in packed 4 bits and drops INT8 ones, then stops.
-                plain[key] = _int8_experts(self, input_dict, stem, kwargs)
+            elif _is_int8(input_dict[key]) or _scaled_in_blocks(
+                input_dict[key], input_dict[f"{stem}weight_scale"]
+            ):
+                # transformers up to 5.27 joins experts in packed 4 bits or in FP8 with a scale per row. INT8 ones are
+                # dropped and FP8 ones with a scale per block are multiplied as if it was one per row: both stop.
+                plain[key] = _scaled_experts(self, input_dict, stem, kwargs)
         if mixed:
             raise ValueError(
                 "Unsloth: this compressed-tensors checkpoint stores some tensors of one converter pattern "
@@ -5001,6 +5023,13 @@ def _is_int8(value):
     import torch
     first = value[0] if isinstance(value, (list, tuple)) and value else value
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
+
+
+def _scaled_in_blocks(weight, scale):
+    weight, scale = (x[0] if isinstance(x, (list, tuple)) and x else x for x in (weight, scale))
+    if getattr(weight, "ndim", 0) != 2 or getattr(scale, "ndim", 0) != 2:
+        return False
+    return any(n not in (1, size) for n, size in zip(scale.shape, weight.shape))
 
 
 def _with_the_experts_scheme(op, input_dict, args, kwargs):
@@ -5077,9 +5106,7 @@ def _belongs_to_decoded(key, plain, input_dict):
     weight = f"{stem}.weight"
     if not kind.startswith("weight_"):
         return False
-    return f"{stem}.weight_packed" in plain or (
-        weight in plain and _is_int8(input_dict.get(weight))
-    )
+    return f"{stem}.weight_packed" in plain or (weight in plain and f"{weight}_scale" in input_dict)
 
 
 def _first_dtype(value):
@@ -5132,8 +5159,8 @@ def _unpacked_experts(op, input_dict, stem, kwargs):
     return out
 
 
-def _int8_experts(op, input_dict, stem, kwargs):
-    """The experts of one projection, stored in INT8 with a scale each, in the dtype of the stack they are joined into."""
+def _scaled_experts(op, input_dict, stem, kwargs):
+    """The experts of one projection, stored as INT8 or FP8 codes with scales, in the dtype of the stack they are joined into."""
     from compressed_tensors.compressors import BaseCompressor
     from transformers.integrations.compressed_tensors import get_experts_scheme
 
@@ -6886,7 +6913,13 @@ _VOXTRAL_REALTIME_MODULE = "transformers.models.voxtral_realtime.modeling_voxtra
 
 def fix_transformers_voxtral_realtime_inplace_audio_add():
     """`inputs_embeds += audio_embeds` raises on a leaf requiring grad (#3013, transformers <= 5.19)."""
-    cls = getattr(sys.modules.get(_VOXTRAL_REALTIME_MODULE), "VoxtralRealtimeModel", None)
+    module = sys.modules.get(_VOXTRAL_REALTIME_MODULE)
+    # Transformers 5.5 has no inner model; its sum is in the class with the head.
+    for name in ("VoxtralRealtimeModel", "VoxtralRealtimeForConditionalGeneration"):
+        _fix_inplace_audio_add(getattr(module, name, None))
+
+
+def _fix_inplace_audio_add(cls):
     if cls is None or getattr(cls.forward, "_unsloth_inplace_audio_fix", False):
         return
     try:
@@ -7772,12 +7805,13 @@ def patch_trainer_resume_converted_weights():
         # PEFT's default upcast replaces BF16 LoRA params on resume, stranding a caller's optimizer.
         peft = trainer.model if model is None else model
         is_peft = isinstance(peft, getattr(sys.modules.get("peft"), "PeftModel", ()))
+        skip_old_ref = getattr(trainer, "_unsloth_skip_old_ref", False)
         # Some Trainer versions load only subdirectories if any exist (TRL's ref/), skipping the root default adapter.
         root_policy = (
             is_peft
             and original is load_from_checkpoint
             and isinstance(checkpoint_dir, (str, os.PathLike))
-            and len(peft.peft_config) > 1
+            and (len(peft.peft_config) > 1 or skip_old_ref)
             and peft.active_adapters == ["default"]
             and any(
                 os.path.isfile(os.path.join(checkpoint_dir, name))
@@ -7800,6 +7834,9 @@ def patch_trainer_resume_converted_weights():
                 previous = vars(peft).get("load_adapter")
 
                 def load_adapter(model_id, adapter_name, *args, **kwargs):
+                    if skip_old_ref and root_policy and adapter_name == "ref":
+                        loaded.add(adapter_name)  # seen, so the root policy still loads below
+                        return None
                     if adapter_name in bf16:
                         kwargs.setdefault("autocast_adapter_dtype", False)
                     result = original_load(model_id, adapter_name, *args, **kwargs)
@@ -7992,6 +8029,16 @@ def patch_bitsandbytes_paged_optimizer_resume():
 
     _unsloth_load_state_dict._unsloth_repage = True
     Optimizer8bit.load_state_dict = _unsloth_load_state_dict
+
+    set_state = Optimizer8bit.__setstate__
+
+    @functools.wraps(set_state)
+    def _unsloth_set_state(self, state):
+        # Every load ends here. The launch plans would keep the replaced moments until the next step rebuilds them.
+        self.__dict__.pop("_unsloth_multi_tensor_plans", None)
+        return set_state(self, state)
+
+    Optimizer8bit.__setstate__ = _unsloth_set_state
 
 
 def patch_bitsandbytes_optimizer_step_sync():
@@ -13671,6 +13718,254 @@ def patch_peft_numbered_expert_adapters():
         )
 
 
+_WRAPPER_PARTS = frozenset(("model", "vision_model", "text_model", "language_model"))
+_NESTED_CODEC = re.compile(r"\b(encoder|decoder)\.(?=\1_transformer\b)")  # Mimi, in CSM, since 5.27
+_TOWER = re.compile(r"visi?on|visual|image|audio|speech")
+_ADAPTER_TENSOR = re.compile(r"(.+)\.(lora_(?:A|B|embedding_A|embedding_B|magnitude_vector))\b(.*)")
+
+
+def _layer_across_versions(name):
+    match = _ADAPTER_TENSOR.fullmatch(name)
+    path, tensor = (match[1], match[2] + match[3]) if match else (name, "")
+    path = _NESTED_CODEC.sub("", path.removeprefix(_PEFT_PREFIX))
+    parts = tuple(p for p in path.split(".") if p not in _WRAPPER_PARTS)
+    return bool(_TOWER.search(path)), parts, tensor
+
+
+def _renamed_adapter_layers(unplaced, unfilled, shapes):
+    ends = {}
+    for side, names in enumerate((unplaced, unfilled)):
+        for name in names:
+            ends.setdefault(_layer_across_versions(name), ([], []))[side].append(name)
+    return {
+        saved[0]: live[0]
+        for saved, live in ends.values()
+        if len(saved) == len(live) == 1 and shapes[0](saved[0]) == shapes[1](live[0])
+    }
+
+
+def _names_across_versions(name):
+    first, *rest = [p for p in name.split(".") if p not in ("model", "vision_model")] or [name]
+    for start in ([first], ["model", first]):
+        for wrapper in ([], ["model"], ["vision_model"]):
+            yield ".".join([*start, *wrapper, *rest])
+
+
+def _drop_excluded_layers(model, adapter_name, missing):
+    exclude = getattr(model.peft_config[adapter_name], "exclude_modules", None)
+    if not exclude:
+        return
+    fresh, dropped = {}, set()
+    for name in missing:
+        match = _ADAPTER_TENSOR.fullmatch(name)
+        if match and f"{match[3]}.".startswith(f".{adapter_name}."):
+            fresh.setdefault(match[1], []).append(name)
+    if not fresh:
+        return
+    if isinstance(exclude, str):
+        rules = [re.compile(exclude).fullmatch]
+    else:
+        rules = [lambda name, end = f".{entry}": f".{name}".endswith(end) for entry in exclude]
+    # A rule that fits a layer here was written for the names of this version.
+    here = [name.removeprefix(_PEFT_PREFIX) for name, _ in model.named_modules()]
+    rules = [rule for rule in rules if not any(map(rule, here))]
+    for path, tensors in fresh.items():
+        layer = model.get_submodule(path)
+        own = [n for n, _ in layer.named_parameters() if f".{adapter_name}" in n and "lora_" in n]
+        name = path.removeprefix(_PEFT_PREFIX)
+        if len(tensors) < len(own) or not any(
+            rule(other) for other in _names_across_versions(name) for rule in rules
+        ):
+            continue
+        dropped.update(tensors)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            layer.delete_adapter(adapter_name)
+        if not layer.lora_A and not layer.lora_embedding_A:
+            parent, _, child = path.rpartition(".")
+            setattr(model.get_submodule(parent), child, layer.get_base_layer())
+    missing[:] = [name for name in missing if name not in dropped]
+
+
+def _config_trains(config, name):
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+    if "magnitude" in tensor and not getattr(config, "use_dora", False):
+        return False
+    if rest.endswith("bias") and not getattr(config, "lora_bias", False):
+        return False
+    path = path.removeprefix(_PEFT_PREFIX)
+    stack = "." + path.replace(".base_layer", "")
+    for target in getattr(config, "target_parameters", None) or ():
+        owner = target.rpartition(".")[0]
+        if not owner or stack.endswith(f".{owner}"):
+            return True
+    return bool(config.target_modules) and bool(check_target_module_exists(config, path))
+
+
+def _turned_expert_factors(model, state_dict, error):
+    """PEFT 0.18 writes expert factors [in, out], newer PEFT [out, in]: W = B A in one is W^T = A^T B^T in the other."""
+    from unsloth_zoo.temporary_patches.moe_lora_factor_swap import swap_expert_lora_factors
+
+    turned = {}
+    for name in dict.fromkeys(re.findall(r"size mismatch for (\S+?)\.lora_[AB]\.", str(error))):
+        experts = model.get_submodule(name)
+        while hasattr(experts, "base_layer"):
+            experts = experts.base_layer
+        count = getattr(experts, "num_experts", None) or getattr(experts, "num_local_experts", None)
+        for prefix in (name, name.removeprefix(_PEFT_PREFIX)):
+            keys = [f"{prefix}.lora_{side}.weight" for side in "AB"]
+            if count and all(key in state_dict for key in keys):
+                turned.update(
+                    zip(keys, swap_expert_lora_factors(*(state_dict[key] for key in keys), count))
+                )
+                break
+    return {**state_dict, **turned} if turned else None
+
+
+def patch_peft_adapter_updates_must_fit():
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.set_peft_model_state_dict
+    if getattr(original, "_unsloth_updates_must_fit", False):
+        return
+
+    @functools.wraps(original)
+    def set_peft_model_state_dict(
+        model,
+        peft_model_state_dict,
+        adapter_name = "default",
+        *args,
+        **kwargs,
+    ):
+        given = peft_model_state_dict
+        try:
+            result = original(model, given, adapter_name, *args, **kwargs)
+        except RuntimeError as error:
+            try:
+                turned = _turned_expert_factors(model, given, error)
+                given = turned or given
+                result = original(model, given, adapter_name, *args, **kwargs) if turned else None
+            except Exception:
+                result = None
+            if result is None:
+                raise
+
+        def saved_name(name):
+            path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+            rest = rest.removeprefix(f".{adapter_name}")
+            return f"{path}.{tensor}" + ("" if "magnitude" in tensor else rest)
+
+        def unplaced(result):
+            names = [
+                saved_name(name)
+                for name in getattr(result, "unexpected_keys", None) or ()
+                if _ADAPTER_TENSOR.fullmatch(name)
+            ]
+            same = {}  # Transformers 5 renames some before PEFT looks for their place
+            if not all(name in given or f"{_PEFT_PREFIX}{name}" in given for name in names):
+                for name in given:
+                    same.setdefault(_layer_across_versions(name), []).append(name)
+            saved = []
+            for name in names:
+                known = [n for n in (name, f"{_PEFT_PREFIX}{name}") if n in given][:1]
+                known = known or same.get(_layer_across_versions(name), ())
+                saved.extend(known if len(known) == 1 else ())
+            return saved
+
+        lost = unplaced(result)
+        if not hasattr(getattr(model, "config", None), "model_type"):
+            return result
+        if not lost:
+            _drop_excluded_layers(model, adapter_name, result.missing_keys)
+            return result
+        live = {
+            saved_name(name): name
+            for name in result.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter_name}.")
+        }
+        weights = model.state_dict(keep_vars = True) if live else {}
+        renamed = _renamed_adapter_layers(
+            lost, live, (lambda name: given[name].shape, lambda name: weights[live[name]].shape)
+        )
+        if renamed:
+            given = {renamed.get(k, k): v for k, v in given.items()}
+            result = original(model, given, adapter_name, *args, **kwargs)
+            lost = unplaced(result)
+        if lost:
+            layers = {_layer_across_versions(name)[:2] for name, _ in model.named_modules()}
+            lost = [
+                k
+                for k in lost
+                if "lora_A" not in k
+                and "lora_embedding_A" not in k
+                and _layer_across_versions(k)[:2] in layers
+                and _config_trains(model.peft_config[adapter_name], k)
+                and bool(given[k].any())
+            ]
+        if lost:
+            raise RuntimeError(
+                f"Unsloth: {len(lost)} trained updates of this LoRA have no place in the model, for example "
+                f"`{lost[0].removeprefix(_PEFT_PREFIX)}`. Transformers {importlib_version('transformers')} names or "
+                "builds these layers differently, and the model would answer and train without the updates. Load the "
+                "LoRA with the Transformers version it was trained with."
+            )
+        _drop_excluded_layers(model, adapter_name, result.missing_keys)
+        return result
+
+    set_peft_model_state_dict._unsloth_updates_must_fit = True
+    for module in (
+        save_and_load,
+        peft.utils,
+        peft.peft_model,
+        peft,
+        getattr(peft, "functional", None),
+    ):
+        if getattr(module, "set_peft_model_state_dict", None) is original:
+            module.set_peft_model_state_dict = set_peft_model_state_dict
+
+
+def fix_transformers_load_adapter_of_renamed_models():
+    """Transformers 5.4 and 5.5 stop with KeyError opening a LoRA of a model renamed since Transformers 4 (Gemma 3)."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        from transformers.integrations import peft as integration
+
+        families = integration._MODEL_TO_CONVERSION_PATTERN
+        targets = integration._MOE_TARGET_MODULE_MAPPING
+        convert = integration._convert_peft_config_moe
+        retarget = integration.patch_moe_parameter_targeting
+    except Exception:
+        return
+    if getattr(convert, "_unsloth_renamed_models", False):
+        return
+
+    @functools.wraps(convert)
+    def _convert_peft_config_moe(peft_config, model_type):
+        family = families.get(model_type)
+        if family is not None and family not in targets:
+            return peft_config
+        return convert(peft_config, model_type)
+
+    # This one changes PEFT's class for every later model in the process: only for a LoRA that has expert stacks.
+    @functools.wraps(retarget)
+    def patch_moe_parameter_targeting(model, peft_config):
+        if getattr(peft_config, "target_parameters", None):
+            retarget(model, peft_config)
+
+    _convert_peft_config_moe._unsloth_renamed_models = True
+    integration._convert_peft_config_moe = _convert_peft_config_moe
+    integration.patch_moe_parameter_targeting = patch_moe_parameter_targeting
+
+
 def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(
@@ -17058,6 +17353,22 @@ def fix_transformers_lora_of_a_bare_encoder():
     setattr(integration, name, build_peft_weight_mapping)
 
 
+@contextlib.contextmanager
+def _open_adapter_tensors(source):
+    """(names, shape of a name, tensor of a name) of an adapter file or a state dict."""
+    if isinstance(source, dict):
+        tensors = source
+    elif str(source).endswith(".safetensors"):
+        from safetensors import safe_open
+        with safe_open(str(source), framework = "pt") as file:
+            yield list(file.keys()), lambda n: tuple(file.get_slice(n).get_shape()), file.get_tensor
+        return
+    else:
+        import torch
+        tensors = torch.load(source, map_location = "cpu", weights_only = True)
+    yield list(tensors), lambda name: tuple(tensors[name].shape), tensors.__getitem__
+
+
 def fix_transformers_adapter_tensor_names():
     """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
     if importlib.util.find_spec("peft") is None:
@@ -17119,6 +17430,55 @@ def fix_transformers_adapter_tensor_names():
             if not known.intersection(entry.source_patterns):
                 mapping.append(entry)
 
+    def place_renamed_layers(model, adapter, given, info):
+        """A layer that another Transformers version names differently is both unexpected and missing."""
+        import torch
+
+        def saved_name(name):
+            match = _ADAPTER_TENSOR.fullmatch(name)
+            if match is None:
+                return None
+            path, tensor, rest = match.groups()
+            rest = "" if "magnitude" in tensor else rest.removeprefix(f".{adapter}")
+            return f"{path}.{tensor}{rest}"
+
+        unexpected = {_layer_across_versions(n) for n in map(saved_name, info.unexpected_keys) if n}
+        live = {
+            saved_name(name): name
+            for name in info.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter}.")
+        }
+        if not live:
+            return
+        placed = {}
+        weights = model.state_dict(keep_vars = True) if unexpected else {}
+        for source in [given.get("state_dict"), *(given.get("checkpoint_files") or ())]:
+            if not unexpected or not source:
+                continue
+            with _open_adapter_tensors(source) as (names, shape, read):
+                lost = [n for n in names if _layer_across_versions(n) in unexpected]
+                renamed = _renamed_adapter_layers(
+                    lost, live, (shape, lambda name: tuple(weights[live[name]].shape))
+                )
+                with torch.no_grad():
+                    for saved, name in renamed.items():
+                        weight = weights[live[name]]
+                        if weight.is_meta:  # offloaded, a copy would do nothing
+                            continue
+                        weight.copy_(read(saved))
+                        placed[live[name]] = _layer_across_versions(saved)
+        info.missing_keys = {name for name in info.missing_keys if name not in placed}
+        done = set(placed.values())
+        info.unexpected_keys = {
+            name
+            for name in info.unexpected_keys
+            if (saved := saved_name(name)) is None or _layer_across_versions(saved) not in done
+        }
+        missing = list(info.missing_keys)
+        _drop_excluded_layers(model, adapter, missing)
+        info.missing_keys = set(missing)
+
     loading = threading.local()
 
     # The names are known once the adapter is in the model, which is right before this call.
@@ -17131,7 +17491,10 @@ def fix_transformers_adapter_tensor_names():
             mapping = getattr(given.get("load_config"), "weight_mapping", None)
             if isinstance(mapping, list):
                 add_names(given["model"], adapter, mapping)
-        return load.__func__(*args, **kwargs)
+        result = load.__func__(*args, **kwargs)
+        if adapter is not None:
+            place_renamed_layers(given["model"], adapter, given, result[0])
+        return result
 
     @functools.wraps(original)
     def load_adapter(self, *args, **kwargs):
@@ -17191,8 +17554,8 @@ def _ct_wrapper_module_names(model):
     ]
 
 
-def _ct_formats_in_file(names, checkpoint_files):
-    """{layer name: stored format} from safetensors headers; omits unknown formats and missing or duplicate names."""
+def _ct_layers_in_file(names, checkpoint_files):
+    """{layer name: {part: (dtype, shape)}} from safetensors headers; omits missing or duplicate names."""
     from safetensors import safe_open
 
     stems = {}
@@ -17202,21 +17565,41 @@ def _ct_formats_in_file(names, checkpoint_files):
         with safe_open(str(path), framework = "pt") as file:
             for key in file.keys():
                 stem, _, part = key.rpartition(".")
-                if part in ("weight_packed", "weight_global_scale", "weight_scale"):
-                    stems.setdefault(stem, set()).add(part)
-                elif part == "weight" and file.get_slice(key).get_dtype() == "F8_E4M3":
-                    stems.setdefault(stem, set()).add("fp8")
-    formats = {}
+                if part in ("weight", "weight_packed", "weight_global_scale", "weight_scale"):
+                    tensor = file.get_slice(key)
+                    stems.setdefault(stem, {})[part] = (tensor.get_dtype(), tensor.get_shape())
+    stems = {stem: parts for stem, parts in stems.items() if "weight_scale" in parts}
+    layers = {}
     for name in names:
         # A text-only class drops a prefix the file has.
         tail = name.removeprefix("model.")
         stem = [name] if name in stems else [s for s in stems if s.endswith("." + tail)]
-        parts = stems[stem[0]] if len(stem) == 1 else ()
-        if "weight_packed" in parts and "weight_global_scale" in parts:
-            formats[name] = "nvfp4-pack-quantized"
-        elif "fp8" in parts and "weight_scale" in parts:
-            formats[name] = "float-quantized"
-    return formats
+        if len(stem) == 1:
+            layers[name] = stems[stem[0]]
+    return layers
+
+
+def _ct_stored_as(parts, scheme, scheme_format):
+    """True when a layer's tensors in the file are those that `scheme` makes."""
+    kind, shape = parts.get("weight", (None, None))
+    if "weight_packed" in parts:
+        return "weight_global_scale" in parts and scheme_format == "nvfp4-pack-quantized"
+    if kind == "F8_E4M3":
+        return scheme_format == "float-quantized"
+    if scheme.weights is None or not (kind or "").startswith(("F", "BF")) or len(shape) != 2:
+        return False
+    # A model saved after it was unpacked: 16-bit weights beside the scales of their old format.
+    weights, (rows, columns) = scheme.weights, shape
+    strategy = str(getattr(weights.strategy, "value", weights.strategy))
+    scales = {
+        "tensor": [1],
+        "channel": [rows, 1],
+        "group": [rows, columns // (weights.group_size or columns)],
+    }
+    scales["tensor_group"] = scales["group"]
+    return (strategy == "tensor_group") == ("weight_global_scale" in parts) and list(
+        parts["weight_scale"][1]
+    ) == scales.get(strategy)
 
 
 def _ct_layers_in_another_group(model, config, checkpoint_files):
@@ -17249,9 +17632,11 @@ def _ct_layers_in_another_group(model, config, checkpoint_files):
     if not shared:
         return {}
     moved = {}
-    for name, stored in _ct_formats_in_file(shared, checkpoint_files).items():
+    for name, parts in _ct_layers_in_file(shared, checkpoint_files).items():
         matches, chosen = shared[name]
-        fitting = [group for group in matches if format_of(group) == stored]
+        fitting = [
+            group for group in matches if _ct_stored_as(parts, groups[group], format_of(group))
+        ]
         if fitting and chosen not in fitting:
             moved.setdefault(fitting[0], []).append(name)
 
@@ -17265,6 +17650,38 @@ def _ct_layers_in_another_group(model, config, checkpoint_files):
         return {target for target, matched in found.items() if matched and matched <= names}
 
     return {group: (names, spent(group, names)) for group, names in moved.items()}
+
+
+def _ct_name_layers_once(model, config, moved):
+    """Other groups skip the layers that belong to `moved`'s, so that a saved copy reads the same everywhere."""
+    import torch
+    from compressed_tensors.utils.match import is_match
+
+    layers = [
+        (name, module)
+        for name, module in model.named_modules()
+        if isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+    ]
+    for group, (names, _) in moved.items():
+        own = [t for t in config.config_groups[group].targets if t.startswith("re:")]
+        for other, scheme in config.config_groups.items():
+            if other == group:
+                continue
+            for index, target in enumerate(scheme.targets):
+                if not target.startswith("re:"):
+                    continue
+                matched = {name for name, module in layers if is_match(name, module, target)}
+                taken = matched.intersection(names)
+                if not taken:
+                    continue
+                owned = {t: {name for name in matched if re.match(t[3:], name)} for t in own}
+                owned = {t: found for t, found in owned.items() if found and found <= taken}
+                if set().union(*owned.values()) == taken:
+                    skipped = [t[3:] for t in owned]
+                else:
+                    skipped = [re.escape(name) + "$" for name in sorted(taken)]
+                # The group: in `a|b` the lookahead would belong to `a` alone.
+                scheme.targets[index] = f"re:(?!{'|'.join(skipped)})(?:{target[3:]})"
 
 
 def _ct_ignored_under_another_name(model, config):
@@ -17294,7 +17711,9 @@ def _ct_config_for_unsloth(
     model,
     config,
     checkpoint_files = None,
+    stored = None,
 ):
+    """`stored` is the config that is saved with the model."""
     skipped = _ct_wrapper_module_names(model) + _ct_ignored_under_another_name(model, config)
     drop_cache = getattr(
         config, "kv_cache_scheme", None
@@ -17306,6 +17725,8 @@ def _ct_config_for_unsloth(
     for group, (names, spent) in moved.items():
         scheme = config.config_groups[group]
         scheme.targets = names + [target for target in scheme.targets if target not in spent]
+    if moved and stored is not None:
+        _ct_name_layers_once(model, stored, moved)
     if skipped:
         config.ignore = list(config.ignore or []) + skipped
     if drop_cache:
@@ -17378,7 +17799,8 @@ def fix_compressed_tensors_model_setup():
         apply = ct_quantization.apply_quantization_config
 
         def apply_quantization_config(target, config, *a, **k):
-            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"))
+            stored = getattr(getattr(self, "compressor", None), "quantization_config", None)
+            config = _ct_config_for_unsloth(target, config, kwargs.get("checkpoint_files"), stored)
             return apply(target, config, *a, **k)
 
         buffers = {

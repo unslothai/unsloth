@@ -589,9 +589,14 @@ def test_each_checkpoint_of_a_gguf_run_names_its_base(tmp_path):
     checkpoint.mkdir(parents = True)
     (checkpoint / "adapter_config.json").write_text(json.dumps({"r": 16}))
 
-    methods = _trainer_methods("_create_progress_callback", "_patch_adapter_config")
+    methods = _trainer_methods(
+        "_create_progress_callback", "_record_training_in_checkpoint", "_patch_adapter_config"
+    )
     trainer = SimpleNamespace(gguf_file = str(base), load_in_4bit = False, is_cpt = False)
     trainer._patch_adapter_config = lambda d: methods._patch_adapter_config(trainer, d)
+    trainer._record_training_in_checkpoint = lambda *a: methods._record_training_in_checkpoint(
+        trainer, *a
+    )
     callback = methods._create_progress_callback(trainer)
     callback.on_save(
         SimpleNamespace(output_dir = str(out)),

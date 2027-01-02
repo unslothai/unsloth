@@ -42,21 +42,14 @@ test("selecting an on-device Hub dataset disables streaming", () => {
   );
 });
 
-test("streaming is constrained to Hugging Face dataset sources", () => {
-  assert.deepEqual(
-    datasetSourceInvariantPatch({
-      datasetSource: "huggingface",
-      datasetStreaming: true,
-    }),
-    {},
-  );
-  for (const datasetSource of ["upload", "s3"] as const) {
+test("only S3 datasets cannot stream", () => {
+  for (const datasetSource of ["huggingface", "upload", "s3"] as const) {
     assert.deepEqual(
       datasetSourceInvariantPatch({
         datasetSource,
         datasetStreaming: true,
       }),
-      { datasetStreaming: false },
+      datasetSource === "s3" ? { datasetStreaming: false } : {},
     );
     assert.deepEqual(
       datasetSourceInvariantPatch({

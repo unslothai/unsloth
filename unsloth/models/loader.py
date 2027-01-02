@@ -150,6 +150,7 @@ from ..device_type import (
 from unsloth_zoo.utils import Version, _get_dtype
 from unsloth_zoo.hf_utils import dtype_from_config
 from ..tiling import check_tiling_available, loader_tile_mlp
+from ..tokenizer_utils import _loads_a_lora
 
 transformers_version = Version(transformers_version)
 SUPPORTS_FOURBIT = transformers_version >= Version("4.37")
@@ -342,6 +343,16 @@ def _revision_for_resolved_repo(
     return None
 
 
+def _wanted_labels(kwargs, user_config = None):
+    """{"num_labels": n} if the caller asks for a label count in any of the ways the load takes, else {}."""
+    if kwargs.get("id2label"):
+        return {"num_labels": len(kwargs["id2label"])}
+    num_labels = kwargs.get("num_labels")
+    if num_labels is None:
+        num_labels = _get_user_task_config_attrs(user_config).get("num_labels")
+    return {} if num_labels is None else {"num_labels": num_labels}
+
+
 def _adapter_base_in_fp8(
     base,
     mapped,
@@ -357,6 +368,7 @@ def _adapter_base_in_fp8(
     text_only = False,
     token = None,
     trust_remote_code = False,
+    **labels,
 ):
     revision = (source or {}).get("revision")
     if load_in_fp8 == False:
@@ -386,6 +398,7 @@ def _adapter_base_in_fp8(
             revision = revision,
             token = token,
             trust_remote_code = trust_remote_code,
+            **labels,
         ),
         fp8_mode,
     )
@@ -2127,6 +2140,7 @@ def _probe_checkpoint_configs(
     revision,
     load_in_fp8,
     user_config = None,
+    fast_inference = False,
 ):
     """Returns model config, adapter config, the config the model types came from, model types, adapter FP8 source."""
     local_files_only = kwargs.get("local_files_only", False)
@@ -2241,6 +2255,11 @@ def _probe_checkpoint_configs(
     pin = None
     named = getattr(peft_config, "base_model_name_or_path", None)
     base = _modelscope_base_config(named)
+    if fast_inference and named:
+        # Reading the base's config below converts its weights.
+        from .nemochonk import raise_if_vllm_lacks_nemochonk
+        pinned = getattr(peft_config, "revision", None) or None
+        raise_if_vllm_lacks_nemochonk(base, token, pinned, cache_dir, local_files_only)
     if peft_config is not None and adapter_fp8_source is None:
         # PEFT's own field for the base; `revision` here names the adapter.
         pin = getattr(peft_config, "revision", None)
@@ -2319,6 +2338,7 @@ def _resolve_adapter_base(
     text_only,
     fp8_source,
     on_model_resolved,
+    user_config = None,
 ):
     """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
     local_files_only = kwargs.get("local_files_only", False)
@@ -2357,6 +2377,7 @@ def _resolve_adapter_base(
         text_only = text_only,
         token = token,
         trust_remote_code = trust_remote_code,
+        **_wanted_labels(kwargs, user_config),
     )
     # No online FP8 over FP8 weights: vLLM refuses it below an H100. Without vLLM the flag also packs MoE experts in FP8.
     if (
@@ -2510,19 +2531,6 @@ class FastLanguageModel(FastLlamaModel):
         )
 
         _unsloth_load_begins()
-        if not kwargs.get("gguf_file"):
-            from .nemochonk import resolve_nemochonk
-            resolved_name = resolve_nemochonk(
-                model_name,
-                token,
-                revision,
-                kwargs.get("cache_dir"),
-                kwargs.get("local_files_only"),
-                full_finetuning = full_finetuning,
-            )
-            if resolved_name != model_name:
-                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
-                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -2731,6 +2739,21 @@ class FastLanguageModel(FastLlamaModel):
                 fast_inference_requested, fast_inference, kwargs
             )
         raise_if_fast_inference_under_fsdp2(fast_inference)
+        # After the fallbacks above: a load that leaves vLLM must not be refused for it.
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
+            )
+            if resolved_name != model_name:
+                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
+                model_name, revision, use_exact_model_name = resolved_name, None, True
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
         if not ALLOW_BITSANDBYTES:
@@ -2841,6 +2864,7 @@ class FastLanguageModel(FastLlamaModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
@@ -2936,6 +2960,7 @@ class FastLanguageModel(FastLlamaModel):
             modelscope_dir = modelscope_dir,
             revision = revision,
             load_in_fp8 = load_in_fp8,
+            fast_inference = fast_inference,
         )
         is_peft = peft_config is not None
         adapter_commit = revision
@@ -3194,39 +3219,46 @@ class FastLanguageModel(FastLlamaModel):
             print(f"Unsloth: Could not patch bitsandbytes for torch.compile - {e}")
 
         _allow_perblock_checkpoint(model_config)
-        model, tokenizer = dispatch_model.from_pretrained(
-            model_name = model_name,
-            max_seq_length = max_seq_length,
-            dtype = _get_dtype(dtype),
-            load_in_4bit = load_in_4bit_kwargs,
-            token = token,
-            device_map = device_map,
-            device_map_planner_kwargs = device_map_planner_kwargs,
-            rope_scaling = rope_scaling,
-            fix_tokenizer = fix_tokenizer,
-            model_patcher = dispatch_model,
-            tokenizer_name = tokenizer_name,
-            trust_remote_code = trust_remote_code,
-            revision = model_revision,
-            tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
-            ),
-            fast_inference = fast_inference,
-            gpu_memory_utilization = gpu_memory_utilization,
-            float8_kv_cache = float8_kv_cache,
-            random_state = random_state,
-            max_lora_rank = max_lora_rank,
-            disable_log_stats = disable_log_stats,
-            load_in_fp8 = load_in_fp8,
-            # resize_token_embeddings below replaces the embedding and its hooks: only an explicit request offloads.
-            offload_embedding = (
-                False
-                if resize_model_vocab is not None and offload_embedding == OFFLOAD_EMBEDDING_AUTO
-                else offload_embedding
-            ),
-            *args,
-            **kwargs,
-        )
+        with _loads_a_lora(is_peft):
+            model, tokenizer = dispatch_model.from_pretrained(
+                model_name = model_name,
+                max_seq_length = max_seq_length,
+                dtype = _get_dtype(dtype),
+                load_in_4bit = load_in_4bit_kwargs,
+                token = token,
+                device_map = device_map,
+                device_map_planner_kwargs = device_map_planner_kwargs,
+                rope_scaling = rope_scaling,
+                fix_tokenizer = fix_tokenizer,
+                model_patcher = dispatch_model,
+                tokenizer_name = tokenizer_name,
+                trust_remote_code = trust_remote_code,
+                revision = model_revision,
+                tokenizer_revision = _revision_for_tokenizer_repo(
+                    tokenizer_name,
+                    model_name,
+                    old_model_name,
+                    adapter_commit,
+                    model_revision,
+                    is_peft,
+                ),
+                fast_inference = fast_inference,
+                gpu_memory_utilization = gpu_memory_utilization,
+                float8_kv_cache = float8_kv_cache,
+                random_state = random_state,
+                max_lora_rank = max_lora_rank,
+                disable_log_stats = disable_log_stats,
+                load_in_fp8 = load_in_fp8,
+                # resize_token_embeddings below replaces the embedding and its hooks: only an explicit request offloads.
+                offload_embedding = (
+                    False
+                    if resize_model_vocab is not None
+                    and offload_embedding == OFFLOAD_EMBEDDING_AUTO
+                    else offload_embedding
+                ),
+                *args,
+                **kwargs,
+            )
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
@@ -3550,18 +3582,6 @@ class FastModel(FastBaseModel):
         )
 
         _unsloth_load_begins()
-        if not kwargs.get("gguf_file"):
-            from .nemochonk import resolve_nemochonk
-            resolved_name = resolve_nemochonk(
-                model_name,
-                token,
-                revision,
-                kwargs.get("cache_dir"),
-                kwargs.get("local_files_only"),
-                full_finetuning = full_finetuning,
-            )
-            if resolved_name != model_name:
-                model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -3748,6 +3768,19 @@ class FastModel(FastBaseModel):
                         _drop_vllm_engine_kwargs(kwargs)
                         break
         raise_if_fast_inference_under_fsdp2(fast_inference)
+        if not kwargs.get("gguf_file"):
+            from .nemochonk import resolve_nemochonk
+            resolved_name = resolve_nemochonk(
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
+                fast_inference = fast_inference,
+            )
+            if resolved_name != model_name:
+                model_name, revision, use_exact_model_name = resolved_name, None, True
 
         inkling2_name, inkling2_revision = inkling2_resolver_target(
             model_name,
@@ -3847,6 +3880,7 @@ class FastModel(FastBaseModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs, user_config),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
@@ -3972,6 +4006,7 @@ class FastModel(FastBaseModel):
                     revision = revision,
                     load_in_fp8 = load_in_fp8,
                     user_config = user_config,
+                    fast_inference = fast_inference,
                 )
             )
         except ValueError as error:
@@ -4330,6 +4365,7 @@ class FastModel(FastBaseModel):
                 text_only = text_only,
                 fp8_source = adapter_fp8_source,
                 on_model_resolved = on_model_resolved,
+                user_config = user_config,
             )
             if _snapshot is not None:
                 modelscope_repo_id, modelscope_dir = _snapshot
@@ -4342,6 +4378,9 @@ class FastModel(FastBaseModel):
         # A view, or an adapter trained on one, still names Mistral's tensors.
         if is_mistral_format_view(model_name) and not mistral_format_conversions_active():
             raise MistralFormatRedirect(None, model_name)
+        if fast_inference:
+            from ._vllm_registry import raise_if_vllm_cannot_load
+            raise_if_vllm_cannot_load(model_config)
 
         do_logging = os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1"
         if do_logging:
@@ -4771,7 +4810,7 @@ class FastModel(FastBaseModel):
         # Ahead of the text-only renames, which expect the usual names.
         if _nested_key_mapping:
             _merge_key_mapping(kwargs, _nested_key_mapping)
-        with _split_experts:
+        with _split_experts, _loads_a_lora(is_peft):
             model, tokenizer = FastBaseModel.from_pretrained(
                 model_name = model_name,
                 max_seq_length = max_seq_length,

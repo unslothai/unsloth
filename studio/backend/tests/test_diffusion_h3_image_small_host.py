@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
 
 import core.inference.diffusion_minimax_h3_image as h3i
+from core.inference import diffusion_memory
 
 INT8 = {"dit_gb": 21.9, "te_gb": 27.2, "inflight": 2}
 RTX4080_30GIB = {"vram_gb": 16.3, "host_gb": 28.5}
@@ -89,7 +91,7 @@ def test_below_the_mapped_peak_it_still_refuses_with_the_mapped_numbers():
     with pytest.raises(
         RuntimeError, match = r"dense pieces \(its int8 layers stream from the file\)"
     ):
-        h3i.plan_placement(vram_gb = 16.3, host_gb = host, **INT8, te_mapped = True)
+        h3i.plan_placement(vram_gb = 16.3, host_gb = host, **INT8, te_mapped = True, park = False)
     assert h3i.plan_placement(vram_gb = 16.3, host_gb = host + 0.2, **INT8, te_mapped = True).te_mapped
 
 
@@ -175,9 +177,6 @@ def test_file_mapped_bytes_sees_safetensors_views(tmp_path):
 
 @pytest.fixture
 def computer(monkeypatch):
-    from types import SimpleNamespace
-
-    from core.inference import diffusion_memory
     from core.inference.diffusion_transformer_quant import normalize_transformer_quant
 
     monkeypatch.setattr(
@@ -207,6 +206,36 @@ def test_a_16_gb_pc_is_told_before_the_download_that_no_layout_fits(computer, ca
     assert h3i.ram_refusal(computer(card_gib, 16, "unified_memory")) is None
 
 
+def test_the_ram_that_the_system_holds_is_not_promised_to_the_load(computer, monkeypatch):
+    target = computer(16, 16)
+    said = h3i.ram_refusal(target)
+    assert (
+        "this computer has 16.0 GB, of which the system and other programs leave 13.0 GB. Choose the GGUF"
+        in said
+    )
+    free = SimpleNamespace(mib = 12 * 1024)
+    monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda *_a: free.mib)
+    assert h3i.ram_refusal(target, reclaimable_host_mib = 0) == said
+    assert h3i.ram_refusal(target, reclaimable_host_mib = 3 * 1024) is None
+    free.mib = 15 * 1024
+    assert h3i.ram_refusal(target, reclaimable_host_mib = 0) is None
+    assert h3i.ram_refusal(target) == said
+    for card_gib, ram_gib in ((24, 16), (16, 24), (12, 24), (8, 32)):
+        assert h3i.ram_refusal(computer(card_gib, ram_gib)) is None, (card_gib, ram_gib)
+
+
+def test_the_load_takes_a_layout_that_fits_the_free_ram():
+    card = {"vram_gb": 24.7, "te_mapped": True, **INT8}
+    roomy = h3i.plan_placement(host_gb = 32.0, **card)
+    need = _dit_host(roomy) + h3i.TE_MAPPED_HOST_GB + 1.0
+    assert h3i.plan_placement(host_gb = need + 0.01, **card).layout == roomy.layout
+    tight = h3i.plan_placement(host_gb = need - 0.1, **card)
+    assert tight.layout != roomy.layout and any("GB of RAM" in why for why in tight.reasons)
+    assert _dit_host(tight) + h3i.TE_MAPPED_HOST_GB + 1.0 <= need - 0.1
+    with pytest.raises(h3i.HostRamShort):
+        h3i.plan_placement(host_gb = need - 0.1, park = False, **card)
+
+
 def test_the_16_bit_build_is_refused_where_8_bits_load(computer):
     target = computer(12, 32)
     refusal = h3i.ram_refusal(target, transformer_quant = "none", text_encoder_quant = "none")
@@ -226,7 +255,7 @@ def test_the_refusal_is_the_loads_own_for_every_link_speed(computer, vram_gb):
                 try:
                     h3i.plan_placement(
                         vram_gb = vram_gb,
-                        host_gb = ram_gib * 2**30 / 1e9,
+                        host_gb = (ram_gib - 3) * 2**30 / 1e9,
                         h2d_gib_s = h2d,
                         block_tops = tops,
                         te_mapped = True,
@@ -236,6 +265,6 @@ def test_the_refusal_is_the_loads_own_for_every_link_speed(computer, vram_gb):
                     loads.append(True)
                 except RuntimeError:
                     loads.append(False)
-        assert not (said and any(loads)), (vram_gb, ram_gib)
+        assert said is not any(loads), (vram_gb, ram_gib)
         refused += said
     assert refused or vram_gb > 25
