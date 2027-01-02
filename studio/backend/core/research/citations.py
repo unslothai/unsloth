@@ -14,7 +14,9 @@ from core.research.redaction import _escape_link_destination
 # Unrolled to avoid catastrophic backtracking, which would block the event loop.
 _DOCUMENT_CITATION = re.compile(r"\[(?:Document|MCP):[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]")
 # Optional tail so a run of "[" is scanned once; only matches with group 2 are links.
-_MARKDOWN_LINK_START = re.compile(r"\[([^\]\n]+)(?:\]\((https?://))?", re.IGNORECASE)
+_MARKDOWN_LINK_START = re.compile(
+    r"\[([^\]\n]+)(?:\]\((?:[ \t\n]*(?=<))?(<?https?://))?", re.IGNORECASE
+)
 _SOURCE_TITLE = r"(?:Sources?|References?|Bibliography|Works[ \t]+Cited|Source[ \t]+List)"
 _SOURCES_HEADING = re.compile(_SOURCE_TITLE, re.IGNORECASE)
 _HEADING = re.compile(
@@ -61,6 +63,26 @@ def _trim_url_tail(raw: str) -> str:
             break
         end -= 1
     return raw[:end]
+
+
+def _angle_link_destination(text: str, start: int) -> tuple[str, int] | None:
+    from markdown_it.helpers import parseLinkDestination, parseLinkTitle
+
+    end = len(text)
+    destination = parseLinkDestination(text, start, end)
+    if not destination.ok:
+        return None
+
+    close = destination.pos
+    while close < end and text[close].isspace():
+        close += 1
+    if close > destination.pos and (title := parseLinkTitle(text, close, end)).ok:
+        close = title.pos
+        while close < end and text[close].isspace():
+            close += 1
+    if close < end and text[close] == ")":
+        return destination.str, close + 1
+    return None
 
 
 def _placeholder(kind: str, index: int) -> str:
@@ -255,6 +277,18 @@ def _validate_masked_sources(report: str, sources: list[dict], placeholders: dic
             (m for m in _MARKDOWN_LINK_START.finditer(text, cursor) if m.group(2)), None
         ):
             destination_start = match.start(2)
+            if text[destination_start] == "<":
+                destination = _angle_link_destination(text, destination_start)
+                if destination is None:
+                    pieces.append(text[cursor : match.end()])
+                    cursor = match.end()
+                    continue
+                url, end = destination
+                pieces.append(text[cursor : match.start()])
+                pieces.append(citation(url) or match.group(1).strip())
+                cursor = end
+                continue
+
             index = match.end(2)
             depth = 0
             escaped = False

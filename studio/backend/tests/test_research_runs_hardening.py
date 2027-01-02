@@ -1323,6 +1323,21 @@ def test_citation_injection_cannot_open_second_link():
     assert "a\\)evil" in out
 
 
+@pytest.mark.parametrize("title", ["", ' "Model card"', " (Model card)"])
+def test_angle_delimited_inline_citation_preserves_the_link(title):
+    url = "https://example.com/model_(revision)"
+    report = f"See [model](<{url}>{title}) for details."
+    expected = f'<p>See <a href="{url}">Model card</a> for details.</p>\n'
+    assert f'href="{url}"' in MarkdownIt().render(report)
+    validated = _validate_report_sources(report, [{"url": url, "title": "Model card"}])
+    assert MarkdownIt().render(validated) == expected
+
+
+def test_angle_delimited_inline_citation_keeps_an_uncatalogued_label_as_prose():
+    report = "See [model](<https://example.com/uncatalogued>) for details."
+    assert _validate_report_sources(report, []) == "See model for details."
+
+
 def test_raw_url_citation_does_not_collide_on_prefix():
     sources = [{"url": "https://ex.com/report", "title": "Report"}]
     out = _validate_report_sources(
