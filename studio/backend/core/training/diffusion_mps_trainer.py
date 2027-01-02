@@ -54,7 +54,9 @@ def run_krea2_mps_lora_training(
         )
     if not cfg.cache_latents:
         # The VAE is freed before training; on-the-fly encoding would need it resident.
-        raise ValueError("The MPS trainer requires cache_latents (the VAE is freed before training).")
+        raise ValueError(
+            "The MPS trainer requires cache_latents (the VAE is freed before training)."
+        )
     base_precision = str(cfg.base_precision or "auto").strip().lower()
     if base_precision in _QUANT_BASE_PRECISIONS:
         raise ValueError(
@@ -65,7 +67,7 @@ def run_krea2_mps_lora_training(
         _emit(
             on_event,
             "warning",
-            message="num_gpus is ignored on Apple Silicon: Krea 2 trains on one MPS device.",
+            message = "num_gpus is ignored on Apple Silicon: Krea 2 trains on one MPS device.",
         )
 
     import torch
@@ -73,9 +75,7 @@ def run_krea2_mps_lora_training(
     from core.training.training import is_apple_silicon_training_platform
 
     if not is_apple_silicon_training_platform() or not torch.backends.mps.is_available():
-        raise ValueError(
-            "The MPS trainer needs an Apple Silicon Mac with a working MPS backend."
-        )
+        raise ValueError("The MPS trainer needs an Apple Silicon Mac with a working MPS backend.")
 
     # The watermark env var is read when the MPS backend initialises, so cap it
     # before the bf16 probe runs its first kernel.
@@ -103,7 +103,7 @@ def run_krea2_mps_lora_training(
         _emit(
             on_event,
             "warning",
-            message=(
+            message = (
                 "MPS bfloat16 probe failed; training in fp32 instead. Expect roughly "
                 "double the memory use and slower steps."
             ),
@@ -177,9 +177,7 @@ def run_krea2_mps_lora_training(
         fetch_repo = fetch_repo,
     )
     t_start = time.time()
-    pipe, vae = _krea2_load_conditioners(
-        replace(cfg, base_model = fetch_repo), device, weight_dtype
-    )
+    pipe, vae = _krea2_load_conditioners(replace(cfg, base_model = fetch_repo), device, weight_dtype)
 
     save_on_stop = True
 
@@ -244,7 +242,9 @@ def run_krea2_mps_lora_training(
         for i, path in enumerate(paths):
             row = []
             for u_left, u_top, flip in variants_plan[i]:
-                px = _variant_pixels(path, canvases[i] if canvases else None, cfg.resolution, u_left, u_top, flip)
+                px = _variant_pixels(
+                    path, canvases[i] if canvases else None, cfg.resolution, u_left, u_top, flip
+                )
                 # Keep the full 5D (B, C, F, H, W) shape: _krea2_forward unpacks 5 dims
                 # (the Qwen VAE is 3D/video). squeeze(0) would drop the frame axis -> 4D.
                 row.append(_krea2_encode_latents(vae, px.to(device))[0].cpu())
@@ -256,7 +256,13 @@ def run_krea2_mps_lora_training(
         torch.mps.empty_cache()
 
     # Transformer + LoRA.
-    _emit(on_event, "model_load_started", stage = "transformer", num_images = len(paths), fetch_repo = fetch_repo)
+    _emit(
+        on_event,
+        "model_load_started",
+        stage = "transformer",
+        num_images = len(paths),
+        fetch_repo = fetch_repo,
+    )
     from diffusers import Krea2Transformer2DModel
 
     transformer = Krea2Transformer2DModel.from_pretrained(
@@ -287,9 +293,14 @@ def run_krea2_mps_lora_training(
     lr_scheduler = _build_lr_scheduler(optimizer, cfg)
 
     resumed = restore_resume_state(
-        cfg, model = transformer, optimizer = optimizer, lr_scheduler = lr_scheduler,
-        identity = identity, on_event = on_event,
-        sampler = index_sampler, rng_streams = rng_streams,
+        cfg,
+        model = transformer,
+        optimizer = optimizer,
+        lr_scheduler = lr_scheduler,
+        identity = identity,
+        on_event = on_event,
+        sampler = index_sampler,
+        rng_streams = rng_streams,
     )
     done = int(resumed.step) if resumed is not None else 0
     # The complete event reports where the resume started, matching the DiT trainer.
@@ -305,16 +316,16 @@ def run_krea2_mps_lora_training(
     from diffusers import FlowMatchEulerDiscreteScheduler
     from diffusers.training_utils import compute_density_for_timestep_sampling
 
-    noise_scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(fetch_repo, subfolder = "scheduler")
+    noise_scheduler = FlowMatchEulerDiscreteScheduler.from_pretrained(
+        fetch_repo, subfolder = "scheduler"
+    )
     sched_copy = _copy.deepcopy(noise_scheduler)
     sigma_table = sched_copy.sigmas.to(device)
     timestep_table = sched_copy.timesteps.to(device)
     num_train_timesteps = int(sched_copy.config.num_train_timesteps)
     weighting_scheme = str(cfg.weighting_scheme or "none").strip().lower()
     bell_weights = (
-        _bell_loss_weights(num_train_timesteps).to(device)
-        if weighting_scheme == "bell"
-        else None
+        _bell_loss_weights(num_train_timesteps).to(device) if weighting_scheme == "bell" else None
     )
 
     groups: dict[tuple[int, int], list[int]] = {}
@@ -377,7 +388,9 @@ def run_krea2_mps_lora_training(
                     latent_parts.append(None)
             if any(p is None for p in latent_parts):
                 # No latent cache: encode on the fly (VAE was freed only when caching).
-                raise ValueError("cache_latents is required on MPS: the VAE is freed before training.")
+                raise ValueError(
+                    "cache_latents is required on MPS: the VAE is freed before training."
+                )
             # Stack, don't concat: each row is already (C, F, H, W) without a batch dim.
             latents = torch.stack(latent_parts).to(device = device, dtype = weight_dtype)
             noise = torch.randn_like(latents)
@@ -409,7 +422,7 @@ def run_krea2_mps_lora_training(
                 loss = residual.mean()
             else:
                 # Bell weights are indexed by round(sigma * num_train_timesteps), like the DiT trainer.
-                w_idx = (sigmas.mean(dim = tuple(range(1, sigmas.ndim))) * num_train_timesteps)
+                w_idx = sigmas.mean(dim = tuple(range(1, sigmas.ndim))) * num_train_timesteps
                 w_idx = w_idx.round().long().clamp(0, num_train_timesteps - 1)
                 w = bell_weights[w_idx].view(-1, *([1] * (residual.ndim - 1)))
                 loss = (w * residual.reshape(residual.shape[0], -1)).mean()
@@ -444,16 +457,20 @@ def run_krea2_mps_lora_training(
                         learning_rate = lr_scheduler.get_last_lr()[0],
                         grad_norm = round(grad_norm, 5) if grad_norm is not None else None,
                         samples_per_second = sps,
-                        peak_memory_gb = round(
-                            torch.mps.current_allocated_memory() / 2**30, 3
-                        )
+                        peak_memory_gb = round(torch.mps.current_allocated_memory() / 2**30, 3)
                         or None,
                     )
                 if int(cfg.save_steps or 0) and done % int(cfg.save_steps) == 0:
                     write_resume_checkpoint(
-                        cfg, step = done, model = transformer, optimizer = optimizer,
-                        lr_scheduler = lr_scheduler, identity = identity, on_event = on_event,
-                        sampler = index_sampler, rng_streams = rng_streams,
+                        cfg,
+                        step = done,
+                        model = transformer,
+                        optimizer = optimizer,
+                        lr_scheduler = lr_scheduler,
+                        identity = identity,
+                        on_event = on_event,
+                        sampler = index_sampler,
+                        rng_streams = rng_streams,
                     )
                 stopped = _check_stop()
         epoch += 1
@@ -468,9 +485,15 @@ def run_krea2_mps_lora_training(
         out_dir.mkdir(parents = True, exist_ok = True)
         if stopped and done > 0:
             write_resume_checkpoint(
-                cfg, step = done, model = transformer, optimizer = optimizer,
-                lr_scheduler = lr_scheduler, identity = identity, on_event = on_event,
-                sampler = index_sampler, rng_streams = rng_streams,
+                cfg,
+                step = done,
+                model = transformer,
+                optimizer = optimizer,
+                lr_scheduler = lr_scheduler,
+                identity = identity,
+                on_event = on_event,
+                sampler = index_sampler,
+                rng_streams = rng_streams,
             )
         from diffusers import Krea2Pipeline
 
@@ -570,14 +593,13 @@ def _build_lr_scheduler(optimizer: Any, cfg: DiffusionLoraConfig):
     if name == "constant":
         return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda _: 1.0)
     if name == "constant_with_warmup":
+
         def _warm(step: int) -> float:
             return (step + 1) / warm if warm and step < warm else 1.0
 
         return torch.optim.lr_scheduler.LambdaLR(optimizer, _warm)
     if name == "linear":
-        return torch.optim.lr_scheduler.LambdaLR(
-            optimizer, lambda s: max(0.0, 1.0 - s / total)
-        )
+        return torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: max(0.0, 1.0 - s / total))
     if name == "cosine":
         return torch.optim.lr_scheduler.LambdaLR(
             optimizer, lambda s: 0.5 * (1.0 + math.cos(math.pi * min(s, total) / total))

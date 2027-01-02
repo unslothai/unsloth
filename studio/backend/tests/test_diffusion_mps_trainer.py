@@ -26,7 +26,6 @@ def _fake_host(monkeypatch, *, apple: bool, mps: bool) -> None:
 
 def _fake_mps_probe(monkeypatch, *, bf16: bool, total_ram) -> None:
     import core.inference.diffusion_device as dd
-
     monkeypatch.setattr(dd, "_mps_supports_bfloat16", lambda _torch: bf16)
     monkeypatch.setattr(dd, "_total_ram_bytes", lambda: total_ram)
 
@@ -184,7 +183,6 @@ def test_trainer_ram_floor_matches_preflight(tmp_path, monkeypatch):
 
 def test_trainer_refuses_wrong_family_and_uncached_runs(tmp_path):
     from core.training.diffusion_mps_trainer import run_krea2_mps_lora_training
-
     with pytest.raises(ValueError, match = "krea-2"):
         run_krea2_mps_lora_training(_mps_config(tmp_path, model_family = "sdxl"))
     with pytest.raises(ValueError, match = "cache_latents"):
@@ -259,7 +257,6 @@ def test_resume_continuation_matches_uninterrupted_run(tmp_path, monkeypatch):
             # The trainer calls add_adapter directly (PreTrainedModel sugar); peft's
             # inject helper is the plain-Module equivalent.
             from peft import inject_adapter_in_model
-
             inject_adapter_in_model(config, self)
             return self
 
@@ -268,12 +265,8 @@ def test_resume_continuation_matches_uninterrupted_run(tmp_path, monkeypatch):
         def from_pretrained(*args, **kwargs):
             return _FakeTransformer()
 
-    monkeypatch.setattr(
-        diffusers, "Krea2Transformer2DModel", _FakeTransformerModel, raising = False
-    )
-    monkeypatch.setattr(
-        diffusers, "FlowMatchEulerDiscreteScheduler", _FakeScheduler, raising = False
-    )
+    monkeypatch.setattr(diffusers, "Krea2Transformer2DModel", _FakeTransformerModel, raising = False)
+    monkeypatch.setattr(diffusers, "FlowMatchEulerDiscreteScheduler", _FakeScheduler, raising = False)
     monkeypatch.setattr(
         diffusers,
         "Krea2Pipeline",
@@ -351,9 +344,7 @@ def test_resume_continuation_matches_uninterrupted_run(tmp_path, monkeypatch):
                 e["type"] == "progress" and e["step"] >= stop_after for e in events
             )
 
-        mps_mod.run_krea2_mps_lora_training(
-            cfg, on_event = events.append, should_stop = should_stop
-        )
+        mps_mod.run_krea2_mps_lora_training(cfg, on_event = events.append, should_stop = should_stop)
         return events, list(forward_calls), dict(exported)
 
     # The resume containment resolver only accepts paths under the outputs root
@@ -376,9 +367,7 @@ def test_resume_continuation_matches_uninterrupted_run(tmp_path, monkeypatch):
         assert ckpt_event["step"] == 5
 
         # Run B: resume from that checkpoint to the full 10 steps.
-        cfg_b = replace(
-            cfg_a, resume_from_checkpoint = ckpt_event["checkpoint_path"], save_steps = 0
-        )
+        cfg_b = replace(cfg_a, resume_from_checkpoint = ckpt_event["checkpoint_path"], save_steps = 0)
         events_b, calls_b, layers_b = _run(cfg_b)
         complete_b = next(e for e in events_b if e["type"] == "complete")
         assert complete_b["stopped"] is False
@@ -421,9 +410,7 @@ def test_mps_export_matches_dit_export_contract(tmp_path):
             self.blocks.attn.to_k = torch.nn.Linear(8, 8)
 
     model = _Tiny()
-    inject_adapter_in_model(
-        LoraConfig(r = 4, lora_alpha = 8, target_modules = ["to_q", "to_k"]), model
-    )
+    inject_adapter_in_model(LoraConfig(r = 4, lora_alpha = 8, target_modules = ["to_q", "to_k"]), model)
     layers = get_peft_model_state_dict(model)
 
     # The DiT path wraps the saver with the peft config as adapter metadata.
@@ -433,9 +420,7 @@ def test_mps_export_matches_dit_export_contract(tmp_path):
     # The MPS trainer now does the same thing (peft_config["default"].to_dict()).
     # Export both through the shared helper into separate dirs and compare files.
     out_dit, out_mps = tmp_path / "dit", tmp_path / "mps"
-    dit_mod._save_transformer_lora(
-        _capturing_save(), str(out_dit), layers, metadata
-    )
+    dit_mod._save_transformer_lora(_capturing_save(), str(out_dit), layers, metadata)
 
     # MPS trainer path: same helper, metadata from peft_config directly.
     dit_mod._save_transformer_lora(
@@ -469,8 +454,13 @@ def _capturing_save():
     """Stands in for Krea2Pipeline.save_lora_weights, writing through safetensors."""
     from safetensors.torch import save_file
 
-    def _save(save_directory, transformer_lora_layers = None, weight_name = None,
-              transformer_lora_adapter_metadata = None, **kwargs):
+    def _save(
+        save_directory,
+        transformer_lora_layers = None,
+        weight_name = None,
+        transformer_lora_adapter_metadata = None,
+        **kwargs,
+    ):
         import json
         import os
 

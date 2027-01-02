@@ -389,6 +389,7 @@ def get_trainer(family: str) -> Callable[..., str]:
             from core.training.diffusion_mps_trainer import run_krea2_mps_lora_training
             return run_krea2_mps_lora_training
         from core.training.diffusion_dit_trainer import run_dit_lora_training
+
         return run_dit_lora_training
     # MiniMax-H3 denoises video and audio jointly, so it fits no _FamilySpec seam.
     if key == "minimax-h3":
@@ -666,7 +667,6 @@ def _apple_mps_train_host() -> bool:
         return False
     try:
         import torch
-
         return bool(torch.backends.mps.is_available())
     except Exception:  # noqa: BLE001 -- no torch / probe failure -> not an MPS host
         return False
@@ -864,6 +864,7 @@ def bf16_unsupported_reason(resolved_family: str) -> Optional[str]:
         return None
     try:
         import torch
+
         if _mps_trainable(resolved_family):
             # Apple Silicon trains a dense bf16 base on MPS; the CUDA capability
             # checks below do not apply. The fp32-fallback RAM floor is the
@@ -893,6 +894,7 @@ def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
         return None
     try:
         import torch
+
         def probe(owner: Any) -> bool:
             try:
                 fn = getattr(owner, "is_available", None)
@@ -906,7 +908,6 @@ def dit_accelerator_missing_reason(resolved_family: str) -> Optional[str]:
         key = (resolved_family or "").strip().lower()
         if key in MPS_TRAINABLE_FAMILIES:
             from core.training.training import is_apple_silicon_training_platform
-
             if is_apple_silicon_training_platform():
                 return (
                     "Krea 2 LoRA training on Apple Silicon needs a working MPS backend; this "

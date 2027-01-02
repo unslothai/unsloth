@@ -290,7 +290,6 @@ def test_krea2_training_registry(dit_train_host):
     # Apple Silicon dispatches allowlisted families to the MPS trainer; everywhere else, unchanged.
     if is_apple_silicon_training_platform() and "krea-2" in MPS_TRAINABLE_FAMILIES:
         from core.training.diffusion_mps_trainer import run_krea2_mps_lora_training
-
         assert get_trainer("krea-2") is run_krea2_mps_lora_training
     else:
         assert get_trainer("krea-2") is run_dit_lora_training
