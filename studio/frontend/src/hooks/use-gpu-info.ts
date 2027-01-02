@@ -436,6 +436,32 @@ function toGpuDevices(
     }));
 }
 
+/** The devices llama.cpp runs on, where a loaded GGUF can sit. `gpu` lists torch's, which differ on a cross-vendor host. */
+export function toInferenceGpuDevices(
+  data: SystemInfoResponse | null,
+): SystemGpuDevice[] {
+  const inventory = data?.inference_gpu ?? data?.gpu;
+  return (inventory?.devices ?? [])
+    .filter((d) => typeof d.index === "number")
+    .map((d) => ({
+      index: d.index as number,
+      indexKind:
+        d.index_kind === "physical" ||
+        d.index_kind === "vulkan" ||
+        d.index_kind === "cuda_device"
+          ? d.index_kind
+          : null,
+      name: d.name ?? `GPU ${d.index}`,
+      memoryTotalGb: d.memory_total_gb ?? 0,
+      ...deviceFreeMemory(d),
+      sharedMemory: d.shared_memory === true,
+      sharedMemoryHostBackedGb: d.shared_memory_host_backed_gb,
+      unifiedMemory: d.unified_memory === true,
+      pinnable: false,
+      diffusionPinnable: false,
+    }));
+}
+
 function sameSchemes(
   held: readonly string[],
   fresh: readonly string[],
@@ -558,16 +584,35 @@ export function defaultEngineGpuIds(): number[] {
 }
 
 export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
+  return useSystemDevices(forDiffusion ? "diffusion" : "gguf");
+}
+
+export function useInferenceGpuDevices(): SystemGpuDevice[] {
+  return useSystemDevices("inference");
+}
+
+type DeviceInventory = "gguf" | "diffusion" | "inference";
+
+function devicesFor(
+  data: SystemInfoResponse | null,
+  inventory: DeviceInventory,
+): SystemGpuDevice[] {
+  return inventory === "inference"
+    ? toInferenceGpuDevices(data)
+    : toGpuDevices(data, inventory === "diffusion");
+}
+
+function useSystemDevices(inventory: DeviceInventory): SystemGpuDevice[] {
   const cachedSystem = getCachedSystemInfo();
   const [devices, setDevices] = useState<SystemGpuDevice[]>(
-    cachedSystem ? toGpuDevices(cachedSystem, forDiffusion) : [],
+    cachedSystem ? devicesFor(cachedSystem, inventory) : [],
   );
   useEffect(() => {
     let cancelled = false;
     let lastSerialized: string | null = null;
     const sync = (data: SystemInfoResponse | null) => {
       if (cancelled) return;
-      const next = toGpuDevices(data, forDiffusion);
+      const next = devicesFor(data, inventory);
       // Compare by value, or the 3s Vulkan retry re-renders forever.
       const serialized = JSON.stringify(next);
       if (serialized === lastSerialized) return;
@@ -582,7 +627,7 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
       cancelled = true;
       unsubscribe();
     };
-  }, [forDiffusion]);
+  }, [inventory]);
   return devices;
 }
 

@@ -497,6 +497,12 @@ export type LoadedPlacement = {
   overflowLayers: number | null;
   gpuWeightsMib: number | null;
   hostWeightsMib: number | null;
+  /** The part of hostWeightsMib mapped from the file (mmap), not a resident copy. */
+  hostMappedMib?: number | null;
+  /** The load toast's verdict: layers on the CPU nobody asked for, a failed GPU backend, or a CPU fallback. */
+  shortfall?: boolean;
+  /** The GPUs holding the weights, after --fit narrowed a pin. */
+  gpuIds?: number[] | null;
   diskTableMib?: number | null;
   expertCacheMib: number | null;
 };

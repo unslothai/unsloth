@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { InferenceStatusResponse } from "@/features/chat";
+
 export const MODEL_EJECTED_EVENT = "unsloth:model-ejected";
 export const MODEL_LIFECYCLE_EVENT = "unsloth:model-lifecycle";
 
@@ -173,6 +175,19 @@ async function boundedRead(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Share successful inventory reads without caching model data across loads or accounts.
+type StatusListener = (status: InferenceStatusResponse, started: number) => void;
+const statusListeners = new Set<StatusListener>();
+
+export function subscribeInferenceStatus(listener: StatusListener): () => void {
+  statusListeners.add(listener);
+  return () => statusListeners.delete(listener);
+}
+
+export function publishInferenceStatus(status: InferenceStatusResponse, started: number): void {
+  for (const listener of statusListeners) listener(status, started);
 }
 
 /** With `loadId` (`resident_load_id` of the status) only that load is unloaded, never one another device started. */
