@@ -362,30 +362,19 @@ class LlamaServerBackend:
         return sorted(match, key = lambda n: (len(name_of(n)), name_of(n)))[0]
 
     @staticmethod
-    def _cached_snapshot_dir(repo_id: str) -> Path | None:
-        """Pins to refs/main: the stored identity records no revision."""
-        from utils.hf_cache_settings import active_hf_hub_cache
-        from utils.paths import resolve_cached_repo_id_case
-
-        cased = resolve_cached_repo_id_case(repo_id)
-        repo_dir = Path(active_hf_hub_cache()) / f"models--{cased.replace('/', '--')}"
-        try:
-            rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
-        except (OSError, ValueError):
-            return None
-        # Security: a separator in the ref would join out of the cache.
-        if not rev or rev in (".", "..") or "/" in rev or "\\" in rev:
-            return None
-        snapshot = repo_dir / "snapshots" / rev
-        return snapshot if snapshot.is_dir() else None
+    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+        from core.inference.model_cache_search import find_in_snapshots
+        return find_in_snapshots(
+            repo_id,
+            lambda snapshot: LlamaServerBackend._gguf_in_snapshot(
+                snapshot, repo_id, require_variant = require_variant
+            ),
+        )
 
     @staticmethod
-    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+    def _gguf_in_snapshot(snapshot: Path, repo_id: str, *, require_variant: bool) -> str | None:
         from utils.models.model_config import colocated_split_shards
 
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
-        if snapshot is None:
-            return None
         try:
             # A *.gguf glob is case-sensitive and misses quant-per-directory layouts.
 
@@ -495,6 +484,21 @@ class LlamaServerBackend:
         return self._resolve_uncached_model_path(desired, candidates)
 
     @staticmethod
+    def _snapshot_holding(repo_id: str, files: list[str]) -> Path | None:
+        from pathlib import PurePosixPath
+        from core.inference.model_cache_search import find_in_snapshots
+
+        parts = [PurePosixPath(name).parts for name in files]
+        if not parts or any(
+            names_own_place(name) or ".." in part for name, part in zip(files, parts)
+        ):
+            return None
+        return find_in_snapshots(
+            repo_id,
+            lambda root: root if all(root.joinpath(*part).is_file() for part in parts) else None,
+        )
+
+    @staticmethod
     def _planned_family_path(model: str, repo_id: str) -> str | None:
         try:
             from pathlib import PurePosixPath
@@ -503,19 +507,10 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return None
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
+            snapshot = LlamaServerBackend._snapshot_holding(repo_id, planned)
             if snapshot is None:
                 return None
-            paths = []
-            for name in planned:
-                relative = PurePosixPath(name)
-                if names_own_place(name) or ".." in relative.parts:
-                    return None
-                path = snapshot.joinpath(*relative.parts)
-                if not path.is_file():
-                    return None
-                paths.append(path)
-            return str(paths[0]) if paths else None
+            return str(snapshot.joinpath(*PurePosixPath(planned[0]).parts))
         except Exception:  # noqa: BLE001 - an unreadable record answers nothing
             return None
 
@@ -529,7 +524,11 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return False
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
+            from core.inference.model_cache_search import find_in_snapshots
+
+            snapshot = find_in_snapshots(
+                repo_id, lambda root: root if root in Path(path).parents else None
+            )
             if snapshot is None:
                 return False
             relative = Path(path).relative_to(snapshot)

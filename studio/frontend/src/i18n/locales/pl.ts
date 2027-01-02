@@ -5240,6 +5240,10 @@ export const pl = {
       fineTuneExport: "Użyj czatów jako danych treningowych",
       fineTuneExportDescription:
         "Utwórz z czatów zbiór danych JSONL do dostrajania. Wczytaj go w Trenowaniu, dopracuj w Przepisach lub wyeksportuj.",
+      fineTuneIncludes:
+        "Zawiera rozumowanie, wywołania narzędzi i ich wyniki, ale nie listę dostępnych narzędzi.",
+      fineTuneLimits:
+        "Wiele modeli zachowuje rozumowanie tylko w ostatniej odpowiedzi czatu. Długie wyniki narzędzi mogą przekroczyć długość kontekstu, a reszta zostaje ucięta. Podgląd tokenów w Trenowaniu pokazuje, co jest trenowane.",
       fineTuneExportAction: "Eksportuj JSONL",
       fineTuneRunAction: "Uruchom",
       fineTuneExportingAction: "Eksportowanie...",

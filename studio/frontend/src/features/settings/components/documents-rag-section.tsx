@@ -10,7 +10,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useChatRuntimeStore } from "@/features/chat";
-import { formatBytes, listCachedGguf, listCachedModels } from "@/features/hub";
+import {
+  formatBytes,
+  listCachedGguf,
+  listCachedModels,
+  listLocalModels,
+} from "@/features/hub";
 import { toastEmbeddingModelSaved } from "@/features/rag";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -26,7 +31,14 @@ import {
 } from "@/features/hub/download-manager";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   EmbeddingModelBlockedError,
   type EmbeddingDevice,
@@ -114,22 +126,31 @@ export function DocumentsRagSection(): ReactElement {
         listCachedModels(hfToken || undefined),
         listCachedGguf(hfToken || undefined),
       ]);
-      setCachedRepos(
-        new Set(
-          [...models, ...gguf]
-            .filter((repo) => !repo.partial)
-            .map((repo) => repo.repo_id),
-        ),
+      const repos = [...models, ...gguf]
+        .filter((repo) => !repo.partial)
+        .map((repo) => repo.repo_id);
+      setCachedRepos(new Set(repos));
+      void listLocalModels().then(
+        ({ models: local }) => {
+          for (const row of local) {
+            if (row.source === "hf_cache" && !row.partial && row.model_id) {
+              repos.push(row.model_id);
+            }
+          }
+          setCachedRepos(new Set(repos));
+        },
+        () => {},
       );
     } catch {
     }
   }, [hfToken]);
 
+  const savedModel = embeddingModel?.embeddingModel;
+  // The local list leaves out the model in use, so read it again when that changes.
   useEffect(() => {
     void refreshCachedRepos();
-  }, [refreshCachedRepos]);
+  }, [refreshCachedRepos, savedModel]);
 
-  const savedModel = embeddingModel?.embeddingModel;
   useEffect(() => {
     setResolution(null);
     setForceCandidate(null);
@@ -331,6 +352,11 @@ export function DocumentsRagSection(): ReactElement {
     resolution && !resolution.cached && resolution.downloadRepo,
   );
   const onDevice = Boolean(resolution?.cached);
+  const onDeviceModels = useMemo(
+    () =>
+      savedModel && onDevice ? new Set([...cachedRepos, savedModel]) : cachedRepos,
+    [cachedRepos, savedModel, onDevice],
+  );
   const statusTone: "pending" | "ready" | "error" | null = !embeddingModel
     ? "pending"
     : embeddingModelError
@@ -466,7 +492,7 @@ export function DocumentsRagSection(): ReactElement {
               value={embeddingModel?.embeddingModel ?? ""}
               onSelect={(model) => void applyEmbeddingModel(model, false)}
               defaultModel={embeddingModel?.defaultEmbeddingModel}
-              cachedModels={cachedRepos}
+              cachedModels={onDeviceModels}
               pinnedModels={pinnedModels}
               onTogglePin={togglePin}
               accessToken={hfToken || undefined}

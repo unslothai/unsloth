@@ -664,7 +664,8 @@
      0
     ],
     "gfx1151",
-    "gfx1200"
+    "gfx1200",
+    "gfx1201"
    ],
    "vae_fused_encoder": true
   }
