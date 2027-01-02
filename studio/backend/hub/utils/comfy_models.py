@@ -364,6 +364,10 @@ def _single_file_loadable(
     if image_fam is not None:
         if image_fam.pipeline_only or not getattr(image_fam, "single_file_loadable", True):
             return False
+        if image_fam.name == "ideogram-4":
+            from core.inference.diffusion_ideogram4 import is_unconditional_file
+            if is_unconditional_file(filename):
+                return False
         if str(filename or "").lower().endswith(".gguf") and not getattr(
             image_fam, "gguf_loadable", True
         ):
@@ -411,10 +415,6 @@ def _offer_loose_checkpoint(path: Path) -> bool:
             return _single_file_loadable(
                 None, detect_video_family("", override = family), path.name, path
             )
-        if info.family == "ideogram-4":
-            from core.inference.diffusion_ideogram4 import is_unconditional_file
-            if is_unconditional_file(path.name):
-                return False
         return _single_file_loadable(detect_family("", override = info.family), None, path.name)
     image_fam, video_fam = detect_family(path.name), detect_video_family(path.name)
     if image_fam is None and video_fam is None:

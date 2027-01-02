@@ -80,6 +80,9 @@ def test_a_second_file_is_not_offered_and_says_which_one_to_pick(monkeypatch, tm
 
     path = shared._header_file(tmp_path / "ideogram4_unconditional_fp8_scaled.safetensors", "4")
     assert not _offer_loose_checkpoint(path)
+    fallback_uncond = tmp_path / "ideogram4_uncond-Q4_0_noheader.gguf"
+    fallback_uncond.write_bytes(b"GGUF" + b"\x00" * 64)
+    assert not _offer_loose_checkpoint(fallback_uncond)
     gguf = shared._header_file(tmp_path / "ideogram4_uncond-Q4_0.gguf", "4")
     assert cc._ideogram_gguf_task(gguf) == cc._UNSUPPORTED_DIFFUSION_TASK
     info = shared.dc.classify_tensors(shared._header_shapes("4"))
