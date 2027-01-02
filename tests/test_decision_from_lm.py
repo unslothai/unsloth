@@ -681,7 +681,8 @@ def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkey
 
     row = _rows(1)[0]
     reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
-    # The head's matrices are saved in bfloat16, its scales in float32.
+    # Matrices are saved in bfloat16, 0-d scales in float32; match reloaded's CPU device.
+    model.cpu()
     with torch.no_grad():
         for p in model.head.parameters():
             if p.ndim:

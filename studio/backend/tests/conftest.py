@@ -760,20 +760,26 @@ def _uninstall_sdpa_align_wrapper():
 
 
 _DEVICE_MODULE = "core.inference.diffusion_device"
-_modules_seen = set()
+_modules_seen: dict[str, object] = {}
 
 
 def _give_back_the_real_device_reader():
     """A module first imported while a test replaces this function would keep the replacement for good."""
     real = getattr(sys.modules.get(_DEVICE_MODULE), "resolve_diffusion_device_target", None)
-    if getattr(real, "__module__", None) != _DEVICE_MODULE:
+    if getattr(real, "__module__", None) != _DEVICE_MODULE or hasattr(real, "__wrapped__"):
         return
-    for name in sys.modules.keys() - _modules_seen:
-        if name.startswith(("core.", "routes.", "utils.")):
-            held = vars(sys.modules[name])
-            if held.get("resolve_diffusion_device_target", real) is not real:
-                held["resolve_diffusion_device_target"] = real
-    _modules_seen.update(sys.modules)
+    for name in list(_modules_seen):
+        if sys.modules.get(name) is not _modules_seen[name]:
+            del _modules_seen[name]
+    for name, module in list(sys.modules.items()):
+        if not name.startswith(("core.", "routes.", "utils.")) or name in _modules_seen:
+            continue
+        held = getattr(module, "__dict__", None)
+        if held is None:
+            continue
+        if held.get("resolve_diffusion_device_target", real) is not real:
+            held["resolve_diffusion_device_target"] = real
+        _modules_seen[name] = module
 
 
 @pytest.hookimpl(wrapper = True, tryfirst = True)
