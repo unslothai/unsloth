@@ -171,7 +171,10 @@ def encode_picture(components: Any, image: Any) -> Any:
     step = components._blocks
     for name in FLUX3_VAE_ENCODE_STEP:
         step = step.sub_blocks[name]
-    pixels, _ = components.image_processor.preprocess(image.convert("RGB"), resize_mode = "fill")
+    # The model's own processor pads a side under 64 pixels, as references need it; the render does not.
+    pixels = _image_processor().preprocess(
+        image.convert("RGB"), height = image.height, width = image.width
+    )
     state = PipelineState()
     state.set("condition_images", [pixels])
     step(components, state)

@@ -83,6 +83,7 @@ import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catal
 import { useHubPageUrl } from "../lib/hub-page-url";
 import { shownTaskTag } from "../lib/own-media-model";
 import { routableToMediaPage } from "../lib/local-path";
+import { useHeaderPage } from "../lib/sdxl-checkpoints";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -628,7 +629,17 @@ export const ModelInspector = memo(function ModelInspector({
   const runsAudio = Boolean(model?.audioTools?.length);
   const vllmAvailable = useVllmAvailable();
   const vllmPlatform = useVllmPlatform();
-  const unslothSupport = useMemo<UnslothSupport>(() => {
+  const headerPage = useHeaderPage(
+    isDataset ||
+      model?.isGguf ||
+      Boolean(model?.pipelineTag || model?.task) ||
+      runsAudio ||
+      audioUnsupported
+      ? null
+      : model?.hubRepoId,
+    model?.revision,
+  );
+  const tagSupport = useMemo<UnslothSupport>(() => {
     if (audioUnsupported) return { status: "unsupported", reason: audioUnsupported };
     if (runsAudio) return { status: "supported", reason: null };
     return classifyUnslothSupport({
@@ -653,6 +664,9 @@ export const ModelInspector = memo(function ModelInspector({
     supportQuantMethod,
     supportTagsKey,
   ]);
+  const unknownToTags = tagSupport.status === "unsupported" && !tagSupport.supportedIn;
+  const unslothSupport: UnslothSupport =
+    unknownToTags && headerPage ? { ...tagSupport, supportedIn: headerPage } : tagSupport;
 
   const reasoningProbeId =
     !model || isDataset || runsAudio
@@ -729,7 +743,7 @@ export const ModelInspector = memo(function ModelInspector({
     : "N/A";
   // The llama.cpp memory estimate does not describe media-runtime loads.
   const mediaTask = taskForMediaPick(model.pipelineTag, model.task);
-  const mediaPage =
+  const tagPage =
     runsAudio || audioUnsupported
       ? undefined
       : mediaTask
@@ -737,6 +751,7 @@ export const ModelInspector = memo(function ModelInspector({
         : model.isGguf
           ? undefined
           : catalogPageFor(model.hubRepoId);
+  const mediaPage = tagPage ?? headerPage;
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -962,7 +977,9 @@ export const ModelInspector = memo(function ModelInspector({
             <DownloadSection
               showMemoryBar={!runsOnMediaRuntime}
               mediaPage={mediaPage}
-              assetRuntime={mediaPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
+              assetRuntime={tagPage ?? (runsAudio || ["text-to-speech", "text-to-audio"].includes(model.pipelineTag ?? model.task ?? "") ? "audio" : undefined)}
+              untagged={!tagPage && !model.pipelineTag && !model.task && !runsAudio && !audioUnsupported && (unknownToTags || !model.libraryName)}
+              revision={model.revision}
               repoId={model.isLocal ? (model.hubRepoId ?? model.id) : model.id}
               isGguf={model.isGguf}
               {...downloadState}
