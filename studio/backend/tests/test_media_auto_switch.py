@@ -3140,7 +3140,6 @@ def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatc
 
     yes = lambda _s: True
 
-    # Shared base_repo in loading_repo_ids() must not look like a reload of the base model.
     base_status = {"loaded": True, "repo_id": "Tongyi-MAI/Z-Image-Turbo", "model_kind": "pipeline"}
     gguf_loading = types.SimpleNamespace(
         repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
@@ -3152,10 +3151,8 @@ def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatc
     )
     monkeypatch.setattr(mas, "backend_for", lambda _owner: b)
     assert mas._resident_serves(arb.DIFFUSION, yes) is False
-    # Clips stay as they are regardless of loading_repo_ids().
     assert mas._resident_serves(arb.VIDEO, yes) is True
 
-    # Same pipeline model reloaded under its own name or its mirror still counts.
     b._loading_ids = ("Tongyi-MAI/Z-Image-Turbo",)
     b._loading = types.SimpleNamespace(
         repo_id = "Tongyi-MAI/Z-Image-Turbo", gguf_filename = None, error = None
@@ -3167,7 +3164,6 @@ def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatc
     )
     assert mas._resident_serves(arb.DIFFUSION, yes) is True
 
-    # Same GGUF repo with another quant loading must not admit; same quant still counts.
     gguf_status = {
         "loaded": True,
         "repo_id": "unsloth/Z-Image-Turbo-GGUF",
@@ -3187,7 +3183,7 @@ def test_resident_serves_checks_loading_target_quant_mirror_and_video(monkeypatc
         repo_id = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-Q4_K_M.gguf", error = None
     )
     assert mas._resident_serves(arb.DIFFUSION, yes) is True
-    # Native _SdLoading/_MlxLoading lacks gguf_filename: another quant in the repo cannot be ruled out.
+    # Native loaders lack gguf_filename, so another quant in the repo can't be ruled out.
     b._loading = types.SimpleNamespace(repo_id = "unsloth/Z-Image-Turbo-GGUF", error = None)
     assert mas._resident_serves(arb.DIFFUSION, yes) is False
 
@@ -3264,7 +3260,6 @@ def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_un
     monkeypatch.setattr(gallery_module, "save", lambda img, meta: {**meta, "id": "1", "url": "/1"})
     monkeypatch.setattr(gallery_module, "image_b64", lambda _i: "QUJD")
 
-    # 1) Auto-switch OFF: draws with resident org/b even when body.model names org/a.
     monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: False)
     resp = _client(router, "/v1").post(
         "/v1/images/generations",
@@ -3274,7 +3269,6 @@ def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_un
     assert drawn_with == [("org/b", None)]
     drawn_with.clear()
 
-    # 2) Auto-switch ON, model B lands between switch() and status(): retries and draws with A.
     monkeypatch.setattr(settings, "get_media_auto_switch_enabled", lambda: True)
 
     async def _switch_on_retry(requested_model, **kwargs):
@@ -3291,7 +3285,6 @@ def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_un
     assert swapped_to == ["org/a", "org/a"]
     assert drawn_with == [("org/a", None)]
 
-    # 3) Auto-switch ON, model B keeps landing on both attempts: returns 503, never 200 with B.
     swapped_to.clear()
     drawn_with.clear()
     state["repo_id"] = "org/b"
@@ -3308,7 +3301,6 @@ def test_openai_images_route_verifies_resident_pins_checkpoint_and_leaves_off_un
     assert resp.status_code == 503, resp.text
     assert drawn_with == []
 
-    # 4) Auto-switch ON, same-repo GGUF quant swapped between status() and generate(): pin catches it.
     swapped_to.clear()
     state["repo_id"] = "org/z-gguf"
     state["gguf_filename"] = "z-Q4_K_M.gguf"

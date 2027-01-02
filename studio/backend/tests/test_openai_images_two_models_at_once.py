@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Automatic switching on: a program that names a model gets that model's pictures while another one is loading."""
-
 from __future__ import annotations
 
 import asyncio
@@ -96,7 +94,6 @@ class _Studio:
 
 @pytest.fixture
 def studio(tmp_path, monkeypatch):
-    """The real routes, request counter and engine, with two tiny Z-Image folders; only B's load can be held."""
     rows, folders = [], {}
     for name in (A, B):
         model = _transformer()
@@ -172,7 +169,7 @@ def test_two_programs_with_two_models_each_get_their_own(studio):
     async def scenario():
         b = asyncio.ensure_future(studio.ask(B, "for b"))
         assert await studio.until(studio.b_loading.is_set)
-        # A is still on the card. Drawing on it now would be cut short when B lands.
+        # A is still resident, but a draw begun now would be cut short when B lands.
         a = [asyncio.ensure_future(studio.ask(A, f"for a {i}", 20)) for i in range(2)]
         await studio.until(studio.a_draws.is_set, 1.0)
         studio.b_may_land.set()
@@ -192,7 +189,6 @@ def test_a_picture_that_waits_is_not_drawn_by_the_model_loaded_on_the_page(studi
         await asyncio.sleep(0.2)
         studio.b_may_land.set()
         await studio.load(B)
-        # The load ends the picture under way; the other one never started.
         return (await asyncio.gather(first, waiting))[1]
 
     answer = studio.run(scenario)

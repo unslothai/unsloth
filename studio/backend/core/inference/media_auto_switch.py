@@ -80,7 +80,7 @@ def _loading_matches_resident(
     if not loading:
         return True
     resident = str(status.get("repo_id") or "")
-    # loading_repo_ids() includes companion/base/asset repos for the delete guard; index 0 is the target.
+    # loading[0] is the target; the rest are companion/base/asset repos.
     target = str(loading[0] or "")
     if not resident or not target:
         return False
