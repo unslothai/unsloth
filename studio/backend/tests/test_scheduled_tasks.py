@@ -2240,7 +2240,7 @@ def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypat
 @pytest.mark.parametrize(
     "provider_type, model, window",
     [
-        ("deepseek", "deepseek-v4-flash", 1_000_000),
+        ("deepseek", "deepseek-v4-flash", 1_048_576),
         ("ollama", "qwen3.5:4b", 262_144),
         ("ollama", "deepseek-r1:8b", 64_000),
     ],

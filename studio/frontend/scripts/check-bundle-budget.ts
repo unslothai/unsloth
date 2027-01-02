@@ -10,7 +10,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, "..", "dist");
 
 export const BUDGET = {
-  transferBytes: 1_147_560,
+  transferBytes: 1_151_656,
   rawBytes: 3_803_950,
   files: 30,
 };

@@ -5,7 +5,7 @@
 
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SOURCE_URL = "https://models.dev/api.json";
 const OUTPUT = join(
@@ -64,11 +64,13 @@ if (!response.ok) {
 }
 const catalog = await response.json();
 
-const snapshot = {};
+// People still run models that models.dev has dropped.
+const { MODEL_CATALOG_SNAPSHOT: previous } = await import(pathToFileURL(OUTPUT).href);
+const snapshot = { ...previous };
 for (const [source, providerType] of Object.entries(PROVIDER_MAP)) {
   const models = catalog[source]?.models;
   if (!models || typeof models !== "object") continue;
-  const bucket = snapshot[providerType] ?? {};
+  const bucket = { ...snapshot[providerType] };
   for (const [modelId, model] of Object.entries(models)) {
     bucket[modelId.trim().toLowerCase()] = trimModel(model);
   }

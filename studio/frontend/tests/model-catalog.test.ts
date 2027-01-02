@@ -209,7 +209,9 @@ test("Mistral models outside the table get the documented none / high form", () 
   assert.equal(magistral.reasoningStyle, "enable_thinking");
   assert.equal(magistral.reasoningAlwaysOn, true);
   assert.equal(magistral.supportsReasoningOff, false);
-  assert.equal(getExternalReasoningCapabilities("mistral", "mistral-large-latest").supportsReasoning, false);
+  const large = getExternalReasoningCapabilities("mistral", "mistral-large-latest");
+  assert.deepEqual([...large.reasoningEffortLevels], ["low", "medium", "high"]);
+  assert.equal(getExternalReasoningCapabilities("mistral", "mistral-large-2512").supportsReasoning, false);
 });
 
 test("Hugging Face router forwards the snapshot ladder verbatim", () => {
@@ -325,7 +327,7 @@ test("a served bucket overrides its own models without hiding the rest of the bu
   // A stale browser cache can omit models; DeepSeek avoids Ollama's by-name fallback.
   const { setModelsDevCatalog } = await import("../src/features/chat/model-catalog.ts");
   const bundled = getExternalReasoningCapabilities("deepseek", "deepseek-v4-pro");
-  assert.deepEqual([...bundled.reasoningEffortLevels], ["none", "high", "max"]);
+  assert.deepEqual([...bundled.reasoningEffortLevels], ["none", "low", "high", "max"]);
   setModelsDevCatalog({
     fetched_at: 1_700_000_000,
     providers: { deepseek: { "deepseek-v5": { reasoning: true, efforts: ["low"], toggle: true, input: ["text"] } } },
@@ -334,7 +336,7 @@ test("a served bucket overrides its own models without hiding the rest of the bu
     const served = getExternalReasoningCapabilities("deepseek", "deepseek-v5");
     assert.deepEqual([...served.reasoningEffortLevels], ["none", "low"]);
     const survivor = getExternalReasoningCapabilities("deepseek", "deepseek-v4-pro");
-    assert.deepEqual([...survivor.reasoningEffortLevels], ["none", "high", "max"]);
+    assert.deepEqual([...survivor.reasoningEffortLevels], ["none", "low", "high", "max"]);
   } finally {
     setModelsDevCatalog({ fetched_at: 0, providers: {} });
   }
@@ -368,7 +370,7 @@ test("every catalog write notifies subscribers, so a composer already on screen 
 });
 
 test("Gemini image models keep no reasoning control even though the catalog lists one", () => {
-  for (const model of ["gemini-3-pro-image", "gemini-2.5-flash-image"]) {
+  for (const model of ["gemini-3-pro-image", "gemini-3.1-flash-image"]) {
     assert.equal(resolveModelCatalogEntry("gemini", model)?.reasoning, true, model);
     assert.equal(getExternalReasoningCapabilities("gemini", model).supportsReasoning, false, model);
   }
