@@ -152,8 +152,11 @@ def prefetch_for_pick(
             _family_from_hub_evidence,
             detect_family,
             detect_family_for_pick,
+            excluded_model_reason,
         )
 
+        if not family_override and excluded_model_reason(f"{repo_id}/{filename}"):
+            return
         is_gguf = filename.lower().endswith(".gguf")
         fam = (
             detect_family("", override = family_override)
@@ -333,9 +336,11 @@ def prefetch_video_pick(
 
         from .diffusion_compat import _read_gguf_header
         from .video import _cached_checkpoint_file
-        from .video_families import detect_video_family
+        from .video_families import detect_video_family, unsupported_video_checkpoint_reason
         from .video_minimax_h3_comfy import is_h3_comfy_name
 
+        if not family_override and unsupported_video_checkpoint_reason(repo_id, filename):
+            return
         fam = detect_video_family(repo_id, family_override) or detect_video_family(
             f"{repo_id}/{filename}"
         )

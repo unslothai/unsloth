@@ -1366,7 +1366,7 @@ def _check_h3_gguf_pick(repo_id: str, filename: Optional[str]) -> None:
     header = _h3_gguf_header(repo_id, filename)
     validate_h3_transformer_filename(filename or "", header)
     refusal = reshaped_refusal(
-        filename, header, f"Pick a GGUF file of the same model from '{H3_GGUF_REPO}'."
+        filename or repo_id, header, f"Pick a GGUF file of the same model from '{H3_GGUF_REPO}'."
     )
     if refusal:
         raise ValueError(refusal)

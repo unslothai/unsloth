@@ -9507,7 +9507,7 @@ class DiffusionBackend:
             from .gguf_header_facts import pick_facts, reshaped_refusal
 
             refusal = reshaped_refusal(
-                gguf_filename,
+                gguf_filename or repo_id,
                 pick_facts(_local_gguf_path(repo_id, gguf_filename), repo_id, gguf_filename),
                 f"Pick another GGUF file of this model, or load '{fam.base_repo}'.",
             )
