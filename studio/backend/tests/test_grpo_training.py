@@ -4050,7 +4050,7 @@ def test_grpo_keeps_the_instruction_whatever_the_answer_column_is_called(name):
 
 
 @pytest.mark.parametrize("asked", ["question", "query", "instruction"])
-@pytest.mark.parametrize("name", ["context", "passage", "document"])
+@pytest.mark.parametrize("name", ["context", "passage", "document", "Context"])
 @pytest.mark.parametrize("answer", [{"answer": "A"}, {"response": "A"}])
 def test_grpo_shows_the_text_of_an_instruction_or_a_query(asked, name, answer):
     g = _grpo_module()

@@ -1806,21 +1806,14 @@ _ALPACA_PROMPT = ("instruction", "input")
 _READING_COLUMNS = ("passage", "article", "paragraph")
 # The prompts that can be about a text in a column of its own; a `prompt` column is already whole.
 READING_PROMPTS = ("question", "query", "instruction")
-_READING_PAIRS = tuple(
-    (name, prompt)
-    for prompt in READING_PROMPTS
-    for name in ("context", *_READING_COLUMNS, "document")
-)
 _OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
-_OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
-_PROMPT_PAIRS = (_ALPACA_PROMPT, *_READING_PAIRS, *_OPTION_PAIRS)
+_PROMPT_PREFIXES = ("instruction", *_OPTION_CONTEXTS, "document")
 _CHOICE_COLUMNS = ("choices", "options")
 
 
 def _holds_texts(dataset, column: str) -> bool:
     """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
     topics, rows = set(), 0
-    # A limit, as the dataset can be a stream.
     for batch in islice(dataset.select_columns([column]).iter(100), 100):
         for cell in batch[column]:
             if cell is not None and not isinstance(cell, str):
@@ -2095,8 +2088,9 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
     if not len(dataset):
         return None
     fields = {column, "answers", "ground_truth", "reward_model", "reward_spec"}
-    fields.update(prefix for prefix, prompt in _PROMPT_PAIRS if prompt == column)
-    sample = dataset.select_columns([c for c in dataset.column_names if c in fields])
+    names = dataset.column_names
+    fields.update(c for c in names if c.lower() in _PROMPT_PREFIXES)
+    sample = dataset.select_columns([c for c in names if c in fields])
     first = sample[0]
     if usable(first[column]):
         return first
@@ -2128,7 +2122,7 @@ def build_prompt_dataset(
         for name in choice[-choice.width :]:
             if name not in columns:
                 raise GRPOConfigError(f"Expected a {name} column in the eval dataset.")
-    pair = prompt_column if prompt_column in _PROMPT_PAIRS else None
+    pair = prompt_column if isinstance(prompt_column, tuple) else None
     source = pair[1] if pair else prompt_column
     options = () if prompt_column else option_columns(columns)
     if options and _default_prompt_column(columns) is None:
@@ -2143,7 +2137,7 @@ def build_prompt_dataset(
             pair = _ALPACA_PROMPT
         elif prompt_col in READING_PROMPTS:
             text = reading_column(dataset, (prompt_col, answer_col))
-            pair = (text, prompt_col) if (text, prompt_col) in _READING_PAIRS else None
+            pair = (text, prompt_col) if text else None
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
     ):
@@ -2202,7 +2196,7 @@ def build_prompt_dataset(
         if pair == _ALPACA_PROMPT:
             prefix = _content_text(example[pair[0]]).strip()
             prompt = f"{prefix}\n\n{_content_text(prompt).strip()}".strip()
-        elif pair and pair[0] == "context":
+        elif pair and pair[0].lower() == "context":
             prompt = _content_text(prompt).strip()
         if choice and isinstance(prompt, str) and prompt.strip():
             prompt = _with_choices(

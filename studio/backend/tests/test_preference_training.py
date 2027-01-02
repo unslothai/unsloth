@@ -297,7 +297,6 @@ def _user_prompts(
     method,
     settings = None,
 ):
-    """The user text of every pair, for all three ways a file reaches a trainer, and the columns used."""
     build = _pref().build_preference_dataset
     if method == "kto labels":
         rows = [{**{k: v for k, v in r.items() if k != "rejected"}, "label": True} for r in rows]
@@ -327,8 +326,7 @@ def test_a_question_keeps_the_text_it_is_about(method, name, asked):
     rows = [{asked if k == "question" else k: v for k, v in row.items()} for row in rows]
     prompts, cols = _user_prompts(rows, method)
     assert prompts == ["A beat B.\n\nWho won?", "A beat B.\nWho won?", "Who won?", "Who won?"]
-    assert cols["context"] == name  # named in the run's "Dataset ready" message
-    # A prompt column the user names is used as it is.
+    assert cols["context"] == name
     prompts, cols = _user_prompts(rows[:1], method, {"prompt_column": asked})
     assert prompts == ["Who won?"] and "context" not in cols
 
@@ -377,8 +375,8 @@ def test_preference_and_grpo_show_a_question_the_same_text(row):
 )
 @pytest.mark.parametrize("method", _METHODS)
 def test_a_context_column_that_is_no_reading_text_is_left_out(row, method):
-    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}] * 3, method)
-    assert prompts == ["Hi."] * 3 and "context" not in cols
+    prompts, cols = _user_prompts([{**row, "chosen": "a", "rejected": "b"}], method)
+    assert prompts == ["Hi."] and "context" not in cols
 
 
 def test_a_passage_the_system_message_holds_is_not_shown_twice():

@@ -98,6 +98,9 @@ def h3_comfy_fixed_task(filename: Optional[str]) -> Optional[str]:
 
 def h3_comfy_key_map(key: str, shape: Any) -> list:
     """Returns [(diffusers key, rows)]; rows is None or [(first row, n rows), ...]."""
+    from .diffusion_comfy_quant import without_container_prefix
+
+    key = without_container_prefix(key)
     if key in _DROPPED:
         return []
     if key == H3_COMFY_TABLE_KEY:
@@ -130,6 +133,9 @@ def h3_comfy_key_map(key: str, shape: Any) -> list:
 
 
 def h3_comfy_keep_dtype(key: str, pruned: bool = True) -> Optional[Any]:
+    from .diffusion_comfy_quant import without_container_prefix
+
+    key = without_container_prefix(key)
     if key.startswith(_FP32_PREFIXES) or (
         pruned and (key.startswith(_FP32_PRUNED_PREFIXES) or _FP32_BLOCK.match(key))
     ):
@@ -140,10 +146,10 @@ def h3_comfy_keep_dtype(key: str, pruned: bool = True) -> Optional[Any]:
 
 def h3_comfy_curve_metadata(path: str) -> Optional[dict]:
     """Returns None for a dense file."""
-    from .diffusion_comfy_quant import _read_header
+    from .diffusion_comfy_quant import _read_header, without_container_prefix
 
     header, _ = _read_header(path)
-    table = header.get(H3_COMFY_TABLE_KEY)
+    table = {without_container_prefix(k): v for k, v in header.items()}.get(H3_COMFY_TABLE_KEY)
     if not isinstance(table, dict) or len(table.get("shape") or ()) != 2:
         return None
     grid, dim = (int(v) for v in table["shape"])

@@ -574,7 +574,6 @@ def _prompt_cell(example: dict, cols: dict) -> Any:
 def _prompt_turns(
     example: dict, cols: dict, responses: tuple, system_prompt: Optional[str]
 ) -> tuple[list[dict], list[list[dict]]]:
-    """The prompt, and every form of it a response may repeat."""
     raw = _prompt_cell(example, cols)
     prompts = _prompt_prefixes(example, cols, raw)
     system_prompt = system_prompt or _responses_system(responses, prompts)
@@ -676,7 +675,6 @@ def build_preference_dataset(
         if context not in cols.values() and text_pair:
             cols["context"] = context
     elif asked in READING_PROMPTS and len(dataset):
-        # A question means nothing without the text it is about; GRPO shows both too.
         text = reading_column(dataset, cols.values())
         question = dataset.select_columns([cols["prompt"]])[0][cols["prompt"]]
         if text is not None and isinstance(question, (str, type(None))):
@@ -757,9 +755,11 @@ def fit_rows_with_tools(
 
 
 def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
-    """What TRL did to the prompts that are too long; it says nothing itself. `dataset` is the trainer's own."""
+    """Warns about long prompts TRL dropped or cut; `dataset` must be the trainer's own."""
+    if not hasattr(dataset, "__len__"):
+        return None
     dropped = given - len(dataset)
-    if dropped > 0:  # TRL 1.x
+    if dropped > 0:
         return (
             f"Left out {dropped:,} of {given:,} rows: the prompt alone fills the context length "
             f"({config['max_length']:,} tokens). Raise the context length to train on them."
@@ -778,7 +778,7 @@ def long_prompt_warning(given: int, dataset, config: dict) -> Optional[str]:
         return None
     return (
         f"The start of {cut:,} of {given:,} prompts is cut off: they are longer than the {limit:,} tokens kept "
-        "for a prompt. Raise the context length to train on whole prompts."
+        "for a prompt. Raise the context length, or max_prompt_length if you set it, to train on whole prompts."
     )
 
 
