@@ -966,3 +966,15 @@ test("an install that makes the OS sandbox pass turns High on", () => {
   assert.match(finish, /if \(next && sandboxReady\(next\)\) \{\s*if \(useChatRuntimeStore\.getState\(\)\.sandboxLevel === levelAtOpen\.current\) \{\s*setSandboxLevel\("high"\);/);
   assert.doesNotMatch(source, /setPermissionMode/);
 });
+
+test("the Windows sandbox section says that MXC sends Microsoft diagnostic data", () => {
+  const source = readFileSync(
+    new URL("../src/features/settings/tabs/sandbox-tab.tsx", import.meta.url),
+    "utf8",
+  );
+  const section = source.slice(source.indexOf('title={t("settings.sandbox.windowsSection")}'));
+  // Outside the installed branch, so it also shows before the runtime is installed.
+  assert.match(section, /\{view\.unsupported \? null : \(\s*<p[^>]*>\s*\{t\("settings\.sandbox\.diagnosticData"\)\}/);
+  assert.match(section, /href=\{MXC_DIAGNOSTIC_DATA_URL\}/);
+  assert.match(section, /href=\{MICROSOFT_PRIVACY_URL\}/);
+});
