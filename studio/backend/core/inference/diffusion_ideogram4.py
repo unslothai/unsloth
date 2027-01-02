@@ -831,7 +831,7 @@ def unconditional_pick_refusal(filename: Optional[str]) -> Optional[str]:
 
 
 def finish_single_file_transformer(model: Any) -> Any:
-    """from_single_file rounds the position table early, so restore the exact one first."""
+    """from_single_file rounds the position table to the compute dtype, and this model wants it from the exact one."""
     from .diffusion_init_buffers import restore_fp32_init_buffers
 
     restore_fp32_init_buffers(model)

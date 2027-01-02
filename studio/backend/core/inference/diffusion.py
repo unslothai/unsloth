@@ -1329,6 +1329,7 @@ def _second_file_refusal(
     *,
     lora: bool = False,
 ) -> Optional[str]:
+    """The second file is chosen by its name, so its header has to agree before anything is downloaded."""
     if getattr(fam, "name", None) != IDEOGRAM4_FAMILY_NAME or not picked:
         return None
     is_local = _is_local_path(repo_id)
