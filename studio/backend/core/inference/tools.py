@@ -25655,14 +25655,30 @@ def _truncate(
         end = end[end.find("\n", 0, len(end) // 2) + 1 :]
         room = limit - len(end) - len(_OUTPUT_GAP)
         prefix, boundary = _head_whole_lines(text, room)
+        full_prefix, full_boundary = prefix, boundary
         gap = _OUTPUT_GAP
+        match_room = limit // 8
+        match_head = f"{_OUTPUT_GAP}Lines of it about the request:\n"
         hidden = text[len(prefix) : len(text) - len(end)]
-        first = prefix.count("\n") + 1
-        if found := _hidden_matches(hidden, first, prefix + end, limit // 8):
-            gap = f"{_OUTPUT_GAP}Lines of it about the request:\n{found}{_OUTPUT_GAP}"
-            prefix, boundary = _head_whole_lines(text, room + len(_OUTPUT_GAP) - len(gap))
+        if found := _hidden_matches(hidden, prefix.count("\n") + 1, prefix + end, match_room):
+            for step in range(3):
+                gap = f"{match_head}{found}{_OUTPUT_GAP}"
+                fit = room + len(_OUTPUT_GAP) - len(gap)
+                if fit >= len(prefix):
+                    break
+                budget = min(fit, room - len(match_head) - match_room) if step == 2 else fit
+                shrunk, shrunk_boundary = _head_whole_lines(text, budget)
+                if len(shrunk) == len(prefix):
+                    break
+                prefix, boundary = shrunk, shrunk_boundary
+                hidden = text[len(prefix) : len(text) - len(end)]
+                found = _hidden_matches(hidden, prefix.count("\n") + 1, prefix + end, match_room)
+                if not found:
+                    prefix, boundary, gap = full_prefix, full_boundary, _OUTPUT_GAP
+                    break
+                gap = f"{match_head}{found}{_OUTPUT_GAP}"
         split = prefix + gap + end
-        if _dense_char_limit(split, cap, cost) >= len(split):
+        if len(split) <= limit and _dense_char_limit(split, cap, cost) >= len(split):
             head, on_boundary, preview, last = prefix, boundary, split, end
     if spill is None:
         return (

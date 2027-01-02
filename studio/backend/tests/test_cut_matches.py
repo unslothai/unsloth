@@ -428,3 +428,19 @@ def test_headings_and_midline_fragments_keep_exact_lines_and_following_quotes():
     assert "more text on same line" not in cut_matches.hidden_lines(
         double_space, 1, "", "What is the door code?", 500
     )
+
+
+def test_lines_evicted_when_making_room_for_matches_are_still_found():
+    lines = [f"ordinary filler line number {i:04d} with plain words" for i in range(62)]
+    lines[55] = "The gamma_code for Faro is 3333."
+    lines[58] = "The alpha_code for Lisbon is 1111."
+    more = [f"later filler line number {i:04d} with plain words" for i in range(120)]
+    more[40] = "The beta_code for Porto is 2222."
+    text = "\n".join(lines + more) + "\n"
+    token = tools._REQUEST_TEXT.set("What are alpha_code, beta_code, and gamma_code?")
+    try:
+        out = tools._truncate(text, 4000, show_end = True)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    assert "1111" in out and "2222" in out and "3333" in out
+    assert out.count("1111") == 1 and out.count("2222") == 1 and out.count("3333") == 1
