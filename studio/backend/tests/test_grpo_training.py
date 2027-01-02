@@ -2073,6 +2073,54 @@ def test_qa_answer_lists_and_dicts_compare_against_their_first_answer():
     assert exact_match(completions = ["Paris"], answer = [mapped[0]["answer"]]) == [1.0]
 
 
+@pytest.mark.parametrize(
+    "row, prompt, answer",
+    [
+        # Maxwell-Jia/AIME_2024 and di-zhang-fdu/AIME_1983_2024.
+        ({"ID": "I-1", "Problem": "1+1?", "Solution": "Add.", "Answer": 2}, "1+1?", "2"),
+        ({"ID": "I-1", "Problem Number": 1, "Question": "1+1?", "Answer": "2"}, "1+1?", "2"),
+        ({"question": "1+1?", "ANSWER": "2"}, "1+1?", "2"),
+        ({"Instruction": "Double", "Input": "7", "Output": "14"}, "Double\n\n7", "14"),
+        ({"Context": "Double", "Question": "7", "Answer": "14"}, "Double\n\n7", "14"),
+        ({"Problem": "1+1?", "Expected_Answer": "2"}, "1+1?", "2"),
+        # An exact name wins, and two spellings of one name do not clash.
+        ({"Question": "no", "question": "1+1?", "Answer": "2", "ANSWER": "no"}, "1+1?", "2"),
+    ],
+)
+def test_capitalized_columns_are_found_like_lowercase_ones(row, prompt, answer):
+    ds = _dataset([row])
+    info, evaluation = _prepare_harness()._prepare_grpo_dataset(ds, _grpo(), eval_dataset = ds)
+    for mapped in (info["dataset"], evaluation):
+        assert mapped[0]["prompt"] == [{"role": "user", "content": prompt}]
+        assert str(mapped[0]["answer"]) == answer
+
+
+def test_blank_answers_in_a_capitalized_column_warn():
+    rows = [{"Problem": f"{i}+0?", "Answer": str(i) if i else ""} for i in range(4)]
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        _dataset(rows), _grpo(), eval_dataset = _dataset(rows)
+    )
+    assert len(info["dataset"]) == len(evaluation) == 4
+    warnings = [p["warning"] for p in host.progress if "have no answer" in p.get("warning", "")]
+    assert [w.startswith("Eval dataset: ") for w in warnings] == [False, True]
+
+
+def test_grpo_preview_warns_about_capitalized_columns():
+    rows = [
+        {"Question": f"q{i}?", "sentence": f"fact number {i}", "Label": i % 2} for i in range(4)
+    ]
+    assert "'sentence'" in _grpo_module().auto_columns_warning(_dataset(rows))
+
+
+def test_explicit_capitalized_columns_are_kept():
+    build = _grpo_module().build_prompt_dataset
+    ds = _dataset([{"Problem": "2*3", "Question": "no", "Answer": 6, "Label": 7}])
+    mapped, prompt, answer = build(ds, "Problem", "Label", rewards = GSM8K_REWARDS)
+    assert (prompt, answer) == ("Problem", "Label")
+    assert mapped[0] == {"prompt": [{"role": "user", "content": "2*3"}], "answer": "7"}
+
+
 def test_messages_drop_the_final_assistant_turn_which_becomes_the_answer():
     grpo = _grpo_module()
     ds = _dataset(
@@ -3139,6 +3187,7 @@ def _prepare_harness():
         "GRPOConfigError": grpo.GRPOConfigError,
         "check_answers": getattr(grpo, "check_answers", None),
         "unseen_options": getattr(grpo, "unseen_options", None),
+        "lowercase_known_columns": getattr(grpo, "lowercase_known_columns", None),
         "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
         "hold_out_problems": getattr(grpo, "hold_out_problems", None),
     }

@@ -2107,6 +2107,30 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
     return None
 
 
+def lowercase_known_columns(
+    dataset,
+    prompt_column = None,
+    answer_column = None,
+):
+    """Problem / Answer (AIME) become problem / answer, unless the run names that spelling or the
+    lowercase column exists too."""
+    known: set[str] = set()
+    for chosen, candidates in (
+        (prompt_column, (*PROMPT_COLUMN_CANDIDATES, "messages", "context")),
+        (answer_column, (*ANSWER_COLUMN_CANDIDATES, "expected_answer")),
+    ):
+        # An eval split is asked for the lowercase names its train split resolved to.
+        known.update((chosen,) if isinstance(chosen, str) and chosen else chosen or candidates)
+    known.difference_update(getattr(dataset, "column_names", None) or [])
+    renames: dict[str, str] = {}
+    for column in getattr(dataset, "column_names", None) or []:
+        name = column.lower()
+        if name in known and column not in (prompt_column, answer_column):
+            known.remove(name)
+            renames[column] = name
+    return dataset.rename_columns(renames) if renames else dataset
+
+
 def build_prompt_dataset(
     dataset,
     prompt_column: Optional[str | tuple[str, str]] = None,
@@ -2118,6 +2142,7 @@ def build_prompt_dataset(
     from utils.datasets.format_detection import option_columns
 
     rewards = list(rewards)
+    dataset = lowercase_known_columns(dataset, prompt_column, answer_column)
     columns = list(getattr(dataset, "column_names", None) or [])
     # The worker passes the resolved selector back in for a separate eval split.
     choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
@@ -2281,6 +2306,7 @@ def auto_columns_warning(rows) -> Optional[str]:
     """`unseen_options` for the first rows of a dataset, which cannot show how its answers number the options."""
     from utils.datasets.format_detection import option_columns
     try:
+        rows = lowercase_known_columns(rows)
         # Mapping the rows would write a cache file next to a local dataset.
         _, prompt_col, answer_col = build_prompt_dataset(rows, columns_only = True)
         return (
