@@ -24,12 +24,27 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const DEFAULT_ITEMS = [
+  {
+    id: "upload:report",
+    name: "report.txt",
+    fileName: "Monthly-March_2026.txt",
+    model: null,
+    sizeBytes: 12,
+    contentType: "text/plain",
+    source: "uploaded",
+    updatedAt: 1,
+  },
+];
+
 function pickerHarness({
   read = async () => file(),
   add = async () => {},
+  items = DEFAULT_ITEMS,
 }: {
   read?: () => Promise<File>;
   add?: (file: File) => Promise<void>;
+  items?: readonly Record<string, unknown>[];
 } = {}) {
   type Instance = { slots: Slot[]; target: string | null; closes: number; onClose: () => void };
   let current: Instance;
@@ -37,6 +52,7 @@ function pickerHarness({
   let effects: (() => void)[] = [];
   const audioStops: string[] = [];
   const playing = { id: null as string | null };
+  let searchNameCalls = 0;
   const slot = () => current.slots[cursor++] ??= {};
   const memo = (make: () => unknown, deps?: unknown[]) => {
     const entry = slot();
@@ -82,8 +98,7 @@ function pickerHarness({
     "@/features/auth": { getAuthSessionEpoch: () => 1 },
     "@/features/library": {
       createLibraryComposerAttachment,
-      getLibrary: async () => ({ items: [{ id: "upload:report", name: "report.txt", fileName: "Monthly-March_2026.txt", model: null,
-        sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 1 }] }),
+      getLibrary: async () => ({ items }),
       libraryItemFile: read,
       fileKind: () => "document",
       LibraryFileTooLarge: class extends Error {},
@@ -99,7 +114,12 @@ function pickerHarness({
       stopLibraryAudioUnlessShown: (shown: ReadonlySet<string>) => { audioStops.push([...shown].join(",")); },
     },
     "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
-    "@/features/library/shown-name": { searchNames: ({ name }: { name: string }) => [name] },
+    "@/features/library/shown-name": {
+      searchNames: ({ name }: { name: string }) => {
+        searchNameCalls += 1;
+        return [name];
+      },
+    },
     "./library-attachment-picker.css": {},
     "@/components/ui/button": { Button: "Button" },
     "@/features/library/components/card-selection": { CardSelectionProvider: "CardSelectionProvider" },
@@ -111,6 +131,7 @@ function pickerHarness({
   return {
     audioStops,
     playing,
+    searchNameCalls: () => searchNameCalls,
     mount(): Instance {
       const instance: Instance = { slots: [], target: "single:existing", closes: 0,
         onClose: () => { instance.closes += 1; } };
@@ -156,25 +177,76 @@ function selectedRow(tree: StubElement): StubElement {
   return row;
 }
 
+function findAllNodes(tree: unknown, match: (node: StubElement) => boolean, out: StubElement[] = []): StubElement[] {
+  if (Array.isArray(tree)) {
+    for (const child of tree) findAllNodes(child, match, out);
+    return out;
+  }
+  if (tree === null || typeof tree !== "object") return out;
+  const node = tree as StubElement;
+  if (match(node)) out.push(node);
+  return findAllNodes(node.props?.children, match, out);
+}
+
 test("the chat picker matches every search word in the saved or original file name", async () => {
-  const host = pickerHarness();
+  const host = pickerHarness({
+    items: [
+      { id: "upload:invoice", name: "March-Invoice-2026.pdf", fileName: "March-Invoice-2026.pdf",
+        model: null, sizeBytes: 12, contentType: "application/pdf", source: "uploaded", updatedAt: 1 },
+      { id: "upload:report", name: "report.txt", fileName: "Monthly-March_2026.txt",
+        model: null, sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 10 },
+      { id: "upload:cafe", name: "Café notes.txt", fileName: "Résumé-2026.txt",
+        model: null, sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 5 },
+    ],
+  });
   const instance = host.mount();
   host.render(instance);
   await turn();
   const input = findNode(host.render(instance), (node) => node.props?.placeholder === "Search Library");
   assert.ok(input);
+  assert.equal(host.searchNameCalls(), 0);
   const searchFor = (query: string) => {
     (input.props.onValueChange as (value: string) => void)(query);
-    return !!findNode(host.render(instance), (node) => node.type === "CommandItem");
+    return findAllNodes(host.render(instance), (node) => node.type === "CommandItem")
+      .map((node) => node.props.value);
   };
-  assert.equal(searchFor("2026 March"), true);
-  assert.equal(searchFor("TXT report"), true);
-  assert.equal(searchFor("march travel"), false);
-  assert.equal(searchFor("Monthly-March_2026.txt"), true);
-  assert.equal(searchFor("   "), true);
+  assert.deepEqual(searchFor("   "), ["upload:report", "upload:cafe", "upload:invoice"]);
+  assert.equal(host.searchNameCalls(), 0);
+  assert.deepEqual(searchFor("march invoice"), ["upload:invoice"]);
+  assert.deepEqual(searchFor("2026 March"), ["upload:report", "upload:invoice"]);
+  assert.deepEqual(searchFor("TXT report"), ["upload:report"]);
+  assert.deepEqual(searchFor("cafe resume"), ["upload:cafe"]);
+  assert.deepEqual(searchFor("march travel"), []);
+  assert.deepEqual(searchFor("Monthly-March_2026.txt"), ["upload:report"]);
+  assert.equal(host.searchNameCalls(), 3);
   host.unmount(instance);
 });
 
+test("the chat picker caps results to the 200 newest matching items", async () => {
+  const items = Array.from({ length: 205 }, (_, i) => ({
+    id: `upload:${i}`,
+    name: `March-Note-${i}.txt`,
+    fileName: `March-Note-${i}.txt`,
+    model: null,
+    sizeBytes: 10,
+    contentType: "text/plain",
+    source: "uploaded",
+    updatedAt: i,
+  }));
+  const host = pickerHarness({ items });
+  const instance = host.mount();
+  host.render(instance);
+  await turn();
+  const input = findNode(host.render(instance), (node) => node.props?.placeholder === "Search Library");
+  assert.ok(input);
+  (input.props.onValueChange as (value: string) => void)("note march");
+  const ids = findAllNodes(host.render(instance), (node) => node.type === "CommandItem")
+    .map((node) => node.props.value);
+  assert.equal(ids.length, 200);
+  assert.equal(ids[0], "upload:204");
+  assert.equal(ids[199], "upload:5");
+  host.unmount(instance);
+});
 
 test("leaving Chat while the picker reads a file cancels attachment and closes the old picker", async () => {
   const read = deferred<File>();
