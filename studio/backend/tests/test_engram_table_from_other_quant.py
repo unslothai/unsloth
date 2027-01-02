@@ -379,7 +379,12 @@ class TestListing:
         assert left is None
         repo(_shard("UD-Q4_K_XL", 1), _table("Q8_0"))
         assert remaining() == (whole - SIZES["Q8_0"], whole)
-        monkeypatch.setenv(gguf_header_delta.DELTA_ENV, "0")
+        with monkeypatch.context() as patch:
+            patch.setenv(gguf_header_delta.DELTA_ENV, "0")
+            assert remaining() == (None, whole)
+        header = _gguf([(PLE, [160, 1024], F16)])
+        monkeypatch.setitem(globals(), "_content", lambda _name: header.ljust(SIZES["Q8_0"], b"\0"))
+        repo(_table("Q8_0"))
         assert remaining() == (None, whole)
 
     def test_a_quant_only_half_on_disk_lends_no_table(self, repo):

@@ -271,16 +271,16 @@ def _all_shards_cached(repo_id: str, filename: Optional[str], pinned_to: Optiona
     )
 
 
-def _table_sizes_to_copy(repo_id: str, hub_cache: Optional[Path]) -> set[int]:
-    """Sizes of the Engram tables from which a download into this cache makes a quant's own."""
+def _tables_to_copy(repo_id: str, hub_cache: Optional[Path]) -> set[tuple[int, str]]:
+    """Size and precision of the Engram tables from which a download into this cache makes a quant's own."""
     from utils.hf_cache_settings import get_hf_cache_paths
 
-    sizes = set()
+    tables = set()
     root = hub_cache or get_hf_cache_paths().hub_cache
-    for table in cached_table_files(snapshot_repo_dir("model", repo_id, root)):
+    for path, precision in cached_table_files(snapshot_repo_dir("model", repo_id, root)).items():
         with contextlib.suppress(OSError):
-            sizes.add(table.stat().st_size)
-    return sizes
+            tables.add((path.stat().st_size, precision))
+    return tables
 
 
 def _with_remembered_engram(
@@ -3384,15 +3384,19 @@ async def _scanned_variants_answer(
             or not cache_reads_authorized
             or not delta_enabled()
             or not any(r and r.engram_shard for r in requirements_by_quant.values())
-            else _table_sizes_to_copy(repo_id, hub_cache)
+            else _tables_to_copy(repo_id, hub_cache)
         )
 
         def _table_bytes_here(requirement: Optional[_GgufVariantRequirement]) -> int:
             """The quant's own table is on this PC under another name: a download copies it."""
             shard = requirement.engram_shard if requirement is not None else None
             size = int(shard.size or 0) if shard is not None else 0
-            here = size and shard.path not in shared_files and size in tables_here
-            return size if here else 0
+            if not size or shard.path in shared_files:
+                return 0
+            # F16 and BF16 tables have the same size.
+            return (
+                size if (size, (requirement.engram_precision or "").upper()) in tables_here else 0
+            )
 
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
