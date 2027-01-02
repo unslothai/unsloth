@@ -98,6 +98,27 @@ def _message(turn):
     return None
 
 
+def _json_chat_list(text):
+    """Only decode whole message arrays. Other JSON can be a literal training target."""
+    if not text.lstrip().startswith("[") or not text.rstrip().endswith("]"):
+        return None
+    try:
+        turns = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not turns:
+        return None
+    roles = ("user", "assistant", "system", "developer", "tool", "function")
+    for turn in turns:
+        if not isinstance(turn, dict):
+            return None
+        if "from" in turn and turn["from"] not in (*roles, "human", "gpt"):
+            return None
+        if "role" in turn and turn["role"] not in roles:
+            return None
+    return turns
+
+
 def wrapped_messages(value):
     if isinstance(value, dict) and len(value) == 1:
         (inner,) = value.values()
@@ -254,6 +275,8 @@ def cell_turns(
     turns = wrapped_messages(value)
     if turns is None and value is not None and empty_is_messages:
         turns = []
+    if isinstance(turns, str):
+        turns = _json_chat_list(turns)
     messages = [_message(turn) for turn in turns] if isinstance(turns, list) else [None]
     if (messages or empty_is_messages) and all(message is not None for message in messages):
         return [
