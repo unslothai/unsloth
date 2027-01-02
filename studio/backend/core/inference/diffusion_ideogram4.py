@@ -7,6 +7,7 @@ import contextlib
 import inspect
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -735,6 +736,64 @@ def load_ideogram4_transformer(
     return mark_source_precision(model, "fp8")
 
 
+_UNCONDITIONAL_RE = re.compile(r"(?:^|[-_. ])uncond(?:itional)?(?=[-_. ]|$)", re.IGNORECASE)
+
+
+def _file_key(name: str) -> str:
+    """The name without the word "unconditional", folders and the kind of separator."""
+    name = re.split(r"[/\\]+", str(name))[-1]
+    return re.sub(r"[-_. ]+", "_", _UNCONDITIONAL_RE.sub("", name)).strip("_").lower()
+
+
+def is_unconditional_file(name: Optional[str]) -> bool:
+    return bool(_UNCONDITIONAL_RE.search(re.split(r"[/\\]+", str(name or ""))[-1]))
+
+
+def unconditional_file_for(filename: str, sizes: Mapping) -> Optional[str]:
+    """The second model that belongs to a picked file, out of the files beside it (name -> bytes)."""
+    suffix = os.path.splitext(filename)[1].lower()
+    found = [n for n in sorted(sizes) if is_unconditional_file(n) and n.lower().endswith(suffix)]
+    for name in found:
+        if _file_key(name) == _file_key(filename):
+            return name
+    size = sizes.get(filename)
+    if suffix != ".gguf" or not found or not size:
+        return None
+    return min(found, key = lambda n: abs(int(sizes[n] or 0) - int(size)))
+
+
+def unconditional_path_for(path: Any) -> Optional[str]:
+    """The same choice on the disk: in the whole snapshot of a Hub repository, else in the file's folder."""
+    path = Path(path)
+    root = next((p for p in path.parents if p.parent.name == "snapshots"), None)
+    sizes: dict[str, int] = {}
+    try:
+        for file in root.rglob("*") if root else path.parent.iterdir():
+            if file.suffix.lower() == path.suffix.lower() and file.is_file():
+                sizes[str(file)] = file.stat().st_size
+    except OSError:
+        return None
+    return unconditional_file_for(str(path), sizes)
+
+
+def unconditional_pick_refusal(filename: Optional[str]) -> Optional[str]:
+    if not is_unconditional_file(filename):
+        return None
+    name = re.split(r"[/\\]+", str(filename))[-1]
+    return (
+        f"{name} is the second model of Ideogram 4 and makes no image alone. Pick the file without "
+        "'unconditional' in its name: Unsloth loads the second one with it."
+    )
+
+
+def finish_single_file_transformer(model: Any) -> Any:
+    """from_single_file rounds the position table to the compute dtype, and this model wants it from the exact one."""
+    from .diffusion_init_buffers import restore_fp32_init_buffers
+
+    restore_fp32_init_buffers(model)
+    return _round_position_table(model)
+
+
 def _hidden_states_on_mask_device(original: Callable[..., Any]) -> Callable[..., Any]:
     """Under group offload the mask is on CPU while the states return on the GPU."""
 
@@ -770,7 +829,11 @@ def load_ideogram4_pipeline(
     text_encoder: Any = None,
     fp8_storage: bool = False,
     local_files_only: bool = False,
+    transformer: Any = None,
+    unconditional_transformer: Any = None,
+    vae: Any = None,
 ):
+    """Ready components replace the repository's own; None loads its own."""
     check_cancelled = check_cancelled or (lambda: None)
     check_cancelled()
     import diffusers
@@ -800,7 +863,7 @@ def load_ideogram4_pipeline(
     check_cancelled()
     # Pass fp8_storage only when set, so a loader stub with the old signature keeps working.
     storage_kwargs = {"fp8_storage": True} if fp8_storage else {}
-    transformer = load_ideogram4_transformer(
+    transformer = transformer or load_ideogram4_transformer(
         repo_id,
         "transformer",
         dtype,
@@ -810,7 +873,7 @@ def load_ideogram4_pipeline(
         **storage_kwargs,
     )
     check_cancelled()
-    unconditional_transformer = load_ideogram4_transformer(
+    unconditional_transformer = unconditional_transformer or load_ideogram4_transformer(
         repo_id,
         "unconditional_transformer",
         dtype,
@@ -820,7 +883,9 @@ def load_ideogram4_pipeline(
         **storage_kwargs,
     )
     check_cancelled()
-    vae = diffusers.AutoencoderKLFlux2.from_pretrained(repo_id, subfolder = "vae", **model_kwargs)
+    vae = vae or diffusers.AutoencoderKLFlux2.from_pretrained(
+        repo_id, subfolder = "vae", **model_kwargs
+    )
     check_cancelled()
     scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_pretrained(
         repo_id, subfolder = "scheduler", **hub_kw

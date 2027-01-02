@@ -411,6 +411,10 @@ def _offer_loose_checkpoint(path: Path) -> bool:
             return _single_file_loadable(
                 None, detect_video_family("", override = family), path.name, path
             )
+        if info.family == "ideogram-4":
+            from core.inference.diffusion_ideogram4 import is_unconditional_file
+            if is_unconditional_file(path.name):
+                return False
         return _single_file_loadable(detect_family("", override = info.family), None, path.name)
     image_fam, video_fam = detect_family(path.name), detect_video_family(path.name)
     if image_fam is None and video_fam is None:

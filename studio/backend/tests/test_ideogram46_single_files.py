@@ -95,24 +95,13 @@ def test_the_header_names_the_version_for_the_load_and_the_folder_list(
     path = _header_file(tmp_path / "Ideogram4" / f"{name}{suffix}", version)
     family = fams.detect_family_for_pick(str(path.parent), path.name)
     assert family.name == f"ideogram-{version}"
-    runs = version == "4.6"
     if suffix == ".safetensors":
-        assert _offer_loose_checkpoint(path) is runs
+        assert _offer_loose_checkpoint(path)
     else:
         rows = [m for m in local_inventory._scan_custom_folder(path.parent)]
-        tasks = {cc._local_model_task(row) for row in rows}
-        assert tasks == {"text-to-image" if runs else cc._UNSUPPORTED_DIFFUSION_TASK}
-    validate = lambda: d.DiffusionBackend().validate_load_request(  # noqa: E731
-        str(path.parent), gguf_filename = path.name
-    )
-    if runs:
-        assert validate().name == "ideogram-4.6"
-    else:
-        with pytest.raises(
-            ValueError,
-            match = "Pick the full repository instead, for example ideogram-ai/ideogram-4-fp8",
-        ):
-            validate()
+        assert {cc._local_model_task(row) for row in rows} == {"text-to-image"}
+    found = d.DiffusionBackend().validate_load_request(str(path.parent), gguf_filename = path.name)
+    assert found.name == f"ideogram-{version}"
 
 
 def test_diffusers_layout_and_split_projections_are_known_too():

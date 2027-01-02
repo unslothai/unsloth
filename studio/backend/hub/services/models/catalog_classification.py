@@ -288,13 +288,16 @@ def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
         detect_family,
         family_gguf_loadable,
     )
+    from core.inference.diffusion_ideogram4 import is_unconditional_file
 
     name = inspect_checkpoint(str(path)).family
     if name not in IDEOGRAM_VERSIONS:
         return None
     family = detect_family("", override = name)
-    loadable = family_gguf_loadable(family) and _family_buildable_for_listing(
-        family, model_kind = "gguf"
+    loadable = (
+        not is_unconditional_file(str(path))
+        and family_gguf_loadable(family)
+        and _family_buildable_for_listing(family, model_kind = "gguf")
     )
     return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
 
