@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
+
 import pytest
-from datasets import Dataset, load_dataset
+from datasets import Dataset, IterableDataset, load_dataset
 
 from utils.datasets import (
     convert_alpaca_to_chatml,
@@ -299,3 +301,46 @@ def test_other_alpaca_columns_do_not_become_the_input(more):
     assert _format(Dataset.from_dict({**rows, **more})) == _format(
         Dataset.from_dict({**rows, **plain})
     )
+
+
+@pytest.mark.parametrize("cells", [["A beat B."], ["family", "travel"], [None]])
+def test_a_stream_without_column_names_is_formatted(cells):
+    rows = [{"instruction": "Who won?", "context": c, "output": "A"} for c in cells * 6]
+    stream = IterableDataset.from_generator(lambda: iter(rows))
+    assert stream.column_names is None
+    assert _format(stream) == _format(Dataset.from_list(rows))
+    assert ("A beat B." in _format(stream)[0]) == (cells == ["A beat B."])
+
+
+@pytest.mark.parametrize("more", [{}, {"context": "A beat B."}])
+def test_a_streamed_json_file_is_formatted(tmp_path, more):
+    from utils.datasets.local_stream import stream_local_files
+
+    path = tmp_path / "rows.jsonl"
+    row = {"instruction": "Who won?", "output": "A", **more}
+    path.write_text(f"{json.dumps(row)}\n" * 3, encoding = "utf-8")
+    texts = _format(stream_local_files("json", [str(path)]))
+    assert len(texts) == 3
+    assert texts[0].count("A beat B.") == len(more)
+
+
+@pytest.mark.parametrize("name", ["system", "system_prompt", "system_instruction"])
+def test_a_text_the_system_message_holds_is_not_the_input_too(name):
+    row = {"instruction": "Who won?", "context": "A beat B.", "output": "A"}
+    text = _format(Dataset.from_list([{**row, name: "Read: A beat B."}]))[0]
+    assert text.count("A beat B.") == 1
+
+
+def test_an_eval_set_follows_its_training_set():
+    def rows(cells, **more):
+        return Dataset.from_list(
+            [{"instruction": "Who won?", "context": c, "output": "A", **more} for c in cells]
+        )
+
+    def shows(cells, train = None):
+        return "input" in format_dataset(rows(cells), train_dataset = train)["dataset"].column_names
+
+    topics, texts = ["family", "travel"], ["A beat B.", "C beat D."]
+    assert shows(topics) and not shows(topics, rows(topics * 3))
+    assert not shows(topics * 3) and shows(topics * 3, rows(texts))
+    assert shows(texts, rows(texts, input = "")) and not shows(topics * 3, rows(texts, input = ""))

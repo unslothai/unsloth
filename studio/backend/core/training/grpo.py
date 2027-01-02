@@ -1813,8 +1813,11 @@ _CHOICE_COLUMNS = ("choices", "options")
 
 def _holds_texts(dataset, column: str) -> bool:
     """Whether a column is for reading, not for ids, links or topics such as "family" that come back."""
-    topics, rows = set(), 0
-    for batch in islice(dataset.select_columns([column]).iter(100), 100):
+    topics, rows, seen = set(), 0, 0
+    streams = not hasattr(dataset, "__len__")
+    for batch in dataset.select_columns([column]).iter(100):
+        # Blank rows can lead a file; only a stream pays to read past them.
+        seen += len(batch[column]) if streams else sum(map(bool, batch[column]))
         for cell in batch[column]:
             if cell is not None and not isinstance(cell, str):
                 return False
@@ -1829,12 +1832,18 @@ def _holds_texts(dataset, column: str) -> bool:
                 return True
             topics.add(cell)
             rows += 1
+        if seen >= 10_000:
+            break
     return 2 * len(topics) > rows
 
 
-def reading_column(dataset, used: Iterable[Optional[str]]) -> Optional[str]:
+def reading_column(
+    dataset,
+    used: Iterable[Optional[str]],
+    columns: Optional[Iterable[str]] = None,
+) -> Optional[str]:
     """The text that the prompt of a row is about, or None if no column or more than one may be it."""
-    by_name = {c.lower(): c for c in dataset.column_names}
+    by_name = {c.lower(): c for c in columns or dataset.column_names}
     context = by_name.get("context")
     if context is not None and context in used:
         return None

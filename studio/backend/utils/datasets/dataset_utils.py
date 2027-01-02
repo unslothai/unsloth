@@ -48,6 +48,7 @@ from .cells import (
     join_question_options,
     paragraph_needs_options,
     message_list_columns,
+    system_cells,
     system_column,
     unwrap_message_column,
 )
@@ -149,19 +150,26 @@ def _apply_user_mapping(
     )
 
 
-def _alpaca_text_as_input(dataset):
+def _alpaca_text_as_input(dataset, train_dataset = None):
     """Alpaca rows can name the text of an instruction `context` or `passage` instead of `input`."""
     columns = resolve_column_names(dataset)
     if not columns or "input" in columns:
         return dataset
     from core.training.grpo import reading_column
 
-    name = reading_column(dataset, ("instruction", "output"))
-    if name is None:
+    # An eval set is often too small to tell texts from topics, so it follows its training set.
+    source, names = dataset, columns
+    if train_dataset is not None:
+        train_columns = resolve_column_names(train_dataset)
+        if {"instruction", "output"} <= set(train_columns) and "input" not in train_columns:
+            source, names = train_dataset, train_columns
+    name = reading_column(source, ("instruction", "output"), names)
+    if name not in columns:
         return dataset
 
     def _input(examples):
-        shown = zip(examples["instruction"], examples.get("system", examples["instruction"]))
+        asked = examples["instruction"]
+        shown = zip(asked, system_cells(examples, len(asked)))
         return {
             "input": [
                 "" if not text or any(text.strip() in cell_text(cell) for cell in cells) else text
@@ -368,6 +376,7 @@ def _format_dataset(
     custom_format_mapping = None,
     split_name = None,
     raw_text_column = None,
+    train_dataset = None,
 ):
     """Formats dataset and returns {dataset, detected_format, final_format, chat_column, is_standardized, requires_manual_mapping, warnings}."""
 
@@ -466,7 +475,7 @@ def _format_dataset(
     dataset = unwrap_message_column(dataset, detected["chat_column"], batch_size)
     warnings = []
     if detected["format"] == "alpaca":
-        dataset = _alpaca_text_as_input(dataset)
+        dataset = _alpaca_text_as_input(dataset, train_dataset)
 
     if multimodal_info["is_image"]:
         warnings.append(
@@ -918,6 +927,7 @@ def format_and_template_dataset(
     prefer_native_alpaca = False,
     seed = 3407,
     pictures = None,
+    train_dataset = None,
 ):
     """Non-None custom_prompt_template is rejected: Studio cannot persist a matching inference template."""
     from .tokenizer_fingerprint import install_tokenizer_fingerprint
@@ -1447,6 +1457,7 @@ def format_and_template_dataset(
             num_proc = num_proc,
             split_name = split_name,
             raw_text_column = raw_text_column,
+            train_dataset = train_dataset,
         )
 
         if dataset_info["final_format"] in ("raw_text", PRETOKENIZED_FORMAT):

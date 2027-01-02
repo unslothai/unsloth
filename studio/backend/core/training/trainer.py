@@ -4523,6 +4523,7 @@ class UnslothTrainer:
                     prefer_native_alpaca = prefer_native_alpaca,
                     seed = max_train_rows_seed,
                     pictures = eval_pictures,
+                    train_dataset = dataset,
                 )
                 if not eval_info.get("success", True):
                     eval_errors = eval_info.get("errors", [])

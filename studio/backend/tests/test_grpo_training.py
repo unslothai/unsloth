@@ -4084,6 +4084,15 @@ def test_grpo_leaves_ids_links_and_topics_out_of_the_prompt(cells):
     assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
 
 
+@pytest.mark.parametrize("head, shown", [(None, True), ("", True), ("family", False)])
+def test_grpo_finds_a_text_after_many_empty_rows(head, shown):
+    cells = [head] * 10_100 + ["A beat B."]
+    rows = {"question": ["Who won?"] * len(cells), "answer": ["A"] * len(cells), "context": cells}
+    dataset = pytest.importorskip("datasets").Dataset.from_dict(rows)
+    selector = _grpo_module().build_prompt_dataset(dataset, columns_only = True)[1]
+    assert selector == (("context", "question") if shown else "question")
+
+
 def test_prepare_grpo_dataset_maps_the_eval_split_like_train():
     datasets = pytest.importorskip("datasets")
     host = _prepare_harness()
