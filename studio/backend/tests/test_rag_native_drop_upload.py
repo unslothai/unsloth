@@ -167,7 +167,14 @@ def test_only_wsl_shares_match_wsl_share_policy(monkeypatch, text, wsl):
         leases._reject_network_or_device_path(Path(text), allow_wsl_share = False)
 
 
-def _sign_raw_lease(path, *, operation, path_kind, source_kind, path_type = None):
+def _sign_raw_lease(
+    path,
+    *,
+    operation,
+    path_kind,
+    source_kind,
+    path_type = None,
+):
     now_ms = int(time.time() * 1000)
     payload = {
         "version": 1,
@@ -192,18 +199,98 @@ def _sign_raw_lease(path, *, operation, path_kind, source_kind, path_type = None
 @pytest.mark.parametrize(
     ("path", "path_kind", "source_kind", "operation", "path_type", "error_match", "reaches_lstat"),
     [
-        (r"\\wsl.localhost\Ubuntu\home\u\proj", "document-folder", "dialog", "link-documents", "directory", "no longer accessible", True),
-        (r"\\wsl$\Ubuntu\proc", "document-folder", "dialog", "link-documents", "directory", "Device and virtual filesystem", False),
-        (r"\\wsl$\Ubuntu\proc.", "document-folder", "dialog", "link-documents", "directory", "Device and virtual filesystem", False),
-        (r"\\wsl$\Ubuntu\proc ", "document-folder", "dialog", "link-documents", "directory", "Device and virtual filesystem", False),
-        (r"\\wsl.localhost\Ubuntu\home\..\proc.", "document-folder", "dialog", "link-documents", "directory", "Device and virtual filesystem", False),
-        (r"\\wsl.localhost\Ubuntu\home\..\dev", "document-folder", "dialog", "link-documents", "directory", "Device and virtual filesystem", False),
-        (r"\\wsl.localhost\Ubuntu\home\u\proj", "document-folder", "dialog", "link-documents", "file", "Network paths", False),
-        (r"\\wsl.localhost\Ubuntu\home\u\proj", "document-folder", "drop", "link-documents", "directory", "Network paths", False),
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "no longer accessible",
+            True,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc.",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl$\Ubuntu\proc ",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\..\proc.",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\..\dev",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Device and virtual filesystem",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "file",
+            "Network paths",
+            False,
+        ),
+        (
+            r"\\wsl.localhost\Ubuntu\home\u\proj",
+            "document-folder",
+            "drop",
+            "link-documents",
+            "directory",
+            "Network paths",
+            False,
+        ),
         (r"\\wsl$\Ubuntu\m.gguf", "model", "dialog", "load-model", "file", "Network paths", False),
         (r"\\wsl$\Ubuntu\a.txt", "attachment", "dialog", "attach", "file", "Network paths", False),
-        (r"\\wsl$\Ubuntu\d.jsonl", "dataset", "dialog", "dataset-import", "file", "Network paths", False),
-        (r"\\server\share\docs", "document-folder", "dialog", "link-documents", "directory", "Network paths", False),
+        (
+            r"\\wsl$\Ubuntu\d.jsonl",
+            "dataset",
+            "dialog",
+            "dataset-import",
+            "file",
+            "Network paths",
+            False,
+        ),
+        (
+            r"\\server\share\docs",
+            "document-folder",
+            "dialog",
+            "link-documents",
+            "directory",
+            "Network paths",
+            False,
+        ),
     ],
 )
 def test_wsl_share_lease_is_allowed_only_for_dialog_document_folders(
@@ -255,7 +342,9 @@ def test_wsl_share_lease_rejects_resolved_disallowed_target(
     monkeypatch.setattr(
         leases,
         "os",
-        SimpleNamespace(**{**vars(os), "name": "nt", "lstat": lambda _p: SimpleNamespace(st_mode = 0o040755)}),
+        SimpleNamespace(
+            **{**vars(os), "name": "nt", "lstat": lambda _p: SimpleNamespace(st_mode = 0o040755)}
+        ),
     )
     monkeypatch.setattr(Path, "resolve", lambda _self, strict = False: Path(resolved_target))
     with pytest.raises(leases.NativePathLeaseError, match = error_match):
