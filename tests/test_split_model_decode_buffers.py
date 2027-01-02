@@ -53,7 +53,8 @@ def test_buffers_are_written_from_the_layers_own_card(layer, prefill, monkeypatc
     # "meta" stands for the second card: accelerate hands the prefill's cache back on the first one.
     monkeypatch.setattr(G, "ENABLED", True)
     attn = _attn()
-    for length in (5, 7):  # new buffers, then kept ones
+    # New buffers, then kept ones. One token is a contiguous copy, which fails without peer access too.
+    for length in (1, 5, 7):
         with _InPlaceCopies() as copies:
             _alloc(attn, _prefill(length, prefill), layer)
         # One copy each for K and V: one card pays nothing for the split.
@@ -65,7 +66,7 @@ def test_buffers_are_written_from_the_layers_own_card(layer, prefill, monkeypatc
 def test_prefill_of_the_first_card_reaches_the_second(monkeypatch):
     monkeypatch.setattr(G, "ENABLED", True)
     attn = _attn()
-    for length in (5, 7):
+    for length in (1, 5, 7):
         kv = _prefill(length, "cuda:0")
         _alloc(attn, kv, "cuda:1")
         for got, want in zip((attn.paged_attention_K, attn.paged_attention_V), kv):
