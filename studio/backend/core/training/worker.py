@@ -3774,11 +3774,13 @@ def _run_mlx_training(
         mlx_kept_row_fraction[0] = kept / total
         _send("status", status_message = f"Using {kept} of {total} rows (max_steps run)")
 
-    def _slice(ds):
+    def _slice(ds, keep = lambda rows: rows):
+        """keep leaves rows out before the bound, which would otherwise count them."""
         if dataset_streaming:
-            return _slice_streaming_dataset(ds, slice_start, slice_end)
+            return keep(_slice_streaming_dataset(ds, slice_start, slice_end))
         if slice_start is not None or slice_end is not None:
-            return slice_dataset_rows(ds, slice_start, slice_end)[0]
+            return keep(slice_dataset_rows(ds, slice_start, slice_end)[0])
+        ds = keep(ds)
         if mlx_split_names_rows:
             return ds
         return bound_dataset_rows(
@@ -3788,7 +3790,27 @@ def _run_mlx_training(
             on_bound = _on_bound,
         )
 
-    dataset = _slice(dataset)
+    def _right_answers(ds):
+        nonlocal eval_dataset, eval_enabled
+        if not config.get("format_type") or mlx_raw_text_mode or is_vlm or is_dataset_audio:
+            return ds
+        from utils.datasets.graded_answers import keep_right_answers
+
+        ds, kept = keep_right_answers(
+            ds,
+            eval_dataset,
+            lambda message: _send("warning", message = message),
+            mapping = config.get("custom_format_mapping"),
+            sources = config.get("local_datasets"),
+            format_type = config["format_type"],
+        )
+        if kept is None and eval_dataset is not None:
+            # Held-out training rows must not take the place of the user's own evaluation data.
+            eval_enabled = False
+        eval_dataset = kept
+        return ds
+
+    dataset = _slice(dataset, _right_answers)
 
     if not _emit_resource_provenance(
         event_queue,
