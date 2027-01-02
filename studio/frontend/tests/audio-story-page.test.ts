@@ -37,6 +37,10 @@ const make = (init: (set: any, get: any) => any) => {
   });
 };
 
+const uploaded = { id: "local", name: "Local voice", tags: [] };
+let saved: (typeof uploaded)[] = [];
+let loaded = true;
+let requests: { options: { voice?: string }; text: string }[] = [];
 let failing: (text: string) => string | null = () => null;
 let toasts: { title: string; description?: string; action?: { label: string; onClick: () => void } }[] = [];
 const say = (title: string, more = {}) => void toasts.push({ title, ...more });
@@ -54,7 +58,9 @@ const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.t
     "../audio-run-request": { sourceFileUrl: () => "" },
     "../api": {
       audioFileAlive: async () => true,
-      runAudio: async ({ text }: { text: string }) => {
+      runAudio: async (request: (typeof requests)[number]) => {
+        requests.push(request);
+        const { text } = request;
         const problem = failing(text);
         if (problem) throw new Error(problem);
         return { clips: [{ id: text, url: text }] };
@@ -101,15 +107,21 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@/lib/ime-key": { isImeKey },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },
-    "../api": {},
+    "../api": { uploadAudioInput: async () => ({ id: "file" }) },
     "../components/waveform-peaks": { formatSeconds: String },
     "../records/record-name": { clipTitle: (text: string) => text.split("\n")[0] },
     "../records/sound-tools-api": { readPronunciations: async () => [] },
     "../records/clock": { useElapsed: () => 0 },
     "../text-language": { languageOf },
     "../stores/audio-voices-store": {
-      useAudioVoicesStore: Object.assign((select: (state: object) => unknown) => select({ voices: [], loaded: true, error: null }), {
-        getState: () => ({ refresh: async () => undefined }),
+      useAudioVoicesStore: Object.assign((select: (state: object) => unknown) => select({ voices: saved, loaded, error: null }), {
+        getState: () => ({
+          refresh: async () => undefined,
+          save: async () => {
+            saved = [uploaded];
+            return uploaded;
+          },
+        }),
       }),
     },
     "@/features/create": { RunArrow: "RunArrow", useCreateView: { getState: () => ({ dictating: false }) } },
@@ -144,8 +156,9 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
-async function page(text: string) {
+async function page(text: string, episode?: Parameters<typeof run.openEpisode>[1], clones = false) {
   readStories = [];
+  if (episode) run.openEpisode(text, episode);
   Object.assign(globalThis, {
     document: { activeElement: null },
     ResizeObserver: class {
@@ -156,7 +169,7 @@ async function page(text: string) {
   });
   const shown = { text };
   const view = open(StoryStage, () => ({
-    host: { model: "kokoro", voiceOption: "voice", clones: false, ready, busy: false, onGetVoices: () => undefined, picker: null, getting: null, get: "" },
+    host: { model: "kokoro", voiceOption: "voice", clones, ready, busy: false, onGetVoices: () => undefined, picker: null, getting: null, get: "" },
     way: "podcast",
     text: shown.text,
     onText: (next: string) => {
@@ -246,7 +259,10 @@ test("adding a speaker does not also submit the draft line", async () => {
 
 beforeEach(() => {
   run.startOver();
-  run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
+  run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {}, episode: null });
+  requests = [];
+  saved = [];
+  loaded = true;
   failing = () => null;
   toasts = [];
   went = [];
@@ -508,4 +524,118 @@ test("a speaker left with one label keeps it, among directions added later and i
     assert.deepEqual(story.cast.map(({ id, lines }: any) => [id, lines]), [["sam", 1], ["mina", text === directed ? 4 : 3]]);
     view.close();
   }
+});
+
+test("editing a podcast uses its voices until swapped, without replacing the next script's picks", async () => {
+  const lines = [
+    { speaker: "Host 1", voice: "Bella" },
+    { speaker: "Host 2", voice: "Heart" },
+  ];
+  const episode = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines } };
+  const { view, voices, write } = await page(SHOW, episode);
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart" });
+  const [first, second] = view.find("CastMember").map(({ props }) => props.one.id);
+  const picks = { [first]: ready[0].id, [second]: ready[3].id };
+  run.useStoryDesk.setState({ picks });
+  await write(SHOW.replace("cats", "dogs"));
+  view.find("RunArrow")[0].props.onClick();
+  await until("done");
+  assert.deepEqual(requests.map((request) => request.options.voice), ["Bella", "Heart", "Bella", "Heart"]);
+  assert.deepEqual(run.useStoryDesk.getState().picks, picks);
+  await view.settle();
+  view.find("CastMember")[0].props.onPick(ready[2]);
+  await view.settle();
+  assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Heart" });
+  await write("Host 1: Apples grow in orchards.\nHost 2: I bought a bag.\nHost 1: Shall we make a pie?");
+  assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Leo" });
+});
+
+test("a voice swapped in a saved podcast stays after a look at another page", async () => {
+  const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
+  const episode = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines } };
+  const { view } = await page(SHOW, episode);
+  view.find("CastMember")[0].props.onPick(ready[2]);
+  await view.settle();
+  view.close();
+  const back = await page(SHOW);
+  assert.deepEqual(back.voices(), { "Host 1": "Adam", "Host 2": "Heart" });
+});
+
+test("only the original model can restore a narrator from History", async () => {
+  const prompt = "It was dark at Porthcawl.\n\n“Morning, Walter,” said Iris. “Any news?”";
+  const lines = [{ speaker: "Narrator", voice_id: ready[3].id }, { speaker: "Iris", voice: "Bella" }];
+  const episode = { id: "s", role: "story", prompt, model: "kokoro", settings: { lines } };
+  assert.equal((await page(prompt, episode)).voices().Narrator, "Leo");
+  assert.equal((await page(prompt, { ...episode, model: "other" })).voices().Narrator, "Heart");
+});
+
+test("an uploaded voice replaces one restored from an episode", async () => {
+  const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Leo" }];
+  const episode = { model: "kokoro", settings: { lines } };
+  const { view, voices } = await page(SHOW, episode, true);
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
+  const { one, list } = view.find("CastMember")[0].props;
+  list.onAdd(one);
+  view.find("input", { type: "file" })[1].props.onChange({ target: { files: [{ name: "sample.wav" }] } });
+  await view.settle();
+  assert.deepEqual(voices(), { "Host 1": "Local voice", "Host 2": "Leo" });
+});
+
+test("returning to a stopped reading leaves the History cast behind until Undo", async () => {
+  const prior = await page(SHOW);
+  failing = (text) => text === "Hello." ? "No sound." : null;
+  prior.view.find("RunArrow")[0].props.onClick();
+  await until("trouble");
+  const prompt = "Host 1: Apples grow in orchards.\nHost 2: I bought a bag.\nHost 1: Shall we make a pie?";
+  const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Leo" }];
+  const { view, voices, press } = await page(prompt, { model: "kokoro", settings: { lines } });
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
+  await press("Go back to it");
+  assert.deepEqual(voices(), { "Host 1": "Heart", "Host 2": "Bella" });
+  toasts.at(-1)?.action?.onClick();
+  await view.settle();
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Leo" });
+});
+
+const CAST = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
+const EPISODE = { model: "kokoro", settings: { lines: CAST } };
+
+test("a saved podcast waits for the saved voices, then is read in its own and the swapped ones", async () => {
+  loaded = false;
+  const lines = [CAST[0], { speaker: "Host 2", voice: "Gran", voice_id: uploaded.id }];
+  const { view, voices } = await page(SHOW, { ...EPISODE, settings: { lines } }, true);
+  view.find("CastMember")[0].props.onPick(ready[2]);
+  await view.settle();
+  view.find("RunArrow")[0].props.onClick();
+  await view.settle();
+  assert.equal(run.useStoryRun.getState().job, null);
+  [loaded, saved] = [true, [uploaded]];
+  await view.settle();
+  await until("done");
+  assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Local voice" });
+  const read = run.useStoryRun.getState().job?.parts[0].lines.map(({ voice }) => voice.name);
+  assert.deepEqual(read?.slice(0, 2), ["Adam", "Local voice"]);
+  view.close();
+});
+
+test("a voice swapped in an episode and deleted since asks to check the cast", async () => {
+  saved = [uploaded];
+  const { view } = await page(SHOW, EPISODE, true);
+  const asks = () => view.find("p").some(({ props }) => String(props.children).includes("Check the cast"));
+  view.find("CastMember")[0].props.onPick(uploaded);
+  await view.settle();
+  assert.equal(asks(), false);
+  saved = [];
+  await view.settle();
+  assert.equal(asks(), true);
+  view.close();
+});
+
+test("a speaker added to a saved podcast keeps their voice when another joins before them", async () => {
+  const { view, voices, write } = await page(SHOW, EPISODE);
+  await write(`${SHOW}\nTom: Hi.`);
+  assert.equal(voices().Tom, "Adam");
+  await write(`${SHOW.replace("\n", "\nJohn: Hey.\n")}\nTom: Hi.`);
+  assert.deepEqual(voices(), { "Host 1": "Bella", "Host 2": "Heart", John: "Leo", Tom: "Adam" });
+  view.close();
 });

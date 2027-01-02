@@ -687,3 +687,77 @@ test("Speech corrected while a model is looked for is what the chosen one speaks
   await opened(page, KOKORO);
   assert.deepEqual(made(page).at(-1), ["speak", KOKORO, "Our train leaves."]);
 });
+
+test("History casts the opened episode, also after Speak, and Undo restores the previous draft", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  await page.type("Draft");
+  const stage = () => page.find("StoryStage")[0].props;
+  const cast = () => page.story.useStoryDesk.getState().episode;
+  const lines = [{ speaker: "Iris", voice: "Anna", voice_id: "made:anna" }];
+  const episode = { role: "talk", prompt: "Iris: Hello.\nLily: Hi.", settings: { lines: [...lines, ...lines] } };
+  const opened = { model: POCKET, lines, swaps: {} };
+  await useAgain(page, episode);
+  assert.deepEqual(cast(), opened);
+  await page.act(() => page.world.actions.find(({ label }) => label === "Undo")?.onClick());
+  assert.equal(stage().text, "Draft");
+  await useAgain(page, episode);
+  await page.act(() => stage().onClose());
+  await page.act(() => page.world.openStory("podcast"));
+  assert.deepEqual([stage().text, cast()], [episode.prompt, opened]);
+  page.world.detail = { ...episode, id: "c", workflow: "speak", model: POCKET };
+  await useAgain(page, { ...episode, settings: { lines: null } });
+  await page.settle();
+  assert.deepEqual(cast(), opened);
+  await useAgain(page, { ...episode, role: "long" });
+  assert.equal(cast(), null);
+});
+
+test("Undo after opening another version of an episode brings back the first one's voices", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  const desk = page.story.useStoryDesk;
+  const undo = () => page.act(() => page.world.actions.filter(({ label }) => label === "Undo").at(-1)?.onClick());
+  const first = "Iris: Hello and welcome back.\nLily: Hi.";
+  const second = "Iris: Hello and welcome back.\nLily: Hey.";
+  await page.type(first);
+  await useAgain(page, { id: "b", role: "talk", prompt: second });
+  await undo();
+  assert.equal(desk.getState().episode, null);
+  await useAgain(page, { id: "a", role: "talk", prompt: first });
+  const swapped = { model: POCKET, lines: [], swaps: { iris: "anna" } };
+  desk.setState({ episode: swapped });
+  await useAgain(page, { id: "b", role: "talk", prompt: second });
+  assert.deepEqual(desk.getState().episode?.swaps, {});
+  await undo();
+  assert.equal(page.find("StoryStage")[0].props.text, first);
+  assert.deepEqual(desk.getState().episode, swapped);
+});
+
+test("a long episode that arrives late leaves alone what was opened, typed or switched to since", async () => {
+  const lines = [{ speaker: "Iris", voice: "Anna", voice_id: "made:anna" }];
+  const late = { id: "a", role: "talk", prompt: "Iris: An old and long episode." };
+  const newer = { id: "b", role: "talk", prompt: "Draft", settings: { lines } };
+  const since: Record<string, (page: Page) => Promise<unknown>> = {
+    nothing: async () => {},
+    opened: (page) => useAgain(page, newer),
+    typed: (page) => page.type("Typed since"),
+    music: (page) => page.tool("music"),
+    voices: (page) => page.tool("voices"),
+  };
+  for (const [what, next] of Object.entries(since)) {
+    const page = await audioPage({ here: [POCKET], opened: POCKET });
+    await page.type("Draft");
+    let arrive!: (clip: object) => void;
+    page.world.detail = new Promise<object>((resolve) => (arrive = resolve));
+    await useAgain(page, { ...late, settings: { lines: null } });
+    await next(page);
+    await page.act(() => arrive({ ...late, workflow: "speak", model: POCKET, settings: { lines } }));
+    await page.settle();
+    const [stage] = page.find("StoryStage");
+    const cast = page.story.useStoryDesk.getState();
+    if (what === "nothing") assert.equal(stage.props.text, late.prompt);
+    else assert.notEqual(cast.text, late.prompt, what);
+    if (what === "opened") assert.deepEqual([stage.props.text, cast.episode?.lines], ["Draft", lines]);
+    if (what === "typed") assert.equal(page.find("SpeechBox")[0].props.text, "Typed since");
+    if (what === "music" || what === "voices") assert.equal(stage, undefined, what);
+  }
+});

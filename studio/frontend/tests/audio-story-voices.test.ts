@@ -7,7 +7,7 @@ import test from "node:test";
 import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
 import { guessSeconds, lineKey, splitLong, spokenText, storyParts } from "../src/features/audio/story/story-lines.ts";
 import { readStory } from "../src/features/audio/story/story-text.ts";
-import { OWN_VOICE, castVoices, voiceGender } from "../src/features/audio/story/story-voices.ts";
+import { OWN_VOICE, castVoices, recordedCast, recordedVoices, voiceGender } from "../src/features/audio/story/story-voices.ts";
 import { suggestSaying, wordPieces, wordSense } from "../src/features/audio/story/story-words.ts";
 
 const ready = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: tags.join(", "), tags, saved: null, option: name });
@@ -128,4 +128,30 @@ test("asks about names and measures, not about easy words", () => {
   assert.deepEqual(odd([{ word: "porthcawl", say: "porth-call" }]), ["RNLI", "12 km", "Llanelli"]);
   assert.equal(wordPieces(text, wordSense(text), []).map((piece) => piece.text).join(""), text);
   assert.deepEqual(["Porthcawl", "RNLI", "12 km", "Tollan"].map(suggestSaying), ["porth-cawl", "R N L I", "12 kilometres", "tol-lan"]);
+});
+
+test("recorded voices prefer stable IDs and never infer saved voices from old labels", () => {
+  const voices = recordedVoices([
+    { speaker: "Narrator", voice: "Bella" },
+    { speaker: "Narrator", voice: "Heart" },
+    { speaker: "Iris", voice: "Heart", voice_id: "missing" },
+    { speaker: "Walter", voice: "Heart" },
+    { speaker: "Zoe", voice: "Gran" },
+    { speaker: "Tom", voice: "Former name", voice_id: "Gran" },
+    { speaker: "Sam", voice: "Bella" },
+    { speaker: "Jo", voice: "Heart", voice_id: HEART.id },
+  ], [saved("Heart"), saved("Gran")], [HEART, BELLA]);
+  assert.deepEqual(Object.fromEntries(voices), {
+    Narrator: null, Iris: null, Walter: null, Zoe: null, Tom: "Gran", Sam: BELLA.id, Jo: HEART.id,
+  });
+});
+
+test("a chapter read alone keeps the voices its people had in the whole book", () => {
+  const book = readStory("Chapter 1\n\n“Hello,” said Thomas Smith.\n\n“Cold,” said Mary Jones.\n\nChapter 2\n\n“Morning,” said Thomas.\n\n“Hi,” said Mary.");
+  const voices = new Map(book.cast.map(({ id }, i) => [id, [HEART, BELLA, ready("Leo", "Male")][i]]));
+  for (const { prompt, lines } of storyParts(book, voices, "Book").parts) {
+    const recorded = recordedVoices(lines.map(({ speaker, voice }) => ({ speaker, voice_id: voice.id })), [], [...voices.values()]);
+    const { cast } = readStory(`${prompt}\n\n“Yes,” said Zoe.`);
+    assert.deepEqual(cast.map(({ id }) => recordedCast(cast, recorded)[id]), [...[...voices.values()].map(({ id }) => id), undefined]);
+  }
 });

@@ -78,6 +78,7 @@ import {
   type AudioVoice,
   audioInputAlive,
   fetchAudioBlob,
+  getAudioClip,
   onAudioModelRefused,
   setAudioSlotModel,
   uploadAudioInput,
@@ -205,7 +206,7 @@ import { useExampleElsewhere } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { StoryStage, type StoryWay } from "./story/story-stage";
 import { useStoryNews } from "./story/story-news";
-import { storyModelIs } from "./story/story-run";
+import { openEpisode, storyModelIs, useStoryDesk } from "./story/story-run";
 import { storyWayFor } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
 import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
@@ -1059,12 +1060,17 @@ export function AudioPage({
     [transitionWorkflow, runBusy, handleSendToConvert, takeTranscribeSource, ttsWorkflow, arrive],
   );
   const writeInCreate = useCallback(
-    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) =>
+    (text: string, before = readLastPrompt(ttsDraftKey("prompt", "speak"))) => {
+      const desk = useStoryDesk.getState();
       replaceText({
         before,
         text,
-        put: (words) => setPrompt(words, "speak"),
-      }),
+        put: (words) => {
+          if (words === before) useStoryDesk.setState(desk);
+          setPrompt(words, "speak");
+        },
+      });
+    },
     [setPrompt],
   );
   const sendTranscriptHandlersFor = useCallback(
@@ -1110,8 +1116,25 @@ export function AudioPage({
   );
   const restoreRecipe = useRef<((clip: AudioGalleryClip) => void) | null>(null);
   const [remaking, setRemaking] = useState<AudioGalleryClip | null>(null);
+  const textAgain = useRef(0);
   const handleUseTextAgain = useCallback(
-    (clip: AudioGalleryClip) => {
+    async (picked: AudioGalleryClip) => {
+      textAgain.current += 1;
+      let clip = picked;
+      // History lists a long episode without its lines.
+      if (picked.settings?.lines === null) {
+        const here = () =>
+          JSON.stringify([
+            textAgain.current,
+            activeRef.current,
+            toolRef.current,
+            useVoicesPage.getState().open,
+            readLastPrompt(ttsDraftKey("prompt", "speak")),
+          ]);
+        const asked = here();
+        clip = (await getAudioClip(picked.id).catch(() => null)) ?? picked;
+        if (here() !== asked) return;
+      }
       const target = clipWorkflow(clip);
       if (target !== ttsWorkflow && runBusy()) return;
       if (!transitionWorkflow(target)) return;
@@ -1152,9 +1175,10 @@ export function AudioPage({
         replaceText({ before: voice, text: clip.settings.instructions, put: setVoice });
         return focusText("speak");
       } else writeInCreate(clip.prompt);
-      if (["story", "talk", "long"].includes(clip.role ?? ""))
-          setStoryOpen(clip.role === "talk" ? "podcast" : "story");
-      else {
+      if (["story", "talk", "long"].includes(clip.role ?? "")) {
+        openEpisode(clip.prompt, clip.role === "long" ? null : clip);
+        setStoryOpen(clip.role === "talk" ? "podcast" : "story");
+      } else {
         if (target === "speak") setRemaking(clip);
         focusText(target);
       }

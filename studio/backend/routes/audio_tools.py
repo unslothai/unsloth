@@ -332,6 +332,7 @@ class AudioJoinLine(BaseModel):
     text: str = Field(..., max_length = 20000)
     speaker: Optional[str] = Field(None, max_length = 200)
     voice: Optional[str] = Field(None, max_length = 300)
+    voice_id: Optional[str] = Field(None, max_length = 300)
     gap_s: Optional[float] = Field(
         None, ge = 0, le = 60, description = "Silence after this line; none follows the last one"
     )
@@ -416,6 +417,7 @@ async def join_gallery_audio(
                                 "text": line.text,
                                 "speaker": line.speaker,
                                 "voice": line.voice,
+                                **({"voice_id": line.voice_id} if line.voice_id else {}),
                                 "start_s": start,
                                 "end_s": end,
                             }

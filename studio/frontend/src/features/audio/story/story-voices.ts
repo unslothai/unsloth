@@ -4,7 +4,7 @@
 
 import type { VoiceCard } from "../records/voice-cards";
 import { MEN, SHE, HE, SHE_NOUNS, HE_NOUNS, WOMEN } from "./story-lexicon.ts";
-import { type Gender, NARRATOR, type StoryCharacter } from "./story-text.ts";
+import { type Gender, NARRATOR, type StoryCharacter, personFinder } from "./story-text.ts";
 
 export const OWN_VOICE: VoiceCard = {
   id: "own",
@@ -96,4 +96,38 @@ export function castVoices(
     sharing.push(one);
   }
   return { voices, sharing };
+}
+
+/** Older recordings only name the voice. A saved voice can be renamed or
+ * replaced under the same name, so only restore those by their original id. */
+export function recordedVoices(lines: unknown, saved: readonly VoiceCard[], ready: readonly VoiceCard[]) {
+  const voices = new Map<string, string | null>();
+  if (!Array.isArray(lines)) return voices;
+  const available = [...saved, ...(ready.length ? ready : [OWN_VOICE])];
+  for (const line of lines) {
+    if (typeof line?.speaker !== "string") continue;
+    const matches = line.voice_id != null
+      ? available.filter(({ id }) => id === line.voice_id)
+      : available.filter(({ name }) => typeof line.voice === "string" && same(name, line.voice));
+    const voice = matches.length === 1 && (line.voice_id || !matches[0].saved) ? matches[0].id : null;
+    const previous = voices.get(line.speaker);
+    voices.set(line.speaker, previous === undefined || previous === voice ? voice : null);
+  }
+  return voices;
+}
+
+/** A chapter saved from a book can use a shorter or longer name than it does when read alone. */
+export function recordedCast(cast: readonly StoryCharacter[], recorded: ReadonlyMap<string, string | null>) {
+  const personOf = personFinder();
+  const people = new Map<string, string | null>();
+  for (const [name, voice] of recorded) {
+    const person = personOf(name);
+    people.set(person, (people.get(person) ?? voice) === voice ? voice : null);
+  }
+  const voices: Record<string, string | null> = {};
+  for (const { id, name } of cast) {
+    const voice = recorded.has(name) ? recorded.get(name) : people.get(personOf(name));
+    if (voice !== undefined) voices[id] = voice;
+  }
+  return voices;
 }

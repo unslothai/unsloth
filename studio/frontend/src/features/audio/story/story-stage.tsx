@@ -60,7 +60,7 @@ import {
 } from "./story-run";
 import { type PickedWord, SpeakerMenu, StorySheet } from "./story-sheet";
 import { NARRATOR, type Story, type StoryCharacter, changePodcastSpeaker, readStory } from "./story-text";
-import { OWN_VOICE, castVoices } from "./story-voices";
+import { OWN_VOICE, castVoices, recordedCast, recordedVoices } from "./story-voices";
 import { suggestSaying, wordSense } from "./story-words";
 import { AddButton } from "../simple/row-buttons";
 import { BARE } from "../simple/tool-boxes";
@@ -190,7 +190,10 @@ export function StoryStage({
   const readButton = useRef<HTMLButtonElement>(null);
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
-  const picks = useStoryDesk((state) => state.picks);
+  const preferences = useStoryDesk((state) => state.picks);
+  const episode = useStoryDesk((state) => state.episode);
+  const swaps = episode?.swaps;
+  const episodeLines = episode?.lines;
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);
   const kept = useStoryDesk((state) => state.voices);
@@ -239,6 +242,7 @@ export function StoryStage({
   }, [pane]);
 
   const voices = useAudioVoicesStore((state) => state.voices);
+  const voicesAsked = useAudioVoicesStore((state) => state.loaded) || !host.clones;
   const voicesKnown = useAudioVoicesStore((state) => state.loaded && state.error === null);
   useEffect(() => {
     void useAudioVoicesStore.getState().refresh();
@@ -252,9 +256,23 @@ export function StoryStage({
   const saved = useMemo(() => (host.clones ? voices.map(savedCard) : []), [host.clones, voices]);
   const language = useMemo(() => languageOf(read.slice(0, 4000)), [read]);
   const everyone = useMemo(() => [...story.cast, ...waitingIn(story)], [story]);
+  const sameModel = episode !== null && episode.model === host.model;
+  const revising = sameModel && (!host.clones || voicesKnown);
+  const recorded = useMemo(
+    () => (revising ? { ...recordedCast(everyone, recordedVoices(episodeLines, saved, host.ready)), ...swaps } : null),
+    [revising, everyone, episodeLines, saved, host.ready, swaps],
+  );
+  const picks = useMemo(
+    () => ({ ...preferences, ...Object.fromEntries(Object.entries(recorded ?? {}).flatMap(([id, voice]) => (voice ? [[id, voice]] : []))) }),
+    [preferences, recorded],
+  );
   const cast = useMemo(
     () => castVoices(everyone, saved, host.ready, picks, language, kept),
     [everyone, saved, host.ready, picks, language, kept],
+  );
+  const checkCast = episode && host.model && voicesAsked && !running && (
+    !recorded || !everyone.some(({ id }) => id in recorded) ||
+    everyone.some(({ id }) => id in recorded && cast.voices.get(id)?.id !== recorded[id])
   );
   const reading = useMemo(
     () => new Map([...cast.voices].filter(([id]) => story.cast.some((one) => one.id === id))),
@@ -280,10 +298,10 @@ export function StoryStage({
   );
   const asked = useRef(false);
   useEffect(() => {
-    if (!asked.current || read !== page) return;
+    if (!asked.current || read !== page || !voicesAsked) return;
     asked.current = false;
     readTheStory(job);
-  }, [read, page, job]);
+  }, [read, page, job, voicesAsked]);
 
   const hear = useHear(host.model, host.voiceOption, sayings, host.onGetVoices);
   const list: VoiceList = {
@@ -299,6 +317,11 @@ export function StoryStage({
   const recording = useRef<HTMLInputElement>(null);
   const adding = useRef<StoryCharacter | null>(null);
   const wants = cast.sharing[0] ?? story.cast.find(({ id }) => id !== NARRATOR) ?? null;
+  const pick = (one: StoryCharacter, id: string) =>
+    useStoryDesk.setState(({ picks: had, episode }) => ({
+      picks: { ...had, [one.id]: id },
+      episode: episode && sameModel ? { ...episode, swaps: { ...episode.swaps, [one.id]: id } } : episode,
+    }));
   const addVoice = async (file: File | undefined) => {
     const one = adding.current;
     if (!file) return;
@@ -306,7 +329,7 @@ export function StoryStage({
     try {
       const input = await uploadAudioInput(file, file.name);
       const voice = await useAudioVoicesStore.getState().save({ source: { input_id: input.id }, name });
-      if (one) useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: voice.id } }));
+      if (one) pick(one, voice.id);
       toast.success(`Saved the voice ${voice.name}`);
     } catch (error) {
       toast.error("Could not add this voice", { description: error instanceof Error ? error.message : undefined });
@@ -452,13 +475,16 @@ export function StoryStage({
               locked={running}
               hear={hear}
               list={list}
-              onPick={(voice) => useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: voice.id } }))}
+              onPick={(voice) => pick(one, voice.id)}
             />
           ))}
           {!running && (
             <AddVoice narrow={narrow} hear={hear} list={list} choose={host.model !== null} onPick={addSpeaker} />
           )}
         </ul>
+      )}
+      {checkCast && (
+        <p role="status" className="text-ui-14">Some voices could not be restored. Check the cast before reading.</p>
       )}
       {note && (
         <div className="grid grid-cols-1 justify-items-start gap-3 rounded-[20px] bg-wash-4 p-4">
@@ -723,7 +749,7 @@ export function StoryStage({
                   onRead={() => {
                     setEditing(false);
                     setWord(null);
-                    if (read === page) readTheStory(job);
+                    if (read === page && voicesAsked) readTheStory(job);
                     else asked.current = true;
                   }}
                 />
