@@ -1478,7 +1478,10 @@ def build_reward_functions(
 
 
 def needs_answer_column(rewards: Iterable[dict]) -> bool:
-    return any(spec.get("type") in ANSWER_REWARDS for spec in rewards or [])
+    return any(
+        spec.get("type") in ANSWER_REWARDS and float(spec.get("weight", 1.0))
+        for spec in rewards or []
+    )
 
 
 def _default_prompt_column(columns: list[str]) -> Optional[str]:
