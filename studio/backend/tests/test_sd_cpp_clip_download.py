@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The engine ends while Studio fetches the finished clip (#29619): the clip is made once more."""
+"""The connection breaks while Studio fetches the finished clip (#29619).
+
+An engine that goes on is asked again; if it ended, the one-shot engine makes the clip."""
 
 import json
 import os
@@ -32,8 +34,11 @@ class Engine:
         self,
         ends_after = None,
         resets = True,
+        pieces = None,
+        lost_pieces = 0,
     ):
         self.ends_after, self.resets, self.ended_at = ends_after, resets, None
+        self.pieces, self.lost_pieces, self.asked = pieces, lost_pieces, []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target = self._accept, daemon = True).start()
@@ -61,14 +66,27 @@ class Engine:
                     self._answer(conn, json.dumps(job).encode())
                 elif not self.resets:
                     self._answer(conn, CLIP)
+                elif self.pieces and (piece := self._piece(head)) is not None:
+                    self._answer(conn, *piece)
                 else:
                     self._answer(conn, CLIP[:100_000], len(CLIP))
-                    if self.ends_after is not None:
+                    if self.ends_after is not None and self.ended_at is None:
                         self.ended_at = time.monotonic() + self.ends_after
                     # A process that ends resets its connections on Windows.
                     linger = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
                     conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
                     return
+
+    def _piece(self, head):
+        wanted = re.search(rb"(?i)range: bytes=(\d+)-(\d+)", head)
+        if wanted is None:
+            return None
+        self.asked.append((int(wanted[1]), int(wanted[2]) + 1))
+        if self.lost_pieces:
+            self.lost_pieces -= 1
+            return None
+        part = CLIP[slice(*self.asked[-1])]
+        return {"ignored": (CLIP,), "206": (part,), "sd-server": (part, len(CLIP))}[self.pieces]
 
     @staticmethod
     def _request(conn):
@@ -150,12 +168,32 @@ def test_memory_that_ran_out_earlier_in_a_finished_job_does_not_start_the_engine
     assert slot.disabled_reason.startswith("server died") and len(slot.got) == 1
 
 
-def test_an_engine_that_goes_on_after_a_lost_download_is_an_error(start, tmp_path, monkeypatch):
-    monkeypatch.setattr(sd_cpp_server, "_LOST_CLIP_EXIT_WAIT_S", 0.2, raising = False)
-    slot = _FakeSlot(start())
+@pytest.mark.parametrize("pieces", ["sd-server", "206"])
+def test_an_engine_that_goes_on_gives_the_finished_clip_in_pieces(
+    start, tmp_path, monkeypatch, pieces
+):
+    monkeypatch.setattr(sd_cpp_server, "_CLIP_PIECE_BYTES", 300_000, raising = False)
+    monkeypatch.setattr(sd_cpp_server, "_LOST_CLIP_PAUSE_S", 0.01, raising = False)
+    server = start(pieces = pieces, lost_pieces = 3)
+    slot = _FakeSlot(server)
+    assert render(slot, tmp_path).read_bytes() == CLIP
+    assert slot.disabled_reason is None and slot.stopped == 0
+    asked = server._process.asked
+    assert asked[:4] == [(0, 300_000)] * 4 and asked[-1][1] == len(CLIP) and len(asked) == 3 + 4
+
+
+@pytest.mark.parametrize("pieces", [None, "ignored"])
+def test_an_engine_that_goes_on_but_gives_no_pieces_is_an_error(
+    start, tmp_path, monkeypatch, pieces
+):
+    monkeypatch.setattr(sd_cpp_server, "_CLIP_PIECE_BYTES", 300_000, raising = False)
+    monkeypatch.setattr(sd_cpp_server, "_LOST_CLIP_LIMIT_S", 0.3, raising = False)
+    monkeypatch.setattr(sd_cpp_server, "_LOST_CLIP_PAUSE_S", 0.01, raising = False)
+    slot = _FakeSlot(start(pieces = pieces))
     with pytest.raises(RuntimeError, match = "video download"):
         render(slot, tmp_path)
     assert slot.disabled_reason is None and slot.stopped == 1
+    assert not (tmp_path / "clip.avi").exists()
 
 
 def test_a_clip_that_arrives_is_written(start, tmp_path):
