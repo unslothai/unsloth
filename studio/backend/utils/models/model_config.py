@@ -2384,6 +2384,11 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
         return
 
     for entry in tree_entries(directory) if recursive else folder_entries(directory):
+        if is_move_staging_name(entry.name) or (
+            recursive
+            and any(is_move_staging_name(part) for part in entry.path.relative_to(directory).parts)
+        ):
+            continue
         if (
             _is_gguf_filename(entry.name)
             and entry.is_file()
@@ -2544,6 +2549,8 @@ def detect_mmproj_file(
     search_root: Optional[str] = None,
     allow_disjoint_search_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """accept runs before metadata is read, so authorize there; allow_disjoint_search_root is trusted-cache only."""
     p = Path(path)
@@ -2601,7 +2608,9 @@ def detect_mmproj_file(
         except OSError:
             pass
 
-    return _select_local_mmproj(p, scan_order, recursive_root, accept)
+    return _select_local_mmproj(
+        p, scan_order, recursive_root, accept, preserve_entry = preserve_entry
+    )
 
 
 def _gguf_identity_name(meta: Optional[dict]) -> str:
@@ -2615,7 +2624,10 @@ def _select_local_mmproj(
     accept: Optional[Callable[[str], bool]],
     *,
     snapshot_only: bool = False,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
+    # Movers need the discoverable GGUF filename even when it links to a blob.
+    entries: dict[Path, Path] = {}
     candidates: dict[Path, Path] = {}
     for d in scan_order:
         try:
@@ -2645,12 +2657,15 @@ def _select_local_mmproj(
                     if snapshot_only or (resolved.name != f.name and _hf_cache_snapshot(str(f)))
                     else resolved
                 )
+                if preserve_entry:
+                    entries[resolved] = f
 
     if not candidates:
         return None
 
     if not p.is_file():
-        return str(next(iter(candidates)))
+        first = next(iter(candidates))
+        return str(entries.get(first, first))
 
     model_stem = p.stem.lower()
     model_family = _detect_family_token(p.name)
@@ -2723,7 +2738,10 @@ def _select_local_mmproj(
         )
         scored.append((rank, resolved))
 
-    return str(max(scored, key = lambda item: item[0])[1]) if scored else None
+    if not scored:
+        return None
+    best = max(scored, key = lambda item: item[0])[1]
+    return str(entries.get(best, best))
 
 
 # Not a re-export: verify_import_hoist.py blocks re-exports outside __init__.
@@ -2741,7 +2759,11 @@ from utils.models.drafters import (  # noqa: E402
 from utils.models.drafters import (  # noqa: E402
     dspark_preference_key as _drafters_dspark_preference_key,
 )
-from utils.paths.path_utils import is_appledouble_metadata, names_own_place
+from utils.paths.path_utils import (  # noqa: E402
+    is_appledouble_metadata,
+    is_move_staging_name,
+    names_own_place,
+)
 from utils.scan_listing import (  # noqa: E402
     folder_entries,
     relative_name,
@@ -2762,6 +2784,8 @@ def detect_mtp_file(
     search_root: Optional[str] = None,
     skip_root: bool = False,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Pairs by name so a multi-model folder cannot attach a foreign drafter."""
 
@@ -2855,7 +2879,9 @@ def detect_mtp_file(
                 continue
             if accept is not None and not accept(launch):
                 continue
-            return _drafter_stem_rank(c.name, kind = "mtp"), launch
+            return _drafter_stem_rank(c.name, kind = "mtp"), (
+                str(_local_gguf_load_path(c)) if preserve_entry else launch
+            )
         return None
 
     root_pick = _first_pick(
@@ -2876,6 +2902,8 @@ def detect_dspark_file(
     path: str,
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     """Needs a published drafter name, even in dspark/, so a parked weight never loads as --model-draft."""
 
@@ -2943,7 +2971,7 @@ def detect_dspark_file(
         if accept is not None and not accept(launch):
             continue
         logger.info("Detected DSpark drafter: %s", launch)
-        return launch
+        return str(candidate) if preserve_entry else launch
     return None
 
 
@@ -3267,7 +3295,10 @@ def _local_gguf_companion_search_root(selected_path: str, gguf_file: str) -> str
 
 
 def _detect_split_quant_root_mmproj(
-    gguf_file: str, accept: Optional[Callable[[str], bool]] = None
+    gguf_file: str,
+    accept: Optional[Callable[[str], bool]] = None,
+    *,
+    preserve_entry: bool = False,
 ) -> Optional[str]:
     # Shard 1 carries the identity metadata and is the file load opens.
     gguf_path = _local_gguf_load_path(Path(gguf_file))
@@ -3318,7 +3349,9 @@ def _detect_split_quant_root_mmproj(
         named = 0 < len(stem) < len(weight) and weight.startswith(stem)
         return named and weight[len(stem)] in _NAME_DELIMS
 
-    return detect_mmproj_file(gguf_file, search_root = str(model_dir), accept = _pairs)
+    return detect_mmproj_file(
+        gguf_file, search_root = str(model_dir), accept = _pairs, preserve_entry = preserve_entry
+    )
 
 
 def _hf_cache_snapshot(weight_path: str) -> Optional[Path]:

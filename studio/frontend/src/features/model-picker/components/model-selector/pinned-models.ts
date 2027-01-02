@@ -124,6 +124,7 @@ interface PinnedModelsState {
   /** Also drops per-quant pins, else impossible to unpin. */
   unpinRepo: (repoId: string) => void;
   toggleRepoPinned: (repoId: string) => void;
+  retargetLocalPins: (source: string, destination: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
   /** Moves every pin behind one row. */
@@ -170,6 +171,24 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
     writePinned(next);
     set({ pinned: next });
   },
+  retargetLocalPins: (source, destination) =>
+    set((state) => {
+      if (!source || !destination || source === destination) return state;
+      const moved = state.pinned.map((key) => {
+        if (!key.startsWith(source)) return key;
+        const suffix = key.slice(source.length);
+        return !suffix ||
+          suffix.startsWith("/") ||
+          suffix.startsWith("\\") ||
+          suffix.startsWith("::")
+          ? destination + suffix
+          : key;
+      });
+      if (sameOrder(state.pinned, moved)) return state;
+      const next = [...new Set(moved)];
+      writePinned(next);
+      return { pinned: next };
+    }),
   replacePinned: (fromKey, toKey) =>
     set((state) => {
       if (!state.pinned.includes(fromKey) || fromKey === toKey) return state;

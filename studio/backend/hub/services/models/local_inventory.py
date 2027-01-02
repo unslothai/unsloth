@@ -57,7 +57,7 @@ from hub.services.models.hermes import scan_hermes_dir
 from hub.services.models.ollama import scan_ollama_dir
 from utils.checkpoint_config import has_checkpoint_config, read_checkpoint_config
 from utils.hidden_models import is_hidden_model
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, is_move_staging_name
 from utils.paths.scan_folder_health import (
     annotate_scan_folders,
     clear_scan_slow,
@@ -263,6 +263,10 @@ _PAYLOAD_SUFFIXES = (".safetensors", ".gguf", *model_common._LOCAL_CHECKPOINT_EX
 def _payload_evidence(scan_path: Path) -> tuple[bool, bool]:
     weights = quants = False
     for entry in tree_entries(scan_path):
+        if is_move_staging_name(entry.name) or any(
+            is_move_staging_name(part) for part in entry.path.relative_to(scan_path).parts
+        ):
+            continue
         name = entry.name.lower()
         torn = _SHARD_EVIDENCE_RE.search(name) is not None
         if not torn and not name.endswith(_PAYLOAD_SUFFIXES):
@@ -432,6 +436,8 @@ def _scan_models_dir(
         visited += 1
         if entry_limit is not None and visited > entry_limit:
             break
+        if is_move_staging_name(child.name):
+            continue
         try:
             is_dir = child.is_dir()
             # A loose mmproj, MTP drafter or imatrix is a companion, not a model of its own.
@@ -1095,6 +1101,8 @@ def _scan_lmstudio_dir(
     for child in children:
         if _consume_visit():
             break
+        if is_move_staging_name(child.name):
+            continue
         try:
             if not child.is_dir():
                 if (
@@ -1133,6 +1141,8 @@ def _scan_lmstudio_dir(
                 if _consume_visit():
                     exhausted = True
                     break
+                if is_move_staging_name(model_dir.name):
+                    continue
                 try:
                     if model_dir.is_dir():
                         has_model = _has_immediate_model_signal(model_dir)
@@ -1917,7 +1927,10 @@ def _scan_custom_folder(
         m
         for m in _with_loose_checkpoints(found, role_dirs)
         if _is_listed(m)
-        if not any(p in (".studio_links", "ollama_links") for p in Path(m.path).parts)
+        if not any(
+            p in (".studio_links", "ollama_links") or is_move_staging_name(p)
+            for p in Path(m.path).parts
+        )
     ]
     if nested_roots:
         generic += [
