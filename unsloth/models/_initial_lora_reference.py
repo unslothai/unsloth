@@ -73,6 +73,7 @@ def swap_in_initial_lora(model):
     swapped = []
     enabled = []
     dropouts = []
+    scales = []
     try:
         for module in modules:
             initial = module._unsloth_initial_lora
@@ -105,6 +106,17 @@ def swap_in_initial_lora(model):
                 if dropout is not None and dropout.training:
                     dropout.training = False
                     dropouts.append(dropout)
+                initial_scaling = getattr(module, "_unsloth_initial_scaling", None)
+                scale = initial_scaling.get(k) if initial_scaling else None
+                scaling = getattr(module, "scaling", None)
+                if (
+                    scale is not None
+                    and scaling is not None
+                    and k in scaling
+                    and scaling[k] != scale
+                ):
+                    scales.append((module, k, scaling[k]))
+                    scaling[k] = scale
             module._disable_adapters = False
             enabled.append(module)
         yield
@@ -113,5 +125,7 @@ def swap_in_initial_lora(model):
             module._disable_adapters = True
         for dropout in dropouts:
             dropout.training = True
+        for module, k, scale in reversed(scales):
+            module.scaling[k] = scale
         for holder, attr, live in reversed(swapped):
             setattr(holder, attr, live)

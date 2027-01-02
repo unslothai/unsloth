@@ -100,6 +100,24 @@ def test_trained_residual_init_restores_exactly(init, disable_path):
     assert _gap(_logits(model.eval()), trained) == 0.0
 
 
+@pytest.mark.parametrize("init", ["pissa_niter_4", "olora"])
+def test_reference_keeps_the_initial_scale(init, disable_path):
+    model, _ = _tiny(init)
+    initial = _logits(model.eval())
+    layers = [m for m in model.modules() if getattr(m, "_unsloth_initial_lora", None)]
+    for layer in layers:
+        layer.set_scale("default", 3.0)
+    scaled = _logits(model)
+    assert layers and _gap(scaled, initial) > 1e-1
+    for _ in range(2):
+        assert _gap(_logits(model, disabled = True), initial) < 1e-3
+    with pytest.raises(RuntimeError):
+        with model.disable_adapter():
+            raise RuntimeError("abort")
+    assert all(layer.scaling["default"] == 6.0 for layer in layers)
+    assert _gap(_logits(model), scaled) == 0.0
+
+
 def test_reference_between_policy_forward_and_backward(disable_path):
     model, _ = _tiny("pissa_niter_4")
     with torch.no_grad():

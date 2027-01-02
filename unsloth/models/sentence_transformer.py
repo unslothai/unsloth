@@ -920,6 +920,11 @@ def _continue_from_adapter(get_peft_model):
             for n, m in encoder.named_modules()
             if hasattr(m, "_unsloth_initial_lora")
         }
+        initial_scaling = {
+            n: m._unsloth_initial_scaling
+            for n, m in encoder.named_modules()
+            if hasattr(m, "_unsloth_initial_scaling")
+        }
         converts_on_save = getattr(encoder, "_unsloth_residual_save", False)
 
         def restore(peft_model):
@@ -928,6 +933,8 @@ def _continue_from_adapter(get_peft_model):
             peft_model.peft_config[adapter_name].init_lora_weights = initializer
             for n, factors in initial.items():
                 peft_model.get_submodule(n)._unsloth_initial_lora = factors
+            for n, scales in initial_scaling.items():
+                peft_model.get_submodule(n)._unsloth_initial_scaling = scales
             if converts_on_save and not getattr(peft_model, "_unsloth_residual_save", False):
                 from ._utils import save_lora_relative_to_original_base
                 save_lora_relative_to_original_base(peft_model)
