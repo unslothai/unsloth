@@ -646,6 +646,8 @@ def _run_masking(
             "model_name": model_name,
             "trainer": trainer,
             "dataset": range(rows),
+            "has_custom_labels": lambda _dataset, own = overrides.pop("own_labels", False): own,
+            "_mlx_zoo_masks_token_ids": lambda new = overrides.pop("new_zoo", True): new,
             "is_vlm": overrides.pop("is_vlm", False),
             "dataset_streaming": overrides.pop("dataset_streaming", False),
             "_set_schedule": lambda count: events.append(("schedule", {"rows": count})) or (1, 0),
@@ -686,14 +688,88 @@ def _detect_fails(_processor):
         {"train_on_completions": False},
         {"raw_text_mode": True},
         {"dataset_final_format": "raw_text"},
+        {"dataset_final_format": "pretokenized", "own_labels": True},
+        {"dataset_final_format": "pretokenized", "new_zoo": False},
     ],
-    ids = ["not-requested", "raw-text-mode", "raw-text-format"],
+    ids = ["not-requested", "raw-text-mode", "raw-text-format", "own-labels", "older-zoo"],
 )
 @needs_masking_helper
 def test_masking_block_is_skipped(overrides):
     events, applied = _run_masking(**overrides)
 
     assert events == [] and applied is None
+
+
+@needs_masking_helper
+def test_tokenized_chats_are_masked():
+    events, applied = _run_masking(
+        dataset_final_format = "pretokenized", detect = lambda _p: ("<|user|>", "<|assistant|>")
+    )
+
+    assert applied is True and _warnings(events) == []
+
+
+@pytest.mark.parametrize("tokenized", [True, False])
+@needs_masking_helper
+def test_tokenized_rows_without_an_answer_name_the_switch(monkeypatch, tokenized):
+    import utils.datasets.completion_masking as masking
+
+    def no_answers(*_args, **_kwargs):
+        raise ValueError("None of the 8 rows of train_dataset has an answer to train.")
+
+    monkeypatch.setattr(masking, "apply_completion_masking", no_answers)
+    with pytest.raises(ValueError, match = "has an answer to train") as error:
+        _run_masking(dataset_final_format = "pretokenized" if tokenized else "chatml")
+    assert ("turn off 'Train on completions'" in str(error.value)) == tokenized
+
+
+def _tokenized_chats_warning(**case):
+    tree = ast.parse(textwrap.dedent(inspect.getsource(_worker._run_mlx_training)))
+    (block,) = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.If) and "not available for pre-tokenized" in ast.unparse(n)
+    ]
+    events = []
+    namespace = {
+        "config": {"train_on_completions": case.get("wanted", True)},
+        "dataset_final_format": case.get("format", "pretokenized"),
+        "dataset": None,
+        "has_custom_labels": lambda _dataset: case.get("own_labels", False),
+        "_mlx_zoo_masks_token_ids": lambda: case.get("new_zoo", False),
+        "_send": lambda kind, **kw: events.append((kind, kw)),
+    }
+    exec(compile(ast.Module(body = [block], type_ignores = []), "<warning>", "exec"), namespace)
+    return _warnings(events)
+
+
+def test_an_older_zoo_still_warns_about_tokenized_chats():
+    (message,) = _tokenized_chats_warning()
+    assert "full sequences" in message and "Update unsloth-zoo" in message
+    for case in ({"new_zoo": True}, {"own_labels": True}, {"wanted": False}, {"format": "chatml"}):
+        assert _tokenized_chats_warning(**case) == []
+
+
+@pytest.mark.parametrize(
+    "create_batches,masks",
+    [
+        (lambda dataset, mask_fn, keep_labels = False: None, True),
+        (lambda dataset, mask_fn: None, False),
+        (None, False),
+    ],
+    ids = ["newer", "older", "gone"],
+)
+def test_the_zoo_tells_whether_it_masks_token_ids(monkeypatch, create_batches, masks):
+    names = ("unsloth_zoo", "unsloth_zoo.mlx", "unsloth_zoo.mlx.trainer")
+    zoo, mlx, trainer = (types.ModuleType(name) for name in names)
+    zoo.__path__, mlx.__path__ = [], []
+    zoo.mlx, mlx.trainer = mlx, trainer
+    if create_batches is not None:
+        trainer._create_labeled_batches = create_batches
+    for name, module in zip(names, (zoo, mlx, trainer)):
+        monkeypatch.setitem(sys.modules, name, module)
+
+    assert _worker._mlx_zoo_masks_token_ids() is masks
 
 
 @needs_masking_helper

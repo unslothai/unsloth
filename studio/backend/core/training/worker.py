@@ -2806,6 +2806,18 @@ def _mlx_zoo_collates_video():
     return "all_videos" in inspect.signature(mlx_utils._processor_vlm_inputs).parameters
 
 
+def _mlx_zoo_masks_token_ids():
+    """Older ones mask only rows they tokenized from text themselves."""
+    import inspect
+
+    from unsloth_zoo.mlx import trainer as mlx_trainer
+
+    create_batches = getattr(mlx_trainer, "_create_labeled_batches", None)
+    return create_batches is not None and (
+        "keep_labels" in inspect.signature(create_batches).parameters
+    )
+
+
 def _mlx_video_preflight(dataset):
     if _mlx_zoo_collates_video():
         return
@@ -4238,35 +4250,47 @@ def _run_mlx_training(
         config.get("train_on_completions", False)
         and dataset_final_format == "pretokenized"
         and not has_custom_labels(dataset)
+        and not _mlx_zoo_masks_token_ids()
     ):
-        # zoo's MLX masker re-tokenizes text, so token-id rows have nothing it can mask (CUDA masks input_ids).
         _send(
             "warning",
             message = (
                 "'Train on completions' is not available for pre-tokenized datasets on Mac: "
-                "training will run on full sequences. Add a labels column to choose the trained tokens."
+                "training will run on full sequences. Update unsloth-zoo, or add a labels column to choose "
+                "the trained tokens."
             ),
         )
     if (
         config.get("train_on_completions", False)
         and not raw_text_mode
-        and dataset_final_format not in ("raw_text", "pretokenized")
+        and dataset_final_format != "raw_text"
+        and (
+            dataset_final_format != "pretokenized"
+            or (not has_custom_labels(dataset) and _mlx_zoo_masks_token_ids())
+        )
     ):
         _send("status", status_message = "Configuring response-only training...")
-        # No catch: an exception here is a real masking failure and must fail the run.
+        # An exception here is a real masking failure and must fail the run.
         from utils.datasets.completion_masking import apply_completion_masking
 
-        trainer, masking_applied = apply_completion_masking(
-            trainer,
-            model_name,
-            train_on_responses_only,
-            notify = lambda level, message: (
-                _send("warning", message = message)
-                if level == "objective_warning"
-                else _send("status", status_message = message)
-            ),
-            dataset_template = dataset_template,
-        )
+        try:
+            trainer, masking_applied = apply_completion_masking(
+                trainer,
+                model_name,
+                train_on_responses_only,
+                notify = lambda level, message: (
+                    _send("warning", message = message)
+                    if level == "objective_warning"
+                    else _send("status", status_message = message)
+                ),
+                dataset_template = dataset_template,
+            )
+        except ValueError as e:
+            if dataset_final_format != "pretokenized" or "has an answer to train" not in str(e):
+                raise
+            raise ValueError(
+                f"{e} If these rows are not chats, turn off 'Train on completions'."
+            ) from e
         if masking_applied and not (is_vlm or dataset_streaming):
             # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
             if len(trainer.train_dataset) < len(dataset):
