@@ -1762,6 +1762,28 @@ class FastSentenceTransformer(FastModel):
             return None
 
     @staticmethod
+    def _apply_pooling_mode(st_model, pooling_mode, model_name, **hub_kwargs):
+        """SentenceTransformer pools a model without modules.json by mean, whatever was asked."""
+        if pooling_mode == "mean":
+            return
+        from sentence_transformers.models import Pooling
+
+        own = FastSentenceTransformer._module_path(model_name, **hub_kwargs)
+        for i, module in enumerate(st_model):
+            if not isinstance(module, Pooling):
+                continue
+            # sentence-transformers 6 renamed word_embedding_dimension and get_pooling_mode_str.
+            if not own:
+                st_model[i] = Pooling(module.pooling_output_dimension, pooling_mode = pooling_mode)
+            elif pooling_mode != (
+                getattr(module, "pooling_mode", None) or module.get_pooling_mode_str()
+            ):
+                print(
+                    f"Unsloth: pooling_mode = {pooling_mode!r} is ignored, {model_name} sets its own "
+                    "pooling in modules.json."
+                )
+
+    @staticmethod
     def _create_transformer_module(
         model_name,
         model,
@@ -3132,6 +3154,9 @@ class FastSentenceTransformer(FastModel):
             with _adapter_base_loader(model_name, **_adapter_kwargs):
                 st_model = SentenceTransformer(model_name, **st_kwargs)
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
+            FastSentenceTransformer._apply_pooling_mode(
+                st_model, pooling_mode, model_name, **_adapter_kwargs
+            )
             # float16 can yield non-finite activations; the model's card may lack bf16 even if the current one has it.
             if (
                 dtype is None
@@ -3304,6 +3329,9 @@ class FastSentenceTransformer(FastModel):
                 if _adapter:
                     _attach_adapter(st_model, model_name, **_adapter_kwargs)
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
+            FastSentenceTransformer._apply_pooling_mode(
+                st_model, pooling_mode, model_name, **_adapter_kwargs
+            )
 
             st_model._unsloth_fast_encoder = True
             keep_rope_out_of_ddp(st_model)
@@ -3491,6 +3519,16 @@ class FastSentenceTransformer(FastModel):
 
         st_model = SentenceTransformer(modules = modules, device = st_device)
         st_model.no_modules = no_modules
+        FastSentenceTransformer._apply_pooling_mode(
+            st_model,
+            pooling_mode,
+            model_name,
+            token = token,
+            cache_dir = kwargs.get("cache_dir")
+            or kwargs.get("cache_folder")
+            or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
+            revision = revision,
+        )
 
         from sentence_transformers.util import load_file_path
 
