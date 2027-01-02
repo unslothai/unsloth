@@ -285,6 +285,27 @@ def test_the_token_tables_of_an_older_run_stay_out_of_the_model(
 
 
 @pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
+@pytest.mark.parametrize("trainer_name", ["DPOTrainer", "KTOTrainer"])
+def test_a_real_reference_without_its_config_is_not_skipped(trainer_name, restart, tmp_path):
+    if not _uses_ref_copy(trainer_name):
+        pytest.skip(f"this TRL's {trainer_name} never copies the adapter")
+    _run(trainer_name, tmp_path / "start")
+    trained = str(tmp_path / "start" / "checkpoint-2")
+    _, whole = _run(trainer_name, tmp_path / "first", adapter = trained)
+    checkpoint = tmp_path / "first" / "checkpoint-2"
+    assert not (checkpoint / MARKER).exists()
+    (checkpoint / "ref" / "adapter_config.json").unlink()
+    resume = dict(resume = str(checkpoint))
+    if restart == "new_lora":  # the base model must not silently take the place of the reference
+        with pytest.raises(ValueError, match = "adapter_config.json"):
+            _run(trainer_name, tmp_path / "again", **resume)
+        return
+    again, resumed = _run(trainer_name, tmp_path / "again", adapter = str(checkpoint), **resume)
+    assert "ref" in again.model.peft_config
+    assert _largest_change(whole, resumed) <= 1e-5
+
+
+@pytest.mark.parametrize("restart", ["new_lora", "loaded_checkpoint"])
 def test_an_older_run_with_another_rank_does_not_stop_the_resume(restart, tmp_path):
     if not _uses_ref_copy("DPOTrainer"):
         pytest.skip("this TRL's DPOTrainer never copies the adapter")
