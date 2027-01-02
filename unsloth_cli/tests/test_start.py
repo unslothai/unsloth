@@ -15880,3 +15880,147 @@ def test_hermes_carries_only_referenced_mcp_secrets_into_the_session_env(
 )
 def test_claude_compacts_with_bounded_headroom_on_large_windows(window, pct):
     assert start.claude_autocompact_pct(window) == pct
+
+
+def test_hub_gguf_files_filters_dspark_quant_suffix_drafters_keeping_models(monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    payload = {
+        "siblings": [
+            {"rfilename": "DeepSeek-V3-Q4_K_M.gguf"},
+            {"rfilename": "DeepSeek-V3-dspark-Q8_0.gguf"},
+            {"rfilename": "DeepSeek-V3-dspark-NVFP4.gguf"},
+            {"rfilename": "DeepSeek-V3-dspark-Q4_K_M-00001-of-00002.gguf"},
+            {"rfilename": "my-dspark-model.gguf"},
+            {"rfilename": "DeepSeek-V3-NVFP4.gguf"},
+        ]
+    }
+    monkeypatch.setattr(
+        start.urllib.request,
+        "urlopen",
+        lambda request, timeout: io.BytesIO(json.dumps(payload).encode()),
+    )
+    assert start._hub_gguf_files("owner/dspark-mix") == [
+        "DeepSeek-V3-Q4_K_M.gguf",
+        "my-dspark-model.gguf",
+        "DeepSeek-V3-NVFP4.gguf",
+    ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/models/DeepSeek-V3-dspark-Q8_0.gguf",
+        "/models/DeepSeek-V3-dspark-NVFP4.gguf",
+        "/models/DeepSeek-V3-dspark-Q4_K_M-00001-of-00002.gguf",
+    ],
+)
+def test_codex_attach_check_refuses_dspark_quant_suffix_companions(monkeypatch, capsys, path):
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: pytest.fail("a companion .gguf needs no variants probe"),
+    )
+    with pytest.raises(typer.Exit):
+        start._attach_gguf_check(start._CODEX_GGUF_AGENT, BASE, "sk-test", path)
+    assert "Codex needs a GGUF model" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/models/NVFP4/model-be.gguf",
+        "/models/NVFP4/be-model.gguf",
+        "/models/be-model-NVFP4.gguf",
+        "/models/NVFP4/be-model-00001-of-00002.gguf",
+        "/models/Qwen3.8-27B-NVFP4-be-Q8_0.gguf",
+    ],
+)
+def test_codex_attach_check_accepts_little_endian_nvfp_direct_files(monkeypatch, path):
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: pytest.fail("a direct .gguf file needs no variants probe"),
+    )
+    start._attach_gguf_check(start._CODEX_GGUF_AGENT, BASE, "sk-test", path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/models/model-NVFP4-be.gguf",
+        "/models/Qwen3.8-27B-NVFP4-MTP-HIGH-be.gguf",
+    ],
+)
+def test_codex_attach_check_refuses_big_endian_nvfp_direct_files(monkeypatch, capsys, path):
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: pytest.fail("a big-endian .gguf file needs no variants probe"),
+    )
+    with pytest.raises(typer.Exit):
+        start._attach_gguf_check(start._CODEX_GGUF_AGENT, BASE, "sk-test", path)
+    assert "Codex needs a GGUF model" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/models/my-dspark-model.gguf",
+        "/models/Qwen3.8-27B-DSpark-HIGH.gguf",
+    ],
+)
+def test_codex_attach_check_accepts_non_drafter_dspark_named_models(monkeypatch, path):
+    monkeypatch.setattr(
+        start,
+        "_http_json",
+        lambda *a, **k: pytest.fail("a direct .gguf file needs no variants probe"),
+    )
+    start._attach_gguf_check(start._CODEX_GGUF_AGENT, BASE, "sk-test", path)
+
+
+def test_answer_offers_variant_strict_matches_trailing_nvfp_and_skips_midname():
+    assert (
+        start._answer_offers_variant(
+            [{"quant": "OTHER", "filename": "tiny-UD-NVFP4.gguf"}], "UD-NVFP4", strict = True
+        )
+        is True
+    )
+    assert (
+        start._answer_offers_variant(
+            [{"quant": "OTHER", "filename": "tiny-NVFP4-4.25bpw.gguf"}], "NVFP4", strict = True
+        )
+        is True
+    )
+    assert (
+        start._answer_offers_variant(
+            [{"quant": "Q8_0", "filename": "Qwen3.8-27B-NVFP4-MTP-HIGH-Q8_0.gguf"}],
+            "NVFP4",
+            strict = True,
+        )
+        is False
+    )
+
+
+def test_gguf_quant_and_drafter_patterns_match_the_backend():
+    import importlib.util
+
+    path = Path(start.__file__).resolve().parents[2] / "studio/backend/utils/gguf_names.py"
+    spec = importlib.util.spec_from_file_location("studio_backend_gguf_names", path)
+    backend_gguf_names = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(backend_gguf_names)
+    assert (
+        start._QUANT_LABEL_RE.pattern
+        == backend_gguf_names.GGUF_QUANT_RE.pattern + r"(-[0-9]+(?:\.[0-9]+)?bpw)?"
+    )
+    for sample in (
+        "DeepSeek-V3-dspark-Q8_0.gguf",
+        "DeepSeek-V3-dspark-NVFP4.gguf",
+        "DeepSeek-V3-dspark-Q4_K_M-00001-of-00002.gguf",
+        "my-dspark-model.gguf",
+        "Qwen3.8-27B-DSpark-HIGH.gguf",
+    ):
+        assert start._direct_gguf_is_companion(sample) is backend_gguf_names.is_mtp_drafter_path(
+            sample
+        )
+        assert start._is_auxiliary_gguf(sample) is backend_gguf_names.is_mtp_drafter_path(sample)

@@ -3374,6 +3374,33 @@ def _hub_repo_files(repo: str) -> Optional[list]:
 _DRAFTER_KINDS = ("mtp", "dspark", "dflash", "eagle3", "lilicorr")
 _DRAFTER_DIR_KINDS = ("mtp", "dspark")
 
+# Mirrors gguf_names.GGUF_QUANT_RE and model_config._extract_quant_label; change in lockstep.
+_QUANT_LABEL_RE = re.compile(
+    r"(UD-)?"
+    r"(MXFP[0-9]+(?:_[A-Z0-9]+)*"
+    r"|NVFP[0-9]+(?:_[A-Z0-9]+)*"
+    r"(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)"
+    r"|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?"
+    r"|P?TQ[0-9]+_[0-9]+"
+    r"|Q[0-9]+_K_[A-Z]+"
+    r"|P?Q[0-9]+_(?:[0-9]+(?:_G[0-9]+)?|G[0-9]+)"
+    r"|Q[0-9]+_K"
+    r"|BF16|F16|F32)"
+    r"(-[0-9]+(?:\.[0-9]+)?bpw)?",
+    re.IGNORECASE,
+)
+
+_DSPARK_BEFORE_QUANT_RE = re.compile(
+    rf"-dspark-(?:{_QUANT_LABEL_RE.pattern})(?:-[0-9]{{5}}-of-[0-9]{{5}})?\.gguf$",
+    re.IGNORECASE,
+)
+
+
+def _is_drafter_gguf_name(name: str) -> bool:
+    return any(name.startswith(f"{kind}-") for kind in _DRAFTER_KINDS) or bool(
+        _DSPARK_BEFORE_QUANT_RE.search(name)
+    )
+
 
 def _is_auxiliary_gguf(filename: str) -> bool:
     # Mirrors detect_gguf_model_remote; drafters never match by substring: Qwen3.6-...-DFlash is a real model.
@@ -3384,7 +3411,7 @@ def _is_auxiliary_gguf(filename: str) -> bool:
     name, parents = parts[-1], parts[:-1]
     if "mmproj" in p:
         return True
-    if any(name.startswith(f"{kind}-") for kind in _DRAFTER_KINDS):
+    if _is_drafter_gguf_name(name):
         return True
     if any(kind in parents for kind in _DRAFTER_DIR_KINDS):
         return True
@@ -3403,7 +3430,7 @@ def _direct_gguf_is_companion(path: str) -> bool:
     # Name prefixes mean the same under any model root; a drafter folder does not.
     if "mmproj" in name:
         return True
-    return any(name.startswith(f"{kind}-") for kind in _DRAFTER_KINDS)
+    return _is_drafter_gguf_name(name)
 
 
 def _path_syntax_is_native(path: str) -> bool:
@@ -3418,21 +3445,6 @@ def _direct_gguf_companion_is_uncertain(path: str) -> bool:
     """Drafter folders are read relative to the model root, which only the server knows."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
     return any(segment.lower() in _DRAFTER_DIR_KINDS for segment in parts[:-1])
-
-
-# Mirrors model_config._extract_quant_label's pattern; change in lockstep.
-_QUANT_LABEL_RE = re.compile(
-    r"(UD-)?"
-    r"(MXFP[0-9]+(?:_[A-Z0-9]+)*"
-    r"|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?"
-    r"|P?TQ[0-9]+_[0-9]+"
-    r"|Q[0-9]+_K_[A-Z]+"
-    r"|P?Q[0-9]+_(?:[0-9]+(?:_G[0-9]+)?|G[0-9]+)"
-    r"|Q[0-9]+_K"
-    r"|BF16|F16|F32)"
-    r"(-[0-9]+(?:\.[0-9]+)?bpw)?",
-    re.IGNORECASE,
-)
 
 
 # Mirrors hub.utils.gguf._BIG_ENDIAN_GGUF_FILENAME_RE; change in lockstep.
