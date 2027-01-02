@@ -281,6 +281,17 @@ function SummarySection({
   const bounds = useContext(SectionBounds);
   // The drag's own layer ends on release, before the card has landed.
   const [lifted, setLifted] = useState(false);
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!held) return;
+    const release = () => setHeld(false);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, [held]);
   const [collapsed, setCollapsed] = useState(() => loadCollapsed()[id] === true);
   const toggle = () => {
     const next = !collapsed;
@@ -296,7 +307,8 @@ function SummarySection({
       value={id}
       dragListener={false}
       dragControls={controls}
-      dragConstraints={bounds ?? undefined}
+      // Only while held: motion also moves a resting card when its bounds change size.
+      dragConstraints={held && bounds ? bounds : undefined}
       dragElastic={0}
       layout="position"
       onDragStart={() => setLifted(true)}
@@ -332,6 +344,7 @@ function SummarySection({
           label={label}
           onPointerDown={(event) => {
             event.preventDefault();
+            setHeld(true);
             controls.start(event);
           }}
         />
