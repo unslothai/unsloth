@@ -603,6 +603,7 @@ class _Run:
                 for mods, key in action["chords"]:
                     self._use(self._front(action))
                     self._post(backend.key, mods, key)
+                    self.asked = None
                 if self._stopped():
                     break
 

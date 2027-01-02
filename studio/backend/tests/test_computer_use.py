@@ -1199,6 +1199,14 @@ def test_after_allow_ctrl_s_then_type_types_into_the_save_as_dialog(desktop, mon
     assert run(chain, approved = True).startswith("Done:")
     assert ("type", "name.txt") in done(desktop)
 
+    multi = {"action": "key", "keys": "ctrl+s enter"}
+    asked_about(desktop, multi, window = doc)
+    assert run(multi, approved = True).startswith("Done:")
+    assert [event for event in done(desktop) if event[0] == "key"] == [
+        ("key", ("ctrl",)),
+        ("key", ()),
+    ]
+
 
 def test_after_allow_key_chain_continues_when_its_own_key_switches_window(desktop, monkeypatch):
     look()
