@@ -81,6 +81,11 @@ def temp(monkeypatch, tmp_path):
         ("me/name. ", "name"),
         ("me/nul", "nul-model"),
         ("me/COM1.v2", "COM1-model"),
+        ("me/COM¹", "COM¹-model"),
+        ("me/lpt³.v2", "lpt³-model"),
+        ("me/CONIN$", "CONIN$-model"),
+        ("me/conout$.txt", "conout$-model"),
+        ("me/COM10", "COM10"),
         ("me/\u6a21\u578b", "\u6a21\u578b"),
     ],
 )
