@@ -71,7 +71,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { IconActionButton } from "./icon-action-button";
-import { exceedsFoldCap, foldInPlace, unpinBar, watchPinned } from "./code-block-expand";
+import { exceedsFoldCap, foldInPlace, markPinned, unpinBar, watchPinned } from "./code-block-expand";
 import {
   type CSSProperties,
   type ComponentProps,
@@ -543,7 +543,7 @@ function ReasoningTail({
       markOverflow();
       return () => observer.disconnect();
     }
-    // The open box has no scrollbar; it keeps this width free so nothing rewraps.
+    // The folded box's scrollbar width, kept free when open so nothing rewraps.
     box.style.setProperty("--trace-gutter", `${box.offsetWidth - box.clientWidth}px`);
     if (streaming) following.current = true;
     const below = () => box.scrollHeight - box.scrollTop - box.clientHeight;
@@ -598,7 +598,7 @@ function ReasoningTail({
           "-ml-[calc(1.25rem*var(--ui-space-scale,1))] -mr-[calc(0.5rem*var(--ui-space-scale,1))] mt-2 min-w-0 [--fold-cap:min(22rem,48vh)] pl-[calc(1.25rem*var(--ui-space-scale,1))] pb-3 [&>[data-slot=reasoning-text]]:pt-1",
         capped &&
           "max-h-(--fold-cap) overflow-x-hidden overflow-y-auto pr-[calc(0.5rem*var(--ui-space-scale,1))] [scrollbar-gutter:stable]",
-        // Not a scroller, or the bars of code blocks inside could not stick to the chat.
+        // No scroller here: code bars inside must stick to the chat.
         expanded && "pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--trace-gutter,0px))]",
       )}
     >
@@ -877,7 +877,14 @@ const ReasoningGroupBlock = ({
 
   const headerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (isOpen && headerRef.current) return watchPinned(headerRef.current);
+    const header = headerRef.current;
+    const block = header?.parentElement;
+    if (!isOpen || !header || !block) return;
+    return watchPinned(
+      header,
+      () => block.querySelectorAll<HTMLElement>('[data-slot="reasoning-tail"], [data-slot="reasoning-end-rule"]'),
+      (pinned) => markPinned(header, pinned),
+    );
   }, [isOpen]);
 
   const detachFromBottom = useDetachThreadFromBottom();

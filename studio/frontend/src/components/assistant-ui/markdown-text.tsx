@@ -121,7 +121,7 @@ import {
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { markdownBlockFallback } from "./markdown-block-fallback";
 import { createCodePlugin } from "./code-plugin";
-import { exceedsFoldCap, setCodeBlockExpanded } from "./code-block-expand";
+import { exceedsFoldCap, markCodePinned, setCodeBlockExpanded, watchPinned } from "./code-block-expand";
 import { getCodeFilename } from "./code-filename";
 import { mermaid } from "./mermaid-plugin";
 import { CodeHighlightModeContext } from "./code-highlight-context";
@@ -802,6 +802,16 @@ export function CodeBlockActions({
       observer.disconnect();
       wrapper.removeEventListener("pointerenter", check);
     };
+  }, [wrappable]);
+  useEffect(() => {
+    const block = actionsRef.current?.parentElement;
+    const bar = actionsRef.current?.firstElementChild;
+    if (!wrappable || !block || !(bar instanceof HTMLElement)) return;
+    return watchPinned(
+      bar,
+      () => block.querySelectorAll<HTMLElement>('[data-streamdown="code-block-body"]'),
+      (pinned) => markCodePinned(block, pinned),
+    );
   }, [wrappable]);
   const detachFromBottom = useDetachThreadFromBottom();
   const expandLabel = expanded ? "Collapse code" : "Expand code";

@@ -10,7 +10,6 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
 
 const topOf = (element: Element) => element.getBoundingClientRect().top;
 
-/** An open box scrolls with the chat, a folded one inside itself: swap the two so the lines stay put. */
 export function foldInPlace(
   { block, bar, body }: { block: HTMLElement; bar: Element; body: HTMLElement },
   expanded: boolean,
@@ -24,7 +23,6 @@ export function foldInPlace(
   if (!expanded) body.scrollTop = topOf(body) - firstLine;
 }
 
-/** Brings a block's own top to its pinned bar, so closing it leaves the bar under the pointer. */
 export function unpinBar(block: HTMLElement, bar: Element): void {
   const moved = topOf(block) - topOf(bar);
   if (moved < -1) scrollerOf(block)?.scrollBy({ top: moved, behavior: "instant" });
@@ -39,28 +37,98 @@ export function setCodeBlockExpanded(actions: HTMLElement, expanded: boolean): v
   else foldInPlace({ block: actions, bar, body }, expanded, toggle);
 }
 
-/** Marks `bar` data-pinned while it is stuck, for surfaces that should only then sit behind it. */
-export function watchPinned(bar: HTMLElement): () => void {
-  const scroller = scrollerOf(bar);
-  if (!scroller || typeof IntersectionObserver === "undefined") return () => undefined;
-  const px = (value: string) => Number.parseFloat(value) || 0;
-  const line = px(getComputedStyle(scroller).paddingTop) + px(getComputedStyle(bar).top) + 1;
-  const observer = new IntersectionObserver(
-    ([entry]) =>
-      bar.toggleAttribute(
-        "data-pinned",
-        entry.intersectionRatio < 1 && entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0),
-      ),
-    { root: scroller, rootMargin: `${-line}px 0px 0px 0px`, threshold: [0, 1] },
-  );
-  observer.observe(bar);
-  return () => {
-    observer.disconnect();
-    bar.removeAttribute("data-pinned");
+export type Pinned = "held" | "passing" | null;
+
+// A wallpaper must show through the bar, so the text under it is masked, not covered.
+function cutUnder(bar: HTMLElement, under: () => Iterable<HTMLElement>): (on: boolean) => void {
+  let scroller: HTMLElement | null = null;
+  let last = 0;
+  let lead = 0;
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const cut = () => {
+    const seeThrough = document.documentElement.dataset.glass === "macos" || bar.closest("[data-wallpaper-ready]");
+    const end = bar.getBoundingClientRect().bottom;
+    const cuts = [...under()].map((box) => [box, end - topOf(box)] as const);
+    for (const [box, depth] of cuts) {
+      const covered = seeThrough && depth > 0;
+      box.toggleAttribute("data-under-bar", Boolean(covered));
+      if (covered) box.style.setProperty("--bar-cut", `${depth + lead}px`);
+    }
+  };
+  // The mask can lag a frame behind the scroll, so it runs a step ahead.
+  const follow = () => {
+    const top = scroller?.scrollTop ?? 0;
+    lead = Math.max(0, top - last, lead / 2);
+    last = top;
+    cut();
+    clearTimeout(settle);
+    settle = setTimeout(stop, 100);
+  };
+  const stop = () => {
+    lead = 0;
+    cut();
+  };
+  return (on) => {
+    scroller?.removeEventListener("scroll", follow);
+    clearTimeout(settle);
+    const next = on ? scrollerOf(bar) : null;
+    if (next !== scroller) last = next?.scrollTop ?? 0;
+    scroller = next;
+    scroller?.addEventListener("scroll", follow, { passive: true });
+    stop();
   };
 }
 
-/** Whether `box` is taller than its folded height, `--fold-cap`, folded or not. */
+export function watchPinned(
+  bar: HTMLElement,
+  under: () => Iterable<HTMLElement>,
+  report: (pinned: Pinned) => void,
+): () => void {
+  if (typeof IntersectionObserver === "undefined") return () => undefined;
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  let observer: IntersectionObserver | undefined;
+  const cut = cutUnder(bar, under);
+  const watch = () => {
+    observer?.disconnect();
+    const scroller = scrollerOf(bar);
+    if (!scroller) return;
+    const line = px(getComputedStyle(scroller).paddingTop) + px(getComputedStyle(bar).top) + 1;
+    observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[entries.length - 1];
+        const ratio = entry.intersectionRatio;
+        const above = ratio < 1 && entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0);
+        report(above ? (ratio > 0.9 ? "held" : "passing") : null);
+        cut(above && ratio > 0);
+      },
+      // Far down, or a jump from above the screen to below it goes unreported.
+      { root: scroller, rootMargin: `${-line}px 0px 1000000px 0px`, threshold: [0, 0.9, 1] },
+    );
+    observer.observe(bar);
+  };
+  watch();
+  const tail = bar.closest('[data-slot="reasoning-tail"]');
+  const folds = tail ? new MutationObserver(watch) : undefined;
+  if (tail) folds?.observe(tail, { attributeFilter: ["data-capped"] });
+  return () => {
+    observer?.disconnect();
+    folds?.disconnect();
+    cut(false);
+    report(null);
+  };
+}
+
+export function markPinned(element: HTMLElement, pinned: Pinned): void {
+  if (pinned) element.setAttribute("data-pinned", pinned);
+  else element.removeAttribute("data-pinned");
+}
+
+export function markCodePinned(block: HTMLElement, pinned: Pinned): void {
+  markPinned(block, pinned);
+  const trace = block.closest('[data-slot="reasoning-root"]');
+  trace?.toggleAttribute("data-code-held", trace.querySelector('.isolate[data-pinned="held"]') !== null);
+}
+
 export function exceedsFoldCap(box: HTMLElement): boolean {
   const cap = Number.parseFloat(getComputedStyle(box).getPropertyValue("--fold-cap"));
   return box.scrollHeight > (Number.isFinite(cap) ? cap : box.clientHeight) + 1;
