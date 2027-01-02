@@ -9,6 +9,7 @@ import importlib.util
 import json
 import contextlib
 import contextvars
+import math
 import os
 import re
 import sys
@@ -3294,7 +3295,6 @@ def _small_computer_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...
     return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
 
 
-# Turbo Q4_K_M at 1024 px, 12 prompts, LPIPS to the same model with the 16-bit encoder: 4-bit encoder 0.095, 8-bit 0.030.
 _QWEN21_TE_REPO = "unsloth/Qwen3-VL-8B-Instruct-GGUF"
 _QWEN21_SMALL_TE = "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
 _QWEN21_TE_BY_TAG = {
@@ -3302,52 +3302,85 @@ _QWEN21_TE_BY_TAG = {
     "Q8_0": "Qwen3-VL-8B-Instruct-Q8_0.gguf",
     "Q4_K_M": _QWEN21_SMALL_TE,
 }
-# The 8-bit file is 3.3 GiB larger. Below these sizes of RAM the engine would decode in smaller tiles, or place the
-# model elsewhere. Without an NVIDIA card the weights and the decode share the RAM.
+# Below these RAM sizes the 8-bit encoder (+3.3 GiB) shrinks decode tiles or changes placement; without NVIDIA, weights and decode share RAM.
 _QWEN21_LARGE_TE_RAM_MIB = 31 * 1024
 _QWEN21_LARGE_TE_SHARED_RAM_MIB = 60 * 1024
 _QWEN21_HALF_MODEL_EXTRA_MIB = 12 * 1024
 # A card of this size holds a Q5 or smaller model beside the 4-bit encoder, not beside the 8-bit one.
 _QWEN21_SMALL_TE_CARD_GIB = (30, 38)
+_QWEN21_LARGE_QUANTS = frozenset({"F16", "FP16", "BF16", "F32"})
+
+
+def _cuda_mask_hides_all(mask: Optional[str]) -> bool:
+    if mask is None:
+        return False
+    seen: set[int] = set()
+    for raw in mask.split(","):
+        token = raw.strip()
+        if not token:
+            return not seen
+        if token.upper().startswith(("GPU-", "MIG-")):
+            return False
+        if not re.fullmatch(r"[+-]?\d+", token):
+            return not seen
+        gpu_id = int(token)
+        if gpu_id < 0:
+            return not seen
+        if gpu_id in seen:
+            return True
+        seen.add(gpu_id)
+    return not seen
 
 
 def _nvidia_cards_gib() -> list[float]:
     """Memory of each NVIDIA card the engine may use; empty where it is the PC's own RAM or cannot be read."""
     import platform
 
-    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if (mask is not None and mask.strip() in ("", "-1")) or platform.machine().lower() in (
+    if _cuda_mask_hides_all(
+        os.environ.get("CUDA_VISIBLE_DEVICES")
+    ) or platform.machine().lower() in (
         "arm64",
         "aarch64",
     ):
         return []
-    from .sd_cpp_backend import _card_lookup_inventory
-
-    sizes = [
-        device.get("memory_total_gb")
-        for device in (_card_lookup_inventory() or {}).get("devices") or ()
-        if isinstance(device, dict) and device.get("vendor") == "nvidia"
-    ]
-    return [float(size) for size in sizes] if all(sizes) else []
+    try:
+        from .sd_cpp_backend import _card_lookup_inventory
+        devices = (_card_lookup_inventory() or {}).get("devices") or ()
+    except Exception:  # noqa: BLE001
+        return []
+    cards: list[float] = []
+    for device in devices:
+        if not isinstance(device, dict) or device.get("vendor") != "nvidia":
+            continue
+        if device.get("shared_memory_host_backed_gb"):
+            return []
+        try:
+            gib = float(device.get("memory_total_gb"))
+        except (TypeError, ValueError):
+            return []
+        if not (math.isfinite(gib) and gib > 0):
+            return []
+        cards.append(gib)
+    return cards
 
 
 def _qwen21_holds_large_text_encoder(gguf_filename: Optional[str]) -> bool:
-    from .diffusion_memory import _system_memory_mib
+    from .diffusion_small_host import host_ram_mib
     from .sd_cpp_args import apple_silicon_machine
 
-    total, _free = _system_memory_mib()
+    total, _free = host_ram_mib()
     if total is None:
         return False
-    found = re.search(r"(?:^|[-_.])(Q\d|B?F16)", gguf_filename or "", re.IGNORECASE)
+    found = re.search(r"(?:^|[-_.])(Q\d|B?FP?16|F32)", gguf_filename or "", re.IGNORECASE)
     quant = found.group(1).upper() if found else ""
-    extra = _QWEN21_HALF_MODEL_EXTRA_MIB if quant.endswith("F16") else 0
+    extra = _QWEN21_HALF_MODEL_EXTRA_MIB if quant in _QWEN21_LARGE_QUANTS else 0
     if apple_silicon_machine():
         return total > _SMALL_MAC_MIB + extra
     cards = _nvidia_cards_gib()
     if not cards:
         return total >= _QWEN21_LARGE_TE_SHARED_RAM_MIB + extra
     low, high = _QWEN21_SMALL_TE_CARD_GIB
-    if quant not in ("Q6", "Q8", "F16", "BF16") and any(low <= gib < high for gib in cards):
+    if quant not in ("Q6", "Q8", *_QWEN21_LARGE_QUANTS) and any(low <= gib < high for gib in cards):
         return False
     return total >= _QWEN21_LARGE_TE_RAM_MIB + extra
 
@@ -3388,6 +3421,8 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     if _picked_text_encoder_quant() is not None:
         return ()
     if kind == "llm" and str(repo).lower() == _QWEN21_TE_REPO.lower():
+        if filename == _QWEN21_SMALL_TE:
+            return (_QWEN21_TE_BY_TAG["Q8_0"], _QWEN21_TE_BY_TAG["BF16"])
         return tuple(name for name in _QWEN21_TE_BY_TAG.values() if name != filename)
     if kind != "llm" or str(repo).lower() not in _SD_CPP_REQUANTABLE_TE_REPOS:
         return ()

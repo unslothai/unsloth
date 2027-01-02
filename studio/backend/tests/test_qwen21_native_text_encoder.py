@@ -10,7 +10,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from core.inference import diffusion, diffusion_memory, sd_cpp_args
+from core.inference import diffusion, diffusion_memory, diffusion_small_host, sd_cpp_args
 from core.inference import diffusion_families as df
 from core.inference import mac_native_route as route
 from core.inference import sd_cpp_backend as bk
@@ -49,6 +49,7 @@ def pc(monkeypatch):
             "_system_memory_mib",
             lambda: (ram_gib and int(ram_gib * 1024), None),
         )
+        monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
         monkeypatch.setattr(
             diffusion.DiffusionBackend,
             "_hub_file_is_loadable",
@@ -56,6 +57,7 @@ def pc(monkeypatch):
         )
 
     monkeypatch.delenv(df.SD_CPP_TEXT_ENCODER_QUANT_ENV, raising = False)
+    monkeypatch.delenv(diffusion_small_host.HOST_RAM_LIMIT_ENV, raising = False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     monkeypatch.setattr(diffusion_memory, "small_windows_radeon_pc", lambda: False)
     return _pc
@@ -76,9 +78,12 @@ def _encoder(quant = "Q4_K_M", local_only = False):
         (31.2, (8.0,), "Q8_0", LARGE),
         (23.4, (RTX_3090,), "Q4_K_M", SMALL),
         (None, (RTX_3090,), "Q4_K_M", SMALL),
-        # The 16-bit model needs 12 GiB more.
+        # 16-bit and 32-bit denoisers need 12 GiB more.
         (31.2, (RTX_3090,), "F16", SMALL),
+        (31.2, (RTX_3090,), "FP16", SMALL),
+        (31.2, (RTX_3090,), "F32", SMALL),
         (47.0, (RTX_3090,), "F16", LARGE),
+        (47.0, (RTX_3090,), "FP16", LARGE),
     ],
 )
 def test_an_nvidia_pc_gets_8_bits_from_32_gb_of_ram(pc, ram_gib, cards, quant, name):
@@ -130,8 +135,50 @@ def test_a_card_that_is_hidden_shares_the_ram_or_has_no_size_is_no_card(pc, monk
     assert _encoder() == SMALL
     pc(47.0, (None,))
     assert _encoder() == SMALL
+    pc(47.0)
+    monkeypatch.setattr(
+        bk,
+        "_card_lookup_inventory",
+        lambda: {
+            "devices": [
+                {
+                    "vendor": "nvidia",
+                    "memory_total_gb": 128.0,
+                    "shared_memory_host_backed_gb": 128.0,
+                }
+            ]
+        },
+    )
+    assert _encoder() == SMALL
     pc(47.0, (RTX_3090,))
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
+    for mask in ("", "-1", "-1,0", "NoDevFiles", "0,0"):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert _encoder() == SMALL, mask
+    for mask in ("0", "0,-1", "GPU-abc123"):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert _encoder() == LARGE, mask
+
+
+@pytest.mark.parametrize(
+    "host_gib, cards, cgroup_gib, quant, name",
+    [
+        (128.0, (RTX_3090,), 24, "Q4_K_M", SMALL),
+        (128.0, (RTX_3090,), 32, "Q4_K_M", LARGE),
+        (128.0, (), 32, "Q4_K_M", SMALL),
+        (128.0, (), 64, "Q4_K_M", LARGE),
+    ],
+)
+def test_a_container_memory_limit_caps_the_encoder_size(
+    pc, monkeypatch, host_gib, cards, cgroup_gib, quant, name
+):
+    pc(host_gib, cards)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: cgroup_gib * 1024)
+    assert _encoder(quant) == name
+
+
+def test_host_ram_limit_env_caps_the_encoder_size(pc, monkeypatch):
+    pc(128.0, (RTX_3090,))
+    monkeypatch.setenv(diffusion_small_host.HOST_RAM_LIMIT_ENV, str(24 * 1024))
     assert _encoder() == SMALL
 
 
@@ -153,6 +200,11 @@ def test_the_switch_of_the_other_encoders_works_here_too(pc, monkeypatch, value,
 def test_offline_a_load_takes_the_file_that_is_there(pc, ram_gib, held):
     pc(ram_gib, (RTX_3090,), (held,))
     assert _encoder(local_only = True) == held
+
+
+def test_offline_a_small_pc_prefers_8_bit_over_16_bit_when_both_are_cached(pc):
+    pc(15, (RTX_3090,), (LARGE, FULL))
+    assert _encoder(local_only = True) == LARGE
 
 
 @pytest.mark.parametrize(
@@ -211,7 +263,51 @@ def test_deleting_a_model_keeps_every_file_a_load_may_want(pc):
     assert {SMALL, LARGE, FULL, "mmproj-F16.gguf"} <= names
 
 
-@pytest.mark.parametrize("ram_gib, mib", [(31.5, 6015), (64, 9411)])
-def test_the_room_check_counts_the_file_that_is_loaded(pc, ram_gib, mib):
+@pytest.mark.parametrize(
+    "ram_gib, quant, mib",
+    [
+        (31.5, None, 6015),
+        (64, None, 9411),
+        (64, "Q4_K_M", 9411),
+        (64, "F16", 6015),
+        (76, "F16", 9411),
+    ],
+)
+def test_the_room_check_counts_the_file_that_is_loaded(pc, ram_gib, quant, mib):
     pc(ram_gib)
-    assert route._windows_encoder_mib(FAM, FAM.base_repo) == mib
+    gguf = _gguf(quant) if quant else None
+    assert route._windows_encoder_mib(FAM, FAM.base_repo, gguf_filename = gguf) == mib
+
+
+def test_a_4_bit_file_on_disk_downloads_nothing_and_loads_it(pc, monkeypatch):
+    pc(64.0, (RTX_3090,), (SMALL, "mmproj-F16.gguf"))
+    engine = types.SimpleNamespace(binary = "/x/sd-cli", version = lambda: "stub")
+    backend = bk.SdCppDiffusionBackend(engine = engine)
+    fetched = []
+
+    def sizes(by_repo, _token):
+        return {(repo, n): SIZES.get(n, 0) for repo, names in by_repo.items() for n in names}
+
+    def fetch(assets, *_a, **_k):
+        fetched.extend(assets)
+        raise SdCppCancelled("the files are known")
+
+    monkeypatch.setattr(bk, "_assert_pick_is_not_speech", lambda *_a, **_k: None)
+    monkeypatch.setattr(bk, "_fetch_repo_map", lambda specs, _token: {r: r for r, _f, _k in specs})
+    monkeypatch.setattr(backend, "_preflight_companion_repos", lambda *_a, **_k: None)
+    monkeypatch.setattr(backend, "_plan_file_sizes", sizes)
+    monkeypatch.setattr(backend, "_resolve_backend", lambda: ("oneshot", None, engine))
+    monkeypatch.setattr(backend, "_set_expected_bytes", lambda *_a, **_k: None)
+    monkeypatch.setattr(backend, "_fetch_assets", fetch)
+
+    plan = backend.download_plan(TURBO, gguf_filename = _gguf("Q4_K_M"))
+    assert all(e["repo_id"] != REPO for e in plan["entries"])
+    backend._run_load(
+        repo_id = TURBO,
+        gguf_filename = _gguf("Q4_K_M"),
+        base = FAM.base_repo,
+        fam = FAM,
+        hf_token = None,
+        _load_token = backend._load_token,
+    )
+    assert [n for _repo, n, kind in fetched if kind == "llm"] == [SMALL]
