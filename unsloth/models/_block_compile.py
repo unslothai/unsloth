@@ -1442,7 +1442,6 @@ def bucket_training_inputs(
             return inputs
         batch, length = ids.shape
         target = graph_bucket_length(length)
-        # The fast forward cuts rows past max_seq_length; packed rows are exempt.
         limit = None if packed else getattr(model, "max_seq_length", None)
         if target <= length or (isinstance(limit, int) and 0 < limit < target):
             BUCKET_STATS["kept"] += 1

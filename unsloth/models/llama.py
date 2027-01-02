@@ -1769,7 +1769,6 @@ def LlamaModel_fast_forward(
             seq_length = seq_length_with_past = self.max_seq_length
             window = getattr(causal_mask, "_window_size", None)
             if window is not None:
-                # Mistral sized its window mask for the uncut rows.
                 causal_mask = BlockDiagonalCausalMask.from_seqlens(
                     [seq_length] * batch_size
                 ).make_local_attention(window_size = window)
@@ -2483,7 +2482,6 @@ def _run_backbone(self, **kwargs):
 
 
 def _cut_labels_to_rows(labels, shift_labels, q_len, kwargs):
-    """Follow the backbone's cut to max_seq_length, in the loss's token count too."""
     given = labels if shift_labels is None else shift_labels
     if given is None or given.shape[-1] <= q_len:
         return labels, shift_labels

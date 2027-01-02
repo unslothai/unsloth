@@ -36,7 +36,6 @@ def model(request, monkeypatch):
     key = name.lower()
     hf = importlib.import_module(f"transformers.models.{key}.modeling_{key}")
     module = importlib.import_module(f"unsloth.models.{key}")
-    # A FastModel load elsewhere in this process leaves its compiled classes in `hf`.
     llama_module._restore_uncompiled_transformers_classes(getattr(module, f"Fast{name}Model"))
     # Registers the undo of pre_patch.
     for part in ("Attention", "DecoderLayer", "Model", "ForCausalLM"):
