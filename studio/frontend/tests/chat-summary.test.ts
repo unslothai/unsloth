@@ -71,3 +71,7 @@ test("a creation without a receipt diff shows the command's addition in Files", 
 test("the summary's chat changes leave out files that are back where they started", () => {
   assert.match(readSrc("features/chat/components/chat-summary.tsx"), /const edits = stillChanged\(useChatEdits\(\)\);/);
 });
+
+test("a section at rest has no drag bounds, which would move it when the panel grows", () => {
+  assert.match(readSrc("features/chat/components/chat-summary.tsx"), /dragConstraints=\{held && bounds \? bounds : undefined\}/);
+});
