@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -86,7 +86,7 @@ import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdi
 import type { ViewerEditDraft } from "@/components/media-viewer-place";
 import { type EditModel, type EditSource, checkReferences, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
-import { type EditMode, useEditSession } from "./edit-session";
+import { type EditMode, type ViewerAnnotations, appliedAnnotations, showAnnotations, useEditSession } from "./edit-session";
 
 const REFERENCE_SIDE = 2048;
 
@@ -377,6 +377,7 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
+  annotations,
   draftRef,
   onOpenEditor,
   className,
@@ -385,6 +386,7 @@ export default function ImageEditBar({
   itemKey: string;
   title: string;
   editor: ViewerEditor;
+  annotations: ViewerAnnotations;
   draftRef: RefObject<ViewerEditDraft | null>;
   onOpenEditor?: () => void;
   className?: string;
@@ -392,7 +394,7 @@ export default function ImageEditBar({
 }) {
   const t = useT();
   const session = useEditSession();
-  const { mode, marks, erased, pins, color, shape, extend, set, clear, leaveTool } = session;
+  const { mode, marks, erased, pins, color, shape, extend, set, leaveTool } = session;
   const job = useEditJob((state) => state.job);
   const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
@@ -450,14 +452,10 @@ export default function ImageEditBar({
   useEffect(() => {
     latest.current = editor;
   });
+  useLayoutEffect(() => showAnnotations(annotations, itemKey), [annotations, itemKey]);
   useEffect(() => {
-    clear();
-    const leave = setEditHost({ key: itemKey, onEdited: (...edited) => latest.current.onEdited(...edited) });
-    return () => {
-      leave();
-      clear();
-    };
-  }, [itemKey, clear]);
+    return setEditHost({ key: itemKey, onEdited: (...edited) => latest.current.onEdited(...edited) });
+  }, [itemKey]);
 
   const toolbar = useRef<HTMLDivElement>(null);
   const [moved, setMoved] = useState({ x: 0, y: 0 });
@@ -541,6 +539,7 @@ export default function ImageEditBar({
           }),
       });
       if (!done) return;
+      appliedAnnotations(annotations, itemKey, session.revision);
       setText("");
       setReferences([]);
     });
@@ -651,7 +650,9 @@ export default function ImageEditBar({
   const saveMarkup = () =>
     void attempt(async () => {
       const { picture, from } = await read();
-      await keep(withMarks(picture, marks, written), "markup", from);
+      if (await keep(withMarks(picture, marks, written), "markup", from)) {
+        appliedAnnotations(annotations, itemKey, session.revision);
+      }
     });
 
   const addReferences = async (picked: Iterable<File>) => {

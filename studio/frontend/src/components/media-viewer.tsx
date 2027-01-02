@@ -38,7 +38,7 @@ import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import type { GalleryImage } from "@/features/images/api";
 import { type ZoomDirection, registerZoomScope } from "@/features/interface-zoom";
-import { useEditSession } from "@/features/images/edit-bar/edit-session";
+import { type ViewerAnnotations, useEditSession } from "@/features/images/edit-bar/edit-session";
 import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
@@ -299,10 +299,12 @@ export function MediaViewer({
   const [renaming, setRenaming] = useState(false);
   const renameNext = useRef(false);
   const pressedRenaming = useRef(false);
+  const [annotations, setAnnotations] = useState<ViewerAnnotations>(() => new Map());
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) setZoom("fit");
+    else setAnnotations(new Map());
   }
   const [shownKey, setShownKey] = useState(itemKey);
   if (itemKey !== shownKey) {
@@ -364,7 +366,7 @@ export function MediaViewer({
       zoom: (direction) => latestZoom.current(direction),
     });
   }, [canZoom]);
-  const editing = lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
+  const editing = open && lightbox && media && noun === "image" && itemKey !== undefined ? editor : undefined;
   const editKey = editing?.unsent ? itemKey : (editing?.galleryId ?? itemKey);
   const tool = useEditSession((state) => (editing ? state.mode : null));
   const shrink = useEditSession((state) => (editing ? state.shrink : 1));
@@ -661,6 +663,7 @@ export function MediaViewer({
                   itemKey={editKey}
                   title={title}
                   editor={editing}
+                  annotations={annotations}
                   draftRef={editDraft}
                   onOpenEditor={actions.onEdit && openEditor}
                   style={barStyle}
