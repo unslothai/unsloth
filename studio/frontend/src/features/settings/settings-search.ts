@@ -727,7 +727,11 @@ export function settingsSearchRows(
       continue;
     }
     const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-    rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));
+    let keywords = keywordsKey ? t(keywordsKey) : "";
+    if (key === "settings.chat.replyChime") {
+      keywords += ` ${t("settings.chat.replyChimeDescription")}`;
+    }
+    rows.push(toRow(t(key), keywords));
   }
   for (const row of untranslated) {
     if (!(row.before && keys.includes(row.before))) {

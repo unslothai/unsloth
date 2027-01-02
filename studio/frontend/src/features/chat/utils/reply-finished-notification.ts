@@ -18,6 +18,12 @@ let pending: ReturnType<typeof setTimeout> | null = null;
 // Moves on with each run that starts or ends, so an alert still on its way can tell it is late.
 let round = 0;
 
+// Re-enabling sound previews it. Never replay a reply from before the switch changed.
+let chimeVersion = 0;
+useChatPreferencesStore.subscribe((next, previous) => {
+  if (next.chimeWhenReplyFinishes !== previous.chimeWhenReplyFinishes) chimeVersion++;
+});
+
 function browserNotificationApi(): typeof Notification | null {
   if (typeof window === "undefined" || !("Notification" in window)) {
     return null;
@@ -57,9 +63,8 @@ export function notifyReplyFinished(): void {
     return;
   }
   const finished = round;
-  const chimeWanted = () =>
-    finished === round &&
-    useChatPreferencesStore.getState().chimeWhenReplyFinishes;
+  const chime = chimeWhenReplyFinishes ? chimeVersion : null;
+  const chimeWanted = () => finished === round && chime === chimeVersion;
   const notificationWanted = () =>
     finished === round &&
     useChatPreferencesStore.getState().notifyWhenReplyFinishes &&
