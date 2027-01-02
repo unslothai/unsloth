@@ -20,6 +20,7 @@ from typing import Callable, Optional, Union
 import torch
 
 from ._cache_kwarg import get_cache_kwarg
+from ._reference_marker import BASE_REFERENCE_MARKER
 import torch.nn as nn
 
 
@@ -7123,7 +7124,11 @@ def checkpoint_state_by_name(
         sources, directories = [], []
         for adapter in adapters:
             directory = checkpoint if adapter == "default" else os.path.join(checkpoint, adapter)
-            if adapter not in active_names and not _has_checkpoint_weights(directory):
+            # With the marker, "ref/" is left from an older run in the same output_dir.
+            old = adapter == "ref" and os.path.isfile(
+                os.path.join(checkpoint, BASE_REFERENCE_MARKER)
+            )
+            if adapter not in active_names and (old or not _has_checkpoint_weights(directory)):
                 absent.append(adapter)
                 continue
             saved = _read_checkpoint_weights(directory)[0]

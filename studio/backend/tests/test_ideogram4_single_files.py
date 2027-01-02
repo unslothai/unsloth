@@ -5,6 +5,7 @@
 
 import json
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -76,7 +77,7 @@ def test_the_defaults_are_those_of_4_whatever_the_file_is_called(tmp_path):
         assert (found["steps"], found["guidance"]) == (20, 7.0)
 
 
-def test_a_second_file_is_not_offered_and_says_which_one_to_pick(tmp_path):
+def test_a_second_file_is_not_offered_and_says_which_one_to_pick(monkeypatch, tmp_path):
     from hub.services.models import catalog_classification as cc
     from hub.utils.comfy_models import _offer_loose_checkpoint
 
@@ -84,6 +85,13 @@ def test_a_second_file_is_not_offered_and_says_which_one_to_pick(tmp_path):
     assert not _offer_loose_checkpoint(path)
     gguf = shared._header_file(tmp_path / "ideogram4_uncond-Q4_0.gguf", "4")
     assert cc._ideogram_gguf_task(gguf) == cc._UNSUPPORTED_DIFFUSION_TASK
+    info = shared.dc.classify_tensors(shared._header_shapes("4"))
+    monkeypatch.setattr(evidence, "_HEADER_VERDICTS", {})
+    monkeypatch.setattr(evidence, "_read_hub_header", lambda *a, **k: info)
+    assert not evidence.hub_checkpoint_loads_as_sdxl("someone/Ideogram-4", path.name, None)
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    assert not LlamaCppBackend._ambiguous_image_arch_is_pickable(str(gguf), "someone/Ideogram-4")
     for name in (path.name, gguf.name):
         fam = d.DiffusionBackend().validate_load_request(str(tmp_path), gguf_filename = name)
         said = d._single_file_refusal(fam, str(tmp_path), name, None)
@@ -98,9 +106,17 @@ def test_a_second_file_is_not_offered_and_says_which_one_to_pick(tmp_path):
         ("someone/alone", "ideogram4-Q4_K.gguf", None, 24.1),
     ],
 )
+@pytest.mark.parametrize("version", ["4", "4.6", None])
 def test_the_download_counts_both_models_and_names_the_second(
-    monkeypatch, tmp_path, repo, picked, second, total
+    monkeypatch, tmp_path, repo, picked, second, total, version
 ):
+    read = lambda _repo, name, *a, **k: (  # noqa: E731
+        f"ideogram-{version}" if ide.is_unconditional_file(name) and version else "ideogram-4"
+    )
+    if version is None:
+        read = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))  # noqa: E731
+    monkeypatch.setattr(evidence, "read_hub_checkpoint_family", read)
+    monkeypatch.setattr(evidence, "read_hub_gguf_family", read)
     monkeypatch.setattr(evidence, "_HEADER_VERDICTS", {})
     monkeypatch.setattr(d, "hub_cache_dir", lambda: str(tmp_path))
     weights = "diffusion_pytorch_model.safetensors"
@@ -147,7 +163,23 @@ def test_the_download_counts_both_models_and_names_the_second(
     assert plan["checkpoint_bytes"] == repos[repo][picked]
     assert plan["required_bytes"] == plan["total_bytes"]
     assert plan["total_bytes"] / GB == pytest.approx(total, abs = 0.1)
-    assert (Path(name).name if name else "the one of") in plan["memory_notice"]
+    if version == "4.6" and name:
+        assert f"{Path(name).name} is not a file of Ideogram 4" in plan["incompatible_reason"]
+        # The load asks the same question after the file list and before the first download.
+        backend, fetched = d.DiffusionBackend(), []
+        monkeypatch.setattr(backend, "_prefetch_files", lambda *a, **k: fetched.append(a))
+        monkeypatch.setattr(d, "assert_pick_is_not_speech", lambda *a, **k: None)
+        monkeypatch.setattr(d.hub_reachability, "offline_mode", lambda: False)
+        backend.begin_load(repo, gguf_filename = picked, family_override = "ideogram-4")
+        for _ in range(400):
+            progress = backend.load_progress()
+            if progress["phase"] == "error":
+                break
+            time.sleep(0.05)
+        assert "is not a file of Ideogram 4" in progress["error"] and not fetched
+    else:
+        assert plan["incompatible_reason"] is None
+        assert (Path(name).name if name else "the one of") in plan["memory_notice"]
 
 
 torch = pytest.importorskip("torch")
@@ -304,6 +336,49 @@ def test_a_second_file_of_4_6_or_of_another_kind_is_refused(tiny, tmp_path):
     shutil.copy(tiny / "files" / "int8" / "ideogram4_unconditional_int8.safetensors", second)
     with pytest.raises(Exception, match = "stored in different ways"):
         d.DiffusionBackend().load_pipeline(str(tmp_path), **load)
+
+
+@pytest.mark.parametrize("word", ["", "_unconditional"])
+@pytest.mark.parametrize("kind", ["bf16", "int8", "fp8_scaled", "Q8_0"])
+@pytest.mark.parametrize(
+    "damage, message",
+    [
+        ("rows", "does not split into q, k and v|for 191 rows"),
+        ("width", "shape|in_features 32"),
+        ("missing", "layers of the model are not in it|missing"),
+    ],
+)
+def test_either_file_with_wrong_layers_is_refused_in_words(
+    tiny, tmp_path, word, kind, damage, message
+):
+    import shutil
+
+    from safetensors.torch import load_file, save_file
+
+    source = tiny / "files" / ("bf16" if kind == "Q8_0" else kind)
+    suffix = ".gguf" if kind == "Q8_0" else ".safetensors"
+    for part in ("", "_unconditional"):
+        (path,) = source.glob(f"ideogram4{part}_[bif]*.safetensors")
+        out = tmp_path / f"ideogram4{part}_x{suffix}"
+        if part != word and kind != "Q8_0":
+            shutil.copy(path, out)
+            continue
+        state, key = load_file(str(path)), "layers.0.attention.qkv.weight"
+        if part == word and damage == "missing":
+            state = {k: v for k, v in state.items() if not k.startswith("layers.0.attention.qkv.")}
+        elif part == word:
+            value = state[key]
+            state[key] = (value[:-1] if damage == "rows" else value[:, :-32]).contiguous().clone()
+        if kind == "Q8_0":
+            shared._write_gguf(out, state, kind)
+        else:
+            save_file(state, str(out))
+    backend = d.DiffusionBackend()
+    with pytest.raises(ValueError, match = message):
+        backend.load_pipeline(
+            str(tmp_path), gguf_filename = f"ideogram4_x{suffix}", base_repo = str(tiny / "base")
+        )
+    assert not backend.status()["loaded"]
 
 
 def test_the_memory_plan_counts_both_models(tmp_path, monkeypatch):

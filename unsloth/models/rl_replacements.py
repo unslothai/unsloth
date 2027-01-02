@@ -5942,12 +5942,44 @@ def grpo_trainer__tool_regen_one_per_sample(function_name, function):
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__tool_regen_one_per_sample)
 
 
+# Model walks shared within one _unsloth_vllm_sync_peft_merged call, None outside it: each visits every module.
+_unsloth_vllm_sync_walks = None
+
+
+def _unsloth_vllm_once_per_sync(walk):
+    @functools.wraps(walk)
+    def shared(model):
+        walks = _unsloth_vllm_sync_walks
+        if walks is None:
+            return walk(model)
+        key = (walk, id(model))
+        if key not in walks:
+            walks[key] = walk(model)
+        return walks[key]
+
+    return shared
+
+
+def _unsloth_vllm_shares_walks(sync):
+    @functools.wraps(sync)
+    def shared(trainer):
+        global _unsloth_vllm_sync_walks
+        _unsloth_vllm_sync_walks = {}
+        try:
+            return sync(trainer)
+        finally:
+            _unsloth_vllm_sync_walks = None
+
+    return shared
+
+
 def _unsloth_vllm_gguf_packed(module):
     return getattr(module, "_unsloth_gguf_packed_linear", False) and isinstance(
         getattr(module, "_parameters", {}).get("weight_packed"), torch.Tensor
     )
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_gguf_modules(model):
     """Keyed by id(weight_packed), since a packed GGUF base's `weight` is a new tensor on every read."""
     return {
@@ -5971,6 +6003,7 @@ _UNSLOTH_VLLM_GGUF_EVICTED = (
 )
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_gguf_experts(model):
     return {
         id(param): param
@@ -6049,6 +6082,7 @@ def _unsloth_vllm_quantized(model):
     return False
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_lora_layers(model):
     return [
         module
@@ -6203,6 +6237,7 @@ def _unsloth_vllm_modules_to_save(model):
     return wrappers
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_plain_lora(model):
     """True when every PEFT piece is plain LoRA that _unsloth_vllm_sync_peft_merged fully syncs."""
     configs = getattr(model, "peft_config", None) or {}
@@ -6395,6 +6430,7 @@ def _unsloth_vllm_merged_weight(module, weight):
     return (weight.float() + merged).to(weight.dtype)
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_tuner_groups(model):
     """{id(base param): (real base module, [tuner layers wrapping it])} for PEFT's own merge."""
     from peft.tuners.tuners_utils import BaseTunerLayer
@@ -6458,6 +6494,7 @@ def _unsloth_vllm_peft_merge_of_copies(base, layers):
                 layer._caches.update(caches)
 
 
+@_unsloth_vllm_once_per_sync
 def _unsloth_vllm_adapter_param_ids(model):
     """Adapter tensors: every parameter under a tuner layer except its base layer's own."""
     ids = set()
@@ -6831,6 +6868,11 @@ def _unsloth_vllm_iter_peft_merged(
 
 
 def _unsloth_vllm_persistent_buffers(model):
+    return iter(_unsloth_vllm_persistent_buffer_list(model))
+
+
+@_unsloth_vllm_once_per_sync
+def _unsloth_vllm_persistent_buffer_list(model):
     """Persistent buffers (Gemma 4 layer_scalar, e_score_correction_bias): vLLM loads them as weights."""
     adapter = set()
     # Adapter state (VeRA's shared projections) is not a base weight; a tuner layer's base keeps its own.
@@ -6839,12 +6881,14 @@ def _unsloth_vllm_persistent_buffers(model):
             base_ids = {id(buffer) for buffer in module.get_base_layer().buffers()}
             adapter.update(id(b) for b in module.buffers() if id(b) not in base_ids)
     # Not deduplicated across modules: a buffer two modules share is a weight under each name.
+    found = []
     for module_name, module in model.named_modules():
         skip = getattr(module, "_non_persistent_buffers_set", ())
         for name, buffer in module._buffers.items():
             if buffer is None or name in skip or id(buffer) in adapter:
                 continue
-            yield (f"{module_name}.{name}" if module_name else name), buffer
+            found.append((f"{module_name}.{name}" if module_name else name, buffer))
+    return found
 
 
 @torch.no_grad()
@@ -6930,14 +6974,15 @@ def _unsloth_vllm_iter_runtime(
         yield name, _unsloth_vllm_full_tensor(buffer), None
 
 
+@_unsloth_vllm_shares_walks
 @torch.no_grad()
 def _unsloth_vllm_sync_peft_merged(trainer):
     """TRL's PEFT sync (merged weights under the base-layer names), without mutating the model."""
     model = trainer.model
-    # TRL 0.18 has no vllm_mode: its in-process engine is the colocated one.
-    mode = getattr(trainer, "vllm_mode", None) or (
-        "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
-    )
+    # VLLMGeneration calls it `mode`. TRL 0.18 has neither: its in-process engine is the colocated one.
+    mode = getattr(trainer, "vllm_mode", None) or getattr(trainer, "mode", None)
+    if mode not in ("server", "colocate"):
+        mode = "server" if getattr(trainer, "vllm_client", None) is not None else "colocate"
     is_main = getattr(trainer.accelerator, "is_main_process", True)
     # TRL creates vllm_client on the main process only; under native FSDP2 the others still join each gather.
     if mode == "server" and not is_main:
@@ -7029,6 +7074,17 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
     )
     generation._unsloth_vllm_out_of_place = (key, ok)
     return ok
+
+
+def _unsloth_vllm_generation_sync_merged(generation):
+    """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when Unsloth sent the merged weights instead."""
+    if not _unsloth_vllm_generation_merges_out_of_place(generation):
+        return False
+    _unsloth_vllm_sync_peft_merged(generation)
+    generation._unsloth_vllm_out_of_place_syncs = (
+        getattr(generation, "_unsloth_vllm_out_of_place_syncs", 0) + 1
+    )
+    return True
 
 
 def _unsloth_vllm_trl_dequantizes(original):
@@ -11535,6 +11591,18 @@ def vllm_generation_init_patch():
         )
         if n_loops:
             vllm_generation._unsloth_vllm_sync_colocate = _unsloth_vllm_sync_colocate
+        if not hasattr(vllm_generation.VLLMGeneration, "_iter_named_params"):
+            patched_src, n_merges = re.subn(
+                r"^([ \t]*)if is_peft_model\(model\):\n",
+                r"\1if _unsloth_vllm_generation_sync_merged(self):\n\1    pass\n\1elif is_peft_model(model):\n",
+                patched_src,
+                count = 1,
+                flags = re.MULTILINE,
+            )
+            if n_merges:
+                vllm_generation._unsloth_vllm_generation_sync_merged = (
+                    _unsloth_vllm_generation_sync_merged
+                )
         return patched_src
 
     # generate is deliberately not source-patched: its anchors drifted, which silently dropped the LoRA.

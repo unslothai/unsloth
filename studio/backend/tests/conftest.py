@@ -379,6 +379,14 @@ def _dspark_auto_build_gate_open(request):
 
 
 @pytest.fixture(autouse = True)
+def _no_windows_driver_answer_left_by_another_test():
+    module = sys.modules.get("core.inference.llama_cpp")
+    answers = getattr(getattr(module, "LlamaCppBackend", None), "_SYSMEM_FALLBACK_RISK", None)
+    if answers:
+        answers.clear()
+
+
+@pytest.fixture(autouse = True)
 def _no_compile_answer_left_by_another_test():
     """Cached per process: a test posing as Windows would answer for all later ones."""
     module = sys.modules.get("core.inference.diffusion_speed")

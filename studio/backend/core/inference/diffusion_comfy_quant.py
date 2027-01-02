@@ -69,6 +69,14 @@ _LEGACY_RENAME = {".scale_weight": ".weight_scale", ".scale_input": ".input_scal
 # Container prefixes a declaration may omit while its weight carries one.
 _DECLARATION_PREFIXES = ("model.diffusion_model.", "diffusion_model.")
 
+
+def without_container_prefix(key: str) -> str:
+    for prefix in _DECLARATION_PREFIXES:
+        if key.startswith(prefix):
+            return key[len(prefix) :]
+    return key
+
+
 # Row tag: key index * 2**24 + row, exact in float64 for any real checkpoint.
 _TAG = float(1 << 24)
 # Fast-pass tag width: enough columns to see a splice, none of the real width.
@@ -678,7 +686,7 @@ def comfy_resident_mib(
 
     def _names(key: str, shape: Any) -> list:
         # Loader names lack the prefix: with it, "diffusion_model" would match the excluded "_mod".
-        names = [key.removeprefix("model.diffusion_model.")]
+        names = [without_container_prefix(key)]
         if key_map is not None:
             try:
                 names = [k for k, _rows in key_map(key, tuple(shape or ()))] or names

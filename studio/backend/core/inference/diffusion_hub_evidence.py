@@ -205,7 +205,8 @@ def hub_checkpoint_loads_as_sdxl(
         _remember(repo_id, filename, whole)
     fam = detect_family_for_pick(repo_id, filename, None)
     if whole in IDEOGRAM_VERSIONS:
-        return fam is not None and fam.name == whole and not fam.pipeline_only
+        from .diffusion_ideogram4 import is_unconditional_file
+        return fam is not None and fam.name == whole and not is_unconditional_file(filename)
     return (
         fam is not None
         and fam.single_file_is_pipeline == bool(whole)

@@ -9895,8 +9895,12 @@ def _windows_cuda_fit_extra_mib(
     reserved_delta_mib: float,
     extra_args: Optional[Iterable[str]],
     pending_mib: float = 0,
+    below_step: Optional[list[int]] = None,
 ) -> float:
-    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2)."""
+    """Additional --fit-target MiB for a single CUDA card under WDDM (Windows, WSL2).
+
+    ``below_step`` gets the memory of other programs where it is too little for that.
+    """
     min_gap_mib = 0
     if total_mib < _WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB or _is_wsl():
         if not _cuda_fit_counts_others():
@@ -9927,13 +9931,15 @@ def _windows_cuda_fit_extra_mib(
         or not 0 < free[0] <= total_mib
     ):
         return 0.0
-    # Leave llama.cpp's 1024 MiB free device-wide; the Windows floor or a lower VRAM slider may cover part.
-    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
-        return 0.0
-    gap = free[0] - device_free_mib - reserved_delta_mib
     # The full gap could ask for more than CUDA has free, so leave at least the floor for placement.
     margin = _LLAMA_FIT_TARGET_DEFAULT_MIB + reserved_delta_mib + pending_mib
-    return max(0.0, min(gap, free[0] - margin - _VRAM_FLOOR_RESERVE_MIB))
+    most = free[0] - margin - _VRAM_FLOOR_RESERVE_MIB
+    # Leave llama.cpp's 1024 MiB free device-wide; the Windows floor or a lower VRAM slider may cover part.
+    if min_gap_mib and free[0] - device_free_mib <= min_gap_mib:
+        if below_step is not None:
+            below_step.append(max(0, int(min(free[0] - device_free_mib, most))))
+        return 0.0
+    return max(0.0, min(free[0] - device_free_mib - reserved_delta_mib, most))
 
 
 _WINDOWS_PROMPT_FLOOR_ENV = "UNSLOTH_WINDOWS_PROMPT_FLOOR"
@@ -13090,6 +13096,7 @@ _LOOP_SLOT_ARCHS = frozenset({"inkling2_loop"})
 # block_count counts visits; the file stores only the physical layers.
 _LOOP_VISIT_ARCHS = frozenset({"inkling2"})
 _INKLING2_ARCHS = frozenset({"inkling2", "inkling2_loop"})
+_INKLING2_MINI_ARCHS = frozenset({"inkling2_loop"})
 
 
 # Inkling-2-Mini UD-Q4_K_XL with both DSpark sidecars on one RX 7900 XTX (Linux ROCm): the mainline head
@@ -14990,6 +14997,18 @@ def _fit_target_lowered_argv(cmd: Sequence[str], by_mib: float) -> list[str]:
     at = next(k for k, a in enumerate(out) if a in ("--fit-target", "-fitt"))
     out[at + 1] = str(max(0, int(target - by_mib)))
     return out
+
+
+def _hidden_memory_argv(cmd: Sequence[str], env: Mapping[str, str], hidden_mib: int) -> list[str]:
+    """The reserve of an expert cache holds at least llama.cpp's own 1024 MiB and what CUDA counts too much."""
+    target = _single_device_fit_margin(cmd, None)
+    now = _LLAMA_FIT_TARGET_DEFAULT_MIB if target is None else target
+    more = int(_LLAMA_FIT_TARGET_DEFAULT_MIB + hidden_mib - now)
+    if more <= 0 or not _moe_cache_on(cmd, env) or not fit_is_effectively_on(cmd, env):
+        return list(cmd)
+    if target is None:
+        return [*cmd, "--fit-target", str(int(now + more))]
+    return _fit_target_lowered_argv(cmd, -more)
 
 
 def _single_device_fit_margin(
@@ -25849,6 +25868,21 @@ _QWEN4_VK_PROMPT_PINS = tuple(
     )
 )
 
+_METAL_ATTENTION_RUNS_ENV = "GGML_METAL_FA_SPARSE_TENSOR_RUNS"
+_METAL_ATTENTION_RUNS_SWITCH = "UNSLOTH_METAL_ATTENTION_RUNS"
+
+
+def _metal_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """One bit per cell for the attention kernel that reads runs of cells; older Metal libraries cannot read bits."""
+    kernels = (
+        ("GGML_METAL_FA_SPARSE_TENSOR", "UNSLOTH_METAL_SPARSE_ATTENTION"),
+        (_METAL_ATTENTION_RUNS_ENV, _METAL_ATTENTION_RUNS_SWITCH),
+    )
+    return all(
+        env.get(kernel, "1") == "1" and _moe_switch(switch) != "off" for kernel, switch in kernels
+    ) and _lib_reads_env(_llama_lib_dir(cmd[0]), _GGML_METAL_LIB_GLOBS, _METAL_ATTENTION_RUNS_ENV)
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks.
     _PinOptIn(
@@ -28723,11 +28757,150 @@ _PIN_OPT_INS = (
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
     ),
+    # M5 Max on top of those. Prompts: attention 1.05x-1.08x, 254 MiB less at 262,144 tokens of context.
+    # Writing with the MTP drafter: 1.10x-1.12x, the same words.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            globs,
+            _QWEN4_ARCHS,
+            backends = frozenset({"metal"}),
+            requires = requires,
+            when = when,
+            host = lambda: _apple_m5_runs_metal_tensors(),
+            sets = sets,
+        )
+        for name, switch, globs, requires, when, sets in (
+            (
+                _METAL_ATTENTION_RUNS_ENV,
+                _METAL_ATTENTION_RUNS_SWITCH,
+                _GGML_METAL_LIB_GLOBS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                None,
+                (),
+            ),
+            (
+                _QSA_BIT_MASK_ENV,
+                _QSA_BIT_MASK_SWITCH,
+                _LLAMA_LIB_GLOBS,
+                (),
+                _metal_bit_mask_ok,
+                (("LLAMA_QSA_PROMPT_RANGE", "1"),),
+            ),
+            (
+                "GGML_METAL_MMA_ROWS_MORE",
+                "UNSLOTH_METAL_SHORT_STEPS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                None,
+                (),
+            ),
+            (
+                "GGML_METAL_FUSION_WIDE",
+                "UNSLOTH_METAL_STEP_KERNELS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (("GGML_METAL_GDN_REPLAY", "1"),),
+            ),
+            (
+                "GGML_METAL_TOP_K_BLOCKS",
+                "UNSLOTH_METAL_TOP_K_BLOCKS",
+                _GGML_METAL_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (("GGML_METAL_FILL_FLAT", "1"),),
+            ),
+            (
+                "LLAMA_MTP_CHAIN",
+                "UNSLOTH_MTP_CHAIN",
+                _LLAMA_COMMON_LIB_GLOBS,
+                (),
+                _extra_args_requests_mtp,
+                (),
+            ),
+        )
+    ),
+    # Kernels of the llama.cpp release after b13749. Qwen4 prompts at 8K, 32K and 96K: experts 1.03x, 1.04x, hyper-connections
+    # 1.04x, 1.05x, 1.04x (8 MiB more), search for the cells 1.01x, 1.03x, 1.07x. Inkling 2 Mini prompts: experts 1.03x,
+    # joined kernels 1.12x. GGML_METAL_MV_FEW_ROWS and GGML_METAL_MV_LANES stay off: with them KLD is over 1.10x of before.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            _GGML_METAL_LIB_GLOBS,
+            archs,
+            backends = frozenset({"metal"}),
+            requires = requires,
+            host = lambda: _apple_m5_runs_metal_tensors(),
+            sets = tuple((extra, "1") for extra in sets),
+            markers = (marker,),
+        )
+        for name, switch, archs, requires, sets, marker in (
+            (
+                "GGML_METAL_MM_ID_NAX",
+                "UNSLOTH_METAL_EXPERT_UNITS",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_MM_ID_MAP_CHUNKS",),
+                (),
+                # b13749 has the switch too, but slows prompts under 512 tokens with it
+                b"GGML_METAL_HC_BRANCH",
+            ),
+            (
+                "GGML_METAL_MM_ID_NAX",
+                "UNSLOTH_METAL_EXPERT_UNITS",
+                _INKLING2_MINI_ARCHS,
+                (),
+                ("GGML_METAL_MM_ID_MAP_CHUNKS", "GGML_METAL_MM_ID_NAX_FP4"),
+                b"GGML_METAL_MM_ID_NAX_FP4",
+            ),
+            (
+                "GGML_METAL_HC_BRANCH",
+                "UNSLOTH_METAL_HYPER_CONNECTIONS",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                (),
+                b"GGML_METAL_HC_BRANCH",
+            ),
+            (
+                "GGML_METAL_QSA_SCORES",
+                "UNSLOTH_METAL_CELL_SEARCH",
+                _QWEN4_ARCHS,
+                ("GGML_METAL_FA_SPARSE_TENSOR",),
+                (),
+                b"GGML_METAL_QSA_SCORES",
+            ),
+            (
+                "GGML_METAL_SITU",
+                "UNSLOTH_METAL_JOINED_KERNELS",
+                _INKLING2_MINI_ARCHS,
+                (),
+                ("GGML_METAL_OUT_PROD",),
+                b"GGML_METAL_OUT_PROD",
+            ),
+        )
+    ),
+    # M5 Max, Qwen3.5-9B and Qwen3.8-27B at 512 tokens a step: prompts 1.04x-1.17x, writing the same.
+    _PinOptIn(
+        "GGML_METAL_MM_F16_ACT",
+        "UNSLOTH_METAL_F16_INPUTS",
+        _GGML_METAL_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        backends = frozenset({"metal"}),
+        when = lambda cmd, env: _extra_args_n_ubatch(cmd, env) in (None, _DEFAULT_LLAMA_N_UBATCH),
+        host = lambda: _apple_m5_runs_metal_tensors(),
+    ),
 )
 
-_QWEN4_ONLY_ENVS = frozenset(
-    {"LLAMA_SERVER_IDLE_SAVE", *(kernel for kernel, _ in _METAL_PROMPT_KERNELS)}
-)
+_QWEN4_ONLY_ENVS = frozenset({"LLAMA_SERVER_IDLE_SAVE"})
+
+
+def _qwen4_only(row: _PinOptIn) -> bool:
+    """Not for Flash Next: it has the architecture of Qwen4 and was not measured."""
+    return row.env in _QWEN4_ONLY_ENVS or (
+        row.backends == frozenset({"metal"}) and row.archs == _QWEN4_ARCHS
+    )
 
 
 def _qwen4_8gb_64k_adds_others(cmd: Sequence[str]) -> bool:
@@ -51631,6 +51804,7 @@ class LlamaCppBackend:
                     cancel_event = cancel_event,
                     force_download = force,
                     cache_dir = download_cache_dir,
+                    engram_table_shard = True,
                 )
         except Exception as e:
             unlink_stored_files(linked, Path(download_cache_dir))
@@ -56004,10 +56178,7 @@ class LlamaCppBackend:
         if _arch in _QWEN4_ARCHS and not self._is_qwen4_model(
             _last_flag_value(cmd, frozenset({"-m", "--model"}))
         ):
-            # Flash Next has the same architecture and was not measured.
-            rows = tuple(
-                r for r in rows if r.env not in _QWEN4_ONLY_ENVS or _moe_switch(r.switch) == "on"
-            )
+            rows = tuple(r for r in rows if not _qwen4_only(r) or _moe_switch(r.switch) == "on")
         # Auto names no card for the child, so count the detected ones.
         if child_gpu_physical_ids is None and (getattr(self, "_detected_gpu_count", None) or 0) > 1:
             rows = tuple(
@@ -57401,6 +57572,7 @@ class LlamaCppBackend:
             _windows_fit_probe: Optional[tuple[int, int, float]] = None
             _cuda_own_context_mib = 0
             _cuda_fit_raise_mib = 0.0
+            _cuda_hidden_mib = 0
             _fit_withdrawn_mib = 0.0
             # None once llama.cpp refused to load with it.
             _prompt_raise_mib: Optional[float] = 0.0
@@ -72548,9 +72720,15 @@ class LlamaCppBackend:
                     and not _sidecar_fit_reserve_eligible_mib
                 ):
                     _pending_mib = max(0, _fit_target_delta_mib - _windows_fit_probe[2])
+                    _below_step: list[int] = []
                     _extra_mib = _windows_cuda_fit_extra_mib(
-                        *_windows_fit_probe, extra_args, pending_mib = _pending_mib
+                        *_windows_fit_probe,
+                        extra_args,
+                        pending_mib = _pending_mib,
+                        below_step = _below_step,
                     )
+                    if not _is_wsl():
+                        _cuda_hidden_mib = sum(_below_step)
                     if _extra_mib:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
@@ -77178,7 +77356,7 @@ class LlamaCppBackend:
                     nonlocal _fit_retry_pool, _prompt_group_pair, _kv_resident_pair
                     nonlocal _spill_chain_batch_pair, _warmup_halvings
                     nonlocal _cuda_own_context_mib, _cuda_fit_raise_mib, _fit_withdrawn_mib
-                    nonlocal _prompt_raise_mib
+                    nonlocal _prompt_raise_mib, _cuda_hidden_mib
                     nonlocal n_ubatch
                     # Single revocation point for the tensor-spill plan; label is empty only on the first spawn.
                     if label:
@@ -78709,6 +78887,19 @@ class LlamaCppBackend:
                                 _KV_RESIDENT_MIN_CTX,
                                 _QWEN4_8GB_LONG_CTX_SWITCH,
                             )
+                        _before_hidden = _spawn_argv
+                        if _cuda_hidden_mib and not _spawn_cpu_only:
+                            _spawn_argv = _hidden_memory_argv(
+                                _spawn_argv, _attempt_env, _cuda_hidden_mib
+                            )
+                        _holds_hidden = _spawn_argv != _before_hidden
+                        if _holds_hidden:
+                            logger.info(
+                                "CUDA under WDDM: --fit-target %s also holds the %d MiB that other programs use "
+                                "on this card.",
+                                _last_flag_value(_spawn_argv, {"--fit-target"}),
+                                _cuda_hidden_mib,
+                            )
                         if (
                             (_as_auto_trial or _as_auto_open or _nemochonk_again)
                             and not label
@@ -79022,7 +79213,7 @@ class LlamaCppBackend:
                             continue
                         # Slow beats refused: llama.cpp loads nothing it cannot place within the margin.
                         if (
-                            (_prompt_raise_mib or _cuda_fit_raise_mib)
+                            (_prompt_raise_mib or _cuda_fit_raise_mib or _holds_hidden)
                             and _startup_crashed
                             and any(
                                 marker in line
@@ -79039,6 +79230,14 @@ class LlamaCppBackend:
                                     self._llama_log_path,
                                 )
                                 _prompt_raise_mib = None
+                                continue
+                            if _holds_hidden:
+                                logger.warning(
+                                    "llama-server refused to load beside the programs that use this card; "
+                                    "retrying with its plain reserve. Crash log: %s",
+                                    self._llama_log_path,
+                                )
+                                _cuda_hidden_mib = 0
                                 continue
                             logger.warning(
                                 "llama-server refused to load beside the programs that use this card; "

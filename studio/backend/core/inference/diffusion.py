@@ -64,7 +64,7 @@ from .diffusion_content import (
     whole_pipeline_gguf_family,
 )
 from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gguf_resident_mib
-from .diffusion_hub_evidence import cached_family
+from .diffusion_hub_evidence import cached_family, prefetch_for_pick
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_rocm_discrete import (
@@ -1278,6 +1278,12 @@ def _hosted_fetch_overlap_enabled() -> bool:
     )
 
 
+_OTHER_IDEOGRAM = {
+    IDEOGRAM4_FAMILY_NAME: "Ideogram 4.6",
+    IDEOGRAM46_FAMILY_NAME: "Ideogram 4",
+}
+
+
 def _second_file(
     gguf_filename: Optional[str],
     sizes: Optional[dict[str, int]],
@@ -1295,6 +1301,61 @@ def _second_file_notice(repo_id: str, picked: str, second: Optional[str], base: 
     name = re.split(r"[/\\]+", second)[-1] if second else f"the one of {base}"
     counted = "" if _is_local_path(repo_id) else " The size shown counts both."
     return f"Ideogram 4 needs a second model. Unsloth takes {name}.{counted}"
+
+
+def _second_file_refusal(
+    fam: Any,
+    repo_id: str,
+    picked: Optional[str],
+    second: Optional[str],
+    hf_token: Any,
+    allow_network: bool = True,
+) -> Optional[str]:
+    """The second file is chosen by its name, so its header has to agree before anything is downloaded."""
+    if getattr(fam, "name", None) != IDEOGRAM4_FAMILY_NAME or not picked:
+        return None
+    if _is_local_path(repo_id):
+        second = unconditional_path_for(Path(repo_id).expanduser() / picked)
+        found = inspect_checkpoint(second).family if second else None
+    elif second:
+        prefetch_for_pick(repo_id, second, fam.name, hf_token, allow_network)
+        found = cached_family(repo_id, second)
+    else:
+        return None
+    return _not_ideogram4(second) if found == IDEOGRAM46_FAMILY_NAME else None
+
+
+def _not_ideogram4(path: Any) -> str:
+    name = re.split(r"[/\\]+", str(path))[-1]
+    return f"{name} is not a file of Ideogram 4, so it cannot be its second model."
+
+
+def _ideogram_from_single_file(transformer_cls: Any, path: Any, kwargs: dict) -> Any:
+    absent = _IDEOGRAM_LAYERS_ABSENT.format(Path(path).name)
+    try:
+        model = transformer_cls.from_single_file(path, **kwargs)
+    except NotImplementedError as exc:
+        if "meta tensor" not in str(exc):
+            raise
+        raise ValueError(absent) from exc
+    # Ahead of the init buffers, which a plain file leaves on meta too.
+    if str(path).lower().endswith(".gguf") and any(p.is_meta for p in model.parameters()):
+        raise ValueError(absent)
+    return model
+
+
+def _ideogram_sizes_in_words(read: Callable) -> Callable:
+    def reader(path: Any, scan: Any) -> Any:
+        try:
+            return read(path, scan)
+        except RuntimeError as exc:
+            if "size mismatch" not in str(exc):
+                raise
+            raise ValueError(
+                f"{Path(path).name} has layers of a wrong shape for this model. Pick another file."
+            ) from exc
+
+    return reader
 
 
 def _planned_progress_files(
@@ -3540,7 +3601,9 @@ def _no_recast_pipeline_class(pipe_cls: Any) -> Any:
 
 _NO_WEIGHT = object()
 _DESKTOP_MAX_MIB = 1024
-_IDEOGRAM46_LAYERS_ABSENT = "This Ideogram 4.6 file is not complete: some layers of the model are not in it. Pick another file."
+_IDEOGRAM_LAYERS_ABSENT = (
+    "{} is not complete: some layers of the model are not in it. Pick another file."
+)
 
 _IDEOGRAM_FP8_RELEASES = frozenset(
     {"ideogram-ai/ideogram-4-fp8", "ideogram-ai/ideogram-4.6-dev-fp8"}
@@ -6735,9 +6798,7 @@ def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
-        if cls not in dispatch.ROCM_AUTO_DITS.get(
-            (_device_gfx_arch(torch, index), sys.platform), ()
-        ):
+        if cls not in dispatch.rocm_arch_auto_dits(_device_gfx_arch(torch, index)):
             return None
         return dispatch.FIRST_START_ATTENTION.get(cls)
     except Exception:  # noqa: BLE001
@@ -9566,8 +9627,8 @@ class DiffusionBackend:
             )
         if kind in ("gguf", "single_file") and _names_another_ideogram(fam, base_repo):
             raise ValueError(
-                f"'{base_repo}' is Ideogram 4, and this file is Ideogram 4.6, which has a VAE of its own. Leave out "
-                f"base_repo, or use {fam.base_repo}."
+                f"'{base_repo}' is {_OTHER_IDEOGRAM[fam.name]}, and this file is {fam.label or 'Ideogram 4'}. The two have "
+                f"different VAEs. Leave out base_repo, or use {fam.base_repo}."
             )
         # Imported here: the router imports this module's siblings.
         from .diffusion_engine_router import (
@@ -10783,6 +10844,16 @@ class DiffusionBackend:
             second_file = _second_file(
                 kwargs.get("gguf_filename"), planned_sizes.get(kwargs["repo_id"]), kind
             )
+            refusal = kind != "pipeline" and _second_file_refusal(
+                fam,
+                kwargs["repo_id"],
+                kwargs.get("gguf_filename"),
+                second_file,
+                kwargs.get("hf_token"),
+                not local_files_only,
+            )
+            if refusal:
+                raise ValueError(refusal)
             checkpoint_file = [
                 (kwargs["repo_id"], name, size)
                 for name, size in resident_sizes
@@ -13209,6 +13280,9 @@ class DiffusionBackend:
             if fam is not None and fam.name == IDEOGRAM4_FAMILY_NAME:
                 memory_notices.append(
                     _second_file_notice(repo_id, gguf_filename, second_file, fetch_base)
+                )
+                incompatible = incompatible or _second_file_refusal(
+                    fam, repo_id, gguf_filename, second_file, hf_token
                 )
         te_prequant_bytes = _prequant_plan_bytes(te_files)
         required_total += te_prequant_bytes + _prequant_plan_bytes(vae_hosted_files)
@@ -16881,6 +16955,8 @@ class DiffusionBackend:
                                         target, lora = _has_active_lora(loras)
                                     ),
                                 )
+                                if fam.name in IDEOGRAM_VERSIONS:
+                                    _read_quantized = _ideogram_sizes_in_words(_read_quantized)
                                 transformer = _read_quantized(single_file_path, comfy_scan)
                                 comfy_compile = comfy_torchao_quantized(transformer)
                                 if _comfy_fp8_plan is not None and comfy_compile:
@@ -16904,23 +16980,15 @@ class DiffusionBackend:
                                             single_file_path, target, loras
                                         ),
                                     )
+                                elif fam.name in IDEOGRAM_VERSIONS:
+                                    transformer = _ideogram_from_single_file(
+                                        transformer_cls, single_file_path, sf_kwargs
+                                    )
                                 else:
-                                    try:
-                                        transformer = transformer_cls.from_single_file(
-                                            single_file_path, **sf_kwargs
-                                        )
-                                    except NotImplementedError as exc:
-                                        if (
-                                            fam.name != IDEOGRAM46_FAMILY_NAME
-                                            or "meta tensor" not in str(exc)
-                                        ):
-                                            raise
-                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT) from exc
+                                    transformer = transformer_cls.from_single_file(
+                                        single_file_path, **sf_kwargs
+                                    )
                                 if kind == "gguf":
-                                    if fam.name == IDEOGRAM46_FAMILY_NAME and any(
-                                        param.is_meta for param in transformer.parameters()
-                                    ):
-                                        raise ValueError(_IDEOGRAM46_LAYERS_ABSENT)
                                     _dequantize_gguf_outside_linears(transformer, dtype, logger)
                             self._raise_if_load_cancelled(_load_token)
 
@@ -16941,8 +17009,8 @@ class DiffusionBackend:
                                             second_path, second_scan
                                         )
                                     else:
-                                        second_transformer = transformer_cls.from_single_file(
-                                            second_path, **sf_kwargs
+                                        second_transformer = _ideogram_from_single_file(
+                                            transformer_cls, second_path, sf_kwargs
                                         )
                                         if kind == "gguf":
                                             _dequantize_gguf_outside_linears(
@@ -19964,9 +20032,7 @@ class DiffusionBackend:
         """The quantization marks of the unconditional file, None for a GGUF or plain weights."""
         name = Path(path).name
         if inspect_checkpoint(path).family != IDEOGRAM4_FAMILY_NAME:
-            raise ValueError(
-                f"{name} is not a file of Ideogram 4, so it cannot be its second model."
-            )
+            raise ValueError(_not_ideogram4(path))
         scan = refuse_comfy_quant(path) if kind == "single_file" else None
         if (scan is None) != (first_scan is None):
             raise ValueError(
@@ -27486,8 +27552,7 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     if fam is None:
         return None
     workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
-    if _native_cannot_edit(fam):
-        workflows = [w for w in workflows if w not in ("edit", "reference")]
+    workflows = [w for w in workflows if w not in _native_lacks(fam, repo_id)]
     if getattr(fam, "sd_cpp_init_image", False):
         redraws = ("img2img", "upscale", "inpaint", "outpaint")
         workflows += [w for w in redraws if w not in workflows]
@@ -27496,12 +27561,31 @@ def possible_workflows(repo_id: str) -> Optional[list[str]]:
     return workflows
 
 
-def _native_cannot_edit(fam: DiffusionFamily) -> bool:
+def _native_lacks(fam: DiffusionFamily, repo_id: str) -> tuple[str, ...]:
     from .diffusion_engine_router import ENGINE_SD_CPP, family_sd_cpp_supported
-    from .openai_image_edits import can_edit
-    return (
-        family_sd_cpp_supported(fam) and _only_native_engine() and not can_edit(ENGINE_SD_CPP, fam)
-    )
+    from .generate_image_tool import edit_workflow
+    from .openai_image_edits import _native_workflows, engine_workflows
+
+    if not family_sd_cpp_supported(fam):
+        return ()
+    if _radeon_leaves_torch(fam, repo_id):
+        offers = [_native_workflows(fam)]
+    elif _only_native_engine():
+        offers = engine_workflows(ENGINE_SD_CPP, fam)
+    else:
+        return ()
+    edits = any(edit_workflow(tools) for tools in offers)
+    masks = any("inpaint" in tools for tools in offers)
+    return (() if edits else ("edit", "reference")) + (() if masks else ("inpaint", "outpaint"))
+
+
+def _radeon_leaves_torch(fam: DiffusionFamily, repo_id: str) -> bool:
+    from .diffusion_rocm_host_ram import engine_draws
+
+    if not repo_id.lower().endswith("-gguf"):
+        return False
+    base = resolve_base_repo(fam, named_variant_base(fam, repo_id, None))
+    return engine_draws(fam, base, resolve_diffusion_device_target())
 
 
 def _only_native_engine() -> bool:
@@ -27515,10 +27599,10 @@ def _only_native_engine() -> bool:
 
 
 def _names_another_ideogram(fam: DiffusionFamily, repo: Optional[str]) -> bool:
-    if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME or not (repo or "").strip():
+    if getattr(fam, "name", None) not in IDEOGRAM_VERSIONS or not (repo or "").strip():
         return False
     named = detect_family_by_pipeline_index(repo) if _is_local_path(repo) else detect_family(repo)
-    return named is not None and named.name == IDEOGRAM4_FAMILY_NAME
+    return named is not None and named.name in IDEOGRAM_VERSIONS and named.name != fam.name
 
 
 def _resolve_base_repo(
@@ -27534,7 +27618,7 @@ def _resolve_base_repo(
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
         if tag and _names_another_ideogram(fam, tag):
-            # A card naming Ideogram 4 would lend its VAE, which normalises pictures differently.
+            # A card naming the other version would lend its VAE, which normalises pictures differently.
             tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)
