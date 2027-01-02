@@ -6,6 +6,10 @@ import contextlib
 import functools
 import inspect
 import os
+import threading
+import types
+
+_ROLLOUT_LOCK = threading.Lock()
 
 
 def vllm_gen_lora_name():
@@ -119,6 +123,28 @@ def _one_load_per_rollout(llm, model):
 
 
 @contextlib.contextmanager
+def _one_rollout_per_engine(llm, parts):
+    """Calls inside an open rollout, also from other threads, join it: the last one out puts the engine back."""
+    with _ROLLOUT_LOCK:
+        rollout = getattr(llm, "__dict__", {}).get("_unsloth_rollout_lora")
+        if rollout is None:
+            with contextlib.ExitStack() as stack:
+                for part in parts:
+                    stack.enter_context(part)
+                rollout = types.SimpleNamespace(users = 0, parts = stack.pop_all())
+            llm._unsloth_rollout_lora = rollout
+        rollout.users += 1
+    try:
+        yield
+    finally:
+        with _ROLLOUT_LOCK:
+            rollout.users -= 1
+            if rollout.users == 0:
+                llm._unsloth_rollout_lora = None
+                rollout.parts.close()
+
+
+@contextlib.contextmanager
 def rollout_lora(trainer):
     """While a custom rollout runs, every direct call of a shared engine samples with the LoRA in training.
 
@@ -148,7 +174,8 @@ def rollout_lora(trainer):
 
     add_lora = functools.partial(with_lora, load_lora = load)
     replacements = {"generate": add_lora, "chat": add_lora, "collective_rpc": without_reload}
-    with _one_load_per_rollout(llm, model), engine_methods(llm, replacements):
+    parts = (_one_load_per_rollout(llm, model), engine_methods(llm, replacements))
+    with _one_rollout_per_engine(llm, parts):
         yield
 
 

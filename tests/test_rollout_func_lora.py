@@ -6,6 +6,7 @@ import ast
 import contextlib
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -134,6 +135,36 @@ def test_the_helper_inside_a_rollout_loads_once_per_call():
     assert trainer.vllm_generation.llm.requests == ["lora 1", "lora 2"]
 
 
+def test_helper_calls_that_overlap_leave_no_lora_on_the_engine():
+    """A starts, B starts, A ends, B ends: B must not put the methods of A back."""
+    module = _module()
+    both_in, a_out = threading.Barrier(2, timeout = 30), threading.Event()
+
+    def helper(trainer, name):
+        both_in.wait()
+        if name == "b":
+            assert a_out.wait(30)
+        return trainer.vllm_generation.llm.generate([name])
+
+    helper = module.openenv_with_lora(helper)
+    trainer = _trainer()
+    engine = trainer.vllm_generation.llm
+
+    def a():
+        helper(trainer, "a")
+        a_out.set()
+
+    threads = [threading.Thread(target = a), threading.Thread(target = helper, args = (trainer, "b"))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert engine.requests == ["lora 1", "lora 2"]
+    assert not {"generate", "chat", "collective_rpc"} & set(vars(engine))
+    engine.generate(["p"])
+    assert engine.requests[-1] is None
+
+
 def _zoo(monkeypatch, **names):
     zoo = types.ModuleType("unsloth_zoo.vllm_utils")
     vars(zoo).update(names)
@@ -230,6 +261,38 @@ def test_the_trainer_calls_rollout_func_with_the_lora():
             text = edit(name, text)
         assert "self.rollout_func(" not in text
         assert "_unsloth_call_rollout_func(self, " in text
+
+
+@pytest.mark.parametrize(
+    "call, known",
+    [
+        ("self.rollout_func(prompts, self)", True),
+        ("self.rollout_func(\n            prompts, self\n        )", True),
+        ("(lambda f: f(prompts, self))(self.rollout_func)", False),
+    ],
+)
+def test_an_unknown_call_of_rollout_func_is_reported(call, known, tmp_path, monkeypatch):
+    from unsloth.models import rl
+
+    path = tmp_path / "rollout_trainer_source.py"
+    path.write_text(
+        "class GRPOTrainer:\n"
+        "    def __init__(self, model, args, rollout_func = None):\n"
+        "        self.rollout_func = rollout_func\n\n"
+        "    def _generate(self, prompts):\n"
+        f"        return {call}\n",
+        encoding = "utf-8",
+    )
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, path.stem, module)
+    spec.loader.exec_module(module)
+    warnings = []
+    monkeypatch.setattr(rl.logger, "warning", lambda text, *args: warnings.append(text))
+    source = rl.patch_functions(module.GRPOTrainer, "grpo_trainer", "GRPOTrainer", [], [])
+    compile(source, "patched", "exec")
+    assert ("_unsloth_call_rollout_func(self, " in source) is known
+    assert any("calls rollout_func in a way" in text for text in warnings) is not known
 
 
 def test_trl_openenv_helper_samples_with_the_lora():

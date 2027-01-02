@@ -4412,7 +4412,7 @@ def grpo_trainer_rollout_func_lora(function_name, function):
     """TRL syncs its engine before rollout_func; a shared engine skips that, so the rollout asks for the LoRA."""
     if function_name == "__init__":
         return function
-    return re.sub(r"\bself\.rollout_func\((?=\w)", "_unsloth_call_rollout_func(self, ", function)
+    return re.sub(r"\bself\.rollout_func\(", "_unsloth_call_rollout_func(self, ", function)
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_rollout_func_lora)
