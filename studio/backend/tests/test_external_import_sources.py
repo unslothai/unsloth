@@ -1836,7 +1836,8 @@ def test_unsloth_keeps_project_sources_before_the_first_chat(other, monkeypatch,
     assert studio_db.get_chat_project(project)["instructions"] == ""
 
 
-def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch, legacy):
     from core import chat_memory
 
     with monkeypatch.context() as m:
@@ -1846,6 +1847,25 @@ def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch):
         chat_memory.update("p1", "linked", "Two", 1, "t1")
         chat_memory.update("p1", "unrelated", "Three", 2, "t2")
         initial = chat_memory.read("p1")["entries"]
+        with studio_db.connection() as conn:
+            if legacy:
+                conn.execute("DROP TABLE memory_records")
+                # A valid V1 fact can exceed the per-fact limit on new V2 writes.
+                initial["long"] = {
+                    "value": "Useful detail. " * 100,
+                    "updated_at": 1,
+                    "source_thread_id": None,
+                }
+                conn.execute(
+                    "UPDATE learned_memory SET entries=? WHERE scope='project:p1'",
+                    (json.dumps(initial),),
+                )
+            else:
+                chat_memory.update("p1", "old", "Expired " * 100, 3)
+                conn.execute("UPDATE memory_records SET expires_at=1 WHERE key='old'")
+            conn.commit()
+    if not legacy:
+        monkeypatch.setenv("UNSLOTH_STUDIO_MEMORY_MAX_BYTES", "256")
     run_import(unsloth.SOURCE, home = other)
     thread = _thread(unsloth.SOURCE, "t1")
     project = thread["projectId"]
@@ -1854,12 +1874,19 @@ def test_unsloth_keeps_new_project_memory_only_once(other, monkeypatch):
     assert chat_memory.read(project)["entries"] == initial
     assert not chat_memory.read()["entries"]
     assert not chat_memory.enabled()
-    chat_memory.update(project, "manual", "Local edit", 1)
+    studio_db.upsert_app_settings({"learned_memory_enabled": True})
+    for retrieval in (False, True):
+        studio_db.upsert_app_settings({"memory_retrieval_enabled": retrieval})
+        facts = chat_memory.context(thread["id"], 65536)["facts"]
+        assert {fact["key"] for fact in facts} == set(initial)
+    chat_memory.update(project, "manual", "Local edit", 1, user_edit = True)
     chat_memory.update(project, "linked", None, 2)
     run_import(unsloth.SOURCE, home = other)
     saved = chat_memory.read(project)["entries"]
     assert saved["manual"]["value"] == "Local edit"
     assert "linked" not in saved
+    facts = chat_memory.context(thread["id"], 65536)["facts"]
+    assert {fact["value"] for fact in facts} == {item["value"].strip() for item in saved.values()}
 
 
 @pytest.mark.parametrize("reimport", [False, True])
@@ -2363,13 +2390,20 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
 
 @pytest.mark.parametrize(
     "bad",
-    [{"value": "Fact"}, {"value": "", "updated_at": 1}, {"value": "x" * 17000, "updated_at": 1}],
+    [
+        {"value": "Fact"},
+        {"value": "", "updated_at": 1},
+        {"value": "x" * 17000, "updated_at": 1},
+        {"value": "password=synthetic-secret", "updated_at": 1},
+        {"value": "text\0invalid", "updated_at": 1},
+    ],
 )
 def test_unsloth_skips_invalid_project_memory_atomically(other, bad):
     from core import chat_memory
 
     facts = {"valid": {"value": "OK", "updated_at": 1}, "bad": bad}
     with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("DROP TABLE IF EXISTS memory_records")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS learned_memory(scope, project_id, revision, entries)"
         )

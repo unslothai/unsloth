@@ -320,14 +320,16 @@ function searchTab(tab: "personalization" | "resources", query: string): string[
 test("searching memory finds the learned memory rows, in render order", () => {
   const hits = searchTab("personalization", "Memory");
   for (const label of [
-    "Memory",
+    "Memory manager",
     "Use memory",
-    "Memories for",
+    "Automatic capture",
+    "Semantic retrieval",
+    "Query-aware retrieval",
     "Custom instructions",
   ]) {
     assert.ok(hits.includes(label), `"Memory" finds ${label}`);
   }
-  assert.ok(hits.indexOf("Memory") < hits.indexOf("Custom instructions"));
+  assert.ok(hits.indexOf("Memory manager") < hits.indexOf("Custom instructions"));
   assert.ok(searchTab("personalization", "remember facts").includes("Use memory"));
   assert.ok(searchTab("personalization", "memories").includes("Use memory"));
 });
@@ -336,12 +338,12 @@ test("every learned memory label is a rendered scroll target", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(
     new URL(
-      "../src/features/settings/components/learned-memory-section.tsx",
+      "../src/features/settings/components/memory-manager-section.tsx",
       import.meta.url,
     ),
     "utf8",
   );
-  for (const label of ["Memory", "Use memory", "Memories for"]) {
+  for (const label of ["Memory manager", "Use memory", "Automatic capture"]) {
     assert.match(source, new RegExp(`(title|label)="${label}"`));
   }
 });

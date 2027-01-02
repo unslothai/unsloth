@@ -52,6 +52,7 @@ from hub.utils.hf_tokens import (
     hf_token_arg,
 )
 
+from routes.memory import open_memory, router as memory_router
 from routes.provider_credentials import current_credential_write, require_ui_session
 
 from storage import credential_secrets
@@ -7360,6 +7361,8 @@ class LearnedMemoryPatch(BaseModel):
     key: Optional[str] = None
     value: Optional[str] = None
     revision: Optional[StrictInt] = None
+    profile: Optional[StrictStr] = None
+    expected_account: Optional[StrictStr] = None
     clear: StrictBool = False
 
 
@@ -7372,13 +7375,15 @@ def get_learned_memory(
     from core import chat_memory
     from storage import studio_db
 
+    open_memory().close()
     thread = studio_db.get_chat_thread(thread_id) if thread_id else None
     # Use the named chat's project; Settings may be showing another one.
     project_mode = chat_memory.project_mode(
         (thread or {}).get("projectId") if thread_id else project_id
     )
     return {
-        **chat_memory.read(project_id),
+        **chat_memory.read(project_id, thread_id),
+        "account_id": current_account().account_id,
         "enabled": chat_memory.enabled(),
         "project_mode": project_mode,
         "thread_enabled": not studio_db.get_app_setting("memory_disabled:" + thread_id, False)
@@ -7396,22 +7401,39 @@ def put_learned_memory(
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core import chat_memory
+    from core.memory import dreaming
     from storage import studio_db
 
+    if (
+        payload.expected_account is not None
+        and payload.expected_account != current_account().account_id
+    ):
+        raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
     try:
         if payload.key is not None or payload.clear:
             if payload.revision is None:
                 raise ValueError("Read memory before editing it.")
             if payload.clear:
-                chat_memory.clear(project_id, payload.revision)
+                chat_memory.clear(
+                    project_id, payload.revision, thread_id, expected_profile = payload.profile
+                )
             else:
                 if "value" not in payload.model_fields_set:
                     raise ValueError("Provide a fact, or null to forget it.")
-                chat_memory.update(project_id, payload.key, payload.value, payload.revision)
+                chat_memory.update(
+                    project_id,
+                    payload.key,
+                    payload.value,
+                    payload.revision,
+                    thread_id,
+                    expected_profile = payload.profile,
+                    user_edit = True,
+                )
         if payload.enabled is not None:
             studio_db.upsert_app_settings(
                 {"learned_memory_enabled": payload.enabled}, read_back = False
             )
+            dreaming.resume()
         if payload.thread_enabled is not None:
             if not thread_id or not studio_db.get_chat_thread(thread_id):
                 raise ValueError("A saved chat is required.")
@@ -7423,6 +7445,7 @@ def put_learned_memory(
     return get_learned_memory(project_id, thread_id, current_subject)
 
 
+_account_settings_router.include_router(memory_router)
 router.include_router(_account_settings_router)
 router.include_router(_shared_settings_router)
 router.include_router(_owner_settings_router)

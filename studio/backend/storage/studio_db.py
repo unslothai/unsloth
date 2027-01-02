@@ -1961,6 +1961,9 @@ def get_connection(
                             raise
                         conn.rollback()
                         _ensure_schema(conn)
+                    from core.memory import store as memory_store
+
+                    memory_store.prepare_database(conn)
                     conn.commit()
                     # Both spellings, so a symlinked path skips the resolve next time.
                     _schema_ready.update((schema_path, db_path))
@@ -6207,6 +6210,8 @@ def sync_chat_messages(
         _mark_chat_attachment_inventory_clean(conn)
         if external_import_mark is not None:
             _record_external_import_mark(conn, external_import_mark)
+            from core.memory import store as memory_store
+            memory_store.mark_copied_history(conn, thread_id)
         _probe_chat_revisions(conn, thread_id, end = True)
         conn.commit()
         return list_chat_messages(thread_id) if return_rows else None
@@ -6568,6 +6573,9 @@ def fork_chat_thread(
                 row["content_json"],
             )
         _mark_chat_attachment_inventory_clean(conn)
+        from core.memory import store as memory_store
+
+        memory_store.mark_copied_history(conn, new_thread_id)
         conn.commit()
         thread_row = conn.execute(
             "SELECT * FROM chat_threads WHERE id = ?", (new_thread_id,)

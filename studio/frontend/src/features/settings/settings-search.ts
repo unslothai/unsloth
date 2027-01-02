@@ -676,8 +676,8 @@ const UNTRANSLATED_ROWS: Partial<
 > = {
   personalization: [
     {
-      label: "Memory",
-      keywords: LEARNED_MEMORY_KEYWORDS,
+      label: "Memory manager",
+      keywords: `${LEARNED_MEMORY_KEYWORDS} records edit pin archive delete summary consolidate dreaming profile scope`,
       before: "settings.chat.memory.title",
     },
     {
@@ -686,8 +686,18 @@ const UNTRANSLATED_ROWS: Partial<
       before: "settings.chat.memory.title",
     },
     {
-      label: "Memories for",
-      keywords: "memory personal project scope",
+      label: "Automatic capture",
+      keywords: "memory automatic capture save facts",
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Semantic retrieval",
+      keywords: "memory semantic retrieval embeddings search",
+      before: "settings.chat.memory.title",
+    },
+    {
+      label: "Query-aware retrieval",
+      keywords: "memory query retrieval ranking recency",
       before: "settings.chat.memory.title",
     },
   ],

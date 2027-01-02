@@ -17,7 +17,7 @@ from .llama_backend_double import FakeLlamaCppBackend
 from .mcp_harness import isolated_auth, owner_auth  # noqa: F401  (fixtures)
 
 SECRET = "The passphrase is violet-otter"
-USER = [{"role": "user", "content": "hi"}]
+USER = [{"role": "user", "content": "What is the passphrase?"}]
 
 
 class _Backend(FakeLlamaCppBackend):

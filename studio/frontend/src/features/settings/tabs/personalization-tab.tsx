@@ -4,6 +4,7 @@
 import { useT } from "@/i18n";
 import { ChatMemorySection } from "../components/chat-memory-section";
 import { GlobalSystemPromptSection } from "../components/global-system-prompt-section";
+import { MemoryManagerSection } from "../components/memory-manager-section";
 
 export function PersonalizationTab() {
   const t = useT();
@@ -14,6 +15,7 @@ export function PersonalizationTab() {
           {t("settings.tabs.personalization")}
         </h1>
       </header>
+      <MemoryManagerSection />
       <ChatMemorySection />
       <GlobalSystemPromptSection />
     </div>

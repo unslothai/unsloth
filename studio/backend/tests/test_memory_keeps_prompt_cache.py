@@ -38,13 +38,13 @@ def studio(tmp_path, monkeypatch):
     chat_memory._snapshot.set(None)
 
 
-def _system_prompt(thread_id):
+def _system_prompt(thread_id, question = "What do you remember about me?"):
     payload = ChatCompletionRequest(
         model = "test",
         thread_id = thread_id,
         messages = [
             ChatMessage(role = "system", content = "You are helpful."),
-            ChatMessage(role = "user", content = "Summarise the long document."),
+            ChatMessage(role = "user", content = question),
         ],
     )
     chat_memory.apply_to_request(payload, 131072)
@@ -57,16 +57,19 @@ def _save_from(thread_id, key, value):
     assert result.startswith("Memory updated"), result
 
 
-def test_a_fact_saved_in_another_chat_keeps_this_system_prompt(studio):
+@pytest.mark.parametrize("ranked", [True, False])
+def test_a_fact_saved_in_another_chat_keeps_this_system_prompt(studio, ranked):
+    studio_db.upsert_app_settings({"memory_retrieval_enabled": ranked})
+    question = "What do you remember about me?" if ranked else "Summarise the long document."
     chat_memory.update(None, "editor", "You prefer Neovim.", 0)
-    before = _system_prompt("chat-a")
+    before = _system_prompt("chat-a", question)
     assert "Neovim" in before
-    saving_chat = _system_prompt("chat-b")
+    saving_chat = _system_prompt("chat-b", question)
 
     _save_from("chat-b", "units", "You use metric units.")
 
-    assert _system_prompt("chat-a") == before
-    assert _system_prompt("chat-b") == saving_chat
+    assert _system_prompt("chat-a", question) == before
+    assert _system_prompt("chat-b", question) == saving_chat
     studio_db.upsert_chat_thread(
         {
             "id": "chat-c",
@@ -78,7 +81,7 @@ def test_a_fact_saved_in_another_chat_keeps_this_system_prompt(studio):
             "createdAt": 1_700_000_000_001,
         }
     )
-    fresh = _system_prompt("chat-c")
+    fresh = _system_prompt("chat-c", question)
     assert "Neovim" in fresh and "metric" in fresh
 
 
@@ -220,3 +223,52 @@ def test_a_chat_moved_to_another_project_reads_its_facts(studio):
 
     studio_db.upsert_chat_thread({**thread, "projectId": "p2"})
     assert "PostgreSQL" in _system_prompt("chat-a")
+
+
+def test_ranked_recall_rechecks_the_query_and_live_consent(studio):
+    chat_memory.update(None, "editor", "You prefer Neovim.", 0)
+    assert "Neovim" in _system_prompt("chat-a", "Which editor?")
+    question = "Summarise the long document."
+    assert "Neovim" not in _system_prompt("chat-a", question)
+    assert not chat_memory.context("chat-a", 131072)["facts"]
+    assert "Neovim" in _system_prompt("chat-a")
+    studio_db.upsert_app_settings({"memory_disabled:chat-a": True})
+    assert "Neovim" not in _system_prompt("chat-a")
+
+
+def test_ranked_recall_uses_the_latest_multipart_question(studio):
+    chat_memory.update(None, "editor", "You prefer Neovim.", 0)
+    chat_memory.update(None, "drink", "You drink tea.", 1)
+    request = ChatCompletionRequest(
+        model = "test",
+        thread_id = "chat-a",
+        messages = [
+            ChatMessage(role = "user", content = "Which drink?"),
+            ChatMessage(role = "assistant", content = "Tea."),
+            ChatMessage(
+                role = "user",
+                content = [
+                    {"type": "text", "text": "Which"},
+                    {"type": "image_url", "image_url": {"url": "https://example.org/tea.png"}},
+                    {"type": "text", "text": "editor?"},
+                ],
+            ),
+        ],
+    )
+    text = chat_memory.apply_to_request(request, 131072)
+    assert "Neovim" in text and "tea" not in text
+
+
+def test_an_empty_selection_does_not_follow_a_profile_switch(studio):
+    from core.memory import store
+
+    _system_prompt("chat-a")
+    conn = studio_db.get_connection()
+    try:
+        store.upsert_profile(conn, "work", "Work")
+        store.add(conn, scope = "personal", profile = "work", key = "editor", fact = "Emacs")
+        store.bind_profile(conn, subject_type = "thread", subject_id = "chat-a", profile_id = "work")
+        conn.commit()
+    finally:
+        conn.close()
+    assert "Emacs" in _system_prompt("chat-a")

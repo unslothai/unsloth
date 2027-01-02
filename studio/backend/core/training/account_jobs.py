@@ -467,6 +467,7 @@ def retire_account_jobs(account: AccountContext) -> None:
     from core.rag import folder_sync, ingestion, reembed
     from core.research_runs import retire_account_research
     from core.scheduled_tasks.scheduler import retire_account_scheduled_tasks
+    from core.memory.dreaming import stop_worker as retire_account_memory
     from routes.inference import retire_stt_downloads
 
     for cancel in (
@@ -478,6 +479,7 @@ def retire_account_jobs(account: AccountContext) -> None:
         folder_sync.retire_account_sync,
         lambda: retire_account_research(account),
         lambda: retire_account_scheduled_tasks(account),
+        lambda: retire_account_memory(account.account_id),
     ):
         try:
             run_as(account, cancel)
