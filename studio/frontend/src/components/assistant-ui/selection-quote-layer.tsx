@@ -38,6 +38,7 @@ import {
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
+import { isBackendRouteUrl } from "@/lib/api-base";
 import { cn } from "@/lib/utils";
 import { swapFormulas } from "./thread-fast-copy";
 
@@ -98,8 +99,77 @@ export function pickReplySelection(
   return text ? { text, range: range.cloneRange() } : null;
 }
 
+const WEB_LINK = /^https?:\/\/\S+$/i;
+
+function selectedLinks(range: Range): Map<Element, string> {
+  const links = new Map<Element, string>();
+  for (const node of selectedTextNodes(range)) {
+    const link = node.parentElement?.closest("a[href]");
+    if (
+      !link ||
+      links.has(link) ||
+      node.parentElement?.closest(EDITABLE_SELECTOR)
+    ) {
+      continue;
+    }
+    const href = link.getAttribute("href")?.trim();
+    if (href && WEB_LINK.test(href) && !isBackendRouteUrl(href)) {
+      links.set(link, href);
+    }
+  }
+  return links;
+}
+
+// Browser selection omits hidden text and keeps paragraph breaks.
+function withLinkTargets(selection: Selection, text: string): string {
+  if (selection.rangeCount === 0) {
+    return text;
+  }
+  const range = selection.getRangeAt(0);
+  const links = selectedLinks(range);
+  if (links.size === 0) {
+    return text;
+  }
+
+  const read = (part: Range) => {
+    selection.removeAllRanges();
+    selection.addRange(part);
+    return normalizeQuoteText(selection.toString());
+  };
+  // Advance past each link so long link lists stay linear.
+  const rest = range.cloneRange();
+  let quote = "";
+  let tail = text;
+  let remaining = links.size;
+  for (const [link, href] of links) {
+    remaining -= 1;
+    const part = rest.cloneRange();
+    if (!link.contains(part.endContainer)) {
+      part.setEndAfter(link);
+    }
+    const startsInLink = link.contains(part.startContainer);
+    const piece = read(part);
+    let label = piece;
+    if (!startsInLink) {
+      part.setStartBefore(link);
+      label = read(part);
+    }
+    const at = tail.length - tail.trimStart().length;
+    if (!label || !piece.endsWith(label) || !tail.startsWith(piece, at)) {
+      continue;
+    }
+    quote +=
+      tail.slice(0, at + piece.length) + (label === href ? "" : ` (${href})`);
+    tail = tail.slice(at + piece.length);
+    if (remaining > 0) {
+      rest.setStartAfter(link);
+    }
+  }
+  return quote + tail;
+}
+
 // Only when a button is pressed: swapping formulas moves the selection for a moment.
-function quoteText({ text, range }: Picked): string {
+function quoteText({ text, range }: Picked, purpose: "chat" | "speech"): string {
   const selection = document.getSelection();
   if (!selection || range.collapsed) {
     return text;
@@ -110,12 +180,13 @@ function quoteText({ text, range }: Picked): string {
     selection.addRange(range.cloneRange());
   }
   const putFormulasBack = swapFormulas(selection);
-  if (!putFormulasBack) {
-    return text;
+  try {
+    const once = putFormulasBack ? normalizeQuoteText(selection.toString()) : text;
+    if (!once) return text;
+    return purpose === "chat" ? withLinkTargets(selection, once) : once;
+  } finally {
+    putFormulasBack?.();
   }
-  const once = normalizeQuoteText(selection.toString());
-  putFormulasBack();
-  return once || text;
 }
 
 function isVisibleIn(rect: DOMRect, bounds: DOMRect): boolean {
@@ -446,7 +517,7 @@ export const SelectionQuoteLayer: FC<{
     if (!id) {
       return;
     }
-    readSelectionNext(quoteText(picked));
+    readSelectionNext(quoteText(picked, "speech"));
     try {
       aui.thread().message({ id }).speak();
     } catch {
@@ -460,7 +531,7 @@ export const SelectionQuoteLayer: FC<{
     if (!picked) {
       return;
     }
-    askInSideChat(quoteText(picked));
+    askInSideChat(quoteText(picked, "chat"));
     document.getSelection()?.removeAllRanges();
     setPicked(null);
   }, [picked]);
@@ -470,7 +541,7 @@ export const SelectionQuoteLayer: FC<{
       return;
     }
     const store = useSelectionQuotes.getState();
-    const id = store.add(threadKey, quoteText(picked), picked.range);
+    const id = store.add(threadKey, quoteText(picked, "chat"), picked.range);
     store.openEditor({ threadKey, id });
     document.getSelection()?.removeAllRanges();
     setPicked(null);
