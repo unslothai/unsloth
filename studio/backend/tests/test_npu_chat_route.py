@@ -2359,3 +2359,87 @@ def test_an_endpoint_that_cannot_serve_the_npu_never_starts_the_runtime(monkeypa
             routes._npu_path_for_display_name("Qwen3-0.6B-NPU2", _request(), serves_npu = False)
         )
     assert npu.catalog_reads == 0
+
+
+def _png_url() -> str:
+    import base64
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), "green").save(buffer, format = "PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+_SHOT_CALL = {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+}
+
+
+def _shot_result() -> dict:
+    return {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": [
+            {"type": "text", "text": "screenshot taken"},
+            {"type": "image_url", "image_url": {"url": _png_url()}},
+        ],
+    }
+
+
+def _kinds(message) -> list:
+    content = message["content"]
+    return [p["type"] for p in content] if isinstance(content, list) else ["text"]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_tool_result_image_follows_as_a_user_turn(flm, stream):
+    recorded = flm(vision = True, tools = True)
+    messages = [{"role": "user", "content": "look"}, _SHOT_CALL, _shot_result()]
+    status, _ = _call(stream = stream, tools = [_TOOL], messages = messages)
+    assert status == 200
+    sent = recorded[-1]["body"]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
+    assert sent[2]["content"] == "screenshot taken"
+    assert _kinds(sent[3]) == ["text", "image_url"]
+
+
+def test_a_tool_result_image_merges_into_the_next_user_turn(flm):
+    recorded = flm(vision = True, tools = True)
+    messages = [
+        {"role": "user", "content": "look"},
+        _SHOT_CALL,
+        _shot_result(),
+        {"role": "user", "content": "what colour is it?"},
+    ]
+    status, _ = _call(stream = False, tools = [_TOOL], messages = messages)
+    assert status == 200
+    sent = recorded[-1]["body"]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
+    assert _kinds(sent[3]) == ["text", "image_url", "text"]
+    assert sent[3]["content"][-1]["text"] == "what colour is it?"
+
+
+def test_images_from_parallel_tool_calls_keep_their_call(flm):
+    recorded = flm(vision = True, tools = True)
+    calls = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "front", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "back", "arguments": "{}"}},
+        ],
+    }
+    second = {**_shot_result(), "tool_call_id": "c2"}
+    messages = [{"role": "user", "content": "look"}, calls, _shot_result(), second]
+    status, _ = _call(stream = False, tools = [_TOOL], messages = messages)
+    assert status == 200
+    sent = recorded[-1]["body"]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "user"]
+    turn = sent[4]["content"]
+    assert _kinds(sent[4]) == ["text", "image_url", "text", "image_url"]
+    assert turn[0]["text"] == "Images returned by tool call c1 (front):"
+    assert turn[2]["text"] == "Images returned by tool call c2 (back):"

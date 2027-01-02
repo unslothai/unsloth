@@ -4309,6 +4309,7 @@ from storage.api_usage_db import (
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
 from core.inference.mcp_images import (
+    IMAGE_TURN_TEXT as _MCP_IMAGE_TURN_TEXT,
     MAX_MODEL_IMAGES as _MCP_MAX_MODEL_IMAGES,
     count_probably_decodable as _mcp_count_probably_decodable,
     image_marker_parts as mcp_image_marker_parts,
@@ -12337,6 +12338,52 @@ def _omit_tool_images(messages) -> None:
             if all(isinstance(part, TextContentPart) for part in parts)
             else parts
         )
+
+
+def _tool_images_to_user_turn(messages: list) -> list:
+    """FastFlowLM refuses image parts in tool results, so they follow as a user turn."""
+    names = _mcp_resolve_tool_names(messages)
+    out: list = []
+    moved: list = []  # (tool message, position, image parts)
+
+    def label(message, index) -> str:
+        name = message.name or names.get(index)
+        call = " ".join(filter(None, (message.tool_call_id, f"({name})" if name else None)))
+        return f"Images returned by tool call {call}:" if call else _MCP_IMAGE_TURN_TEXT
+
+    def flush(following):
+        if len(moved) == 1:
+            parts = [TextContentPart(type = "text", text = _MCP_IMAGE_TURN_TEXT), *moved[0][2]]
+        else:
+            # Several calls in one run: name each so every image keeps its result.
+            parts = [
+                part
+                for message, index, images in moved
+                for part in (TextContentPart(type = "text", text = label(message, index)), *images)
+            ]
+        moved.clear()
+        if following is not None and following.role == "user":
+            # Adjacent user turns break strict VLM templates.
+            own = following.content
+            own = own if isinstance(own, list) else [TextContentPart(type = "text", text = own or "")]
+            return following.model_copy(update = {"content": [*parts, *own]})
+        out.append(ChatMessage(role = "user", content = parts))
+        return following
+
+    for index, message in enumerate(messages):
+        if moved and message.role != "tool":
+            message = flush(message)
+        if message.role == "tool" and _messages_have_image((message,)):
+            images = [p for p in message.content if isinstance(p, ImageContentPart)]
+            moved.append((message, index, images))
+            rest = [p for p in message.content if not isinstance(p, ImageContentPart)]
+            if all(isinstance(p, TextContentPart) for p in rest):
+                rest = "\n".join(p.text for p in rest) or "[image returned]"
+            message = message.model_copy(update = {"content": rest})
+        out.append(message)
+    if moved:
+        flush(None)
+    return out
 
 
 def _image_history_end(messages, is_user_turn = lambda m: m.role == "user") -> int:
@@ -39010,6 +39057,8 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
             ChatMessage.model_validate(message)
             for message in _openai_messages_for_passthrough(payload, vision = True)
         ]
+    if any(m.role == "tool" and _messages_have_image((m,)) for m in payload.messages):
+        update["messages"] = _tool_images_to_user_turn(update.get("messages", payload.messages))
     if getattr(upstream, "text_content_only", False):
         update["messages"] = [
             _join_text_parts(message) for message in update.get("messages", payload.messages)
