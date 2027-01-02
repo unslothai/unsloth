@@ -66,6 +66,7 @@ from hub.services.models.common import (
     _is_main_gguf_filename,
     _is_mmproj_filename,
 )
+from utils.gguf_names import in_tagged_quant_folder
 from utils.paths.path_utils import is_appledouble_metadata
 
 logger = get_logger(__name__)
@@ -233,6 +234,7 @@ def _remove_empty_variant_dirs(
     variant_key = (
         variant.lower() if qualified else (extract_quant_token(variant) or variant).lower()
     )
+    variant_folder = variant.lower().replace("\\", "/").rpartition("/")[0]
     removed = 0
     failures: list[str] = []
     for target_repo in target_repos:
@@ -260,7 +262,7 @@ def _remove_empty_variant_dirs(
                     folder_quant = quant_token_with_bpw(sub.name)
                     matches = (
                         folder_quant is not None and folder_quant.lower() == variant_key
-                    ) or sub.name.lower() == variant.lower()
+                    ) or sub.name.lower() in (variant.lower(), variant_folder)
                     if not matches or any(sub.iterdir()):
                         continue
                 except OSError:
@@ -379,7 +381,14 @@ def _variant_keys_to_delete(
     if wanted in keys:
         return {wanted}
     # H3 bare quants span partitions, so don't use is_qualified_gguf_variant_key here.
-    aliased = {key for key in keys if "/" in key and bare_quant_alias(key).lower() == wanted}
+    aliased = {
+        key
+        for key in keys
+        if "/" in key
+        and bare_quant_alias(key).lower() == wanted
+        # Deleting Q4_K_M must not take the Q4_K_M-Paired build.
+        and not in_tagged_quant_folder(key)
+    }
     return aliased if len(aliased) == 1 else {wanted}
 
 
@@ -741,7 +750,10 @@ def _delete_gguf_variant_from_repos(
     ):
         exact_family = next(iter(selected_families)) if len(selected_families) == 1 else None
         cleanup_variant = (
-            exact_family if exact_family is not None and exact_family != variant.lower() else None
+            exact_family
+            if exact_family is not None
+            and (exact_family != variant.lower() or in_tagged_quant_folder(variant))
+            else None
         )
         if manifest is not None and manifest.commit_hash:
             protected_revisions.add(manifest.commit_hash)
@@ -1220,7 +1232,11 @@ def _loaded_id_matches_repo(loaded_id: str, repo_id: str) -> bool:
 
 
 def _loaded_repo_variant_blocks_delete(
-    loaded_id: str, repo_id: str, delete_variant: Optional[str], loaded_variant: Optional[str]
+    loaded_id: str,
+    repo_id: str,
+    delete_variant: Optional[str],
+    loaded_variant: Optional[str],
+    loaded_file: Optional[str] = None,
 ) -> bool:
     if not _loaded_id_matches_repo(loaded_id, repo_id):
         return False
@@ -1228,7 +1244,22 @@ def _loaded_repo_variant_blocks_delete(
         return True
     if not loaded_variant:
         return True
-    return loaded_variant.lower() == delete_variant.lower()
+    wanted = delete_variant.replace("\\", "/").lower()
+    if loaded_file and in_tagged_quant_folder(wanted):
+        # A saved Q4_K_M can have loaded the Q4_K_M-Paired file.
+        # Its folder may be a link; the file itself links to a blob, so only the folder is resolved.
+        folder, name = os.path.split(loaded_file)
+        path = os.path.join(os.path.realpath(folder), name).replace("\\", "/")
+        if os.path.isabs(repo_id):
+            root = os.path.realpath(repo_id).replace("\\", "/")
+            _, found, inside = path.partition(f"{root}/")
+        else:
+            _, found, inside = path.rpartition("/snapshots/")
+            inside = inside.partition("/")[2]
+        # A file link from elsewhere does not tell which build it is.
+        if not found or gguf_variant_key(inside).lower() == wanted:
+            return True
+    return loaded_variant.lower() == wanted
 
 
 _LOAD_STATE_UNVERIFIABLE_DETAIL = (
@@ -1258,6 +1289,7 @@ def _llama_cpp_blocks_delete(repo_id: str, variant: Optional[str]) -> bool:
                 repo_id,
                 variant,
                 getattr(backend, "hf_variant", None),
+                getattr(backend, "gguf_path", None),
             ):
                 return True
     return False

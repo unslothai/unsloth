@@ -5872,6 +5872,26 @@ def _cached_gguf_snapshots(repo_id: str):
             logger.debug("Cached snapshots of %s not read: %s", repo_id, e)
 
 
+def _cached_variant_matches(
+    repo_id: str, hf_variant: str
+) -> list[tuple[Path, list[str], list[str]]]:
+    """(snapshot, files, variant files); Q4_K_M-Paired stands in only with no plain file cached."""
+    from utils.models.model_config import _gguf_variant_key
+
+    found = []
+    for snap in _cached_gguf_snapshots(repo_id):
+        try:
+            files = _gguf_snapshot_files(snap)
+        except OSError as e:
+            logger.debug("Cached snapshot %s not read: %s", snap, e)
+            continue
+        matches = _gguf_files_for_variant(files, hf_variant)
+        if matches:
+            found.append((snap, files, matches))
+    wanted = hf_variant.strip().lower()
+    return [item for item in found if _gguf_variant_key(item[2][0]).lower() == wanted] or found
+
+
 def _cached_colocated_split_main(
     repo_id: str, main_filename: str, shards: Iterable[str], expected_sizes: dict[str, int]
 ) -> Optional[str]:
@@ -5912,9 +5932,8 @@ def _cached_engram_split_resolution(
     from core.inference.engram_tables import table_shard_skipped
 
     try:
-        for snap in _cached_gguf_snapshots(repo_id):
-            matches = _gguf_files_for_variant(_gguf_snapshot_files(snap), hf_variant)
-            split = _SHARD_FULL_RE.match(matches[0]) if matches else None
+        for snap, _files, matches in _cached_variant_matches(repo_id, hf_variant):
+            split = _SHARD_FULL_RE.match(matches[0])
             if split is None:
                 continue
             names = [
@@ -5944,11 +5963,7 @@ def _cached_variant_candidates(
         )
 
         pending_downloads = []
-        for snap in _cached_gguf_snapshots(repo_id):
-            cached_files = _gguf_snapshot_files(snap)
-            matches = _gguf_files_for_variant(cached_files, hf_variant)
-            if not matches:
-                continue
+        for snap, cached_files, matches in _cached_variant_matches(repo_id, hf_variant):
             main = matches[0]
             shards = _gguf_extra_shards(matches, main)
             split = _SHARD_FULL_RE.match(main)

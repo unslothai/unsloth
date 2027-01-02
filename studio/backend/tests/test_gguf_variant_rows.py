@@ -12,12 +12,14 @@ from core.inference.llama_cpp import _gguf_files_for_variant
 from hub.utils.gguf import (
     GgufVariantInfo,
     _apply_gguf_display_labels,
+    default_gguf_scope,
     extract_quant_label,
     gguf_variant_family,
     gguf_variant_key,
     group_gguf_variant_files,
     is_qualified_gguf_variant_key,
     list_local_gguf_variants,
+    pick_best_gguf,
 )
 from hub.utils.gguf_plan import build_gguf_variant_plans, is_main_gguf_variant_path
 from hub.utils.inventory_scan import complete_snapshot_variants
@@ -985,3 +987,89 @@ def test_the_remote_load_path_auto_selects_the_root_checkpoint():
     assert "identifier," in source
     # The filter reads the advertised identity, the one the lister assigns each row.
     assert "key = lambda v: _qualified_variant_name(v.filename, v.quant)" in source
+
+
+PLAIN = [f"Q4_K_M/model-Q4_K_M-0000{i}-of-00002.gguf" for i in (1, 2)]
+PAIRED = [f"Q4_K_M-Paired/model-Q4_K_M-Paired-0000{i}-of-00002.gguf" for i in (1, 2)]
+PAIRED_KEY = "Q4_K_M-Paired/model-Q4_K_M-Paired"
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        (PLAIN[1], "Q4_K_M"),
+        (PAIRED[1], PAIRED_KEY),
+        ("Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2.gguf", "Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2"),
+        ("Q4_K_M-GGUF/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("Q4_K_M-4.83bpw/model-Q4_K_M-4.83bpw.gguf", "Q4_K_M-4.83bpw"),
+        ("Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X.gguf", "Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X"),
+        ("Q4_K_M-Paired/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("model-Q4_K_M-Paired.gguf", "Q4_K_M"),
+        ("RCO-IQ3_S/m-RCO-IQ3_S-00001-of-00002.gguf", "RCO-IQ3_S/m-RCO-IQ3_S"),
+        ("model-Q4_K_M/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("RCO-IQ3_S/model-IQ3_S.gguf", "IQ3_S"),
+        ("UD-Q4_K_XL/model-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
+    ],
+)
+def test_a_tagged_quant_folder_is_its_own_build(path, expected):
+    assert gguf_variant_key(path) == _gguf_variant_key(path) == expected
+
+
+def test_a_tagged_build_lists_plans_and_loads_only_its_own_files():
+    names = sorted(PAIRED + PLAIN)
+    rows = group_gguf_variant_files([(name, 10) for name in names])
+    variants = [GgufVariantInfo(row[0], key, 10) for key, row in rows.items()]
+    _apply_gguf_display_labels(variants, "org/repo")
+    assert {v.quant: v.display_label for v in variants} == {
+        "Q4_K_M": None,
+        PAIRED_KEY: "Q4_K_M-Paired",
+    }
+    plans = build_gguf_variant_plans([_Sibling(name, 10) for name in names])
+    for key, files in (("Q4_K_M", PLAIN), (PAIRED_KEY, PAIRED)):
+        assert plans[key.lower()].main_filenames == frozenset(files)
+        assert _gguf_files_for_variant(names, key) == files
+    assert pick_best_gguf(names) == PLAIN[0]
+    assert pick_best_gguf(["Q4_0-X\\m-Q4_0-X.gguf", "Q4_0/m-Q4_0.gguf"]) == "Q4_0/m-Q4_0.gguf"
+    assert pick_best_gguf(["IQ2_S-X/m-IQ2_S-X.gguf", "Q4_0/m-Q4_0.gguf"]).startswith("IQ2_S-X/")
+    assert pick_best_gguf(["Q4_0-X/m-Q4_0-X.gguf", "distilled/m-Q4_0.gguf"]).startswith("Q4_0-X/")
+    others = ["m-Q2_0.gguf", "b/Q2_0-X/n-Q2_0-X.gguf", "m-Q2_g64.gguf"]
+    assert pick_best_gguf(others) == others[1]
+    untagged = ["alpha-Q2_0.gguf", "beta-Q2_0.gguf", "alpha-Q2_0_G128.gguf"]
+    assert pick_best_gguf(untagged) == "beta-Q2_0.gguf"
+    keys = ["BF16", PAIRED_KEY, "distilled/m-Q4_K_M"]
+    assert default_gguf_scope(keys) == keys[:2]
+    assert default_gguf_scope(names) == names
+
+
+def test_a_saved_bare_name_still_finds_a_lone_tagged_build():
+    from core.inference.local_model_resolver import _legacy_variant_aliases
+
+    paired = GgufVariantInfo(PAIRED[0], PAIRED_KEY, 10)
+    plain = GgufVariantInfo(PLAIN[0], "Q4_K_M", 10)
+    other = GgufVariantInfo("Q4_K_M-X/m-Q4_K_M-X.gguf", "Q4_K_M-X/m-Q4_K_M-X", 10)
+    assert dict(_legacy_variant_aliases([paired]))["q4_k_m"] == PAIRED_KEY
+    assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, plain]))
+    assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, other]))
+    for name in (LTX_FILES[1][0], f"distilled/{PAIRED[0]}"):
+        row = GgufVariantInfo(name, gguf_variant_key(name), 10)
+        assert not {"q6_k", "q4_k_m"} & dict(_legacy_variant_aliases([row])).keys()
+
+
+@pytest.mark.parametrize("torn_plain", [False, True])
+@pytest.mark.parametrize("exact", [False, True])
+def test_a_bare_name_skips_the_tagged_build_beside_a_torn_plain_one(tmp_path, torn_plain, exact):
+    from types import SimpleNamespace
+
+    from core.inference.local_model_resolver import _local_gguf_entry
+
+    repo = tmp_path / "models--org--repo"
+    snapshot = repo / "snapshots" / ("a" * 40)
+    for name in PAIRED + (PLAIN[:1] if torn_plain else []):
+        (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+        (snapshot / name).write_bytes(b"GGUF" + b"x" * 60)
+    info = SimpleNamespace(path = str(snapshot if exact else repo))
+    if not exact:
+        info.source = "hf_cache"
+    entry = _local_gguf_entry("org/repo", info, exact_snapshot = exact)
+    assert entry.variants == (PAIRED_KEY,)
+    assert ("q4_k_m" in dict(entry.aliases)) == (not torn_plain)
