@@ -6,9 +6,11 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Optional, TypeVar
+from typing import Callable, Iterable, Iterator, Optional, TypeVar
 
 from loggers import get_logger
 
@@ -16,6 +18,12 @@ logger = get_logger(__name__)
 
 
 _LOCATION_TTL_SECONDS = 2.0
+# Leaves time for the Hub inside the 20 s that Settings gives one embedding lookup.
+_SNAPSHOT_SEARCH_BUDGET_S = 8.0
+# Seconds left, held in a list so that threads with a copied context share it.
+_snapshot_search_left: ContextVar[Optional[list[float]]] = ContextVar(
+    "snapshot-search-left", default = None
+)
 _location_lock = threading.Lock()
 # kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
@@ -33,6 +41,8 @@ class LocationListing:
 
     hub_caches: dict[str, tuple[Path, ...]]
     file_dirs: dict[str, tuple[Path, ...]]
+    # A cache that names no repo, because it is empty or cannot be listed.
+    unlisted: tuple[Path, ...] = ()
 
     def caches_holding(self, repo: str) -> tuple[Path, ...]:
         return self.hub_caches.get(f"models--{repo.replace('/', '--')}".lower(), ())
@@ -153,22 +163,27 @@ def _build_custom_folder_listing(path: Path, recursive: bool) -> LocationListing
 
 def _build_cache_listing(root: Path) -> LocationListing:
     # Uncapped: a cache over the custom-folder entry cap must not lose the repo asked for.
+    entries = _list_entries(root, None)
     repos = [
         entry.name.lower()
-        for entry in _list_entries(root, None)
+        for entry in entries
         if entry.name.lower().startswith("models--") and _entry_is(entry, "dir")
     ]
-    return LocationListing({name: (root,) for name in repos}, {})
+    return LocationListing({name: (root,) for name in repos}, {}, () if entries else (root,))
 
 
-def _bounded(key: str, work: Callable[[], _T]) -> Optional[_T]:
+def _bounded(
+    key: str,
+    work: Callable[[], _T],
+    deadline: Optional[float] = None,
+) -> Optional[_T]:
     from hub.services.models.local_inventory import run_custom_folder_bounded_sync
     from utils.paths.scan_folder_health import STATUS_SLOW, scan_folder_status
 
     if scan_folder_status(key) == STATUS_SLOW:
         return None
     try:
-        return run_custom_folder_bounded_sync(key, work)
+        return run_custom_folder_bounded_sync(key, work, deadline)
     except Exception as exc:  # noqa: BLE001 - one unreadable location must not hide the others
         logger.debug("Could not read a model location: %s", exc)
         return None
@@ -178,9 +193,8 @@ def _norm_key(path: Path | str) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
-def _known_cache_rows() -> list[_Row]:
+def _known_cache_rows(active: Path) -> list[_Row]:
     """Paths are not resolved here: a dead mount would hang before the budget."""
-    from core.inference.stt_sidecar import _active_hf_hub_cache
     from hub.utils.paths import hf_default_cache_dir, legacy_hf_cache_dir
     from utils.hf_cache_settings import known_hf_hub_cache_candidates
 
@@ -189,7 +203,7 @@ def _known_cache_rows() -> list[_Row]:
     except Exception as exc:  # noqa: BLE001 - the legacy and default caches still count
         logger.debug("Could not list known Hub caches: %s", exc)
         known = []
-    seen = {_norm_key(_active_hf_hub_cache())}
+    seen = {_norm_key(active)}
     rows: list[_Row] = []
     for root in (*known, legacy_hf_cache_dir(), hf_default_cache_dir()):
         key = _norm_key(root)
@@ -215,22 +229,30 @@ def _custom_folder_rows() -> list[_Row]:
 
 
 def search_other_locations(
-    candidates: Callable[[LocationListing], Iterable[_C]], probe: Callable[[_C], Optional[_T]]
+    candidates: Callable[[LocationListing], Iterable[_C]],
+    probe: Callable[[_C], Optional[_T]],
+    active: Optional[Path] = None,
+    deadline: Optional[float] = None,
 ) -> Optional[_T]:
     """A location whose memoised listing names no candidate is skipped without touching the disk."""
-    from core.inference.stt_sidecar import _active_hf_hub_cache
+    if active is None:
+        from core.inference.stt_sidecar import _active_hf_hub_cache
+        active = Path(_active_hf_hub_cache())
 
     scope = account_scope()
     # Rows leave out the active cache, which a media load can replace.
-    rows_key = (scope, _norm_key(_active_hf_hub_cache()))
+    rows_key = (scope, _norm_key(active))
     rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:
-        rows = (*_known_cache_rows(), *_custom_folder_rows())
+        rows = (*_known_cache_rows(active), *_custom_folder_rows())
         _memo_put(_location_rows_memo, rows_key, rows)
     for raw, path, recursive, kind in rows:
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
         if listing is not None and not any(True for _ in candidates(listing)):
             continue
+        # The next lookup skips folders that hung in this one.
+        if deadline is not None and time.monotonic() >= deadline:
+            break
 
         def search(
             raw = raw,
@@ -253,7 +275,7 @@ def search_other_locations(
                     return found
             return None
 
-        found = _bounded(raw, search)
+        found = _bounded(raw, search, deadline)
         if found is not None:
             return found
     return None
@@ -287,3 +309,74 @@ def known_caches_holding(repos: Iterable[str]) -> list[Path]:
         lambda listing: (root for name in names for root in listing.caches_holding(name)), note
     )
     return list(found.values())
+
+
+def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
+    exact = f"models--{repo.replace('/', '--')}"
+
+    def names() -> Iterator[str]:
+        # A disk that ignores case would answer for another spelling, so only a listing tells there.
+        ignores_case = (hub_cache / exact.swapcase()).exists()
+        if not ignores_case:
+            yield exact
+        entries = _list_entries(hub_cache, None)
+        # Security: the pickle scan knows a cached repo by this prefix, in this case only.
+        same = {
+            e.name
+            for e in entries
+            if e.name.startswith("models--") and e.name.lower() == exact.lower()
+        }
+        # A shared cache can be readable without being listable.
+        if ignores_case and (exact in same or not entries):
+            yield exact
+        yield from sorted(same - {exact})
+
+    for name in names():
+        repo_dir = hub_cache / name
+        try:
+            rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
+            # Security: a separator or drive in the ref would join out of the cache.
+            if not rev or rev in (".", "..") or any(c in rev for c in "/\\:"):
+                continue
+            snapshot = repo_dir / "snapshots" / rev
+            if snapshot.is_dir():
+                yield snapshot
+        except (OSError, ValueError):
+            continue
+
+
+@contextmanager
+def shared_snapshot_search_budget() -> Iterator[None]:
+    """Only time spent searching counts: a slow Hub answer must not use up the budget."""
+    token = _snapshot_search_left.set([_SNAPSHOT_SEARCH_BUDGET_S])
+    try:
+        yield
+    finally:
+        _snapshot_search_left.reset(token)
+
+
+def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Optional[_T]:
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    def in_cache(hub_cache: Path) -> Optional[_T]:
+        for snapshot in _main_snapshots(hub_cache, repo):
+            found = lookup(snapshot)
+            if found is not None:
+                return found
+        return None
+
+    active = Path(active_hf_hub_cache())
+    found = in_cache(active)
+    if found is not None:
+        return found
+    left = _snapshot_search_left.get() or [_SNAPSHOT_SEARCH_BUDGET_S]
+    started = time.monotonic()
+    try:
+        return search_other_locations(
+            lambda listing: listing.caches_holding(repo) or listing.unlisted,
+            in_cache,
+            active,
+            started + left[0],
+        )
+    finally:
+        left[0] -= time.monotonic() - started
