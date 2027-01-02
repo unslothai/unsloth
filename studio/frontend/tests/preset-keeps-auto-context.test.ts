@@ -12,8 +12,11 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { useChatRuntimeStore } = await import("../src/features/chat/stores/chat-runtime-store.ts");
-const { applyPresetLoadConfig, capturePresetLoadConfig } = await import(
+const { applyPresetLoadConfig, capturePresetLoadConfig, EMPTY_PRESET_LOAD_CONFIG } = await import(
   "../src/features/chat/presets/preset-load-config.ts"
+);
+const { loadSettingsAwaitReload } = await import(
+  "../src/features/model-picker/model-config/apply-per-model-config.ts"
 );
 
 /** A GGUF that runs with 168,192 tokens and three MTP drafts. */
@@ -52,4 +55,14 @@ test("a context set by hand and the one of a fixed layer count are saved", () =>
   assert.equal(capturePresetLoadConfig()?.customContextLength, 65536);
   loaded({ gpuMemoryMode: "manual", gpuLayers: 20 });
   assert.equal(capturePresetLoadConfig()?.customContextLength, 168192);
+});
+
+test("a picked preset leaves the running model with settings that wait for a reload", () => {
+  const settled = { loadedCustomContextLength: null, loadedSpeculativeType: "mtp", loadedSpecDraftNMax: 3 };
+  loaded(settled);
+  assert.equal(loadSettingsAwaitReload(useChatRuntimeStore.getState()), false);
+  applyPresetLoadConfig({ ...EMPTY_PRESET_LOAD_CONFIG, customContextLength: 65536, speculativeType: "mtp", specDraftNMax: 3 });
+  assert.equal(loadSettingsAwaitReload(useChatRuntimeStore.getState()), true);
+  loaded({ ...settled, customContextLength: 65536, loadedCustomContextLength: 65536 });
+  assert.equal(loadSettingsAwaitReload(useChatRuntimeStore.getState()), false);
 });
