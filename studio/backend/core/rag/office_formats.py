@@ -618,15 +618,37 @@ def _xlsx_unicode(text: str) -> str:
     return text
 
 
+def _xlsx_raise_superscript(parts: list[str], start: int) -> None:
+    from ..inference._html_to_md import _raise_superscript
+    if not parts[start][0].isspace():
+        _raise_superscript(parts, start)
+
+
 def _xlsx_text(node: ET.Element) -> str:
     # Phonetic hints (<rPh>) are skipped.
     parts = []
+    raised = None
     for child in node:
         if child.tag == _q("s", "t"):
-            parts.append(_decode_xstring(child.text or ""))
+            t, align = child, None
         elif child.tag == _q("s", "r"):
             t = child.find(_q("s", "t"))
-            parts.append(_decode_xstring(t.text or "") if t is not None else "")
+            props = child.find(_q("s", "rPr"))
+            align = props.find(_q("s", "vertAlign")) if props is not None else None
+        else:
+            continue
+        if t is None or not t.text:
+            continue
+        # Formatting changes can split a single exponent across several runs.
+        if align is not None and align.get("val") == "superscript":
+            if raised is None:
+                raised = len(parts)
+        elif raised is not None:
+            _xlsx_raise_superscript(parts, raised)
+            raised = None
+        parts.append(_decode_xstring(t.text))
+    if raised is not None:
+        _xlsx_raise_superscript(parts, raised)
     return _xlsx_unicode("".join(parts))
 
 
