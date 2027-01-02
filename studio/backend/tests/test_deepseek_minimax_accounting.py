@@ -26,7 +26,11 @@ PEAK_MS = int(PEAK_AT.timestamp() * 1000)
 OFFPEAK_MS = int(OFFPEAK_AT.timestamp() * 1000)
 
 
-def _isclose(a, b, tol = 1e-6):
+def _isclose(
+    a,
+    b,
+    tol = 1e-6,
+):
     return math.isclose(a, b, rel_tol = tol, abs_tol = tol)
 
 
@@ -88,7 +92,9 @@ def test_minimax_standard_priority_and_long_context_tier():
     pri = calculate_cost("minimax", "MiniMax-M4", {**usage, "service_tier": "priority"})
     assert _isclose(pri["total_usd"], std["total_usd"] * prices["priority_mult"])
     assert "priority" in pri["model_priced"]
-    long_ctx = calculate_cost("minimax", "MiniMax-M3", {"prompt_tokens": 600_000, "completion_tokens": 0})
+    long_ctx = calculate_cost(
+        "minimax", "MiniMax-M3", {"prompt_tokens": 600_000, "completion_tokens": 0}
+    )
     m3 = MINIMAX_PRICING["MiniMax-M3"]
     assert _isclose(long_ctx["input_usd"], 0.6 * m3["long_context_input_per_mtok"])
     assert ">512k" in long_ctx["model_priced"]

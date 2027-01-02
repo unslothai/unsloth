@@ -126,17 +126,11 @@ class _Tokens:
             usage = {
                 "prompt_tokens": known_input,
                 "completion_tokens": self.output,
-                "prompt_tokens_details": {
-                    "cached_tokens": min(self.cached or 0, known_input)
-                }
+                "prompt_tokens_details": {"cached_tokens": min(self.cached or 0, known_input)}
                 if known_input
                 else {},
             }
-            at = (
-                datetime.fromtimestamp(at_ms / 1000.0, tz = timezone.utc)
-                if at_ms
-                else None
-            )
+            at = datetime.fromtimestamp(at_ms / 1000.0, tz = timezone.utc) if at_ms else None
             calc = pricing.calculate_cost(vendor, model, usage, at = at)
             if calc.get("priced"):
                 self.priced = known_input + self.output

@@ -127,13 +127,40 @@ DEEPSEEK_ALIASES: dict[str, str] = {
 }
 DEEPSEEK_PEAK_WINDOWS_UTC = ((1, 4), (6, 10))
 CN_PUBLIC_HOLIDAYS_2026 = {
-    "2026-01-01", "2026-01-02", "2026-01-03",
-    "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
-    "2026-04-04", "2026-04-05", "2026-04-06",
-    "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
-    "2026-06-19", "2026-06-20", "2026-06-21",
-    "2026-09-25", "2026-09-26", "2026-09-27",
-    "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08",
+    "2026-01-01",
+    "2026-01-02",
+    "2026-01-03",
+    "2026-02-15",
+    "2026-02-16",
+    "2026-02-17",
+    "2026-02-18",
+    "2026-02-19",
+    "2026-02-20",
+    "2026-02-21",
+    "2026-02-22",
+    "2026-02-23",
+    "2026-04-04",
+    "2026-04-05",
+    "2026-04-06",
+    "2026-05-01",
+    "2026-05-02",
+    "2026-05-03",
+    "2026-05-04",
+    "2026-05-05",
+    "2026-06-19",
+    "2026-06-20",
+    "2026-06-21",
+    "2026-09-25",
+    "2026-09-26",
+    "2026-09-27",
+    "2026-10-01",
+    "2026-10-02",
+    "2026-10-03",
+    "2026-10-04",
+    "2026-10-05",
+    "2026-10-06",
+    "2026-10-07",
+    "2026-10-08",
 }
 MINIMAX_PRICING: dict[str, dict[str, float]] = {
     "MiniMax-M4": {
@@ -168,6 +195,7 @@ MINIMAX_ALIASES: dict[str, str] = {
 
 def _cn_holidays() -> set[str]:
     import os as _os
+
     raw = _os.environ.get("UNSLOTH_DEEPSEEK_CN_HOLIDAYS", "").strip()
     if raw:
         return {d.strip() for d in raw.split(",") if d.strip()}
@@ -202,8 +230,6 @@ def normalize_model(provider: str, model: str) -> Optional[str]:
         canon = MINIMAX_ALIASES.get(key, key)
         return canon if canon in MINIMAX_PRICING else None
     return None
-
-
 
 
 # Sonnet 5 launch rate ends 2026-08-31; delete the entry after the cutover.
@@ -371,7 +397,9 @@ def calculate_cost(
         if long_ctx:
             base_in = prices["long_context_input_per_mtok"]
             out_per = prices["long_context_output_per_mtok"]
-            base_read = prices.get("long_context_cache_read_per_mtok", prices["cache_read_per_mtok"])
+            base_read = prices.get(
+                "long_context_cache_read_per_mtok", prices["cache_read_per_mtok"]
+            )
         else:
             base_in = prices["input_per_mtok"]
             out_per = prices["output_per_mtok"]
