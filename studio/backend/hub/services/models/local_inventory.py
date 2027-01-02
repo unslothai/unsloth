@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import hashlib
 import math
 import os
 import re
@@ -879,7 +880,13 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        gguf_quants = (
+            frozenset(map(str.lower, hf_cache_scan.complete_snapshot_variants(str(scan_path))))
+            if any(row.model_format == "gguf" for row in rows)
+            else frozenset()
+        )
         for row in rows:
+            row._scan_gguf_quants = gguf_quants
             row._scan_unfinished = snapshot_partial or gguf_partial
             row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
@@ -1960,6 +1967,8 @@ def _scan_custom_folder(
                 folder_path, limit = remaining, materialize_links = materialize_ollama_links
             )
         )
+    for row in selectable:
+        row._scan_in_custom_folder = True
     return selectable[:_MAX_MODELS_PER_CUSTOM_FOLDER]
 
 
@@ -2042,8 +2051,36 @@ def _merge_custom_rows_listed_natively(
     return [m for m in native_models if id(m) not in replaced], kept_custom
 
 
-def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
+def _copies_with_other_quants(
+    kept: LocalModelInfo, copies: list[LocalModelInfo]
+) -> list[LocalModelInfo]:
+    # The kept row already offers the quants of current and earlier Models folders.
+    held = set(kept._scan_gguf_quants).union(
+        *(row._scan_gguf_quants for row in copies if not row._scan_in_custom_folder)
+    )
+    found = []
+    for row in copies:
+        if (
+            row is kept
+            or row.partial
+            or not row._scan_in_custom_folder
+            or row._scan_gguf_quants <= held
+        ):
+            continue
+        held |= row._scan_gguf_quants
+        # The id names the repo only, and rows are selected by it.
+        copy_id = hashlib.sha256(row.path.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        inventory_id = _local_inventory_id(row.source, "gguf", row.model_id, copy_id)
+        found.append(row.model_copy(update = {"inventory_id": inventory_id}))
+    return found
+
+
+def _dedupe_local_models(
+    local_models: List[LocalModelInfo], *, keep_other_quants: bool = False
+) -> list[LocalModelInfo]:
+    """``keep_other_quants`` is for pickers: the API index would let such a copy answer for the repo id."""
     deduped: dict[str, LocalModelInfo] = {}
+    cached_ggufs: dict[str, list[LocalModelInfo]] = {}
     custom_models: list[LocalModelInfo] = []
     for model in local_models:
         if model.source == "custom":
@@ -2058,6 +2095,8 @@ def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelI
                     model.format_variant or "",
                 )
             )
+            if keep_other_quants and model.model_format == "gguf":
+                cached_ggufs.setdefault(key, []).append(model)
         else:
             row_key = model.inventory_id or model.id
             key = row_key
@@ -2078,8 +2117,14 @@ def _dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelI
         if prefer_candidate:
             deduped[key] = model
 
+    other_quants = [
+        row
+        for key, copies in cached_ggufs.items()
+        if len(copies) > 1
+        for row in _copies_with_other_quants(deduped[key], copies)
+    ]
     native_values, custom_values = _merge_custom_rows_listed_natively(
-        _dedupe_custom_local_models(custom_models), list(deduped.values())
+        _dedupe_custom_local_models(custom_models), [*deduped.values(), *other_quants]
     )
     return sorted(
         native_values + gguf.suppress_grouped_gguf_file_rows(custom_values),
@@ -2102,7 +2147,7 @@ def _filter_hidden_models(local_models: List[LocalModelInfo]) -> list[LocalModel
 
 
 def _filter_and_dedupe_local_models(local_models: List[LocalModelInfo]) -> list[LocalModelInfo]:
-    return _dedupe_local_models(_filter_hidden_models(local_models))
+    return _dedupe_local_models(_filter_hidden_models(local_models), keep_other_quants = True)
 
 
 async def _scan_local_models_response(

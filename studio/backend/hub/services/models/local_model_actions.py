@@ -28,10 +28,20 @@ def _identity(raw: str | os.PathLike) -> str:
     return os.path.normcase(os.path.realpath(os.path.expanduser(str(raw))))
 
 
+def _row_allowed(
+    row: LocalModelInfo, sources: frozenset[str], allow_inactive_hf_cache: bool
+) -> bool:
+    if row.source in sources:
+        return True
+    return allow_inactive_hf_cache and row.source == "hf_cache" and row.active_cache is False
+
+
 async def _listed_rows(
     path: str,
     sources: frozenset[str],
     row_id: str | None = None,
+    *,
+    allow_inactive_hf_cache: bool = False,
 ) -> tuple[list[LocalModelInfo], list[LocalModelInfo]]:
     """The rows asked for, then every other row of the listing."""
     if not path or not path.strip():
@@ -41,7 +51,7 @@ async def _listed_rows(
     matches = [
         row
         for row in listing.models
-        if row.source in sources
+        if _row_allowed(row, sources, allow_inactive_hf_cache)
         and row.path
         and _identity(row.path) == wanted
         # Ollama tags over one blob share a path; the formats of one folder share path and id, not inventory_id.
@@ -60,8 +70,12 @@ async def _listed_row(
     path: str,
     sources: frozenset[str],
     row_id: str | None = None,
+    *,
+    allow_inactive_hf_cache: bool = False,
 ) -> LocalModelInfo:
-    return (await _listed_rows(path, sources, row_id))[0][0]
+    return (
+        await _listed_rows(path, sources, row_id, allow_inactive_hf_cache = allow_inactive_hf_cache)
+    )[0][0]
 
 
 def _hf_cache_roots() -> set[str]:
@@ -216,7 +230,7 @@ async def reveal_local_model_response(path: str, row_id: str | None = None) -> d
     account_access.require_installation_owner()
     from utils.paths.path_utils import reveal_in_file_manager
 
-    row = await _listed_row(path, LOCAL_SOURCES, row_id)
+    row = await _listed_row(path, LOCAL_SOURCES, row_id, allow_inactive_hf_cache = True)
     target = Path(row.path)
     try:
         await asyncio.to_thread(reveal_in_file_manager, target)
