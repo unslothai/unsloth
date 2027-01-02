@@ -329,6 +329,7 @@ async function editBox() {
   const page = await audioPage();
   const edit = page.edits.getState;
   let source = {} as Source;
+  let onChange: (next: AudioSourceSelection | null) => void = () => {};
   const { EditBox } = loadWithStubs<{ EditBox: Parameters<typeof open>[0] }>(
     new URL("../src/features/audio/simple/tool-boxes.tsx", import.meta.url),
     loose({
@@ -337,7 +338,8 @@ async function editBox() {
       "../stores/audio-edit-store": page.audio("stores/audio-edit-store.ts"),
       "../hooks/use-edit-generation": page.audio("hooks/use-edit-generation.ts"),
       "./source-box": {
-        SourceBox: (props: object) => {
+        SourceBox: (props: { onChange: (next: AudioSourceSelection | null) => void }) => {
+          onChange = props.onChange;
           source = use({ ...props, box: "edit" });
           return null;
         },
@@ -356,7 +358,12 @@ async function editBox() {
     assert.equal(edit().undo, null);
   };
   const clear = () => source.clear();
-  return { page, edit, view, add, clear };
+  const pick = async (next: AudioSourceSelection) => {
+    source.dismissError();
+    onChange(next);
+    await view.settle();
+  };
+  return { page, edit, view, add, clear, pick };
 }
 
 test("only a successful Edit upload replaces the user's words and offers Undo", async () => {
@@ -408,7 +415,8 @@ test("only a successful Edit upload replaces the user's words and offers Undo", 
 });
 
 test("Undo after removing a recording and adding another brings both the recording and its words back", async () => {
-  const { page, edit, view, add, clear } = await editBox();
+  const { page, edit, view, add, clear, pick } = await editBox();
+  const other = { ...oldClip, id: "other" };
   page.edits.setState({ source: oldClip, transcript: "", editedTouched: false });
   await view.settle();
   view.find("WriteField")[0].props.onChange("Tuesday");
@@ -419,6 +427,18 @@ test("Undo after removing a recording and adding another brings both the recordi
   assert.equal(edit().source.id, "after-removal.wav");
   edit().undo();
   assert.deepEqual([edit().source, edit().transcript], [oldClip, "Tuesday"]);
+
+  clear();
+  await view.settle();
+  await pick(other);
+  assert.equal(edit().source.id, "other");
+  edit().undo();
+  assert.deepEqual([edit().source, edit().transcript], [oldClip, "Tuesday"]);
+
+  clear();
+  await view.settle();
+  await pick(oldClip);
+  assert.deepEqual([edit().source, edit().transcript, edit().undo], [oldClip, "Tuesday", null]);
   view.close();
 });
 
@@ -443,16 +463,22 @@ test("Undo never joins one recording with the words of another", async () => {
   edit().undo();
   assert.deepEqual([edit().source, edit().transcript], [other, "Friday"]);
 
-  await show(oldClip, "Tuesday");
-  await add("refused-again.wav");
-  uploads.find(({ name }) => name === "refused-again.wav")!.fail();
-  await view.settle();
-  await show(other, "Friday");
-  edit().setSource(null);
-  await view.settle();
-  await add("unrelated.wav");
-  await land("unrelated.wav");
-  assert.equal(edit().source.id, "unrelated.wav");
-  assert.equal(edit().undo, null);
+  for (const [label, nextDraft] of [
+    ["matching-id", { source: other, transcript: "Friday", transcriptFor: other.id, transcriptTouched: true, edited: "Friday", editedTouched: false }],
+    ["null-transcriptFor", { source: other, transcript: "", transcriptFor: null, transcriptTouched: false, edited: "Friday", editedTouched: true, recipeText: null }],
+  ] as const) {
+    await show(oldClip, "Tuesday");
+    await add(`refused-${label}.wav`);
+    uploads.find(({ name }) => name === `refused-${label}.wav`)!.fail();
+    await view.settle();
+    page.edits.setState(nextDraft);
+    await view.settle();
+    edit().setSource(null);
+    await view.settle();
+    await add(`unrelated-${label}.wav`);
+    await land(`unrelated-${label}.wav`);
+    assert.equal(edit().source.id, `unrelated-${label}.wav`, label);
+    assert.equal(edit().undo, null, label);
+  }
   view.close();
 });

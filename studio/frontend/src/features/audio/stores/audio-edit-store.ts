@@ -101,8 +101,8 @@ export function replaceEditDraft(replace: () => void, state = useAudioEditStore.
   const original = before.transcriptTouched && before.transcript.trim();
   if (!original && !correction) return;
   if (
-    before.source?.id === after.source?.id &&
-    before.source?.kind === after.source?.kind &&
+    before.source.id === after.source?.id &&
+    before.source.kind === after.source?.kind &&
     before.transcript === after.transcript &&
     before.edited === after.edited
   ) return;

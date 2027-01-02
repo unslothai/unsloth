@@ -363,6 +363,24 @@ export function EditBox({
   const { transcript, edited, transcriber, source, adapter, mode, delivery } = edit;
   const store = useAudioEditStore.getState();
   const replacedSource = useRef<AudioSourceSelection | null>(null);
+  useEffect(() => {
+    if (source) replacedSource.current = null;
+  }, [source]);
+  const captureReplacement = () => {
+    const draft = useAudioEditStore.getState();
+    // Source is already cleared after X, a retry or a second pick.
+    const last = draft.source ?? replacedSource.current;
+    const previous = last && (!draft.transcriptFor || draft.transcriptFor === last.id) ? last : null;
+    return (next: AudioSourceSelection) => {
+      replacedSource.current = null;
+      const same = previous?.kind === next.kind && previous.id === next.id;
+      if (same && !useAudioEditStore.getState().source) {
+        draft.setSource(next);
+        return;
+      }
+      replaceEditDraft(() => adoptEditSource(next), { ...draft, source: previous });
+    };
+  };
   const segments = useMemo(
     () => diffSegments(transcript, edited),
     [transcript, edited],
@@ -378,26 +396,13 @@ export function EditBox({
         ask={ASKS.edit}
         value={source}
         onChange={(next) => {
-          if (next) replaceEditDraft(() => adoptEditSource(next));
+          if (next) captureReplacement()(next);
           else {
             replacedSource.current = useAudioEditStore.getState().source ?? replacedSource.current;
             adoptEditSource(null);
           }
         }}
-        onUploadStart={() => {
-          const draft = useAudioEditStore.getState();
-          // The source is already cleared after X, a retry or a second pick.
-          const last = draft.source ?? replacedSource.current;
-          const previous = last && (!draft.transcriptFor || draft.transcriptFor === last.id) ? last : null;
-          return (next) => {
-            replacedSource.current = null;
-            if (previous?.kind === next.kind && previous.id === next.id) {
-              draft.setSource(next);
-              return;
-            }
-            replaceEditDraft(() => adoptEditSource(next), { ...draft, source: previous });
-          };
-        }}
+        onUploadStart={captureReplacement}
         onStatus={edit.setSourceStatus}
         handle={edit.sourceHandle}
         clips={clips}
