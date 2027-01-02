@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
 import json
 import sys
 import time
@@ -772,3 +774,390 @@ def test_marked_bf16_pairs_with_clean_bf16_and_refuses_quantized(
         d.DiffusionBackend._ideogram4_second_scan(
             str(m_second), first_scan, "single_file", plain_fp8 = True
         )
+
+
+@pytest.mark.parametrize(
+    "other",
+    ["same", "different", "sibling", "separate", "wrong_revision", "wrong_family", "disabled"],
+)
+def test_delete_last_staged_gguf_removes_only_its_second_model(tiny, tmp_path, monkeypatch, other):
+    import huggingface_hub
+    from safetensors.torch import load_file
+
+    from hub.services.models import companion_cleanup, deletion
+    from hub.utils import download_manifest, state_dir
+
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setenv("UNSLOTH_IDEOGRAM4_DELETE_PAIR", "0" if other == "disabled" else "1")
+    repo_id, commit = "someone/ideogram-4-gguf", "a" * 40
+    root = tmp_path / "hub"
+    snapshot = root / "models--someone--ideogram-4-gguf" / "snapshots" / commit
+    snapshot.mkdir(parents = True)
+    main = snapshot / "ideogram4-Q4_0.gguf"
+    second = snapshot / (
+        "ideogram4_unconditional-Q8_0.gguf"
+        if other == "different"
+        else "ideogram4_uncond-Q4_0.gguf"
+    )
+    for file, suffix in ((main, ""), (second, "_unconditional")):
+        state = load_file(str(tiny / "files" / "bf16" / f"ideogram4{suffix}_bf16.safetensors"))
+        shared._write_gguf(
+            file, state, "Q8_0" if file == second and other == "different" else "Q4_0"
+        )
+    if other == "wrong_family":
+        second.write_bytes(b"not a model")
+    sibling = snapshot / "ideogram4-Q6_K.gguf"
+    if other == "sibling":
+        sibling.write_bytes(main.read_bytes())
+    if other != "separate":
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            "@diffusion" if other == "different" else "@hub-assets",
+            [download_manifest.ExpectedFile(f.name, f.stat().st_size) for f in (main, second)],
+            hub_cache = root,
+            metadata_derived = True,
+            commit_hash = "b" * 40 if other == "wrong_revision" else commit,
+        )
+    if other == "same":
+        _, family = _draw(snapshot, gguf_filename = main.name, base_repo = str(tiny / "base"))
+        assert family == "ideogram-4"
+
+    repo = next(iter(huggingface_hub.scan_cache_dir(root).repos))
+    paired = other in ("same", "different")
+    scope = "@diffusion" if other == "different" else "@hub-assets"
+    expected = main.stat().st_size + (second.stat().st_size if paired else 0)
+    assert companion_cleanup._variant_bytes(repo, "Q4_0") == expected
+    deletion._delete_gguf_variant_from_repos(repo_id, "Q4_0", [repo], None, root = root)
+    assert not main.exists()
+    assert second.exists() == (not paired)
+    assert sibling.exists() == (other == "sibling")
+    if other != "separate":
+        assert (
+            download_manifest.read_manifest("model", repo_id, scope, hub_cache = root) is None
+        ) == paired
+
+
+def test_ideogram4_pair_deletion_safety_and_manifest_cleanup(tmp_path, monkeypatch):
+    import asyncio
+    import hashlib
+    import os
+
+    import huggingface_hub
+    from _sparse_file import extend_sparse
+    from fastapi import HTTPException
+
+    from hub.services.models import cache_inventory, companion_cleanup, deletion, downloads
+    from hub.utils import (
+        download_manifest,
+        download_registry,
+        hf_cache_state,
+        inventory_scan,
+        state_dir,
+    )
+
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.delenv("UNSLOTH_IDEOGRAM4_DELETE_PAIR", raising = False)
+
+    def _can_symlink() -> bool:
+        probe_target = tmp_path / ".symlink_target"
+        probe_link = tmp_path / ".symlink_probe"
+        probe_target.write_bytes(b"")
+        try:
+            os.symlink(probe_target, probe_link)
+            return True
+        except OSError:
+            return False
+        finally:
+            probe_link.unlink(missing_ok = True)
+            probe_target.unlink(missing_ok = True)
+
+    symlinks_ok = _can_symlink()
+
+    def _write_sparse_gguf(target: Path, pad: int = 0) -> int:
+        target.parent.mkdir(parents = True, exist_ok = True)
+        tmp_gguf = target.with_name(f".{target.name}.tmp.gguf")
+        shared._header_file(tmp_gguf, "4")
+        size = tmp_gguf.stat().st_size + pad
+        if pad:
+            with tmp_gguf.open("r+b") as fh:
+                extend_sparse(fh, size)
+        os.replace(tmp_gguf, target)
+        return size
+
+    def _seed_symlink_pair(
+        hub_root: Path,
+        repo_id: str = "someone/ideogram-4-gguf",
+        commit: str = "a" * 40,
+        main_rel: str = "ideogram4-Q4_0.gguf",
+        second_rel: str = "ideogram4_uncond-Q4_0.gguf",
+        scope: str = "@hub-assets",
+        *,
+        shared_second_with: str | None = None,
+    ):
+        repo_dir = hub_root / ("models--" + repo_id.replace("/", "--"))
+        blobs_dir = repo_dir / "blobs"
+        snapshot = repo_dir / "snapshots" / commit
+        blobs_dir.mkdir(parents = True, exist_ok = True)
+        snapshot.mkdir(parents = True, exist_ok = True)
+
+        expected = []
+        created = {}
+        for rel, pad in ((main_rel, 0), (second_rel, 64)):
+            sha = hashlib.sha256(f"{hub_root}:{repo_id}:{rel}".encode()).hexdigest()
+            snap_file = snapshot / rel
+            snap_file.parent.mkdir(parents = True, exist_ok = True)
+            blob_link = blobs_dir / sha
+            if symlinks_ok:
+                if rel == second_rel and shared_second_with is not None:
+                    shared_store = hub_root / "blobs" / sha[:2] / sha
+                    size = _write_sparse_gguf(shared_store, pad = pad)
+                    other_repo = hub_root / ("models--" + shared_second_with.replace("/", "--"))
+                    other_blob = other_repo / "blobs" / sha
+                    other_snap = other_repo / "snapshots" / commit / Path(second_rel).name
+                    other_blob.parent.mkdir(parents = True, exist_ok = True)
+                    other_snap.parent.mkdir(parents = True, exist_ok = True)
+                    os.symlink(os.path.relpath(shared_store, blob_link.parent), blob_link)
+                    os.symlink(os.path.relpath(shared_store, other_blob.parent), other_blob)
+                    os.symlink(os.path.relpath(other_blob, other_snap.parent), other_snap)
+                    refs_file = shared_store.with_name(f"{sha}.refs")
+                    refs_file.write_text(
+                        "\n".join(
+                            [
+                                blob_link.relative_to(hub_root).as_posix(),
+                                other_blob.relative_to(hub_root).as_posix(),
+                            ]
+                        )
+                        + "\n",
+                        encoding = "utf-8",
+                    )
+                    created["shared_store"] = shared_store
+                    created["other_snap"] = other_snap
+                else:
+                    size = _write_sparse_gguf(blob_link, pad = pad)
+                os.symlink(os.path.relpath(blob_link, snap_file.parent), snap_file)
+            else:
+                size = _write_sparse_gguf(snap_file, pad = pad)
+                blob_link = snap_file
+            expected.append(download_manifest.ExpectedFile(rel, size, sha256 = sha))
+            created[rel] = (snap_file, blob_link, size, sha)
+        assert download_manifest.write_manifest(
+            "model",
+            repo_id,
+            scope,
+            expected,
+            hub_cache = hub_root,
+            metadata_derived = True,
+            commit_hash = commit,
+        )
+        return repo_dir, snapshot, created
+
+    def _scan_one(hub_root: Path, repo_id: str = "someone/ideogram-4-gguf"):
+        return next(
+            r for r in huggingface_hub.scan_cache_dir(hub_root).repos if r.repo_id == repo_id
+        )
+
+    hub1 = tmp_path / "hub1"
+    _repo_dir1, snap1, files1 = _seed_symlink_pair(hub1)
+    user_note = snap1 / "notes.txt"
+    user_note.write_text("keep me", encoding = "utf-8")
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *_a, **_k: [hub1])
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda *_a, **_k: [hub1])
+    cache_inventory.invalidate_hf_cache_scans()
+    repo1 = _scan_one(hub1)
+    assert companion_cleanup._remaining_main_gguf_variants(repo1, excluding = "Q4_0") == set()
+    deletion._delete_gguf_variant_from_repos(
+        "someone/ideogram-4-gguf", "Q4_0", [repo1], None, root = hub1
+    )
+    assert not files1["ideogram4-Q4_0.gguf"][0].exists()
+    assert not files1["ideogram4_uncond-Q4_0.gguf"][0].exists()
+    assert user_note.read_text(encoding = "utf-8") == "keep me"
+    assert (
+        download_manifest.read_manifest(
+            "model", "someone/ideogram-4-gguf", "@hub-assets", hub_cache = hub1
+        )
+        is None
+    )
+    cache_inventory.invalidate_hf_cache_scans()
+    assert cache_inventory._scan_cached_gguf() == []
+
+    if symlinks_ok:
+        hub2 = tmp_path / "hub2"
+        _rd2, _sn2, files2 = _seed_symlink_pair(hub2, shared_second_with = "other/ideogram-4-gguf")
+        repo2 = _scan_one(hub2)
+        assert (
+            companion_cleanup._variant_bytes(repo2, "Q4_0", freed = True)
+            == files2["ideogram4-Q4_0.gguf"][2]
+        )
+        deletion._delete_gguf_variant_from_repos(
+            "someone/ideogram-4-gguf", "Q4_0", [repo2], None, root = hub2
+        )
+        assert not files2["ideogram4-Q4_0.gguf"][0].exists()
+        assert not files2["ideogram4_uncond-Q4_0.gguf"][0].exists()
+        assert files2["shared_store"].exists()
+        assert (
+            files2["other_snap"].exists()
+            and files2["other_snap"].stat().st_size == files2["ideogram4_uncond-Q4_0.gguf"][2]
+        )
+
+    hub3 = tmp_path / "hub3"
+    snap3 = hub3 / "models--someone--ideogram-4-gguf" / "snapshots" / ("a" * 40)
+    other3 = hub3 / "models--other--ideogram-4-gguf" / "snapshots" / ("a" * 40)
+    snap3.mkdir(parents = True)
+    other3.mkdir(parents = True)
+    m3 = shared._header_file(snap3 / "ideogram4-Q4_0.gguf", "4")
+    s3 = shared._header_file(snap3 / "ideogram4_uncond-Q4_0.gguf", "4")
+    other_s3 = other3 / "ideogram4_uncond-Q4_0.gguf"
+    os.link(s3, other_s3)
+    download_manifest.write_manifest(
+        "model",
+        "someone/ideogram-4-gguf",
+        "@hub-assets",
+        [download_manifest.ExpectedFile(f.name, f.stat().st_size) for f in (m3, s3)],
+        hub_cache = hub3,
+        metadata_derived = True,
+        commit_hash = "a" * 40,
+    )
+    repo3 = _scan_one(hub3)
+    assert companion_cleanup._variant_bytes(repo3, "Q4_0", freed = True) == m3.stat().st_size
+    deletion._delete_gguf_variant_from_repos(
+        "someone/ideogram-4-gguf", "Q4_0", [repo3], None, root = hub3
+    )
+    assert not m3.exists() and not s3.exists()
+    assert other_s3.exists() and other_s3.stat().st_nlink == 1
+
+    for blocker in (
+        "incomplete",
+        "other_manifest",
+        "repo_manifest",
+        "cancel_marker",
+        "same_cancel_marker",
+        "corrupt_manifest",
+    ):
+        hub_b = tmp_path / f"hub_{blocker}"
+        rd_b, _sn_b, files_b = _seed_symlink_pair(hub_b)
+        if blocker == "incomplete":
+            (rd_b / "blobs" / ("f" * 64 + ".incomplete")).write_bytes(b"part")
+        elif blocker == "other_manifest":
+            download_manifest.write_manifest(
+                "model",
+                "someone/ideogram-4-gguf",
+                "@diffusion",
+                [
+                    download_manifest.ExpectedFile("ideogram4-Q6_K.gguf", 10),
+                    download_manifest.ExpectedFile(
+                        "ideogram4_uncond-Q4_0.gguf", files_b["ideogram4_uncond-Q4_0.gguf"][2]
+                    ),
+                ],
+                hub_cache = hub_b,
+                metadata_derived = True,
+                commit_hash = "a" * 40,
+            )
+        elif blocker == "repo_manifest":
+            download_manifest.write_manifest(
+                "model",
+                "someone/ideogram-4-gguf",
+                None,
+                [download_manifest.ExpectedFile("ideogram4-Q4_0.gguf", 10)],
+                hub_cache = hub_b,
+                metadata_derived = True,
+                commit_hash = "a" * 40,
+            )
+        elif blocker in ("cancel_marker", "same_cancel_marker"):
+            download_manifest.write_cancel_marker(
+                "model",
+                "someone/ideogram-4-gguf",
+                "Q4_0" if blocker == "same_cancel_marker" else "Q6_K",
+                "http",
+                hub_cache = hub_b,
+            )
+        elif blocker == "corrupt_manifest":
+            bad_path = state_dir.manifest_path(
+                "model", "someone/ideogram-4-gguf", "Q6_K", hub_cache = hub_b, create = True
+            )
+            bad_path.write_text("{not-json", encoding = "utf-8")
+        repo_b = _scan_one(hub_b)
+        assert deletion._staged_ideogram_pair(repo_b, "Q4_0") == frozenset(), blocker
+
+    if symlinks_ok:
+        hub_ext = tmp_path / "hub_ext"
+        _rd_ext, _sn_ext, files_ext = _seed_symlink_pair(hub_ext)
+        outside = tmp_path / "outside.gguf"
+        _write_sparse_gguf(outside, pad = 64)
+        sec_snap = files_ext["ideogram4_uncond-Q4_0.gguf"][0]
+        sec_snap.unlink()
+        os.symlink(outside, sec_snap)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_ext), "Q4_0") == frozenset()
+        assert outside.exists()
+
+        hub_ext_blob = tmp_path / "hub_ext_blob"
+        _rd_eb, _sn_eb, files_eb = _seed_symlink_pair(hub_ext_blob)
+        _eb_snap, eb_blob, _eb_sz, eb_sha = files_eb["ideogram4_uncond-Q4_0.gguf"]
+        outside_named = tmp_path / "outside_dir" / eb_sha
+        _write_sparse_gguf(outside_named, pad = 64)
+        eb_blob.unlink()
+        os.symlink(outside_named, eb_blob)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_ext_blob), "Q4_0") == frozenset()
+        assert outside_named.exists()
+
+        hub_swap = tmp_path / "hub_swap"
+        rd_swap, _sn_swap, files_swap = _seed_symlink_pair(hub_swap)
+        sec_snap_s = files_swap["ideogram4_uncond-Q4_0.gguf"][0]
+        other_blob_s = rd_swap / "blobs" / ("9" * 64)
+        _write_sparse_gguf(other_blob_s, pad = 64)
+        sec_snap_s.unlink()
+        os.symlink(os.path.relpath(other_blob_s, sec_snap_s.parent), sec_snap_s)
+        assert deletion._staged_ideogram_pair(_scan_one(hub_swap), "Q4_0") == frozenset()
+
+    hub_act = tmp_path / "hub_act"
+    _seed_symlink_pair(hub_act)
+    repo_act = _scan_one(hub_act)
+    reg = download_registry.DownloadRegistry()
+    monkeypatch.setattr(downloads, "registry", reg)
+    ok, _ = reg.claim(
+        "someone/ideogram-4-gguf::q4_0",
+        "http",
+        repo_type = "model",
+        repo_id = "someone/ideogram-4-gguf",
+        variant = "Q4_0",
+    )
+    assert ok
+    assert deletion._staged_ideogram_pair(repo_act, "Q4_0") == frozenset()
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(deletion.delete_cached_model_response("someone/ideogram-4-gguf", "Q4_0"))
+    assert exc_info.value.status_code == 400
+    reg.set_job("someone/ideogram-4-gguf::q4_0", "completed")
+    owner = object()
+    assert reg.claim_repository_owner("someone/ideogram-4-gguf", owner)[0]
+    assert deletion._staged_ideogram_pair(repo_act, "Q4_0") == frozenset()
+    reg.release_repository_owner("someone/ideogram-4-gguf", owner)
+    assert deletion._staged_ideogram_pair(repo_act, "Q4_0") == frozenset(
+        {"ideogram4-Q4_0.gguf", "ideogram4_uncond-Q4_0.gguf"}
+    )
+
+    hub_sub = tmp_path / "hub_sub"
+    _rd_sub, snap_sub, files_sub = _seed_symlink_pair(
+        hub_sub,
+        main_rel = "diffusion/cond/ideogram4-Q5_0.gguf",
+        second_rel = "diffusion/uncond/ideogram4_unconditional-Q8_0.gguf",
+    )
+    repo_sub = _scan_one(hub_sub)
+    total_sub = (
+        files_sub["diffusion/cond/ideogram4-Q5_0.gguf"][2]
+        + files_sub["diffusion/uncond/ideogram4_unconditional-Q8_0.gguf"][2]
+    )
+    assert companion_cleanup._variant_bytes(repo_sub, "Q5_0") == total_sub
+    assert companion_cleanup._remaining_main_gguf_variants(repo_sub, excluding = "Q5_0") == set()
+    deletion._delete_gguf_variant_from_repos(
+        "someone/ideogram-4-gguf", "Q5_0", [repo_sub], None, root = hub_sub
+    )
+    assert not snap_sub.exists()
+    assert (
+        download_manifest.read_manifest(
+            "model", "someone/ideogram-4-gguf", "@hub-assets", hub_cache = hub_sub
+        )
+        is None
+    )
+
+    assert not deletion._may_have_ideogram_pair("unsloth/FLUX.1-dev-GGUF")
+    assert not deletion._may_have_ideogram_pair("ideogram-ai/Ideogram-4.6-dev")
