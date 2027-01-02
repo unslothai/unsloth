@@ -499,6 +499,19 @@ def _recompute_runs_stock(layer, forward):
 # Layer -> weak reference to its last forward; as a layer attribute it would break pickling.
 _PENDING_FORWARD = weakref.WeakKeyDictionary()
 _SECOND_FORWARD = "_unsloth_second_forward"
+_SAVED_AT_BACKWARD = "_unsloth_saved_at_backward"
+
+
+def _saved_tensors(call):
+    return sum(holder() is not None for holder in call.weak_holders)
+
+
+def _awaits_backward(call):
+    needed = call.__dict__.get(_SAVED_AT_BACKWARD)
+    if needed is None:
+        needed = len(call.weak_holders) if any(call.is_recomputed.values()) else 1
+    # retain_graph keeps all that the backward found; a traceback can keep a few.
+    return _saved_tensors(call) >= needed
 
 
 def _second_forward_runs_stock(layer):
@@ -506,10 +519,14 @@ def _second_forward_runs_stock(layer):
     call, recompute = _checkpoint_call()
     if call is None:
         return False
-    if not recompute and _SECOND_FORWARD not in call.__dict__:
+    if recompute:
+        call.__dict__[_SAVED_AT_BACKWARD] = _saved_tensors(call)
+    elif _SECOND_FORWARD not in call.__dict__:
         pending = _PENDING_FORWARD.get(layer)
         pending = pending() if pending is not None else None
-        call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
+        call.__dict__[_SECOND_FORWARD] = (
+            pending is not None and pending is not call and _awaits_backward(pending)
+        )
         if not call.__dict__[_SECOND_FORWARD]:
             _PENDING_FORWARD[layer] = weakref.ref(call)
         else:
