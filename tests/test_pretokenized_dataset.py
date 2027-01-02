@@ -146,6 +146,38 @@ def test_bad_offsets_are_refused(tmp_path, offsets, match):
         _load(tmp_path, tokens_path, offsets_path, dtype = "uint32")
 
 
+def test_small_integer_offsets_stay_mapped_across_batches(tmp_path):
+    # The second batch's token limit exceeds uint8 even though every offset fits.
+    docs = [list(range(200)), [200], list(range(201, 250))]
+    offsets = np.array([0, 200, 201, 250], dtype = np.uint8)
+    tokens_path, offsets_path = _write(tmp_path, docs, offsets = offsets)
+    mapped = pretok._load_offsets(offsets_path)
+    assert isinstance(mapped, np.memmap)
+    assert list(pretok._iter_batches(mapped, 200)) == [(0, 1), (1, 3)]
+    assert _load(tmp_path, tokens_path, offsets_path, chunk_tokens = 200)["input_ids"][:] == docs
+
+
+def test_first_decrease_at_offset_block_boundary(tmp_path):
+    boundary = pretok._OFFSET_BLOCK_SIZE
+    offsets = np.zeros(boundary + 4, dtype = np.uint32)
+    offsets[boundary:] = [4, 3, 2, 6]
+    tokens_path, offsets_path = _write(tmp_path, [list(range(6))], offsets = offsets)
+    with pytest.raises(
+        ValueError, match = rf"offsets\[{boundary}\] = 4 > offsets\[{boundary + 1}\] = 3"
+    ):
+        _load(tmp_path, tokens_path, offsets_path)
+
+
+def test_offset_limit_applies_per_document(tmp_path):
+    limit = pretok._MAX_BATCH_TOKENS
+    path = tmp_path / "offsets.npy"
+    np.save(path, np.array([0, limit, limit + 1], dtype = np.uint32))
+    assert list(pretok._iter_batches(pretok._load_offsets(path), limit)) == [(0, 1), (1, 2)]
+    np.save(path, np.array([0, 1, limit + 2], dtype = np.uint32))
+    with pytest.raises(ValueError, match = f"a document has {limit + 1} tokens"):
+        pretok._load_offsets(path)
+
+
 def test_size_mismatch_and_bad_dtype_are_refused(tmp_path):
     tokens_path, offsets_path = _write(tmp_path, [[1, 2, 3, 4]], "uint16")
     with pytest.raises(ValueError, match = "last offset"):

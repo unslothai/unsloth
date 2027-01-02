@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import tempfile
+from bisect import bisect_right
 
 __all__ = [
     "load_pretokenized_dataset",
@@ -16,6 +17,7 @@ __all__ = [
 _FORMAT_VERSION = 1
 _SUPPORTED_DTYPES = {"uint16": 2, "uint32": 4}
 _DEFAULT_CHUNK_TOKENS = 1 << 24
+_OFFSET_BLOCK_SIZE = 1 << 20
 # Arrow `list<int32>` offsets are int32, so one record batch (and one document) must stay below this.
 _MAX_BATCH_TOKENS = (1 << 31) - 1
 
@@ -43,17 +45,28 @@ def _load_offsets(offsets_path):
         raise ValueError(
             f"Unsloth: `{offsets_path}` must hold integers, got dtype {offsets.dtype}."
         )
-    offsets = np.asarray(offsets, dtype = np.int64)
     if offsets[0] < 0:
         raise ValueError(
             f"Unsloth: `{offsets_path}` starts at a negative offset {int(offsets[0])}."
         )
-    if offsets.shape[0] > 1 and bool((np.diff(offsets) < 0).any()):
-        bad = int(np.argmax(np.diff(offsets) < 0))
-        raise ValueError(
-            f"Unsloth: `{offsets_path}` must be non-decreasing, but offsets[{bad}] = {int(offsets[bad])} > "
-            f"offsets[{bad + 1}] = {int(offsets[bad + 1])}."
-        )
+    # Keep the offsets mapped, including on cache hits. Adjacent blocks share
+    # one offset so every document is checked exactly once.
+    for start in range(0, offsets.shape[0] - 1, _OFFSET_BLOCK_SIZE):
+        block = offsets[start : start + _OFFSET_BLOCK_SIZE + 1]
+        # Compare directly: subtracting decreasing unsigned offsets wraps.
+        if (block[1:] < block[:-1]).any():
+            bad = start + int(np.argmax(block[1:] < block[:-1]))
+            raise ValueError(
+                f"Unsloth: `{offsets_path}` must be non-decreasing, but offsets[{bad}] = {int(offsets[bad])} > "
+                f"offsets[{bad + 1}] = {int(offsets[bad + 1])}."
+            )
+        # No document can be longer than the span of its block.
+        if int(block[-1]) - int(block[0]) > _MAX_BATCH_TOKENS:
+            longest = int(np.diff(block).max())
+            if longest > _MAX_BATCH_TOKENS:
+                raise ValueError(
+                    f"Unsloth: a document has {longest} tokens; at most {_MAX_BATCH_TOKENS} are supported."
+                )
     return offsets
 
 
@@ -106,9 +119,10 @@ def _iter_batches(offsets, chunk_tokens):
     num_documents = offsets.shape[0] - 1
     start = 0
     while start < num_documents:
-        limit = offsets[start] + chunk_tokens
-        stop = int(offsets.searchsorted(limit, side = "right")) - 1
-        stop = min(max(stop, start + 1), num_documents)
+        # A Python int avoids overflow in narrow offsets. NumPy searchsorted
+        # can promote the whole array to the dtype of the search key.
+        limit = int(offsets[start]) + chunk_tokens
+        stop = max(start + 1, bisect_right(offsets, limit, lo = start + 1) - 1)
         yield start, stop
         start = stop
 
@@ -118,12 +132,6 @@ def _write_arrow(tokens_path, offsets, dtype, out_path, skip_empty_documents, ch
     import pyarrow as pa
     from datasets.arrow_writer import ArrowWriter
 
-    lengths = np.diff(offsets)
-    longest = int(lengths.max()) if lengths.shape[0] else 0
-    if longest > _MAX_BATCH_TOKENS:
-        raise ValueError(
-            f"Unsloth: a document has {longest} tokens; at most {_MAX_BATCH_TOKENS} are supported."
-        )
     chunk_tokens = max(1, min(int(chunk_tokens), _MAX_BATCH_TOKENS))
     np_dtype = np.dtype(dtype)
     itemsize = np_dtype.itemsize
