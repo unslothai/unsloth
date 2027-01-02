@@ -1292,7 +1292,8 @@ def _second_file_notice(repo_id: str, picked: str, second: Optional[str], base: 
     if second is None and _is_local_path(repo_id):
         second = unconditional_path_for(Path(repo_id).expanduser() / picked)
     name = re.split(r"[/\\]+", second)[-1] if second else f"the one of {base}"
-    return f"Ideogram 4 needs a second model. Unsloth takes {name}; the size shown counts both."
+    counted = "" if _is_local_path(repo_id) else " The size shown counts both."
+    return f"Ideogram 4 needs a second model. Unsloth takes {name}.{counted}"
 
 
 def _planned_progress_files(
@@ -9639,6 +9640,8 @@ class DiffusionBackend:
             if kind in ("gguf", "single_file") and not whole_file
             else ()
         )
+        if excluded and fam.name == IDEOGRAM4_FAMILY_NAME:
+            excluded += ("unconditional_transformer",)  # the second file brings it
         refs = (
             self._validate_component_files(fam, kind, repo_id, text_encoder_files, vae_file)
             if text_encoder_files or vae_file

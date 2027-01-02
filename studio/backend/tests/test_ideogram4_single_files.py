@@ -207,6 +207,7 @@ def _draw(folder, **load):
     import numpy as np
 
     backend = d.DiffusionBackend()
+    backend.validate_load_request(str(folder), **load)
     backend.load_pipeline(str(folder), **load)
     try:
         pipe, status = backend._state.pipe, backend.status()
