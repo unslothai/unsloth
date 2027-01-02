@@ -43,6 +43,28 @@ def test_raw_text_uses_the_requested_column_without_the_choice_warning():
     assert not any("auto-selecting" in notice.message for notice in result.notices)
 
 
+@pytest.mark.parametrize(
+    "eval_columns", [{"title": ["Unrelated."]}, {"body": [123], "title": ["Unrelated."]}]
+)
+@pytest.mark.parametrize("streaming", [False, True])
+def test_raw_text_eval_rejects_missing_or_non_string_train_column(eval_columns, streaming):
+    train = prepare_raw_text_dataset(Dataset.from_dict({"body": ["Training document."]}))
+    evaluation = Dataset.from_dict(eval_columns)
+    if streaming:
+        evaluation = evaluation.to_iterable_dataset()
+
+    with pytest.raises(ValueError, match = r"string 'body' column in the eval split"):
+        prepare_raw_text_dataset(evaluation, split_name = "eval", text_column = train.source_column)
+
+
+def test_raw_text_eval_accepts_a_canonical_text_column():
+    evaluation = Dataset.from_dict({"text": ["Evaluation document."]})
+
+    result = prepare_raw_text_dataset(evaluation, split_name = "eval", text_column = "body")
+
+    assert list(result.dataset["text"]) == ["Evaluation document."]
+
+
 def test_raw_text_scores_unspaced_scripts_by_length_not_by_spaces():
     doc = "自然语言处理是计算机科学领域与人工智能领域中的一个重要方向。"
     result = prepare_raw_text_dataset(
