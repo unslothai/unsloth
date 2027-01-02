@@ -279,6 +279,8 @@ def test_a_second_file_of_4_6_or_of_another_kind_is_refused(tiny, tmp_path):
 
 
 def test_the_memory_plan_counts_both_models(tmp_path, monkeypatch):
+    from safetensors.torch import save_file
+
     backend = d.DiffusionBackend()
     fam = fams.detect_family("", override = "ideogram-4")
     target = types.SimpleNamespace(device = "cpu", backend = "cpu", dtype = torch.bfloat16)
@@ -302,6 +304,16 @@ def test_the_memory_plan_counts_both_models(tmp_path, monkeypatch):
 
     model, companion = planned()
     assert model == pytest.approx(2 * mib, abs = 4) and not companion
+    # Its encoder is stored as fp8 and widened at load: 16.3 GB, whatever the file's size.
+    encoder = base / "text_encoder" / "model.safetensors"
+    encoder.parent.mkdir()
+    save_file(
+        {"a.weight": torch.zeros(1024, 2048, dtype = torch.uint8), "a.weight_scale": torch.ones(1)},
+        encoder,
+    )
+    _model, companion = planned()
+    assert companion == pytest.approx(16.3e9 / 1024**2, abs = 4)
+    encoder.unlink()
     shared._header_file(first.with_name("ideogram4_unconditional_bf16.safetensors"), "4")
     model, companion = planned()
     assert model == pytest.approx(2 * mib, abs = 4) and not companion

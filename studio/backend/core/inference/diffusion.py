@@ -220,6 +220,7 @@ from .diffusion_conditioning import (
 )
 from .diffusion_ideogram4 import (
     IDEOGRAM4_COMPONENT_FOLDERS,
+    _text_encoder_is_fp8 as ideogram4_encoder_is_fp8,
     finish_single_file_transformer as finish_ideogram4_transformer,
     ideogram4_host_plan,
     vendor_nf4_host_refusal,
@@ -21838,6 +21839,20 @@ class DiffusionBackend:
                         max(0, int(text_encoder_mib or 0) - scanned_te_mib) + supplied_te_mib
                     ) or None
                     supplied_te = _active_supplied_text_encoders()
+                if (
+                    fam.name == IDEOGRAM4_FAMILY_NAME
+                    and text_encoder_mib
+                    and "text_encoder" not in supplied_te
+                    and ideogram4_encoder_is_fp8(
+                        base_local_dir or fetch_base or base, None, local_files_only = True
+                    )
+                ):
+                    # Stored as fp8, widened at load: the table's size, as for the whole repository.
+                    table = family_bf16_components_gb(fam, fam.base_repo)
+                    wide_mib = int(table[1] * (1000.0**3) / (1024.0 * 1024.0))
+                    companion_mib += max(0, wide_mib - text_encoder_mib)
+                    text_encoder_mib = max(wide_mib, text_encoder_mib)
+                    companions_from_cache = False
             model_dense_mib = None
             if transformer_resident is not None:
                 model_dense_mib = transformer_resident + (companion_mib or 0)
