@@ -14,7 +14,6 @@ import { loose } from "./helpers/loose-stubs.ts";
 
 const { act, createElement: h } = React;
 Object.assign((globalThis as { window?: object }).window!, { setTimeout, clearTimeout });
-Object.assign(SmallNode.prototype, { querySelectorAll: () => [] });
 const nothing = () => null;
 const src = (path: string) => new URL(`../src/${path}`, import.meta.url);
 const common = { react: React, "react/jsx-runtime": jsxRuntime };
@@ -39,6 +38,12 @@ const find = (node: SmallNode, name: string): SmallNode | undefined =>
   node.nodeName === name ? node : node.childNodes.map((child) => find(child, name)).find(Boolean);
 const within = (node: SmallNode | null, root: SmallNode): boolean =>
   node === root || (node?.parentNode ? within(node.parentNode, root) : false);
+Object.assign(SmallNode.prototype, {
+  querySelectorAll: () => [],
+  contains(this: SmallNode, node: SmallNode) {
+    return within(node, this);
+  },
+});
 const handlers = (node: SmallNode) => {
   const key = Object.keys(node).find((name) => name.startsWith("__reactProps$"));
   return (key ? (node as unknown as Record<string, unknown>)[key] : {}) as Record<
@@ -136,6 +141,20 @@ for (const compact of [true, false]) {
     assert.ok(within(pressed, container), "the pressed button was replaced, so the browser sends no click");
     await act(async () => handlers(pressed).onClick?.({}));
     assert.deepEqual(opened, [row.id]);
+    await close();
+  });
+
+  test(`${name} stays as it is while its open menu is used`, async () => {
+    const { container, close } = await mount(draw([]));
+    const pressed = find(container, "button")!;
+    const elsewhere = Object.assign(createContainer(), { matches: () => true });
+    for (const type of ["onPointerEnter", "onPointerMove", "onFocusCapture"]) {
+      await act(async () => {
+        send(pressed, type, { target: elsewhere });
+        await rest();
+      });
+      assert.ok(within(pressed, container), `${type} from the menu replaced the row, which closes the menu`);
+    }
     await close();
   });
 }

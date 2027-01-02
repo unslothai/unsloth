@@ -283,6 +283,7 @@ function CatalogRow({
   const armFromFocus = (event: FocusEvent<HTMLDivElement>) => {
     // A mouse press focuses the button too, and must not remount it.
     if (interactive || !event.target.matches(":focus-visible")) return;
+    if (!event.currentTarget.contains(event.target)) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
     refocusIndex.current = buttons.indexOf(event.target as Element as HTMLButtonElement);
     arm();

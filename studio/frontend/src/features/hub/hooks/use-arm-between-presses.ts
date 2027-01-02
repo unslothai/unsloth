@@ -10,7 +10,8 @@ export function useArmBetweenPresses(armed: boolean, arm: () => void) {
   if (armed) return undefined;
   const schedule = (event: PointerEvent) => {
     window.clearTimeout(timer.current);
-    if (event.buttons !== 0) return;
+    // React also sends the events of the row's open menu or dialog here: a remount would close it.
+    if (event.buttons !== 0 || !event.currentTarget.contains(event.target as Node)) return;
     // flushSync: a press that arrives next must already find the new element.
     timer.current = window.setTimeout(() => flushSync(arm));
   };
