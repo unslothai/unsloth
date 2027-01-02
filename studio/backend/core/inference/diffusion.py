@@ -19875,7 +19875,6 @@ class DiffusionBackend:
         config_source: Optional[str],
         check_cancelled: Callable[[], None],
     ) -> Any:
-        """A picked transformer with the encoder, decoder, tokenizer and scheduler of the makers' repository."""
         text_encoder = None
         if target is not None:
             text_encoder = te_prequant_pipe_kwargs(
