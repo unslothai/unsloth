@@ -15,6 +15,7 @@ from datasets import Dataset
 from hub.schemas.datasets import CheckFormatRequest
 from hub.services.datasets.formatting import check_format_response
 from hub.utils.dataset_format import check_dataset_format
+from utils.datasets.recipe_columns import run_mapping
 from utils.paths import recipe_datasets_root
 
 _STUBBED: list[str] = []
@@ -128,6 +129,23 @@ def test_every_shipped_text_recipe_suggests_what_it_wrote(name, detected, mappin
     recipe = json.loads((_RECIPES / f"{name}.json").read_text(encoding = "utf-8"))["recipe"]
     reply = _check(_run(name, recipe["columns"], _SEEDS.get(name)))
     assert (reply.detected_format, reply.suggested_mapping) == (detected, mapping)
+
+
+def test_an_explanation_written_beside_the_answer_is_not_the_answer():
+    columns = [
+        {"name": "question", "column_type": "llm-text", "prompt": "Ask something."},
+        {"name": "answer", "column_type": "llm-text", "prompt": "Answer {{ question }}"},
+        {
+            "name": "explanation",
+            "column_type": "llm-text",
+            "prompt": "Explain {{ question }} {{ answer }}",
+        },
+    ]
+    folder = _run("qa", columns)
+    mapping = {"question": "user", "answer": "assistant"}
+    assert _check(folder).suggested_mapping == mapping
+    dataset = Dataset.from_parquet(str(folder / "batch_00000.parquet"))
+    assert run_mapping([str(folder)], dataset) == mapping
 
 
 def test_every_shipped_recipe_is_known_here():

@@ -191,6 +191,31 @@ def test_non_compile_errors_still_raise(exc):
         guarded(torch.ones(1))
 
 
+def test_a_card_too_old_for_triton_leaves_the_compile_to_the_others(monkeypatch):
+    from core import _triton_guard
+
+    monkeypatch.setattr(
+        _triton_guard, "card_below_triton", lambda index = None: "GTX 1080" if index == 1 else None
+    )
+    calls: list = []
+
+    class Packed:
+        def __init__(self, index):
+            self.device = torch.device("cuda", index)
+
+    def compiled(t):
+        calls.append(("compiled", t.device.index))
+        if t.device.index == 1:
+            raise _no_triton_error("GPUTooOldForTriton")
+
+    guarded = gc._guard(
+        compiled, lambda t: calls.append(("eager", t.device.index)), logging.getLogger("t")
+    )
+    for index in (0, 1, 1, 0):
+        guarded(Packed(index))
+    assert calls == [("compiled", 0), ("compiled", 1), ("eager", 1), ("eager", 1), ("compiled", 0)]
+
+
 def test_installed_dequant_survives_a_failing_compile(monkeypatch):
     def failing_compile(fn, **kwargs):
         def compiled(*a, **k):

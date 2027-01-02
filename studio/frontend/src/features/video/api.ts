@@ -161,6 +161,7 @@ export interface VideoLoadProgress {
     | null;
   downloaded_bytes: number;
   expected_bytes?: number | null;
+  waiting_for_hub?: boolean;
   error?: string | null;
   error_code?: string | null;
 }
@@ -240,6 +241,7 @@ export interface VideoGenerateRequest {
   reference_image_size?: "match" | "max";
   flow_shift?: number;
   audio_flow_shift?: number;
+  sampler?: "unipc" | "euler";
   continuation_video?: string;
   continuation_keep?: VideoContinuationKeep;
   continued_from?: string;
@@ -264,6 +266,7 @@ export interface GalleryVideo {
   conditioning?: string | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
+  sampler?: string | null;
   model?: string | null;
   provider?: string | null;
   generator?: string | null;

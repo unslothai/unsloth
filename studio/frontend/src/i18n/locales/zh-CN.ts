@@ -86,6 +86,11 @@ export const zhCN = {
     lensShrink: "缩小",
   },
 
+  savedFile: {
+    copy: "已将副本保存到 {folder}",
+    named: "已将 {name} 保存到 {folder}",
+    many: "已将 {count} 个文件保存到 {folder}",
+  },
   linkMenu: {
     openInBrowser: "在 Unsloth 浏览器中打开",
     openExternal: "在外部浏览器中打开",
@@ -478,9 +483,15 @@ export const zhCN = {
     switchToNewTabsSetting: "立即切换到新标签页",
     switchToNewTabsSettingDescription: "使用 ⌘ 或 Ctrl 在新标签页中打开链接时，直接显示该标签页，而不是在后台打开。",
     switchToNewTabsNative: "在桌面应用中，页面打开的新标签页始终显示在前台。",
-    blockAdsSetting: "拦截广告",
+    blockAdsSetting: "拦截广告和跟踪器",
     blockAdsSettingDescription:
-      "页面会跳过已知的广告、弹窗和重定向服务器 (EasyList)。如果某个网站无法正常使用，请关闭此项。",
+      "内置浏览器中的页面会跳过已知的广告、跟踪器和弹窗服务器。如果某个网站无法正常使用，请关闭此项。",
+    blockHarmfulSetting: "拦截有害网站",
+    blockHarmfulSettingDescription:
+      "内置浏览器中的页面无法访问已知的恶意软件或虚假登录页面服务器。",
+    blockHarmfulOffTitle: "要关闭有害网站拦截吗？",
+    blockHarmfulOffDescription:
+      "内置浏览器中的页面将可能从已知的恶意软件或虚假登录页面服务器加载内容。",
     defaultZoomSetting: "默认缩放",
     defaultZoomSettingDescription: "页面打开时的显示大小。重置页面缩放时会恢复为此值。",
     newTabPageTitle: "新标签页",
@@ -1312,6 +1323,7 @@ export const zhCN = {
     cancel: "取消",
     close: "关闭",
     delete: "删除",
+    remove: "移除",
     discard: "放弃",
     done: "完成",
     error: "错误",
@@ -2540,6 +2552,7 @@ export const zhCN = {
     },
     sandbox: {
       title: "安全",
+      turnOff: "关闭",
       description: "Python 和终端工具调用是否在此计算机上的系统沙箱中运行。",
       docs: "文档",
       docsLabel: "打开沙盒文档",
@@ -2628,6 +2641,23 @@ export const zhCN = {
       trustedFoldersAdd: "添加文件夹",
       trustedFoldersChooseTitle: "选择受信任的文件夹",
       trustedFoldersInvalidPathError: "无法添加路径中包含换行符或首尾空格的文件夹。",
+      modelChecks: {
+        title: "模型检查",
+        gguf: {
+          label: "检查 GGUF 聊天模板",
+          description: "在加载 GGUF 之前，查找其聊天模板中隐藏的命令以及权重之后隐藏的文件。",
+          offTitle: "要关闭 GGUF 检查吗？",
+          offDescription: "被标记的 GGUF 文件将会直接加载而不发出警告。有害的聊天模板可能让模型通过其工具运行命令。",
+        },
+        remoteCode: {
+          label: "检查模型的自定义代码",
+          description: "在部分 safetensors 模型所需的 Python 代码（trust_remote_code）运行之前对其进行扫描。",
+          offTitle: "要关闭自定义代码检查吗？",
+          offDescription: "有害代码将不再被标记或阻止，而它可以在这台电脑上做任何您能做的事。Unsloth 在运行模型的代码之前仍会询问。",
+        },
+        loadError: "无法加载模型检查设置。",
+        saveError: "无法保存模型检查设置。",
+      },
       network: {
         title: "网络",
         modeLabel: "模型可以访问的范围",
@@ -2695,9 +2725,7 @@ export const zhCN = {
       downloadAllLogs: "下载全部日志 (.zip)",
       downloadingAllLogs: "正在打包日志...",
       exportMaskedNote: "导出的文件中已遮蔽凭据。超大日志仅保留最近的行，部分日志可能被完全略去；请查看压缩包中的 EXPORT_WARNINGS.txt。",
-      downloadedTo: "已保存到 {path}",
       downloadedToBrowser: "已开始下载。",
-      showInFolder: "在文件夹中显示",
       openLogsFolder: "打开日志文件夹",
       openLogsFolderFailed: "无法打开日志文件夹。",
       exportFailed: "无法下载日志。",
@@ -5572,12 +5600,12 @@ export const zhCN = {
       streaming: {
         label: "启用流式传输",
         description:
-          "以流式方式读取 Hugging Face 文本数据集，而不是先将其下载。",
+          "在训练时读取 Hugging Face 或本地文件中的文本数据集，而不是先下载或准备全部数据。",
         unavailable: "无法使用流式传输。若要启用：",
         completionsUnavailable: "启用数据集流式传输时不可用。",
         blockers: {
           source:
-            "请使用 Hugging Face 数据集（不能是本地上传或 S3 来源）。",
+            "请使用 Hugging Face 或本地数据集（不能是 S3 来源）。",
           maxSteps: "将最大步数设为大于 0——流式数据集的长度未知。",
           trainOnCompletions: "关闭“仅助手回复”。",
           evalSplit:
@@ -5617,6 +5645,16 @@ export const zhCN = {
       endPlaceholder: "结束",
       clear: "清除",
       dropFileOrClick: "拖放 1 个文件到此处，或点击上传",
+      addLocalLabel: "使用本地文件或文件夹",
+      dropOrChoose: "拖放或选择文件或文件夹",
+      inPlaceDetails: "直接在原位置使用，不复制，大小不限。PDF、DOCX 和 TXT 不是可直接训练的数据集，请先在 Learning Recipes 中转换。",
+      chooseFolder: "选择文件夹",
+      chooseTitle: "选择数据集",
+      chooseConfirm: "选择",
+      chooseEvalFile: "选择评估文件",
+      chooseLargeFile: "在此选择 {file}，无需复制即可使用。",
+      datasetAdded: "已添加数据集",
+      usedInPlace: "{file} 将在原位置使用，没有复制任何内容。",
       uploadDetails: "上传详情",
       uploadDetailsTooltip:
         "每个文件最大 {limit}。PDF、DOCX 和 TXT 不是可直接用于训练的数据集，请先在配方中进行转换。",
@@ -7759,6 +7797,7 @@ export const zhCN = {
     filesIntro: "继续后可能在您的计算机上运行的 Python 文件：",
     nothingFlagged:
       "我们的自动扫描器未标记任何可疑文件，但请再次确认。",
+    notChecked: "此代码未经检查，因为自定义代码检查已在“设置 > 安全”中关闭。",
     unscannedTitle: "无法扫描模型文件",
     unscannedBody: "{model} 包含 pickle 权重,这类文件在加载时可能运行代码,而且没有可用的恶意软件扫描结果,因此无法加载。{note}",
     unscannedIntro: "无法扫描的文件:",
@@ -8421,7 +8460,7 @@ export const zhCN = {
       mtpPartialOffload:
         "开启 MTP 后，此模型有一部分只能在 CPU 上运行，而 MTP 额外状态的开销会超过草稿带来的收益，因此“自动”在本次加载中将其关闭。请为 GPU 腾出容纳所有层的空间来恢复它，或在设置中选择 MTP 强制启用。",
       drafterNoVram:
-        "此模型能放进 VRAM，但它的 {drafter} 草稿模型放不下，因此“自动”保留了你的上下文窗口，并在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}，但上下文会变小。",
+        "VRAM 在容纳此模型及其上下文后，已放不下 {drafter} 草稿模型，因此“自动”保留了你的上下文窗口，并在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}，但上下文会变小。",
       drafterMoeSpill:
         "此模型的部分专家已在系统 RAM 中运行，而 {drafter} 草稿模型占用的 VRAM 会把更多专家挤到那里，解码反而比不用它更慢。“自动”在本次加载中关闭了 {drafter}。如需强制启用，请在设置中选择 {drafter}。",
       runtimeError: "{drafter} 无法为此模型启动，因此当前未使用推测解码。降低上下文长度或并行槽位数可以为它腾出空间。",

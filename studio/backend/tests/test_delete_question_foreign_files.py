@@ -62,6 +62,7 @@ FOLDERS = {
     "lora gguf": LORA
     + ["my-model-lora-f16.gguf", "unsloth_gguf_lora.json", "export_metadata.json"],
     "merged later": SAVED + [f"lora_adapter_before_merge/{name}" for name in LORA],
+    "saved again": SAVED + ["weights_before_this_save/model.safetensors"],
     "npu": [
         "m.Q4_K_M.gguf",
         "npu-q4nx/m.Q4_K_M-q4nx/model.q4nx",
@@ -86,7 +87,9 @@ def _ask(path):
 
 
 @pytest.fixture
-def outputs():
+def outputs(monkeypatch):
+    # A busy machine can take longer than Studio waits. The limit has a test of its own.
+    monkeypatch.setattr(local_model_actions, "_FOREIGN_SECONDS", 60)
     return Path(storage_roots.outputs_root())
 
 

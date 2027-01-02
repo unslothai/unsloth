@@ -119,8 +119,10 @@ def test_grpo_matches_one_process(family, bits, tmp_path, monkeypatch):
     four = bits == "4bit"
     if four:
         pytest.importorskip("bitsandbytes")
-    limit = 5e-4 if family == "gemma4" else 5e-6  # small random Gemma 4 amplifies rounding
-    one, drivers = _compare(tmp_path, monkeypatch, family, "grpo", limit, GRPO, four = four, gc = four)
+    # Small random Gemma 4 amplifies rounding: in float32, weights moved by 1e-7 change its third norm by 16%.
+    limit = 5e-4 if family == "gemma4" else 5e-6
+    kw = dict(four = four, gc = four, double = family == "gemma4" and not four)
+    one, drivers = _compare(tmp_path, monkeypatch, family, "grpo", limit, GRPO, **kw)
     merged = [r for pair in zip(*(d["rollouts"] for d in drivers)) for r in pair]
     assert [[t[:3] for t in r] for r in merged] == [[t[:3] for t in r] for r in one["rollouts"]]
     widths = [[len(r[0]) for r in d["rollouts"]] for d in drivers]

@@ -982,6 +982,24 @@ _H3_IMAGE_NOT_VIDEO = (
     "MiniMax-H3-Image is a text-to-image and image-editing model, not a video model. Load it on the Images page "
     "instead."
 )
+_WAN21_CONDITIONING_REFUSAL = (
+    "This is a Wan2.1 conditioning variant (VACE, Fun, MAGREF, Phantom, talking-head, "
+    "ControlNet, ReCamMaster, FlashVSR or FlowRVS). Its transformer takes extra control inputs the text-to-video "
+    "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
+    "checkpoint instead."
+)
+HV15_UPSCALER_REFUSAL = (
+    "This is a HunyuanVideo-1.5 upscaler. It makes a finished clip larger and cannot make one from text, so "
+    "Unsloth cannot run it. Load a HunyuanVideo-1.5 text-to-video checkpoint (t2v) instead."
+)
+OVI_REFUSAL = (
+    "This is an Ovi checkpoint, a pair of a video and an audio model. Unsloth would run only its video half. "
+    "Load Wan-AI/Wan2.2-TI2V-5B-Diffusers, or MiniMaxAI/MiniMax-H3 for video with sound."
+)
+LTX2_AUDIO_ONLY_REFUSAL = (
+    "This is only the audio half of an LTX-2 transformer, so it cannot make a video. Load an LTX-2.3 "
+    "checkpoint such as Lightricks/LTX-2.3 instead."
+)
 _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
     (
         r"(?:^|[/\\])pika[-_ .]h3[-_ .]flex(?:[-_ .]turbo[-_ .]lora)?[/\\]*$",
@@ -1030,10 +1048,23 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         + _WAN21_TOKEN
         + r"-fun)"
         r"(?![a-z0-9]))[^/\\]*[/\\]*$",
-        "This is a Wan2.1 conditioning variant (VACE, Fun, MAGREF, Phantom, talking-head, "
-        "ControlNet or ReCamMaster). Its transformer takes extra control inputs the text-to-video "
-        "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
-        "checkpoint instead.",
+        _WAN21_CONDITIONING_REFUSAL,
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])(?:flashvsr|flow-?rvs)(?![a-z0-9]))[^/\\]*[/\\]*$",
+        _WAN21_CONDITIONING_REFUSAL,
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*hunyuan-?video-?1[-.]5)(?=[^/\\]*(?<![a-z0-9])(?:sr|upsampler|upscaler)(?![a-z0-9]))[^/\\]*[/\\]*$",
+        HV15_UPSCALER_REFUSAL,
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*wan)(?=[^/\\]*(?<![a-z0-9])ovi(?:[-.]?\d+(?:[-.]\d+)*)?(?![a-z0-9]))[^/\\]*[/\\]*$",
+        OVI_REFUSAL,
+    ),
+    (
+        r"(?:^|[/\\])(?=[^/\\]*(?<![a-z0-9])(?:dramabox|scenema-?audio)(?![a-z0-9]))[^/\\]*[/\\]*$",
+        LTX2_AUDIO_ONLY_REFUSAL,
     ),
     (
         r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
@@ -1080,7 +1111,9 @@ def unsupported_video_checkpoint_reason(
                 return message
     if any(is_minimax_h3_image_folder(str(identifier)) for identifier in identifiers if identifier):
         return _H3_IMAGE_NOT_VIDEO
-    return None
+    from .diffusion_families import excluded_model_reason
+
+    return next((r for i in identifiers if i and (r := excluded_model_reason(str(i)))), None)
 
 
 def _token_in_needle(token: str, needle: str) -> bool:

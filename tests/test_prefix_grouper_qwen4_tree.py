@@ -703,7 +703,8 @@ def test_attention_forward_reading_the_indexer_budget(exact_ops, monkeypatch):
     reads = []
 
     def budget_forward(self, hidden_states, *args, **kwargs):
-        budget = self.indexer.token_budget + self.indexer.compress_ratio
+        selector = getattr(self.indexer, "selector", self.indexer)
+        budget = selector.token_budget + self.indexer.compress_ratio
         reads.append(budget)
         if hidden_states.shape[1] > budget:
             raise AssertionError("took the sparse path under PrefixGrouper")

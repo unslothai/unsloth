@@ -14,6 +14,7 @@ from typing import Optional
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
 from ..rocm_build import is_rocm_torch
 from . import fp8_lora as _fp8
 from .fp8_lora import (
@@ -103,6 +104,9 @@ _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
 # TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
+# TMA's longer CPU launch shows on a large card with few rows: an RTX 5090 (170 SMs) trained 5% slower at 100-400 rows; an RTX 5060 Ti (36 SMs) trained faster.
+_TMA_LARGE_CARD_ROWS = 512
+_TMA_LARGE_CARD_SMS = 80
 _FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
 _FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
@@ -212,6 +216,7 @@ def _arch(device) -> _Arch:
     return arch
 
 
+_NO_CONTEXT = contextlib.nullcontext()
 _PREFETCH = threading.local()
 _PREFETCH_SENTINEL = "_unsloth_int8_lora_prefetch_skip"
 _PREFETCH_INSTALLED = []
@@ -246,12 +251,13 @@ def _install_prefetch_skip() -> bool:
     return ok
 
 
-@contextlib.contextmanager
 def _no_prefetch(active):
+    return _prefetch_skipped() if active else _NO_CONTEXT
+
+
+@contextlib.contextmanager
+def _prefetch_skipped():
     # PREFETCH_OFF gives these compiles their own Triton cache key, so stock and no-prefetch never mix.
-    if not active:
-        yield
-        return
     previous = getattr(_PREFETCH, "skip", False)
     _PREFETCH.skip = True
     try:
@@ -973,7 +979,7 @@ if triton is not None:
 
 
 def _device_ctx(t):
-    return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
+    return torch.cuda.device(t.device) if _MULTI_GPU else _NO_CONTEXT
 
 
 def quantize_rotated_rows(x: torch.Tensor, out = None):
@@ -1169,8 +1175,9 @@ def _dgrad_chunk_rows(
 def _free_device_bytes(device):
     """Driver free memory plus the caching allocator's unused memory, within its memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
-    allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    allocated, reserved = torch.cuda.memory_allocated(device), torch.cuda.memory_reserved(device)
+    idle = idle_reserved_bytes(device, reserved, allocated)
+    usable = free + idle
     # Studio caps the allocator via set_per_process_memory_fraction; older torch may lack the getter.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
@@ -1178,7 +1185,7 @@ def _free_device_bytes(device):
     except Exception:
         fraction = 1.0
     if fraction < 1.0:
-        usable = min(usable, int(total * fraction) - allocated)
+        usable = min(usable, int(total * fraction) - max(allocated, reserved - idle))
     return usable
 
 
@@ -1264,17 +1271,18 @@ def _capability(device):
 
 
 def _tma_ready(kind, probe, *tensors) -> bool:
-    """TMA wants bases and row pitches on 16 bytes. The first use on a card checks the kernel against fp64."""
+    """Probes the kernel against fp64 once per card; later calls skip it, and _tma_descriptor checks their tensors."""
     if not _FAST_KERNELS or _ROCM or TensorDescriptor is None:
         return False
     index = tensors[0].device.index
     state = _TMA_STATE.get((kind, index))
-    if state is False or _capability(tensors[0].device) not in _TMA_CAPS:
-        return False
-    for t in tensors:
-        if t.data_ptr() % 16 or t.stride(0) * t.element_size() % 16 or min(t.shape) < 1:
-            return False
     if state is None:
+        if _capability(tensors[0].device) not in _TMA_CAPS:
+            return False
+        if any(
+            _tma_unreadable(t.data_ptr(), t.stride(), t.element_size(), t.shape) for t in tensors
+        ):
+            return False
         if torch.cuda.is_current_stream_capturing():
             return False
         from torch.utils._python_dispatch import _disable_current_modes
@@ -1337,6 +1345,36 @@ def _probe_mm_tma(delta, lora, out_dtype, device):
     return _close(out, ref)
 
 
+class _Unreadable(Exception):
+    """TMA cannot read this tensor: the kernel without TMA takes the call, and the next one may use TMA again."""
+
+
+def _tma_unreadable(address, strides, element_size, shape):
+    return address & 15 or strides[0] * element_size & 15 or not (shape[0] and shape[1])
+
+
+_TMA_FIELDS = {}
+
+
+def _tma_descriptor(t, block):
+    """TensorDescriptor.from_tensor(t, block); from the second time on without Triton's slow checks of dtype and block."""
+    strides, shape = t.stride(), t.shape
+    known = _TMA_FIELDS.get((t.dtype, block))
+    if known is None:
+        element_size = t.element_size()
+        if _tma_unreadable(t.data_ptr(), strides, element_size, shape):
+            raise _Unreadable
+        desc = TensorDescriptor.from_tensor(t, list(block))
+        fields = {k: v for k, v in vars(desc).items() if k not in ("base", "shape", "strides")}
+        _TMA_FIELDS[t.dtype, block] = (fields, element_size)
+        return desc
+    if _tma_unreadable(t.data_ptr(), strides, known[1], shape):
+        raise _Unreadable
+    desc = TensorDescriptor.__new__(TensorDescriptor)
+    desc.__dict__ = {**known[0], "base": t, "shape": shape, "strides": strides}
+    return desc
+
+
 def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
     M, K = xq.shape
     N = wq.shape[0]
@@ -1344,6 +1382,7 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
     d = delta if delta is not None else out
     la, lb, alpha = lora if lora is not None else (out, out, 1.0)
     R = la.shape[1] if lora is not None else 0
+    sizes = (M, N, K, d.stride()[0], R, la.stride()[0], *lb.stride())
     with _device_ctx(xq):
         _launch(
             _int8_mm_tma_kernel,
@@ -1354,19 +1393,12 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
                 d,
                 la,
                 lb,
-                M,
-                N,
-                K,
-                d.stride(0),
-                R,
-                la.stride(0),
-                lb.stride(0),
-                lb.stride(1),
+                *sizes,
                 alpha,
                 1.0 / alpha,
-                TensorDescriptor.from_tensor(xq, [bm, bk]),
-                TensorDescriptor.from_tensor(wq, [bn, bk]),
-                TensorDescriptor.from_tensor(out, [bm, bn]),
+                _tma_descriptor(xq, (bm, bk)),
+                _tma_descriptor(wq, (bn, bk)),
+                _tma_descriptor(out, (bm, bn)),
             ),
             5,
             {
@@ -1380,9 +1412,13 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
                 "OUT_DTYPE": tl.bfloat16 if out.dtype is torch.bfloat16 else tl.float16,
             },
             xq.device.index,
+            same = (*sizes, delta is None, lora is None, out.dtype, _TILE),
             num_warps = warps,
             num_stages = stages,
         )
+
+
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
 
 
 @functools.lru_cache(maxsize = None)
@@ -1391,26 +1427,44 @@ def _sm_count(index):
 
 
 def _tma_tail(tiles, device) -> bool:
-    """Tile counts at which TMA makes the product up to 5% slower, measured on one card, an RTX 5060 Ti (36 SMs): 176 and
-    320. There about one tile per SM is left after one or two full rounds of four. Other sm_120 cards: by their SM count."""
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was 4 to 8% faster at the four
+    counts measured in those two bands (816, 880, 1,472, 1,552) and slower at none of the 57 counts measured from 144 to
+    3,552. Cards between the two are not measured and keep the rule."""
     sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
     rounds, left = divmod(tiles, 4 * sms)
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
+
+
+def _few_rows_on_a_large_card(rows, device) -> bool:
+    return (
+        rows < _TMA_LARGE_CARD_ROWS
+        and _capability(device) in _TMA_CAPS
+        and _sm_count(device.index) >= _TMA_LARGE_CARD_SMS
+    )
 
 
 def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
     """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
     if out.dtype not in (torch.bfloat16, torch.float16) or _TRITON < _FWD_TMA_TRITON:
         return False
-    if _ROCM or _capability(xq.device) not in _TMA_CAPS:
+    passed = _FAST_KERNELS and _TMA_STATE.get(("fwd", xq.device.index))
+    if passed is False or (not passed and (_ROCM or _capability(xq.device) not in _TMA_CAPS)):
+        return False
+    if _few_rows_on_a_large_card(out.shape[0], xq.device):
         return False
     if _tma_tail(-(-out.shape[0] // _TILE[0]) * -(-out.shape[1] // _TILE[1]), xq.device):
         return False
-    probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
-    if not _tma_ready("fwd", probe, xq, wq, out):
-        return False
+    if not passed:
+        probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
+        if not _tma_ready("fwd", probe, xq, wq, out):
+            return False
     try:
         _launch_mm_tma(xq, xs, wq, ws, delta, lora, out)
+    except _Unreadable:
+        return False
     except Exception as error:
         _tma_failed("fwd", xq.device.index, error)
         return False
@@ -1585,6 +1639,7 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
     la, lb, alpha = lora if lora is not None else (out, out, 1.0)
     R = la.shape[1] if lora is not None else 0
     off = _arch(dyq.device).prefetch_off
+    sizes = (M, N, K, d.stride()[0], R, la.stride()[0], *lb.stride())
     with _device_ctx(dyq), _no_prefetch(off):
         _launch(
             _int8_dgrad_fast_kernel,
@@ -1595,18 +1650,11 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
                 la,
                 lb,
                 out,
-                M,
-                N,
-                K,
-                d.stride(0),
-                R,
-                la.stride(0),
-                lb.stride(0),
-                lb.stride(1),
+                *sizes,
                 alpha,
                 1.0 / alpha,
-                TensorDescriptor.from_tensor(dyq, [bm, br]) if tma else dyq,
-                TensorDescriptor.from_tensor(wqt, [GROUP, br]) if tma else wqt,
+                _tma_descriptor(dyq, (bm, br)) if tma else dyq,
+                _tma_descriptor(wqt, (GROUP, br)) if tma else wqt,
             ),
             5,
             {
@@ -1622,6 +1670,8 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
                 "PREFETCH_OFF": off,
             },
             dyq.device.index,
+            # Without TMA the last two arguments are tensors, which Triton looks at too.
+            same = (*sizes, delta is None, lora is None, off, _FAST_DGRAD_TILE) if tma else None,
             num_warps = warps,
             num_stages = stages,
         )
@@ -1630,15 +1680,20 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
 def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
     """The product into out by the kernel that un-rotates with butterflies; False = nothing launched."""
     index = dyq.device.index
-    if index in _FAST_DGRAD_OFF or not _fast_dgrad_ok(dyq.device):
+    passed = _FAST_KERNELS and _TMA_STATE.get(("dgrad", index))
+    if index in _FAST_DGRAD_OFF or not (passed or _fast_dgrad_ok(dyq.device)):
+        return False
+    if _FAST_KERNELS and _few_rows_on_a_large_card(dyq.shape[0], dyq.device):
         return False
     probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
-    if _tma_ready("dgrad", probe, dyq, wqt):
+    if passed or _tma_ready("dgrad", probe, dyq, wqt):
         try:
             _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, True)
             _count("dgrad_fast")
             _count("dgrad_tma")
             return True
+        except _Unreadable:
+            pass
         except Exception as error:
             _tma_failed("dgrad", index, error)
     try:
@@ -2248,8 +2303,12 @@ def _codes_in_place_of_the_master(weight) -> Int8LoRABaseState:
         raise
 
 
-def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABaseState:
-    """Quantize the frozen nn.Linear `module` once and route its GEMMs through the rotated int8 kernels."""
+def attach_int8_lora_base(
+    module,
+    offload: Optional[bool] = None,
+    device = None,
+) -> Int8LoRABaseState:
+    """`device`: a weight that is in host RAM stays there, and only its codes go to that GPU."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")
@@ -2262,7 +2321,7 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
         try:
             state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
             if state is None:
-                state = Int8LoRABaseState(module.weight)
+                state = Int8LoRABaseState(module.weight, device)
         except out_of_memory_errors():
             if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
                 raise

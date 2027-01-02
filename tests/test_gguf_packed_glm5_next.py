@@ -224,8 +224,9 @@ def _gguf_tensors(config, state, quantized):
             linear(b + "indexer.attn_k.weight", ix + "wk.weight", "Q8_0")
             linear(b + "indexer.attn_q_b.weight", ix + "wq_b.weight", "Q8_0")
             linear(b + "indexer_compressor_gate.weight", ix + "index_kpool_compress_gate", "Q8_0")
-            state[ix + "weights_proj.weight"] = put(
-                b + "indexer.proj.weight", state[ix + "weights_proj.weight"]
+            scorer = ix + ("selector." if ix + "selector.weights_proj.weight" in state else "")
+            state[scorer + "weights_proj.weight"] = put(
+                b + "indexer.proj.weight", state[scorer + "weights_proj.weight"]
             )
             state[ix + "index_kpool_compress_ape"] = put(
                 b + "indexer_compressor_ape.weight", state[ix + "index_kpool_compress_ape"]
@@ -711,6 +712,9 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
         prefix + "0.self_attn.forget_gate.f_a_proj.lora_B.weight": torch.randn(
             64, rank, generator = g
         ),
+        prefix + "3.self_attn.indexer.selector.weights_proj.lora_A.weight": torch.randn(
+            rank, 256, generator = g
+        ),
         prefix + "0.self_attn.q_proj.lora_A.weight": torch.randn(rank, 256, generator = g),
         prefix + "0.self_attn.q_proj.lora_B.weight": torch.randn(256, rank, generator = g),
     }
@@ -720,7 +724,11 @@ def test_lora_gguf_export_inputs_match_llama_cpp(tmp_path):
     (adapter / "adapter_config.json").write_text(json.dumps({"r": rank, "lora_alpha": 2 * rank}))
     out = _lora_gguf_split_kv_b_adapter(str(adapter), config, str(tmp_path / "converted"))
     got = load_file(os.path.join(out, "adapter_model.safetensors"))
-    assert not any("kv_b_proj" in k or "forget_gate" in k for k in got)
+    assert not any("kv_b_proj" in k or "forget_gate" in k or "selector" in k for k in got)
+    assert torch.equal(
+        got[prefix + "3.self_attn.indexer.weights_proj.lora_A.weight"],
+        weights[prefix + "3.self_attn.indexer.selector.weights_proj.lora_A.weight"],
+    )
     assert torch.equal(
         got[prefix + "0.self_attn.f_a_proj.lora_B.weight"],
         weights[prefix + "0.self_attn.forget_gate.f_a_proj.lora_B.weight"],

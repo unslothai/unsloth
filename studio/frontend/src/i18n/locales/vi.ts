@@ -85,6 +85,11 @@ export const vi = {
     lensMagnify: "Phóng to",
     lensShrink: "Thu nhỏ",
   },
+  savedFile: {
+    copy: "Đã lưu một bản sao vào {folder}",
+    named: "Đã lưu {name} vào {folder}",
+    many: "Đã lưu {count} tệp vào {folder}",
+  },
   linkMenu: {
     openInBrowser: "Mở trong trình duyệt Unsloth",
     openExternal: "Mở trong trình duyệt bên ngoài",
@@ -501,9 +506,15 @@ export const vi = {
       "Khi bạn mở liên kết trong thẻ mới bằng ⌘ hoặc Ctrl, hiển thị thẻ đó thay vì mở ở chế độ nền.",
     switchToNewTabsNative:
       "Trong ứng dụng máy tính, trang luôn mở thẻ mới ở phía trước.",
-    blockAdsSetting: "Chặn quảng cáo",
+    blockAdsSetting: "Chặn quảng cáo và trình theo dõi",
     blockAdsSettingDescription:
-      "Trang bỏ qua các máy chủ quảng cáo, cửa sổ bật lên và chuyển hướng đã biết (EasyList). Tắt nếu một trang web không hoạt động.",
+      "Trang trong trình duyệt tích hợp bỏ qua các máy chủ quảng cáo, theo dõi và cửa sổ bật lên đã biết. Tắt nếu một trang web không hoạt động.",
+    blockHarmfulSetting: "Chặn trang web gây hại",
+    blockHarmfulSettingDescription:
+      "Trang trong trình duyệt tích hợp không thể truy cập các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
+    blockHarmfulOffTitle: "Tắt chặn trang web gây hại?",
+    blockHarmfulOffDescription:
+      "Khi đó, trang trong trình duyệt tích hợp có thể tải từ các máy chủ được biết là có phần mềm độc hại hoặc trang đăng nhập giả.",
     defaultZoomSetting: "Mức thu phóng mặc định",
     defaultZoomSettingDescription:
       "Kích thước hiển thị của trang khi mở. Đặt lại mức thu phóng của trang sẽ trở về giá trị này.",
@@ -1416,6 +1427,7 @@ export const vi = {
     cancel: "Hủy",
     close: "Đóng",
     delete: "Xóa",
+    remove: "Xóa",
     discard: "Hủy bỏ",
     done: "Xong",
     error: "Lỗi",
@@ -2704,6 +2716,7 @@ export const vi = {
     },
     sandbox: {
       title: "Bảo mật",
+      turnOff: "Tắt",
       description:
         "Lệnh gọi công cụ Python và Terminal có chạy bên trong sandbox của hệ điều hành trên máy tính này hay không.",
       docs: "Tài liệu",
@@ -2811,6 +2824,23 @@ export const vi = {
       trustedFoldersAdd: "Thêm thư mục",
       trustedFoldersChooseTitle: "Chọn thư mục tin cậy",
       trustedFoldersInvalidPathError: "Không thể thêm các thư mục có đường dẫn chứa ký tự xuống dòng hoặc khoảng trắng ở đầu hoặc cuối.",
+      modelChecks: {
+        title: "Kiểm tra mô hình",
+        gguf: {
+          label: "Kiểm tra mẫu trò chuyện GGUF",
+          description: "Trước khi tải GGUF, tìm các lệnh ẩn trong mẫu trò chuyện và các tệp ẩn phía sau trọng số.",
+          offTitle: "Tắt kiểm tra GGUF?",
+          offDescription: "Khi đó, các tệp GGUF bị gắn cờ sẽ được tải mà không có cảnh báo. Mẫu trò chuyện độc hại có thể khiến mô hình chạy lệnh qua các công cụ của nó.",
+        },
+        remoteCode: {
+          label: "Kiểm tra mã tùy chỉnh của mô hình",
+          description: "Quét mã Python mà một số mô hình safetensors cần (trust_remote_code) trước khi mã có thể chạy.",
+          offTitle: "Tắt kiểm tra mã tùy chỉnh?",
+          offDescription: "Mã độc hại sẽ không còn bị gắn cờ hoặc chặn, và nó có thể làm mọi việc mà bạn làm được trên máy tính này. Unsloth vẫn hỏi trước khi chạy mã của mô hình.",
+        },
+        loadError: "Không thể tải phần kiểm tra mô hình.",
+        saveError: "Không thể lưu phần kiểm tra mô hình.",
+      },
       network: {
         title: "Mạng",
         modeLabel: "Những gì mô hình được truy cập",
@@ -2885,9 +2915,7 @@ export const vi = {
       downloadingAllLogs: "Đang đóng gói nhật ký...",
       exportMaskedNote:
         "Thông tin xác thực được che trong các tệp đã xuất. Nhật ký rất lớn chỉ giữ lại các dòng gần đây nhất, và một số nhật ký có thể bị bỏ qua hoàn toàn; xem EXPORT_WARNINGS.txt trong tệp nén.",
-      downloadedTo: "Đã lưu vào {path}",
       downloadedToBrowser: "Đã bắt đầu tải xuống.",
-      showInFolder: "Hiện trong thư mục",
       openLogsFolder: "Mở thư mục nhật ký",
       openLogsFolderFailed: "Không thể mở thư mục nhật ký.",
       exportFailed: "Không thể tải xuống nhật ký.",
@@ -5976,13 +6004,13 @@ export const vi = {
       streaming: {
         label: "Bật truyền trực tuyến",
         description:
-          "Truyền trực tuyến tập dữ liệu văn bản Hugging Face thay vì tải xuống.",
+          "Đọc tập dữ liệu văn bản từ Hugging Face hoặc tệp cục bộ trong khi huấn luyện, thay vì tải xuống hay chuẩn bị toàn bộ dữ liệu trước.",
         unavailable: "Không thể truyền trực tuyến. Để bật:",
         completionsUnavailable:
           "Không khả dụng khi đang bật truyền trực tuyến tập dữ liệu.",
         blockers: {
           source:
-            "Dùng tập dữ liệu Hugging Face (không phải tệp tải lên cục bộ hay nguồn S3).",
+            "Dùng tập dữ liệu Hugging Face hoặc cục bộ (không phải nguồn S3).",
           maxSteps:
             "Đặt Số bước tối đa > 0 — tập dữ liệu truyền trực tuyến không có độ dài xác định.",
           trainOnCompletions: "Tắt “Chỉ phần trả lời của trợ lý”.",
@@ -6025,6 +6053,17 @@ export const vi = {
       endPlaceholder: "Kết thúc",
       clear: "Xóa",
       dropFileOrClick: "Thả tệp hoặc nhấp để tải lên",
+      addLocalLabel: "Dùng tệp hoặc thư mục trên máy",
+      dropOrChoose: "Thả hoặc chọn tệp hay thư mục",
+      inPlaceDetails:
+        "Được dùng ngay tại chỗ, không sao chép và không giới hạn kích thước. PDF, DOCX và TXT không phải là bộ dữ liệu sẵn sàng để huấn luyện, hãy chuyển đổi chúng trong Learning Recipes trước.",
+      chooseFolder: "Chọn thư mục",
+      chooseTitle: "Chọn bộ dữ liệu",
+      chooseConfirm: "Chọn",
+      chooseEvalFile: "Chọn tệp đánh giá",
+      chooseLargeFile: "Chọn {file} tại đây để dùng mà không cần sao chép.",
+      datasetAdded: "Đã thêm bộ dữ liệu",
+      usedInPlace: "{file} được dùng ngay tại chỗ. Không có gì được sao chép.",
       uploadDetails: "Chi tiết tải lên",
       uploadDetailsTooltip:
         "Tối đa {limit} mỗi tệp. PDF, DOCX và TXT không phải tập dữ liệu sẵn sàng để huấn luyện, vì vậy hãy chuyển đổi chúng trong Learning Recipes trước.",
@@ -8285,6 +8324,7 @@ export const vi = {
     filesIntro: "Các tệp Python có thể chạy trên máy tính của bạn nếu bạn tiếp tục:",
     nothingFlagged:
       "Trình quét tự động của chúng tôi không phát hiện tệp đáng lo ngại nào, nhưng vui lòng kiểm tra lại.",
+    notChecked: "Mã này chưa được kiểm tra vì kiểm tra mã tùy chỉnh đang tắt trong Cài đặt > Bảo mật.",
     unscannedTitle: "Không thể quét các tệp mô hình",
     unscannedBody: "{model} có trọng số pickle, loại tệp có thể chạy mã khi tải, và không có kết quả quét phần mềm độc hại cho chúng nên không thể tải. {note}",
     unscannedIntro: "Các tệp không thể quét:",
@@ -8967,7 +9007,7 @@ export const vi = {
       mtpPartialOffload:
         "Khi bật MTP, một phần mô hình này sẽ phải chạy trên CPU, nơi trạng thái bổ sung của MTP tốn kém hơn lợi ích mà việc tạo nháp mang lại, nên chế độ Tự động đã tắt MTP cho lần nạp này. Hãy dành đủ chỗ trên GPU cho mọi lớp để bật lại, hoặc chọn MTP trong Cài đặt để buộc bật.",
       drafterNoVram:
-        "Mô hình này vừa với VRAM nhưng mô hình nháp {drafter} của nó thì không, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
+        "VRAM không còn chỗ cho mô hình nháp {drafter} bên cạnh mô hình này và ngữ cảnh của nó, nên chế độ Tự động đã giữ nguyên cửa sổ ngữ cảnh và tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật, với ngữ cảnh nhỏ hơn.",
       drafterMoeSpill:
         "Một phần các expert của mô hình này đã chạy từ RAM hệ thống, và VRAM dành cho mô hình nháp {drafter} sẽ đẩy thêm expert sang đó, khiến việc giải mã chậm hơn so với khi không dùng. Chế độ Tự động đã tắt {drafter} cho lần nạp này. Hãy chọn {drafter} trong Cài đặt để buộc bật.",
       runtimeError:

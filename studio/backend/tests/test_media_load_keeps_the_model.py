@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import types
@@ -11,7 +12,7 @@ import httpx
 import pytest
 
 from core.inference import diffusion as diffusion_mod
-from core.inference import files_not_here
+from core.inference import files_not_here, hub_reachability
 from core.inference import video as video_mod
 
 BASE = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
@@ -52,6 +53,7 @@ def hub(tmp_path, monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_DOWNLOAD_WORKERS", "1")
+    monkeypatch.setattr(hub_reachability, "PAUSES_SECONDS", (0.0,) * 5)
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
     state = types.SimpleNamespace(root = tmp_path, listing = None, failures = {}, asked = [])
@@ -175,7 +177,7 @@ def test_the_model_stays_loaded_when_a_video_load_cannot_download(hub, monkeypat
 
 @pytest.mark.parametrize("loaded", [True, False])
 @pytest.mark.parametrize("full_weights_here", [True, False])
-@pytest.mark.parametrize("failures", [0, 1, 2])
+@pytest.mark.parametrize("failures", [0, 1, 2, 9])
 def test_a_hosted_denoiser_that_fails(hub, loaded, full_weights_here, failures):
     _put(hub.root, BASE, OLD, FILES if full_weights_here else ["transformer/config.json"])
     errors = [_answer(503)] * failures + [None]
@@ -185,22 +187,45 @@ def test_a_hosted_denoiser_that_fails(hub, loaded, full_weights_here, failures):
         calls.append(1)
         return errors[len(calls) - 1]
 
+    @hub_reachability.no_answer_is_no_file()
     def run():
-        files_not_here.fetch_denoiser_or_stop(fetch, lambda: loaded, (BASE,), ("transformer",))
+        files_not_here.fetch_denoiser_or_stop(
+            fetch, lambda: loaded, (BASE,), ("transformer",), MIRROR, threading.Event()
+        )
 
-    protects = loaded and not full_weights_here
-    if protects and failures == 2:
-        with pytest.raises(httpx.HTTPStatusError):
+    if failures == 9 and not full_weights_here:
+        with pytest.raises(hub_reachability.HubSilentError, match = MIRROR):
             run()
+        assert len(calls) == 7
     else:
         run()
-    assert len(calls) == (2 if protects and failures else 1)
+        assert len(calls) == (1 if full_weights_here else failures + 1)
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_another_failure_stops_only_a_load_that_would_unload_a_model(hub, loaded):
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return ValueError("damaged")
+
+    with pytest.raises(ValueError) if loaded else contextlib.nullcontext():
+        files_not_here.fetch_denoiser_or_stop(
+            fetch, lambda: loaded, (BASE,), ("transformer",), MIRROR, threading.Event()
+        )
+    assert len(calls) == (2 if loaded else 1)
 
 
 def test_a_hosted_denoiser_that_is_not_there_leaves_the_full_weights(hub):
     calls = []
     files_not_here.fetch_denoiser_or_stop(
-        lambda: calls.append(1) or _answer(404), lambda: True, (BASE,), ("transformer",)
+        lambda: calls.append(1) or _answer(404),
+        lambda: True,
+        (BASE,),
+        ("transformer",),
+        MIRROR,
+        threading.Event(),
     )
     assert len(calls) == 1
 
@@ -216,6 +241,7 @@ def test_images_stop_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch
         (("unsloth/Model-FP8", "Model-INT8.safetensors", 5), ())
     )
 
+    @hub_reachability.no_answer_is_no_file()
     def run():
         backend._prefetch_files(
             "org/Model",
@@ -228,10 +254,7 @@ def test_images_stop_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch
         )
 
     try:
-        if loaded:
-            with pytest.raises(httpx.HTTPStatusError):
-                run()
-        else:
+        with pytest.raises(hub_reachability.HubSilentError):
             run()
     finally:
         diffusion_mod._HOSTED_PREFETCH_FILES.reset(token)
@@ -261,7 +284,7 @@ def test_video_stops_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch
         transformer_quant = "int8",
         _load_token = backend._load_token,
     )
-    assert bool(loads) is not loaded
+    assert not loads
 
 
 def test_a_twin_that_does_not_exist_does_not_hide_a_failed_download(hub, monkeypatch):
@@ -284,5 +307,10 @@ def test_a_local_folder_with_the_full_weights_needs_no_hosted_denoiser(hub, tmp_
         (folder / name).parent.mkdir(parents = True, exist_ok = True)
         (folder / name).write_text(FILES[name])
     files_not_here.fetch_denoiser_or_stop(
-        lambda: _answer(503), lambda: True, (str(folder),), ("transformer",)
+        lambda: _answer(503),
+        lambda: True,
+        (str(folder),),
+        ("transformer",),
+        MIRROR,
+        threading.Event(),
     )

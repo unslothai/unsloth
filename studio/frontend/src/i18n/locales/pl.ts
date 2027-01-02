@@ -85,6 +85,11 @@ export const pl = {
     lensMagnify: "Powiększ",
     lensShrink: "Pomniejsz",
   },
+  savedFile: {
+    copy: "Zapisano kopię w folderze {folder}",
+    named: "Zapisano {name} w folderze {folder}",
+    many: "Pliki zapisane w folderze {folder}: {count}",
+  },
   linkMenu: {
     openInBrowser: "Otwórz w przeglądarce Unsloth",
     openExternal: "Otwórz w zewnętrznej przeglądarce",
@@ -501,9 +506,15 @@ export const pl = {
       "Gdy otwierasz link w nowej karcie za pomocą ⌘ lub Ctrl, pokazuj ją zamiast otwierać w tle.",
     switchToNewTabsNative:
       "Strony w aplikacji komputerowej zawsze otwierają nowe karty na pierwszym planie.",
-    blockAdsSetting: "Blokuj reklamy",
+    blockAdsSetting: "Blokuj reklamy i elementy śledzące",
     blockAdsSettingDescription:
-      "Strony pomijają znane serwery reklam, wyskakujących okien i przekierowań (EasyList). Wyłącz, jeśli strona nie działa.",
+      "Strony we wbudowanej przeglądarce pomijają znane serwery reklam, śledzenia i wyskakujących okien. Wyłącz, jeśli strona nie działa.",
+    blockHarmfulSetting: "Blokuj szkodliwe witryny",
+    blockHarmfulSettingDescription:
+      "Strony we wbudowanej przeglądarce nie mogą łączyć się z serwerami znanymi ze złośliwego oprogramowania lub fałszywych stron logowania.",
+    blockHarmfulOffTitle: "Wyłączyć blokowanie szkodliwych witryn?",
+    blockHarmfulOffDescription:
+      "Strony we wbudowanej przeglądarce będą wtedy mogły wczytywać treści z serwerów znanych ze złośliwego oprogramowania lub fałszywych stron logowania.",
     defaultZoomSetting: "Domyślne powiększenie",
     defaultZoomSettingDescription:
       "Jak duże są strony po otwarciu. Zresetowanie powiększenia strony przywraca tę wartość.",
@@ -1424,6 +1435,7 @@ export const pl = {
     cancel: "Anuluj",
     close: "Zamknij",
     delete: "Usuń",
+    remove: "Usuń",
     discard: "Odrzuć",
     done: "Gotowe",
     error: "Błąd",
@@ -2713,6 +2725,7 @@ export const pl = {
     },
     sandbox: {
       title: "Bezpieczeństwo",
+      turnOff: "Wyłącz",
       description:
         "Czy wywołania narzędzi Python i Terminal działają w piaskownicy systemu operacyjnego na tym komputerze.",
       docs: "Dokumentacja",
@@ -2823,6 +2836,23 @@ export const pl = {
       trustedFoldersAdd: "Dodaj folder",
       trustedFoldersChooseTitle: "Wybierz zaufany folder",
       trustedFoldersInvalidPathError: "Nie można dodać folderów, których ścieżka zawiera znaki nowej linii lub spacje na początku albo na końcu.",
+      modelChecks: {
+        title: "Kontrole modeli",
+        gguf: {
+          label: "Sprawdzaj szablony czatu GGUF",
+          description: "Przed wczytaniem pliku GGUF szuka poleceń ukrytych w szablonie czatu i plików ukrytych za wagami.",
+          offTitle: "Wyłączyć kontrolę GGUF?",
+          offDescription: "Oznaczone pliki GGUF będą wtedy wczytywane bez ostrzeżenia. Szkodliwy szablon czatu może skłonić model do uruchamiania poleceń za pomocą narzędzi.",
+        },
+        remoteCode: {
+          label: "Sprawdzaj własny kod modeli",
+          description: "Skanuje kod Pythona, którego potrzebują niektóre modele safetensors (trust_remote_code), zanim będzie mógł się uruchomić.",
+          offTitle: "Wyłączyć kontrolę własnego kodu?",
+          offDescription: "Szkodliwy kod nie będzie już oznaczany ani blokowany, a na tym komputerze może zrobić wszystko to, co Ty. Unsloth nadal pyta, zanim uruchomi kod modelu.",
+        },
+        loadError: "Nie udało się wczytać kontroli modeli.",
+        saveError: "Nie udało się zapisać kontroli modeli.",
+      },
       network: {
         title: "Sieć",
         modeLabel: "Do czego model może mieć dostęp",
@@ -2898,9 +2928,7 @@ export const pl = {
       downloadingAllLogs: "Pakowanie dzienników...",
       exportMaskedNote:
         "Poświadczenia są maskowane w eksportowanych plikach. Bardzo duże dzienniki zachowują tylko najnowsze wiersze, a niektóre dzienniki mogą zostać całkowicie pominięte; zobacz EXPORT_WARNINGS.txt w archiwum.",
-      downloadedTo: "Zapisano w {path}",
       downloadedToBrowser: "Rozpoczęto pobieranie.",
-      showInFolder: "Pokaż w folderze",
       openLogsFolder: "Otwórz folder dzienników",
       openLogsFolderFailed: "Nie udało się otworzyć folderu dzienników.",
       exportFailed: "Nie udało się pobrać dzienników.",
@@ -6028,13 +6056,13 @@ export const pl = {
       streaming: {
         label: "Włącz strumieniowanie",
         description:
-          "Strumieniuj tekstowe zbiory danych Hugging Face zamiast je pobierać.",
+          "Odczytuj tekstowe zbiory danych z Hugging Face lub plików lokalnych podczas treningu, zamiast najpierw pobierać lub przygotowywać wszystkie dane.",
         unavailable: "Strumieniowanie niedostępne. Aby je włączyć:",
         completionsUnavailable:
           "Niedostępne, gdy włączone jest strumieniowanie zbioru danych.",
         blockers: {
           source:
-            "Użyj zbioru danych Hugging Face (a nie przesłanego pliku lokalnego ani źródła S3).",
+            "Użyj zbioru danych Hugging Face lub lokalnego (a nie źródła S3).",
           maxSteps:
             "Ustaw Maks. liczba kroków > 0 — strumieniowane zbiory danych nie mają znanej długości.",
           trainOnCompletions: "Wyłącz „Tylko odpowiedzi asystenta”.",
@@ -6077,6 +6105,17 @@ export const pl = {
       endPlaceholder: "Koniec",
       clear: "Wyczyść",
       dropFileOrClick: "Upuść plik lub kliknij, aby przesłać",
+      addLocalLabel: "Użyj lokalnego pliku lub folderu",
+      dropOrChoose: "Upuść lub wybierz plik albo folder",
+      inPlaceDetails:
+        "Używane tam, gdzie jest, bez kopiowania i bez względu na rozmiar. PDF, DOCX i TXT nie są zbiorami gotowymi do trenowania, więc najpierw przekonwertuj je w Learning Recipes.",
+      chooseFolder: "Wybierz folder",
+      chooseTitle: "Wybierz zbiór danych",
+      chooseConfirm: "Wybierz",
+      chooseEvalFile: "Wybierz plik ewaluacyjny",
+      chooseLargeFile: "Wybierz tutaj {file}, aby użyć go bez kopiowania.",
+      datasetAdded: "Dodano zbiór danych",
+      usedInPlace: "{file} jest używany tam, gdzie jest. Niczego nie skopiowano.",
       uploadDetails: "Szczegóły przesyłania",
       uploadDetailsTooltip:
         "Maksymalnie {limit} na plik. Pliki PDF, DOCX i TXT nie są gotowymi do trenowania zbiorami danych, więc najpierw przekonwertuj je w Learning Recipes.",
@@ -8338,6 +8377,7 @@ export const pl = {
     filesIntro: "Pliki Pythona, które mogą zostać uruchomione na Twoim komputerze, jeśli będziesz kontynuować:",
     nothingFlagged:
       "Nasz automatyczny skaner nie wykrył niepokojących plików, ale sprawdź to jeszcze raz.",
+    notChecked: "Ten kod nie został sprawdzony, ponieważ kontrola własnego kodu jest wyłączona w Ustawienia > Bezpieczeństwo.",
     unscannedTitle: "Nie można przeskanować plików modelu",
     unscannedBody: "{model} zawiera wagi pickle, które mogą uruchamiać kod podczas ładowania, a skanowanie pod kątem złośliwego oprogramowania jest dla nich niedostępne, więc nie można go załadować. {note}",
     unscannedIntro: "Pliki, których nie można przeskanować:",
@@ -9022,7 +9062,7 @@ export const pl = {
       mtpPartialOffload:
         "Przy włączonym MTP część tego modelu musiałaby działać na CPU, gdzie dodatkowy stan MTP kosztuje więcej, niż daje szkicowanie, więc tryb automatyczny wyłączył je dla tego wczytania. Zwolnij na GPU miejsce na wszystkie warstwy, aby je przywrócić, albo wybierz MTP w Ustawieniach, aby je wymusić.",
       drafterNoVram:
-        "Ten model mieści się w VRAM, ale jego model szkicujący {drafter} już nie, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
+        "W VRAM nie ma miejsca na model szkicujący {drafter} obok tego modelu i jego kontekstu, więc tryb automatyczny zachował okno kontekstu i wyłączył {drafter} dla tego wczytania. Aby wymusić działanie przy mniejszym kontekście, wybierz {drafter} w Ustawieniach.",
       drafterMoeSpill:
         "Część ekspertów tego modelu działa już z systemowej pamięci RAM, a VRAM potrzebny na model szkicujący {drafter} przeniósłby tam kolejnych, przez co dekodowanie byłoby wolniejsze niż bez niego. Tryb automatyczny wyłączył {drafter} dla tego wczytania. Aby wymusić działanie, wybierz {drafter} w Ustawieniach.",
       runtimeError:

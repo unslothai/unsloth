@@ -53,13 +53,20 @@ test("classifies supported desktop training drops", () => {
     "document",
   );
   assert.equal(
-    classifyNativeTrainingDatasetDrop(["/data/train.zip"]).kind,
-    "unsupported",
-  );
-  assert.equal(
     classifyNativeTrainingDatasetDrop(["/data/a.csv", "/data/b.csv"]).kind,
     "multiple",
   );
+});
+
+test("a dropped folder goes to the desktop app, which can tell what it is", () => {
+  for (const filename of ["my rows", "rows-v1.2"]) {
+    const path = `/data/${filename}`;
+    assert.deepEqual(classifyNativeTrainingDatasetDrop([path]), {
+      kind: "dataset",
+      path,
+      filename,
+    });
+  }
 });
 
 test("redirects Markdown documents across native path formats", () => {
@@ -223,10 +230,10 @@ for (const [extension, toggle, expected] of [
 ] as const) {
   test(`native ${extension} import keeps its option when the display filename is cut`, async () => {
     const source = readSrc("features/studio/sections/use-dataset-uploads.ts");
-    const start = source.indexOf("const uploadNativeFile = async");
-    const end = source.indexOf("const handleDatasetFile", start);
+    const start = source.indexOf("const togglesFor =");
+    const end = source.indexOf("const redirectDocument", start);
     const helperStart = source.indexOf("function importOptions(");
-    const helperEnd = source.indexOf("const TRAINING_UPLOAD_EXTENSIONS", helperStart);
+    const helperEnd = source.indexOf("export const TRAINING_UPLOAD_EXTENSIONS", helperStart);
     assert.ok(start >= 0 && end > start && helperStart >= 0 && helperEnd > helperStart);
     const { getFileExtension } = loadWithStubs<{
       getFileExtension: (filename: string) => string;
@@ -245,11 +252,12 @@ for (const [extension, toggle, expected] of [
           acquireUploadLock, releaseUploadLock, getLatestUploadLimit,
           registerNativeDatasetPath, consumeNativePathToken, uploadNativeTrainingDataset,
           bumpInventoryVersion, selectLocalDataset, toast, t, getFileExtension,
-          pandasJson, semicolonCsv,
+          pandasJson, semicolonCsv, pandasEvalJson, semicolonEvalCsv, isOwner,
+          nativePathFilename, setUploadedEvalFile,
         } = bindings;
         ${stripTypeScriptTypes(source.slice(helperStart, helperEnd))}
         ${stripTypeScriptTypes(source.slice(start, end))}
-        return uploadNativeFile;
+        return addNativeDataset;
       `,
     );
     const upload = bind({
@@ -270,13 +278,15 @@ for (const [extension, toggle, expected] of [
       getFileExtension,
       pandasJson: toggle === "pandasJson",
       semicolonCsv: toggle === "semicolonCsv",
+      isOwner: true,
+      nativePathFilename,
     });
     const drop = classifyNativeTrainingDatasetDrop([
       `/data/${"a".repeat(170)}${extension}`,
     ]);
     assert.equal(drop.kind, "dataset");
     assert.equal(drop.filename, "a".repeat(160));
-    await upload(drop.path, drop.filename);
+    await upload(async () => ({ path: { token: "token" } }), drop.path, "train");
     assert.deepEqual(uploaded, [expected]);
   });
 }

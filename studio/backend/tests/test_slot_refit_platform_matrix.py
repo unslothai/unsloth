@@ -129,6 +129,10 @@ def _plan(
             )
         )
         stack.enter_context(patch.object(llama_mod, "_metal_device_is_paravirtual", lambda: False))
+        # Windows keeps more of the card free where its driver spills into RAM. The answer is cached.
+        stack.enter_context(
+            patch.object(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *_a: False))
+        )
 
         cards = [] if (not enumerates_gpu or sys_platform == "darwin") else [vram_mib]
         memory = [(i, mib, mib) for i, mib in enumerate(cards)]

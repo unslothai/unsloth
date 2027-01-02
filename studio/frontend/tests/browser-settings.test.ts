@@ -757,6 +757,30 @@ test("a download link's file is fetched through the panel, named by the server, 
   }
 });
 
+test("a download asks the back end to refuse harmful sites while that switch is on", async () => {
+  const { saveLinkAs, saveLinkedFile } = await import("../src/features/browser/downloads.ts");
+  const g = globalThis as { __authFetch?: unknown };
+  const asked: [boolean, boolean][] = [];
+  g.__authFetch = async (_path: string, init: { body: string }) => {
+    const body = JSON.parse(init.body);
+    asked.push([body.block_ads, body.block_harmful]);
+    return Response.json({ detail: { message: "Blocked", harmful: true } }, { status: 403 });
+  };
+  const prefs = useBrowserPrefsStore.getState();
+  try {
+    for (const on of [true, false]) {
+      prefs.setBlockHarmful(on);
+      await assert.rejects(saveLinkAs("https://bad.example/a.zip"), /Blocked/);
+      saveLinkedFile("https://bad.example/a.zip", "", { agentRule: () => null });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.deepEqual(asked, [[false, true], [false, true], [false, false], [false, false]]);
+  } finally {
+    prefs.setBlockHarmful(true);
+    delete g.__authFetch;
+  }
+});
+
 test("a file its site sends as an attachment is saved, not shown; inline or undeclared text still shows", async () => {
   const { fetchBrowserPage } = await import("../src/features/browser/api.ts");
   const { savesFile } = await import("../src/features/browser/file-kind.ts");
@@ -1224,10 +1248,32 @@ test("file toolbars keep a Downloads button registered, and a hidden panel close
   assert.match(read("downloads-button.tsx"), /if \(!visible && mode !== "closed"\) \{\s*setMode\("closed"\);/);
 });
 
-test("ad blocking is on by default, and turning it off is remembered", async () => {
-  assert.equal(useBrowserPrefsStore.getState().blockAds, true);
-  useBrowserPrefsStore.getState().setBlockAds(false);
-  const saved = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
-  assert.equal(saved.state.blockAds, false);
-  useBrowserPrefsStore.getState().setBlockAds(true);
+test("ads and harmful sites are blocked by default, and turning either off is remembered", async () => {
+  const prefs = () => useBrowserPrefsStore.getState();
+  const saved = () => {
+    const { state } = JSON.parse(localStorage.getItem(useBrowserPrefsStore.persist.getOptions().name!) ?? "{}");
+    return [state.blockAds, state.blockHarmful];
+  };
+  assert.deepEqual([prefs().blockAds, prefs().blockHarmful], [true, true]);
+  prefs().setBlockAds(false);
+  assert.deepEqual(saved(), [false, true]);
+  prefs().setBlockAds(true);
+  prefs().setBlockHarmful(false);
+  assert.deepEqual(saved(), [true, false]);
+  prefs().setBlockHarmful(true);
+});
+
+test("blocking leads Browsing data and is on the Security page; harmful sites ask before they are let in", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (file: string) => readFileSync(new URL(`../src/features/settings/${file}`, import.meta.url), "utf8");
+  assert.match(
+    read("tabs/browser-tab.tsx"),
+    /<SettingsSection title=\{t\("browser.browsingDataTitle"\)\}>\s*<BrowserBlockingRows \/>/,
+  );
+  assert.match(
+    read("components/network-firewall-section.tsx"),
+    /<SettingsSection title=\{t\("settings.sandbox.network.title"\)\}>\s*<BrowserBlockingRows \/>/,
+  );
+  assert.match(read("components/browser-blocking-rows.tsx"), /<ProtectionSwitchRow\s+label=\{t\("browser.blockHarmfulSetting"\)\}/);
+  assert.match(read("components/protection-switch-row.tsx"), /onCheckedChange=\{\(on\) => \(on \? onChange\(true\) : setAsking\(true\)\)\}/);
 });

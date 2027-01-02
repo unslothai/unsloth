@@ -48,6 +48,7 @@ def _nvidia_24gb(monkeypatch):
     monkeypatch.setattr(V, "_pipeline_device_mib", lambda pipe, ordinal = None: 0)
     monkeypatch.setattr(V, "_assert_pick_is_not_speech", lambda *a, **k: None)
     monkeypatch.setattr(V, "te_bf16_auto_can_fetch", lambda _offline: False)
+    monkeypatch.setattr(V.hub_reachability, "stop_if_silent", lambda: None)
     monkeypatch.setattr(
         "core.inference.diffusion_component_sizes.video_components_gb",
         lambda fam, base, **kw: tuple(fam.bf16_components_gb),

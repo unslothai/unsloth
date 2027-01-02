@@ -41,15 +41,27 @@ def test_publishing_waits_for_the_check_of_the_packaged_installers():
     # publish-release refuses when a job has no record, so this one must exist from the start.
     assert gate["needs"] == ["prepare-version"] and "if" not in gate
     assert "continue-on-error" not in gate
-    wait = _step(gate, "Wait for the signed Windows installers")["run"]
-    assert f"LEGS=('{jobs['windows-installer']['name']}')" in wait
-    download = _step(gate, "Download the signed Windows installers")
-    assert download["with"]["pattern"] == "desktop-release-windows-*"
+    names = [step.get("name") for step in gate["steps"]]
+    send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
+    assert "for name in windows-arm64 windows-x64 windows-universal; do" in send
+    assert send.startswith("set -euo pipefail") and "fetch-release-files.sh 110" in send
+    assert re.search(r'fetch-release-files\.sh 110 "\$dir" "\$name"$', send, re.M)
+    assert names.index("Send the signed Windows installers as they arrive") < names.index(
+        "Check the installers"
+    )
+
+
+def test_virustotal_gets_at_most_two_requests_a_minute():
+    gate = _workflow()["jobs"]["virustotal-windows"]
+    send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
+    for run in (send, _step(gate, "Check the installers")["run"]):
+        assert int(re.search(r"--request-interval (\d+)", run)[1]) > 30
+    assert re.search(r"--submit-only .*\n +sleep 31\b", send)
 
 
 def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
     jobs = _workflow()["jobs"]
-    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]
+    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job.get("steps"))]
     assert asking == ["virustotal-windows"]
     summary = _step(jobs["virustotal-windows"], "Publish the summary")
     assert summary["if"] == "always()" and "$GITHUB_STEP_SUMMARY" in summary["run"]
@@ -65,7 +77,8 @@ def test_a_slow_build_still_leaves_time_for_the_check():
         return int(re.search(r"^DEADLINE=.*\+ (\d+) \* 60", _step(job, step)["run"], re.M)[1])
 
     gate, publish = jobs["virustotal-windows"], jobs["publish-release"]
-    gate_wait = waits(gate, "Wait for the signed Windows installers")
+    send = _step(gate, "Send the signed Windows installers as they arrive")["run"]
+    gate_wait = int(re.search(r"fetch-release-files\.sh (\d+)", send)[1])
     scan = int(re.search(r"--timeout-seconds (\d+)", _step(gate, "Check the installers")["run"])[1])
     assert gate_wait >= jobs["windows-installer"]["timeout-minutes"]
     assert gate["timeout-minutes"] > gate_wait + scan / 60

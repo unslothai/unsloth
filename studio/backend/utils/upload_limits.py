@@ -9,7 +9,8 @@ from typing import Any
 UPLOAD_LIMIT_SETTING_KEY = "max_upload_size_mb"
 DEFAULT_UPLOAD_LIMIT_MB = 500
 MIN_UPLOAD_LIMIT_MB = 1
-MAX_UPLOAD_LIMIT_MB = 8192
+# No real limit: bytes stay a whole number in a web page up to here.
+MAX_UPLOAD_LIMIT_MB = 2**33
 _BYTES_PER_MB = 1024 * 1024
 MULTIPART_OVERHEAD_BYTES = 10 * _BYTES_PER_MB
 STT_AUDIO_RAW_MAX_BYTES = 25 * _BYTES_PER_MB

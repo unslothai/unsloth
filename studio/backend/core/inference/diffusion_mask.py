@@ -181,6 +181,20 @@ def keep_outside_mask(
     return overlay_with_mask(image, source, weight, mask)
 
 
+def redraw_in_box(image: Any, source: Any, mask: Any, box: tuple) -> Any:
+    from diffusers.image_processor import VaeImageProcessor
+
+    left, top, right, bottom = box
+    size = (right - left, bottom - top)
+    beside, marked = source.crop(box), mask.crop(box)
+    drawn = VaeImageProcessor()._resize_and_crop(image, *size).convert("RGB")
+    weight = marked if 0 < sum(marked.histogram()[1:255]) else _strip_around(marked, 24)
+    drawn = _match_colours(drawn, beside, _strip_around(marked, 24))
+    out = source.copy()
+    out.paste(overlay_with_mask(drawn, beside, weight), (left, top))
+    return out
+
+
 def mask_is_empty(mask: Any) -> bool:
     return mask.convert("L").getbbox() is None
 

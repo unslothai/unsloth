@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from fastapi import Request
@@ -28,6 +28,14 @@ def sniff_image_type(data: bytes) -> Optional[str]:
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def has_transparency(image: Any) -> bool:
+    """Pillow 13.1 opens a PNG's palette as RGBA and leaves "transparency" out of image.info.
+    Pillow's own has_transparency_data needs 10.1."""
+    if "A" in image.getbands() or "transparency" in image.info:
+        return True
+    return image.mode == "P" and getattr(image.palette, "mode", "RGB") == "RGBA"
 
 
 def atomic_write_bytes(

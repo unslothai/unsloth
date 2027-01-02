@@ -34,6 +34,7 @@ from urllib.parse import quote, unquote
 from core.inference.gallery_projects import UNSAFE_NAME_CHARS, _bad_name
 from loggers import get_logger
 from storage import library_db
+from utils.image_files import has_transparency
 from utils.paths import relocations, storage_roots
 from utils.paths.path_utils import is_network_or_device_path, is_path_within, same_path
 from utils.paths.storage_roots import account_path
@@ -1977,8 +1978,7 @@ def _image_thumbnail(source: Union[Path, BinaryIO]) -> bytes:
                 (_THUMBNAIL_WIDTH, round(_THUMBNAIL_WIDTH * _THUMBNAIL_MAX_RATIO)), Image.LANCZOS
             )
             if image.mode not in ("RGB", "RGBA"):
-                transparent = "A" in image.getbands() or "transparency" in image.info
-                image = image.convert("RGBA" if transparent else "RGB")
+                image = image.convert("RGBA" if has_transparency(image) else "RGB")
             buf = io.BytesIO()
             image.save(buf, format = "WEBP", quality = _THUMBNAIL_QUALITY, method = 4)
             return buf.getvalue()

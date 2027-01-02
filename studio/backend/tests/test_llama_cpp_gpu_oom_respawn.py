@@ -8,6 +8,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -345,3 +346,102 @@ def test_oom_respawn_adds_no_drafter_the_crashed_load_lacked(
         assert h.last(first, "--spec-type") == "draft-dspark"
         assert h.last(respawn, "--spec-type") == "draft-dspark"
         assert "--model-draft" in respawn
+
+
+_DRAFT_KINDS = ["mtp", "dflash", "dspark"]
+
+
+def _die_of_gpu_oom(backend):
+    backend._process.poll = lambda: -6
+    backend._process.returncode = -6
+    backend._gpu_oom_process = backend._process
+
+
+def _after_four_memory_crashes(tmp_path, monkeypatch, kind, auto):
+    """A real load_model of a model with a drafter, which then ran out of GPU memory four times."""
+    for name in ("UNSLOTH_GPU_OOM_FALLBACK", "UNSLOTH_GPU_OOM_MAX_RESPAWNS"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(llama_cpp, "_auto_dflash_mode", lambda: "on")
+    backend, gguf = h.cuda_backend(tmp_path, memory = ((0, 46_000, 46_000),), draft_key = kind)
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **h.CAPS,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+    backend._server_socket_is_open = lambda: False
+    intent = GgufLoadIntent(
+        gguf_path = str(gguf),
+        model_identifier = "test",
+        n_ctx = 8192,
+        speculative_type = "auto" if auto else kind,
+        **{f"{kind}_draft_path": h.sidecar(tmp_path, kind)},
+    )
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return h.placement._REAL_POPEN(cmd, **kwargs)
+        spawned.append(list(cmd))
+        members = {
+            "pid": 2**31 - 1,
+            "stdout": (),
+            "returncode": None,
+            "poll": lambda self: None,
+            "terminate": lambda self: None,
+            "wait": lambda self, timeout = None: 0,
+            "kill": lambda self: None,
+        }
+        return type("Process", (), members)()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    assert backend.load_model(intent)
+    for _ in range(4):
+        assert h.last(spawned[-1], "--spec-type") == f"draft-{kind}"
+        _die_of_gpu_oom(backend)
+        assert backend._respawn_if_dead()
+    assert "--model-draft" not in spawned[-1] and len(spawned) == 5
+    return backend, intent, spawned
+
+
+@pytest.mark.parametrize("auto", [True, False], ids = ["auto", "picked"])
+@pytest.mark.parametrize("kind", _DRAFT_KINDS)
+def test_the_same_apply_keeps_the_model_that_lost_its_drafter_to_memory_crashes(
+    tmp_path, monkeypatch, kind, auto
+):
+    backend, intent, spawned = _after_four_memory_crashes(tmp_path, monkeypatch, kind, auto)
+    child = backend._process
+    assert backend.load_model(intent)
+    assert backend._process is child and len(spawned) == 5
+    assert backend._gpu_oom_respawns == 4
+    # The page names the drafter that is missing and why.
+    assert backend.requested_spec_mode == intent.speculative_type
+    assert backend.spec_fallback_reason == "runtime_error"
+    assert backend.spec_drafter_kind == kind
+
+
+@pytest.mark.parametrize("kind", _DRAFT_KINDS)
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"n_ctx": 4096},
+        {"spec_draft_n_max": 2},
+        {"cache_type_kv": "q8_0"},
+        {"speculative_type": "off"},
+    ],
+    ids = ["context", "draft-depth", "kv-type", "drafter-off"],
+)
+def test_a_changed_setting_still_reloads_after_memory_crashes(tmp_path, monkeypatch, kind, changed):
+    backend, intent, spawned = _after_four_memory_crashes(tmp_path, monkeypatch, kind, False)
+    assert backend.load_model(replace(intent, **changed))
+    assert len(spawned) == 6
+    assert ("--model-draft" in spawned[-1]) is ("speculative_type" not in changed)
+    assert backend._gpu_oom_respawns is None
+
+
+@pytest.mark.parametrize("kind", _DRAFT_KINDS)
+def test_another_drafter_file_still_reloads_after_memory_crashes(tmp_path, monkeypatch, kind):
+    backend, intent, spawned = _after_four_memory_crashes(tmp_path, monkeypatch, kind, False)
+    other = tmp_path / f"{kind}-other-Q8_0.gguf"
+    other.write_bytes(b"draft")
+    assert backend.load_model(replace(intent, **{f"{kind}_draft_path": str(other)}))
+    assert len(spawned) == 6 and h.last(spawned[-1], "--model-draft") == str(other)

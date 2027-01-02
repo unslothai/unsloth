@@ -230,3 +230,21 @@ print("OPENED", opened)
     )
     assert out.returncode == 0, out.stderr[-3000:]
     assert "OPENED ['FastGGUFReader', 'FastGGUFReader']" in out.stdout, out.stdout[-2000:]
+
+
+def test_a_reader_we_do_not_know_gets_every_part(monkeypatch):
+    import transformers.modeling_gguf_pytorch_utils as module
+
+    asked = []
+
+    def load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = False):
+        asked.append(gguf_checkpoint_path)
+        return {"config": {}, "tokenizer": {}, "tensors": {}}
+
+    monkeypatch.setattr(module, "load_gguf_checkpoint", load_gguf_checkpoint)
+    monkeypatch.setattr(gp, "_GGUF_METADATA_HOOKED", [])
+    gp._install_gguf_metadata_memo()
+    parts = ["m-00001-of-00002.gguf", "m-00002-of-00002.gguf"]
+    with gp._gguf_metadata_memo(), gp._scanning_gguf_splits():
+        module.load_gguf_checkpoint(parts, True)
+    assert asked == [parts]

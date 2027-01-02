@@ -142,3 +142,190 @@ def test_a_llama_server_start_failure_follows_the_family(buildable, answer, expe
     message = LlamaCppBackend._classify_llama_start_failure(out, f"/models/{_GGUF}", identifier)
     assert expected in message
     assert "cannot run this architecture at all" not in message
+
+
+_IMAGE_TENSORS = {
+    "blocks.0.attn.qkv_proj.weight": (5376, 21504),
+    "token_refiner.blocks.0.attn.qkv_proj.weight": (5120, 15360),
+    "video_patch_proj.weight": (96, 5376),
+    "condition_proj.weight": (5376, 5120),
+}
+_VIDEO_TENSORS = {**_IMAGE_TENSORS, "audio_patch_proj.weight": (32, 5376)}
+_RESHAPED = {"condition_proj.weight": ((256, 107520), (5376, 5120))}
+
+
+def _listed(folder: Path) -> set:
+    from hub.services.models import local_inventory
+
+    out = set()
+    for row in local_inventory._scan_custom_folder(folder):
+        task, _audio = classification._local_model_classification(row)
+        out.add((task, *classification.local_media_facts(row, task)))
+    return out
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    from core.inference import diffusion_compat, diffusion_hub_evidence
+
+    files, reads = {}, []
+
+    def read(
+        repo_id,
+        filename,
+        _token,
+        *,
+        max_bytes = None,
+        **_k,
+    ):
+        reads.append(repo_id)
+        return files[filename].open("rb").read(max_bytes)
+
+    monkeypatch.setattr(diffusion_compat, "_read_gguf_header", read)
+    monkeypatch.setattr(diffusion_hub_evidence, "_GGUF_HEADERS", {})
+    monkeypatch.setattr(diffusion_hub_evidence, "_HEADER_VERDICTS", {})
+    return SimpleNamespace(files = files, reads = reads)
+
+
+def _images_page(repo: str, name: str):
+    from core.inference.diffusion import DiffusionBackend
+    from core.inference.diffusion_hub_evidence import prefetch_for_pick
+
+    prefetch_for_pick(repo, name, None, None)
+    return (
+        DiffusionBackend().validate_load_request(repo, gguf_filename = name, model_kind = "gguf").name
+    )
+
+
+@pytest.mark.parametrize("prefix", ["", "model.diffusion_model."])
+@pytest.mark.parametrize("arch", ["wan", "minimax_h3", "hyvid", "pig", None])
+@pytest.mark.parametrize("name", ["MiniMax-H3-Image-AD-Q4_K.gguf", "My-Painter-Q4_K.gguf"])
+def test_the_header_names_the_image_model(tmp_path, buildable, hub, name, arch, prefix):
+    from core.inference.video import VideoBackend
+
+    from .test_h3_gguf_file_names import _h3_gguf
+
+    tensors = {prefix + k: v for k, v in _IMAGE_TENSORS.items()}
+    hub.files[name] = path = _h3_gguf(tmp_path / name, arch, tensors)
+    assert _listed(tmp_path) == {("text-to-image", "minimax-h3-image", None)}
+    assert _images_page(str(tmp_path), name) == "minimax-h3-image"
+    assert _images_page("someone/pictures", name) == "minimax-h3-image"
+    assert hub.reads == ["someone/pictures"]
+    with pytest.raises(ValueError, match = "load it from the Image page"):
+        VideoBackend().validate_load_request(str(tmp_path), gguf_filename = name, model_kind = "gguf")
+    if arch in ("wan", "minimax_h3", "hyvid"):
+        assert "Images page" in LlamaCppBackend._classify_llama_start_failure(
+            f"error loading model: unknown model architecture: '{arch}'", str(path), None
+        )
+        backend = LlamaCppBackend()
+        backend._read_gguf_metadata(str(path))
+        assert "Open it from the Images page" in backend._non_chat_gguf_refusal(str(path))
+
+
+@pytest.mark.parametrize("name", ["MiniMax-H3-Image-Pruned-Q4_K_M.gguf", "My-Painter-Q4_K.gguf"])
+def test_tensors_in_another_shape_are_refused_before_the_download(
+    tmp_path, buildable, hub, monkeypatch, name
+):
+    from core.inference import gguf_header_facts
+    from core.inference.diffusion import DiffusionBackend
+
+    from .test_h3_gguf_file_names import _h3_gguf
+
+    monkeypatch.setattr(gguf_header_facts, "ENGINES_WITHOUT_TRUE_SHAPES", ("-u12fa72a",))
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-982-0518b34-u12fa72a")
+    hub.files[name] = path = _h3_gguf(tmp_path / name, "wan", _IMAGE_TENSORS, _RESHAPED)
+    places = (str(tmp_path), "someone/MiniMax-H3-Image-GGUF", "someone/pictures")
+    for repo in places:
+        with pytest.raises(ValueError, match = "stores 1 of its tensors in another shape") as told:
+            _images_page(repo, name)
+        assert "MiniMaxAI/MiniMax-H3-Image" in str(told.value)
+    with pytest.raises(ValueError, match = name):
+        DiffusionBackend().validate_load_request(str(path), gguf_filename = None, model_kind = "gguf")
+    ((task, family, problem),) = _listed(tmp_path)
+    assert (task, family) == ("text-to-image", "minimax-h3-image")
+    assert "in another shape" in problem
+
+    monkeypatch.setattr(gguf_header_facts, "ENGINES_WITHOUT_TRUE_SHAPES", ())
+    assert [_images_page(repo, name) for repo in places] == ["minimax-h3-image"] * len(places)
+    assert _listed(tmp_path) == {("text-to-image", "minimax-h3-image", None)}
+
+    monkeypatch.setattr(gguf_header_facts, "ENGINES_WITHOUT_TRUE_SHAPES", ("-u12fa72a",))
+    monkeypatch.setenv("UNSLOTH_SD_CPP_TAG", "master-982-0518b34-u0000000")
+    assert [_images_page(repo, name) for repo in places] == ["minimax-h3-image"] * len(places)
+    assert _listed(tmp_path) == {("text-to-image", "minimax-h3-image", None)}
+
+
+def test_our_own_repository_is_not_asked(hub):
+    assert _images_page(_REPO, _GGUF) == "minimax-h3-image"
+    assert hub.reads == []
+
+
+@pytest.mark.parametrize("name", ["P-H3-Image-AD-Q4_K.gguf", "p-image-oss-Q4_K.gguf"])
+def test_p_h3_image_is_another_model(tmp_path, buildable, hub, name):
+    """It has the layers of the H3 video model, so only its name tells it."""
+    from core.inference.diffusion_hub_evidence import prefetch_video_pick
+    from core.inference.video import VideoBackend
+
+    from .test_h3_gguf_file_names import _h3_gguf
+
+    folder = tmp_path / "files"
+    folder.mkdir()
+    hub.files[name] = _h3_gguf(folder / name, "wan", _VIDEO_TENSORS)
+    for repo in (str(folder), "someone/P-H3-Image-GGUF"):
+        with pytest.raises(ValueError, match = "does not support yet"):
+            _images_page(repo, name)
+        prefetch_video_pick(repo, name, None, None)
+        with pytest.raises(ValueError, match = "does not support yet"):
+            VideoBackend().validate_load_request(repo, gguf_filename = name, model_kind = "gguf")
+    assert hub.reads == []
+    ((task, family, problem),) = _listed(folder)
+    assert task == _UNSUPPORTED and family is None and "P-H3-Image" in problem
+
+
+def test_renamed_file_in_p_h3_image_folder_and_chat_refusals(tmp_path, buildable, hub, monkeypatch):
+    from core.inference import diffusion_families as df
+    from core.inference.video import VideoBackend
+
+    from .test_h3_gguf_file_names import _h3_gguf
+
+    folder = tmp_path / "P-H3-Image-GGUF"
+    folder.mkdir()
+    name = "model-Q4_K.gguf"
+    hub.files[name] = path = _h3_gguf(folder / name, "minimax_h3", _VIDEO_TENSORS)
+    assert df.detect_family_for_pick("someone/P-H3-Image-GGUF", name) is None
+    assert df.detect_family(str(path)) is None
+    ((task, family, problem),) = _listed(folder)
+    assert task == _UNSUPPORTED and family is None and "P-H3-Image" in problem
+    assert (
+        models_route._arch_to_task("minimax_h3", ("someone/P-H3-Image-GGUF", name)) == _UNSUPPORTED
+    )
+
+    backend = LlamaCppBackend()
+    backend._model_identifier = "someone/P-H3-Image-GGUF"
+    backend._read_gguf_metadata(str(path))
+    assert "Video page does not list it either" in backend._non_chat_gguf_refusal(str(path))
+
+    monkeypatch.setattr(df, "P_H3_IMAGE_NAMES", ())
+    assert df.excluded_model_reason("someone/P-H3-Image-GGUF") is None
+    assert (
+        VideoBackend()
+        .validate_load_request(str(folder), gguf_filename = name, model_kind = "gguf")
+        .name
+        == "minimax-h3"
+    )
+
+
+def test_h3_video_file_under_h3_image_name_is_never_image(tmp_path, buildable):
+    from .test_h3_gguf_file_names import _h3_gguf
+
+    folder = tmp_path / "MiniMax-H3-Image-GGUF"
+    folder.mkdir()
+    path = _h3_gguf(folder / "MiniMax-H3-Image-video.gguf", "wan", _VIDEO_TENSORS)
+    assert (
+        classification._gguf_file_task(path, ("someone/MiniMax-H3-Image-GGUF", path.name))
+        != "text-to-image"
+    )
+    backend = LlamaCppBackend()
+    backend._model_identifier = "someone/MiniMax-H3-Image-GGUF"
+    backend._read_gguf_metadata(str(path))
+    assert "Images page" not in backend._non_chat_gguf_refusal(str(path))

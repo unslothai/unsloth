@@ -788,6 +788,7 @@ def _export_from_files(args, auto_model):
                 _out_of_memory,
                 trust_remote_code = args.trust_remote_code,
                 variant = args.variant,
+                max_shard_size = args.max_shard_size,
                 folder_is_temporary = args.model_is_temporary,
             )
         except OSError:
@@ -843,6 +844,9 @@ def main():
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument(
+        "--max-shard-size", type = int, default = 5 * 10**9, help = "bytes per weight file, at most"
+    )
     ap.add_argument(
         "--model-is-temporary",
         action = "store_true",
@@ -1114,6 +1118,7 @@ def _export_loaded(
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}
+    save_kwargs["max_shard_size"] = args.max_shard_size
     model.save_pretrained(args.out, save_compressed = True, **save_kwargs)
     if empty is not None:
         _shards().names_of_the_source(empty, args.model, args.out)

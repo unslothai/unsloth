@@ -152,3 +152,105 @@ def test_loss_only_eval_keeps_padding_free(_patched):
     module.SFTTrainer(model = _Forward(), args = config)
     assert config.padding_free is True
     assert len(injected) == 1
+
+
+_ROWS = [{"input_ids": [5, 6]}, {"input_ids": [7, 8, 9]}]
+
+
+@pytest.fixture(params = ["enable_padding_free_metadata", "enable_sample_packing"])
+def _text_trainer(request):
+    import unsloth
+
+    if getattr(unsloth, "DEVICE_TYPE", None) == "mlx":
+        pytest.skip("unsloth.trainer is the MLX shim, where padding-free does not apply")
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+
+    import unsloth.utils.packing as packing
+
+    class _TextTrainer(SimpleNamespace):  # a plain SimpleNamespace takes no weak reference
+        def get_eval_dataloader(self, dataset = None):
+            return self.data_collator
+
+        get_test_dataloader = get_eval_dataloader
+
+    trainer = _TextTrainer(
+        args = SimpleNamespace(prediction_loss_only = False, remove_unused_columns = True),
+        compute_metrics = None,
+        data_collator = DataCollatorForLanguageModeling(pad_token_id = 0, padding_free = True),
+    )
+    getattr(packing, request.param)(_Forward(), trainer)
+    from unsloth.trainer import _unpacked_for_evaluation
+
+    _unpacked_for_evaluation(trainer)
+    return trainer
+
+
+def test_predict_gets_one_row_per_text(_text_trainer):
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+
+    trained = _text_trainer.data_collator
+    before = trained(_ROWS)
+    batch = _text_trainer.get_test_dataloader(_ROWS)(_ROWS)
+    plain = DataCollatorForLanguageModeling(pad_token_id = 0)(_ROWS)
+    assert batch["input_ids"].tolist() == [[5, 6, 0], [7, 8, 9]]
+    assert batch.keys() == plain.keys()
+    assert all(torch.equal(batch[name], plain[name]) for name in plain)
+
+    assert _text_trainer.data_collator is trained
+    after = trained(_ROWS)
+    assert after["input_ids"].tolist() == [[5, 6, 7, 8, 9]]
+    assert after["packed_seq_lengths"].tolist() == [2, 3]
+    assert after.keys() == before.keys()
+
+
+def test_only_evaluation_that_needs_logits_is_padded(_text_trainer):
+    packed = _text_trainer.data_collator
+    assert _text_trainer.get_eval_dataloader(_ROWS) is packed
+    _text_trainer.compute_metrics = lambda prediction: {}
+    assert _text_trainer.get_eval_dataloader(_ROWS)(_ROWS)["input_ids"].shape == (2, 3)
+    _text_trainer.args.prediction_loss_only = True
+    assert _text_trainer.get_eval_dataloader(_ROWS) is packed
+    assert _text_trainer.get_test_dataloader(_ROWS) is packed
+
+
+def test_rows_packed_by_the_dataset_keep_their_documents(_text_trainer):
+    rows = [{"input_ids": [5, 6, 7], "labels": [5, 6, 7], "seq_lengths": [2, 1]}]
+    batch = _text_trainer.get_test_dataloader(rows)(rows)
+    assert batch["packed_seq_lengths"].tolist() == [2, 1]
+    assert batch["position_ids"].tolist() == [[0, 1, 0]]
+
+
+def test_a_collator_set_later_is_used_as_is(_text_trainer):
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+    mine = DataCollatorForLanguageModeling(pad_token_id = 0, padding_free = True)
+    for collator in (mine, SimpleNamespace(padding_free = True), lambda rows: rows):
+        _text_trainer.data_collator = collator
+        assert _text_trainer.get_test_dataloader(_ROWS) is collator
+
+
+def test_spawned_workers_get_the_padded_collator(_text_trainer):
+    import pickle
+    padded = pickle.loads(pickle.dumps(_text_trainer.get_test_dataloader(_ROWS)))
+    assert padded(_ROWS)["input_ids"].shape == (2, 3)
+
+
+@pytest.mark.parametrize(
+    "asked, unpacked",
+    [
+        ({"max_steps": 5}, True),
+        ({"max_steps": 5, "padding_free": True}, False),
+        ({"max_steps": 5, "packing": True}, False),
+    ],
+)
+def test_only_the_automatic_choice_unpacks_evaluation(_patched, monkeypatch, asked, unpacked):
+    import unsloth.trainer as trainer_module
+
+    module, _ = _patched
+    wrapped = []
+    monkeypatch.setattr(trainer_module, "_unpacked_for_evaluation", wrapped.append)
+    monkeypatch.setattr(
+        trainer_module, "one_row_per_example", lambda collator: collator or object()
+    )
+    config = SimpleNamespace(**{"packing": False, "padding_free": None, "max_length": 512, **asked})
+    trainer = module.SFTTrainer(model = _Forward(), args = config)
+    assert wrapped == ([trainer] if unpacked else [])

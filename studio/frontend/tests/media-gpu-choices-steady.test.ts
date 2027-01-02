@@ -10,7 +10,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { steadyGpuChoices } = loadWithStubs<{ steadyGpuChoices: (held: object[], devices: object[]) => object[] }>(
   new URL("../src/hooks/use-gpu-info.ts", import.meta.url),
-  { react: {}, "@/lib/media-offers": {}, "@/lib/dense-quant-schemes": {}, "@/lib/offload-fit-tiers": {}, "./gpu-selection": selection, "./gpu-vram": {}, "./use-system": {} },
+  { react: {}, "@/lib/media-offers": {}, "@/lib/dense-quant-schemes": {}, "@/lib/offload-fit-tiers": {}, "./gpu-selection": selection, "./gpu-vram": {}, "./use-system": {}, "../components/monitor-cards": {} },
 );
 const card = (index: number, memoryFreeGb: number) => ({
   index,
