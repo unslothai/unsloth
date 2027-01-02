@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real from ``_run_load`` to the files asked for; replaced: the Hub, the graphics card and ``load_pipeline``."""
-
 from __future__ import annotations
 
 import contextlib
@@ -24,7 +22,6 @@ from core.inference import diffusion_memory, diffusion_te_prequant, hub_reachabi
 from core.inference import video as video_mod  # noqa: E402
 from core.inference.diffusion_device import DiffusionDeviceTarget  # noqa: E402
 
-# conftest.py takes them away.
 REAL_PAUSES = getattr(hub_reachability, "PAUSES_SECONDS", ())
 COMMIT = "a" * 40
 KLEIN, KLEIN_INT8 = "unsloth/FLUX.2-klein-4B", "unsloth/FLUX.2-klein-4B-FP8"

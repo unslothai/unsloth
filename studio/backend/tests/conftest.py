@@ -302,7 +302,6 @@ def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
 
 @pytest.fixture(autouse = True)
 def _no_hub_pause_left_by_an_earlier_test(monkeypatch):
-    """With one a load takes the file on the disk without asking."""
     module = sys.modules.get("core.inference.hub_pause")
     if module is not None:
         older = set(threading.enumerate()) - {threading.current_thread()}

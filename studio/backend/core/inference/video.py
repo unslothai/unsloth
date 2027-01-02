@@ -13793,7 +13793,7 @@ class VideoBackend:
 
         try:
             info = api.model_info(repo, files_metadata = True, here = here)
-        except Exception as exc:  # noqa: BLE001 -- an unavailable artifact keeps the dense encoder
+        except Exception as exc:  # noqa: BLE001
             if hub_reachability.hub_unanswered(exc) and (kept := here()) is not None:
                 return repo, [kept]
             return None, []

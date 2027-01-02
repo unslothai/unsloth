@@ -114,7 +114,6 @@ def download_unanswered(exc: BaseException) -> bool:
     ):
         return False
     return kind in ("offline", "network") or any(
-        # unsloth_zoo's downloader, after every transport failed.
         any(cls.__name__ == "DownloadStallError" for cls in type(link).__mro__)
         or (_status(link) or 0) == 429
         or (_status(link) or 0) >= 500
@@ -132,7 +131,6 @@ def waiting_for_answer(cancel: threading.Event) -> bool:
 
 @contextlib.contextmanager
 def _shown(cancel: threading.Event) -> Iterator[None]:
-    # Parallel downloads pass their own event; the wait is counted under the load's.
     load = _load.get()
     cancel = cancel if load is None else load.cancel
     with _lock:
@@ -155,7 +153,6 @@ def until_answered(
     started = time.monotonic()
 
     def asked_again() -> Any:
-        # A download that started again shows its own progress.
         with contextlib.nullcontext() if download else _shown(cancel):
             return ask()
 
