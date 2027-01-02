@@ -203,3 +203,12 @@ for (const [where, segments] of [
     assert.equal(view.find("input").length, 0);
     view.close();
   });
+
+test("each turn of a long transcript keeps the height of its words", async () => {
+  const { view } = await shown({ text: "First paragraph.\nSecond paragraph.", details: { ...details, segments: [], speakers: [], duration: 0 } });
+  const said = view.find("div", { role: "group", "aria-label": "What was said" })[0];
+  // WebKit 18 shrinks auto rows of content-visibility: auto turns to fit the scroll box.
+  assert.match(said.props.className, /\bauto-rows-max\b/);
+  assert.equal(view.find("div").filter(({ props }) => /\btranscript-turn\b/.test(props.className ?? "")).length, 2);
+  view.close();
+});

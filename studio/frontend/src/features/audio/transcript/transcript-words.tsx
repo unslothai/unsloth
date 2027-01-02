@@ -274,8 +274,9 @@ export function TranscriptWords({
       }}
       onKeyDown={walk}
       style={fade}
+      // auto-rows-max: WebKit 18 (WebKitGTK on Linux) shrinks auto rows of content-visibility: auto turns to fit the box.
       className={cn(
-        "hover-scrollbar -mx-2 grid min-h-0 flex-1 content-start gap-[0.9em] overflow-y-auto px-2 text-pretty text-ui-17 leading-relaxed outline-none",
+        "hover-scrollbar -mx-2 grid min-h-0 flex-1 auto-rows-max content-start gap-[0.9em] overflow-y-auto px-2 text-pretty text-ui-17 leading-relaxed outline-none",
         (canPlay && timing !== "none") || fixing
           ? "[&_[data-word]]:cursor-pointer"
           : "",
