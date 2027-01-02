@@ -240,7 +240,7 @@ def rows_cut_message(shape, seq_length, limit):
 
 
 def cut_batch_to_rows(batch, trainer):
-    """Cut a padded batch as LlamaModel_fast_forward would, before Trainer counts an accumulated step's labels."""
+    """Cut a padded batch like LlamaModel_fast_forward, before Trainer counts an accumulated step's labels."""
     model = getattr(trainer, "model", None)
     limit = getattr(model, "max_seq_length", None)
     if not isinstance(batch, Mapping) or not isinstance(limit, int) or limit <= 0:
@@ -253,7 +253,6 @@ def cut_batch_to_rows(batch, trainer):
         or mask.shape != ids.shape
         or "packed_seq_lengths" in batch
         or batch.get("prefix_seg_info") is not None
-        # These trainers score long rows whole.
         or any(
             getattr(getattr(type(trainer), name, None), "_unsloth_rl_scoring_overlength", False)
             for name in ("training_step", "compute_loss", "get_batch_loss_metrics")
@@ -280,7 +279,6 @@ def cut_batch_to_rows(batch, trainer):
         elif value.shape[:2] == ids.shape:
             batch[key] = value[:, :limit]
     if isinstance(batch.get("shift_labels"), torch.Tensor):
-        # The last kept token's target is a cut token.
         batch["shift_labels"] = batch["shift_labels"].clone()
         batch["shift_labels"][:, -1] = -100
     return batch
