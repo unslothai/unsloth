@@ -8,6 +8,8 @@ import json
 import socket
 import struct
 import sys
+import threading
+import time
 
 import httpx
 import pytest
@@ -205,27 +207,31 @@ def test_an_abandoned_stream_closes_the_connection(monkeypatch, case):
 
 @pytest.mark.parametrize("finished", [True, False])
 def test_an_http_1_0_server_that_resets_every_connection(monkeypatch, finished):
-    async def run():
-        connections = 0
+    connections = 0
 
-        async def serve(reader, writer):
-            nonlocal connections
+    # Blocking sockets: asyncio on Windows shuts a socket down cleanly before closing it.
+    def serve(listener):
+        nonlocal connections
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
             connections += 1
-            head = await reader.readuntil(b"\r\n\r\n")
-            await reader.readexactly(int(head.lower().split(b"content-length:")[1].split()[0]))
-            writer.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
-            for chunk in _CHAT if finished else _CHAT[:1]:
-                writer.write(chunk)
-            await writer.drain()
-            await asyncio.sleep(0.1)
-            writer.transport.get_extra_info("socket").setsockopt(
-                socket.SOL_SOCKET, socket.SO_LINGER, _LINGER_RESET
-            )
-            writer.transport.abort()
+            with conn.makefile("rb") as request:
+                size = 0
+                while (line := request.readline()) not in (b"\r\n", b""):
+                    if line.lower().startswith(b"content-length:"):
+                        size = int(line.split(b":")[1])
+                request.read(size)
+            conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            conn.sendall(b"".join(_CHAT if finished else _CHAT[:1]))
+            time.sleep(0.2)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, _LINGER_RESET)
+            conn.close()
 
-        server = await asyncio.start_server(serve, "127.0.0.1", 0)
-        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1"
-        async with httpx.AsyncClient() as http:
+    async def run(url):
+        async with httpx.AsyncClient(trust_env = False) as http:
             monkeypatch.setattr(ep_mod, "_http_client", http)
             for turn in range(1, 4):
                 client = ExternalProviderClient("vllm", url, "")
@@ -239,6 +245,7 @@ def test_an_http_1_0_server_that_resets_every_connection(monkeypatch, finished):
                 assert bool(_errors(lines)) is not finished
                 assert connections == turn
                 assert not http._transport._pool.connections
-        server.close()
 
-    asyncio.run(run())
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        threading.Thread(target = serve, args = (listener,), daemon = True).start()
+        asyncio.run(run(f"http://127.0.0.1:{listener.getsockname()[1]}/v1"))
