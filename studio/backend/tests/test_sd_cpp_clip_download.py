@@ -4,6 +4,7 @@
 """The engine ends while Studio fetches the finished clip (#29619): the clip is made once more."""
 
 import json
+import os
 import re
 import socket
 import struct
@@ -65,7 +66,7 @@ class Engine:
                     if self.ends_after is not None:
                         self.ended_at = time.monotonic() + self.ends_after
                     # A process that ends resets its connections on Windows.
-                    linger = struct.pack("hh" if sd_cpp_server.os.name == "nt" else "ii", 1, 0)
+                    linger = struct.pack("hh" if os.name == "nt" else "ii", 1, 0)
                     conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
                     return
 
@@ -112,10 +113,14 @@ def start():
         engine.listener.close()
 
 
-def render(slot, tmp_path):
+def render(
+    slot,
+    tmp_path,
+    flags = ("--offload-to-cpu",),
+):
     return VideoBackend._h3_native_server_render(
         None,
-        _Runtime(slot),
+        _Runtime(slot, offload_flags = flags),
         _params(),
         output_path = tmp_path / "clip.avi",
         on_log = lambda line: None,
@@ -131,6 +136,18 @@ def test_an_engine_that_ends_during_the_download_hands_the_clip_to_the_one_shot_
     assert render(slot, tmp_path) is None
     assert slot.disabled_reason.startswith("server died")
     assert f"process exited, code {ABORTED}" in slot.disabled_reason
+    assert re.search("reset|10054", slot.disabled_reason)
+
+
+def test_memory_that_ran_out_earlier_in_a_finished_job_does_not_start_the_engine_again(
+    start, tmp_path
+):
+    server = start(ends_after = 0.0)
+    server._tail.append("[ERROR] ggml_gallocr_reserve_n_impl: failed to allocate CUDA0 buffer")
+    server._tail.append("[WARN ] VAE decode ran out of memory; retrying with 32x32 tiling")
+    slot = _FakeSlot(server)
+    assert render(slot, tmp_path, ("--max-vram", "12")) is None
+    assert slot.disabled_reason.startswith("server died") and len(slot.got) == 1
 
 
 def test_an_engine_that_goes_on_after_a_lost_download_is_an_error(start, tmp_path, monkeypatch):

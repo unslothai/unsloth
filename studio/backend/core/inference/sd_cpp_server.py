@@ -1032,7 +1032,8 @@ class SdCppServer:
         except (*_TRANSPORT_ERRORS, httpx.TimeoutException) as exc:
             if not isinstance(exc, httpx.TimeoutException):
                 self._await_exit(_LOST_CLIP_EXIT_WAIT_S)
-            raise RuntimeError(self._died_message("video download", exc)) from exc
+            # No log lines: callers would act on an out of memory this finished job recovered from.
+            raise RuntimeError(self._died_message("video download", exc, ())) from exc
         expected = result.get("media_size")
         if resp.status_code != 200 or (isinstance(expected, int) and len(resp.content) != expected):
             raise RuntimeError(
@@ -1110,8 +1111,13 @@ class SdCppServer:
         while self.is_alive() and not self._stopped and time.monotonic() < end:
             time.sleep(0.05)
 
-    def _died_message(self, where: str, exc: Optional[Exception]) -> str:
-        tail = _diagnostic_tail(self._tail)
+    def _died_message(
+        self,
+        where: str,
+        exc: Optional[Exception],
+        lines: Any = None,
+    ) -> str:
+        tail = _diagnostic_tail(self._tail if lines is None else lines)
         base = f"sd-server connection lost during {where}"
         if not self.is_alive():
             code = None if self._process is None else self._process.returncode
