@@ -153,6 +153,7 @@ The working directory is `/workspace`. Mount what you want to keep:
 | Container path | What it holds |
 |---|---|
 | `/workspace` | The notebooks, your edits to them and what they save (`lora_model/`, `outputs/`). Use a named volume: without one, `docker rm` loses them. Files the image puts there, such as `smoke_test.py`, keep the first image's copy. |
+| `/workspace/.jupyterlab-settings` | JupyterLab preferences such as autosave follow the workspace volume. Containers sharing this volume share these preferences. Set `JUPYTERLAB_SETTINGS_DIR` to choose another directory. An existing `/root/.jupyter/lab/user-settings` directory still works. |
 | `/workspace/host` | Your files. Mount your project directory here. |
 | `/workspace/.cache/huggingface` | Model downloads. Mount your host HF cache to reuse it. |
 | `/opt/unsloth-studio` | Unsloth Studio's accounts, chats, project folders, the skills made in it, outputs, exports and runs (`latest`). Use a named volume: without one, `docker rm` loses them. |

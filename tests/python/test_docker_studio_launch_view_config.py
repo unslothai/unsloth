@@ -125,3 +125,36 @@ def test_the_heredoc_form_this_replaced_really_was_broken(tmp_path: Path):
 
     with pytest.raises(SyntaxError):
         compile(result.stdout, "jupyter_lab_config.py", "exec")
+
+
+@behavioural
+@pytest.mark.parametrize(
+    ("existing", "override", "expected"),
+    [
+        (False, None, "/workspace/.jupyterlab-settings"),
+        (False, "/mounted/Lab settings", "/mounted/Lab settings"),
+        (True, None, ""),
+    ],
+)
+def test_lab_preferences_follow_the_workspace(tmp_path, existing, override, expected):
+    # Exercise the launcher's environment before it writes any system files.
+    prefix, marker, _ = LAUNCH.read_text(encoding = "utf-8").partition(
+        "python - > /etc/profile.d/unsloth_env.sh"
+    )
+    assert marker
+    if existing:
+        (tmp_path / ".jupyter/lab/user-settings").mkdir(parents = True)
+    env = {"PATH": os.environ["PATH"]}
+    if override is not None:
+        env["JUPYTERLAB_SETTINGS_DIR"] = override
+    script = prefix.replace("/root/.jupyter", str(tmp_path / ".jupyter"))
+    result = subprocess.run(
+        ["bash"],
+        input = script + 'bash -c \'printf "%s" "${JUPYTERLAB_SETTINGS_DIR:-}"\'\n',
+        text = True,
+        capture_output = True,
+        check = True,
+        env = env,
+        timeout = 10,
+    )
+    assert result.stdout == expected
