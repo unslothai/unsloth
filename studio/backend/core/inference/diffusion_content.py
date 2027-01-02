@@ -323,6 +323,7 @@ def _match_dit(s: dict[str, list[int]], gguf: bool = False) -> Optional[Checkpoi
     ):
         if "endpoint_time_embedder" in tops:
             return _dit(None, "a HyperFlow-H3-Flash diffusion transformer (not supported)", "comfy")
+        # MiniMax-H3 has 50 blocks, this one 42.
         if "blocks.41.norm1.weight" in s and "blocks.42.norm1.weight" not in s:
             return _dit(None, "a MiniMax-H3-Tiny diffusion transformer (not supported)", "comfy")
         return _dit(
