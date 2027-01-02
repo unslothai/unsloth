@@ -11,8 +11,7 @@ from .iterable import is_streaming_dataset
 from .raw_text import resolve_column_names
 
 _PASSAGES = ("context", "passage", "article", "paragraph", "document")
-_SAMPLE_ROWS = 10_000
-_KEY_ROWS = 2_000
+_SAMPLE_ROWS = 2_000
 # Beside a graded attempt in `answer`, one of these holds the reference answer.
 _KEYS = ("ground_truth", "expected_answer")
 
@@ -63,99 +62,86 @@ def _rows_by_grade(rows: list, prompt: Iterable[str], column: str, names: Option
     return clear, both
 
 
-def _key_column(rows: list) -> Optional[str]:
-    for name in _KEYS:
-        if sum(map(bool, (_key_text(row.get(name), name) for row in rows))) * 2 > len(rows):
-            return name
-    return None
-
-
 def _key_text(cell: Any, key: str) -> str:
     from core.training.grpo import _answer_text, _AutoReference
     return _answer_text(cell, _AutoReference(key)).strip()
 
 
-def _matches_key(rows: list, key: str, names: Optional[list]) -> dict:
-    """For right and for wrong answers, the share that agrees with the key; no entry without such rows."""
+def _share_like_key(rows: list, key: str) -> float:
     from core.training.grpo import _answer_text, build_reward_functions
 
     rewards, _ = build_reward_functions([{"type": "numeric_match"}, {"type": "exact_match"}])
-    shares = {}
-    for grade in (True, False):
-        found = [row for row in rows if _grade(row["is_correct"], names) is grade]
-        answers = [_answer_text(row["answer"]) for row in found]
-        keys = [_key_text(row[key], key) for row in found]
-        paid = [reward(completions = answers, answer = keys) for reward in rewards]
-        if found:
-            shares[grade] = sum(map(any, zip(*paid))) / len(found)
-    return shares
+    answers = [_answer_text(row["answer"]) for row in rows]
+    keys = [_key_text(row[key], key) for row in rows]
+    paid = [reward(completions = answers, answer = keys) for reward in rewards]
+    return sum(map(any, zip(*paid))) / len(rows)
 
 
-def _sample(dataset, columns: set, names: Iterable[str]) -> list:
+def _rows(
+    dataset,
+    columns: Iterable[str],
+    indices = None,
+) -> list:
     if is_streaming_dataset(dataset):
-        return list(islice(iter(dataset), _KEY_ROWS))
-    used = [c for c in columns if c in {"answer", "label", "is_correct", *_KEYS, *names}]
-    rows = dataset.select(range(min(len(dataset), _SAMPLE_ROWS))).select_columns(used)
-    return rows.with_format(None).to_list()
+        return list(islice(iter(dataset), _SAMPLE_ROWS))
+    if indices is None:
+        indices = range(min(len(dataset), _SAMPLE_ROWS))
+    return dataset.select(indices).select_columns(list(columns)).with_format(None).to_list()
 
 
-def key_beside_attempts(dataset, prompt: Iterable[str] = ("question",)) -> Optional[str]:
-    """The column with the reference answer, when `answer` is a model's attempt that `is_correct` grades."""
-    columns = set(resolve_column_names(dataset))
-    if not {"answer", "is_correct"} <= columns or not columns & set(_KEYS) - set(prompt):
-        return None
-    rows = _sample(dataset, columns, prompt)
-    names = _class_names(dataset, "is_correct")
-    key = _key_column(rows)
-    if key is None or key in prompt or all(_grade(r["is_correct"], names) is None for r in rows):
-        return None
-    clear, both = _rows_by_grade(rows, prompt, "is_correct", names)
-    # Wrong answers that agree with the key are references too: the grade is about another column.
-    about_another = both > clear or _matches_key(rows[:_KEY_ROWS], key, names).get(False, 0) > 0.5
-    return None if about_another else key
+def _cells(dataset, column: str) -> list:
+    return dataset.select_columns([column]).with_format(None)[:][column]
 
 
-def evaluation_answer_column(dataset, eval_dataset, trained: Optional[str], prompt, grpo: dict):
-    """Of a training and an evaluation file, each can be a plain one or one with graded attempts."""
-    from core.training.grpo import _AutoReference
-
-    columns = resolve_column_names(eval_dataset)
-    if (
-        trained not in ("answer", *_KEYS)
-        or grpo.get("answer_column")
-        or not _rewards_answers(grpo)
-        or "answer" not in dataset.column_names
-        or (trained in _KEYS and trained in columns)
-    ):
-        return trained
-    key = key_beside_attempts(eval_dataset, prompt if isinstance(prompt, tuple) else (prompt,))
-    if key:
-        return _AutoReference(key)
-    return "answer" if "answer" in columns else trained
+def _both_grades(dataset, head: list, key: str, names: Optional[list]) -> tuple[list, list]:
+    """Right and wrong rows from the whole file: its first rows can all be wrong ones."""
+    if is_streaming_dataset(dataset):
+        return tuple(
+            [r for r in head if _grade(r["is_correct"], names) is g] for g in (True, False)
+        )
+    grades = [_grade(cell, names) for cell in _cells(dataset, "is_correct")]
+    picked = (
+        islice((i for i, g in enumerate(grades) if g is want), 1_000) for want in (True, False)
+    )
+    return tuple(_rows(dataset, ("answer", key), list(indices)) for indices in picked)
 
 
-def graded_answer_column(dataset) -> tuple[Optional[str], bool]:
-    """The column and whether it surely grades the answer: an unknown `label` can also say who wrote it."""
+def graded_answer_column(dataset) -> tuple[Optional[str], bool, Optional[str]]:
+    """The column, whether it surely grades `answer`, and the column with the reference beside it.
+
+    `is_correct` can also grade a reply in another column, and `label` say who wrote the answer."""
     columns = set(resolve_column_names(dataset))
     found = [c for c in ("is_correct", "label") if c in columns]
     if not found or not {"question", "answer"} <= columns:
-        return None, False
+        return None, False, None
     prompt = [c for c in ("question", *_PASSAGES) if c in columns]
-    rows = _sample(dataset, columns, [*prompt, "idx"])
-    if rows and "label" in found and _is_known_form(columns, rows, _class_names(dataset, "label")):
-        return "label", True
+    head = _rows(dataset, columns & {"answer", "idx", *found, *_KEYS, *prompt})
+    if head and "label" in found and _is_known_form(columns, head, _class_names(dataset, "label")):
+        return "label", True, None
     for column in found:
         names = _class_names(dataset, column)
-        key = _key_column(rows) if column == "is_correct" else None
-        shares = _matches_key(rows[:_KEY_ROWS], key, names) if key else {}
-        if shares.get(False, 0) > 0.5:
-            # As in `key_beside_attempts`: these answers are references, whatever their grade.
+        clear, both = _rows_by_grade(head, prompt, column, names)
+        key = next(
+            (k for k in _KEYS if k in columns and all(_key_text(r[k], k) for r in head)), None
+        )
+        if column != "is_correct" or not key:
+            if 2 * clear > len(head):
+                return column, False, None
             continue
-        clear, _ = _rows_by_grade(rows, prompt, column, names)
-        # Most questions can have only wrong attempts; then the key shows that the grade is about them.
-        if 2 * clear > len(rows) or (False in shares and shares.get(True, 0) > 0.5):
-            return column, column == "is_correct"
-    return None, False
+        right, wrong = _both_grades(dataset, head, key, names)
+        # Wrong answers that agree with the key are references too: the grade is about another column.
+        if not wrong or both > clear or (share := _share_like_key(wrong, key)) > 0.5:
+            continue
+        return column, bool(right) and _share_like_key(right, key) - share > 0.5, key
+    return None, False, None
+
+
+def evaluation_answer_column(columns: Iterable[str], trained: Optional[str], keys: tuple):
+    """Of a training and an evaluation file, each can be a plain one or one with graded attempts."""
+    key, eval_key = keys
+    if eval_key and trained in ("answer", *_KEYS):
+        return eval_key
+    return "answer" if key and key not in columns and "answer" in columns else trained
 
 
 def _trains_answers(dataset, column: str, mapping, sources, format_type) -> bool:
@@ -186,60 +172,36 @@ def _rewards_answers(grpo: dict) -> bool:
     )
 
 
-def _right_rows(dataset, column: str, split: str, sure: bool, chosen: bool, warn: Callable):
+def _right_rows(dataset, split: str, graded: tuple, kept_because: str, grpo: bool, warn: Callable):
+    column, sure, key = graded
     names = _class_names(dataset, column)
     keep = None
-    if is_streaming_dataset(dataset):
-        count = f"{split} rows"
-    else:
-        cells = dataset.select_columns([column]).with_format(None)[:][column]
+    count = f"{split} rows"
+    if not is_streaming_dataset(dataset):
         keep = [
             i
-            for i, c in enumerate(cells)
+            for i, c in enumerate(_cells(dataset, column))
             if _is_right(c, names) or not sure and _grade(c, names) is None
         ]
         if len(keep) == len(dataset):
             return dataset
         count = f"{len(dataset) - len(keep):,} of {len(dataset):,} {split} rows"
     if not sure:
+        other = f", or set the answer column to '{key}'" if grpo and key else ""
         warn(
             f"Column '{column}' is 0 or false in {count}. If that means a wrong answer, remove these rows from "
-            "the dataset: every answer is used as a right one."
+            f"the dataset{other}: every answer is used as a right one."
         )
         return dataset
-    if chosen:
-        warn(
-            f"Column '{column}' does not mark the answer as right in {count}. They are used all the same, "
-            "because the columns were chosen by hand. Remove them from the dataset if the model must not "
-            "learn these answers."
-            if keep is not None
-            else f"Column '{column}' says which answers are right, but all {count} are used, because the "
-            "columns were chosen by hand."
-        )
+    if kept_because:
+        where = f"in {count}" if keep is not None else f"in some {count}"
+        warn(f"Column '{column}' does not mark the answer as right {where}. {kept_because}")
         return dataset
     if keep is None:
         warn(f"Left out the {count} whose answer is not marked as right in column '{column}'.")
         return dataset.filter(partial(_is_right, names = names), input_columns = [column])
     if keep:
         warn(f"Left out {count}: column '{column}' does not mark their answer as right.")
-    return dataset.select(keep)
-
-
-def _with_key_or_right(dataset, key: str, split: str, warn: Callable):
-    """The key is the reference, so an attempt marked as wrong only matters where the key is empty."""
-    names = _class_names(dataset, "is_correct")
-    cells = dataset.select_columns([key, "is_correct"]).with_format(None)[:]
-    keep = [
-        i
-        for i, (cell, grade) in enumerate(zip(cells[key], cells["is_correct"]))
-        if _key_text(cell, key) or _is_right(grade, names)
-    ]
-    if len(keep) == len(dataset):
-        return dataset
-    warn(
-        f"Left out {len(dataset) - len(keep):,} of {len(dataset):,} {split} rows: '{key}' is empty, and "
-        "column 'is_correct' does not mark their answer as right."
-    )
     return dataset.select(keep)
 
 
@@ -251,62 +213,68 @@ def keep_right_answers(
     mapping: Optional[dict] = None,
     sources: Optional[list] = None,
     format_type: str = "auto",
+    resumes_older_run: bool = False,
 ):
     """Both datasets without the rows whose answer is marked as wrong: they would be trained or rewarded
-    as the right one. Columns that the user chose keep every row, with a warning, and so does GRPO when the
-    dataset has the reference in a column of its own (`key_beside_attempts`)."""
-    chosen = bool(
-        mapping if grpo is None else grpo.get("prompt_column") or grpo.get("answer_column")
-    )
+    as the right one. Columns that the user chose keep every row, with a warning. So does GRPO when the
+    dataset has the reference in a column of its own; the third value names it for each dataset."""
+    if grpo is not None and is_streaming_dataset(dataset):
+        return dataset, eval_dataset, (None, None)
+    kept_because = ""
+    if resumes_older_run:
+        kept_because = (
+            "This run started before Studio looked at that column, so it goes on with the same rows and "
+            "answers. Start a new run to train without the wrong ones."
+        )
+    elif mapping if grpo is None else grpo.get("prompt_column") or grpo.get("answer_column"):
+        kept_because = (
+            "They are used all the same, because you chose or confirmed the columns of this run. Remove these "
+            "rows from the dataset if the model must not learn their answers."
+        )
 
     def graded(rows):
-        column, sure = graded_answer_column(rows)
+        column, sure, key = graded_answer_column(rows)
         if not column:
-            return None, False
+            return None, False, None
         if grpo is None:
             reads = _trains_answers(rows, column, mapping, sources, format_type)
         else:
             reads = _prompt_of(rows, grpo) == "question" and (
                 grpo.get("answer_column") in (None, "", "answer") and _rewards_answers(grpo)
             )
-        return (column, sure) if reads else (None, False)
+        return (column, sure, key) if reads else (None, False, None)
 
-    def key_of(rows):
-        if grpo is None or grpo.get("answer_column") or is_streaming_dataset(rows):
-            return None
-        prompt = _prompt_of(rows, grpo)
-        return key_beside_attempts(rows, (prompt,)) if prompt and _rewards_answers(grpo) else None
+    compares = grpo is not None and not grpo.get("answer_column") and not resumes_older_run
 
-    def is_empty(rows):
-        return not is_streaming_dataset(rows) and not len(rows)
+    def right(rows, split, found):
+        column, sure, key = found
+        if compares and sure and key:
+            from core.training.grpo import _AutoReference
+            return rows, _AutoReference(key)
+        if column:
+            rows = _right_rows(rows, split, found, kept_because, grpo is not None, warn)
+        return rows, None
 
-    key = key_of(dataset)
-    column, sure = ("is_correct", True) if key else graded(dataset)
-    if key:
-        dataset = _with_key_or_right(dataset, key, "training", warn)
-    elif column:
-        dataset = _right_rows(dataset, column, "training", sure, chosen, warn)
-        if is_empty(dataset):
-            raise ValueError(
-                f"Column '{column}' marks no answer in the training data as right, so no row is left to "
-                "train on. Use a split with right answers, or choose the columns by hand to use every row."
-            )
+    found = graded(dataset)
+    dataset, key = right(dataset, "training", found)
+    if found[0] and not is_streaming_dataset(dataset) and not len(dataset):
+        raise ValueError(
+            f"Column '{found[0]}' marks no answer in the training data as right, so no row is left to "
+            "train on. Use a split with right answers, or choose the columns by hand to use every row."
+        )
+    eval_key = None
     if eval_dataset is not None:
         # A few evaluation rows cannot show what the column grades, so the training rows decide.
-        names = set(resolve_column_names(eval_dataset))
-        same = column and {"question", "answer", column} <= names
-        eval_key = key if key in names and "is_correct" in names else key_of(eval_dataset)
-        eval_column, eval_sure = (column, sure) if same else graded(eval_dataset)
-        if eval_key:
-            eval_dataset = _with_key_or_right(eval_dataset, eval_key, "evaluation", warn)
-        elif eval_column:
-            eval_dataset = _right_rows(
-                eval_dataset, eval_column, "evaluation", eval_sure, chosen, warn
+        names = set(resolve_column_names(eval_dataset)) if found[0] else set()
+        if {"question", "answer", found[0]} <= names:
+            found = (*found[:2], found[2] if found[2] in names else None)
+        else:
+            found = graded(eval_dataset)
+        eval_dataset, eval_key = right(eval_dataset, "evaluation", found)
+        if found[0] and not is_streaming_dataset(eval_dataset) and not len(eval_dataset):
+            warn(
+                f"This run has no evaluation: column '{found[0]}' marks no answer in the evaluation "
+                "data as right."
             )
-            if is_empty(eval_dataset):
-                warn(
-                    f"This run has no evaluation: column '{eval_column}' marks no answer in the evaluation "
-                    "data as right."
-                )
-                eval_dataset = None
-    return dataset, eval_dataset
+            eval_dataset = None
+    return dataset, eval_dataset, (key, eval_key)

@@ -73,12 +73,9 @@ def test_a_max_steps_member_is_bounded_and_records_its_bound(monkeypatch, tmp_pa
         out = _member_events(events, m["run_id"])[0]["output_dir"]
         expected = 1024 if m.get("max_steps") else None
         assert bounds[m["run_id"]] == expected
-        marker = os.path.join(out, ROW_BOUND_MARKER_FILE)
-        if expected is None:
-            assert not os.path.exists(marker)
-        else:
-            with open(marker, encoding = "utf-8") as handle:
-                assert json.load(handle) == {"max_train_rows": expected, "seed": m["seed"]}
+        with open(os.path.join(out, ROW_BOUND_MARKER_FILE), encoding = "utf-8") as handle:
+            marker = json.load(handle)
+        assert marker == {"max_train_rows": expected, "seed": m["seed"], "reads_grades": True}
         assert row_bound_for_resume(os.path.join(out, "checkpoint-2"), None, m["seed"]) == (
             expected,
             m["seed"],

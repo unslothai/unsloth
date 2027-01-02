@@ -2135,12 +2135,6 @@ def build_prompt_dataset(
         source = next((name for name in _OPTION_CONTEXTS if name in columns), None)
     column = source or _default_prompt_column(columns)
     first_row = _first_prompt_row(dataset, column) if column in columns else None
-    if not answer_column and column and needs_answer_column(rewards):
-        from utils.datasets.graded_answers import key_beside_attempts
-
-        # Beside a grade, `answer` is a model's attempt and can be wrong.
-        key = key_beside_attempts(dataset, pair or (column,))
-        answer_column = _AutoReference(key) if key else answer_column
     prompt_col, answer_col = resolve_columns(columns, source, answer_column, rewards, first_row)
     if answer_col == prompt_col and _final_assistant((first_row or {}).get(prompt_col)) is not None:
         answer_col = None

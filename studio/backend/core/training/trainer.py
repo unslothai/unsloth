@@ -3760,6 +3760,7 @@ class UnslothTrainer:
         grpo: Optional[dict] = None,
         preference: Optional[dict] = None,
         audio_holdout: bool = True,
+        resumes_ungraded_run: bool = False,
     ) -> Optional[tuple]:
         """hf_token must reach every load_dataset call, or gated datasets read the ambient HF_TOKEN."""
         from core.training.s3_dataset import S3DownloadCancelled
@@ -4235,12 +4236,13 @@ class UnslothTrainer:
                 )
 
             # Before the bound, which would otherwise count rows that are left out.
+            reference_columns = (None, None)
             if preference is None and (
                 grpo is not None
                 or not (raw_text_mode or self.is_vlm or self.is_audio_vlm or self._audio_type)
             ):
                 from utils.datasets.graded_answers import keep_right_answers
-                dataset, eval_dataset = keep_right_answers(
+                dataset, eval_dataset, reference_columns = keep_right_answers(
                     dataset,
                     eval_dataset,
                     lambda message: self._record_warning(message),
@@ -4248,6 +4250,7 @@ class UnslothTrainer:
                     mapping = custom_format_mapping,
                     sources = local_datasets,
                     format_type = format_type,
+                    resumes_older_run = resumes_ungraded_run,
                 )
 
             # Skipped when streaming or for an explicit user range.
@@ -4408,6 +4411,7 @@ class UnslothTrainer:
                     split_for_eval = bool(eval_enabled)
                     and not has_separate_eval_source
                     and not dataset_streaming,
+                    reference_columns = reference_columns,
                 )
             if preference is not None:
                 return self._prepare_preference_dataset(dataset, preference)
@@ -5971,6 +5975,7 @@ class UnslothTrainer:
         grpo: dict,
         eval_dataset = None,
         split_for_eval: bool = False,
+        reference_columns: tuple = (None, None),
     ) -> Optional[tuple]:
         _raise_if_empty_train_split(dataset, "")
         if detect_streaming_dataset(dataset):
@@ -5979,7 +5984,7 @@ class UnslothTrainer:
             mapped, prompt_col, answer_col = build_prompt_dataset(
                 dataset,
                 prompt_column = grpo.get("prompt_column"),
-                answer_column = grpo.get("answer_column"),
+                answer_column = grpo.get("answer_column") or reference_columns[0],
                 system_prompt = grpo.get("system_prompt"),
                 rewards = grpo.get("rewards") or [],
             )
@@ -6013,7 +6018,7 @@ class UnslothTrainer:
                     answer_column = None
                     if answer_col == prompt_col
                     else evaluation_answer_column(
-                        dataset, eval_dataset, answer_col, prompt_col, grpo
+                        eval_dataset.column_names, answer_col, reference_columns
                     ),
                     system_prompt = grpo.get("system_prompt"),
                     rewards = grpo.get("rewards") or [],

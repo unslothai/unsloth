@@ -65,6 +65,7 @@ from core.training.dataset_bounds import (
     bound_dataset_rows,
     max_train_rows_for_config,
     record_row_bound,
+    resumes_ungraded_run,
     row_bound_for_resume,
     slice_dataset_rows,
     world_size_from_env,
@@ -3796,13 +3797,14 @@ def _run_mlx_training(
             return ds
         from utils.datasets.graded_answers import keep_right_answers
 
-        ds, kept = keep_right_answers(
+        ds, kept, _ = keep_right_answers(
             ds,
             eval_dataset,
             lambda message: _send("warning", message = message),
             mapping = config.get("custom_format_mapping"),
             sources = config.get("local_datasets"),
             format_type = config["format_type"],
+            resumes_older_run = resumes_ungraded_run(resume_from_checkpoint),
         )
         if kept is None and eval_dataset is not None:
             # Held-out training rows must not take the place of the user's own evaluation data.
@@ -4234,8 +4236,12 @@ def _run_mlx_training(
 
     def _record_mlx_row_bound():
         # Pin the subset before any checkpoint lands here; a resume reads it back.
-        if not record_row_bound(output_dir, mlx_max_train_rows, mlx_max_train_rows_seed) and (
-            mlx_max_train_rows
+        reads_grades = not resumes_ungraded_run(resume_from_checkpoint)
+        if (
+            not record_row_bound(
+                output_dir, mlx_max_train_rows, mlx_max_train_rows_seed, reads_grades
+            )
+            and mlx_max_train_rows
         ):
             _send(
                 "warning",
@@ -5591,6 +5597,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 hf_token = hf_token,
                 max_train_rows = max_train_rows,
                 max_train_rows_seed = max_train_rows_seed,
+                resumes_ungraded_run = resumes_ungraded_run(config.get("resume_from_checkpoint")),
                 grpo = grpo_settings,
                 preference = preference_settings,
             )
@@ -6059,7 +6066,12 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         # Pinned before any checkpoint so resume reads it back rather than re-deriving it.
         if (
             _studio_main_rank()
-            and not record_row_bound(output_dir, max_train_rows, max_train_rows_seed)
+            and not record_row_bound(
+                output_dir,
+                max_train_rows,
+                max_train_rows_seed,
+                not resumes_ungraded_run(resume_from_checkpoint),
+            )
             and max_train_rows
         ):
             # Not fatal: the dataset is already bounded.

@@ -124,9 +124,8 @@ def load(trainer, tmp_path, monkeypatch):  # noqa: F811
     [
         (_multirc(), ["20", "40"] * 2, "label"),
         (_wikiqa(), ["1 by water."] * 2, "label"),
-        (_graded(), ["1", "2"], "is_correct"),
     ],
-    ids = ["multirc", "wikiqa", "is_correct"],
+    ids = ["multirc", "wikiqa"],
 )
 def test_only_right_answers_are_references(load, rows, right, column, grpo, kind):
     train, held, warnings = load(rows, rows[:4], kind, grpo = grpo)
@@ -170,6 +169,7 @@ def test_columns_chosen_by_hand_keep_every_row(load):
         train, _, (warning, *_) = load(_multirc(), **options)
         assert len(train) == 8
         assert "right in 4 of 8 training rows. They are used all the same" in warning
+        assert "chose or confirmed the columns" in warning
     # The grade is part of what is trained.
     roles = {"question": "user", "answer": "user", "label": "assistant"}
     train, _, warnings = load(_multirc(), custom_format_mapping = roles)
@@ -214,8 +214,11 @@ def test_ordinary_columns_with_such_names_leave_no_row_out(load, rows, grpo):
 
 @pytest.mark.parametrize("grpo", [GRPO, None], ids = ["grpo", "sft"])
 @pytest.mark.parametrize("more", [{}, {"paragraph": "Text.", "idx": 3}], ids = ["plain", "paragraph"])
-def test_an_unknown_label_on_candidate_answers_only_warns(load, grpo, more):
-    """It can mark wrong answers, but also the ones that a model wrote."""
+def test_an_unknown_grade_of_candidate_answers_only_warns(load, grpo, more):
+    """`label` can also say who wrote the answer, and `is_correct` grade something else."""
+    train, _, (warning,) = load([{**more, **row} for row in _graded()], grpo = grpo)
+    assert len(train) == 8
+    assert "Column 'is_correct' is 0 or false in 6 of 8 training rows" in warning
     rows = [{**more, **_RIGHT, "answer": str(i), "label": i == 2} for i in range(8)]
     train, held, warnings = load(rows, rows[:1], kind = "jsonl", grpo = grpo)
     assert (len(train), len(held)) == (8, 1)
@@ -261,16 +264,101 @@ def test_the_answer_column_chosen_by_hand_goes_before_the_key(load):
     assert list(train["answer"]) == [row["ground_truth"] for row in rows] and not warnings
 
 
-def test_attempts_without_a_key_follow_their_grade(load):
-    rows = _attempts(8)
-    for row in (rows[0], rows[1], rows[5]):
-        row["ground_truth"] = ""
-    train, _, warnings = load(rows, grpo = GRPO)
-    assert list(train["answer"]) == ["", *(r["ground_truth"] for r in rows if r["ground_truth"])]
-    assert "Left out 2 of 25 training rows: 'ground_truth' is empty" in warnings[0]
-    # A key that is empty in most rows is none.
+def test_a_key_that_is_empty_in_some_rows_is_not_used(load):
+    for blank in ("", None):
+        rows = _attempts(8)
+        rows[5]["ground_truth"] = blank
+        train, _, _ = load(rows, kind = "jsonl", grpo = GRPO)
+        assert list(train["answer"]) == [row["answer"] for row in rows]
     rows = [{**row, "ground_truth": None} for row in _graded()]
-    assert list(load(rows, kind = "jsonl", grpo = GRPO)[0]["answer"]) == ["1", "2"]
+    train, _, (warning,) = load(rows, kind = "jsonl", grpo = GRPO)
+    assert len(train) == 8 and "is 0 or false in 6 of 8" in warning
+
+
+def _graded_replies(count = 40):
+    """`is_correct` grades `response`; the two references are worded differently and no question repeats."""
+    return [
+        {
+            "question": f"What is half of {q}?",
+            "answer": f"{q}/2",
+            "ground_truth": "One half of it.",
+            "response": "x",
+            "is_correct": q % 3 == 0,
+        }
+        for q in range(1, count, 2)
+    ]
+
+
+@pytest.mark.parametrize("grpo", [GRPO, None], ids = ["grpo", "sft"])
+def test_references_in_two_wordings_beside_a_graded_reply_only_warn(load, grpo):
+    rows = _graded_replies()
+    train, held, warnings = load(rows, rows, grpo = grpo)
+    assert list(train["answer"]) == list(held["answer"]) == [row["answer"] for row in rows]
+    if grpo is None:
+        # With such columns fine-tuning does not take `answer` as the reply.
+        assert not warnings
+    else:
+        assert "or set the answer column to 'ground_truth'" in warnings[0]
+
+
+def test_right_attempts_late_in_the_file_still_prove_the_key(load):
+    wrong = _attempts(900, right = 0)
+    rows = [*wrong, *_attempts(3, right = 3)]
+    assert len(wrong) > 2_000
+    train, _, warnings = load(rows, grpo = GRPO)
+    assert list(train["answer"]) == [row["ground_truth"] for row in rows] and not warnings
+    train, _, (warning,) = load(wrong, grpo = GRPO)
+    assert list(train["answer"]) == [row["answer"] for row in wrong]
+    assert "set the answer column to 'ground_truth'" in warning
+
+
+def test_a_run_that_started_before_the_check_resumes_on_the_same_rows(load, tmp_path):
+    from core.training.dataset_bounds import (
+        ROW_BOUND_MARKER_FILE,
+        record_row_bound,
+        resumes_ungraded_run,
+    )
+
+    assert not resumes_ungraded_run(None)
+    checkpoint = tmp_path / "run" / "checkpoint-5"
+    checkpoint.mkdir(parents = True)
+    marker = checkpoint.parent / ROW_BOUND_MARKER_FILE
+    assert resumes_ungraded_run(str(checkpoint))
+    for text in ('{"max_train_rows": null, "seed": 1}', "[]", "no json"):
+        marker.write_text(text, encoding = "utf-8")
+        assert resumes_ungraded_run(str(checkpoint))
+    for reads_grades in (False, True):
+        record_row_bound(str(checkpoint), None, 1, reads_grades)
+        assert resumes_ungraded_run(str(checkpoint)) is not reads_grades
+
+    for rows, grpo in ((_multirc(), None), (_multirc(), GRPO), (_attempts(), GRPO)):
+        train, held, warnings = load(rows, rows, grpo = grpo, resumes_ungraded_run = True)
+        assert list(train["answer"]) == list(held["answer"]) == [row["answer"] for row in rows]
+        assert len(warnings) == 2 and all("Start a new run" in text for text in warnings)
+
+
+def test_a_stream_is_only_looked_at_when_it_has_a_grade():
+    from datasets import IterableDataset
+    from utils.datasets.graded_answers import keep_right_answers
+
+    read = []
+
+    def stream(rows):
+        def generate():
+            for row in rows:
+                read.append(row)
+                yield row
+
+        return IterableDataset.from_generator(generate, features = Dataset.from_list(rows).features)
+
+    plain = stream([{"question": "a", "answer": "b"}] * 5_000)
+    assert keep_right_answers(plain, None, pytest.fail)[0] is plain
+    assert not read
+    graded = stream(_wikiqa(2_000))
+    assert keep_right_answers(graded, None, pytest.fail, grpo = GRPO)[0] is graded
+    assert not read
+    keep_right_answers(graded, None, lambda message: None)
+    assert len(read) < 2_500
 
 
 def test_each_file_of_a_run_finds_its_own_reference(load):
@@ -357,6 +445,7 @@ def test_the_mac_trainer_leaves_the_same_rows_out(bound):
         "mlx_max_train_rows": bound,
         "mlx_max_train_rows_seed": 3407,
         "mlx_raw_text_mode": False,
+        "resume_from_checkpoint": None,
         "is_vlm": False,
         "is_dataset_audio": False,
         "_send": lambda kind, **values: sent.append((kind, values)),
