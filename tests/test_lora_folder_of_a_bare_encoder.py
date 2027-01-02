@@ -71,7 +71,13 @@ def test_a_save_after_deleting_the_lora_does_not_add_the_prefix(tmp_path):
         folder
     )
 
-    model = pickle.loads(pickle.dumps(transformers.AutoModel.from_pretrained(folder)))
+    model = transformers.AutoModel.from_pretrained(folder)
+    try:
+        model = pickle.loads(pickle.dumps(model))
+    except AttributeError as error:
+        if "_create_func_module" not in str(error):
+            raise
+        pytest.skip("with `kernels` installed, this transformers' models do not pickle")
     model.delete_adapter("default")
     model.save_pretrained(again)
 

@@ -438,13 +438,14 @@ def test_trainers_that_generate_inside_the_step_are_not_repeated(
             return super()._prepare_inputs(inputs)
 
     assert not af._can_repeat_step(object.__new__(Sampling))
+    assert not af._generates_in_step(object.__new__(Sampling))
     model = _fp32_model()
     base = torch.optim.SGD(model.parameters(), lr = 1e-3)
     trainer = object.__new__(GRPOTrainer)
     trainer.training_step = lambda *a, **k: None
     wrapper = af.InBackwardOptimizer(base, max_grad_norm = 1.0, clip = "exact")
     af._arm_training_step(trainer, wrapper)
-    assert wrapper.clip == "estimate" and not wrapper.calibrate
+    assert wrapper.clip == "estimate" and not wrapper.calibrate and wrapper.generates
     assert "generates its inputs" in capsys.readouterr().out
 
 
@@ -1176,6 +1177,81 @@ class _Trial(torch.nn.Module):
         finally:
             self.flag[0] = False
         return self.head(torch.tanh(self.proj(x))).square().mean()
+
+
+@pytest.mark.parametrize("before", ["a forward", "generate", "a stopped forward"])
+@pytest.mark.parametrize("checkpointing", [False, True])
+def test_generating_inside_the_step_is_not_a_reuse(af, before, checkpointing):
+    model = _tiny_model().float().train()
+    if checkpointing:
+        model.gradient_checkpointing_enable({"use_reentrant": True})
+        model.enable_input_require_grads()
+    wrapper = af.InBackwardOptimizer(torch.optim.AdamW(model.parameters(), lr = 1e-3))
+    wrapper._watch_reuse(model)
+    wrapper.generates = True
+    ids = torch.randint(3, 96, (2, 12))
+    with wrapper.armed():
+        if before == "generate":
+            model.generate(ids, max_new_tokens = 3, pad_token_id = 0)
+        else:
+            stop = before == "a stopped forward"
+            with torch.no_grad(), pytest.raises(ValueError) if stop else torch.no_grad():
+                model(ids, labels = torch.zeros(3, 1) if stop else None)
+        model(input_ids = ids, labels = ids).loss.backward()
+        held = [n for n, p in model.named_parameters() if p.grad is not None]
+    wrapper.step()
+    assert held == ["model.embed_tokens.weight"], held
+    with wrapper.armed():
+        loss = sum(model(input_ids = ids, labels = ids).loss for _ in range(2))
+        loss.backward()
+        assert all(p.grad is not None for p in model.parameters())
+    wrapper.step()
+
+
+@pytest.mark.parametrize(
+    "how", ["grad cache", "grad cache in a hook", "checkpoint around the model"]
+)
+def test_model_calls_repeated_with_gradients_are_uses(af, how):
+    from torch.utils.checkpoint import checkpoint
+
+    batches = [torch.randint(3, 96, (2, 12)) for _ in range(2)]
+
+    def backward(model):
+        logits = lambda ids: model(input_ids = ids).logits
+        if how == "checkpoint around the model":
+            flag = torch.zeros((), requires_grad = True)
+            call = lambda ids, flag: logits(ids) + flag * 0
+            outputs = [checkpoint(call, ids, flag, use_reentrant = True) for ids in batches]
+            (outputs[0] * outputs[1]).mean().backward()
+            return
+        with torch.no_grad():
+            outputs = [logits(ids).requires_grad_() for ids in batches]
+        loss = (outputs[0] * outputs[1]).mean()
+        loss.backward()
+
+        def repeat(_ = None):
+            with torch.enable_grad():
+                for ids, output in zip(batches, outputs):
+                    (logits(ids) * output.grad).sum().backward()
+
+        if how == "grad cache":
+            return repeat()
+        loss = loss.detach().requires_grad_()
+        loss.register_hook(repeat)
+        loss.backward()
+
+    standard = _tiny_model().float().train()
+    head = copy.deepcopy(standard)
+    opt = torch.optim.AdamW(standard.parameters(), lr = 1e-2)
+    wrapper = af.InBackwardOptimizer(torch.optim.AdamW(head.parameters(), lr = 1e-2), model = head)
+    for _ in range(2):
+        backward(standard)
+        opt.step()
+        opt.zero_grad()
+        with wrapper.armed():
+            backward(head)
+        wrapper.step()
+    assert _weights_equal(standard, head)
 
 
 def test_a_block_trial_forward_is_not_a_reuse(af, monkeypatch):

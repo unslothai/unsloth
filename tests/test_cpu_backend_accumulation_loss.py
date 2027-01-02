@@ -3,6 +3,7 @@
 
 import ast
 import functools
+import importlib.util
 import json
 import os
 import subprocess
@@ -111,6 +112,10 @@ def test_loss_and_gradient_do_not_grow_with_the_accumulation_steps(tmp_path, nee
     tokenizers = pytest.importorskip("tokenizers")
     if not hasattr(transformers, needs):
         pytest.skip(f"this transformers has no {needs}")
+    modeling = build is _mamba and transformers.models.mamba.modeling_mamba
+    asks = ("lazy_load_kernel", "_lazy_load_causal_conv1d")
+    if any(hasattr(modeling, name) for name in asks) and importlib.util.find_spec("kernels"):
+        pytest.skip("this transformers asks the Hub for a kernel when it builds Mamba")
     torch.manual_seed(0)
     build(transformers).save_pretrained(tmp_path)
     tok = tokenizers.Tokenizer(

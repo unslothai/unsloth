@@ -1620,6 +1620,12 @@ jobs:
           path: ${{ runner.temp }}/ms-submission-packet.md
           if-no-files-found: warn
 
+  # Checks the public `curl | sh` install, so nothing waits for it.
+  mac-install-command:
+    name: Check the Mac install command
+    needs: [prepare-version]
+    uses: ./.github/workflows/mac-install-command-check.yml
+
   # Files go to a third party, so this job holds no signing or release credentials.
   virustotal-windows:
     name: Check Windows installers on VirusTotal

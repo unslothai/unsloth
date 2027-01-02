@@ -3122,8 +3122,11 @@ def test_pipeline_driver_passes_plan_on_every_stage(monkeypatch, hooked):
     monkeypatch.setitem(type(planner).plan.__globals__, "usable_cuda_bytes", lambda device: 2 << 30)
     one_pass(planner, model, 2, 1)
     _fake_step(model, rows = 16)
+    one_pass(planner, model, 2, 1)  # gradient accumulation: no optimizer step yet
+    assert planner.pending and planner.kept is None
     planner.stepped = True
     one_pass(planner, model, 2, 1)
+    assert not planner.pending
     # As stage 0 above with 2 micro-batches in flight: 0.125 GiB keeps one layer.
     assert len(planner.kept) == 1 and len(votes) == 1, (planner.kept, votes)
     if hooked:

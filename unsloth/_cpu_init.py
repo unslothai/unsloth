@@ -70,6 +70,11 @@ from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
 fix_transformers_awq_gptqmodel_meta_import()
 del fix_transformers_awq_gptqmodel_meta_import
 
+from ._adapter_side_files import install as _install_adapter_side_files
+
+_install_adapter_side_files()
+del _install_adapter_side_files
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
@@ -1169,7 +1174,16 @@ def _cpu_from_pretrained(
         revision = kwargs.get("revision"),
     )
     if kwargs.get("fix_tokenizer", True):
-        tokenizer = _import_without_triton("tokenizer_utils")._repair_chat_template(tokenizer)
+        folder = os.path.join(
+            str(kwargs.get("model_name", args[0] if args else "")), where["subfolder"] or ""
+        )
+        # adapter_base is None for a folder.
+        lora = adapter_base is not None or os.path.isfile(
+            os.path.join(folder, "adapter_config.json")
+        )
+        tokenizer_utils = _import_without_triton("tokenizer_utils")
+        with tokenizer_utils._loads_a_lora(lora):
+            tokenizer = tokenizer_utils._repair_chat_template(tokenizer)
     _attach_inkling2_lora_targets(model)
     loader_tile_mlp(model, unsloth_tiled_mlp)
     _patch_cpu_rms_norms(model)

@@ -17,6 +17,9 @@ diffusers = pytest.importorskip("diffusers")
 from safetensors.torch import save_file  # noqa: E402
 
 from core.inference import diffusion_lora_files as lf  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()  # PEFT asks the newest torchao for classes it no longer has
 
 RANK = 4
 FLUX3 = "flux.3-klein"
@@ -775,6 +778,22 @@ def _flux2_file(lead, spelling, alpha, native):
 def test_every_flux2_spelling_reaches_every_layer(tmp_path, family, lead, native, spelling, alpha):
     pipe, file, want = _flux2_file(lead, spelling, alpha, native)
     lf.load_adapter(pipe, _save(tmp_path, file), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("lead", ["diffusion_model.", "base_model.model.", ""])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora_down", "lora_up")])
+def test_a_native_flux2_file_gives_the_last_norm_its_halves_in_diffusers_order(
+    tmp_path, lead, spelling
+):
+    pipe, file, want = _flux2_file(lead, spelling, None, True)
+    layer = pipe.transformer.norm_out.linear
+    a, b = _pair(layer.in_features, layer.out_features, 77)
+    stem = f"{lead}final_layer.adaLN_modulation.1"
+    file[f"{stem}.{spelling[0]}.weight"], file[f"{stem}.{spelling[1]}.weight"] = a, b
+    shift, scale = (b @ a).chunk(2)
+    want["norm_out.linear"] = torch.cat((scale, shift))
+    lf.load_adapter(pipe, _save(tmp_path, file), "x", "flux.2-klein")
     _assert_changes(pipe, want)
 
 

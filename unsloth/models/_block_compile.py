@@ -47,6 +47,14 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from ._short_conv_pass import shifted_rows_options
+except ImportError:
+
+    def shifted_rows_options(layers):
+        return {}
+
+
 __all__ = ["patch_block_compile", "get_block_compile_stats", "reset_block_compile_stats"]
 
 _MARK = "_unsloth_block_compiled"
@@ -491,6 +499,19 @@ def _recompute_runs_stock(layer, forward):
 # Layer -> weak reference to its last forward; as a layer attribute it would break pickling.
 _PENDING_FORWARD = weakref.WeakKeyDictionary()
 _SECOND_FORWARD = "_unsloth_second_forward"
+_SAVED_AT_BACKWARD = "_unsloth_saved_at_backward"
+
+
+def _saved_tensors(call):
+    return sum(holder() is not None for holder in call.weak_holders)
+
+
+def _awaits_backward(call):
+    needed = call.__dict__.get(_SAVED_AT_BACKWARD)
+    if needed is None:
+        needed = len(call.weak_holders) if any(call.is_recomputed.values()) else 1
+    # retain_graph keeps all that the backward found; a traceback can keep a few.
+    return _saved_tensors(call) >= needed
 
 
 def _second_forward_runs_stock(layer):
@@ -498,10 +519,14 @@ def _second_forward_runs_stock(layer):
     call, recompute = _checkpoint_call()
     if call is None:
         return False
-    if not recompute and _SECOND_FORWARD not in call.__dict__:
+    if recompute:
+        call.__dict__[_SAVED_AT_BACKWARD] = _saved_tensors(call)
+    elif _SECOND_FORWARD not in call.__dict__:
         pending = _PENDING_FORWARD.get(layer)
         pending = pending() if pending is not None else None
-        call.__dict__[_SECOND_FORWARD] = pending is not None and pending is not call
+        call.__dict__[_SECOND_FORWARD] = (
+            pending is not None and pending is not call and _awaits_backward(pending)
+        )
         if not call.__dict__[_SECOND_FORWARD]:
             _PENDING_FORWARD[layer] = weakref.ref(call)
         else:
@@ -1283,6 +1308,36 @@ def _packed_rows_graphable_here():
         return True
 
 
+def _packed_rows_never_static(model):
+    """True if any stock layer lacks a static layout; padding would recompile every layer with graphs off."""
+    auto, module = _CUDAGRAPH_STATE["auto"], sys.modules.get(_PACKED_MODULE)
+    if module is None:
+        return False
+    known, wrapped = auto.get("stock_layers"), len(_WRAPPED_CLASSES)
+    if known is None or known[0]() is not model or known[1] != wrapped:
+        known = auto["stock_layers"] = weakref.ref(model), wrapped, _stock_layer_configs(model)
+    return any(
+        config is None
+        or not module._static_enabled(getattr(config, "_attn_implementation", None), moe)
+        for config, moe in known[2]
+    )
+
+
+def _stock_layer_configs(model):
+    configs = {}
+    for layer, _ in _layers(model):
+        original = getattr(type(layer).forward, "_unsloth_block_original", None)
+        if original is None or layer.__dict__.get("_unsloth_block_mode") == _OFF:
+            continue
+        if (getattr(original, "__module__", None) or "").startswith("unsloth.models."):
+            continue  # packed by prepare_packed_block
+        config = getattr(getattr(layer, "self_attn", None), "config", None)
+        # Not auto["moe"]: the last loaded model's, unset in mode "on".
+        moe = in_moe_model(layer)
+        configs[id(config), moe] = config, moe
+    return list(configs.values())
+
+
 def _router_aux_loss_on(model, inputs):
     """TRL sets output_router_logits in compute_loss, after bucketing, so aux_loss_enabled is the earlier signal."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
@@ -1380,7 +1435,11 @@ def bucket_training_inputs(
             # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
-        if packed and not _packed_rows_graphable_here():
+        if packed and (
+            not _packed_rows_graphable_here()
+            or _quiet_probe()  # also the rows fetched before the first block ran
+            or _packed_rows_never_static(model)
+        ):
             BUCKET_STATS["kept"] += 1
             return inputs
         router_real = None
@@ -1634,7 +1693,7 @@ def _mixed_keep_plain(layer):
 
 _PACKED_STOCK_NOTE = (
     "Unsloth: packed / padding-free rows run each transformer block uncompiled; only unpacked "
-    "batches use the compiled blocks. Without flash varlen (T4, V100), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
+    "batches use the compiled blocks. Without flash varlen (T4, V100, Windows), UNSLOTH_PACKED_BLOCK_EFFICIENT=1 "
     "compiles them too (faster on small models; can raise peak memory)."
 )
 
@@ -4342,8 +4401,13 @@ def pipeline_step_begins(stage, trainer = None):
 
 
 @contextlib.contextmanager
-def pipeline_schedule_step(stage, micro_batches):
-    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+def pipeline_schedule_step(
+    stage,
+    micro_batches,
+    trains = True,
+):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite.
+    `trains` is False for a pass without a backward, like DPO's reference."""
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
@@ -4356,10 +4420,12 @@ def pipeline_schedule_step(stage, micro_batches):
         yield
         return
     session["active"] += 1
+    session["reads"] = not trains
     try:
         yield
     finally:
         session["active"] -= 1
+        session["reads"] = False
 
 
 _NOT_OURS = object()
@@ -4620,8 +4686,12 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if session and session.get("reads"):
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if not torch.is_grad_enabled() and _pipeline_session() and _pair_rows():
-        # The reference pass launches less: only what trains decides. SFT's checkpointed layers run without gradients too.
+        # Checkpointed layers are not timed with pairs: no padding either, unless the plan may still keep them.
+        if auto["first"]() is layer and not auto["passes"] and not _keep_plan_unsettled():
+            _auto_ddp_veto(auto, "pairs with checkpointed layers over several stages")
         return "plain"
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
@@ -5204,6 +5274,11 @@ def _enters_cuda_stream(layer):
     return False
 
 
+def _fetches_weights_inside(layer):
+    """compressed-tensors fetches weights outside the card inside each module, which breaks the graph."""
+    return any(hasattr(module._parameters, "onload_device") for module in layer.modules())
+
+
 def _enabled():
     return os.environ.get("UNSLOTH_BLOCK_COMPILE", "1") != "0" and os.environ.get(
         "UNSLOTH_COMPILE_DISABLE", "0"
@@ -5774,7 +5849,7 @@ def _route_fla_kernel():
 def _gc_thawed_standalone():
     import gc
 
-    frozen = gc.get_freeze_count() > 0
+    frozen = gc.get_freeze_count() > 2048  # Python 3.12 alone reaches ~375
     if frozen:
         gc.unfreeze()
     try:
@@ -7759,6 +7834,9 @@ def _wrap(
     isolate = {}
     if _ISOLATE_RECOMPILES:
         isolate = dict(isolate_recompiles = True, recompile_limit = _region_recompile_limit(kinds))
+    conv_pass = compile_options.get("pre_grad_custom_pass")
+    if not getattr(conv_pass, "waits", False):
+        conv_pass = None
     graphs = bool(compile_options.get("triton.cudagraphs"))
     try:
         _WRAPPED_CLASSES.add(cls)
@@ -8007,6 +8085,8 @@ def _wrap(
         _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
+        if conv_pass is not None and conv_pass.waits:
+            conv_pass.see(hidden_states)
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
@@ -8061,6 +8141,7 @@ def _wrap(
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
         packed[0] = True
+        hooks = _take_idle_hooks_out(self)
         try:
             if (
                 takes_kwargs
@@ -8206,6 +8287,7 @@ def _wrap(
                     return _measure_saved(self, hidden_states, call)
                 return fast(self, kwargs)(self, hidden_states, *args, **kwargs)
         finally:
+            _put_idle_hooks_back(hooks)
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
@@ -9130,6 +9212,73 @@ def _hooks_leave_packed_numbers(layers):
                 hook.skip_keys = keys + missing
 
 
+def _skipped_keys(hook):
+    keys = hook.skip_keys
+    return {keys} if isinstance(keys, str) else set(keys or ())
+
+
+def _note_idle_hooks(layers):
+    from packaging.version import Version
+
+    # Older Dynamo guards on the identity of every hooked forward: each layer of a split model compiles its own graph.
+    old = Version(torch.__version__.split("+")[0]) < Version("2.14")
+    for layer in layers:
+        layer.__dict__.pop("_unsloth_idle_hooks", None)
+        outer = layer.__dict__.get("_hf_hook")
+        if not old or type(outer).__name__ != "AlignDevicesHook":
+            continue
+        inner = [
+            (module, module.__dict__["_hf_hook"])
+            for module in layer.modules()
+            if module is not layer and "_hf_hook" in module.__dict__
+        ]
+        device = outer.execution_device
+        # Unsloth shares the model's rotary module, which sits on the last card, with every attention.
+        rotary = getattr(getattr(layer, "self_attn", None), "rotary_emb", None)
+        # Any other part on another card hands its own parts inputs they still have to move.
+        if any(
+            getattr(hook, "execution_device", None) != device and module is not rotary
+            for module, hook in inner
+        ):
+            continue
+        idle = [
+            (module, hook)
+            for module, hook in inner
+            if type(hook).__name__ == "AlignDevicesHook"
+            and hook.execution_device == device
+            and not (hook.offload or hook.io_same_device or hook.no_grad)
+            and _skipped_keys(outer) <= _skipped_keys(hook)
+        ]
+        if idle:
+            layer.__dict__["_unsloth_idle_hooks"] = idle
+
+
+_HOOK_SLOTS = ("forward", "_old_forward", "_hf_hook")
+
+
+def _take_idle_hooks_out(layer):
+    taken = []
+    for module, hook in layer.__dict__.get("_unsloth_idle_hooks", ()):
+        slots = module.__dict__
+        plain = slots.get("_old_forward")
+        if (
+            slots.get("_hf_hook") is not hook
+            or type(slots.get("forward")) is not functools.partial
+            or plain is None
+        ):
+            continue
+        # Pop all three together: PEFT adds LoRA first only if the base has no hook or a whole one.
+        taken.append((slots, {name: slots.pop(name) for name in _HOOK_SLOTS}))
+        if getattr(plain, "__func__", None) is not type(module).forward:
+            slots["forward"] = plain
+    return taken
+
+
+def _put_idle_hooks_back(taken):
+    for slots, hooked in taken:
+        slots.update(hooked)
+
+
 def disable_block_compile(model):
     """Run every wrapped block of `model` eager; returns how many were switched."""
     count = 0
@@ -9175,6 +9324,11 @@ def _in_distributed_session(state, layers):
     off = state["off"] is not None or state["auto"]["phase"] == "off"
     owner = session["owner"]() if session and not off else None
     return owner is not None and any(layer in session["members"] for layer in layers)
+
+
+def _options_for(cls, layers):
+    extra = shifted_rows_options([layer for layer in layers if type(layer) is cls])
+    return {**_COMPILE_OPTIONS, **extra} if extra else _COMPILE_OPTIONS
 
 
 def patch_block_compile(model):
@@ -9247,6 +9401,10 @@ def patch_block_compile(model):
             layer.__dict__["_unsloth_block_mode"] = _OFF
             _count_layer(layer, "skipped", "SSM layer (UNSLOTH_BLOCK_COMPILE_SSM=1 compiles it)")
             continue
+        if _fetches_weights_inside(layer):
+            layer.__dict__["_unsloth_block_mode"] = _OFF
+            _count_layer(layer, "skipped", "compressed-tensors layer outside the card")
+            continue
         compiled_layers.append(layer)
     classes = []
     for layer in compiled_layers:
@@ -9287,6 +9445,7 @@ def patch_block_compile(model):
         if nf4 is not None:
             _rebind_hooked_instances(model, nf4, before)
     _hooks_leave_packed_numbers(compiled_layers)
+    _note_idle_hooks(compiled_layers)
     kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
@@ -9319,9 +9478,8 @@ def patch_block_compile(model):
                 _rebind_hooked_instances(model, cls, before)
             continue
         before = loaded[cls]
-        installed = _wrap(
-            cls, _COMPILE_OPTIONS, len(mixes.get(cls, ())) or 1, may_split = cls in may_split
-        )
+        options = _options_for(cls, compiled_layers)
+        installed = _wrap(cls, options, len(mixes.get(cls, ())) or 1, may_split = cls in may_split)
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
         _rebind_hooked_instances(model, cls, before)
@@ -9335,7 +9493,7 @@ def patch_block_compile(model):
             # FP8 dgrad amplifies elided BF16 rounding; other instances of this class keep their options.
             precise = _wrap(
                 type(layer),
-                {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
+                {**_options_for(type(layer), compiled_layers), "emulate_precision_casts": True},
                 len(mixes.get(type(layer), ())) or 1,
                 install = False,
                 may_split = type(layer) in may_split,

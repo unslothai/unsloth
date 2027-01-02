@@ -1489,6 +1489,36 @@ def _download_gguf_variant(
     )
 
 
+_DECODER_CONFIG = "vae/config.json"
+
+
+def _decoder_config_first(snapshot_download, files: list[str]):
+    """Fetch the decoder config first so Studio can build its GPU kernels during the download."""
+    if _DECODER_CONFIG not in files:
+        return snapshot_download
+
+    def transfer(**kwargs):
+        def fetch() -> None:
+            from huggingface_hub import hf_hub_download
+            try:
+                hf_hub_download(
+                    kwargs["repo_id"],
+                    _DECODER_CONFIG,
+                    revision = kwargs["revision"],
+                    token = kwargs.get("token"),
+                )
+            except Exception:  # noqa: BLE001 - the download fetches it again and reports
+                pass
+
+        early = threading.Thread(target = fetch, name = "decoder-config-first", daemon = True)
+        early.start()
+        path = snapshot_download(**kwargs)
+        early.join(5)
+        return path
+
+    return transfer
+
+
 def _download_scoped_snapshot(
     repo_id: str,
     scope: str,
@@ -1595,7 +1625,7 @@ def _download_scoped_snapshot(
         )
 
     _pinned_snapshot_download(
-        snapshot_download,
+        _decoder_config_first(snapshot_download, files),
         commit,
         expected_files = expected_files,
         verify = verify,

@@ -1330,6 +1330,7 @@ export const ptBR = {
     cancel: "Cancelar",
     close: "Fechar",
     delete: "Excluir",
+    remove: "Remover",
     discard: "Descartar",
     done: "Concluir",
     error: "Erro",
@@ -5731,13 +5732,13 @@ export const ptBR = {
       streaming: {
         label: "Ativar streaming",
         description:
-          "Use datasets de texto do Hugging Face em streaming em vez de baixá-los.",
+          "Leia datasets de texto do Hugging Face ou de arquivos locais durante o treinamento, em vez de baixar ou preparar todos os dados primeiro.",
         unavailable: "Streaming indisponível. Para ativar:",
         completionsUnavailable:
           "Indisponível enquanto o streaming do dataset estiver ativado.",
         blockers: {
           source:
-            "Use um dataset do Hugging Face (não um upload local nem uma origem S3).",
+            "Use um dataset do Hugging Face ou local (não uma origem S3).",
           maxSteps:
             "Defina Passos Máximos > 0 — datasets em streaming não têm comprimento conhecido.",
           trainOnCompletions:
@@ -5782,6 +5783,17 @@ export const ptBR = {
       endPlaceholder: "Fim",
       clear: "Limpar",
       dropFileOrClick: "Solte 1 arquivo aqui ou clique para fazer upload",
+      addLocalLabel: "Usar um arquivo ou pasta local",
+      dropOrChoose: "Solte ou escolha um arquivo ou pasta",
+      inPlaceDetails:
+        "Usado onde está, sem cópia e com qualquer tamanho. PDF, DOCX e TXT não são datasets prontos para treino; converta-os primeiro em Learning Recipes.",
+      chooseFolder: "Escolher uma pasta",
+      chooseTitle: "Escolher um dataset",
+      chooseConfirm: "Escolher",
+      chooseEvalFile: "Escolher arquivo de avaliação",
+      chooseLargeFile: "Escolha {file} aqui para usá-lo sem cópia.",
+      datasetAdded: "Dataset adicionado",
+      usedInPlace: "{file} é usado onde está. Nada foi copiado.",
       uploadDetails: "Detalhes do upload",
       uploadDetailsTooltip:
         "Até {limit} por arquivo. PDF, DOCX e TXT não são datasets prontos para treinamento; converta-os primeiro em Receitas.",

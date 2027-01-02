@@ -7282,6 +7282,11 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Sizes, lengths and frame rates the planned video model takes; null for an image model.",
     )
+    h3_task_open: bool = Field(
+        False,
+        description = "A MiniMax-H3 file whose name tells neither mode, and the request named none: without h3_task it "
+        "loads for text and frames to video.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7292,6 +7297,10 @@ class ChatImageModelRow(BaseModel):
     gguf_filename: Optional[str] = None
     quant: Optional[str] = None
     loaded: bool = False
+    max_condition_images: Optional[int] = Field(
+        None,
+        description = "Most pictures of one edit, the picture to change included. Only with edits=true.",
+    )
 
 
 class ConnectedImageChoice(BaseModel):
@@ -7749,6 +7758,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "False on a CPU-only host, where a GGUF of this family runs on the native sd.cpp "
         "engine only. Null unless native_engine_eligible.",
+    )
+    workflows_on_other_engine: List[str] = Field(
+        default_factory = list,
+        description = "Workflows the native sd.cpp engine lacks for the loaded GGUF and PyTorch has.",
     )
     lora_via_native: bool = Field(
         False,

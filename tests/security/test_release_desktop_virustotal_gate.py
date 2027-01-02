@@ -61,7 +61,7 @@ def test_virustotal_gets_at_most_two_requests_a_minute():
 
 def test_virustotal_is_asked_once_per_release_and_the_report_always_shown():
     jobs = _workflow()["jobs"]
-    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job["steps"])]
+    asking = [name for name, job in jobs.items() if "virustotal_scan.py" in str(job.get("steps"))]
     assert asking == ["virustotal-windows"]
     summary = _step(jobs["virustotal-windows"], "Publish the summary")
     assert summary["if"] == "always()" and "$GITHUB_STEP_SUMMARY" in summary["run"]
