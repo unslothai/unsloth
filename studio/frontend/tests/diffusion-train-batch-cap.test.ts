@@ -22,7 +22,7 @@ test("the batch cap comes from the family the backend reported", () => {
 test("the hidden Batch field cannot still be sent", () => {
   assert.match(source, /train_batch_size: effectiveBatchSize,/);
   assert.doesNotMatch(source, /train_batch_size: batchSize,/);
-  assert.match(source, /\{!batchIsFixed &&\s*\n\s*numberField\("Batch"/);
+  assert.match(source, /\{!batchIsFixed &&\s*\n\s*numberField\(t\("imageTrain\.batch"\)/);
 });
 
 test("an uncapped family is untouched", () => {

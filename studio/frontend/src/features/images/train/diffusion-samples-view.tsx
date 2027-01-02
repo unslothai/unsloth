@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ReactElement, useEffect, useMemo, useState } from "react";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 
 import {
   type DiffusionSampleImage,
@@ -13,9 +15,11 @@ import { groupSamplesByStep } from "./diffusion-samples";
 function SampleImage({
   jobId,
   image,
+  defaultAlt,
 }: {
   jobId: string;
   image: DiffusionSampleImage;
+  defaultAlt: string;
 }): ReactElement {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => {
@@ -46,7 +50,7 @@ function SampleImage({
         {src ? (
           <img
             src={src}
-            alt={image.prompt || "Sample"}
+            alt={image.prompt || defaultAlt}
             className="size-full object-cover"
           />
         ) : null}
@@ -71,6 +75,7 @@ export function DiffusionSamples({
   jobId: string;
   samples: DiffusionSampleImage[] | null | undefined;
 }): ReactElement | null {
+  const t = useT();
   const rounds = useMemo(() => groupSamplesByStep(samples), [samples]);
   // Keyed by job so another run's pick never carries over.
   const [picked, setPicked] = useState<{ jobId: string; step: number } | null>(
@@ -86,10 +91,10 @@ export function DiffusionSamples({
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-semibold">
-          Samples at step {current.step}
+          {t("imageTrain.samplesAtStep", { step: current.step })}
         </span>
         <span className="text-ui-11 text-muted-foreground">
-          Same prompts and seeds every round
+          {t("imageTrain.samplesSamePrompts")}
         </span>
       </div>
       <div className="flex flex-wrap gap-1">
@@ -110,7 +115,7 @@ export function DiffusionSamples({
       </div>
       <div className="grid max-w-3xl grid-cols-2 gap-3 @min-[720px]:grid-cols-4">
         {current.images.map((img) => (
-          <SampleImage key={img.path} jobId={jobId} image={img} />
+          <SampleImage key={img.path} jobId={jobId} image={img} defaultAlt={t("imageTrain.sampleAlt")} />
         ))}
       </div>
     </section>
