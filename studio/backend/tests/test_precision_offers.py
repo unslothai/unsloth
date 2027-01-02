@@ -92,6 +92,7 @@ def card(monkeypatch, healthy_diffusers):
             "refuse_video_cpu_host_ram",
             "h3_fp16_host_shortfall",
             "ltx25_fp16_host_shortfall",
+            "_refuse_fp16_host_ram",
         ):
             monkeypatch.setattr(video_mod, name, lambda *_a, **_k: None)
         monkeypatch.setattr(

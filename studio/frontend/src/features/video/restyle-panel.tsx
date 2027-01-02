@@ -10,7 +10,9 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { useKeptPrompts } from "@/hooks/use-kept-prompts";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
+import { readLastPrompt } from "@/lib/last-prompt";
 import { getHfToken, hfApiToken } from "@/features/hub";
 import {
   cancelVideoRestyle,
@@ -76,7 +78,8 @@ export interface RestyleRecipe {
 export function VideoRestylePanel({ active, restore }: { active: boolean; restore: RestyleRecipe | null }) {
   const [video, setVideo] = useState<File | null>(null);
   const [frames, setFrames] = useState<File[]>([]);
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(() => readLastPrompt("video:restyle"));
+  useKeptPrompts("video:", useMemo(() => ({ restyle: prompt }), [prompt]));
   const [seed, setSeed] = useState("");
   const [progress, setProgress] = useState<VideoRestyleProgress | null>(null);
   const [error, setError] = useState<string | null>(null);

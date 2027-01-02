@@ -74,7 +74,8 @@ for name in ("qwen3_moe", "qwen3_5_moe"):
         except TypeError as error:
             result[f"{name}-{coef}"] = str(error)
         except RuntimeError as error:
-            if "Triton Error" not in str(error) or has_real_cuda():
+            no_card = ("Triton Error", "Cannot access accelerator device")
+            if not any(text in str(error) for text in no_card) or has_real_cuda():
                 raise
             result[f"{name}-{coef}"] = "no card: this transformers runs the model's Triton kernel"
 result["refused"] = refused()

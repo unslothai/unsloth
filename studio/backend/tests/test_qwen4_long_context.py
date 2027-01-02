@@ -773,7 +773,11 @@ def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
         auto = env[f"{name}_0"]
         assert auto["LLAMA_MOE_PROMPT_CHAIN"] == "1"
         assert auto["LLAMA_MOE_LAYER_MAJOR_POOL_MIB"] == "384"
-        assert env[f"{name}_65536"] == env[f"{name}_98304"] == auto
+        # An RTX 40 reads in groups of 6,144 tokens only with the context that Studio picks.
+        groups = dict(lc._QWEN4_12GB_GROUP_SETS, LLAMA_MOE_PROMPT_JOIN = "2") if name == "40" else {}
+        assert groups.items() <= auto.items()
+        by_hand = {k: v for k, v in auto.items() if k not in groups}
+        assert env[f"{name}_65536"] == env[f"{name}_98304"] == by_hand
         assert "LLAMA_MOE_PROMPT_CHAIN" not in env[f"{name}_49152"]
     for ctx in ("65536", "98304"):
         short, auto = (plans[f"{cell}50_{c}"][0]["argv"] for c in (ctx, 0))

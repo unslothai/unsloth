@@ -380,8 +380,12 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
     if kind == "sft" and arch.startswith("mm:"):
         transformers = pytest.importorskip("transformers")
         name = (needs or "Gemma3Config").removesuffix("Config") + "ForConditionalGeneration"
-        # Transformers 5.5 means Gemma 3 and 4 losses over one shard's tokens: refused under cp.
-        if "CrossEntropyLoss" in inspect.getsource(getattr(transformers, name).forward):
+        qwen_moe = arch.startswith("mm:qwen") and arch in _MOE and _trl_below_1()
+        if qwen_moe and "router_aux_loss_coef" in run.get("args", {}):
+            pytest.skip(reason = "TRL < 1 fails on these models' router loss in one process too")
+        # Refused under cp: Qwen's mixtures of experts with TRL < 1, and Gemma 3 and 4 with
+        # Transformers 5.5, which means their loss over one shard's tokens.
+        if qwen_moe or "CrossEntropyLoss" in inspect.getsource(getattr(transformers, name).forward):
             with pytest.raises(AssertionError, match = "whose forward accepts loss kwargs"):
                 check(reference, kind, arch, world, layout, world // dp, 1, dp, **run)
             return
@@ -524,8 +528,6 @@ def check_full_finetuning(reference, arch, kind, run):
             args["precompute_ref_log_probs"] = True
         check_pp_run(reference, arch, kind, "pp=2", 2, 1, full = True, args = args)
         return
-    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
-        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     full = dict(full = True, compile = compiled, gc = "unsloth", save = True, args = args)
     check_unless_refused(reference, kind, arch, 2, "cp=2", 1, needs, **full)
 
@@ -586,8 +588,6 @@ def check_four_card_run(reference, arch, kind, run):
         pytest.importorskip("torch.distributed.pipelining")
         check_pp_run(reference, arch, kind, f"pp={cards}", cards, 1, **shared)
         return
-    if arch.startswith("mm:qwen") and kind == "sft" and _trl_below_1():
-        pytest.skip(reason = "refused under cp: these models take no loss kwargs from TRL < 1")
     shared.update(compile = "block" in run, gc = "unsloth", save = True)
     check_unless_refused(reference, kind, arch, cards, f"cp={cards}", 1, needs, **shared)
 

@@ -845,6 +845,27 @@ def test_more_layers_in_ram_for_a_larger_batch(
     _close(w0, w1)
 
 
+def test_a_run_stops_when_a_layer_lost_its_weights_in_the_move(room, tmp_path, monkeypatch):
+    from unsloth.models import _utils
+    from unsloth.models._int8_lora_offload import LayersLeftInRam
+
+    class Loses(_Growing):
+        def extend(self, layers, picks):
+            next(
+                p for p in layers[picks[0]].parameters() if not p.requires_grad
+            ).data = torch.empty(0)
+            raise ValueError("no host RAM")
+
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: 95 * GIB)
+    monkeypatch.setattr(_utils, "_auto_offload_host_bytes", lambda layers, picks: GIB)
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: 100 * GIB)
+    model, swap = _model(), Loses()
+    monkeypatch.setattr(merge, "_usable", lambda *args: {torch.device("cpu"): 100 * GIB})
+    model._unsloth_offload_layers_auto = 2
+    with pytest.raises(LayersLeftInRam, match = "no room to take 1 layers back"):
+        _train(tmp_path, True, monkeypatch, steps = 2, model = model, swap = swap)
+
+
 @pytest.mark.parametrize(
     "why", ["out of memory", "slower", "rows", "field", "second run", "joined"]
 )

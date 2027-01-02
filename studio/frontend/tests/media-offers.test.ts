@@ -278,6 +278,26 @@ test("a start card keeps the FP8 repository of a model whose offers do not name 
   assert.equal(choice?.id, "nvidia/Cosmos3-Nano-FP8");
 });
 
+test("no start card suggests a video model that the load refuses for RAM", () => {
+  const entry = {
+    model: "nvidia/Cosmos3-Edge",
+    scope: "video",
+    files: [
+      { repoId: "nvidia/Cosmos3-Edge-FP8", downloadBytes: 6e9 },
+      { repoId: "nvidia/Cosmos3-Edge", downloadBytes: 9e9 },
+    ],
+  };
+  const choice = (refused: boolean) =>
+    chooseStarter(entry as never, { image: IMAGE_CATALOG, video: VIDEO_CATALOG, starters: [], settings: [] } as never, {
+      ...host("accelerated", { ...row(["full"], ["nvidia/cosmos3-edge"]), refused }),
+      budgetKnown: true,
+      isMac: false,
+      budget: { gpuGb: 15, systemRamGb: 12.7, denseQuantSchemes: [] },
+    })?.id;
+  assert.equal(choice(false), "nvidia/Cosmos3-Edge");
+  assert.equal(choice(true), undefined);
+});
+
 test("the last answer for the same PC stands in until Studio has measured it again", () => {
   const store = new Map<string, string>();
   (globalThis as { localStorage?: unknown }).localStorage = {
