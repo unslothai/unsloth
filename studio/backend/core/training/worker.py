@@ -6703,9 +6703,8 @@ def _embedding_scores(dataset, eval_dataset):
         if column and column in eval_dataset.column_names:
             eval_column = column
         if column and eval_column and column != eval_column:
-            # The loss divides the evaluation scores by the highest training score.
             highest, eval_highest = (
-                # unique() copies every column of filtered rows, so leave out the texts.
+                # unique() copies all columns of filtered rows, so select only this one.
                 max(abs(score) for score in rows.select_columns([name]).unique(name))
                 for rows, name in ((dataset, column), (eval_dataset, eval_column))
             )
