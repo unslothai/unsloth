@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Advisory Hub single-file header evidence (SDXL only); call prefetch_for_pick only for user requests."""
+"""Advisory Hub single-file header evidence (SDXL, Ideogram 4 or 4.6); call prefetch_for_pick only for user requests."""
 
 from __future__ import annotations
 
@@ -41,8 +41,10 @@ def _key(repo_id: str, filename: str) -> tuple[str, str]:
 def _dit_family(info: Any) -> Optional[str]:
     """A denoiser-only file is not evidence: SDXL loads its single file through the whole pipeline."""
     from .diffusion_content import ROLE_DIT
-    from .diffusion_families import detect_family
+    from .diffusion_families import IDEOGRAM_VERSIONS, detect_family
 
+    if info.role == ROLE_DIT and info.family in IDEOGRAM_VERSIONS:
+        return info.family
     if info.role != ROLE_DIT or not info.whole_pipeline or not info.family:
         return None
     fam = detect_family("", override = info.family)
@@ -139,6 +141,7 @@ def prefetch_for_pick(
     try:
         from .diffusion_compat import _local_gguf_path
         from .diffusion_families import (
+            IDEOGRAM_VERSIONS,
             _family_from_hub_evidence,
             detect_family,
             detect_family_for_pick,
@@ -157,9 +160,18 @@ def prefetch_for_pick(
             and fam.single_file_is_pipeline
             and not _local_gguf_path(repo_id, filename)
         )
+        unread_version = (
+            fam is not None
+            and fam.name in IDEOGRAM_VERSIONS
+            and cached_family(repo_id, filename) is None
+        )
         if not unread_whole_gguf and (
             family_override
-            or (fam is not None and _family_from_hub_evidence(repo_id, filename) is None)
+            or (
+                fam is not None
+                and not unread_version
+                and _family_from_hub_evidence(repo_id, filename) is None
+            )
         ):
             return
         if is_gguf:

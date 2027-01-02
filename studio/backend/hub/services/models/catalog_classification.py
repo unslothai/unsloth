@@ -273,7 +273,30 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
         whole = _whole_pipeline_gguf_task(path)
         if whole is not None:
             return whole
+    if arch is None or arch.lower() == "ideogram":
+        ideogram = _ideogram_gguf_task(path)
+        if ideogram is not None:
+            return ideogram
     return _arch_to_task(arch, name_hints = name_hints)
+
+
+def _ideogram_gguf_task(path: str | Path) -> Optional[str]:
+    """Names mix 4 and 4.6 up, so the header decides, as it does for the load."""
+    from core.inference.diffusion_content import inspect_checkpoint
+    from core.inference.diffusion_families import (
+        IDEOGRAM_VERSIONS,
+        detect_family,
+        family_gguf_loadable,
+    )
+
+    name = inspect_checkpoint(str(path)).family
+    if name not in IDEOGRAM_VERSIONS:
+        return None
+    family = detect_family("", override = name)
+    loadable = family_gguf_loadable(family) and _family_buildable_for_listing(
+        family, model_kind = "gguf"
+    )
+    return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
 
 
 def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:

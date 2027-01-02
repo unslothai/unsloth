@@ -62,7 +62,8 @@ FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}
 )
-AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
+# ideogram: 4 and 4.6 both use it, and only 4.6 loads from a GGUF.
+AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"ideogram", "lumina2"})
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
 VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
 

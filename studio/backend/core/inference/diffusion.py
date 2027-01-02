@@ -231,6 +231,7 @@ from .diffusion_ideogram4_6 import (
     edit_kwargs as ideogram46_edit_kwargs,
     enlarge_small_reference as ideogram46_enlarge_small_reference,
     load_ideogram46_pipeline,
+    register_transformer_class as register_ideogram46_transformer,
     reference_budget_error as ideogram46_reference_budget_error,
     reference_snap_size as ideogram46_reference_snap_size,
 )
@@ -2646,6 +2647,9 @@ def _modular_companions(fam: Any) -> Optional[tuple[str, ...]]:
         return FLUX3_COMPONENTS
     if is_anima_family(fam):
         return ANIMA_COMPONENTS
+    if getattr(fam, "name", None) == IDEOGRAM46_FAMILY_NAME:
+        # Its repository also holds magic_prompt_lora/ (2.9 GB), which no picture needs.
+        return _explicit_pipeline_components(fam)
     return None
 
 
@@ -3165,8 +3169,9 @@ def _family_default_ids(
         return ((ANIMA_TURBO_KEY,) if anima_turbo_named(filename, repo_id) else ()) + (
             fam.base_repo,
         )
-    if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
-        # Its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
+    if getattr(fam, "name", None) in (MINIMAX_H3_IMAGE_FAMILY_NAME, IDEOGRAM46_FAMILY_NAME):
+        # H3-Image: its 6 steps / guidance 1 are fixed by the checkpoint (PDD heads), whatever the folder is called.
+        # Ideogram 4.6: "ideogram" alone in a name means 4, which takes 20 steps and guidance 7.
         return (fam.name,)
     if getattr(fam, "name", None) == "flux.2-klein" and named_base(filename):
         return ("flux.2-klein-base",)
@@ -9277,6 +9282,11 @@ class DiffusionBackend:
             raise ValueError(
                 f"separate text encoder / VAE files are not supported for '{fam.name}' yet; omit "
                 "text_encoder_files and vae_file (the base repo's encoder and VAE are used)."
+            )
+        if vae_file and fam.name == IDEOGRAM46_FAMILY_NAME:
+            raise ValueError(
+                "Ideogram 4.6 has a VAE of its own, and the FLUX.2 VAE file that other programs use has different "
+                f"settings. Remove the VAE file: Unsloth takes the right one from {fam.base_repo}."
             )
         return validate_component_specs(
             list(text_encoder_files or ()),
@@ -16708,6 +16718,8 @@ class DiffusionBackend:
                                     base,
                                 ),
                             }
+                            if fam.name == IDEOGRAM46_FAMILY_NAME:
+                                register_ideogram46_transformer()
                             # Before the prefix shim, which cannot wrap an unregistered class.
                             _register_unregistered_single_file_classes(logger)
                             _install_saved_names(transformer_cls, logger)
@@ -16878,6 +16890,23 @@ class DiffusionBackend:
                                         vae = moss_components.get("vae"),
                                         checkpoint = base,
                                     )
+                            elif fam.name == IDEOGRAM46_FAMILY_NAME:
+                                pipe = self._assemble_ideogram46(
+                                    _base_local_dir or fetch_base,
+                                    fetch_base,
+                                    transformer,
+                                    dtype,
+                                    hf_token,
+                                    target,
+                                    _load_device(target),
+                                    fam = fam,
+                                    te_quant_mode = text_encoder_quant,
+                                    local_files_only = local_files_only,
+                                    config_source = _base_local_dir,
+                                    check_cancelled = lambda: self._raise_if_load_cancelled(
+                                        _load_token
+                                    ),
+                                )
                             elif is_anima_family(fam):
                                 from .diffusion_anima import load_anima_pipeline
                                 anima_supplied = supplied_component_pipe_kwargs(
@@ -19802,6 +19831,49 @@ class DiffusionBackend:
             return None
 
     @staticmethod
+    def _assemble_ideogram46(
+        source: str,
+        base: str,
+        transformer: Any,
+        dtype: Any,
+        hf_token: Optional[str],
+        target: Any,
+        load_device: Any,
+        *,
+        fam: DiffusionFamily,
+        te_quant_mode: Optional[str],
+        local_files_only: bool,
+        config_source: Optional[str],
+        check_cancelled: Callable[[], None],
+    ) -> Any:
+        """A picked transformer with the encoder, decoder, tokenizer and scheduler of the makers' repository."""
+        text_encoder = None
+        if target is not None:
+            text_encoder = te_prequant_pipe_kwargs(
+                fam,
+                base,
+                te_quant_mode = te_quant_mode,
+                target = target,
+                dtype = dtype,
+                hf_token = hf_token,
+                logger = logger,
+                local_files_only = local_files_only,
+                dense_source = config_source or (base if local_files_only else None),
+                config_source = config_source,
+            ).get("text_encoder")
+        check_cancelled()
+        with _custom_pipeline_pread(dtype, None, load_device):
+            return load_ideogram46_pipeline(
+                source,
+                dtype,
+                hf_token = hf_token,
+                check_cancelled = check_cancelled,
+                transformer = transformer,
+                text_encoder = text_encoder,
+                local_files_only = local_files_only,
+            )
+
+    @staticmethod
     def _assemble_pipe(
         pipeline_cls: Any,
         base: str,
@@ -19945,6 +20017,24 @@ class DiffusionBackend:
                         logger = logger,
                     ).get("vae"),
                 )
+            check_cancelled()
+            move_pipeline(pipe, device, logger)
+            return pipe
+        if getattr(fam, "name", None) == IDEOGRAM46_FAMILY_NAME:
+            pipe = DiffusionBackend._assemble_ideogram46(
+                base_local_dir or base,
+                base,
+                transformer,
+                dtype,
+                hf_token,
+                target,
+                _load_device(target, device),
+                fam = fam,
+                te_quant_mode = te_quant_mode,
+                local_files_only = local_files_only,
+                config_source = base_local_dir,
+                check_cancelled = check_cancelled,
+            )
             check_cancelled()
             move_pipeline(pipe, device, logger)
             return pipe
@@ -27229,6 +27319,13 @@ def _only_native_engine() -> bool:
     return env_forced_engine() == ENGINE_SD_CPP or torch_absent() or host_runs_gguf_native_only()
 
 
+def _names_another_ideogram(fam: DiffusionFamily, repo: str) -> bool:
+    if getattr(fam, "name", None) != IDEOGRAM46_FAMILY_NAME:
+        return False
+    named = detect_family(repo)
+    return named is not None and named.name == IDEOGRAM4_FAMILY_NAME
+
+
 def _resolve_base_repo(
     repo_id: str,
     base_repo: Optional[str],
@@ -27241,6 +27338,9 @@ def _resolve_base_repo(
     base = (base_repo or "").strip()
     if not base:
         tag = _hf_base_model(repo_id, hf_token)
+        if tag and _names_another_ideogram(fam, tag):
+            # A card for files of both versions: their VAEs normalise the picture differently.
+            tag = ""
         if tag and _is_trusted_diffusion_repo(tag):
             base = canonical_base(tag)
             # A distilled student is its own base: the teacher's hosted quantized artifacts hold other weights.
