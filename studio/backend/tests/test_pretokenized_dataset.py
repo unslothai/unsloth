@@ -723,6 +723,90 @@ def test_prepare_leaves_unpadded_rows_byte_identical(with_mask):
     assert out.data.table.equals(Dataset.from_dict(rows).data.table)
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "lengths, mask, expected_ids, expected_lengths",
+    [
+        ([3, 3], [1] * 6, [1, 2, 3, 4], [3, 1]),
+        ([2, 2, 2], [1] * 6, [1, 2, 3, 4], [2, 2]),
+        ([3, 3], [0, 1, 1, 1, 1, 1], [2, 3, 4, 5], [2, 2]),
+        ([2, 3], [0, 1, 1, 1, 1, 1], [2, 3, 4, 5], [2, 2]),
+    ],
+)
+def test_prepare_preserves_packed_boundaries(
+    streaming, lengths, mask, expected_ids, expected_lengths
+):
+    ds = Dataset.from_dict(
+        {"input_ids": [[1, 2, 3, 4, 5, 6]], "attention_mask": [mask], "seq_lengths": [lengths]}
+    )
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    row = next(iter(prepare_pretokenized_dataset(ds, max_seq_length = 4)))
+    assert row["input_ids"] == expected_ids
+    assert row["seq_lengths"] == expected_lengths
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("mask", [None, [0, 1, 1, 1, 1, 1]])
+@pytest.mark.parametrize("lengths", [6, None])
+def test_prepare_leaves_a_non_list_seq_lengths_column_alone(streaming, mask, lengths):
+    rows = {"input_ids": [[1, 2, 3, 4, 5, 6]], "seq_lengths": [lengths]}
+    if mask:
+        rows["attention_mask"] = [mask]
+    ds = Dataset.from_dict(rows)
+    if streaming:
+        ds = ds.to_iterable_dataset()
+    row = next(iter(prepare_pretokenized_dataset(ds, max_seq_length = 4)))
+    assert row["input_ids"] == ([2, 3, 4, 5] if mask else [1, 2, 3, 4])
+    assert row["seq_lengths"] == lengths
+
+
+@pytest.mark.parametrize("width", [-1, 6])
+@pytest.mark.parametrize("fixed_lengths", [False, True])
+def test_prepare_shortens_fixed_size_columns_after_the_first_batch(width, fixed_lengths):
+    from datasets import Features, Sequence, Value
+
+    count = 1001  # one more row than a map batch
+    rows = {
+        "input_ids": [[1, 2, 3, 4, 5, 6]] * count,
+        "attention_mask": [[1] * 6] * (count - 1) + [[0, 0, 0, 0, 1, 1]],
+        "seq_lengths": [[3, 3]] * count,
+    }
+    features = Features(
+        {
+            "input_ids": Sequence(Value("int32"), length = width),
+            "attention_mask": Sequence(Value("int8"), length = width),
+            "seq_lengths": Sequence(Value("int64"), length = 2 if fixed_lengths else -1),
+        }
+    )
+    ds = Dataset.from_dict(rows, features = features).with_format("numpy")
+    out = prepare_pretokenized_dataset(ds, max_seq_length = 5)
+    assert out.format["type"] == "numpy"
+    assert out.with_format(None)["input_ids"][-1] == [5, 6]
+    assert out.with_format(None)["seq_lengths"][:] == [[3, 2]] * (count - 1) + [[2]]
+
+
+def test_prepare_trims_packed_lengths_hidden_by_the_format():
+    rows = {
+        "input_ids": [[1, 2, 3, 4, 5, 6]],
+        "attention_mask": [[0, 1, 1, 1, 1, 1]],
+        "seq_lengths": [[3, 3]],
+    }
+    ds = Dataset.from_dict(rows)
+    ds.set_format(columns = ["input_ids", "attention_mask"])
+    out = prepare_pretokenized_dataset(ds, max_seq_length = 4)
+    assert out.format["columns"] == ["input_ids", "attention_mask"]
+    assert out.with_format(None)["seq_lengths"][0] == [2, 2]
+
+
+def test_trl_collator_resets_positions_after_packed_truncation():
+    collator_cls = pytest.importorskip("trl.trainer.sft_trainer").DataCollatorForLanguageModeling
+    ds = Dataset.from_dict({"input_ids": [[1, 2, 3, 4, 5, 6]], "seq_lengths": [[3, 3]]})
+    row = prepare_pretokenized_dataset(ds, max_seq_length = 4)[0]
+    batch = collator_cls(pad_token_id = 0, padding_free = True)([row])
+    assert batch["position_ids"].tolist() == [[0, 1, 2, 0]]
+
+
 def test_trl_collator_never_attends_or_trains_masked_padding():
     collator_cls = pytest.importorskip("trl.trainer.sft_trainer").DataCollatorForLanguageModeling
     ids = [[0, 0, 4, 5], [2, 3, 5, 0], [0, 4, 2, 5]]
