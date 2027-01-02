@@ -682,6 +682,7 @@ export {
   type ConvExportFormat,
   type FineTuneFormat,
 } from "./prompt-storage/prompt-storage-dialog";
+export { insertSavedPromptAtCaret } from "./prompt-storage/insert-prompt";
 export {
   fileImportSource,
   importConversationsFromFile,
