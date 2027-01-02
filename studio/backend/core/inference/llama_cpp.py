@@ -28309,6 +28309,16 @@ _PIN_OPT_INS = (
         free_mib = (20 * 1024, 24 * 1024),
         markers = (_IDLE_SAVE_REPAIR_MARKER,),
     ),
+    # A Mac with about 4 GB free wrote 19 GB to swap for the saved chats of the server, 0.7 GB with this: the oldest go at macOS's
+    # first memory warning and are read again when they come back.
+    _PinOptIn(
+        "LLAMA_SERVER_RAM_GUARD_MAC",
+        "UNSLOTH_MAC_SAVED_CHATS_GIVE_WAY",
+        ("llama-server", *_LLAMA_SERVER_IMPL_LIB_NAMES),
+        None,
+        backends = frozenset({"metal"}),
+        host = lambda: sys.platform == "darwin",
+    ),
     # unslothai/llama.cpp#907: a short prompt goes ahead of another chat's long one.
     _PinOptIn(
         "LLAMA_SERVER_PROMPT_SHARE",
@@ -52828,7 +52838,11 @@ class LlamaCppBackend:
                 detect_family_for_pick,
                 family_gguf_loadable,
             )
+            from hub.services.models.catalog_classification import _ideogram_gguf_task
 
+            task = _ideogram_gguf_task(gguf_path) if gguf_path else None
+            if task is not None:
+                return task == "text-to-image"
             for needle in (model_identifier, os.path.basename(gguf_path or "")):
                 if not needle:
                     continue
