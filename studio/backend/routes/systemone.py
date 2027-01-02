@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject, security
-from core.inference import usage_cap
+from core.inference import key_models, usage_cap
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.photo_details import drop_photo_details
 from core.inference.providers import answers_decisions_only, validate_provider_base_url
@@ -145,6 +145,8 @@ async def system_one(
 ):
     # Settings and key checks read SQLite: keep them off the event loop.
     await asyncio.to_thread(_require_enabled)
+    if not key_models.permits(payload.model):
+        raise _error(403, "permission_error", key_models.refusal(payload.model))
     if payload.model_extra:
         raise _error(
             400,
@@ -619,6 +621,9 @@ class RequireStudioAuth:
             auth_scope = {**scope, "path": MCP_PATH, "root_path": ""}
             try:
                 await get_current_subject(await security(Request(auth_scope)))
+                # The MCP tool takes no model: it always uses the configured one.
+                if not key_models.permits("default"):
+                    raise HTTPException(status_code = 403, detail = key_models.refusal("default"))
             except HTTPException as exc:
                 response = JSONResponse({"detail": exc.detail}, exc.status_code, exc.headers)
                 await response(scope, receive, send)

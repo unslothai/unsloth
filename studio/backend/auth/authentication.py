@@ -498,6 +498,7 @@ async def _get_current_credential(
                 and record.get("key_name") == STUDIO_CHAT_TOOLS_KEY_NAME,
                 key_id = record.get("key_id"),
                 model_switch = bool(record.get("key_model_switch")),
+                allowed_models = record.get("key_models"),
             )
         )
         return record["username"], generation

@@ -922,6 +922,7 @@ def _row_to_api_key_response(row: dict) -> ApiKeyResponse:
         access = access
         if access in storage.API_KEY_ACCESS_LEVELS
         else storage.API_KEY_ACCESS_INFERENCE,
+        allowed_models = storage.api_key_models(row),
     )
 
 
@@ -976,6 +977,7 @@ async def create_api_key(
             account_id = _key_account_scope(),
             purpose = _reserved_purpose(payload.name) if is_desktop else None,
             access = payload.access,
+            allowed_models = payload.allowed_models,
         )
     except storage.CredentialRotated:
         raise HTTPException(
@@ -1021,19 +1023,26 @@ async def update_api_key(
     current_subject: str = Depends(get_current_subject),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Managing API keys")),
 ) -> ApiKeyResponse:
-    """Change a key's name or access without changing its credential."""
+    """Change a key's name, access or models without changing its credential."""
     if payload.name == storage.UNSLOTH_START_API_KEY_NAME:
         raise HTTPException(
             status_code = status.HTTP_403_FORBIDDEN,
             detail = "This key name is reserved for `unsloth start`.",
         )
-    row = storage.update_api_key(
-        current_subject,
-        key_id,
-        access = payload.access,
-        name = payload.name,
-        account_id = _key_account_scope(),
-    )
+    changes = {}
+    if "allowed_models" in payload.model_fields_set:
+        changes["allowed_models"] = payload.allowed_models
+    try:
+        row = storage.update_api_key(
+            current_subject,
+            key_id,
+            access = payload.access,
+            name = payload.name,
+            account_id = _key_account_scope(),
+            **changes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code = status.HTTP_400_BAD_REQUEST, detail = str(exc)) from None
     if row is None:
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "API key not found")
     return _row_to_api_key_response(row)
