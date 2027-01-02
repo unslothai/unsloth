@@ -131,7 +131,8 @@ def _train(
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 @pytest.mark.parametrize("fast", [True, False])
-def test_cuda_ring_offload_matches_on_device_torchao_8bit(fast):
+def test_cuda_ring_offload_matches_on_device_torchao_8bit(monkeypatch, fast):
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_OPTIMIZER_STATE_PIN_GB", "1")
     reference, _, _, ref_stats = _train(False, fast)
     got, offloader, hooked, stats = _train(True, fast, chunk_bytes = 1 << 20)
     assert hooked == fast

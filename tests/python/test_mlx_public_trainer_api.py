@@ -993,6 +993,42 @@ def test_mlx_vision_collator_default_does_not_override_explicit_args():
     assert trainer.args.completion_only_loss is False
 
 
+def test_mlx_vision_collator_passes_response_masking_on(monkeypatch):
+    unsloth = _import_mlx_unsloth()
+    from unsloth_zoo.mlx import trainer as zoo_trainer
+
+    calls = []
+    monkeypatch.setattr(
+        zoo_trainer,
+        "train_on_responses_only",
+        lambda trainer, **kwargs: calls.append((trainer, kwargs)),
+    )
+    processor = types.SimpleNamespace(tokenizer = object())
+    parts = dict(
+        instruction_part = "<user>", response_part = "<assistant>", mask_out_tokens = ["</think>"]
+    )
+
+    def train(**options):
+        return unsloth.UnslothTrainer(
+            model = _DummyVLMModel(),
+            tokenizer = None,
+            train_dataset = [],
+            args = {"max_steps": 1},
+            data_collator = unsloth.UnslothVisionDataCollator(_DummyVLMModel(), processor, **options),
+        )
+
+    trainer = train(train_on_responses_only = True, **parts)
+    assert calls == [(trainer, {"tokenizer": processor, **parts})]
+    with pytest.raises(NotImplementedError, match = "pad_to_multiple_of"):
+        train(train_on_responses_only = True, pad_to_multiple_of = 8, **parts)
+    with pytest.raises(
+        NotImplementedError, match = "instruction_part, mask_out_tokens, response_part"
+    ):
+        train(**parts)
+    train()
+    assert len(calls) == 1
+
+
 def test_mlx_trainer_rejects_unsafe_unsupported_sft_kwargs():
     unsloth = _import_mlx_unsloth()
 

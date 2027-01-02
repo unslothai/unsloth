@@ -156,10 +156,36 @@ def is_h3_bundle_repo(repo_id: str) -> bool:
     return repo_id.strip().lower() in _H3_BUNDLE_REPOS
 
 
+def is_ideogram4_unconditional_gguf(
+    repo_or_dir: str,
+    filename: str,
+    *,
+    local_path: Optional[Path] = None,
+) -> bool:
+    if not is_gguf_filename(filename):
+        return False
+    from core.inference.diffusion_ideogram4 import is_unconditional_file
+
+    if not is_unconditional_file(filename):
+        return False
+    if local_path is not None and _is_existing_file(local_path):
+        try:
+            from core.inference.diffusion_content import inspect_checkpoint
+            family = inspect_checkpoint(str(local_path)).family
+            if family is not None:
+                return family == "ideogram-4"
+        except Exception:  # noqa: BLE001
+            pass
+    from core.inference.diffusion_families import detect_family_for_pick
+
+    fam = detect_family_for_pick(repo_or_dir, filename)
+    return fam is not None and fam.name == "ideogram-4"
+
+
 def _is_selectable_repo_gguf(repo_id: str, filename: str) -> bool:
     if is_h3_bundle_repo(repo_id):
         return _gguf_names.is_h3_gguf(filename)
-    return True
+    return not is_ideogram4_unconditional_gguf(repo_id, filename)
 
 
 _BIG_ENDIAN_GGUF_FILENAME_RE = re.compile(r"(^|[-_])be(?:[._-]|$)", re.IGNORECASE)
@@ -232,6 +258,7 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
         and not is_mmproj_filename(name)
         and not is_mtp_drafter_path(name)
         and not is_imatrix_filename(name)
+        and not is_ideogram4_unconditional_gguf("", name)
         and not is_big_endian_gguf_path(name, extract_quant_label(name))
     ]
     if not gguf_files:
@@ -1550,6 +1577,8 @@ def list_local_gguf_variants(
         except OSError:
             size = 0
         rel = relative_name(file, root)
+        if is_ideogram4_unconditional_gguf(str(root), rel, local_path = file):
+            continue
         if _is_local_mtp_drafter(file, custom_root, rel):
             continue
         from utils.models.model_config import _extract_quant_label as _loader_quant
