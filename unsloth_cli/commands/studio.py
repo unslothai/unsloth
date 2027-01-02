@@ -38,8 +38,10 @@ from unsloth_cli.commands import _password_prompt
 from studio.backend.utils.code_integrity import smart_app_control_is_on
 from studio.backend.utils.pid_records import (
     RecordedStart,
+    linux_process_identity,
     pid_reuse_proven,
     pid_start_matches,
+    process_create_time,
     recorded_start,
 )
 
@@ -3355,6 +3357,47 @@ def _pid_is_studio_server(pid: int, created_times: "Sequence[RecordedStart]" = (
     return pid_start_matches(pid, created_times)
 
 
+def _running_studio_server() -> "int | None":
+    """Only a recorded start that matches counts: a record outlives its server, and a PID is reused."""
+    for path in sorted(STUDIO_HOME.glob(PID_FILE_GLOB)):
+        record = _read_pid_record(path)
+        if record is None or record[0] == os.getpid() or not _pid_alive(record[0]):
+            continue
+        pid, recorded, _address = record
+        if isinstance(recorded, str):
+            if recorded == linux_process_identity(pid):
+                return pid
+        elif recorded is not None:
+            actual = process_create_time(pid)
+            if actual is not None and abs(actual - recorded) <= 1.0:
+                return pid
+    return None
+
+
+def _refuse_update_while_studio_runs() -> None:
+    """A server imports files as it needs them, so it would go on with parts of both versions.
+
+    Windows: ensure_managed_environment_is_idle() has looked at the processes already."""
+    if sys.platform == "win32":
+        return
+    from_desktop = os.environ.get("UNSLOTH_TAURI_UPDATE") == "1"
+    # The desktop app goes on when the port is free, and the server may still be cleaning up.
+    deadline = time.monotonic() + (20 if from_desktop else 0)
+    while (pid := _running_studio_server()) is not None and time.monotonic() < deadline:
+        time.sleep(0.25)
+    if pid is None:
+        return
+    typer.echo(f"Error: Unsloth is running (PID {pid}), so it was not updated.", err = True)
+    typer.echo("  Finish training and downloads, then stop it: unsloth studio stop", err = True)
+    typer.echo("  If it runs as a service, stop the service instead. Then update again.", err = True)
+    if from_desktop:
+        # stdout: the desktop app shows this line as the reason.
+        typer.echo(
+            f"[TAURI:ERROR] Unsloth is still running (PID {pid}). Stop it, then update again."
+        )
+    raise typer.Exit(1)
+
+
 def _graceful_shutdown_on_sigterm() -> None:
     """Route SIGTERM into the Ctrl+C path, which saves a running training job before anything is killed."""
     import signal as _signal
@@ -4579,6 +4622,7 @@ def update(
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff or staging):
         if not staging:
             _studio_runtime_gate.ensure_managed_environment_is_idle(STUDIO_HOME)
+            _refuse_update_while_studio_runs()
         # Constructed after the idle scan (pinned by test_studio_runtime_gate).
         launcher_transaction = _WindowsLauncherUpdateTransaction()
         if staging:
