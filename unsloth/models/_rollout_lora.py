@@ -19,7 +19,6 @@ def vllm_gen_lora_name():
 
 
 def _lora_position(bound, args):
-    """Index of lora_request among the positional arguments, or None."""
     try:
         signature = inspect.signature(bound)
         if "lora_request" in signature.bind_partial(*args).arguments:

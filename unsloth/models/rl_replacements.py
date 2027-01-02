@@ -7077,7 +7077,6 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
 
 
 def _unsloth_vllm_trl_merge_unpacks(generation):
-    """True when TRL's in-place merge sends only 16-bit weights: Unsloth's merge unpacks these layers, its unmerge restores them."""
     model = getattr(generation, "model", None)
     if (
         not getattr(model, "peft_config", None)
@@ -7120,7 +7119,6 @@ def _unsloth_vllm_trl_merge_unpacks(generation):
 
 
 def _unsloth_vllm_generation_sync_merged(generation):
-    """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when TRL's own sync must not run."""
     if not _unsloth_vllm_generation_merges_out_of_place(generation):
         if _unsloth_vllm_trl_merge_unpacks(generation):
             return False

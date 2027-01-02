@@ -308,7 +308,6 @@ def test_real_trl_server_sync_before_iter_named_params(main_process):
 @pytest.mark.parametrize("bits", ["is_loaded_in_4bit", "is_loaded_in_8bit"])
 @pytest.mark.parametrize("stale", ["0", "1"])
 def test_real_trl_sync_never_merges_into_a_quantized_base(monkeypatch, bits, stale):
-    """TRL 0.28 - 1.10 merged into the packed bytes and sent them."""
     vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
     from unsloth.models.rl_replacements import (
         _unsloth_vllm_trl_dequantizes,
@@ -347,7 +346,6 @@ def test_real_trl_sync_never_merges_into_a_quantized_base(monkeypatch, bits, sta
 
 
 def _packed_pair(kind, targets):
-    """A packed base that Unsloth's merge unpacks and its unmerge restores, and its 16-bit twin."""
     peft = pytest.importorskip("peft")
     generator = torch.Generator().manual_seed(0)
     packed, plain = torch.nn.Module(), torch.nn.Module()
@@ -385,7 +383,7 @@ def _packed_pair(kind, targets):
             blocks = torch.randint(
                 0, 256, (64, ref.row_bytes(q8_0, 64)), generator = generator, dtype = torch.uint8
             )
-            blocks[:, ::34], blocks[:, 1::34] = 0, 0x14  # each block's fp16 scale
+            blocks[:, ::34], blocks[:, 1::34] = 0, 0x14
             base = UnslothGGUFLinear.from_packed(blocks, q8_0, 64, 64, compute_dtype = torch.bfloat16)
             weight = ref.dequantize_gguf(blocks, q8_0, (64, 64), torch.float32)
         packed.add_module(name, base)
@@ -395,7 +393,6 @@ def _packed_pair(kind, targets):
     models = []
     for model in (packed, plain):
         torch.manual_seed(1)
-        # DoRA: a packed GGUF base with plain LoRA is merged by Unsloth itself.
         lora = peft.LoraConfig(r = 4, target_modules = targets, use_dora = kind == "gguf")
         model = peft.get_peft_model(model, lora)
         generator = torch.Generator().manual_seed(2)
@@ -410,7 +407,6 @@ def _packed_pair(kind, targets):
 @pytest.mark.parametrize("targets", [["q_proj", "o_proj"], ["q_proj"]])
 @pytest.mark.parametrize("kind", ["fp8", "mxfp4", "int4", "gguf"])
 def test_real_trl_sync_of_a_base_that_the_merge_unpacks(monkeypatch, kind, targets, engine):
-    """FP8, MXFP4, INT4 and GGUF layers with a LoRA reach TRL 0.28 - 1.10's sync as 16-bit weights."""
     vllm_generation = pytest.importorskip("trl.generation.vllm_generation")
     from unsloth.models.rl_replacements import vllm_generation_init_patch
 
@@ -469,7 +465,7 @@ def test_only_an_unsharded_16bit_base_is_merged_by_unsloth(monkeypatch, case):
         model.is_loaded_in_4bit = True
     elif case == "quantization_config":
         model.config.quantization_config = {"quant_method": "gptq"}
-    if case in ("4bit", "quantization_config"):  # the sync itself refuses these
+    if case in ("4bit", "quantization_config"):
         assert not rl_replacements._unsloth_vllm_generation_merges_out_of_place(generation)
         return
     merged = rl_replacements._unsloth_vllm_generation_sync_merged(generation)
