@@ -729,10 +729,10 @@ def _local_servable_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
         if getattr(info, "source", None) != "ollama":
             return None
         try:
-            ollama_model_ref_files(raw_id)
+            gguf_file, _ = ollama_model_ref_files(raw_id)
         except (OSError, ValueError):
             return None
-        return _LocalGgufEntry(loader_id, raw_id, ())
+        return _LocalGgufEntry(loader_id, raw_id, (), preferred_file = gguf_file)
     if (getattr(info, "source", None), getattr(info, "model_format", None)) == (
         "ollama",
         "safetensors",
@@ -793,7 +793,11 @@ def local_servable_model(info) -> Optional[tuple[bool, tuple[str, ...]]]:
 
 def _scan_chat_capabilities(info, entry: _LocalGgufEntry) -> dict[Optional[str], dict]:
     from core.inference.model_capabilities import unloaded_gguf_capabilities
+    from hub.services.models.ollama import is_ollama_manifest_ref
 
+    if is_ollama_manifest_ref(entry.load_path):
+        # The projector is a separate manifest layer, so vision would read as unsupported.
+        return {}
     files = entry.variant_files or ((None, entry.preferred_file),)
     roots = local_gguf_companion_roots(entry.load_path, repo_level = entry.repo_level_companions)
     model = getattr(info, "model_id", None) or getattr(info, "id", None)

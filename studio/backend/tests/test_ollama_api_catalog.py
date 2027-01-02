@@ -134,6 +134,23 @@ def test_catalog_and_resolver_are_read_only_and_share_the_public_id(store, monke
     assert len(rows) == 1
 
 
+def test_an_unloaded_tag_lists_its_native_context_window(store, serving):
+    from gguf import GGUFWriter
+
+    (row,) = ollama.scan_ollama_dir(store)
+    writer = GGUFWriter(ollama.ollama_model_ref_files(row.id)[0], "llama")
+    writer.add_context_length(1048576)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.close()
+    serving(_FakeBackend(None))
+
+    listed = {m["id"]: m for m in asyncio.run(inf._openai_catalog_objects())}[row.model_id]
+    assert listed["loaded"] is False
+    assert listed["native_context_length"] == listed["max_context_length"] == 1048576
+    assert "capabilities" not in listed
+
+
 def test_a_tag_being_loaded_stays_in_the_inventory(store):
     ref = ollama.scan_ollama_dir(store)[0].id
     lease = ollama.acquire_ollama_model_ref(ref)
