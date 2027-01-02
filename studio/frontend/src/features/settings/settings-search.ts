@@ -206,6 +206,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.firstTokenLabel",
     "settings.chat.autoScroll",
     "settings.chat.replyNotification",
+    "settings.chat.replyChime",
+    "settings.chat.approvalNotification",
+    "settings.chat.approvalChime",
     "settings.chat.thinking.visibility",
     "settings.chat.tools.visibility",
     "settings.chat.tools.foldIntoThinking",
@@ -648,6 +651,9 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.chat.tools.followUpQuestionsDescription",
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
+  "settings.chat.replyChime": "settings.chat.replyNotificationKeywords",
+  "settings.chat.approvalNotification": "settings.chat.approvalKeywords",
+  "settings.chat.approvalChime": "settings.chat.approvalKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
   "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",
   "settings.resources.llamaBackend.label": "settings.resources.llamaBackend.description",
@@ -721,7 +727,11 @@ export function settingsSearchRows(
       continue;
     }
     const keywordsKey = SETTINGS_SEARCH_KEYWORDS[key];
-    rows.push(toRow(t(key), keywordsKey ? t(keywordsKey) : ""));
+    let keywords = keywordsKey ? t(keywordsKey) : "";
+    if (key === "settings.chat.replyChime") {
+      keywords += ` ${t("settings.chat.replyChimeDescription")}`;
+    }
+    rows.push(toRow(t(key), keywords));
   }
   for (const row of untranslated) {
     if (!(row.before && keys.includes(row.before))) {

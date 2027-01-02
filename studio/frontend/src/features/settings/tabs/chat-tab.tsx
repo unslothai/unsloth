@@ -18,6 +18,8 @@ import {
   DEFAULT_TOOL_VISIBILITY,
   type PlusMenuItemId,
   normaliseDisplayVisibility,
+  playApprovalChime,
+  playReplyChime,
   requestReplyFinishedPermission,
   useChatPreferencesStore,
   useChatRuntimeStore,
@@ -463,6 +465,24 @@ export function ChatTab() {
   const setNotifyWhenReplyFinishes = useChatPreferencesStore(
     (state) => state.setNotifyWhenReplyFinishes,
   );
+  const chimeWhenReplyFinishes = useChatPreferencesStore(
+    (state) => state.chimeWhenReplyFinishes,
+  );
+  const setChimeWhenReplyFinishes = useChatPreferencesStore(
+    (state) => state.setChimeWhenReplyFinishes,
+  );
+  const notifyWhenApprovalNeeded = useChatPreferencesStore(
+    (state) => state.notifyWhenApprovalNeeded,
+  );
+  const setNotifyWhenApprovalNeeded = useChatPreferencesStore(
+    (state) => state.setNotifyWhenApprovalNeeded,
+  );
+  const chimeWhenApprovalNeeded = useChatPreferencesStore(
+    (state) => state.chimeWhenApprovalNeeded,
+  );
+  const setChimeWhenApprovalNeeded = useChatPreferencesStore(
+    (state) => state.setChimeWhenApprovalNeeded,
+  );
   const thinkingVisibility = useChatPreferencesStore(
     (state) => state.thinkingVisibility,
   );
@@ -764,6 +784,53 @@ export function ChatTab() {
                 setNotifyWhenReplyFinishes(false);
                 toast.error(t("settings.chat.replyNotificationBlocked"));
               });
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.replyChime")}
+          description={t("settings.chat.replyChimeDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.replyChime")}
+            checked={chimeWhenReplyFinishes}
+            onCheckedChange={(checked) => {
+              setChimeWhenReplyFinishes(checked);
+              // A preview, played inside the click so the webview lets audio start.
+              if (checked) playReplyChime();
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.approvalNotification")}
+          description={t("settings.chat.approvalNotificationDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.approvalNotification")}
+            checked={notifyWhenApprovalNeeded}
+            onCheckedChange={(checked) => {
+              setNotifyWhenApprovalNeeded(checked);
+              if (!checked) return;
+              // The same browser or system permission the reply notification asks for.
+              void requestReplyFinishedPermission().then((granted) => {
+                if (granted) return;
+                setNotifyWhenApprovalNeeded(false);
+                toast.error(t("settings.chat.replyNotificationBlocked"));
+              });
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.approvalChime")}
+          description={t("settings.chat.approvalChimeDescription")}
+        >
+          <Switch
+            aria-label={t("settings.chat.approvalChime")}
+            checked={chimeWhenApprovalNeeded}
+            onCheckedChange={(checked) => {
+              setChimeWhenApprovalNeeded(checked);
+              // A preview, played inside the click so the webview lets audio start.
+              if (checked) playApprovalChime();
             }}
           />
         </SettingsRow>

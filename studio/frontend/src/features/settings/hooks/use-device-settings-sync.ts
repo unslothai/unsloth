@@ -87,7 +87,7 @@ export function prefsFromRemote(remote: Prefs, defaults: Prefs): Prefs {
 }
 
 const LOCAL_BROWSER_PREFS = new Set(["chatSide", "dockWidth"]);
-const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "filesPanelCollapsed"]);
+const LOCAL_CHAT_PREFS = new Set(["notifyWhenReplyFinishes", "notifyWhenApprovalNeeded", "filesPanelCollapsed"]);
 const LOCAL_MATERIAL = new Set(["nativeFailed", "here"]);
 // Only exampleDialogue syncs: scheduled runs read it on the server.
 const LOCAL_CHARACTER_PREFS = new Set(

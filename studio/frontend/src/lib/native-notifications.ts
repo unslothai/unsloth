@@ -34,6 +34,8 @@ export interface NativeNotificationOptions {
   title: string;
   body?: string;
   requestPermission?: boolean;
+  /** Asked again right before sending, which permission and plugin loading can delay. */
+  stillWanted?: () => boolean;
 }
 
 function hasGrantedPermission(): boolean {
@@ -177,6 +179,7 @@ export async function notifyNative(
     const { sendNotification } = await import(
       "@tauri-apps/plugin-notification"
     );
+    if (options.stillWanted?.() === false) return;
     sendNotification({ title: options.title, body });
     rememberSentKey(options.key);
   } catch {

@@ -6183,6 +6183,9 @@ class ChatPrefsPayload(BaseModel):
     temporaryChatByDefault: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
     followUpQuestions: Optional[bool] = None
+    # The chimes follow the account; their notification twins need this device's permission.
+    chimeWhenReplyFinishes: Optional[bool] = None
+    chimeWhenApprovalNeeded: Optional[bool] = None
 
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]

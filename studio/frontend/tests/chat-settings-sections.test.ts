@@ -114,6 +114,9 @@ test("Replies holds background runs and notifications, owner limits last", () =>
   assert.deepEqual(labels(replies), [
     "settings.chat.keepRunningWhenTabClosed",
     "settings.chat.replyNotification",
+    "settings.chat.replyChime",
+    "settings.chat.approvalNotification",
+    "settings.chat.approvalChime",
   ]);
   assert.match(
     replies,

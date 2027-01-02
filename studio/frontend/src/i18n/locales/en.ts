@@ -4503,6 +4503,17 @@ export const en = {
         "Notifications are blocked. Allow them for Unsloth in your browser or system settings, then try again.",
       replyNotificationKeywords:
         "notify notification alert done finished complete ready response reply background minimized desktop sound",
+      replyChime: "Play a sound when a reply finishes",
+      replyChimeDescription:
+        "Play a short chime when a reply finishes, whether or not Unsloth is in view.",
+      approvalNotification: "Notify when approval is needed",
+      approvalNotificationDescription:
+        "Show a system notification when a tool or Browser use is waiting for your approval while Unsloth is minimized or in the background.",
+      approvalChime: "Play a sound when approval is needed",
+      approvalChimeDescription:
+        "Play a short chime when a tool or Browser use is waiting for your approval.",
+      approvalKeywords:
+        "notify notification alert sound chime audio beep approval approve permission allow deny confirm ask tool agent browser computer use background minimized desktop",
       showLinkPreviews: "Link previews",
       showLinkPreviewsDescription: "Show previews when hovering over source links.",
       showResponseModel: "Response model",
@@ -8929,6 +8940,8 @@ export const en = {
   notifications: {
     replyFinished: "Reply finished",
     replyFinishedBody: "Your reply in Unsloth is ready.",
+    approvalNeeded: "Approval needed",
+    approvalNeededBody: "An action in Unsloth is waiting for your approval.",
     trainingFinished: "Training finished",
     trainingFinishedBody: "{model} is complete.",
     trainingFailed: "Training failed",

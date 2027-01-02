@@ -317,6 +317,15 @@ function searchTab(tab: "personalization" | "resources", query: string): string[
     .map((row) => row.label);
 }
 
+test("searching for reply chime finds the sound switch", () => {
+  const rows = settingsSearchRows(SETTINGS_SEARCH_INDEX.chat, "chat", translate);
+  const matches = rows.filter((row) =>
+    searchRowMatches(row, "chat", searchTokens("reply chime")),
+  );
+  assert.deepEqual(matches.map((row) => row.label), [en.settings.chat.replyChime]);
+  assert.ok(matches[0] && searchRowMatches(matches[0], "chat", searchTokens("response sound")));
+});
+
 test("searching memory finds the learned memory rows, in render order", () => {
   const hits = searchTab("personalization", "Memory");
   for (const label of [
