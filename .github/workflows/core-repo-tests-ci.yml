@@ -274,6 +274,11 @@ jobs:
               --ignore-glob=tests/test_lor*.py
               --ignore-glob=tests/test_pyt*.py
               --ignore-glob=tests/test_fsdp2*.py
+              --ignore-glob=tests/test_gc_skip_replay_mlp*.py
+              --ignore-glob=tests/test_ow*.py
+              --ignore-glob=tests/test_bf*.py
+              --ignore-glob=tests/test_pre*.py
+              --ignore-glob=tests/test_tra*.py
               --ignore-glob=tests/test_ggu*.py
               --ignore-glob=tests/test_aut*.py
               --ignore-glob=tests/test_fp8*.py
@@ -296,13 +301,17 @@ jobs:
               --ignore=tests/test_xdist_group_check.py
           - shard: rest-3
             selection: >-
+              tests/test_moe_f[!u]*.py
               tests/diffusion
               tests/kaggle
               tests/test_cpu*.py
-              tests/test_m[!u]*.py
+              tests/test_m[!uo]*.py
+              tests/test_mo[!e]*.py
+              tests/test_moe_[!f]*.py
               tests/test_bl*[!o].py
               tests/test_bl*[!o]o.py
-              tests/test_bnb*.py
+              tests/test_bf*[!o].py
+              tests/test_gc_skip_replay_mlp*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
               --deselect tests/kaggle/test_studio_gpu_harness.py
@@ -353,8 +362,10 @@ jobs:
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
+              tests/test_bnb*.py
           - shard: rest-5
             selection: >-
+              tests/test_moe_fu*.py
               tests/test_int*.py
               tests/test_laz*.py
               tests/test_rl*[!o].py
@@ -364,6 +375,9 @@ jobs:
               tests/test_gra*.py
               tests/test_w*.py
               tests/test_y*.py
+              tests/test_ow*.py
+              tests/test_pre*.py
+              tests/test_tra*.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
     steps: &shard_steps

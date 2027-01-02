@@ -11,6 +11,7 @@ pytestmark = [
     pytest.mark.timeout(900),
     pytest.mark.skipif(sys.platform == "win32", reason = "torchrun needs libuv, absent on Windows"),
 ]
+WARM_RANKS = True
 
 
 @full_finetuning_runs("mm:gemma4_moe")
