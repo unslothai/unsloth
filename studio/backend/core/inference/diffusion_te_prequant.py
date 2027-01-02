@@ -552,6 +552,7 @@ def _auto_pick(te_quant_mode: Any) -> bool:
 
 _CONFIRMED_TTL_S = 300.0
 _confirmed_cache: dict[tuple, tuple[float, bool]] = {}
+_unanswered: set[tuple] = set()  # the keys above that are False for want of an answer
 
 
 def _hub_offline() -> bool:
@@ -600,14 +601,20 @@ def te_prequant_sources_confirmed(
     )
     now = time.monotonic()
     hit = _confirmed_cache.get(key)
+    from .hub_reachability import still_unanswered
+
     if hit is not None and now - hit[0] < _CONFIRMED_TTL_S:
-        return hit[1]
+        # A load asks again what nobody answered before.
+        if key not in _unanswered or not still_unanswered(key[0][1]):
+            return hit[1]
+    silent: list = []
     try:
         from huggingface_hub import HfApi
-        found = te_prequant_hub_files(pending, HfApi())
+        found = te_prequant_hub_files(pending, HfApi(), silent_out = silent)
         confirmed = all(c in found for c in pending)
     except Exception:  # noqa: BLE001 - an unanswerable Hub confirms nothing
         confirmed = False
+    (_unanswered.add if silent else _unanswered.discard)(key)
     _confirmed_cache[key] = (now, confirmed)
     return confirmed
 
@@ -2591,7 +2598,10 @@ def te_prequant_hub_files(
     sources: dict[str, "TePrequantSource"],
     api: Any,
     logger: Any = None,
+    silent_out: Optional[list] = None,
 ) -> dict[str, list[tuple[str, int]]]:
+    import os
+
     found: dict[str, list[tuple[str, int]]] = {}
     for component, source in sources.items():
         if getattr(source, "kind", None) != "repo" or not getattr(source, "filename", None):
@@ -2609,14 +2619,27 @@ def te_prequant_hub_files(
             None,
         )
         if mirrored is not None:
-            import os
             found[component] = [(mirrored[0], os.path.getsize(mirrored[1]))]
             continue
+        from .hub_reachability import always_asked, hub_unanswered
+
+        def here(source: Any = source) -> Optional[tuple[str, int]]:
+            paths = (
+                (name, _local_te_path(source.location, name))
+                for name in te_candidate_filenames(source)
+                if te_candidate_is_readable(name)
+            )
+            return next(((name, os.path.getsize(path)) for name, path in paths if path), None)
+
         try:
-            from .hub_reachability import always_asked
-            info = always_asked(api).model_info(source.location, files_metadata = True)
+            info = always_asked(api).model_info(source.location, files_metadata = True, here = here)
         except Exception as exc:  # noqa: BLE001 -- unavailable pre-cast means the dense encoder
             _warn(logger, f"hub_files:{source.location}", exc)
+            if hub_unanswered(exc):
+                if (kept := here()) is not None:
+                    found[component] = [kept]
+                elif silent_out is not None:
+                    silent_out.append(component)
             continue
         siblings = {s.rfilename: s for s in (info.siblings or [])}
         from .diffusion_prequant import prefer_cached_pickle_twins

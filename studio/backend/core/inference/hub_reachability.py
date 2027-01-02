@@ -3,13 +3,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
+import functools
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Iterator, Optional
 
 TTL_SECONDS = 300.0
 METADATA_TIMEOUT_SECONDS = 10.0
+# Together longer than a minute of server errors.
+PAUSES_SECONDS = (2.0, 4.0, 8.0, 16.0, 32.0)
+PATIENCE_SECONDS = 90.0
+PATIENT_TIMEOUT_SECONDS = 30.0
 
 _UNREACHABLE: dict[str, float] = {}
 _lock = threading.Lock()
@@ -88,6 +94,166 @@ def hub_unanswered(exc: BaseException) -> bool:
     return status is not None and (status == 429 or 500 <= status < 600)
 
 
+class HubSilentError(RuntimeError):
+    def __init__(self, repo_id: str) -> None:
+        super().__init__(
+            f"{repo_id} could not be downloaded: Hugging Face does not answer now, so try again later. "
+            "The larger 16-bit files were not downloaded in its place."
+        )
+
+
+def download_unanswered(exc: BaseException) -> bool:
+    """As hub_unanswered for a failed download, whose cause can be wrapped and can also be this computer."""
+    from .diffusion_component_fetch import _exception_chain, fetch_failure_kind
+
+    kind, links = fetch_failure_kind(exc), list(_exception_chain(exc))
+    if kind in ("disk_full", "not_found", "access") or any(
+        type(link).__name__ == "OfflineModeIsEnabled" for link in links
+    ):
+        return False
+    return kind in ("offline", "network") or any(
+        # unsloth_zoo's downloader, after every transport failed.
+        any(cls.__name__ == "DownloadStallError" for cls in type(link).__mro__)
+        or (_status(link) or 0) == 429
+        or (_status(link) or 0) >= 500
+        for link in links
+    )
+
+
+_waiting: dict[threading.Event, int] = {}
+
+
+def waiting_for_answer(cancel: threading.Event) -> bool:
+    """Whether the load that ``cancel`` stops waits for the Hub now, for the page."""
+    return cancel in _waiting
+
+
+@contextlib.contextmanager
+def _shown(cancel: threading.Event) -> Iterator[None]:
+    with _lock:
+        _waiting[cancel] = _waiting.get(cancel, 0) + 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _waiting[cancel] -= 1
+            if not _waiting[cancel]:
+                del _waiting[cancel]
+
+
+def until_answered(
+    ask: Callable[[], Any],
+    cancel: threading.Event,
+    unanswered: Callable[[BaseException], bool],
+    download: bool = True,
+) -> Any:
+    """Asks again after growing pauses while ``unanswered``; raises the last failure."""
+    give_up = time.monotonic() + PATIENCE_SECONDS
+
+    def asked_again() -> Any:
+        # A download that started again shows its own progress.
+        with contextlib.nullcontext() if download else _shown(cancel):
+            return ask()
+
+    for n, pause in enumerate(PAUSES_SECONDS):
+        try:
+            return asked_again() if n else ask()
+        except Exception as exc:
+            if not unanswered(exc) or time.monotonic() + pause > give_up:
+                raise
+            with _shown(cancel):
+                if cancel.wait(pause):
+                    raise
+    return asked_again()
+
+
+class _Load:
+    """The questions of one load whose files replace the larger 16-bit ones."""
+
+    def __init__(self, asks_again: bool) -> None:
+        self.asks_again = asks_again
+        self.cancel = threading.Event()
+        self.full_size_here: Optional[Callable[[], bool]] = None
+        self.silent: Optional[str] = None
+
+    def missed(self, unanswered: bool, here: Optional[Callable[[], Any]]) -> bool:
+        return (
+            unanswered
+            and self.silent is None
+            and self.full_size_here is not None
+            and not (here is not None and here())
+            and not self.full_size_here()
+        )
+
+
+_load: contextvars.ContextVar[Optional[_Load]] = contextvars.ContextVar(
+    "hub_patient_load", default = None
+)
+
+
+@contextlib.contextmanager
+def no_answer_is_no_file(asks_again: bool = True) -> Iterator[None]:
+    """For a load or its plan (which does not ask again): a missing answer does not mean "there is no such file".
+
+    ``silence`` then keeps the 16-bit files from being downloaded instead."""
+    token = _load.set(_Load(asks_again))
+    try:
+        yield
+    finally:
+        _load.reset(token)
+
+
+def needs_answer_unless(
+    full_size_here: Callable[[], bool], cancel: Optional[threading.Event] = None
+) -> None:
+    """From here on the questions are about files that the 16-bit ones on this computer can stand in for."""
+    load = _load.get()
+    if load is not None:
+        load.full_size_here = functools.lru_cache(maxsize = 1)(full_size_here)
+        load.cancel = cancel or load.cancel
+
+
+def still_unanswered(repo_id: str) -> bool:
+    """An earlier question had no answer: whether to ask it again. A plan only notes it."""
+    load = _load.get()
+    if load is not None and not load.asks_again and load.missed(True, None):
+        load.silent = repo_id
+    return load is not None and load.asks_again
+
+
+def silence() -> Optional[HubSilentError]:
+    load = _load.get()
+    return HubSilentError(load.silent) if load is not None and load.silent is not None else None
+
+
+def stop_if_silent() -> None:
+    error = silence()
+    if error is not None:
+        raise error
+
+
+def ask_patiently(
+    ask: Callable[[], Any],
+    repo_id: str,
+    here: Optional[Callable[[], Any]] = None,
+    unanswered: Callable[[BaseException], bool] = hub_unanswered,
+) -> Any:
+    """``here``: the file is on this computer, so the load needs no answer."""
+    load = _load.get()
+    if load is None:
+        return ask()
+
+    def again(exc: BaseException) -> bool:
+        return load.asks_again and load.missed(unanswered(exc), here)
+
+    try:
+        return until_answered(ask, load.cancel, again, unanswered is not hub_unanswered)
+    except Exception as exc:
+        if not load.cancel.is_set() and load.missed(unanswered(exc), here):
+            load.silent = repo_id
+        raise
+
+
 def endpoint() -> str:
     try:
         from huggingface_hub import constants
@@ -146,9 +312,20 @@ def model_info(
     repo_id: str,
     *,
     skip_when_unreachable: bool = True,
+    here: Optional[Callable[[], Any]] = None,
     **kwargs: Any,
 ) -> Any:
-    """Pass skip_when_unreachable=False when the answer decides what loads."""
+    """Pass skip_when_unreachable=False when the answer decides what loads; ``here`` as in ask_patiently."""
+    if skip_when_unreachable:
+        return _ask_model_info(api, repo_id, True, kwargs)
+    later = {"timeout": PATIENT_TIMEOUT_SECONDS, **kwargs} if _is_hf_api(api) else kwargs
+    tries = iter((kwargs,))
+    return ask_patiently(
+        lambda: _ask_model_info(api, repo_id, False, dict(next(tries, later))), repo_id, here
+    )
+
+
+def _ask_model_info(api: Any, repo_id: str, skip_when_unreachable: bool, kwargs: dict) -> Any:
     at = endpoint()
     if skip_when_unreachable and hub_unreachable(at):
         raise HubUnreachableError(
