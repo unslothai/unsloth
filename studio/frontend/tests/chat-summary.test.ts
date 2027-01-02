@@ -71,3 +71,63 @@ test("a creation without a receipt diff shows the command's addition in Files", 
 test("the summary's chat changes leave out files that are back where they started", () => {
   assert.match(readSrc("features/chat/components/chat-summary.tsx"), /const edits = stillChanged\(useChatEdits\(\)\);/);
 });
+
+test("Activity sections move only when their order changes, never by a transform that can stay (#29547)", async () => {
+  const { createStore } = await import("zustand/vanilla");
+  const { loadWithStubs } = await import("./helpers/module-stubs.ts");
+  const store = createStore(() => ({ order: ["changes", "tasks"] }));
+  const refs: { current: unknown }[] = [];
+  let slot = 0;
+  let reduced = false;
+  let subscribed = false;
+  let layoutEffect = () => undefined as unknown;
+  const { useSectionGlide } = loadWithStubs<{ useSectionGlide: (group: object, order: string[]) => void }>(
+    new URL("../src/features/chat/hooks/use-section-glide.ts", import.meta.url),
+    {
+      react: {
+        useEffect: (run: () => unknown) => !subscribed && ((subscribed = true), run()),
+        useLayoutEffect: (run: () => unknown) => (layoutEffect = run),
+        useRef: (initial: unknown) => (refs[slot++] ??= { current: initial }),
+      },
+      "motion/react": { useReducedMotionConfig: () => reduced },
+      "../stores/summary-order-store": { useSummaryOrder: store },
+    },
+  );
+  const glides: [string, string][] = [];
+  const section = (id: string, top: number) => ({
+    id, top, lifted: false,
+    hasAttribute() { return this.lifted; },
+    getBoundingClientRect() { return { top: this.top }; },
+    animate([from]: [{ transform: string }]) { glides.push([id, from.transform]); return { cancel: () => undefined }; },
+  });
+  const [changes, tasks] = [section("changes", 0), section("tasks", 84)];
+  const group = { current: { querySelectorAll: () => [changes, tasks] } };
+  const draw = async () => {
+    slot = 0;
+    useSectionGlide(group, store.getState().order);
+    layoutEffect();
+    await Promise.resolve();
+  };
+  await draw();
+  tasks.top = 148;
+  await draw();
+  assert.deepEqual(glides, [], "a new row moves the sections below at once");
+
+  const swap = async () => {
+    store.setState({ order: [...store.getState().order].reverse() });
+    [changes.top, tasks.top] = [tasks.top, changes.top];
+    await draw();
+  };
+  await swap();
+  assert.deepEqual(glides.splice(0), [["changes", "translateY(-148px)"], ["tasks", "translateY(148px)"]]);
+  await draw();
+  assert.deepEqual(glides, [], "drawing again repeats nothing");
+  changes.lifted = true;
+  await swap();
+  assert.deepEqual(glides.splice(0), [["tasks", "translateY(-148px)"]], "the held card follows the pointer");
+  reduced = true;
+  await draw();
+  await swap();
+  assert.deepEqual(glides, []);
+  assert.match(readSrc("features/chat/components/chat-summary.tsx"), /layout="position"\s+layoutRoot=\{true\}/);
+});
