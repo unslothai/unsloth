@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference, pauses_background_embedding
+from utils.image_files import has_transparency
 from utils.keep_awake import keeps_system_awake
 from core._torchao_stub import (
     alias_torchao_fqn_to_config,
@@ -1988,7 +1989,7 @@ def picture_to_keep(data: str, flat: Any) -> Any:
     raw = data.strip()
     raw = raw.partition(",")[2] if raw.startswith("data:") else raw
     with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
-        if "A" not in head.getbands() and "transparency" not in head.info:
+        if not has_transparency(head):
             return flat
     image = decode_b64_image(data, mode = "RGBA")
     if image.getchannel("A").getextrema()[0] == 255:
