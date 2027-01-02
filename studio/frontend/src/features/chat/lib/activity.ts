@@ -220,7 +220,6 @@ export function describeCall(
         kind: creates ? "create" : "edit",
         subject: path,
         path: str(args, "path").replace(/\\/g, "/").replace(/^\.\//, ""),
-        // Shown once the call is done; while its arguments stream in, every piece would compare all lines again.
         delta: creates || result === undefined ? undefined : editDelta(edits),
       };
     }
