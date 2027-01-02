@@ -53,7 +53,14 @@ def _give_back() -> Optional[Callable[[], None]]:
 def _a_model_waits() -> bool:
     """True while a model is loaded or loading: giving memory back would slow its next use."""
     stt = sys.modules.get("core.inference.stt_sidecar")
-    if stt is not None and stt.get_stt_sidecar().loaded_model:
+    if stt is not None:
+        sidecar = stt.get_stt_sidecar()
+        if sidecar.loaded_model or sidecar.is_loading():
+            return True
+    if getattr(sys.modules.get("core.rag.embeddings"), "_model", None) is not None:
+        return True
+    masks = getattr(sys.modules.get("core.inference.diffusion_segment"), "_segmenter", None)
+    if masks is not None and (masks.loaded or masks.parked):
         return True
     media = sys.modules.get("core.inference.media_keepwarm")
     engines = [media.engine_if_imported(owner) for owner in media._ENGINES] if media else []

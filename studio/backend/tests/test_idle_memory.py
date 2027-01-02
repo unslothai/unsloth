@@ -83,6 +83,47 @@ def test_a_loaded_image_model_counts_as_in_use(monkeypatch, status, loading, wai
     assert idle_memory._a_model_waits() is waits
 
 
+@pytest.mark.parametrize(
+    "module, content",
+    [
+        (
+            "core.inference.stt_sidecar",
+            {
+                "get_stt_sidecar": lambda: SimpleNamespace(
+                    loaded_model = None, is_loading = lambda: True
+                )
+            },
+        ),
+        ("core.rag.embeddings", {"_model": object()}),
+        (
+            "core.inference.diffusion_segment",
+            {"_segmenter": SimpleNamespace(loaded = False, parked = True)},
+        ),
+    ],
+)
+def test_speech_search_and_mask_models_count_as_in_use(monkeypatch, module, content):
+    for name in (
+        "core.inference.stt_sidecar",
+        "core.rag.embeddings",
+        "core.inference.diffusion_segment",
+        "core.inference.media_keepwarm",
+    ):
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    assert not idle_memory._a_model_waits()
+    monkeypatch.setitem(sys.modules, module, SimpleNamespace(**content))
+    assert idle_memory._a_model_waits()
+
+
+def test_the_names_it_reads_exist():
+    from core.inference import diffusion_segment, stt_sidecar
+    from core.rag import embeddings
+
+    assert hasattr(embeddings, "_model") and hasattr(diffusion_segment, "_segmenter")
+    masks = diffusion_segment.MaskSegmenter()
+    assert not masks.loaded and not masks.parked
+    assert not stt_sidecar.WhisperSttSidecar().is_loading()
+
+
 def test_a_failure_does_not_end_the_watch(monkeypatch):
     tried = []
 
