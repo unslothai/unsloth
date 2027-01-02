@@ -93,7 +93,7 @@ MODELS = {
     ),
 }
 
-# Kimi's attention writes out one step per token of a chunk. 64 steps, its default, compile for a minute per graph.
+# Kimi's default chunk of 64 compiles for a minute per graph.
 KIMI_CHUNK = 16
 
 
@@ -151,7 +151,7 @@ def test_new_row_lengths_reuse_the_first_graphs(counted, monkeypatch, kind):
         pytest.skip(
             "this torch writes C++ that does not compile for it, with PyTorch's convolution too"
         )
-    # Plain C++ compiles in half the time. The convolution tests below keep the vector code.
+    # Plain C++ compiles faster; the convolution tests below keep vector code.
     monkeypatch.setattr("torch._inductor.config.cpp.simdlen", 1)
     M = _load("_block_compile")
     torch.manual_seed(0)
