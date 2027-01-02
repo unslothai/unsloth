@@ -1176,6 +1176,9 @@ def cells(full = None):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    # A spilled Qwen4 on a Radeon under Windows takes the wide micro-batch whatever experts it costs.
+    for model, vram in (("iq3xxs", 8), ("q4kxl", 8), ("q4kxl", 10)):
+        add("vulkan-win", f"qwen4_35b_a3b_{model}", vram, 4, 32)
     add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for group in ("rocm-win", "vulkan-win"):
         add(group, "qwen38_27b_q4kxl", 8, 4, 64, "radeon_commit")

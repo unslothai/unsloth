@@ -463,6 +463,33 @@ def test_the_spilled_qwen4_residency_floor():
     assert not lc._spill_mtp_below_floor(None)
 
 
+@pytest.mark.parametrize(
+    "windows, qwen4, radeon, expected",
+    [
+        (True, True, True, True),
+        (False, True, True, False),
+        (True, False, True, False),
+        (True, True, False, False),
+    ],
+)
+def test_the_wide_batch_exception_is_only_for_qwen4_on_a_windows_radeon(
+    monkeypatch, windows, qwen4, radeon, expected
+):
+    backend = lc.LlamaCppBackend()
+    monkeypatch.setattr(lc, "_x86_64_windows", lambda: windows)
+    monkeypatch.setattr(backend, "_is_qwen4_model", lambda _path: qwen4)
+    monkeypatch.setattr(backend, "_cards_beside_igpu", lambda _binary: {1})
+    seen = []
+    monkeypatch.setattr(
+        backend,
+        "_vulkan_targets_are_amd_discrete",
+        lambda _binary, cards: seen.append(cards) or radeon,
+    )
+    assert backend._qwen4_on_windows_radeon("m.gguf", "llama-server") is expected
+    # With no card picked, the integrated GPU beside the Radeon is left out.
+    assert seen in ([], [{1}])
+
+
 @pytest.mark.parametrize("below, kept", [(True, False), (False, True)])
 def test_a_spilled_qwen4_keeps_mtp_only_above_the_residency_floor(
     tmp_path, monkeypatch, below, kept
