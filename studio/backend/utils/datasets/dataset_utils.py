@@ -154,7 +154,7 @@ def _alpaca_text_as_input(dataset, train_dataset = None):
     columns = resolve_column_names(dataset)
     if not columns or "input" in columns:
         return dataset
-    from core.training.grpo import reading_column
+    from core.training.grpo import _READING_COLUMNS, reading_column
 
     # An eval set is often too small to tell texts from topics, so it follows its training set.
     source, names = dataset, columns
@@ -163,7 +163,10 @@ def _alpaca_text_as_input(dataset, train_dataset = None):
         if {"instruction", "output"} <= set(train_columns) and "input" not in train_columns:
             source, names = train_dataset, train_columns
     name = reading_column(source, ("instruction", "output"), names)
-    if name not in columns:
+    if name and name not in columns:
+        found = [c for c in columns if c.lower() in ("context", *_READING_COLUMNS, "document")]
+        name = found[0] if len(found) == 1 else None
+    if not name:
         return dataset
 
     def _input(examples):
@@ -172,7 +175,7 @@ def _alpaca_text_as_input(dataset, train_dataset = None):
         return {
             "input": [
                 "" if not text or any(text.strip() in cell_text(cell) for cell in cells) else text
-                for text, cells in zip(examples[name], shown)
+                for text, cells in zip(map(cell_text, examples[name]), shown)
             ]
         }
 

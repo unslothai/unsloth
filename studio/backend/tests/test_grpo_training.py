@@ -4084,6 +4084,64 @@ def test_grpo_leaves_ids_links_and_topics_out_of_the_prompt(cells):
     assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
 
 
+def _task(text, number, answer):
+    return {"context": text, "question": f"Compute {number}", "answer": str(answer)}
+
+
+def test_grpo_keeps_a_short_text_that_changes_the_answer():
+    tasks = [_task(t, n, k * n) for n in (7, 8) for t, k in (("Double", 2), ("Triple", 3))]
+    train, selector, _ = _grpo_module().build_prompt_dataset(_dataset(tasks * 3))
+    assert selector == ("context", "question")
+    prompts = [p[-1]["content"] for p in train["prompt"][:2]]
+    assert prompts == ["Double\n\nCompute 7", "Triple\n\nCompute 7"]
+    facts = [("Alice won", "yes"), ("Betty won", "no"), ("Carl won", "no")]
+    rows = [{"context": c, "question": "Did Alice win?", "answer": a} for c, a in facts * 3]
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("context", "question")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_task(t, n, n) for n in range(4) for t in ("family", "travel")],
+        [_task(t, n, n) for n, t in enumerate(["family", "travel"] * 6)]
+        + [_task("family", 50, 1), _task("travel", 50, 2)],
+        [_task(t, 1, a) for t in ("family", "travel") for a in (1, 2, 3)],
+        [_task(("family", "travel")[i % 2], 1, i) for i in range(20)],
+        [_task(f"id_{i}", 1, i) for i in range(6)],
+        [_task(f"id_{i}" if i % 4 else "none", i // 4, i) for i in range(16)],
+    ],
+    ids = ["same answers", "few questions", "varied answers", "own answers", "ids", "mixed ids"],
+)
+def test_grpo_still_leaves_topics_out_when_questions_come_back(rows):
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == "question"
+
+
+def test_grpo_prefers_a_real_text_to_a_topic_that_changes_the_answer():
+    rows = [_task(t, n, k * n) for n in (7, 8) for t, k in (("family", 2), ("travel", 3))] * 3
+    rows = [{**row, "article": f"Report {i} is long."} for i, row in enumerate(rows)]
+    assert _grpo_module().build_prompt_dataset(_dataset(rows))[1] == ("article", "question")
+    both = [{**row, "passage": row["article"]} for row in rows]
+    assert _grpo_module().build_prompt_dataset(_dataset(both))[1] == "question"
+
+
+def test_grpo_reads_a_stream_of_short_texts_only_so_far():
+    from datasets import IterableDataset
+
+    read = []
+
+    def rows():
+        for i in range(30_000):
+            read.append(i)
+            text, factor = (("Double", 2), ("Triple", 3))[i % 2]
+            yield {**_task(text, i // 2 % 50, 0), "answer": [i // 2 % 50 * factor + 1]}
+
+    stream = IterableDataset.from_generator(rows)
+    stream = stream.cast(stream._resolve_features().features)
+    read.clear()
+    assert _grpo_module().reading_column(stream, ("question", "answer")) == "context"
+    assert len(read) <= 20_200
+
+
 @pytest.mark.parametrize("head, shown", [(None, True), ("", True), ("family", False)])
 def test_grpo_finds_a_text_after_many_empty_rows(head, shown):
     cells = [head] * 10_100 + ["A beat B."]
