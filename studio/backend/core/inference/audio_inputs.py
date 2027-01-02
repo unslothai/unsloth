@@ -868,7 +868,9 @@ def sweep(
         directory = inputs_dir()
         now = _now()
         removed = 0
-        live: list[tuple[float, str, int]] = []
+        live: list[_Recording] = []
+        # /audio/transcribe/source prepares this mono copy before the transcript can hold the input.
+        transcribing = f".mono.m{transcribe_max_seconds():g}.wav"
         recordings: list[_Recording] = []
         derived = _derived_index(directory)
         for sidecar in directory.glob("*.json"):
@@ -886,30 +888,37 @@ def sweep(
                     if _mtime(copy) + ttl <= now:
                         _unlink_copy(copy, lambda mtime: mtime + ttl > now)
             touched, size = _touched(meta), _size(directory / f"{input_id}.wav")
-            if kept:
-                longest_run = _IN_USE_SECONDS + _seconds(meta)
-                recording = _Recording(input_id, touched, _saved_at(meta), size, now, longest_run)
-                for copy in copies:
+            longest_run = _IN_USE_SECONDS + _seconds(meta)
+            recording = _Recording(input_id, touched, _saved_at(meta), size, now, longest_run)
+            for copy in copies:
+                if kept or copy.name.endswith(transcribing):
                     recording.add(copy)
-                recordings.append(recording)
-            else:
-                live.append((touched, input_id, size + sum(map(_size, copies))))
+                else:
+                    # Other unsaved derivatives still share their input's lifetime and charge.
+                    recording.bytes += _size(copy)
+            (recordings if kept else live).append(recording)
         recordings.sort(key = lambda r: (r.touched, r.id), reverse = True)
         gone, recordings = _sweep_recordings(directory, recordings, byte_cap, keep)
         removed += gone
         held = sum(recording.bytes + recording.held for recording in recordings)
-        live.sort(reverse = True)
-        running = room = 0
-        for touched, input_id, size in live:
-            idle = now - touched >= _IN_USE_SECONDS
+        live.sort(key = lambda r: (r.touched, r.id), reverse = True)
+        running = 0
+        shared_cap = False
+        uploads: list[_Recording] = []
+        for upload in live:
+            idle = now - upload.touched >= _IN_USE_SECONDS
             used = running + held if idle else running
-            if running and used + size > byte_cap and input_id != keep:
-                removed += _remove(directory, input_id)
+            if running and used + upload.bytes > byte_cap and upload.id != keep:
+                removed += _remove(directory, upload.id)
                 continue
-            running += size
-            if idle:
-                room = running
-        _drop_idle_copies(recordings, byte_cap - room)
+            uploads.append(upload)
+            running += upload.bytes
+            shared_cap |= idle
+        if shared_cap:
+            _drop_idle_copies(recordings + uploads, byte_cap)
+        else:
+            _drop_idle_copies(recordings, byte_cap)
+            _drop_idle_copies(uploads, byte_cap)
         for path in directory.iterdir():
             name = path.name
             age = now - _mtime(path)
