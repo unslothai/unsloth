@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import struct
 import types
@@ -34,6 +35,10 @@ ZIMAGE, KLEIN4 = "Tongyi-MAI/Z-Image-Turbo", "black-forest-labs/FLUX.2-klein-4B"
 KLEIN9, FLUX1 = "black-forest-labs/FLUX.2-klein-9B", "black-forest-labs/FLUX.1-dev"
 QWEN21, MOSS = "Qwen/Qwen-Image-2.1", "OpenMOSS-Team/MOSS-Image-SFT"
 FLUX3 = "black-forest-labs/flux-3-image-klein"
+# Not importorskip: the planner reads the source of the models only while diffusers is not imported.
+needs_diffusers = pytest.mark.skipif(
+    importlib.util.find_spec("diffusers") is None, reason = "needs diffusers"
+)
 
 
 @pytest.fixture
@@ -108,8 +113,12 @@ def no_hub(monkeypatch):
 @pytest.mark.parametrize(
     "ram_gib, gguf_first, full_first",
     [
-        (16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3)),
-        (32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3)),
+        pytest.param(
+            16, (ZIMAGE, KLEIN4, QWEN21, MOSS), (KLEIN9, FLUX1, FLUX3), marks = needs_diffusers
+        ),
+        pytest.param(
+            32, (KLEIN9, FLUX1, MOSS), (ZIMAGE, KLEIN4, QWEN21, FLUX3), marks = needs_diffusers
+        ),
         (128, (), (ZIMAGE, KLEIN4, QWEN21, MOSS, KLEIN9, FLUX1, FLUX3)),
     ],
 )
@@ -381,6 +390,7 @@ def _load(repo, monkeypatch):
     raise AssertionError("the load ended without an answer")
 
 
+@needs_diffusers
 @pytest.mark.parametrize("ram_gib, refused", [(16, True), (24, True), (32, False)])
 def test_the_answer_before_the_download_is_the_answer_of_the_load(
     pc, zimage_repo, monkeypatch, ram_gib, refused
@@ -395,6 +405,7 @@ def test_the_answer_before_the_download_is_the_answer_of_the_load(
         assert before.startswith("Not enough system RAM to load this model")
 
 
+@needs_diffusers
 def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
     pc(12)
     assert "Not enough system RAM" in _before("unsloth/Z-Image-Turbo-GGUF", "gguf")
@@ -403,7 +414,12 @@ def test_a_gguf_whose_encoder_does_not_fit_is_refused_too(pc, zimage_repo):
 
 
 @pytest.mark.parametrize(
-    "ram_gib, switch, named", [(16, "0", True), (12, "1", True), (12, "0", False)]
+    "ram_gib, switch, named",
+    [
+        pytest.param(16, "0", True, marks = needs_diffusers),
+        pytest.param(12, "1", True, marks = needs_diffusers),
+        (12, "0", False),
+    ],
 )
 def test_the_refusal_names_a_gguf_that_loads_here(
     pc, zimage_repo, monkeypatch, ram_gib, switch, named
@@ -437,6 +453,7 @@ def test_the_download_plan_says_it(pc, zimage_repo, monkeypatch):
     assert not plan(ZIMAGE, model_kind = "pipeline", memory_verdict = False)["incompatible_reason"]
 
 
+@needs_diffusers
 def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo, monkeypatch):
     pc(16)
     monkeypatch.setattr(diffusion, "resolve_snapshot_dir", lambda *_a: str(zimage_repo))
@@ -447,6 +464,7 @@ def test_parts_that_the_cast_cache_holds_are_not_converted_again(pc, zimage_repo
     assert _before() is not None
 
 
+@needs_diffusers
 def test_a_folder_with_fp16_files_is_not_refused(pc, zimage_repo, monkeypatch):
     """The load reads the .fp16 files as stored and converts nothing."""
     pc(16)
