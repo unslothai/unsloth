@@ -46,7 +46,9 @@ PLE = "per_layer_token_embd.weight"
 def real_repo_snapshots(monkeypatch):
     """Table lookups see only what a test puts in reach, never this machine's Hub cache."""
     from core.inference import engram_tables as et
+    from hub.services.models import gguf_variants as gv
 
+    gv._SNAPSHOT_LISTED.clear()
     real = et.repo_snapshots
     monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [])
     return real
@@ -701,6 +703,122 @@ class TestListing:
         assert gv._all_shards_cached("Org/M-GGUF", first, str(swapped)) is False
         assert gv._all_shards_cached("Org/M-GGUF", first, str(whole)) is True
 
+    @pytest.mark.parametrize(
+        "seen_online",
+        ["never", "before the table", "before a new size", "before the quant", "since"],
+    )
+    def test_a_model_in_another_cache_offers_the_tables_it_can_load(
+        self, repo, monkeypatch, tmp_path, seen_online
+    ):
+        import asyncio
+
+        from core.inference import engram_tables as et
+        from hub.services.models import gguf_variants as gv
+
+        if seen_online != "never":
+            self._row()
+        if seen_online.startswith("before"):
+            tables_then, own_then = et.remembered_listing("Org/M-GGUF")
+            if seen_online == "before the table":
+                tables_then = [t for t in tables_then if t.precision == "IQ4_NL"]
+            elif seen_online == "before a new size":
+                tables_then = [et.EngramTable(t.precision, t.filename, 7) for t in tables_then]
+            else:
+                own_then = {}
+            et.remember_listing("Org/M-GGUF", tables_then, own_then)
+        other = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
+        first, second, own = self.SHARDS
+        for name, size in {
+            first: 64,
+            second: 900,
+            "engram/M-engram-Q5_1.gguf_file": self.SIZES["Q5_1"],
+        }.items():
+            # The table came with a later revision of the repo.
+            at = other.with_name("e" * 40) if name.startswith("engram/") else other
+            (at / name).parent.mkdir(parents = True, exist_ok = True)
+            (at / name).write_bytes(b"\0" * size)
+        monkeypatch.setattr(gv, "_complete_with_servable", lambda *a: {"UD-IQ1_S"})
+
+        def tables(**kwargs):
+            response = asyncio.run(gv.get_gguf_variants_response(str(other), **kwargs))
+            row = response.variants[0]
+            return row, [(t.precision, t.downloaded, t.deletable) for t in response.engram_tables]
+
+        if seen_online == "never":
+            assert tables(prefer_local_cache = True)[1] == []
+        row, listed = tables()
+        assert (row.engram_precision, row.engram_ready) == ("IQ4_NL", ["Q5_1"])
+        assert listed == [("Q5_1", True, False), ("IQ4_NL", False, False)]
+        (other / own).write_bytes(b"\0" * 300)
+        assert tables()[0].engram_ready == ["IQ4_NL", "Q5_1"]
+        for opened in ((other / own).parent, other / first):
+            row = asyncio.run(gv.get_gguf_variants_response(str(opened))).variants[0]
+            assert (row.engram_precision, row.engram_ready) == ("IQ4_NL", ["IQ4_NL", "Q5_1"])
+        # This revision bundled another table than the one listed last.
+        (other / own).write_bytes(b"\0" * self.SIZES["Q5_1"])
+        assert tables()[0].engram_precision == "Q5_1"
+
+        monkeypatch.setattr(gv.account_access, "managed_account", lambda: "someone")
+        monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)
+        assert tables()[1] == []
+
+    @pytest.mark.parametrize(
+        "hub", ["names no table", "names other tables", "unreachable", "unreachable, copy here"]
+    )
+    def test_a_table_the_hub_does_not_name_is_asked_for_once(
+        self, repo, monkeypatch, tmp_path, hub
+    ):
+        import asyncio
+
+        from hub.services.models import gguf_variants as gv
+
+        unreachable = hub.startswith("unreachable")
+        if hub == "unreachable, copy here":
+            repo(*self.SHARDS)
+        listed = gv.list_gguf_variants
+        asked = []
+
+        def ask(*args, **kwargs):
+            asked.append(args)
+            if unreachable:
+                raise OSError("Hugging Face unreachable")
+            variants, vision, siblings = listed()
+            kept = "Q5_1" if hub == "names other tables" else "-of-"
+            return (
+                variants,
+                vision,
+                [s for s in siblings if "-of-" in s.rfilename or kept in s.rfilename],
+            )
+
+        monkeypatch.setattr(gv, "list_gguf_variants", ask)
+        clock = [1000.0]
+        monkeypatch.setattr(gv.time, "monotonic", lambda: clock[0])
+        snapshot = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
+        for name in (list(self.SHARDS)[0], "engram/M-engram-Q8_0.gguf_file"):
+            (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+            (snapshot / name).write_bytes(b"\0" * 64)
+
+        def ask_after(seconds):
+            clock[0] += seconds
+            asyncio.run(gv.get_gguf_variants_response(str(snapshot)))
+            return len(asked)
+
+        first = ask_after(0)
+        assert first == 1
+        assert ask_after(gv._HF_UPDATE_NEG_TTL - 1) == first
+        assert ask_after(3600) == (2 if unreachable else 1)
+        # Another table on disk is a new question.
+        (snapshot / "engram/M-engram-Q5_1.gguf_file").write_bytes(b"\0" * 9)
+        assert ask_after(0) == (3 if unreachable else 2)
+
+    @pytest.mark.parametrize("name", ["models--Org--a..b", "models--a--b--c", "models--"])
+    def test_a_folder_that_names_no_repo_is_never_asked_for(self, name, tmp_path):
+        from hub.services.models import gguf_variants as gv
+
+        snapshot = tmp_path / name / "snapshots" / "rev"
+        snapshot.mkdir(parents = True)
+        assert gv._hub_snapshot_of(str(snapshot)) is None
+
     def test_a_cache_only_listing_never_seen_online_names_no_tables(
         self, repo, monkeypatch, real_repo_snapshots
     ):
@@ -1345,6 +1463,27 @@ class TestSingleFileQuants:
         assert gv._reused_variant_gguf(answer, SINGLE_REPO, row, str(pinned)) == str(
             pinned / SINGLE_QUANT
         )
+
+    def test_a_file_opened_by_path_is_named_from_its_own_header(self, monkeypatch, tmp_path):
+        import hub.utils.gguf_lookup_tables as glt
+        from core.inference.engram_tables import engram_tables
+        from hub.services.models import gguf_variants as gv
+
+        tables = engram_tables((_single_table_name(p), s) for p, s in SINGLE_TABLES.items())
+        # Another revision, listed last, bundles Q8_0.
+        monkeypatch.setattr(gv, "remembered_listing", lambda repo: (tables, {"ud-iq1_s": "Q8_0"}))
+        snapshot = tmp_path / "models--unsloth--Single-File-GGUF" / "snapshots" / "abc"
+        (snapshot / SINGLE_QUANT).parent.mkdir(parents = True)
+        (snapshot / SINGLE_QUANT).write_bytes(b"GGUF")
+
+        def own(table_bytes):
+            monkeypatch.setattr(glt, "local_lookup_info", lambda *a: ("qwen4exp", table_bytes))
+            answer = self._answer(downloaded = True, lookup_table_bytes = 0).response
+            bare = answer.model_copy(update = {"engram_tables": [], "variants": answer.variants[:1]})
+            return gv._with_remembered_engram(str(snapshot), bare).variants[0].engram_precision
+
+        assert own(SINGLE_TABLES["IQ4_NL"] - 192) == "IQ4_NL"
+        assert own(0) == "Q8_0"
 
     def test_the_spill_layout_counts_only_the_table_llama_reads(self, tmp_path):
         import numpy as np
