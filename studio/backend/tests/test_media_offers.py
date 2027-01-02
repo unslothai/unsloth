@@ -22,6 +22,7 @@ from core.inference import diffusion_speed
 from core.inference import media_catalog, media_offers, video, video_families, video_minimax_h3
 from core.inference import diffusion_transformer_quant as tq
 from core.inference.diffusion_device import DiffusionDeviceTarget
+from test_video_routes import client as video_client  # noqa: F401
 
 _CATALOG = (
     Path(__file__).resolve().parents[2]
@@ -468,6 +469,104 @@ def test_h3_without_bf16_leads_with_what_fits_the_ram(card, h3_plans, monkeypatc
     h3_plans("int8", None)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: host_gib * 1024)
     assert card((7, 5), torch.float16)["minimaxai/minimax-h3"] == (order, False)
+
+
+LTX, LTX_ONE_FILE = "lightricks/ltx-2.5-diffusers", "lightricks/ltx-2.5"
+
+
+@pytest.fixture
+def ltx_without_bf16(card, monkeypatch):
+    """(offers, what Auto fetches, whether the load refuses) of an LTX-2.5 model on such a card."""
+    from core.inference import diffusion_te_prequant
+
+    def of(model, capability, ram_gib):
+        def unasked(*_a, **_k):
+            raise AssertionError("an offer must not ask the Hub")
+
+        monkeypatch.setattr(diffusion_te_prequant, "te_prequant_sources_confirmed", unasked)
+        rocm = capability is None
+        monkeypatch.setattr(tq, "torch_is_rocm", lambda: rocm)
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        target = _target("rocm" if rocm else "cuda", torch.float16)
+        card(capability or (0, 0), torch.float16, 16)
+        offers = _offers(target)[model][0]
+
+        monkeypatch.setattr(
+            diffusion_te_prequant, "te_prequant_sources_confirmed", lambda *_a, **_k: True
+        )
+        monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+        family, fetched = video_families.detect_video_family(model), []
+        video.VideoBackend()._video_planned_auto_denoiser_scheme(
+            family,
+            base = model,
+            kind = "pipeline",
+            transformer_quant = None,
+            speed_mode = None,
+            native_hosted = fetched,
+        )
+        try:
+            video.assert_video_precision_available(
+                family,
+                model_kind = "single_file" if model == LTX_ONE_FILE else "pipeline",
+                checkpoint_repo = model,
+            )
+        except RuntimeError as exc:
+            assert "Not enough system RAM" in str(exc)
+            return offers, fetched, True
+        return offers, fetched, False
+
+    return of
+
+
+@pytest.mark.parametrize("ram_gib", [16, 32, 44, 52, 64, 96, 104, 128, 160])
+@pytest.mark.parametrize("model", [LTX, LTX_ONE_FILE])
+@pytest.mark.parametrize("capability", [(7, 5), (7, 0), (6, 0), (5, 2), None])
+def test_ltx25_without_bf16_leads_with_what_its_load_accepts(
+    ltx_without_bf16, capability, model, ram_gib
+):
+    offers, fetched, refused = ltx_without_bf16(model, capability, ram_gib)
+    assert (FAST in offers) is (fetched == ["int8"])
+    if refused:
+        assert offers == [GGUF, FULL]
+    elif ram_gib > 46:
+        assert offers[0] == (FAST if fetched else FULL)
+
+
+@pytest.mark.parametrize(
+    "ram_gib, order",
+    [
+        (32, [GGUF, FULL]),
+        # The load takes about 40 GB of it.
+        (44, [GGUF, FAST, FULL]),
+        (52, [FAST, GGUF, FULL]),
+        (128, [FULL, GGUF]),
+    ],
+)
+def test_ltx25_on_a_t4_by_the_ram(ltx_without_bf16, ram_gib, order):
+    assert ltx_without_bf16(LTX, (7, 5), ram_gib)[0] == order
+
+
+def test_the_16_bit_row_of_ltx25_is_refused_with_its_reason(
+    ltx_without_bf16,
+    video_client,
+    monkeypatch,  # noqa: F811
+):
+    """As the download window asks for it: a 409 greys the row out, with this text."""
+    assert ltx_without_bf16(LTX, (7, 5), 51) == ([FAST, GGUF, FULL], ["int8"], False)
+    backend = video.VideoBackend()
+    planned = {"entries": [], "total_bytes": 0}
+    monkeypatch.setattr(backend, "download_plan", lambda *_a, **_k: planned)
+    monkeypatch.setattr(video, "get_video_backend", lambda: backend)
+
+    def plan(**precision):
+        return video_client.post(
+            "/api/inference/video/download-plan",
+            json = {"model_path": LTX, "model_kind": "pipeline", **precision},
+        )
+
+    full = plan(transformer_quant = "none", text_encoder_quant = "none")
+    assert full.status_code == 409 and "Not enough system RAM" in full.json()["detail"]
+    assert plan().status_code == 200
 
 
 @pytest.mark.parametrize(

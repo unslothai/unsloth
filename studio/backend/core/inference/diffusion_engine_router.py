@@ -1140,6 +1140,8 @@ def select_and_activate_engine(
         # Before lora_guard, so a CPU-only GGUF gets the actionable reason.
         raise ValueError(cpu_gguf_refusal(reason))
     lora_guard(choice)
+    # CUDA: PyTorch may still draw.
+    outgrows_torch = outgrows_torch and backend != "cuda"
     if requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
         failure = None if binary or server_binary else last_native_start_failure()
@@ -1504,7 +1506,9 @@ def predict_engine(
             )
         )
     if choice != ENGINE_SD_CPP and (
-        requested == ENGINE_SD_CPP or outgrows_torch or native_gguf_only(fam, model_kind)
+        requested == ENGINE_SD_CPP
+        or (outgrows_torch and backend != "cuda")
+        or native_gguf_only(fam, model_kind)
     ):
         if package_refusal is not None:
             raise NativePackageMissing(package_refusal)
@@ -1621,6 +1625,15 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     if native_eligible:
         # Only when eligible: on an idle poll this would import torch for every open chat page.
         out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
+        if (
+            runs_native
+            and out["gguf_diffusers_allowed"]
+            and out["engine_forced"] != ENGINE_SD_CPP
+            and not torch_absent()
+        ):
+            from .diffusion import _family_workflows
+            have = status.get("workflows") or ()
+            out["workflows_on_other_engine"] = [w for w in _family_workflows(fam) if w not in have]
     if status.get("loaded") and status.get("engine"):
         resolved = dict(status.get("resolved") or {})
         resolved["engine"] = _engine_resolved(status.get("engine"))

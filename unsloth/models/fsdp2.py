@@ -670,6 +670,11 @@ def after_fsdp2_wrap(accelerator, model):
         return
     model._unsloth_fsdp2_prepared = True
     _FSDP2_ROOTS.add(model)
+    from .fsdp2_native import _share_kv_between_layers
+
+    for module in model.modules():
+        if isinstance(module, FSDPModule):
+            _share_kv_between_layers(module)
     parents = _parents(model)
     blocks = _block_units(model, parents, FSDPModule)
     plugin = getattr(getattr(accelerator, "state", None), "fsdp_plugin", None)

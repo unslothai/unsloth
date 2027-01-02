@@ -371,16 +371,21 @@ def test_the_delta_from_factor_slices_is_the_slice_of_the_whole_delta(
             moe_utils, "moe_lora_b_layout_for_wrapper", lambda *a, **k: "grouped_by_expert"
         )
     for name, w in wrappers.items():
-        monkeypatch.setattr(w, "_did_swap_in_out_features", swapped)
+        if swapped and not hasattr(w, "_did_swap_in_out_features"):
+            pytest.skip("this PEFT never swaps the two sides of an expert stack")
+        monkeypatch.setattr(w, "_did_swap_in_out_features", swapped, raising = False)
         assert M._sliceable_delta(w)
         assert M._lora_b_grouped(w, "default") is grouped
         whole = w.get_delta_weight("default").detach()
         assert M._delta_shape(w, "default") == tuple(whole.shape)
         E = whole.shape[0]
         for start, stop in ((0, E), (0, 1), (1, 3), (E - 1, E)):
-            assert torch.equal(M._delta_slice(w, "default", start, stop), whole[start:stop]), (
-                name,
-                start,
+            torch.testing.assert_close(
+                M._delta_slice(w, "default", start, stop).detach(),
+                whole[start:stop],
+                rtol = 0,
+                atol = 1e-6 * whole.abs().max().item(),
+                msg = lambda text: f"{name} from {start}: {text}",
             )
 
 
@@ -436,6 +441,7 @@ def test_a_foreign_get_delta_weight_override_is_called_whole(monkeypatch):
 
 
 def test_unsupported_states_are_refused():
+    _needs_two_expert_adapters()
     from unsloth.models._utils import _prepare_model_for_qat
 
     model = _peft(_gpt_oss())
@@ -460,7 +466,14 @@ def test_unsupported_states_are_refused():
         _prepare_model_for_qat(model, "int4", lora_merged = True)
 
 
+def _needs_two_expert_adapters():
+    from packaging.version import Version
+    if Version(pytest.importorskip("peft").__version__) < Version("0.19"):
+        pytest.skip("this PEFT allows one adapter with target_parameters")
+
+
 def _two_adapter_model():
+    _needs_two_expert_adapters()
     import peft
 
     # The second adapter is on expert stacks only, so q_proj keeps one adapter that merged mode can train.

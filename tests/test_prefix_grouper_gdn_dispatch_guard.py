@@ -141,6 +141,9 @@ def test_trl_tree_ops_only_with_the_stock_op_first_api(monkeypatch, new_api):
         mod.tree_chunk_gated_delta_rule = (
             lambda q, k, v, g, beta, tree, use_qk_l2norm_in_kernel: None
         )
+    package = types.ModuleType("trl.kernels")
+    package.tree_gated_delta_rule = mod
+    monkeypatch.setitem(__import__("sys").modules, "trl.kernels", package)
     monkeypatch.setitem(__import__("sys").modules, "trl.kernels.tree_gated_delta_rule", mod)
     pghf._trl_tree_ops.cache_clear()
     try:

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import re
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -502,16 +504,56 @@ def test_a_model_on_two_cards_does_not_decode_in_the_pass(install, monkeypatch):
 
 
 def test_the_decode_has_the_size_the_page_starts_with(install):
-    import core.inference.diffusion as d
-
     state = install.state
-    state.family = types.SimpleNamespace(name = "qwen-image-2.1")
-    state.transformer_quant = "int8"
+    state.base_repo, state.transformer_quant = "Qwen/Qwen-Image-2.1", "int8"
     install.b.after_load_pass(state)
     asked = next(e for e in install.b.log if isinstance(e, dict))
     assert (asked["width"], asked["height"], asked["steps"]) == (512, 512, 2)
-    state.family = types.SimpleNamespace(name = "flux.3-klein")
-    assert d._first_picture_size(state) == 1024
+
+
+QWEN_21 = "Qwen/Qwen-Image-2.1"
+
+
+@pytest.mark.parametrize(
+    "side, repo, scheme, kind, picked, source",
+    [
+        (512, QWEN_21, "int8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "FP8-dynamic", "single_file", None, None),
+        (512, "/home/u/models/Qwen-Image-2.1/transformer", "fp8", "pipeline", None, "explicit"),
+        (512, QWEN_21, "int8", "gguf", "single_file", "explicit"),
+        (1024, QWEN_21, "int8", "pipeline", None, "auto"),
+        (1024, QWEN_21, "int8", "gguf", None, "explicit"),
+        (1024, QWEN_21, "mxfp8", "pipeline", None, "explicit"),
+        (1024, QWEN_21, None, "pipeline", None, "explicit"),
+        (1024, "/models/my-own-copy", "int8", "pipeline", None, "explicit"),
+        (1024, "black-forest-labs/flux-3-image-klein", "int8", "pipeline", None, "explicit"),
+    ],
+)
+def test_the_first_size_follows_the_page(side, repo, scheme, kind, picked, source):
+    import core.inference.diffusion as d
+    state = types.SimpleNamespace(
+        base_repo = None if kind == "single_file" else repo,
+        repo_id = repo,
+        transformer_quant = scheme,
+        kind = kind,
+        picked_kind = picked,
+        resolved = {"transformer_quant": {"source": source}},
+    )
+    assert d._first_picture_size(state) == side
+
+
+def test_the_page_has_no_other_small_model():
+    """A new row in the page's table needs one in _first_picture_size."""
+    page = Path(__file__).parents[2] / "frontend/src/features/images/image-generation-defaults.ts"
+    table = page.read_text(encoding = "utf-8").split("QUANTISED_CANVAS: Array")[1].split("\n];")[0]
+    assert re.findall(r'match: "(.+?)"', table) == ["qwen-image-2.1"]
+    assert re.findall(r'"(\w+)"', table.split("schemes: [")[1].split("]")[0]) == [
+        "fp8",
+        "fp8_dynamic",
+        "int8",
+        "nvfp4",
+    ]
+    assert re.findall(r"(?:width|height): (\d+)", table) == ["512", "512"]
 
 
 def test_a_request_stops_the_decode_between_two_blocks():
@@ -940,6 +982,16 @@ def test_the_pass_and_the_kernel_timing_never_run_together(engine, monkeypatch):
         defer._reset_for_tests()
 
 
+def test_a_full_card_leaves_the_work_to_the_first_picture(engine, monkeypatch):
+    import core.inference.diffusion as d
+
+    monkeypatch.setattr(d.rocm_card_room, "kernels_fit", lambda state: False)
+    assert engine.b.after_load_pass(engine.state) is False
+    assert engine.b.log == [] and not idle.running()
+    monkeypatch.undo()
+    assert engine.b.after_load_ready(engine.state) is True
+
+
 def test_a_users_image_makes_the_pass_needless(engine):
     engine.state.generation_count = 1
     assert engine.b.after_load_ready(engine.state) is None
@@ -949,6 +1001,7 @@ def test_a_users_image_makes_the_pass_needless(engine):
     "arch, engaged, facts, mode",
     [
         ("gfx1151", "int8", {}, "compile"),
+        ("gfx1100", "int8", {}, None),
         ("gfx1201", "int8", {}, None),
         ("gfx1151", None, {}, None),  # bf16 compiles from its third image
         ("gfx1151", "int8", {"compiled": False}, None),
@@ -974,6 +1027,36 @@ def test_strix_halo_int8_compiles_after_the_load(monkeypatch, arch, engaged, fac
     monkeypatch.delenv("UNSLOTH_DIFFUSION_BG_COMPILE")
     monkeypatch.setattr(tq, "_rocm_cuda", lambda target: False)
     assert tq.rdna_compiles_after_load(target, engaged) is False
+
+
+@pytest.mark.parametrize("arch", ["gfx1200"])
+@pytest.mark.parametrize(
+    "engaged, facts, mode",
+    [
+        ("int8", {}, "compile"),
+        ("int8", {"resident": False, "denoiser_resident": True}, "compile"),
+        ("int8", {"resident": False}, None),
+        ("fp8", {}, None),
+        (None, {}, None),
+        ("int8", {"compiled": False}, None),
+        ("int8", {"background": True}, None),
+    ],
+)
+def test_rx_9060_int8_traces_after_the_load(monkeypatch, arch, engaged, facts, mode):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_transformer_quant as tq
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(tq, "_rocm_cuda", lambda target: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None: arch)
+    facts = {"compiled": True, "resident": True, "background": False, **facts}
+    assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) == mode
+    if facts.get("denoiser_resident"):
+        for other in ("gfx1151", "gfx1201"):
+            monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda t, i = None, a = other: a)
+            assert d._after_load_mode(SimpleNamespace(device = "cuda"), engaged, **facts) is None
 
 
 @pytest.mark.parametrize(

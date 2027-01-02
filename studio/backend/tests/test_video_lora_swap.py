@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import types
@@ -99,6 +100,26 @@ def _same(net, files):
             assert (a.in_features, a.out_features) == (b.in_features, b.out_features)
         assert got.scaling == new.scaling and got.r == new.r
     return all(torch.equal(a, b) for a, b in zip(_out(net), _out(want)))
+
+
+def test_a_model_on_the_second_card_is_changed_there(lora, loaded, monkeypatch):
+    """The load thread starts on the first card, and its free memory decided whether a larger LoRA fits."""
+    from core.inference import video as v
+
+    backend, _pipe, ask = loaded([(lora("one", 4), 1.0)])
+    backend._state.gpu_ordinal = backend._state.placed_ordinal = 1
+    on, used = [0], []
+
+    @contextlib.contextmanager
+    def card(ordinal):
+        before, on[0] = on[0], on[0] if ordinal is None else ordinal
+        yield
+        on[0] = before
+
+    monkeypatch.setattr(v, "diffusion_device_scope", card)
+    monkeypatch.setattr(v, "_h3_lora_fits", lambda *a: used.append(on[0]) or True)
+    assert ask([(lora("two", 9), 1.0)])
+    assert used and set(used) == {1} and on == [0]
 
 
 @pytest.mark.parametrize("rank", [2, 4, 9])

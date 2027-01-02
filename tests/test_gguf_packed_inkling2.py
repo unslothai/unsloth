@@ -228,10 +228,11 @@ def _write_gguf(
     tensors,
     shard = None,
 ):
-    """tensors: {name: (ggml type, torch-order shape, raw bytes)}; shard = (index, count)."""
+    """tensors: {name: (ggml type, torch-order shape, raw bytes)}; shard = (index, count, tensors in all)."""
     kv = dict(kv)
     if shard is not None:
         kv |= {"split.no": np.uint16(shard[0]), "split.count": np.uint16(shard[1])}
+        kv["split.tensors.count"] = shard[2]
     blob = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kv))
     for key, value in kv.items():
         if isinstance(value, np.uint16):
@@ -319,7 +320,7 @@ def _quantized_file(
         stem = str(path)[: -len(".gguf")]
         paths = [f"{stem}-{i:05d}-of-00002.gguf" for i in (1, 2)]
         for i, (shard_path, shard) in enumerate(zip(paths, ({}, tensors))):
-            _write_gguf(shard_path, kv, shard, shard = (i, 2))
+            _write_gguf(shard_path, kv, shard, shard = (i, 2, len(tensors)))
         return paths, scales, expected
     # As in the Small repos, shard 1 is metadata only; each `.scale` is split from its expert stack.
     second = {
@@ -331,7 +332,7 @@ def _quantized_file(
     stem = str(path)[: -len(".gguf")]
     paths = [f"{stem}-{i:05d}-of-00003.gguf" for i in (1, 2, 3)]
     for i, (shard_path, shard) in enumerate(zip(paths, ({}, second, third))):
-        _write_gguf(shard_path, kv, shard, shard = (i, 3))
+        _write_gguf(shard_path, kv, shard, shard = (i, 3, len(tensors)))
     return paths, scales, expected
 
 

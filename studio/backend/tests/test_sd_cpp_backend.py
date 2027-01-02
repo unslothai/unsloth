@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -646,6 +647,9 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
 
 def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
     monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
+    monkeypatch.setattr(
+        "core.inference.diffusion_small_host.host_ram_mib", lambda *_a, **_k: (64 * 1024, None)
+    )
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -2057,12 +2061,14 @@ def test_server_generate_masks_large_seed(monkeypatch):
     assert all(s <= (1 << 63) - 1 for s in out["seeds"])
 
 
-def test_status_clears_when_server_died(monkeypatch):
+def test_status_clears_when_the_server_died_a_second_time(monkeypatch):
     b = SdCppDiffusionBackend()
     servers: list = []
     _run_server_load(monkeypatch, b, servers)
     assert b.status()["loaded"] is True
     servers[0].alive = False
+    assert b.status()["loaded"] is True
+    b._state = dataclasses.replace(b._state, crash_restarted = True)
     st = b.status()
     assert st["loaded"] is False
     assert b._state is None
@@ -2762,6 +2768,164 @@ def test_native_extend_fades_into_the_kept_picture():
     assert "mask_blur" not in out
     hard = b.generate(**job)["images"][0]
     assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
+
+
+@contextlib.contextmanager
+def _http_redraw_backend(family):
+    import http.server
+
+    from core.inference.sd_cpp_server import SdCppServer
+
+    bodies = []
+
+    class _Engine(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _answer(self, code, **reply):
+            body = json.dumps(reply).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self._answer(202, id = "job", status = "queued")
+
+        def do_GET(self):
+            if not self.path.endswith("/job"):
+                features = {"init_image": True, "mask_image": True}
+                return self._answer(200, features_by_mode = {"img_gen": features})
+            blue = Image.new("RGB", (bodies[-1]["width"], bodies[-1]["height"]), (0, 0, 255))
+            image = {"index": 0, "b64_json": _data_url(blue).split(",")[1]}
+            self._answer(200, id = "job", status = "completed", result = {"images": [image]})
+
+    engine = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Engine)
+    threading.Thread(target = engine.serve_forever, daemon = True).start()
+    server = SdCppServer("/x/sd-server")
+    server.port = engine.server_address[1]
+    server._process = types.SimpleNamespace(pid = None, poll = lambda: None)
+    b = _loaded_backend(family)
+    b._state = bk.replace(b._state, mode = "server", server = server)
+    try:
+        yield b, bodies
+    finally:
+        server._process = None
+        engine.shutdown()
+        engine.server_close()
+
+
+def _extend_job(
+    left = 0,
+    right = 0,
+    top = 0,
+    bottom = 0,
+):
+    picture = Image.linear_gradient("L").resize((512, 512)).convert("RGB")
+    size = (512 + left + right, 512 + top + bottom)
+    canvas = picture.resize(size)
+    canvas.paste(picture, (left, top))
+    mask = Image.new("L", size, 255)
+    strip = [10 * bool(side) for side in (left, top, right, bottom)]
+    kept = (left + strip[0], top + strip[1], left + 512 - strip[2], top + 512 - strip[3])
+    mask.paste(0, kept)
+    job = dict(prompt = "a beach", steps = 4, seed = 1, extending = True)
+    return canvas, mask, dict(job, init_image = _data_url(canvas), mask_image = _data_url(mask))
+
+
+@pytest.mark.parametrize(
+    "sides",
+    [
+        dict(left = 128, right = 128),
+        dict(left = 128),
+        dict(right = 128),
+    ],
+)
+def test_flux3_klein_extends_to_the_sides_with_the_canvas_at_half_size_as_reference(sides):
+    import base64
+    import io
+
+    from core.inference.diffusion_mask import keep_outside_mask
+
+    canvas, mask, job = _extend_job(**sides)
+    with _http_redraw_backend("flux.3-klein") as (b, bodies):
+        out = b.generate(**job)
+    (sent,) = bodies
+    assert sent["init_image"] and sent["mask_image"]
+    (reference,) = sent["ref_images"]
+    small = Image.open(io.BytesIO(base64.b64decode(reference.split(",")[-1])))
+    assert small.size == (canvas.width // 2, canvas.height // 2)
+    assert sent["ref_image_args"] == f"vae_input_max_pixels={small.width * small.height}"
+    assert sent["prompt"] == (
+        "Replace the streaks at the edges with a natural continuation of the scene, as if the camera "
+        "had seen more of it, and show there: a beach."
+    )
+    drawn = Image.new("RGB", canvas.size, (0, 0, 255))
+    assert out["workflow"] == "inpaint" and "mask_blur" not in out
+    joined = keep_outside_mask(drawn, canvas, mask, True)
+    assert out["images"][0].tobytes() == joined.tobytes()
+
+
+@pytest.mark.parametrize(
+    "family, sides, more",
+    [
+        ("flux.3-klein", dict(top = 128), {}),
+        ("flux.3-klein", dict(left = 128, right = 128, top = 128, bottom = 128), {}),
+        ("flux.3-klein", dict(left = 128, right = 128), dict(extending = False)),
+        ("z-image", dict(left = 128, right = 128), {}),
+    ],
+)
+def test_every_other_native_redraw_goes_out_without_a_reference(family, sides, more):
+    _canvas, _mask, job = _extend_job(**sides)
+    with _http_redraw_backend(family) as (b, bodies):
+        b.generate(**{**job, **more})
+    (sent,) = bodies
+    assert sent["init_image"] and sent["mask_image"] and sent["prompt"] == "a beach"
+    assert "ref_images" not in sent and "ref_image_args" not in sent
+
+
+def test_the_extend_sentence_takes_any_prompt():
+    from core.inference.diffusion_flux3_redraw import EXTEND_TASK, extend_prompt_around
+    assert extend_prompt_around("A curtain. ").endswith("more of it, and show there: A curtain.")
+    assert extend_prompt_around(" ") == EXTEND_TASK
+
+
+def test_flux3_klein_extend_keeps_the_mask_blur_the_user_set():
+    from core.inference.diffusion_mask import blur_mask, overlay_with_mask
+
+    canvas, mask, job = _extend_job(left = 128, right = 128)
+    with _http_redraw_backend("flux.3-klein") as (b, bodies):
+        out = b.generate(**job, mask_blur = 12)
+    assert bodies[0]["ref_images"] and out["mask_blur"] == 12
+    drawn = Image.new("RGB", canvas.size, (0, 0, 255))
+    joined = overlay_with_mask(drawn, canvas, blur_mask(mask, 12), mask)
+    assert out["images"][0].tobytes() == joined.tobytes()
+
+
+def test_flux3_klein_extend_decodes_with_the_tile_of_an_inpaint(monkeypatch):
+    monkeypatch.setattr("sys.platform", "linux")
+    for name in ("sd_cpp_vae_tile_size_in_pixels", "sd_cpp_vae_tiles_share_norm"):
+        monkeypatch.setattr(bk.sd_cpp_args_mod, name, lambda binary: True)
+    _canvas, _mask, job = _extend_job(left = 512, right = 512)
+    with _http_redraw_backend("flux.3-klein") as (b, bodies):
+        flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
+        b._state = bk.replace(b._state, device = "cuda", offload_flags = flags)
+        b.generate(**job)
+        b.generate(**{**job, "extending": False})
+    extend, inpaint = bodies
+    assert "ref_images" in extend and "ref_images" not in inpaint
+    assert extend["vae_tiling_params"] == inpaint["vae_tiling_params"]
+
+
+def test_a_small_flux3_reference_picture_keeps_its_engine_settings():
+    b, server = _redraw_backend("flux.3-klein")
+    small = _data_url(Image.new("RGB", (256, 256), (255, 0, 0)))
+    size = dict(width = 512, height = 512)
+    b.generate(prompt = "a beach", steps = 4, workflow = "reference", init_image = small, **size)
+    sent = server.payloads[-1]
+    assert sent["ref_images"] and sent["prompt"] == "a beach"
+    assert "max_pixels" not in (sent.get("ref_image_args") or "")
 
 
 def test_native_inpaint_keeps_the_size_and_the_pixels_of_the_picture():
@@ -4159,6 +4323,8 @@ def test_a_status_poll_during_the_respawn_keeps_the_replacement(monkeypatch, tmp
     assert b._state is not None and b._state.server is servers[1]
     assert not servers[1].stopped and b._replacing_server is None
     servers[1].stopped = True
+    assert b.status()["loaded"] is True
+    b._state = dataclasses.replace(b._state, crash_restarted = True)
     assert b.status()["loaded"] is False
 
 

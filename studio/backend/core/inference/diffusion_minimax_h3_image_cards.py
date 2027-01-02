@@ -267,7 +267,9 @@ class EncoderFill:
                 self.wait()  # Stop ends this wait; the copies then go on
             finally:
                 self._finish_early.clear()
-        if thread is None or thread.is_alive() or self.error is not None or not self._file_slots:
+        if thread is None:  # every layer still comes from the file: nothing to give up
+            return self.error is None and bool(self._mapped_slots())
+        if thread.is_alive() or self.error is not None or not self._file_slots:
             return False
         streamers = self.pipe._unsloth_h3_streamers
         encoders = [s for s in streamers if getattr(s, "_unsloth_role", None) == "text_encoder"]

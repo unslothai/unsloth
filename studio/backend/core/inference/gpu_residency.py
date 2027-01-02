@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import copy
+import functools
 import os
 import sys
 import threading
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from core.inference import gpu_arbiter as arb
 from loggers import get_logger
@@ -497,14 +499,80 @@ def _cached_pick(repo: str, filename: Optional[str]) -> Optional[str]:
         return None
     if local.is_dir():
         return str(local / filename) if (local / filename).is_file() else None
-    from huggingface_hub import try_to_load_from_cache
     from core.inference.diffusion import hub_cache_dir
+    from core.inference.diffusion_prequant_cache import _local_file, _unreferenced_revisions
 
     for root in (hub_cache_dir(), None):
-        hit = try_to_load_from_cache(repo, filename, cache_dir = root)
-        if isinstance(hit, str) and Path(hit).is_file():
-            return hit
+        # A load that fetches for itself pins the commit and writes no refs/main.
+        for revision in (None, *_unreferenced_revisions(repo, root)):
+            hit = _local_file(repo, filename, root, revision)
+            if hit is not None:
+                return hit
     return None
+
+
+def _may_ask_hub(request: Any, repo: str) -> bool:
+    from pathlib import Path
+    from core.inference.diffusion_component_sizes import hub_disabled
+
+    if getattr(request, "local_files_only", False) or hub_disabled():
+        return False
+    return not Path(repo).expanduser().exists()
+
+
+def _pick_mib(request: Any, repo: str, filename: Optional[str]) -> Optional[int]:
+    """Size on disk, else the size the load is about to download."""
+    from core.inference.diffusion_memory import file_size_mib
+    from utils.paths.path_utils import names_own_place
+
+    path = _cached_pick(repo, filename)
+    if path is not None:
+        return file_size_mib(path)
+    if not filename or names_own_place(filename) or not _may_ask_hub(request, repo):
+        return None
+    from core.inference.diffusion import _hub_file_size
+
+    size = _hub_file_size(repo, filename, getattr(request, "hf_token", None))
+    return max(1, size // (1024 * 1024)) if size else None
+
+
+def _listed_weights(request: Any, fam: Any, kind: str, repo: str, base: str) -> dict[str, int]:
+    """Weight files of ``base`` a load would download, dense ones included; {} when unknown."""
+    from core.inference.diffusion import (
+        DiffusionBackend as DB,
+        _base_manifest_name,
+        _explicit_pipeline_components,
+        _modular_companions,
+    )
+    from core.inference.diffusion_families import MINIMAX_H3_IMAGE_FAMILY_NAME
+
+    # Its text encoder comes from another repo, so this listing would be too small.
+    if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+        return {}
+    if not _may_ask_hub(request, base):
+        return {}
+    sizes: dict[str, dict[str, int]] = {}
+    failures: list = []
+    DB._estimate_download_bytes(
+        base if kind == "pipeline" else repo,
+        None,
+        base,
+        getattr(request, "hf_token", None),
+        kind = kind,
+        pipeline_components = _explicit_pipeline_components(fam),
+        companion_components = _modular_companions(fam),
+        base_manifest = _base_manifest_name(fam),
+        file_sizes_out = sizes,
+        failures_out = failures,
+    )
+    if failures:
+        return {}
+    suffixes = (".safetensors", ".bin", ".pt", ".ckpt")
+    return {
+        name: size
+        for name, size in sizes.get(base, {}).items()
+        if "/" in name and name.lower().endswith(suffixes)
+    }
 
 
 def _pipeline_complete(
@@ -850,14 +918,14 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         resolve_base_repo,
     )
     from core.inference.diffusion_gguf_pipeline import whole_pipeline_gguf_resident_mib
+    from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME, HIDREAM_LLAMA_BF16_BYTES
     from core.inference.diffusion_memory import (
         estimate_gguf_resident_mib,
         estimate_image_runtime_mib,
         estimate_safetensors_dense_mib,
-        file_size_mib,
     )
     from core.inference.diffusion_own_files import own_file_for, own_file_load
-    from core.inference.mac_native_route import gguf_outgrows_torch
+    from core.inference.mac_native_route import gguf_outgrows_torch, memory_is_picked
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_MLX, ENGINE_SD_CPP
     from core.inference.torch_free import torch_absent
 
@@ -892,6 +960,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         allow_oversized = bool(getattr(request, "allow_oversized_load", False)),
         allow_network = False,
         gpu_ordinal = gpu_ordinal,
+        memory_picked = memory_is_picked(request),
     )
     engine = predict_engine(
         fam,
@@ -930,10 +999,19 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal)
             if prequant is None:
-                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
-                return None
-            # Already at load width: never widened by the base's float32 factor.
-            files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+                # Every dense file it may fetch: never less than the quantized ones a load picks.
+                files = _listed_weights(request, fam, kind, repo, repo)
+                if not files:
+                    logger.info(
+                        "gpu_residency: %s is not a complete cached pipeline; unpriced", repo
+                    )
+                    return None
+                prequant, root_te_files, dirs = 0, {}, []
+            else:
+                # Already at load width: never widened by the base's float32 factor.
+                files = {
+                    rel: size for rel, size in files.items() if not rel.startswith("transformer/")
+                }
         te_root = max(
             (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
             default = 0,
@@ -1006,19 +1084,22 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         ) // mib
     else:
         path = _cached_pick(repo, name)
-        if path is None:
+        size = _pick_mib(request, repo, name)
+        if size is None:
             return None
         whole = getattr(fam, "single_file_is_pipeline", False)
         if kind == "single_file":
+            if path is None:
+                return None  # only its header tells how wide it loads
             weights = estimate_safetensors_dense_mib(
-                file_size_mib(path), fp8_upcast = _single_file_fp8_upcast(path, fam)
+                size, fp8_upcast = _single_file_fp8_upcast(path, fam)
             )
         elif whole:
-            weights = whole_pipeline_gguf_resident_mib(path) or estimate_gguf_resident_mib(
-                file_size_mib(path)
-            )
+            weights = (
+                whole_pipeline_gguf_resident_mib(path) if path else None
+            ) or estimate_gguf_resident_mib(size)
         else:
-            weights = estimate_gguf_resident_mib(file_size_mib(path))
+            weights = estimate_gguf_resident_mib(size)
         base = (request.base_repo or "").strip()
         if not base:
             from core.inference.diffusion_compat import klein_base_for_pick
@@ -1031,15 +1112,26 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
         if not whole:
             sources = dict.fromkeys((prefer_ungated_mirror(base), base))
             companions = max(DB._companion_cache_bytes(source) for source in sources)
+            encoders = max(DB._text_encoder_cache_bytes(source) for source in sources)
+            if not companions:
+                listed = _listed_weights(request, fam, kind, repo, base)
+                companions = sum(listed.values())
+                encoders = sum(n for f, n in listed.items() if f.startswith("text_encoder"))
             if not companions:
                 return None
             weights = (weights or 0) + companions // mib
-            encoders = max(DB._text_encoder_cache_bytes(source) for source in sources)
             if encoders:
                 extra = {
                     "companion_mib": companions // mib,
                     "text_encoder_mib": min(encoders, companions) // mib,
                 }
+    if fam.name == HIDREAM_FAMILY_NAME:
+        # Its Llama encoder lies in a repo of its own. Full size: a quantized one is smaller.
+        llama = HIDREAM_LLAMA_BF16_BYTES // mib
+        weights = (weights or 0) + llama
+        if extra:
+            extra["companion_mib"] += llama
+            extra["text_encoder_mib"] += llama
     hint = _image_variant_hint(fam.name, name, repo, base)
     flat = estimate_image_runtime_mib(width = None, height = None, family = hint)
     activation = _measured_image_activation(fam, gpu_ordinal)
@@ -1083,11 +1175,12 @@ def _cached_native_file(repo: str, filename: str) -> Optional[str]:
     return _cached_pick(repo, filename) or _cached_pick(prefer_ungated_mirror(repo), filename)
 
 
-def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
-    from core.inference.diffusion_memory import file_size_mib
-
-    paths = [_cached_native_file(r, f) for r, f in files]
-    sizes = [file_size_mib(p) if p else None for p in paths]
+def _native_files_mib(request: Any, files: Iterable[tuple[str, str]]) -> Optional[int]:
+    from core.inference.diffusion_families import prefer_ungated_mirror
+    sizes = [
+        _pick_mib(request, r if _cached_pick(r, f) else prefer_ungated_mirror(r), f)
+        for r, f in files
+    ]
     return None if not sizes or None in sizes else sum(sizes)
 
 
@@ -1103,11 +1196,13 @@ def _native_image_need(request: Any, fam: Any, gpu_ordinal: Optional[int]) -> Op
     inner_dim = SdCppDiffusionBackend._flux2_inner_dim(repo, name, fam, None, allow_network = False)
     offline = bool(getattr(request, "local_files_only", False))
     specs = get_sd_cpp_backend()._asset_specs(repo, name, fam, inner_dim, local_only = offline)
-    weights = _native_files_mib((r, f) for r, f, _kind in specs)
+    weights = _native_files_mib(request, ((r, f) for r, f, _kind in specs))
     headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
     if weights is None:
         return None
     files = SimpleNamespace(**{kind: _cached_native_file(r, f) for r, f, kind in specs})
+    if None in vars(files).values():
+        return weights, headroom
     peak = streamed_card_peak_mib(
         files, getattr(request, "memory_mode", None), gpu_ordinal, fam.name
     )
@@ -1159,7 +1254,6 @@ def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
 
 
 def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
-    from core.inference.diffusion import DiffusionBackend as DB
     from core.inference.diffusion_component_sizes import video_components_gb
     from core.inference.diffusion_memory import (
         estimate_gguf_resident_mib,
@@ -1186,35 +1280,47 @@ def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     if native:
         fam = video_sd_cpp.native_family(fam, kind)
         weights = _native_files_mib(
-            (item.repo, item.filename) for item in video_sd_cpp.native_files(fam, repo, name)
+            request,
+            ((item.repo, item.filename) for item in video_sd_cpp.native_files(fam, repo, name)),
         )
         if weights is None:
             return None
     elif kind == "pipeline":
         components = video_components_gb(fam, repo, allow_hub = False)
-        if components is None or not DB._cache_bytes(repo):
+        if components is None:
             return None
         weights = int(sum(components) * gb)
     else:
-        paths = [_cached_pick(repo, name) if name else None]
+        sizes = [_pick_mib(request, repo, name)]
         if getattr(fam, "is_moe", False):
-            other = moe_partner_filename(name)
             beside = local_partner(repo, name)
-            paths.append(str(beside) if beside else _cached_pick(repo, other) if other else None)
+            sizes.append(
+                file_size_mib(beside)
+                if beside
+                else _pick_mib(request, repo, moe_partner_filename(name))
+            )
         components = video_components_gb(
             fam, resolve_video_base_repo(fam, request.base_repo, repo), allow_hub = False
         )
-        if None in paths or components is None:
+        if None in sizes or components is None:
             return None
-        sizes = [file_size_mib(p) for p in paths]
         price = estimate_gguf_resident_mib if kind == "gguf" else estimate_safetensors_dense_mib
-        if None in sizes:
-            return None
         weights = sum(price(s) for s in sizes) + int((components[1] + components[2]) * gb)
-    preset = fam.resolution_presets[0]
-    return weights, estimate_video_runtime_mib(
-        width = preset[0], height = preset[1], num_frames = fam.default_num_frames
-    )
+    width, height, frames = _largest_offered_clip(fam)
+    return weights, estimate_video_runtime_mib(width = width, height = height, num_frames = frames)
+
+
+def _largest_offered_clip(fam: Any) -> tuple[int, int, int]:
+    """The largest size and longest duration the Video page lists, at the family's own frame rate."""
+    width, height = max(fam.resolution_presets, key = lambda size: size[0] * size[1])
+    frames = int(fam.default_num_frames)
+    seconds = max(getattr(fam, "duration_presets", None) or (0,))
+    if seconds:
+        # As the page rounds it (videoDurationOptions).
+        step, offset = max(1, fam.frame_step), max(1, fam.frame_offset)
+        listed = max(1, int((seconds * fam.default_fps - offset) / step + 0.5)) * step + offset
+        frames = max(frames, min(listed, fam.max_num_frames or listed))
+    return width, height, frames
 
 
 def _on_metal() -> bool:
@@ -1477,6 +1583,20 @@ def _ordinal_for_physical(gpu: int) -> int:
         return gpu
 
 
+def _fit_margin_mib(need_mib: dict, row: dict) -> int:
+    """For a picture or video model on a card of its own: what its loader keeps free when it is alone there."""
+    total, kind = row.get("total_mib"), getattr(need_mib, "kind", None)
+    if not total or row.get("metal") or row.get("apu_pool"):
+        return FIT_MARGIN_MIB
+    # A full card on Windows spills into shared memory without an error.
+    if kind == "video" or (
+        kind == "image" and sys.platform == "win32" and not getattr(need_mib, "streams", False)
+    ):
+        from core.inference.diffusion_memory import discrete_reserve_mib
+        return max(FIT_MARGIN_MIB, discrete_reserve_mib(total))
+    return FIT_MARGIN_MIB
+
+
 def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict]:
     if not need_mib:
         return False, {"reason": "estimate_unavailable"}
@@ -1511,7 +1631,7 @@ def can_load_alongside(owner: str, need_mib: Optional[dict]) -> tuple[bool, dict
         if own is not None and gpu in own:
             free += _weights_on_card_mib(owner, own, gpu)
         info["need_mib"][gpu], info["free_mib"][gpu] = int(mib), max(free, 0)
-        short = mib + FIT_MARGIN_MIB - free
+        short = mib + _fit_margin_mib(need_mib, row) - free
         if kind in ("image", "video") and row.get("apu_pool"):
             from core.inference.diffusion_memory import (
                 DEFAULT_BASE_OVERHEAD_MIB,
@@ -1965,33 +2085,160 @@ def note_picture_card(ordinal: Optional[int], cancel: Any = None) -> None:
 
 
 def unload_chat_for_picture(cancel: Any = None) -> bool:
-    """When they fit, without PyTorch: a picture ran out of memory beside an idle chat model, which makes room."""
-    from core.inference.load_policy import LoadPolicy, current_load_policy
+    """Without PyTorch; the PyTorch engines go through chat_makes_room."""
     from core.inference.torch_free import torch_absent
+    return torch_absent() and unload_chat_for_media(arb.DIFFUSION, cancel)
+
+
+# A reply that runs beside a clip (the chat may have asked for it) gets this long to end.
+_CHAT_REPLY_WAIT_S = 60.0
+
+
+def _wait_for_chat_reply(cancel: Any) -> None:
+    import time
+    from state import active_generations
+
+    deadline = time.monotonic() + _CHAT_REPLY_WAIT_S
+    while active_generations.count() and time.monotonic() < deadline:
+        if cancel is not None and cancel.is_set():
+            return
+        time.sleep(0.25)
+
+
+def unload_chat_for_media(owner: str, cancel: Any = None) -> bool:
+    """When they fit: a picture or clip ran out of memory beside an idle chat model, which makes room."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
     from state import active_generations
     from utils.account_context import current_account_id
 
-    if (
-        not torch_absent()
-        or current_policy() != "fit"
-        or current_load_policy() is not LoadPolicy.ANY
-    ):
+    if current_policy() != "fit" or current_load_policy() is not LoadPolicy.ANY:
         return False
+    if owner == arb.VIDEO and arb.CHAT in arb._view():
+        # Never for a picture: the reply may be waiting for it.
+        _wait_for_chat_reply(cancel)
     _lock_unless_cancelled(cancel)
     try:
         arb._sync_from_view()
         view = arb._view()
-        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(arb.DIFFUSION)):
+        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(owner)):
             return False
         if active_generations.count() or chat_load_in_flight():
             return False
         _evict_resident(arb.CHAT, current_account_id(), None, [])
         return True
     except Exception as exc:  # noqa: BLE001 - the picture's own error is the one to show
-        logger.warning("gpu_residency: could not unload the chat model for a picture: %s", exc)
+        logger.warning("gpu_residency: could not unload the chat model for %s: %s", owner, exc)
         return False
     finally:
         arb._lock.release()
+
+
+def _short_of_card_memory(exc: BaseException) -> bool:
+    from core.inference.diffusion_batched import is_host_memory_error, is_oom_error
+    from core.inference.diffusion_memory import ImageActivationShortfallError
+    from core.inference.video_batch import ClipDoesNotFit
+
+    if isinstance(exc, (ImageActivationShortfallError, ClipDoesNotFit)):
+        return True
+    return is_oom_error(exc) and not is_host_memory_error(exc)
+
+
+def _retried_smaller_elsewhere(kwargs: dict) -> bool:
+    """A batch its caller splits, a speed comparison, or one pass inside a larger render."""
+    from core.inference.diffusion_batch_idle_race import racing
+    from core.inference.diffusion_batched import oom_split_blocked
+    from core.inference.diffusion_bg_compile import auxiliary
+
+    # A clip open to others but joined by none has no caller that splits it.
+    if getattr(kwargs.get("_batch"), "riders", None) or kwargs.get("_hires_pass") is not None:
+        return True
+    return racing() or oom_split_blocked() or auxiliary() or _comparing_speed.get()
+
+
+_comparing_speed: ContextVar[bool] = ContextVar("gpu_residency_comparing_speed", default = False)
+
+
+@contextmanager
+def _stop_still_heard(engine: Any, owner: str, kwargs: dict) -> Iterator[Any]:
+    """Between two tries no render is registered, so a Stop would find nothing to stop."""
+    if owner == arb.VIDEO:
+        if kwargs.get("cancel_event") is None:
+            kwargs["cancel_event"] = threading.Event()
+        stop, ticket = kwargs["cancel_event"], nullcontext()
+    else:
+        from core.inference import generation_ticket as tickets
+
+        running = tickets.current() or tickets.GenerationTicket()
+
+        class Stop(tickets.TicketStopEvent):
+            def is_set(self) -> bool:
+                return super().is_set() or running.cancelled()
+
+        stop, ticket = Stop(running), tickets.generation_ticket(running)
+    release = engine.hear_stop_between_tries(stop)
+    try:
+        with ticket:
+            yield stop
+    finally:
+        release()
+
+
+def _cancelled_message(owner: str) -> str:
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.video_families import VIDEO_CANCELLED_MSG
+    return VIDEO_CANCELLED_MSG if owner == arb.VIDEO else DIFFUSION_CANCELLED_MSG
+
+
+def _same_seed_again(kwargs: dict, exc: BaseException) -> None:
+    """Pictures already saved keep their seeds, so the rest must follow from the same one."""
+    seeds = (getattr(exc, "_unsloth_finished_images", None) or {}).get("seeds")
+    if seeds and kwargs.get("seed") is None and kwargs.get("seeds") is None:
+        kwargs["seed"] = seeds[0]
+
+
+def chat_makes_room(owner: str):
+    """A render too large for the room beside an idle chat model starts once more without that model."""
+
+    def decorate(render):
+        @functools.wraps(render)
+        def wrapper(self, *args, **kwargs):
+            try:
+                return render(self, *args, **kwargs)
+            except Exception as exc:  # noqa: BLE001 - raised again unless the chat model made room
+                if not _short_of_card_memory(exc) or _retried_smaller_elsewhere(kwargs):
+                    raise
+                heard = ExitStack()
+                stop = heard.enter_context(_stop_still_heard(self, owner, kwargs))
+                try:
+                    made_room = False
+                    with suppress(RuntimeError):  # a Stop while it waits for the lock
+                        made_room = not stop.is_set() and unload_chat_for_media(owner, stop)
+                    if stop.is_set():
+                        raise RuntimeError(_cancelled_message(owner)) from None
+                    if not made_room:
+                        raise
+                    _same_seed_again(kwargs, exc)
+                    reason = str(exc)[:300]
+                except BaseException:
+                    heard.close()
+                    raise
+            # Outside the handler, so the first try's tensors are freed.
+            with heard:
+                logger.warning(
+                    "The %s ran out of graphics memory beside a chat model; the chat model was unloaded and "
+                    "the %s starts again. Details: %s",
+                    _MEDIA_KIND[owner],
+                    _MEDIA_KIND[owner],
+                    reason,
+                )
+                from utils.hardware import clear_gpu_cache
+
+                clear_gpu_cache()
+                return render(self, *args, **kwargs)
+
+        return wrapper
+
+    return decorate
 
 
 def refuse_unless_fits(

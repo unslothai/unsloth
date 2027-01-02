@@ -138,3 +138,15 @@ def test_the_hooks_keep_their_own_keys(frames):
     keys = model.layers[0].self_attn._hf_hook.skip_keys
     assert keys == ["past_key_values", "max_length_q", "max_length_k"]
     assert shared == ["past_key_values"]
+
+
+def test_a_compressed_tensors_layer_outside_the_card_runs_plain(monkeypatch):
+    offload = pytest.importorskip("compressed_tensors.offload.module")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(_HookedDecoderLayer, "forward", _HookedDecoderLayer.forward)
+    model = _Model().train()
+    offload.offload_module(model.layers[1].self_attn.proj, torch.device("cuda", 0), "cpu")
+    M.reset_block_compile_stats()
+    assert M.patch_block_compile(model) == ["_HookedDecoderLayer"]
+    assert [x.__dict__.get("_unsloth_block_mode") == M._OFF for x in model.layers] == [False, True]
+    assert M.get_block_compile_stats()["_HookedDecoderLayer"]["skipped"] == 1

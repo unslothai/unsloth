@@ -21,6 +21,8 @@ export interface CreateTool {
   label: string;
   icon: IconSvgElement;
   blocked?: string;
+  /** What helps with this tool's ``blocked``, in place of the list's own ``fix``. */
+  fix?: { label: string; onClick: () => void };
   dataTour?: string;
   hint?: string;
   busy?: boolean;
@@ -171,7 +173,7 @@ function ToolButtons({
     endCheck();
     if (tool.unchecked) startCheck(tool.id);
     else if (asksForPyTorch(tool)) openFullInstall(page, undefined, tool === apart);
-    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: tool === apart ? undefined : fix });
+    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: tool === apart ? undefined : (tool.fix ?? fix) });
     else if (tool === apart) apart.onOpen();
     else onPick(tool.id);
   };

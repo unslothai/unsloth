@@ -223,7 +223,7 @@ _R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTran
             ("gfx1151", "linux", dit == "Krea2Transformer2DModel"),
             ("gfx1151", "win32", False),
             ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),
-            ("gfx1200", "linux", dit == "Flux3Transformer2DModel"),
+            ("gfx1200", "linux", dit != "Krea2Transformer2DModel"),
         )
     ],
 )
