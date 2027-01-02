@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { TitlebarMenus } from "@/components/tauri/titlebar-menus";
 import {
   getViewportBackdropOpen,
   getViewportBackdropTone,
@@ -24,12 +23,19 @@ import {
   type PointerEvent,
   type ReactElement,
   type ReactNode,
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+
+// On demand: only Windows and Linux Desktop draw it, and it would weigh on every start.
+const TitlebarMenus = lazy(() =>
+  import("./titlebar-menus").then((module) => ({ default: module.TitlebarMenus })),
+);
 
 const CUSTOM_TITLEBAR_PLATFORMS = ["win", "linux", "x11"] as const;
 
@@ -603,7 +609,9 @@ export function WindowTitlebar({
         />
         {showSidebarSurface && (
           // A menu closed by key leaves no pointer or blur event to hide the full screen bar.
-          <TitlebarMenus onClosed={fullscreen ? scheduleHide : undefined} />
+          <Suspense fallback={null}>
+            <TitlebarMenus onClosed={fullscreen ? scheduleHide : undefined} />
+          </Suspense>
         )}
         <div
           className={cn(

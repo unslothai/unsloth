@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { CLOSE_CHORD, menuKeyPressed } from "@/components/tauri/titlebar-menus";
+import { CLOSE_CHORD, menuKeyPressed } from "@/components/tauri/menu-keys";
 import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { ATTACHMENT_PAGE_SCALES } from "@/components/assistant-ui/attachment-viewer-meta";
 import { ScaleMenu } from "@/components/media-viewer";

@@ -3,12 +3,7 @@
 
 import type { AppMenuAction } from "@/app/app-menu-chords";
 import { runAppMenuAction, useAppMenuState } from "@/app/app-menu-state";
-import { isImeComposing } from "@/features/settings/hooks/use-shortcut";
-import {
-  formatBindingValueLabel,
-  matchesBinding,
-  parseBinding,
-} from "@/features/settings/lib/keyboard-shortcuts";
+import { formatBindingValueLabel } from "@/features/settings/lib/keyboard-shortcuts";
 import {
   shortcutOwningBinding,
   useKeyboardShortcutsStore,
@@ -24,6 +19,7 @@ import {
 } from "@/lib/desktop-edit-commands";
 import { setDesktopFullscreen } from "@/lib/desktop-fullscreen";
 import { Menubar } from "radix-ui";
+import { CLOSE_CHORD, chordTaken, menuKeyPressed } from "./menu-keys";
 import { type ReactElement, useEffect, useRef, useState } from "react";
 
 type WindowAction = "close-window" | "quit" | "reload" | "full-screen";
@@ -157,17 +153,6 @@ function runWindowAction(action: WindowAction): void {
       setDesktopFullscreen().catch(failed);
   }
 }
-
-const chordTaken = (chord: string) =>
-  shortcutOwningBinding(useKeyboardShortcutsStore.getState().overrides, chord) !== null;
-
-export function menuKeyPressed(event: KeyboardEvent, chord: string): boolean {
-  if (event.defaultPrevented || event.repeat || isImeComposing(event)) return false;
-  const binding = parseBinding(chord);
-  return binding !== null && matchesBinding(binding, event) && !chordTaken(chord);
-}
-
-export const CLOSE_CHORD = "Mod+KeyW";
 
 /** macOS answers these from its native menu; the rest of the chords shown have their own listeners. */
 const MENU_KEYS: [chord: string, run: () => unknown][] = [
