@@ -186,7 +186,6 @@ function images() {
     restore: page.restoreSettings,
     reseed: page.reseed,
     lorasListed: page.lorasListed,
-    /** What a change of the LoRA rows does; an added row also applies its own recipe. */
     rows(next: Scope[], added?: Scope) {
       form.loras = next;
       if (added) page.applyLoraRecipe(added);
@@ -380,7 +379,6 @@ test("Images: the model's steps come back after a pick, a canceled pick and a re
   assert.deepEqual(values(), EIGHT);
   assert.deepEqual(rows([]), { steps: 30, guidance: 4 });
 
-  // The same model comes back on an engine without LoRAs, then on one with them.
   rows([speed], speed);
   await loaded({ ...status, supports_lora: false });
   assert.deepEqual(values(), { steps: 30, guidance: 4 });

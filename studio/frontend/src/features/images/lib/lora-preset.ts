@@ -54,15 +54,12 @@ export function pickRecipe(
   return loraPresetRecipe(selected, catalog) ?? modelDefaults;
 }
 
-/** The steps and guidance put in the form, and the ones it has without a speed LoRA. */
 export interface HeldRecipe {
   shown: StepRecipe;
   model: StepRecipe;
-  /** The loaded model takes no LoRAs, so a selected one waits without its steps. */
   off?: boolean;
 }
 
-/** A speed LoRA that is still selected keeps its recipe; without one the form's own comes back. */
 export function recipeForLoras(
   held: HeldRecipe,
   selected: ReadonlyArray<{ id: string; weight?: number }>,

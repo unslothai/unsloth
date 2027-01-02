@@ -2071,7 +2071,6 @@ export function ImagesPage({
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const lorasRef = useRef(loras);
   const sortedLorasRef = useRef<DiffusionLoraInfo[]>([]);
-  // Null while a restored recipe or a preset owns the fields.
   const heldLoraRecipe = useRef<HeldRecipe | null>(null);
   const followLoras = useCallback(() => {
     const held = heldLoraRecipe.current;
@@ -2812,7 +2811,6 @@ export function ImagesPage({
     () => {
       const kept = { ...imagePresetParams, width: ownSize.width, height: ownSize.height };
       const held = heldLoraRecipe.current;
-      // The LoRAs are not kept, so neither are their steps.
       return held && loras.length > 0 ? withModelDefaults(kept, held.shown, held.model) : kept;
     },
     // A pick changes the held recipe, not always the fields.
