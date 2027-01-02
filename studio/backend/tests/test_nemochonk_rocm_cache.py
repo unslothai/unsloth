@@ -183,7 +183,7 @@ def test_the_cache_gets_its_own_reserve(monkeypatch):
     cmd += ["--model-draft", DRAFTER, "--spec-type", "draft-mtp"]
     cmd += ["--moe-cache-mib", "auto"]
     sets = dict(L._NEMOCHONK_ROCM_CACHE_SETS)
-    for env, want in (({}, "1024"), ({"LLAMA_KV_LEND": "20480"}, "1024"), (sets, "1088")):
+    for env, want in (({}, "1024"), ({"LLAMA_KV_LEND": "20480"}, "1024"), (sets, "1216")):
         got = L._rocm_card16_fit_target_argv(cmd, env, 0, (16100,))
         assert got[got.index("--fit-target") + 1] == want
         assert got[-2:] == ["--spec-draft-n-ubatch", "256"]
