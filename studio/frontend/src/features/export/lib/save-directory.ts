@@ -7,8 +7,8 @@ export type SourceMode = "checkpoint" | "model";
 
 function safePathSegment(
   value: string | null | undefined,
-  fallback = "model",
-  maxLength = 250,
+  fallback: string,
+  maxLength: number,
 ): string {
   const safe = (value ?? "")
     .replace(/[^a-zA-Z0-9._-]/g, "-")
@@ -26,26 +26,33 @@ export function buildRelativeSaveDirectory(
   checkpoint: string | null,
   // The server host's path separator.
   separator: "/" | "\\" = "/",
+  ggufAsLora = false,
 ): string {
+  // Chat shows one row per GGUF folder, and an adapter in it hides the full model.
   const suffix =
     exportMethod === "gguf"
-      ? "GGUF"
+      ? ggufAsLora
+        ? "GGUF-LoRA"
+        : "GGUF"
       : exportMethod === "lora"
         ? "adapter"
         : "merged";
+  // A folder name holds at most 255 bytes.
+  const segment = (name: string) =>
+    safePathSegment(name, "model", 254 - suffix.length);
   if (sourceMode === "checkpoint" && selectedModelIdx && checkpoint) {
     if (exportMethod !== "gguf") {
       return `${selectedModelIdx}${separator}${checkpoint}-${suffix}`;
     }
     if (checkpoint !== selectedModelIdx) {
-      return `${safePathSegment(`${selectedModelIdx}-${checkpoint}`)}-GGUF`;
+      return `${segment(`${selectedModelIdx}-${checkpoint}`)}-${suffix}`;
     }
   }
   const rawName =
     sourceMode === "checkpoint"
       ? (checkpoint ?? selectedModelIdx ?? sourceBaseModelName)
       : sourceBaseModelName;
-  return `${safePathSegment(rawName)}-${suffix}`;
+  return `${segment(rawName)}-${suffix}`;
 }
 
 export function saveDirectoryField(

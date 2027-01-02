@@ -453,9 +453,16 @@ export function fetchModelSize(
   repoId: string,
   token?: string,
   signal?: AbortSignal,
+  revision?: string,
 ): Promise<ModelSizeInfo | null> {
   // Endpoint in the key: a model 404 is cached for the whole session.
   const cacheKey = `${getHfEndpoint()}::${repoId}::${fingerprintToken(token)}`;
+  if (revision) {
+    const cached = modelCache.get(cacheKey);
+    if (cached?.kind === "value" && cached.value.revision !== revision) {
+      modelCache.delete(cacheKey);
+    }
+  }
   return fetchCachedSize<ModelSizeInfo>(
     cacheKey,
     modelCache,
@@ -524,6 +531,7 @@ export function fetchModelSize(
           totalBytes: total > 0 ? total : null,
           weightsBytes: weights > 0 ? weights : null,
           ...(imageCheckpointCandidates.length ? { imageCheckpointCandidates, revision: data.sha } : {}),
+          ...(data.sha ? { revision: data.sha } : {}),
         },
       };
     },
