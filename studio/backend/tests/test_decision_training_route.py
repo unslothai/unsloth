@@ -5,6 +5,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import queue
 import sys
 import threading
 from pathlib import Path
@@ -142,7 +143,7 @@ def test_other_sources_take_a_plain_folder_name_only(route, tmp_path):
     ("request_overrides", "expected"),
     [
         ({"training_type": "Continued Pretraining"}, "continued pretraining is not available"),
-        ({"resume_from_checkpoint": "outputs/run"}, "cannot be resumed"),
+        ({"resume_from_checkpoint": "outputs/run"}, "Only PyTorch Clef runs can be resumed"),
         ({"dataset_streaming": True, "max_steps": 10}, "dataset_streaming"),
         ({"load_in_4bit": True}, "QLoRA is not available"),
         ({"use_dora": True}, "LoftQ and PiSSA are not available"),
@@ -522,6 +523,58 @@ def test_an_offline_decision_start_does_not_wait_for_a_pin_it_never_uses(tmp_pat
         _apply_cache_pins(pinned)
 
 
+def test_hub_clef_resume_keeps_its_snapshot_through_backend_start(hub_cache, tmp_path, monkeypatch):
+    from core.training import resume, training, worker
+    from utils import transformers_version
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    repo = "example/clef"
+    cached = hub_cache / "models--example--clef"
+    for revision in ("original", "newer"):
+        snapshot = _clef_folder(cached / "snapshots" / revision)
+        (snapshot / "model.safetensors").write_bytes(b"fixture")
+    (cached / "refs").mkdir()
+    (cached / "refs" / "main").write_text("newer", encoding = "utf-8")
+    original = str((cached / "snapshots" / "original").resolve())
+    checkpoint = str(tmp_path / "checkpoint-4")
+    received = {}
+
+    class ReachedWorkerStart(BaseException):
+        pass
+
+    def capture_config(_module, _function, _env, worker_kwargs):
+        received.update(worker_kwargs["config"])
+        raise ReachedWorkerStart
+
+    backend = training.TrainingBackend()
+    monkeypatch.setattr(resume, "get_resume_checkpoint_path", lambda path: path)
+    monkeypatch.setattr(training, "prepare_gpu_selection", lambda *_a, **_kw: ([], {}))
+    monkeypatch.setattr(transformers_version, "sidecar_swap_in_progress", lambda: False)
+    monkeypatch.setattr(training._CTX, "Queue", queue.Queue)
+    monkeypatch.setattr(backend, "_open_worker_stderr_capture", lambda: None)
+    monkeypatch.setattr(backend, "_capture_exit_cause_baseline", lambda _config: None)
+    monkeypatch.setattr(training, "account_process_spec", capture_config)
+
+    with pytest.raises(ReachedWorkerStart):
+        backend.start_training(
+            "clef-resume",
+            model_name = repo,
+            actual_model_repo_id = repo,
+            model_snapshot_path = original,
+            is_decision = True,
+            decision_layout = "clef",
+            resume_from_checkpoint = checkpoint,
+            require_exact_model_resource = True,
+            load_in_4bit = False,
+        )
+
+    events = []
+    assert worker._verify_config_pins(received, SimpleNamespace(put = events.append)), events
+    assert received["actual_model_repo_id"] == repo
+    assert received["model_snapshot_path"] == original
+    assert received["model_revision"] == "original"
+
+
 @pytest.mark.skipif(sys.platform == "darwin", reason = "Apple Silicon trains with MLX")
 def test_decision_worker_uses_one_gpu_and_no_llm_kernel_installs(monkeypatch, tmp_path):
     import multiprocessing as mp
@@ -609,6 +662,42 @@ def test_api_clef_full_finetuning_gets_the_full_finetuning_rate(route, device, t
     config = _started_config(route, _request(model_name = clef, training_type = "Full Finetuning"))
 
     assert float(config["learning_rate"]) == 2.5e-5
+
+
+@pytest.mark.parametrize("source_layout", ["clef", "laya"])
+def test_clef_resume_checks_the_source_and_uses_its_budget(
+    route, device, tmp_path, monkeypatch, source_layout
+):
+    clef = str(_clef_folder(tmp_path / "clef"))
+    output = str(tmp_path / "run")
+    checkpoint = str(tmp_path / "run" / "checkpoint-4")
+    stored = {
+        "model_name": clef,
+        "is_decision": True,
+        "decision_layout": source_layout,
+        "training_type": "LoRA/QLoRA",
+        "max_steps": 8,
+        "warmup_steps": 2,
+        "batch_size": 2,
+        "hf_dataset": "org/decisions",
+    }
+    run = {"id": "clef-source", "model_name": clef, "config_json": json.dumps(stored)}
+    monkeypatch.setattr(route, "normalize_resume_output_dir", lambda _path: output)
+    monkeypatch.setattr(route, "get_resumable_run_by_output_dir", lambda _path: run)
+    monkeypatch.setattr(route, "can_resume_run", lambda _run: True)
+    monkeypatch.setattr(route, "get_resume_checkpoint_path", lambda _path: checkpoint)
+
+    request = _request(model_name = clef, resume_from_checkpoint = output, max_steps = 20, batch_size = 1)
+    if source_layout != "clef":
+        with pytest.raises(HTTPException, match = "requires a checkpoint from a Clef run"):
+            _started_config(route, request)
+        return
+
+    config = _started_config(route, request)
+
+    assert config["resume_from_checkpoint"] == checkpoint
+    assert config["output_dir"] == output
+    assert (config["max_steps"], config["batch_size"], config["warmup_steps"]) == (8, 2, 2)
 
 
 def test_a_caller_cannot_claim_a_layout_or_a_clef_subfolder(route, device, tmp_path):
