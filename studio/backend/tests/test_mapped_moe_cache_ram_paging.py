@@ -131,7 +131,10 @@ def test_fleet3_9060xt_15gb_host_qwen4_iq3_skips_mapped_moe_cache(
     assert not placement._has_moe_cache(cmd), cmd
 
 
-def test_cuda_16gb_r16_qwen4_iq3_skips_mapped_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
+def test_cuda_16gb_r16_qwen4_iq3_takes_the_fixed_cache_at_a_context_ram_holds(
+    tmp_path, _moe_cache_host, monkeypatch
+):
+    # Auto context leaves RAM for the mapped load, so the fixed cache replaces auto, not no cache.
     _backend, cmd = _low_ram_spilled_moe(
         tmp_path,
         monkeypatch,
@@ -145,7 +148,8 @@ def test_cuda_16gb_r16_qwen4_iq3_skips_mapped_moe_cache(tmp_path, _moe_cache_hos
         rocm = False,
     )
     assert not placement._has_moe_cache(cmd), cmd
-    assert _flag(cmd, "--moe-cache-mib") is None, cmd
+    assert int(_flag(cmd, "--moe-cache-mib")) >= lc._MOE_CACHE_LOWRAM_FIXED_MIB, cmd
+    assert int(_flag(cmd, "-c")) < 262144, cmd
 
 
 def test_ample_ram_host_keeps_mapped_moe_cache(tmp_path, _moe_cache_host, monkeypatch):
