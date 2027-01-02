@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""A denoiser that stays whole on the card is not page-locked during the load, only what later leaves the card."""
 
 import contextlib
 import functools
@@ -45,8 +44,6 @@ def _env(monkeypatch):
 
 
 class _Block(torch.nn.Module):
-    """Just over 1 MiB."""
-
     def __init__(self):
         super().__init__()
         self.weight = torch.nn.Parameter(torch.randn(1030, 520).to(torch.bfloat16))
@@ -74,7 +71,7 @@ def _int8(net):
     )
     try:
         quant.quantize_(net, quant.Int8DynamicActivationInt8WeightConfig(version = 2))
-    except Exception as exc:  # noqa: BLE001 - torchao without the v2 int8 tensor
+    except Exception as exc:  # noqa: BLE001
         pytest.skip(f"int8 v2 quantisation unavailable: {exc}")
     if type(net.blocks[0].weight).__name__ != "Int8Tensor":
         pytest.skip("this torchao does not produce Int8Tensor")
@@ -90,8 +87,6 @@ class _Stream:
 
 
 class _Host:
-    """The fake driver: which memory is locked, and what was staged onto the card."""
-
     def __init__(
         self,
         monkeypatch,
@@ -243,7 +238,7 @@ def test_a_request_that_moves_blocks_out_locks_them_first(monkeypatch, path, kin
     assert _on_card(net) == [True] * 4
     dm.release_resident_groups(pipe, 2, None, reason = "a larger picture")
     after = [g.cpu_param_dict[b.weight] for g, b in zip(_groups(net), net.blocks)]
-    assert all(a is b for a, b in zip(before, after))  # locked once
+    assert all(a is b for a, b in zip(before, after))
 
 
 def test_the_top_level_weights_are_locked_when_all_leaves(monkeypatch):
@@ -255,7 +250,7 @@ def test_the_top_level_weights_are_locked_when_all_leaves(monkeypatch):
         dm, "_pin_top_level_group", lambda module, logger, device = None: asked.append(1) or True
     )
     top = dm._offload_groups(net)[0]
-    top._unsloth_top_no_copy_back = True  # what the placement leaves on a CUDA device
+    top._unsloth_top_no_copy_back = True
     dm.release_resident_groups(pipe, 2, None)
     assert not asked
     dm.release_resident_groups(pipe, 100, None)
@@ -282,7 +277,6 @@ def test_short_ram_leaves_the_moved_blocks_unlocked(monkeypatch):
 
 
 def test_without_a_pin_after_the_load_a_block_that_did_not_fit_is_locked_at_once(monkeypatch):
-    """Windows, when another program took memory between the plan and the move."""
     _Host(monkeypatch)
     monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: False)
     net = _Net()

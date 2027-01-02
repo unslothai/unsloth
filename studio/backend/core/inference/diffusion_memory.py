@@ -8060,7 +8060,6 @@ def _groups_to_release(module: Any, nbytes: int) -> list:
 
 
 def _pin_top_group_that_moved(module: Any, group: Any, logger: Any) -> None:
-    """A graph of the step needs the top-level weights in locked RAM once they stream."""
     if not getattr(module, _LOCK_WHEN_MOVED_ATTR, False) or not getattr(
         group, "_unsloth_top_no_copy_back", False
     ):
@@ -12102,7 +12101,7 @@ def _keep_denoiser_resident(module: Any, room_mib: int, onload: Any, logger: Any
                     hosts[id(src)] = src
     with fast_upload([_HostCopies(list(hosts.values()))], onload, logger = logger):
         kept = _keep_groups_resident(module, room_mib, onload, logger, last = last)
-    if not _late_denoiser_pin_enabled(module, True, onload):  # no pin after the load (Windows)
+    if not _late_denoiser_pin_enabled(module, True, onload):
         _lock_groups_that_move(
             module,
             [g for g in _offload_groups(module) if not getattr(g, "_unsloth_resident", False)],
@@ -12116,7 +12115,6 @@ def _lock_groups_that_move(
     groups: list,
     logger: Any = None,
 ) -> int:
-    """On the thread of the request that moves them: every step reads these copies from now on."""
     import time
 
     import torch
@@ -12152,7 +12150,7 @@ def _lock_groups_that_move(
         for cpu, t, src in todo:
             cpu[t] = arena.pin(src)
             locked += sum(_storage_nbytes(src))
-    except Exception as exc:  # noqa: BLE001 - what is not locked streams from ordinary RAM
+    except Exception as exc:  # noqa: BLE001
         if logger is not None:
             logger.warning("diffusion.memory: blocks that leave the card stay unlocked (%s)", exc)
     if locked and logger is not None:
@@ -12166,7 +12164,6 @@ def _lock_groups_that_move(
 
 
 def _pins_int8_later(module: Any) -> bool:
-    """Blocks can stream pageable, so pinning waits until placement says which leave the card."""
     if getattr(module, _LOCK_WHEN_MOVED_ATTR, False):
         return True
     classes = _torchao_weight_classes(module)
@@ -15050,7 +15047,6 @@ def _apply_streaming_offload(
                 onload,
             )
         )
-        # These blocks stay pageable (WSL2 image loads too), then only the ones that leave the card pin
         int8_later = {
             name
             for name, (module, kind) in streamed.items()
