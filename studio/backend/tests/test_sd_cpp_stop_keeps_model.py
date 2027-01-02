@@ -39,12 +39,18 @@ with open(pids, "a") as f:
     f.write("%d\n" % os.getpid())
 jobs = {}
 
+def abort():
+    if sys.platform == "linux":
+        import ctypes
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0
+    os.abort()
+
 def run(job, seconds, crash):
     time.sleep(seconds)
     if crash:
         # As the real engine ends: the reason on stderr, then an abort.
         print("engine error: too many rows, aborting", file = sys.stderr, flush = True)
-        os.abort()
+        abort()
     job["status"] = "cancelled" if job.pop("stop", False) else "completed"
 
 class H(BaseHTTPRequestHandler):
@@ -77,7 +83,7 @@ class H(BaseHTTPRequestHandler):
             # A crash writes its report with the connection closed and the process still there.
             self.connection.shutdown(2)
             time.sleep(0.5)
-            os.abort()
+            abort()
         with open(pids + ".loras", "a") as f:
             for lora in body.get("lora") or ():
                 with open(os.path.join(sys.argv[3], lora["path"]), "rb") as g:

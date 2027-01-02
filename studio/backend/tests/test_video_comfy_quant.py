@@ -205,6 +205,7 @@ def test_the_plan_of_an_h3_file_says_when_its_name_leaves_the_mode_open(
     monkeypatch.setattr(vid, "refuse_cpu_dense_video_pick", lambda *a, **k: None)
     monkeypatch.setattr(vid.video_sd_cpp, "refuse_without_torch", lambda *a, **k: None)
     monkeypatch.setattr(vid, "assert_video_precision_available", lambda *a, **k: None)
+    monkeypatch.setattr(vid, "_assert_diffusers_has", lambda _fam: None)
     backend = vid.get_video_backend()
     monkeypatch.setattr(
         backend, "download_plan", lambda *a, **k: {"entries": [], "total_bytes": 0}, raising = False

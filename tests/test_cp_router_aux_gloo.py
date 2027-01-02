@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import importlib.metadata
 import os
 import re
 import sys
 
 import pytest
+from packaging.version import Version
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_parallel_cp_compose_gloo import (  # noqa: E402
@@ -17,6 +19,15 @@ from test_parallel_cp_compose_gloo import (  # noqa: E402
 
 _AUX = dict(arch = "qwen3_moe", aux_coef = 0.5)
 _NO_FUSED_FORWARD = {"UNSLOTH_FUSED_FORWARD": "0"}
+
+
+# target_modules = "all-linear" reaches fused experts and routers from PEFT 0.20 on.
+_ROUTER_LORA = Version(importlib.metadata.version("peft")) >= Version("0.20")
+
+
+def _needs_router_lora(mode):
+    if mode == "lora" and not _ROUTER_LORA:
+        pytest.skip("refused under cp without LoRA on the experts, which needs PEFT >= 0.20 here")
 
 
 @_cp_moe_needs_fused_experts
@@ -51,6 +62,8 @@ _NO_FUSED_FORWARD = {"UNSLOTH_FUSED_FORWARD": "0"}
 )
 def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
     """Aux loss is per micro-batch: the reference counts dp replicas as accumulation."""
+    if env.get("UNSLOTH_FSDP2") == "1":
+        _needs_router_lora(mode)
     cp, dp = 2, world // 2
     ref_kw = {k: v for k, v in kw.items() if k != "gc"}
     ref_env = {k: v for k, v in env.items() if k == "UNSLOTH_FUSED_FORWARD"}
@@ -72,7 +85,8 @@ def test_router_aux_loss_under_cp_matches_one_process(mode, world, env, kw):
         if env.get("UNSLOTH_FUSED_FORWARD") == "0":
             assert not res["aux_scaler"]
         routers = [k for k in res["grads"] if ".mlp.gate." in k or k.endswith(".mlp.gate.weight")]
-        assert routers and all(res["grads"][k].abs().sum() > 0 for k in routers), routers
+        if mode == "full" or _ROUTER_LORA:
+            assert routers and all(res["grads"][k].abs().sum() > 0 for k in routers), routers
         if kw.get("gc"):
             assert res["memory"] == "unsloth_offload" and res["gc"]["checkpoint_calls"] > 0, res[
                 "gc"
@@ -166,6 +180,8 @@ _FAMILY_ARCHS = [
 )
 @pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding):
+    if arch == "qwen3_next":
+        _needs_router_lora(mode)
     kw = dict(arch = arch, aux_coef = 0.5, mode = mode, bs = 2, **_FAMILIES[arch])
     if padding:
         kw["padding"] = padding
@@ -187,6 +203,8 @@ def test_family_router_aux_loss_under_cp_matches_one_process(arch, mode, padding
 
 @pytest.mark.parametrize("arch", _FAMILY_ARCHS)
 def test_family_router_aux_eval_loss_under_cp_matches_one_process(arch):
+    if arch == "qwen3_next":
+        _needs_router_lora("lora")
     args = dict(bs = 2, ga = 1, steps = 2, eval_only = True, padding = "odd", arch = arch, aux_coef = 0.5)
     args.update(_FAMILIES[arch])
     (ref,) = _spawn("train", 1, router_aux = True, **args)
