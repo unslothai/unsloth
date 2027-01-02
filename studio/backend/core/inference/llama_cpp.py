@@ -1510,6 +1510,118 @@ def _apply_seeded_llama_request(
         payload["cache_prompt"] = False
 
 
+_MATCH_DRAFTS_ENV = "UNSLOTH_MATCH_FULL_VOCAB_DRAFTS"
+# The name of the switch in llama.cpp, in every build that matches drafts for a sampler with a memory of its own.
+_SPEC_STATEFUL_MATCH_ENV = "LLAMA_SPEC_STATEFUL_MATCH"
+# llama.cpp's own order, then adaptive-p. Its target stays at the default (-1), where it only draws from what is left.
+_MATCH_DRAFTS_SAMPLERS = (
+    "penalties",
+    "dry",
+    "top_n_sigma",
+    "top_k",
+    "typ_p",
+    "top_p",
+    "min_p",
+    "xtc",
+    "temperature",
+    "adaptive_p",
+)
+_SAMPLER_CHOICE_FLAGS = frozenset(
+    {
+        "--samplers",
+        "--sampler-seq",
+        "--sampling-seq",
+        "--mirostat",
+        "--adaptive-target",
+        "--adaptive-decay",
+        "--backend-sampling",
+        "-bs",
+        "--spec-draft-sampling",
+    }
+)
+# An empty list of samplers and an adaptive-p target of 0 are choices too.
+_SAMPLER_CHOICE_IF_PRESENT = ("samplers", "adaptive_target", "adaptive_decay")
+_SAMPLER_CHOICE_IF_ON = ("mirostat", "backend_sampling", "n_probs", "logprobs")
+
+
+def _request_draws_from_whole_vocab_under_grammar(payload: Mapping[str, Any], chat: bool) -> bool:
+    """A grammar, and no sampler that shortens the list of tokens before the draw."""
+    values = [payload.get(key) for key in ("temperature", "top_k", "top_p", "min_p")]
+    # A missing value is llama-server's default, and those shorten the list.
+    if not all(isinstance(value, (int, float)) for value in values):
+        return False
+    temperature, top_k, top_p, min_p = values
+    if temperature <= 0 or top_k > 0 or top_p < 1 or min_p > 0:
+        return False
+    if any(payload.get(key) is not None for key in _SAMPLER_CHOICE_IF_PRESENT) or any(
+        payload.get(key) for key in _SAMPLER_CHOICE_IF_ON
+    ):
+        return False
+    if payload.get("grammar") or payload.get("json_schema") is not None:
+        return True
+    response_format = payload.get("response_format")
+    return chat and bool(
+        (payload.get("tools") and payload.get("tool_choice") != "none")
+        or (
+            isinstance(response_format, Mapping)
+            and response_format.get("type") not in (None, "text")
+        )
+    )
+
+
+def _launch_can_match_drafts(backend: Any) -> bool:
+    """The running llama-server samples its drafts by Studio's choice and can also match them instead."""
+    argv = getattr(backend, "_launched_argv", None)
+    if not argv:
+        return False
+    known = getattr(backend, "_can_match_drafts", None)
+    if known is not None and known[0] is argv:
+        return known[1]
+    from utils.models.gguf_metadata import _read_gguf_string
+
+    try:
+        able = (
+            sys.platform != "darwin"  # not measured there
+            and _last_flag_value(argv, _SPEC_DRAFT_SAMPLING_FLAGS) == "probabilistic"
+            and not _extra_args_set_any_flag(
+                getattr(backend, "_extra_args", None), _SAMPLER_CHOICE_FLAGS
+            )
+            and os.environ.get(_SPEC_STATEFUL_MATCH_ENV) != "0"
+            and _lib_reads_env(
+                _llama_lib_dir(argv[0]), _LLAMA_COMMON_LIB_GLOBS, _SPEC_STATEFUL_MATCH_ENV
+            )
+            # An order of samplers kept in the model file would be replaced by ours.
+            and not _read_gguf_string(
+                str(getattr(backend, "_gguf_path", None) or ""), "general.sampling.sequence"
+            )
+        )
+    except (OSError, ValueError):
+        able = False
+    backend._can_match_drafts = (argv, able)
+    return able
+
+
+def match_drafts_from_whole_vocab(
+    payload: dict,
+    backend: Any,
+    *,
+    chat: bool = True,
+) -> None:
+    """Keep drafts fast when a grammar (tools, a JSON schema) meets a request with top-k, top-p and min-p off.
+
+    llama-server tests a sampled draft against the probabilities that the grammar leaves, and that takes the full list of
+    tokens for every draft: half the speed. For a sampler that remembers its own draw it draws the token first and keeps
+    the draft if it is the same one. Adaptive-p counts as such a sampler even while it is off. Both ways give every token
+    the same probability.
+    """
+    if str(os.environ.get(_MATCH_DRAFTS_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return
+    if _request_draws_from_whole_vocab_under_grammar(payload, chat) and _launch_can_match_drafts(
+        backend
+    ):
+        payload["samplers"] = list(_MATCH_DRAFTS_SAMPLERS)
+
+
 # Marks a chunk this module wrote from text AnswerStops held back, so it is not fed through again.
 _ANSWER_STOPS_RELEASED = "_studio_answer_stops_released"
 
@@ -87990,6 +88102,7 @@ class LlamaCppBackend:
             payload["stop"] = stop
             _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
+        match_drafts_from_whole_vocab(payload, self)
         payload["stream_options"] = {"include_usage": True}
 
         served_by = getattr(self, "_process", None)
@@ -90345,6 +90458,7 @@ class LlamaCppBackend:
                 payload["stop"] = stop
                 _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
+            match_drafts_from_whole_vocab(payload, self)
             _prompt_sent = True
 
             _respawn_truncations: list[dict] = []
@@ -93776,6 +93890,7 @@ class LlamaCppBackend:
             stream_payload["stop"] = stop
             _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
+        match_drafts_from_whole_vocab(stream_payload, self)
         stream_payload["stream_options"] = {"include_usage": True}
 
         # Progress events feed the first-token deadline; timings stay opt-in.
@@ -95136,6 +95251,7 @@ _binary_scan.register(
         for name in (
             _LM_BATCH_ENV,
             _SPEC_LONG_ROWS_ENV,
+            _SPEC_STATEFUL_MATCH_ENV,
             _MTP_PROMPT_TAIL_ENV,
             *(n for e in _QWEN4_SPILL_PREFILL_CLASSES for n in e.get("common_markers", ())),
         )
