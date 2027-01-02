@@ -45,6 +45,7 @@ from utils.npu_runtime_config import (
     custom_runtime_configured,
     local_flm_binary,
 )
+from utils import host_memory
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -75,9 +76,12 @@ _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 
+# FastFlowLM's speech-to-text model that Unsloth Studio offers for dictation.
+NPU_ASR_CHECKPOINT = "qwen3-asr:1.7b"
+
 # Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
-    {"embeddings", "transcription", "reranking", "single-turn", "decision"}
+    {"embeddings", "transcription", "tts", "reranking", "single-turn", "decision"}
 )
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
@@ -479,6 +483,10 @@ def _max_context_length(checkpoint: str, reported: Any) -> Optional[int]:
     return min(reported, limit) if reported else limit
 
 
+def speech_model_id(checkpoint: str) -> str:
+    return checkpoint.replace(":", "-") + "-FLM"
+
+
 class LemonadeNpuBackend:
     def __init__(self, root: Optional[Path] = None) -> None:
         self._root = Path(root) if root is not None else None
@@ -486,7 +494,10 @@ class LemonadeNpuBackend:
         self._server: Optional[LemonadeServer] = None
         self._loaded: Optional[_Loaded] = None
         self._loading: Optional[str] = None
+        # Speech-to-text model served beside the chat model, with the daemon key it was loaded under.
+        self._asr: Optional[tuple[NpuModel, Optional[str]]] = None
         self._downloads = 0
+        self._downloading: list[str] = []
         self._downloads_lock = threading.Lock()
         self._load_cancelled = threading.Event()
         # Makes cancel_load and a load's commit exclusive, so a cancel either wins or finds nothing.
@@ -568,6 +579,46 @@ class LemonadeNpuBackend:
     @property
     def loading_model(self) -> Optional[str]:
         return self._loading
+
+    def loaded_asr(self) -> Optional[NpuModel]:
+        """Lock-free, for status reads."""
+        loaded, server = self._asr, self._server
+        if loaded is None or server is None or not server.is_alive():
+            return None
+        model, api_key = loaded
+        return model if api_key == server.api_key else None
+
+    def speech_problem(self) -> Optional[str]:
+        """Why the NPU cannot run speech now, or None. Reads the disk only."""
+        if not self.hardware().get("supported"):
+            return "No AMD Ryzen AI NPU that runs FastFlowLM was found on this machine."
+        binary = self._installed_lemond()
+        if not self._ready(binary, self._validated_install()):
+            return "Turn on the AMD NPU in Settings first."
+        # An upgrade that is still pending installs FastFlowLM's own host.
+        if binary is not None and binary.suffix != ".py":
+            return "Speech on the NPU needs FastFlowLM without Lemonade."
+        return None
+
+    def asr_files(self) -> Optional[FlmModelFiles]:
+        return self._model_files(NPU_ASR_CHECKPOINT, self._flm_binary())
+
+    def asr_downloaded(self) -> bool:
+        """Reads the disk only, so a status poll never starts the runtime."""
+        files = self.asr_files()
+        return files is not None and all(
+            (files.folder / file.name).is_file()
+            and (files.folder / file.name).stat().st_size == file.size
+            for file in files.files
+        )
+
+    def _ready(self, binary: Optional[Path], validated: Optional[str]) -> bool:
+        upgrade_pending = self._state == "idle" and self._upgrade_pending(binary)
+        return (
+            self._state in ("ready", "installing_onnx")
+            or upgrade_pending
+            or (self._state == "idle" and binary is not None and validated == str(binary))
+        )
 
     def _validated_install(self) -> Optional[str]:
         try:
@@ -668,11 +719,7 @@ class LemonadeNpuBackend:
         # An enabled NPU stays enabled across a pin change: its first use upgrades the runtime.
         upgrade_pending = self._state == "idle" and self._upgrade_pending(binary)
         installed = binary is not None or upgrade_pending
-        ready = (
-            self._state in ("ready", "installing_onnx")
-            or upgrade_pending
-            or (self._state == "idle" and installed and validated == str(binary))
-        )
+        ready = self._ready(binary, validated)
         running = self._server is not None and self._server.is_alive()
         resident = self.resident()
         platform_key = "linux" if sys.platform.startswith("linux") else sys.platform
@@ -947,6 +994,7 @@ class LemonadeNpuBackend:
                 self._server = None
             if self._state not in ("failed",):
                 self._state = "idle"
+            self._asr = None
             self._closing.clear()
 
     def _rows(self) -> list[dict[str, Any]]:
@@ -1249,6 +1297,23 @@ class LemonadeNpuBackend:
                 return model
         raise NpuError(f"{model_id} is not in the NPU catalog.")
 
+    def _asr_model(self) -> NpuModel:
+        for row in self._flm_rows():
+            if row.get("checkpoint") == NPU_ASR_CHECKPOINT:
+                size = row.get("size")
+                hf_repo, hf_revision = read_model_repo(self._flm_binary(), NPU_ASR_CHECKPOINT)
+                return NpuModel(
+                    id = str(row.get("id")),
+                    checkpoint = NPU_ASR_CHECKPOINT,
+                    size_gb = float(size) if isinstance(size, (int, float)) else None,
+                    downloaded = bool(row.get("downloaded")),
+                    labels = tuple(str(label) for label in row.get("labels") or ()),
+                    max_context_length = None,
+                    hf_repo = hf_repo,
+                    hf_revision = hf_revision,
+                )
+        raise NpuError(f"This FastFlowLM version has no {NPU_ASR_CHECKPOINT}.")
+
     def _refuse_local_while_downloading(self) -> None:
         # Listing a conversion restarts lemond, which would kill a running pull.
         if self._downloads:
@@ -1277,11 +1342,13 @@ class LemonadeNpuBackend:
         """Raises without lemond's complete event (partial model); setting cancel raises NpuDownloadCancelled."""
         with self._downloads_lock:
             self._downloads += 1
+            self._downloading.append(model_id)
         try:
             yield from self._download(model_id, cancel)
         finally:
             with self._downloads_lock:
                 self._downloads -= 1
+                self._downloading.remove(model_id)
 
     def _download(
         self, model_id: str, cancel: Optional[threading.Event]
@@ -1289,7 +1356,8 @@ class LemonadeNpuBackend:
         cancel = cancel or threading.Event()
         if local_q4nx.is_local_id(model_id):
             raise NpuError(f"{model_id} is a converted model already on this device.")
-        model = self._model(model_id)
+        asr = model_id == speech_model_id(NPU_ASR_CHECKPOINT)
+        model = self._asr_model() if asr else self._model(model_id)
         server = self._ensure_running()
         # lemond pulls ONNX models from Hugging Face itself, resuming partial files.
         lemond_pulls = custom_runtime_configured() or not model.uses_flm
@@ -1361,6 +1429,11 @@ class LemonadeNpuBackend:
             resident = self.resident()
             if resident is not None and resident.model.id == model_id:
                 raise NpuError("Unload the model before deleting it.")
+            asr = self.loaded_asr()
+            if asr is not None and asr.id == model_id:
+                raise NpuError("Unload the speech-to-text model before deleting it.")
+            if model_id in self._downloading:
+                raise NpuBusy(f"Cancel the download of {model_id} before deleting it.")
             if local_q4nx.is_local_id(model_id):
                 try:
                     self._unregister_local(self._local_model(model_id))
@@ -1483,6 +1556,8 @@ class LemonadeNpuBackend:
             window = None
             replaced = False
             loaded = False
+            # Read first: loading a conversion restarts the daemon, and speech comes back with the chat model.
+            asr = self.loaded_asr()
             try:
                 local = None
                 if local_q4nx.is_local_id(model_id):
@@ -1507,18 +1582,24 @@ class LemonadeNpuBackend:
                 # Unload first so the free-RAM sample excludes the old weights and caches.
                 if self._loaded is not None:
                     replaced = True
-                    self.unload()
+                    self._stop_serving(self._loaded.model.id)
                     self._raise_if_load_cancelled(model_id)
+                elif asr is not None:
+                    replaced = True
+                    self._stop_serving(asr.id)
                 server = self._ensure_running()
                 if not model.uses_flm:
                     self._install_onnx_runtime(server, model_id)
                     self._raise_if_load_cancelled(model_id)
-                ctx, fits = self._context_for(model, files, context_length)
+                speech_gb = (asr.size_gb or 0.0) if asr is not None else 0.0
+                ctx, fits = self._context_for(model, files, context_length, speech_gb)
                 replaced = True
                 self._raise_if_load_cancelled(model_id)
                 json_body = {"model_name": model.id, "save_options": False}
                 if ctx is not None:
                     json_body["ctx_size"] = ctx
+                if asr is not None:
+                    json_body["asr"] = asr.id
                 if flm_args and model.uses_flm:
                     # Clamp the chunk for lemond only; the resident keeps the requested flm_args, as settings saved them.
                     json_body["flm_args"] = clamp_prefill_chunk(
@@ -1555,6 +1636,7 @@ class LemonadeNpuBackend:
                         flm_args = (flm_args or None) if model.uses_flm else None,
                         fitted_context_length = fits,
                     )
+                    self._asr = (asr, server.api_key) if asr is not None else None
                     self._loading = None
                     loaded = True
                 self._state = "ready"
@@ -1566,17 +1648,22 @@ class LemonadeNpuBackend:
                 raise NpuError(f"Loading {model_id} failed: {reason}") from exc
             finally:
                 self._loading = None
+                if replaced and not loaded:
+                    self._asr = None
                 if replaced and not loaded and self._server is not None:
                     # lemond may have loaded the replacement before failing its health check.
                     self._server.stop()
 
     @staticmethod
     def _context_for(
-        model: NpuModel, files: Optional[FlmModelFiles], requested: Optional[int]
+        model: NpuModel,
+        files: Optional[FlmModelFiles],
+        requested: Optional[int],
+        speech_gb: float = 0.0,
     ) -> tuple[Optional[int], Optional[int]]:
         """Returns (context, free-memory fit); a None context leaves ctx_size out, so lemond's default applies."""
         if model.uses_flm:
-            plan = plan_context(model, files, requested)
+            plan = plan_context(model, files, requested, speech_gb)
             return plan.context_length, plan.fits
         if not requested or requested <= 0:
             return None, None
@@ -1666,31 +1753,137 @@ class LemonadeNpuBackend:
                 return _positive_int(options.get("ctx_size")) or DEFAULT_CONTEXT_LENGTH
         return None
 
+    def _stop_serving(self, model_id: str) -> None:
+        """Stops the served models, without restarting one that stays."""
+        self._loaded = None
+        server = self._server
+        if server is None or not server.is_alive():
+            return
+        try:
+            response = server.request(
+                "POST", "/v1/unload", json_body = {"model_name": model_id}, timeout = 60.0
+            )
+            failure = _error_message(response) if _failed(response) else None
+        except LemonadeUnavailable as exc:
+            failure = str(exc)
+        if failure is not None:
+            logger.warning("Unloading %s from Lemonade failed: %s", model_id, failure)
+            server.stop()
+
     def unload(self) -> Optional[str]:
         """Returns the unloaded model's path, or None if nothing was loaded."""
         with self._lock:
             loaded = self._loaded
-            self._loaded = None
             if loaded is None:
                 return None
-            server = self._server
-            if server is not None and server.is_alive():
-                try:
-                    response = server.request(
-                        "POST",
-                        "/v1/unload",
-                        json_body = {"model_name": loaded.model.id},
-                        timeout = 60.0,
-                    )
-                    failure = _error_message(response) if _failed(response) else None
-                except LemonadeUnavailable as exc:
-                    failure = str(exc)
-                if failure is not None:
-                    logger.warning(
-                        "Unloading %s from Lemonade failed: %s", loaded.model.id, failure
-                    )
-                    server.stop()
+            asr = self.loaded_asr()
+            if asr is None:
+                self._stop_serving(loaded.model.id)
+                return loaded.model.model_path
+            self._loaded = None
+            try:
+                self._serve_speech(asr, keep_chat = False)
+            except NpuError as exc:
+                logger.warning("Keeping %s without the chat model failed: %s", asr.id, exc)
+                self._stop_serving(asr.id)
+                self._asr = None
             return loaded.model.model_path
+
+    def _serve_speech(
+        self,
+        asr: Optional[NpuModel],
+        keep_chat: bool = True,
+    ) -> None:
+        """flm serve takes its speech model only at start, so the host restarts it around the chat model."""
+        server = self._server
+        if server is None:
+            raise NpuError("The NPU runtime is not running.")
+        window = server.open_window()
+        try:
+            with server.backend_output(window):
+                response = server.request(
+                    "POST",
+                    "/internal/speech",
+                    json_body = {"asr": asr.id if asr else None, "keep_chat": keep_chat},
+                    timeout = 1300.0,
+                )
+        except LemonadeUnavailable as exc:
+            self._asr = self._loaded = None
+            raise NpuError(self.explain_failure(window, str(exc))) from exc
+        if response.status_code == 409:
+            raise NpuBusy("The NPU is answering a request. Try again when it finishes.")
+        if _failed(response):
+            message = _explain(server, window, _error_message(response))
+            if keep_chat and self._loaded is not None and not response.json().get("chat_restored"):
+                chat = self._loaded.model
+                self._loaded = None
+                message += f" {chat.display_name or chat.id} could not be loaded again either."
+            raise NpuError(message)
+        self._asr = (asr, server.api_key) if asr is not None else None
+
+    def _require_speech_memory(self, model: NpuModel) -> None:
+        needed = npu_memory.npu_memory_needed_gb(model.size_gb)
+        if needed is None:
+            return
+        chat = self._loaded.model if self._loaded is not None else None
+        beside = " beside the NPU chat model" if chat is not None else ""
+        window = npu_memory.npu_memory_window_gb(npu_memory.system_ram_gb())
+        held = (chat.size_gb or 0.0) if chat is not None else 0.0
+        if window is not None and held + needed > window:
+            raise NpuError(
+                f"{model.checkpoint} does not fit{beside}: together they need "
+                f"{held + needed:.1f} GB and the NPU can use {window:.1f} GB."
+            )
+        free_mib = host_memory.usable_host_ram_mib()
+        if free_mib is not None and free_mib / 1024 < needed:
+            advice = " Load the chat model with a shorter context, or unload it." if chat else ""
+            raise NpuError(
+                f"{model.checkpoint} needs about {needed:.1f} GB{beside} and only "
+                f"{free_mib / 1024:.1f} GB of memory is free.{advice}"
+            )
+
+    def load_asr(self) -> NpuModel:
+        """Serves speech-to-text beside the chat model, which keeps its context and settings."""
+        problem = self.speech_problem()
+        if problem is not None:
+            raise NpuError(problem)
+        with self._lock:
+            resident = self.loaded_asr()
+            if resident is not None:
+                return resident
+            try:
+                self._ensure_running()
+                model = self._asr_model()
+            except LemonadeUnavailable as exc:
+                raise NpuError(str(exc)) from exc
+            if not model.downloaded:
+                raise NpuError(f"{model.id} is not downloaded yet.")
+            if self._loaded is not None and not self._loaded.model.uses_flm:
+                raise NpuError("Unload the ONNX model first: the NPU runs one runtime at a time.")
+            self._require_speech_memory(model)
+            self._serve_speech(model)
+            self._state = "ready"
+            return model
+
+    def unload_asr(self) -> bool:
+        """Raises NpuBusy rather than cut a running reply off."""
+        with self._lock:
+            if self.loaded_asr() is None:
+                self._asr = None
+                return False
+            self._serve_speech(None)
+            return True
+
+    def forget_asr(self) -> None:
+        """After its flm serve died: the next load starts both models again."""
+        self._asr = None
+
+    def speech_endpoint(self) -> tuple[int, str, str]:
+        """Returns (port, api key, FastFlowLM tag)."""
+        model, server = self.loaded_asr(), self._server
+        if model is None or server is None or server.port is None:
+            raise NpuError("The NPU speech-to-text model is not loaded.")
+        return server.port, server.api_key or "", model.checkpoint
 
     def output_mark(self, upstream: ManagedUpstream) -> Optional[OutputWindow]:
         server = self._server

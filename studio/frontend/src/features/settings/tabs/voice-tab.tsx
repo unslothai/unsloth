@@ -93,6 +93,7 @@ import { listOpenAIAudioModels } from "../api/openai-models";
 import { DictationDictionaryView } from "../components/dictation-dictionary-view";
 import { RecentDictationsView } from "../components/recent-dictations-view";
 import { SettingsRow } from "../components/settings-row";
+import { isNpuSttModel, npuSttModels } from "../../audio/npu-speech";
 import { SettingsSection } from "../components/settings-section";
 import {
   isTrackingSttDownload,
@@ -187,12 +188,14 @@ function SttModelPicker({
   language,
   downloadedModels,
   audioCppModels,
+  npuModels,
   onChange,
 }: {
   value: SttModel;
   language: string;
   downloadedModels: ReadonlySet<string>;
   audioCppModels: readonly string[];
+  npuModels: readonly string[];
   onChange: (model: SttModel) => void;
 }) {
   const t = useT();
@@ -241,8 +244,8 @@ function SttModelPicker({
   });
 
   const pickerModels = useMemo(
-    () => sttPickerModels(audioCppModels),
-    [audioCppModels],
+    () => sttPickerModels(audioCppModels, npuModels),
+    [audioCppModels, npuModels],
   );
   const items = useMemo(() => {
     if (!debouncedQuery) {
@@ -285,8 +288,8 @@ function SttModelPicker({
     if (!isSttModelId(model) || validating) {
       return;
     }
-    // The validator checks Transformers checkpoints; a GGUF audio runtime repo is checked on load.
-    if (!isCuratedSttModel(model) && sttEngineFor(model) !== "audiocpp") {
+    // The validator checks Transformers checkpoints; other engines check their model on load.
+    if (!isCuratedSttModel(model) && sttEngineFor(model) === "transformers") {
       setValidating(true);
       try {
         await validateSttModel(model, hfApiToken(hfToken));
@@ -779,6 +782,7 @@ export function VoiceTab() {
     model: string;
     listing: GgufVariantsResponse;
   } | null>(null);
+  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
   const [sttListingNonce, setSttListingNonce] = useState(0);
 
   const autoLoadSttModel = useCallback(
@@ -861,6 +865,7 @@ export function VoiceTab() {
               status.gguf,
               status.mtmd,
               status.audiocpp,
+              status.npu,
             ].flatMap((engine) => engine?.downloaded_models ?? []),
           ),
         );
@@ -869,6 +874,10 @@ export function VoiceTab() {
             (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
+        setNpuModels((current) => {
+          const next = npuSttModels(status);
+          return next.join() === current.join() ? current : next;
+        });
         // Without whisper-server, curated models run via Transformers; mtmd and audio.cpp never fall back.
         setWhisperCppProblem(whisperCppFallbackReason(status, sttModel));
         const engineStatus = sttEngineStatusFor(status, sttModel);
@@ -957,7 +966,8 @@ export function VoiceTab() {
             () => setStatusNonce((n) => n + 1),
             Math.max(
               1000,
-              Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
+              // 0 never unloads by itself.
+              Math.min((engineStatus.keep_alive_seconds || 15) * 1000, 15_000),
             ),
           );
           return;
@@ -1482,6 +1492,7 @@ export function VoiceTab() {
                   language={dictationLanguage}
                   downloadedModels={downloadedSttModels}
                   audioCppModels={audioCppSttModels}
+                  npuModels={npuModels}
                   onChange={(next) => {
                     if (next !== sttModel) {
                       void unloadSttModel().catch(() => {});
@@ -1564,7 +1575,7 @@ export function VoiceTab() {
           )
         ) : null}
 
-        {isLocalEngine && modelSttSupported ? (
+        {isLocalEngine && modelSttSupported && !isNpuSttModel(sttModel) ? (
           <SettingsRow
             label={t("settings.voice.dictation.sttDeviceLabel")}
             description={

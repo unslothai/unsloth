@@ -54,7 +54,7 @@ SLOT_ROUTES = {
     # The route reads the GPUs off the event loop; never call get_gpu_utilization from a tool.
     "hardware": "/api/train/hardware",
 }
-STT_ENGINES = ("transformers", "mtmd", "gguf", "audiocpp")
+STT_ENGINES = ("transformers", "mtmd", "gguf", "audiocpp", "npu")
 
 
 def _chat(payload: dict) -> ChatSlot:

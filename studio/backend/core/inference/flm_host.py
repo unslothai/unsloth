@@ -8,25 +8,30 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import http.client
 import json
 import os
 import queue
 import re
+import select
 import shlex
+import socket
 import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, NamedTuple, Optional
 from urllib.parse import parse_qs
 
 import httpx
 
 # FastFlowLM modes with no chat endpoint.
-_NOT_CHAT = frozenset({"embeddings", "reranking", "transcription", "realtime-transcription"})
+_NOT_CHAT = frozenset({"embeddings", "reranking", "transcription", "realtime-transcription", "tts"})
 _HIDDEN = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # CREATE_NO_WINDOW
+_START_SECONDS = 600
 _HOP_HEADERS = {
     "connection",
     "keep-alive",
@@ -179,24 +184,95 @@ class Flm:
         return [catalog_row(entry, self.models_dir) for entry in models if isinstance(entry, dict)]
 
 
+class Plan(NamedTuple):
+    """What one `flm serve` runs: a chat model, a speech model beside it, or speech alone."""
+
+    model_id: Optional[str] = None
+    tag: Optional[str] = None
+    ctx: Optional[int] = None
+    flm_args: str = ""
+    asr_id: Optional[str] = None
+    asr_tag: Optional[str] = None
+
+    @property
+    def empty(self) -> bool:
+        return self.tag is None and self.asr_tag is None
+
+    def command(self, binary: Path, port: int) -> list[str]:
+        cmd = [str(binary), "serve", *([self.tag] if self.tag else [])]
+        cmd += ["--port", str(port), "--host", "127.0.0.1", "--quiet"]
+        if self.asr_tag:
+            cmd += ["--asr", self.asr_tag]
+        if self.ctx:
+            cmd += ["--ctx-len", str(self.ctx)]
+        if self.flm_args.strip():
+            cmd += shlex.split(self.flm_args, posix = sys.platform != "win32")
+        return cmd
+
+    def rows(self) -> list[dict[str, Any]]:
+        models = [
+            (self.model_id, self.tag, {"ctx_size": self.ctx}),
+            (self.asr_id, self.asr_tag, {}),
+        ]
+        return [
+            {
+                "model_name": name, "checkpoint": tag, "device": "npu",
+                "recipe": "flm", "loaded": True, "recipe_options": options,
+            }
+            for name, tag, options in models
+            if tag
+        ]  # fmt: skip
+
+
 class Serving:
-    """The one `flm serve` child: lemond holds one model (max_loaded_models = 1)."""
+    """The one `flm serve` child: the NPU takes one FastFlowLM process, so speech shares the chat model's."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
         self.process: Optional[subprocess.Popen] = None
-        self.model_id: Optional[str] = None
-        self.tag: Optional[str] = None
-        self.ctx: Optional[int] = None
+        self.plan = Plan()
         self.port: Optional[int] = None
+        self.requests = 0
+        self.restarting = False
+
+    @property
+    def model_id(self) -> Optional[str]:
+        return self.plan.model_id
 
     def alive(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
+    def begin_restart(self) -> bool:
+        """False while a reply is running: a restart would cut it off."""
+        with self.changed:
+            if self.requests or self.restarting:
+                return False
+            self.restarting = True
+            return True
+
+    def end_restart(self) -> None:
+        with self.changed:
+            self.restarting = False
+            self.changed.notify_all()
+
+    @contextmanager
+    def request(self) -> Iterator[tuple[Optional[int], Plan]]:
+        """Waits out a speech restart, so a chat sent meanwhile is answered by the same model."""
+        with self.changed:
+            self.changed.wait_for(lambda: not self.restarting, timeout = _START_SECONDS)
+            self.requests += 1
+            port, plan = (self.port, self.plan) if self.alive() else (None, Plan())
+        try:
+            yield port, plan
+        finally:
+            with self.changed:
+                self.requests -= 1
+
     def stop(self) -> None:
         with self.lock:
             process, self.process = self.process, None
-            self.model_id = self.tag = self.ctx = self.port = None
+            self.plan, self.port = Plan(), None
         if process is not None and process.poll() is None:
             process.kill()
             try:
@@ -206,7 +282,6 @@ class Serving:
 
 
 def _free_port() -> int:
-    import socket
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
@@ -269,6 +344,23 @@ def _relay(process: subprocess.Popen, tail: list[str]) -> None:
         log(line, "Process")
 
 
+def _hang_up_with_client(
+    client: socket.socket, upstream: socket.socket, done: threading.Event
+) -> None:
+    while not done.wait(0.1):
+        try:
+            readable, _, _ = select.select([client], [], [], 0)
+            if not readable or client.recv(1, socket.MSG_PEEK):
+                continue
+        except (OSError, ValueError):
+            pass
+        try:
+            upstream.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        return
+
+
 def make_handler(
     flm: Flm,
     serving: Serving,
@@ -284,6 +376,62 @@ def make_handler(
             if model_name in (row["id"], row["checkpoint"]):
                 return row
         raise KeyError(f"{model_name} is not a FastFlowLM model.")
+
+    def asr_fields(body: dict[str, Any]) -> dict[str, Optional[str]]:
+        name = body.get("asr")
+        row = find(str(name)) if name else {}
+        return {"asr_id": row.get("id"), "asr_tag": row.get("checkpoint")}
+
+    def start(plan: Plan) -> Optional[str]:
+        """Replaces the child with one serving ``plan``. Returns why it failed, or None."""
+        port = _free_port()
+        cmd = plan.command(flm.binary, port)
+        serving.stop()
+        log(f"Starting: {' '.join(cmd)}")
+        failed = "FastFlowLM failed to start"
+        try:
+            process = spawner.popen(
+                cmd, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, stdin = subprocess.DEVNULL,
+                text = True, encoding = "utf-8", errors = "replace", **_HIDDEN,
+            )  # fmt: skip
+        except OSError as exc:
+            return f"{failed}: {exc}"
+        tail: list[str] = []
+        threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
+        _load_owner_check()  # imports while flm serve starts
+        deadline = time.monotonic() + _START_SECONDS
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                time.sleep(0.2)
+                code = process.returncode
+                reason = next(
+                    (l for l in reversed(tail) if l.strip()),
+                    f"exit code {code} (0x{code & 0xFFFFFFFF:08X})",
+                )
+                return f"{failed}: {reason}"
+            try:
+                if client.get(
+                    f"http://127.0.0.1:{port}/v1/models",
+                    # Windows retries a refused loopback connect every 0.5 s: retry sooner.
+                    timeout = httpx.Timeout(2.0, connect = 0.05),
+                ).status_code == 200 and _is_ours(process, port):
+                    sharer = _port_sharer(process, port)
+                    if sharer is None:
+                        break
+                    process.kill()
+                    return (
+                        f"{failed}: process {sharer} also listens on its port {port}. "
+                        "Load the model again."
+                    )
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.05)
+        else:
+            process.kill()
+            return "FastFlowLM did not start in time"
+        with serving.lock:
+            serving.process, serving.plan, serving.port = process, plan, port
+        return None
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -324,13 +472,8 @@ def make_handler(
             if path == "/live":
                 self._json(200, {"status": "ok"})
             elif path == "/v1/health":
-                loaded = []
                 with serving.lock:
-                    if serving.alive():
-                        loaded.append({
-                            "model_name": serving.model_id, "checkpoint": serving.tag, "device": "npu",
-                            "recipe": "flm", "loaded": True, "recipe_options": {"ctx_size": serving.ctx},
-                        })  # fmt: skip
+                    loaded = serving.plan.rows() if serving.alive() else []
                 self._json(200, {"status": "ok", "all_models_loaded": loaded})
             elif path == "/v1/models":
                 query = parse_qs(self.path.partition("?")[2])
@@ -357,6 +500,7 @@ def make_handler(
                 "/v1/pull": self._pull,
                 "/v1/load": self._load,
                 "/v1/unload": self._unload,
+                "/internal/speech": self._speech,
                 "/v1/delete": self._delete,
             }
             if path not in routes:
@@ -405,95 +549,56 @@ def make_handler(
             self.close_connection = True
 
         def _load(self, body: dict[str, Any]) -> None:
-            name = str(body.get("model_name") or "")
             try:
-                row = find(name)
+                row = find(str(body.get("model_name") or ""))
+                speech = asr_fields(body)
             except Exception as exc:  # noqa: BLE001
                 self._error(404, str(exc))
                 return
-            ctx = (
-                body.get("ctx_size")
-                if isinstance(body.get("ctx_size"), int)
-                else row.get("max_context_window")
-            )
-            port = _free_port()
-            cmd = [
-                str(flm.binary),
-                "serve",
-                row["checkpoint"],
-                "--port",
-                str(port),
-                "--host",
-                "127.0.0.1",
-                "--quiet",
-            ]
-            if ctx:
-                cmd += ["--ctx-len", str(ctx)]
+            ctx = body.get("ctx_size")
             extra = body.get("flm_args")
-            if isinstance(extra, str) and extra.strip():
-                cmd += shlex.split(extra, posix = sys.platform != "win32")
-            serving.stop()
-            log(f"Starting: {' '.join(cmd)}")
-            try:
-                process = spawner.popen(
-                    cmd, stdout = subprocess.PIPE, stderr = subprocess.STDOUT, stdin = subprocess.DEVNULL,
-                    text = True, encoding = "utf-8", errors = "replace", **_HIDDEN,
-                )  # fmt: skip
-            except OSError as exc:
-                self._error(
-                    500, f"Failed to load model '{row['id']}': FastFlowLM failed to start: {exc}"
-                )
+            plan = Plan(
+                model_id = row["id"],
+                tag = row["checkpoint"],
+                ctx = ctx if isinstance(ctx, int) else row.get("max_context_window"),
+                flm_args = extra if isinstance(extra, str) else "",
+                **speech,
+            )
+            reason = start(plan)
+            if reason is not None:
+                self._error(500, f"Failed to load model '{row['id']}': {reason}")
                 return
-            tail: list[str] = []
-            threading.Thread(target = _relay, args = (process, tail), daemon = True).start()
-            _load_owner_check()  # imports while flm serve starts
-            deadline = time.monotonic() + 600
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    time.sleep(0.2)
-                    code = process.returncode
-                    reason = next(
-                        (l for l in reversed(tail) if l.strip()),
-                        f"exit code {code} (0x{code & 0xFFFFFFFF:08X})",
-                    )
-                    self._error(
-                        500,
-                        f"Failed to load model '{row['id']}': FastFlowLM failed to start: {reason}",
-                    )
-                    return
-                try:
-                    if client.get(
-                        f"http://127.0.0.1:{port}/v1/models",
-                        # Windows retries a refused loopback connect every 0.5 s: retry sooner.
-                        timeout = httpx.Timeout(2.0, connect = 0.05),
-                    ).status_code == 200 and _is_ours(process, port):
-                        sharer = _port_sharer(process, port)
-                        if sharer is None:
-                            break
-                        process.kill()
-                        self._error(
-                            500,
-                            f"Failed to load model '{row['id']}': FastFlowLM failed to start: "
-                            f"process {sharer} also listens on its port {port}. Load the model again.",
-                        )
-                        return
-                except httpx.HTTPError:
-                    pass
-                time.sleep(0.05)
-            else:
-                process.kill()
-                self._error(
-                    500, f"Failed to load model '{row['id']}': FastFlowLM did not start in time"
-                )
-                return
-            with serving.lock:
-                serving.process, serving.model_id, serving.tag = (
-                    process,
-                    row["id"],
-                    row["checkpoint"],
-                )
-                serving.ctx, serving.port = ctx, port
             self._json(200, {"status": "success", "model_name": row["id"]})
+
+        def _speech(self, body: dict[str, Any]) -> None:
+            """flm serve takes its speech models only at start, so changing one restarts it with the same chat model."""
+            try:
+                speech = asr_fields(body)
+            except Exception as exc:  # noqa: BLE001
+                self._error(404, str(exc))
+                return
+            if not serving.begin_restart():
+                self._error(409, "The NPU is answering a request.")
+                return
+            try:
+                before = serving.plan
+                plan = before if body.get("keep_chat", True) else Plan()
+                plan = plan._replace(**speech)
+                reason, restored = None, True
+                if plan.empty:
+                    serving.stop()
+                else:
+                    reason = start(plan)
+                    if reason is not None and before.tag:
+                        restored = start(before) is None
+            finally:
+                serving.end_restart()
+            if reason is not None:
+                message = f"Failed to load the speech model: {reason}"
+                error = {"message": message, "type": "server_error"}
+                self._json(500, {"error": error, "chat_restored": restored})
+                return
+            self._json(200, {"status": "success"})
 
         def _unload(self, body: dict[str, Any]) -> None:
             serving.stop()
@@ -505,7 +610,7 @@ def make_handler(
             except Exception as exc:  # noqa: BLE001
                 self._error(422, str(exc))
                 return
-            if serving.model_id == row["id"]:
+            if row["id"] in (serving.plan.model_id, serving.plan.asr_id):
                 serving.stop()
             code, output = flm.run("remove", row["checkpoint"], stdin = "y\n", timeout = 300.0)
             if code:
@@ -514,8 +619,10 @@ def make_handler(
                 self._json(200, {"status": "success"})
 
         def _proxy(self, method: str) -> None:
-            with serving.lock:
-                port, tag = (serving.port, serving.tag) if serving.alive() else (None, None)
+            with serving.request() as (port, plan):
+                self._forward(method, port, plan)
+
+        def _forward(self, method: str, port: Optional[int], plan: Plan) -> None:
             if port is None:
                 self._error(
                     404 if method == "GET" else 503,
@@ -527,11 +634,14 @@ def make_handler(
                 if method == "POST"
                 else b""
             )
-            if raw and "json" in (self.headers.get("Content-Type") or ""):
+            if self.path.startswith("/v1/audio/"):
+                self._forward_audio(port, raw)
+                return
+            if raw and plan.tag and "json" in (self.headers.get("Content-Type") or ""):
                 try:
                     payload = json.loads(raw)
                     if isinstance(payload, dict) and "model" in payload:
-                        payload["model"] = tag  # flm serve names models by tag
+                        payload["model"] = plan.tag  # flm serve names models by tag
                         raw = json.dumps(payload).encode()
                 except ValueError:
                     pass
@@ -553,6 +663,42 @@ def make_handler(
             except httpx.HTTPError as exc:
                 self._error(502, f"FastFlowLM did not answer: {exc}")
             self.close_connection = True
+
+        def _forward_audio(self, port: int, raw: bytes) -> None:
+            """Chat waits behind speech, and FastFlowLM stops one only when its connection closes."""
+            upstream = http.client.HTTPConnection("127.0.0.1", port, timeout = _START_SECONDS)
+            done = threading.Event()
+            try:
+                upstream.connect()
+                threading.Thread(
+                    target = _hang_up_with_client,
+                    args = (self.connection, upstream.sock, done),
+                    daemon = True,
+                ).start()
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_HEADERS}
+                try:
+                    upstream.request("POST", self.path, body = raw, headers = headers)
+                    reply = upstream.getresponse()
+                except (OSError, http.client.HTTPException) as exc:
+                    self._error(502, f"FastFlowLM did not answer: {exc}")
+                    return
+                self.send_response(reply.status)
+                for key, value in reply.getheaders():
+                    if key.lower() not in _HOP_HEADERS:
+                        self.send_header(key, value)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while chunk := reply.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except ConnectionRefusedError as exc:
+                self._error(502, f"FastFlowLM did not answer: {exc}")
+            except (OSError, http.client.HTTPException):
+                pass  # one side hung up mid-reply
+            finally:
+                done.set()
+                upstream.close()
+                self.close_connection = True
 
     return Handler
 

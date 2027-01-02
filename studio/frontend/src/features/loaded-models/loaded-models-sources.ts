@@ -33,7 +33,7 @@ export type LoadedModelSource =
   | "stt"
   | "embedding";
 
-export type SttEngine = "transformers" | "mtmd" | "gguf" | "audiocpp";
+export type SttEngine = "transformers" | "mtmd" | "gguf" | "audiocpp" | "npu";
 
 export type LoadedModelEntry = {
   id: string;
@@ -67,6 +67,7 @@ export type SttStatusResponse = SttEngineStatus & {
   mtmd?: SttEngineStatus | null;
   gguf?: SttEngineStatus | null;
   audiocpp?: SttEngineStatus | null;
+  npu?: SttEngineStatus | null;
 };
 
 const STT_ENGINE_LABELS: Record<SttEngine, string> = {
@@ -74,6 +75,7 @@ const STT_ENGINE_LABELS: Record<SttEngine, string> = {
   mtmd: "llama.cpp",
   gguf: "whisper.cpp",
   audiocpp: "GGUF",
+  npu: "AMD NPU",
 };
 
 /** Where a row's model is used, by runtime holding the weights, not model kind. */
@@ -422,7 +424,7 @@ export function describeSttStatus(
   status: SttStatusResponse | null,
 ): LoadedModelEntry[] {
   if (!status) return [];
-  const engines: SttEngine[] = ["transformers", "mtmd", "gguf", "audiocpp"];
+  const engines: SttEngine[] = ["transformers", "mtmd", "gguf", "audiocpp", "npu"];
   const entries: LoadedModelEntry[] = [];
   for (const engine of engines) {
     const block = sttEngineStatus(status, engine);
@@ -447,7 +449,8 @@ export function describeSttStatus(
       // audio.cpp reports its name as device.
       detail: joinDetail(
         STT_ENGINE_LABELS[engine],
-        engine === "audiocpp" && block.device?.startsWith("audio.cpp")
+        engine === "npu" ||
+          (engine === "audiocpp" && block.device?.startsWith("audio.cpp"))
           ? null
           : block.device,
       ),

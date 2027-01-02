@@ -5,15 +5,17 @@ import {
   AUDIO_CPP_DICTATION_MODELS,
   isAudioCppFolderId,
 } from "./audio-cpp-catalog.ts";
+import { NPU_STT_MODEL } from "./npu-speech.ts";
 
-export type AudioSttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp";
+export type AudioSttEngine = "transformers" | "gguf" | "mtmd" | "audiocpp" | "npu";
 
 export function isAudioSttEngine(value: unknown): value is AudioSttEngine {
   return (
     value === "transformers" ||
     value === "gguf" ||
     value === "mtmd" ||
-    value === "audiocpp"
+    value === "audiocpp" ||
+    value === "npu"
   );
 }
 
@@ -47,6 +49,7 @@ const GGUF_REPO_SUFFIX = /-GGUF$/i;
 
 const KEY_BY_REPO = new Map<string, string>(
   [
+    [NPU_STT_MODEL, NPU_STT_MODEL],
     ...Object.entries(TRANSFORMERS_REPO_BY_KEY),
     ...Object.entries(GGUF_REPO_BY_KEY),
     ...Object.entries(MTMD_REPO_BY_KEY),
@@ -54,6 +57,7 @@ const KEY_BY_REPO = new Map<string, string>(
 );
 
 const ENGINE_BY_REPO = new Map<string, AudioSttEngine>([
+  [NPU_STT_MODEL.toLowerCase(), "npu"],
   ...Object.values(TRANSFORMERS_REPO_BY_KEY).map(
     (repoId) => [repoId.toLowerCase(), "transformers"] as const,
   ),
@@ -80,6 +84,7 @@ export function sttRepoIdForSidecarKey(
   const normalized = sidecarKey.trim().toLowerCase();
   if (engine === "audiocpp" || Object.hasOwn(AUDIOCPP_REPO_BY_KEY, normalized))
     return AUDIOCPP_REPO_BY_KEY[normalized] ?? sidecarKey;
+  if (engine === "npu") return NPU_STT_MODEL;
   if (engine === "gguf") return GGUF_REPO_BY_KEY[normalized] ?? sidecarKey;
   if (engine === "mtmd") return MTMD_REPO_BY_KEY[normalized] ?? sidecarKey;
   return TRANSFORMERS_REPO_BY_KEY[normalized] ?? sidecarKey;

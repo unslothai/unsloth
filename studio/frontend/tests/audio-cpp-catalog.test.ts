@@ -559,7 +559,7 @@ test("Settings > Voice lists a downloaded audio.cpp ASR repo the curated list do
     /status\.audiocpp\?\.downloaded_models \?\? \[\]\)\.filter\(\s*\(model\) => sttEngineFor\(model\) === "audiocpp"/,
   );
   assert.match(voiceTab, /audioCppModels=\{audioCppSttModels\}/);
-  assert.match(voiceTab, /sttPickerModels\(audioCppModels\)/);
+  assert.match(voiceTab, /sttPickerModels\(audioCppModels, npuModels\)/);
 });
 
 test("an Audio-page ASR pick sends its quant; other engines and saved keys send none", () => {
@@ -914,7 +914,7 @@ test("YuE2 generates from a style description alone; other music still needs lyr
 
 test("a custom GGUF dictation repo skips the Whisper-only validator", () => {
   const tab = readSrc("features/settings/tabs/voice-tab.tsx");
-  assert.match(tab, /!isCuratedSttModel\(model\) && sttEngineFor\(model\) !== "audiocpp"/);
+  assert.match(tab, /!isCuratedSttModel\(model\) && sttEngineFor\(model\) === "transformers"/);
 });
 
 test("the picked STT quant is remembered with the repo across a restart", () => {
