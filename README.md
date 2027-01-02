@@ -286,6 +286,49 @@ Install torchao first on Windows: `--torch-backend` looks for it only on the PyT
 See our [Blackwell guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-blackwell-rtx-50-series-and-unsloth) and [DGX Spark guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-nvidia-dgx-spark-and-unsloth). <br>
 To install Unsloth on **AMD** and **Intel** GPUs, follow our [AMD Guide](https://unsloth.ai/docs/basics/amd), [NPU Guide](https://unsloth.ai/docs/get-started/install/amd/amd-npu), and [Intel Guide](https://unsloth.ai/docs/get-started/install/intel).
 
+#### Configure a run with `unsloth train`
+
+Put your training settings in a YAML file so you can reuse them across runs. Save this example as `train.yaml`.
+
+```yaml
+model: unsloth/Qwen3.5-2B
+data:
+  dataset: yahma/alpaca-cleaned
+training:
+  num_epochs: 1
+  batch_size: 2
+  max_seq_length: 1024
+```
+
+##### Preview the resolved settings
+
+```bash
+unsloth train --config train.yaml --dry-run
+```
+
+`--dry-run` prints the resolved configuration, including defaults, and exits before loading the model or dataset or starting training.
+
+##### Override a setting for one run
+
+```bash
+unsloth train --config train.yaml --batch-size 1 --dry-run
+```
+
+Explicit flags take precedence over YAML settings. This preview shows `batch_size: 1` and keeps `num_epochs: 1` and `max_seq_length: 1024` from the file. The YAML file stays unchanged.
+
+##### Fix duplicate-key errors
+
+Keep each key once per mapping. For example, this `duplicate.yaml` repeats the `training` section.
+
+```yaml
+training:
+  num_epochs: 1
+training:
+  batch_size: 2
+```
+
+On builds that include [duplicate-key validation](https://github.com/unslothai/unsloth/pull/29651), running `unsloth train --config duplicate.yaml --dry-run` reports `duplicate key 'training'` at line 3, column 1 and exits with status `2`. Put both settings under one `training:` section, as in the first example. The CLI validates the file before applying flag overrides.
+
 ## 📒 Free Notebooks
 
 Train for free with our notebooks.
