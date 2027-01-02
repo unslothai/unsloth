@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for post-completion SSE stream teardown ReadError handling (#29587)."""
+"""A connection that drops after the finished answer is not an error; one that drops before it is (#29587)."""
 
 import asyncio
+import json
+import socket
+import struct
+import sys
 
 import httpx
 import pytest
@@ -11,218 +15,231 @@ import pytest
 from core.inference import external_provider as ep_mod
 from core.inference.external_provider import ExternalProviderClient
 
-
-def _drive(coro):
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.run_until_complete(loop.shutdown_asyncgens())
-        loop.close()
+_DONE = b"data: [DONE]\n\n"
+# Linger on for zero seconds: closing sends a reset. Windows packs two shorts.
+_LINGER_RESET = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
 
 
-async def _collect(agen):
-    out = []
-    async for line in agen:
-        out.append(line)
-    return out
+def _frame(payload, event = None):
+    head = f"event: {event}\n" if event else ""
+    return f"{head}data: {json.dumps(payload)}\n\n".encode()
 
 
-class _AcloseRaisesReadErrorStream(httpx.AsyncByteStream):
-    """Yields a complete SSE stream and raises an empty ReadError during aclose()."""
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        self._chunks = chunks
-        self.aclose_calls = 0
-
-    async def __aiter__(self):
-        for chunk in self._chunks:
-            yield chunk
-
-    async def aclose(self) -> None:
-        self.aclose_calls += 1
-        raise httpx.ReadError("")
+def _chat(delta, finish = None):
+    return _frame({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
 
 
-class _PostDoneReadResetStream(httpx.AsyncByteStream):
-    """Simulates WinError 10054 TCP reset on the read following data: [DONE] (or mid-stream)."""
+_CHAT = [_chat({"content": "hello"}), _chat({}, "stop"), _DONE]
+_KIMI_CALL = [
+    _chat(
+        {
+            "tool_calls": [
+                {"index": 0, "id": "c1", "function": {"name": "$web_search", "arguments": "{}"}}
+            ]
+        },
+        "tool_calls",
+    ),
+    _DONE,
+]
+_ANTHROPIC = [
+    _frame({"type": "message_start", "message": {"usage": {"input_tokens": 1}}}),
+    _frame({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}}),
+    _frame(
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "hello"},
+        }
+    ),
+    _frame({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+    _frame({"type": "message_stop"}),
+]
+_GEMINI = [
+    _frame({"candidates": [{"content": {"parts": [{"text": "hello"}]}}]}),
+    _frame({"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]}),
+]
+_RESPONSES = [
+    _frame({"type": "response.output_text.delta", "delta": "hello"}),
+    _frame({"type": "response.completed", "response": {"status": "completed"}}),
+]
 
+# provider, model, web search, the replies before the one under test, the reply under test
+_CASES = {
+    "vllm": ("vllm", "m", False, [], _CHAT),
+    "custom": ("custom", "m", False, [], _CHAT),
+    "kimi": ("kimi", "kimi-k2.6", False, [], _CHAT),
+    "kimi-search-first": ("kimi", "kimi-k2.6", True, [], _KIMI_CALL),
+    "kimi-search-fallback": ("kimi", "kimi-k2.6", True, [_CHAT], _CHAT),
+    "kimi-search-second": ("kimi", "kimi-k2.6", True, [_KIMI_CALL], _CHAT),
+    "anthropic": ("anthropic", "claude-sonnet-4-5", False, [], _ANTHROPIC),
+    "gemini": ("gemini", "gemini-2.5-flash", False, [], _GEMINI),
+    "openai": ("openai", "gpt-5", False, [], _RESPONSES),
+}
+
+
+class _Body(httpx.AsyncByteStream):
     def __init__(
         self,
-        chunks: list[bytes],
-        *,
-        message: str = "",
-    ) -> None:
-        self._chunks = chunks
-        self._message = message
+        chunks,
+        read_error = None,
+        close_error = None,
+        hang = False,
+    ):
+        self.chunks, self.read_error, self.close_error = chunks, read_error, close_error
+        self.hang, self.closed = hang, 0
 
     async def __aiter__(self):
-        for chunk in self._chunks:
+        for chunk in self.chunks:
             yield chunk
-        raise httpx.ReadError(self._message)
+        if self.hang:
+            await asyncio.sleep(60)
+        if self.read_error:
+            raise self.read_error
 
-    async def aclose(self) -> None:
-        raise httpx.ReadError(self._message)
+    async def aclose(self):
+        self.closed += 1
+        if self.close_error:
+            raise self.close_error
 
 
-def _mock_http_client(monkeypatch, handler):
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(ep_mod, "_http_client", httpx.AsyncClient(transport = transport))
+def _open(monkeypatch, case, body):
+    provider, model, search, before, _ = _CASES[case]
+    replies = [_Body(chunks) for chunks in before] + [body]
 
+    def handler(request):
+        if request.method != "POST":
+            return httpx.Response(404)
+        # A follow-up request after the one under test gets a whole answer.
+        stream = replies.pop(0) if replies else _Body(_CHAT)
+        return httpx.Response(200, stream = stream, headers = {"content-type": "text/event-stream"})
 
-def test_vllm_aclose_read_error_after_completed_stream_does_not_emit_502(monkeypatch):
-    stream = _AcloseRaisesReadErrorStream(
-        [
-            b'data: {"id":"cmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hello"}}]}\n\n',
-            b"data: [DONE]\n\n",
-        ]
+    client = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    monkeypatch.setattr(ep_mod, "_http_client", client)
+    url = "https://provider.test/v1"
+    if provider == "gemini":
+        url = "https://generativelanguage.googleapis.com/v1beta"
+    return ExternalProviderClient(provider, url, "k").stream_chat_completion(
+        messages = [{"role": "user", "content": "hi"}],
+        model = model,
+        **({"enabled_tools": ["web_search"]} if search else {}),
     )
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
 
-    _mock_http_client(monkeypatch, handler)
+def _run(monkeypatch, case, body):
+    async def collect():
+        return [line async for line in _open(monkeypatch, case, body)]
 
-    async def run():
-        client = ExternalProviderClient(
-            provider_type = "vllm",
-            base_url = "http://127.0.0.1:8000/v1",
-            api_key = "",
-        )
-        lines = await _collect(
-            client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "Qwen/Qwen3-8B",
-            )
-        )
-        await client.close()
-        return lines
-
-    lines = _drive(run())
-    assert stream.aclose_calls >= 1
-    assert any("hello" in line for line in lines), lines
-    assert lines[-1] == "data: [DONE]", lines
-    assert not any('"provider_error"' in line or "502" in line for line in lines), lines
+    return asyncio.run(collect())
 
 
-def test_vllm_post_done_read_reset_does_not_emit_502(monkeypatch):
-    stream = _PostDoneReadResetStream(
-        [
-            b'data: {"id":"cmpl-2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"world"}}]}\n\n',
-            b"data: [DONE]\n\n",
-        ]
-    )
+def _errors(lines):
+    return [line for line in lines if '"error"' in line]
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
 
-    _mock_http_client(monkeypatch, handler)
+@pytest.mark.parametrize("case", _CASES)
+def test_a_close_error_after_the_answer_is_not_reported(monkeypatch, case):
+    body = _Body(_CASES[case][-1], close_error = httpx.ReadError(""))
+    lines = _run(monkeypatch, case, body)
+    assert body.closed == 1
+    assert "hello" in "".join(lines)
+    assert not _errors(lines)
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError, httpx.RemoteProtocolError, httpx.ReadTimeout])
+@pytest.mark.parametrize("case", [case for case in _CASES if case != "gemini"])
+def test_a_drop_after_the_answer_is_not_reported(monkeypatch, case, error):
+    lines = _run(monkeypatch, case, _Body(_CASES[case][-1], read_error = error("")))
+    assert "hello" in "".join(lines)
+    assert not _errors(lines)
+
+
+@pytest.mark.parametrize("close_error", [None, httpx.ReadError("")])
+@pytest.mark.parametrize("case", _CASES)
+def test_a_drop_during_the_answer_is_reported(monkeypatch, case, close_error):
+    chunks = _CASES[case][-1]
+    # Gemini has no end frame, so its whole reply followed by a drop is still a drop.
+    chunks = chunks if case == "gemini" else chunks[:-1]
+    body = _Body(chunks, read_error = httpx.ReadError("reset"), close_error = close_error)
+    errors = _errors(_run(monkeypatch, case, body))
+    assert len(errors) == 1 and "502" in errors[0] and "reset" in errors[0]
+    assert body.closed == 1
+
+
+@pytest.mark.parametrize("close_error", [None, httpx.ReadError("")])
+@pytest.mark.parametrize("case", _CASES)
+def test_a_cancelled_request_closes_the_connection(monkeypatch, case, close_error):
+    body = _Body(_CASES[case][-1][:1], hang = True, close_error = close_error)
 
     async def run():
-        client = ExternalProviderClient(
-            provider_type = "vllm",
-            base_url = "http://127.0.0.1:8000/v1",
-            api_key = "",
-        )
-        lines = await _collect(
-            client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "Qwen/Qwen3-8B",
-            )
-        )
-        await client.close()
-        return lines
+        async def read():
+            async for _ in _open(monkeypatch, case, body):
+                pass
 
-    lines = _drive(run())
-    assert any("world" in line for line in lines), lines
-    assert lines[-1] == "data: [DONE]", lines
-    assert not any('"provider_error"' in line or "502" in line for line in lines), lines
+        task = asyncio.create_task(read())
+        await asyncio.sleep(0.1)
+        assert not body.closed
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert body.closed == 1
+
+    asyncio.run(run())
 
 
-def test_vllm_midstream_read_error_before_done_still_emits_502(monkeypatch):
-    """Control: a real transport drop before [DONE] must still surface as a 502 error frame."""
-    stream = _PostDoneReadResetStream(
-        [
-            b'data: {"id":"cmpl-3","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"partial"}}]}\n\n',
-        ],
-        message = "connection reset mid-stream",
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http_client(monkeypatch, handler)
+@pytest.mark.parametrize("case", [case for case in _CASES if case != "kimi-search-first"])
+def test_an_abandoned_stream_closes_the_connection(monkeypatch, case):
+    body = _Body(_CASES[case][-1], close_error = httpx.ReadError(""))
 
     async def run():
-        client = ExternalProviderClient(
-            provider_type = "vllm",
-            base_url = "http://127.0.0.1:8000/v1",
-            api_key = "",
-        )
-        lines = await _collect(
-            client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "Qwen/Qwen3-8B",
-            )
-        )
-        await client.close()
-        return lines
+        stream = _open(monkeypatch, case, body)
+        async for line in stream:
+            if "hello" in line:
+                break
+        await stream.aclose()
+        # The wrapper's inner generator is finalized by the event loop.
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert body.closed == 1
 
-    lines = _drive(run())
-    assert any("partial" in line for line in lines), lines
-    assert any(
-        '"status_code": 502' in line or '"status": 502' in line or "502" in line for line in lines
-    ), lines
+    asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["aclose", "post_completed"])
-def test_openai_responses_aclose_and_post_completed_read_error_do_not_emit_502(monkeypatch, mode):
-    payload = [
-        b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"ok"}\n\n',
-        b'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}\n\n',
-    ]
-    stream = (
-        _AcloseRaisesReadErrorStream(payload + [b"data: [DONE]\n\n"])
-        if mode == "aclose"
-        else _PostDoneReadResetStream(payload)
-    )
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            stream = stream,
-            headers = {"content-type": "text/event-stream"},
-        )
-
-    _mock_http_client(monkeypatch, handler)
-
+@pytest.mark.parametrize("finished", [True, False])
+def test_an_http_1_0_server_that_resets_every_connection(monkeypatch, finished):
     async def run():
-        client = ExternalProviderClient(
-            provider_type = "openai",
-            base_url = "https://api.openai.com/v1",
-            api_key = "sk-openai-test",
-        )
-        lines = await _collect(
-            client.stream_chat_completion(
-                messages = [{"role": "user", "content": "hi"}],
-                model = "gpt-5",
-            )
-        )
-        await client.close()
-        return lines
+        connections = 0
 
-    lines = _drive(run())
-    assert any("ok" in line for line in lines), lines
-    assert not any('"provider_error"' in line or "502" in line for line in lines), lines
+        async def serve(reader, writer):
+            nonlocal connections
+            connections += 1
+            head = await reader.readuntil(b"\r\n\r\n")
+            await reader.readexactly(int(head.lower().split(b"content-length:")[1].split()[0]))
+            writer.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            for chunk in _CHAT if finished else _CHAT[:1]:
+                writer.write(chunk)
+            await writer.drain()
+            await asyncio.sleep(0.1)
+            writer.transport.get_extra_info("socket").setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, _LINGER_RESET
+            )
+            writer.transport.abort()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1"
+        async with httpx.AsyncClient() as http:
+            monkeypatch.setattr(ep_mod, "_http_client", http)
+            for turn in range(1, 4):
+                client = ExternalProviderClient("vllm", url, "")
+                lines = [
+                    line
+                    async for line in client.stream_chat_completion(
+                        messages = [{"role": "user", "content": "hi"}], model = "m"
+                    )
+                ]
+                assert "hello" in "".join(lines)
+                assert bool(_errors(lines)) is not finished
+                assert connections == turn
+                assert not http._transport._pool.connections
+        server.close()
+
+    asyncio.run(run())

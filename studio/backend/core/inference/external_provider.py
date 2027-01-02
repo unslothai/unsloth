@@ -2141,20 +2141,13 @@ class _StallBoundStream(httpx.AsyncByteStream):
             yield chunk
 
     async def aclose(self):
-        await self.inner.aclose()
+        # A close error must not replace a finished answer, a cancellation or the read error.
+        with contextlib.suppress(Exception):
+            await self.inner.aclose()
 
 
-async def _safe_aclose_stream(response: Any, lines_gen: Any = None) -> None:
-    """Close ``response`` first (setting ``PoolByteStream._closed = True`` so
-    ``lines_gen.aclose()`` becomes a no-op) while ignoring transport teardown
-    errors after stream completion or cancellation."""
-    for closer in (response, lines_gen):
-        if closer is None:
-            continue
-        try:
-            await closer.aclose()
-        except Exception:
-            pass
+def _is_done_line(line: str) -> bool:
+    return line.startswith("data:") and line[5:].strip() == "[DONE]"
 
 
 class _StreamBounds:
@@ -2177,7 +2170,6 @@ class _StreamBounds:
         if self.wait_s is not None:
             self.deadline = start_first_token_wait(self.wait_s)
         headers_seen = False
-        body_completed = False
         try:
             async with request as response:
                 headers_seen = True
@@ -2188,18 +2180,12 @@ class _StreamBounds:
                     self._body = _StallBoundStream(response.stream)
                     response.stream = self._body
                 yield response
-                body_completed = True
         except httpx.ReadTimeout as exc:
-            if body_completed:
-                return
             if headers_seen or self.wait_s is None:
                 raise
             raise _FirstTokenTimeout(
                 "No response headers within the first-token waiting limit."
             ) from exc
-        except (httpx.HTTPError, OSError):
-            if not body_completed:
-                raise
         finally:
             if self.wait_s is not None:
                 finish_first_token_wait()
@@ -2211,12 +2197,14 @@ class _StreamBounds:
         waiting = deadline is not None
         progress = -math.inf
         event = None
+        done = False
         try:
             while True:
                 if not waiting and self._body is not None:
                     # A single SSE line can take longer than the stall limit while bytes arrive.
                     self._body.stall_s = socket_timeout(self.stall_s)
                     async for line in lines:
+                        done = done or _is_done_line(line)
                         yield line
                     return
                 remaining = max(deadline - time.monotonic(), 0.0) if waiting else self.stall_s
@@ -2252,12 +2240,16 @@ class _StreamBounds:
                             if type(processed) in (int, float) and processed > progress:
                                 progress = processed
                                 deadline = start_first_token_wait(self.wait_s)
+                done = done or _is_done_line(line)
                 yield line
+        except httpx.TransportError:
+            # Some servers reset the socket right after [DONE]: the answer is whole.
+            if not done:
+                raise
         finally:
             if waiting:
                 finish_first_token_wait()
-            with contextlib.suppress(Exception):
-                await lines.aclose()
+            await lines.aclose()
 
 
 def _kimi_search(enabled_tools, tool_choice):
@@ -3047,10 +3039,6 @@ class ExternalProviderClient:
                             line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
-                        except (httpx.ReadError, httpx.RemoteProtocolError):
-                            if event_counts.get("done", 0) > 0:
-                                break
-                            raise
                         if not line.strip():
                             continue
                         if line.startswith("data:"):
@@ -3123,7 +3111,8 @@ class ExternalProviderClient:
                         yield _build_web_search_tool_end()
                         web_search_tool_ended = True
                 except GeneratorExit:
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()  # set PoolByteStream._closed=True FIRST
+                    await lines_gen.aclose()  # now safe — aclose() is a no-op
                     raise
                 finally:
                     logger.info(
@@ -3136,7 +3125,8 @@ class ExternalProviderClient:
                         len(web_search_citations),
                         event_counts,
                     )
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
 
         except httpx.ConnectError as exc:
             logger.error("Connection error to %s: %s", self.provider_type, exc)
@@ -3240,10 +3230,6 @@ class ExternalProviderClient:
                             line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
-                        except (httpx.ReadError, httpx.RemoteProtocolError):
-                            if event_counts.get("done", 0) > 0:
-                                break
-                            raise
                         if not line.strip() or not line.startswith("data:"):
                             continue
                         data_str = line[len("data:") :].strip()
@@ -3282,10 +3268,12 @@ class ExternalProviderClient:
                             if choice.get("finish_reason") == "tool_calls":
                                 break
                 except GeneratorExit:
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
                     raise
                 finally:
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
         except httpx.HTTPError as exc:
             logger.error("Kimi first-call HTTP error: %s", exc)
             yield _error_sse_line(
@@ -3339,10 +3327,12 @@ class ExternalProviderClient:
                                 if relayed is not None:
                                     yield relayed
                     except GeneratorExit:
-                        await _safe_aclose_stream(response, lines_gen)
+                        await response.aclose()
+                        await lines_gen.aclose()
                         raise
                     finally:
-                        await _safe_aclose_stream(response, lines_gen)
+                        await response.aclose()
+                        await lines_gen.aclose()
             except httpx.HTTPError as exc:
                 logger.error("Kimi fallback HTTP error: %s", exc)
                 yield _error_sse_line(
@@ -3431,10 +3421,6 @@ class ExternalProviderClient:
                             line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
-                        except (httpx.ReadError, httpx.RemoteProtocolError):
-                            if event_counts.get("done", 0) > 0:
-                                break
-                            raise
                         if not line.strip():
                             continue
                         if line.startswith("data:"):
@@ -3470,7 +3456,8 @@ class ExternalProviderClient:
                             continue
                         yield relayed
                 except GeneratorExit:
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
                     raise
                 finally:
                     logger.info(
@@ -3483,7 +3470,8 @@ class ExternalProviderClient:
                         (last_usage or {}).get("prompt_tokens"),
                         (last_usage or {}).get("completion_tokens"),
                     )
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
         except httpx.HTTPError as exc:
             logger.error("Kimi second-call HTTP error: %s", exc)
             yield _error_sse_line(
@@ -4311,10 +4299,6 @@ class ExternalProviderClient:
                             line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
-                        except (httpx.ReadError, httpx.RemoteProtocolError):
-                            if event_counts.get("done", 0) > 0:
-                                break
-                            raise
                         if not line or line.startswith("event:"):
                             continue
                         if not line.startswith("data:"):
@@ -4830,7 +4814,7 @@ class ExternalProviderClient:
                             if usage_line:
                                 yield usage_line
                             yield "data: [DONE]"
-                            await _safe_aclose_stream(response)
+                            await response.aclose()  # set PoolByteStream._closed=True FIRST
                             break
 
                         elif event_type == "error":
@@ -4848,7 +4832,8 @@ class ExternalProviderClient:
                             )
                             break
                 except GeneratorExit:
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()  # set PoolByteStream._closed=True FIRST
+                    await lines_gen.aclose()  # now safe — aclose() is a no-op
                     raise
                 finally:
                     web_search_requested = bool(enabled_tools and "web_search" in enabled_tools)
@@ -4913,7 +4898,8 @@ class ExternalProviderClient:
                         compaction_blocks_seen,
                         event_counts,
                     )
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
 
         except httpx.ConnectError as exc:
             logger.error("Connection error to %s: %s", self.provider_type, exc)
@@ -5904,10 +5890,6 @@ class ExternalProviderClient:
                             line = await lines_gen.__anext__()
                         except StopAsyncIteration:
                             break
-                        except (httpx.ReadError, httpx.RemoteProtocolError):
-                            if event_counts.get("done", 0) > 0:
-                                break
-                            raise
                         if not line.strip():
                             continue
                         if line.startswith("data:"):
@@ -6363,7 +6345,8 @@ class ExternalProviderClient:
                     yield "data: [DONE]"
                 finally:
                     # Close response first so lines_gen.aclose() is a no-op.
-                    await _safe_aclose_stream(response, lines_gen)
+                    await response.aclose()
+                    await lines_gen.aclose()
 
         except httpx.ConnectError as exc:
             logger.error("Connection error to %s: %s", self.provider_type, exc)
@@ -7242,8 +7225,8 @@ class ExternalProviderClient:
                                 line = await lines_gen.__anext__()
                             except StopAsyncIteration:
                                 break
-                            except (httpx.ReadError, httpx.RemoteProtocolError):
-                                if response_completed or done_emitted:
+                            except httpx.TransportError:
+                                if response_completed:
                                     break
                                 raise
                             if not line:
@@ -7723,7 +7706,8 @@ class ExternalProviderClient:
                                 )
                                 break
                     except GeneratorExit:
-                        await _safe_aclose_stream(response, lines_gen)
+                        await response.aclose()
+                        await lines_gen.aclose()
                         raise
                     finally:
                         web_search_requested = bool(enabled_tools and "web_search" in enabled_tools)
@@ -7768,7 +7752,8 @@ class ExternalProviderClient:
                             (last_usage or {}).get("output_tokens"),
                             cached_input_tokens,
                         )
-                        await _safe_aclose_stream(response, lines_gen)
+                        await response.aclose()
+                        await lines_gen.aclose()
                     return
 
         except httpx.ConnectError as exc:
