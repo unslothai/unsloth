@@ -3985,9 +3985,13 @@ def _converter_matches(conversion, names):
 
 
 def _packed_4bit(value):
-    """bitsandbytes stores a packed 4-bit stack as [n, 1] bytes."""
+    """[n, 1] bytes, or [experts, n, 1] where unsloth_zoo joined experts the file stores one by one."""
+    import torch
+
     shape = getattr(value, "shape", None)
-    return shape is not None and len(shape) == 2 and shape[1] == 1
+    if shape is None or len(shape) not in (2, 3) or shape[-1] != 1:
+        return False
+    return len(shape) == 2 or value.dtype == torch.uint8
 
 
 def _dense_param_names(

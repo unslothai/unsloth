@@ -9,6 +9,7 @@ bnb = pytest.importorskip("bitsandbytes")
 
 from unsloth.import_fixes import (  # noqa: E402
     _BNB_PREQUANTIZED_SAVE_FLAG,
+    _dense_param_names,
     fix_transformers_bnb_prequantized_save,
 )
 
@@ -197,6 +198,33 @@ def test_an_aliased_packed_stack_is_skipped_under_every_name():
     state_dict[alias] = state_dict["model.language_model.experts.gate_up_proj"]
     saved = cml.revert_weight_conversion(model, dict(state_dict))
     assert torch.equal(saved[alias], state_dict[alias])
+    _packed_saved(saved, state_dict, "model.language_model.experts.gate_up_proj")
+
+
+def _model_with_joined_experts():
+    """unsloth_zoo joins experts the file stores one by one: a column of bytes for each, [experts, n, 1]."""
+    model = _Model(quantized = True)
+    param = model.model.language_model.experts.gate_up_proj
+    param.data = param.data.view(4, -1, 1)
+    return model
+
+
+def test_joined_experts_count_as_packed():
+    model = _model_with_joined_experts()
+    name = "model.language_model.experts.gate_up_proj"
+    assert name not in _dense_param_names(model, {name}, _state_dict(model))
+    # A dense stack whose experts have one column.
+    assert name in _dense_param_names(model, {name}, {name: torch.zeros(4, 64, 1)})
+
+
+def test_joined_experts_are_saved_as_they_are():
+    cml = _modules()
+    fix_transformers_bnb_prequantized_save()
+    model = _model_with_joined_experts()
+    model._weight_conversions = _conversions(cml)
+    state_dict = _state_dict(model)
+    saved = cml.revert_weight_conversion(model, dict(state_dict))
+    assert set(saved) == {_saved_name(k) for k in state_dict}
     _packed_saved(saved, state_dict, "model.language_model.experts.gate_up_proj")
 
 
