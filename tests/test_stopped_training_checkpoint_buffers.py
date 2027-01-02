@@ -20,7 +20,10 @@ from torch.utils.checkpoint import checkpoint
 import unsloth  # noqa: F401
 from unsloth.models import _utils, rl
 from unsloth.models.loader_utils import _release_traceback_locals
+from unsloth.out_of_memory import is_out_of_memory
 from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+from tests._card_errors import driver_error
 
 
 def _wrapped(run, reset):
@@ -31,6 +34,7 @@ def _wrapped(run, reset):
     scope["reset_unsloth_gradient_checkpointing_buffers"] = reset
     scope["_inside_training_step"] = _utils._inside_training_step
     scope.update(torch = torch, _unsloth_release_traceback_locals = _release_traceback_locals)
+    scope["_unsloth_is_out_of_memory"] = is_out_of_memory
     exec(body, scope)
     return scope["prepare_for_training_mode"](run)
 
@@ -167,6 +171,7 @@ def _depth(error):
     [
         (KeyboardInterrupt(), "1", True),
         (torch.OutOfMemoryError("CUDA out of memory"), "1", True),
+        (driver_error("out of memory"), "1", True),
         (ValueError("a mistake in a callback"), "1", False),
         (torch.OutOfMemoryError("CUDA out of memory"), "2", False),
     ],
@@ -348,6 +353,94 @@ def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reent
     assert not held or kept[0].grad_fn is not None
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, ValueError])
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("verdict", ["plain", "measure"])
+@pytest.mark.parametrize("checkpointed", ["every layer", "the first layers", "no layer"])
+def test_a_stop_in_a_compiled_block_frees_the_layers_before_it(
+    monkeypatch, checkpointed, verdict, held, error
+):
+    from unsloth.models import _block_compile as blocks
+
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.setattr(torch, "compile", lambda function, **kwargs: function)
+    measured = []
+    monkeypatch.setattr(blocks, "_auto_observe", lambda *args: verdict)
+    monkeypatch.setattr(blocks, "_auto_measure", lambda call, hidden: call())
+    monkeypatch.setattr(blocks, "_quiet_probe", lambda: False)
+    monkeypatch.setitem(blocks._CUDAGRAPH_STATE["auto"], "phase", "probe")
+    measure = blocks._measure_saved
+    monkeypatch.setattr(
+        blocks, "_measure_saved", lambda *args: measured.append(1) or measure(*args)
+    )
+
+    class ToyDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear, self.stops = torch.nn.Linear(4, 4), False
+
+        def forward(self, hidden_states):
+            hidden_states = hidden_states + self.linear(hidden_states)
+            if self.stops:
+                raise error
+            return hidden_states
+
+    blocks._wrap(ToyDecoderLayer, {})
+    activations, kept, layers = [], [] if held else None, [ToyDecoderLayer() for _ in range(6)]
+    layers[4].stops = True
+    count = {"every layer": 6, "the first layers": 3, "no layer": 0}[checkpointed]
+
+    def step():
+        hidden = torch.ones(1, 2, 4, requires_grad = True) * 2
+        activations.append(weakref.ref(hidden))
+        for index, layer in enumerate(layers):
+            if index < count:
+                hidden = checkpoint(layer, hidden, use_reentrant = False)
+            else:
+                hidden = layer(hidden)
+            activations.append(weakref.ref(hidden))
+            if held and index == 3:
+                kept.append(hidden)
+
+    with pytest.raises(error) as caught:
+        step()
+    assert measured and len(activations) == 5
+    _release_traceback_locals(caught.value)
+    gc.collect()
+    if held:
+        assert kept[0].grad_fn is not None
+    else:
+        assert all(ref() is None for ref in activations)
+    layers[4].stops = False
+    assert layers[4](torch.ones(1, 2, 4, requires_grad = True)).requires_grad
+
+
+@pytest.mark.parametrize("module, freed", [("unsloth.models.any", True), ("my_script", False)])
+def test_a_function_made_for_one_call_lets_go_of_the_graph_only_if_it_is_ours(module, freed):
+    source = """
+def run(hidden, weight):
+    values = dict(rows = (hidden, 1))
+    def call():
+        if stops:
+            raise KeyboardInterrupt
+        return values
+    def frozen():
+        return weight
+    made.extend([call, frozen])
+    call()
+"""
+    scope = dict(__name__ = module, made = [], stops = True)
+    exec(source, scope)
+    weight = torch.nn.Parameter(torch.ones(1))
+    assert _stopped_with_graph(lambda hidden: scope["run"](hidden, weight)) is freed
+    scope["stops"] = False
+    call, frozen = scope["made"]
+    assert frozen() is weight
+    if not freed:
+        assert call()["rows"][0].grad_fn is not None
+
+
 def test_tensors_in_frames_of_the_user_keep_their_graph():
     kept = torch.ones(4, requires_grad = True) * 2
 
@@ -430,3 +523,168 @@ def test_a_nested_run_leaves_the_outer_step_waiting_for_its_backward():
 
     training_step()
     assert not planner.backward_seen
+
+
+def _tiny_model(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    if kind == "whisper":
+        sizes = dict(d_model = 16, encoder_layers = 2, decoder_layers = 2, num_mel_bins = 8)
+        sizes.update(encoder_attention_heads = 2, decoder_attention_heads = 2)
+        sizes.update(encoder_ffn_dim = 16, decoder_ffn_dim = 16, vocab_size = 64)
+        sizes.update(max_source_positions = 10, max_target_positions = 16)
+        sizes.update(pad_token_id = 0, bos_token_id = 1, eos_token_id = 2)
+        sizes.update(decoder_start_token_id = 1, suppress_tokens = None, begin_suppress_tokens = None)
+        model = transformers.WhisperForConditionalGeneration(transformers.WhisperConfig(**sizes))
+        row = dict(input_features = torch.ones(8, 20).tolist(), labels = [5, 6, 7, 8])
+        return model, row, model.model.decoder.layers
+    sizes = dict(vocab_size = 64, hidden_size = 16, intermediate_size = 16, num_hidden_layers = 2)
+    sizes.update(hidden_dropout_prob = 0.0, attention_probs_dropout_prob = 0.0)
+    config = transformers.BertConfig(num_attention_heads = 2, num_labels = 3, **sizes)
+    model = transformers.BertForSequenceClassification(config)
+    return model, dict(input_ids = [5, 6, 7, 8], labels = 1), model.bert.encoder.layer
+
+
+@pytest.fixture
+def plain(monkeypatch, tmp_path):
+    import transformers
+
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    # By hand: after a failed test pytest deletes these itself, and monkeypatch would stop on that.
+    names = ("last_exc", "last_value")
+    before = {name: getattr(sys, name, None) for name in names}
+    sys.last_exc = sys.last_value = None
+
+    class Run:
+        def __init__(self, kind):
+            self.model, row, layers = _tiny_model(kind)
+            self.rows, self.steps, self.stops, self.seen = [row] * 8, 0, None, []
+            layers[0].register_forward_hook(self._root)
+            layers[1].register_forward_pre_hook(self._stop)
+
+        def _root(self, module, args, output):
+            hidden = output[0] if isinstance(output, tuple) else output
+            if not hidden.requires_grad:
+                return output
+            hidden = _Root.apply(hidden, self.seen)
+            return (hidden, *output[1:]) if isinstance(output, tuple) else hidden
+
+        def _stop(self, module, args):
+            self.steps += 1
+            if self.stops is not None and self.steps == 2:
+                raise self.stops
+
+        def trainer(
+            self,
+            steps = 3,
+            **kwargs,
+        ):
+            args = transformers.TrainingArguments(
+                output_dir = str(tmp_path),
+                per_device_train_batch_size = 2,
+                max_steps = steps,
+                logging_steps = 1,
+                report_to = "none",
+                save_strategy = "no",
+                use_cpu = True,
+                disable_tqdm = True,
+            )
+            sets = dict(train_dataset = self.rows, eval_dataset = self.rows[:2])
+            return transformers.Trainer(model = self.model, args = args, **sets, **kwargs)
+
+        def stop(self, trainer, error):
+            self.stops, self.steps = error, 0
+            with pytest.raises(type(error)) as caught:
+                trainer.train()
+            self.stops = None
+            sys.last_exc = sys.last_value = caught.value
+            return self.held()
+
+        def held(self):
+            gc.collect()
+            return self.seen[-1]() is not None
+
+    yield Run
+    for name in names:
+        if before[name] is None:
+            vars(sys).pop(name, None)
+        else:
+            setattr(sys, name, before[name])
+
+
+_STOPS = [
+    (KeyboardInterrupt(), False),
+    (torch.OutOfMemoryError("CUDA out of memory"), False),
+    (driver_error("out of memory"), False),
+    (ValueError("a mistake in compute_loss"), True),
+]
+
+
+@pytest.mark.parametrize("error, held", _STOPS)
+@pytest.mark.parametrize("kind", ["whisper", "classifier"])
+def test_a_plain_trainer_frees_a_stopped_step(plain, kind, error, held):
+    from transformers import TrainerCallback
+
+    error = type(error)(*error.args)
+    run = plain(kind)
+    trainer = run.trainer()
+    assert run.stop(trainer, error) is held
+    assert trainer.evaluate()["eval_loss"] > 0
+    assert len(trainer.predict(run.rows[:2]).label_ids) == 2
+    stopped = run.seen[-1]
+    at_start = []
+
+    class Look(TrainerCallback):
+        def on_train_begin(self, *args, **kwargs):
+            at_start.append(stopped() is None)
+
+    trainer.add_callback(Look())
+    assert trainer.train().global_step == 3
+    assert at_start == [True]
+
+
+def test_a_plain_trainer_leaves_an_error_to_the_debugger(plain):
+    run = plain("classifier")
+    run.stop(run.trainer(), ValueError("a mistake"))
+    frames = [frame for frame, _ in traceback.walk_tb(sys.last_exc.__traceback__)]
+    assert any("inputs" in frame.f_locals for frame in frames)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), ValueError("a mistake")])
+def test_a_plain_trainer_in_a_callback_leaves_the_outer_run_alone(plain, monkeypatch, error):
+    from transformers import TrainerCallback
+
+    def losses(trainer):
+        trainer.train()
+        return [row["loss"] for row in trainer.state.log_history if "loss" in row]
+
+    alone = losses(plain("classifier").trainer())
+    inner, resets = plain("whisper"), []
+
+    class Nested(TrainerCallback):
+        def on_step_end(self, *args, **kwargs):
+            inner.stop(inner.trainer(), error)
+            inner.trainer(steps = 1).train()
+
+    monkeypatch.setattr(
+        zoo_gc, "reset_unsloth_gradient_checkpointing_buffers", lambda: resets.append(1)
+    )
+    assert losses(plain("classifier").trainer(callbacks = [Nested()])) == alone
+    assert resets == []
+
+
+def test_a_plain_trainer_without_a_stop_cleans_nothing(plain, monkeypatch):
+    from unsloth.models import loader_utils
+
+    calls = []
+    monkeypatch.setattr(loader_utils, "_release_traceback_locals", calls.append)
+    monkeypatch.setattr(
+        zoo_gc, "reset_unsloth_gradient_checkpointing_buffers", lambda: calls.append("reset")
+    )
+    run = plain("classifier")
+    trainer = run.trainer()
+    trainer.train()
+    trainer.evaluate()
+    trainer.train()
+    assert calls == []

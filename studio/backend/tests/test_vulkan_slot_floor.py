@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import _launch_plan_harness as H
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -170,3 +171,16 @@ def test_the_drafter_goes_before_the_chats(plain, one, want, probes, monkeypatch
 
     assert load(backend, AUTO) == want
     assert calls == probes
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_only_the_timed_inkling_file(tmp_path):
+    arms = {
+        "slotq3": {"free_mib": 15872, "total_mib": 16368},
+        "slotq4": {"free_mib": 20480, "total_mib": 24560},
+    }
+    ids = [f"vulkan-linux|inkling2_mini_{arm[4:]}kxl|v24|g4|r64|{arm}" for arm in arms]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    plans = H.plan_variants(tmp_path, [(ids, {}, release)], {**H.PROFILES, **arms})[0]
+    got = [[H.flag(plans[k][0]["argv"], f) for f in ("-c", "--parallel")] for k in ids]
+    assert got == [["32768", "1"], ["20224", "4"]]

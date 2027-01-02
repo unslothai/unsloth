@@ -506,26 +506,42 @@ def gather_replica(
 
 def _adapter_state(model):
     try:
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTunerLayer
     except ImportError:
         return None
+    state = None
     for module in model.modules():
         if isinstance(module, BaseTunerLayer):
-            return bool(module.disable_adapters), module.active_adapter
-    return None
+            state = bool(module.disable_adapters), module.active_adapter
+            # Trained tokens have no active adapter where the model's has none for them: LoRA layers know it.
+            if not isinstance(module, TrainableTokensLayer):
+                break
+    return state
 
 
 def _apply_adapter_state(root, state):
     # PEFT's private fields: enable_adapters / set_adapter also flip requires_grad on the adapters.
     if state is None:
         return
+    from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
     from peft.tuners.tuners_utils import BaseTunerLayer
+    from peft.utils.other import AuxiliaryTrainingWrapper
 
     disabled, active = state
+    names = [active] if isinstance(active, str) else list(active)
     for module in root.modules():
-        if isinstance(module, BaseTunerLayer):
-            module._disable_adapters = disabled
-            module._active_adapter = active
+        # modules_to_save and trained tokens: without one of these adapters they are the original module.
+        if isinstance(module, AuxiliaryTrainingWrapper):
+            own = [name for name in names if name in module._adapters]
+        elif isinstance(module, TrainableTokensLayer):
+            own = [name for name in names if name in module.trainable_tokens_delta]
+        elif isinstance(module, BaseTunerLayer):
+            own = active
+        else:
+            continue
+        module._disable_adapters = disabled
+        module._active_adapter = own
 
 
 def _note_trained(stage):
@@ -1187,6 +1203,10 @@ def _batch(stage, inputs):
         for k in ("attention_mask", "position_ids", "packed_seq_lengths")
         if inputs.get(k) is not None
     }
+    positions = extra.get("position_ids")
+    if torch.is_tensor(positions) and positions.dim() == 2 and len(positions) == 1 < len(input_ids):
+        # One row of positions for the whole batch: every row has these documents.
+        extra["position_ids"] = positions.expand(len(input_ids), -1)
     mask, count = (inputs.get(k) for k in _ROUTER_KEYS)
     if mask is None and count is not None:
         mask = (torch.arange(input_ids.shape[1]) < int(count))[None]
@@ -2740,7 +2760,9 @@ def pp_trainer_setup(trainer):
         trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
-        install(trainer, stage)
+
+        driver = install(trainer, stage)
+        trainer.__dict__["_unsloth_stages_share_batch"] = driver.replays
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
         how = "every step runs through the pipeline schedule"

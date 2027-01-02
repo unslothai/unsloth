@@ -193,13 +193,12 @@ def _mlx_from_pretrained(
         zoo_mlx.vllm_utils = vllm_utils
     monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
     monkeypatch.setitem(sys.modules, "unsloth_zoo.mlx", zoo_mlx)
-    # Load ._gguf_load under its package name without importing the package.
-    spec = importlib.util.spec_from_file_location(
-        "unsloth._gguf_load", INIT.parent / "_gguf_load.py"
-    )
-    gguf_load = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gguf_load)
-    monkeypatch.setitem(sys.modules, "unsloth._gguf_load", gguf_load)
+    # Load its submodules under their package name without importing the package.
+    for name in ("_gguf_load", "_chat_template_repairs"):
+        spec = importlib.util.spec_from_file_location(f"unsloth.{name}", INIT.parent / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setitem(sys.modules, spec.name, module)
     namespace = {
         "__name__": "unsloth",
         "__package__": "unsloth",

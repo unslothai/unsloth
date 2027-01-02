@@ -4,11 +4,11 @@
 // Account switch clears it
 const PREFIX = "unsloth_last_prompt:";
 
-export function readLastPrompt(key: string): string {
+export function readLastPrompt(key: string, neverSaved = ""): string {
   try {
-    return localStorage.getItem(PREFIX + key) ?? "";
+    return localStorage.getItem(PREFIX + key) ?? neverSaved;
   } catch {
-    return "";
+    return neverSaved;
   }
 }
 

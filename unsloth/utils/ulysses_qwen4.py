@@ -40,7 +40,6 @@ _INDEXER_PARTS = (
     "index_n_heads",
     "index_kv_heads",
     "index_head_dim",
-    "token_budget",
     "compress_ratio",
 )
 _MODELING_PARTS = (
@@ -59,12 +58,19 @@ def _modeling(module):
     return sys.modules.get(type(module).__module__)
 
 
+def _selector(indexer):
+    """transformers >= 5.28 selects in a layer of its own, which holds the budget."""
+    return getattr(indexer, "selector", indexer)
+
+
 def is_ulysses_qwen4_attention(module) -> bool:
     if type(module).__name__ not in set(QWEN4_MODEL_TYPES.values()):
         return False
     indexer, modeling = getattr(module, "indexer", None), _modeling(module)
-    return all(hasattr(indexer, n) for n in _INDEXER_PARTS) and all(
-        hasattr(modeling, n) for n in _MODELING_PARTS
+    return (
+        hasattr(_selector(indexer), "token_budget")
+        and all(hasattr(indexer, n) for n in _INDEXER_PARTS)
+        and all(hasattr(modeling, n) for n in _MODELING_PARTS)
     )
 
 
@@ -132,7 +138,10 @@ def _selected_positions(module, modeling, hidden_states, position_embeddings, fu
         # Counts up to the last query of the block: its queries are the tail, as in a cached step.
         parts.append(
             modeling.select_compression_indices(
-                scores, counts[:, : start + hi + 1], indexer.token_budget, group_size = ratio
+                scores,
+                counts[:, : start + hi + 1],
+                _selector(indexer).token_budget,
+                group_size = ratio,
             ).to(torch.int32)
         )
     return torch.cat(_gather(torch.cat(parts, dim = 1), group), dim = 1)
@@ -188,7 +197,7 @@ def ulysses_qwen4_attention_forward(
 
     # A budget that holds the whole sequence keeps every earlier token: plain causal attention.
     selected = None
-    if total > module.indexer.token_budget:
+    if total > _selector(module.indexer).token_budget:
         selected = _selected_positions(
             module, modeling, hidden_states, position_embeddings, full_mask, group
         )

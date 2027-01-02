@@ -1,24 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
+import importlib
 import os
 import sys
-from pathlib import Path
 
 import pytest
 import torch
 from real_accelerator import has_real_cuda
 
-_ROOT = Path(__file__).resolve().parents[1]
-
 
 def _load(name):
-    path = _ROOT / "unsloth" / "models" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"_unsloth_{name}_under_test", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
+    return importlib.import_module(f"unsloth.models.{name}")
 
 
 fsdp_mod = pytest.importorskip("torch.distributed.fsdp")
@@ -476,6 +470,14 @@ def _case_dcp_bnb(rank, world_size, m):
     # What accelerate's save_fsdp_model / load_fsdp_model ask for on an adapter checkpoint.
     options = StateDictOptions(full_state_dict = True, cpu_offload = True, ignore_frozen_params = True)
     out = {}
+    # Unwrap Unsloth's import-time repair, so the "before" call runs without it.
+    places = [(bnb.nn.Linear4bit, "_save_to_state_dict")]
+    places += [(dcp, name) for name in m._DCP_FUNCTIONS if hasattr(dcp, name)]
+    for owner, name in places:
+        fn = getattr(owner, name)
+        while getattr(fn, "_unsloth_fsdp2_patched", False):
+            fn = fn.__wrapped__
+        setattr(owner, name, fn)
     try:
         dcp.get_model_state_dict(model, options = options)
         out["before"] = "ok"

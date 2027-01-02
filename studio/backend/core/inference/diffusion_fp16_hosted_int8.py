@@ -223,15 +223,26 @@ def _dense_dit_fits_host(
     return fits, f"dense float16 DiT ~{dense} MiB ({source}), {available} MiB available host RAM"
 
 
-def hosted_auto_host_ram_shortfall(fam: Any) -> Optional[str]:
+def hosted_auto_host_ram_shortfall(fam: Any, *, whole_pc: bool = False) -> Optional[str]:
     try:
         name = getattr(fam, "name", None)
         peak = FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB.get(name)
         if name not in FP16_CARD_HOSTED_INT8_AUTO_FAMILIES or peak is None:
             return None
-        from .diffusion_small_host import host_ram_mib, host_reserve_mib
+        from .diffusion_memory import _host_ram_capacity_mib
+        from .diffusion_small_host import (
+            _capped,
+            _host_ram_limit_mib,
+            host_ram_mib,
+            host_reserve_mib,
+        )
+        from utils.host_memory import ram_for_a_load_mib
 
-        total, available = host_ram_mib()
+        if whole_pc:
+            total = _capped(_host_ram_capacity_mib(), _host_ram_limit_mib())
+            available = ram_for_a_load_mib(total)
+        else:
+            total, available = host_ram_mib()
         if available is None:
             return "host RAM unreadable"
         need = int(peak) + host_reserve_mib(total)
@@ -267,6 +278,7 @@ def small_host_hosted_int8_reason(
     require_cached: bool = False,
     has_lora: bool = False,
     dense_on_disk: Optional[Callable[[], bool]] = None,
+    whole_pc: bool = False,
 ) -> Optional[str]:
     try:
         if fam is None or has_lora or not _official_hub_base(fam, base):
@@ -281,7 +293,7 @@ def small_host_hosted_int8_reason(
         if scheme != TQ_INT8 or fp16_card_hosted_int8_reason(fam, scheme, target) is None:
             return None
         measured = name in FP16_CARD_HOSTED_INT8_AUTO_FAMILIES
-        if measured and hosted_auto_host_ram_shortfall(fam) is not None:
+        if measured and hosted_auto_host_ram_shortfall(fam, whole_pc = whole_pc) is not None:
             return None
         if not measured:
             fits, why = _dense_dit_fits_host(fam, base, cache_dir)

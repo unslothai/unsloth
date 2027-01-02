@@ -207,6 +207,8 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
   const saveFlags: [boolean, boolean][] = [];
   let savePreset!: (name: string) => Promise<string | null>;
   let listed: string[] = [];
+  let selectPreset!: (name: string) => void;
+  const picked: (boolean | undefined)[] = [];
   class PresetWriteRefused extends Error {}
   const window = {
     setTimeout: (run: () => void) => setTimeout(run, SAVE_AFTER_MS),
@@ -240,10 +242,14 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
   );
   const defaults = { width: 1024, steps: 8 };
   let params: Recipe = { ...defaults };
-  const applyParams = (next: Recipe) => (params = { ...next });
+  const applyParams = (next: Recipe, named?: boolean) => {
+    picked.push(named);
+    return (params = { ...next });
+  };
   const page = open(() => {
     const form = useForm({ kind, defaultParams: defaults, currentParams: params, applyParams });
     savePreset = form.savePreset;
+    selectPreset = form.selectPreset;
     listed = form.presets.map((preset) => preset.name);
     return null;
   });
@@ -265,6 +271,8 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
     saveFlags,
     save: (name: string) => savePreset(name),
     listed: () => listed,
+    select: (name: string) => selectPreset(name),
+    picked,
     change: async (next: Partial<Recipe>) => {
       params = { ...params, ...next };
       await settle();
@@ -353,4 +361,20 @@ test("going back to the last confirmed form is sent when the save between them l
   server.loseAnswer = false;
   await page.change({ width: 512 });
   assert.equal(server.row.currentParams.width, 512);
+});
+
+test("the page is told whether the user picked a preset of their own, Default or nothing", async () => {
+  const server = {
+    row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } },
+    puts: [] as Row[],
+    presets: [{ name: "Wide", params: { width: 1344, steps: 4 } }],
+  };
+  const form = formOn(server, "image");
+  await form.settle();
+  for (const name of ["Wide", "Default"]) {
+    form.select(name);
+    await form.settle();
+  }
+  await form.close();
+  assert.deepEqual(form.picked, [undefined, true, false]);
 });

@@ -2,12 +2,17 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { register } from "node:module";
 import test from "node:test";
 
 import { hubRepoIsGguf } from "../src/features/hub/lib/model-identifiers.ts";
-import { saysPyTorchIsMissing } from "../src/lib/full-install-prompt.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const planRefusals = await import("../src/lib/plan-refusal.ts");
+const { LoadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 
 test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => {
   const bnb = {
@@ -28,14 +33,6 @@ test("the memory line for chat models stays off picture, video and speech models
     /vramInfo=\{runsOnMediaRuntime \|\| cpuRunsHere \? null : vramInfo\}/,
   );
 });
-
-class LoadRequestError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
 
 type Hook = { request: (fallback: () => void) => Promise<void>; hostNote: string | null; plan: unknown };
 
@@ -66,8 +63,7 @@ async function askFor(reason: string | Error, answer?: object, filename?: string
       },
       "@/features/audio/api": {},
       "@/lib/diffusion-route-pick": { diffusionFileKind: () => undefined },
-      "@/lib/full-install-prompt": { saysPyTorchIsMissing },
-      "@/lib/multi-model-refusal": { LoadRequestError },
+      "@/lib/plan-refusal": planRefusals,
       "@/lib/toast": { toast: { error: (text: string) => toasts.push(text) } },
       "../stores/inventory-events": { useInventoryVersion: () => 0 },
       "../stores/hf-token-store": { useHfTokenStore: () => null },
@@ -143,10 +139,41 @@ test("a refusal that can pass, or that only the install causes, is not blamed on
 
 test("a refusal sent as an HTTP 409 has the same title, and other HTTP errors stay failed checks", async () => {
   const reason = "FP8 needs a graphics card that this PC does not have.";
-  const refused = await askFor(new LoadRequestError(reason, 409));
+  const refused = await askFor(new LoadRequestError(reason, 409, {}));
   assert.deepEqual([refused.whole, refused.toasts], [0, ["This model cannot run on this PC"]]);
-  const failed = await askFor(new LoadRequestError("Bad gateway", 502));
+  const failed = await askFor(new LoadRequestError("Bad gateway", 502, {}));
   assert.deepEqual([failed.whole, failed.toasts], [0, ["Could not check required files"]]);
+});
+
+test("a PC without a usable GPU is told so in the title, although the server sends HTTP 400", async () => {
+  const reasons = [
+    "This device has no GPU PyTorch can use, so Krea 2 runs only as a GGUF on the native engine (sd.cpp).",
+    "This device has no GPU PyTorch can use, so ltx-2.5 loads only as a GGUF here.",
+    "MiniMax-H3-Image needs an NVIDIA or AMD GPU and cannot run on the CPU yet: its 33B image model and 33B",
+  ];
+  for (const reason of reasons) {
+    const model = await askFor(new LoadRequestError(reason, 400, {}));
+    assert.deepEqual([model.whole, model.toasts], [0, ["This model cannot run on this PC"]]);
+    const file = await askFor(new LoadRequestError(reason, 400, {}), undefined, "model-FP8.safetensors");
+    assert.deepEqual(file.toasts, ["This file cannot run on this PC"]);
+  }
+  const wrong = await askFor(new LoadRequestError("A model file with this name does not exist.", 400, {}));
+  assert.deepEqual(wrong.toasts, ["Could not check required files"]);
+  const server = ["diffusion_engine_router", "video", "diffusion_minimax_h3_image"].map((name) =>
+    readFileSync(new URL(`../../backend/core/inference/${name}.py`, import.meta.url), "utf8"),
+  );
+  for (const [i, reason] of reasons.entries()) assert.ok(server[i].includes(reason.slice(0, 42)), reason);
+});
+
+test("a GGUF that only needs the native engine is not called impossible on this PC", async () => {
+  const lead = "This device has no GPU PyTorch can use, so GGUF image models run only on the native engine (sd.cpp).";
+  const reason = `${lead} The Diffusers engine is not available for them here; choose Auto or Native (sd.cpp).`;
+  const refused = new LoadRequestError(reason, 400, {});
+  for (const file of [undefined, "model-Q4_K_M.gguf"]) {
+    assert.deepEqual((await askFor(refused, undefined, file)).toasts, ["This model needs the native image engine"]);
+  }
+  const server = readFileSync(new URL("../../backend/core/inference/diffusion_engine_router.py", import.meta.url), "utf8");
+  assert.ok(server.includes(lead));
 });
 
 test("any other refusal is still shown and downloads nothing", async () => {

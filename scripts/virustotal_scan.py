@@ -26,7 +26,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Sequence
@@ -512,8 +512,33 @@ def _degrading(report: FileReport) -> Iterator[None]:
         report.note = f"{type(error).__name__}: {error}"
 
 
+class SentFiles:
+    """What an earlier call sent, as {sha256: analysis id}; "" is a file VirusTotal knew already."""
+
+    def __init__(self, path: Path | None) -> None:
+        self._path = path
+        self._ids: dict[str, str] = {}
+        if path is not None and path.is_file():
+            with suppress(ValueError, AttributeError):
+                self._ids = dict(json.loads(path.read_text(encoding = "utf-8")).items())
+
+    def __contains__(self, sha256: str) -> bool:
+        return sha256 in self._ids
+
+    def analysis(self, sha256: str) -> str | None:
+        return self._ids.get(sha256) or None
+
+    def add(self, sha256: str, analysis_id: str | None) -> None:
+        self._ids[sha256] = analysis_id or ""
+        if self._path is not None:
+            self._path.write_text(json.dumps(self._ids), encoding = "utf-8")
+
+
 def submit_file(
-    client: VirusTotalClient, path: Path, deadline: float
+    client: VirusTotalClient,
+    path: Path,
+    deadline: float,
+    sent: SentFiles | None = None,
 ) -> tuple[FileReport, str | None]:
     """Takes at most half the time left, so a hanging bundle leaves some for others."""
     report = FileReport(name = path.name, size = path.stat().st_size)
@@ -524,6 +549,8 @@ def submit_file(
         return report, None
     deadline = now + (deadline - now) / 2
     report.sha256 = sha256_of(path)
+    if sent is not None and sent.analysis(report.sha256):
+        return report, sent.analysis(report.sha256)
 
     with _degrading(report):
         existing = client.lookup_hash(report.sha256, deadline = deadline)
@@ -540,12 +567,28 @@ def submit_file(
     return report, None
 
 
+def submit_only(
+    client: VirusTotalClient, paths: Sequence[Path], deadline: float, sent: SentFiles
+) -> None:
+    for path in paths:
+        if sha256_of(path) in sent:
+            continue
+        report, analysis_id = submit_file(client, path, deadline)
+        if analysis_id or report.stats is not None:
+            sent.add(report.sha256, analysis_id)
+        state = "sent" if analysis_id else report.note or report.source
+        print(f"virustotal_scan: {report.name}: {state}", flush = True)
+
+
 def scan_files(
-    client: VirusTotalClient, paths: Sequence[Path], deadline: float
+    client: VirusTotalClient,
+    paths: Sequence[Path],
+    deadline: float,
+    sent: SentFiles | None = None,
 ) -> Iterator[FileReport]:
     """All are submitted before any wait, so VirusTotal can work on them side by side."""
     pending: deque[tuple[FileReport, str, int]] = deque()
-    for report, analysis_id in [submit_file(client, path, deadline) for path in paths]:
+    for report, analysis_id in [submit_file(client, path, deadline, sent) for path in paths]:
         if analysis_id is None:
             yield report
         else:
@@ -630,6 +673,17 @@ def build_parser() -> argparse.ArgumentParser:
         help = "overall wall-clock cap for the whole scan",
     )
     parser.add_argument(
+        "--state",
+        type = Path,
+        default = None,
+        help = "remember what was sent in this file, so that a later call only waits for it",
+    )
+    parser.add_argument(
+        "--submit-only",
+        action = "store_true",
+        help = "send the files (with --state) and do not wait for the analyses",
+    )
+    parser.add_argument(
         "--request-interval",
         type = float,
         default = DEFAULT_REQUEST_INTERVAL,
@@ -688,9 +742,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     client = VirusTotalClient(api_key, request_interval = args.request_interval)
     deadline = time.monotonic() + max(0.0, args.timeout_seconds)
+    sent = SentFiles(args.state)
+    if args.submit_only:
+        submit_only(client, targets, deadline, sent)
+        return 0
 
     reports: list[FileReport] = []
-    for report in scan_files(client, targets, deadline):
+    for report in scan_files(client, targets, deadline, sent):
         reports.append(report)
         _emit(report)
 
