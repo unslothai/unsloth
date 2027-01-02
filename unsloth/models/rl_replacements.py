@@ -7076,10 +7076,55 @@ def _unsloth_vllm_generation_merges_out_of_place(generation):
     return ok
 
 
+def _unsloth_vllm_trl_merge_unpacks(generation):
+    """True when TRL's in-place merge sends only 16-bit weights: Unsloth's merge unpacks these layers, its unmerge restores them."""
+    model = getattr(generation, "model", None)
+    if (
+        not getattr(model, "peft_config", None)
+        or generation.__dict__.get("_unsloth_vllm_engine_quantization") is not None
+    ):
+        return False
+    from peft.tuners.lora.layer import Linear as LoraLinear
+
+    from .lora_merge import _fp8_classes, _fp8_scale_name
+
+    state = getattr(getattr(generation, "accelerator", None), "state", None)
+    if (
+        getattr(state, "fsdp_plugin", None) is not None
+        or getattr(getattr(state, "deepspeed_plugin", None), "zero_stage", 0) == 3
+        or _unsloth_vllm_offloaded(model) is not None
+    ):
+        return False
+    fp8_classes, unpacked = _fp8_classes(), set()
+    for layer in model.modules():
+        if not isinstance(layer, LoraLinear) or type(layer).merge is not LoraLinear.merge:
+            continue
+        base = layer.get_base_layer()
+        if any(adapter in layer.lora_A for adapter in layer.active_adapters) and (
+            getattr(base, "_unsloth_int4_packed_linear", False)
+            or getattr(base, "_unsloth_mxfp4_packed_linear", False)
+            or (_unsloth_vllm_gguf_packed(base) and base._parameters["weight_packed"].dim() == 2)
+            or (isinstance(base, fp8_classes) and _fp8_scale_name(base) is not None)
+        ):
+            unpacked.add(id(base))
+    return bool(unpacked) and not any(
+        not param.is_floating_point()
+        or param.element_size() == 1
+        or type(param).__name__ in ("Params4bit", "Int8Params")
+        or getattr(param, "packed_format", None) is not None
+        for module in model.modules()
+        if id(module) not in unpacked
+        for param in module._parameters.values()
+        if param is not None
+    )
+
+
 def _unsloth_vllm_generation_sync_merged(generation):
     """TRL 0.28 - 1.10 has no `_iter_named_params` to patch: True when TRL's own sync must not run."""
     if not _unsloth_vllm_generation_merges_out_of_place(generation):
-        # Before TRL merges: a merge into packed bytes cannot be taken back once the engine refuses them.
+        if _unsloth_vllm_trl_merge_unpacks(generation):
+            return False
+        # Before TRL merges: a bitsandbytes merge rounds most of the LoRA away and changes the base for good.
         return _unsloth_vllm_generation_refuses_quantized(generation, None)
     _unsloth_vllm_sync_peft_merged(generation)
     generation._unsloth_vllm_out_of_place_syncs = (
@@ -7194,8 +7239,8 @@ def _unsloth_vllm_generation_refuses_quantized(generation, original):
         )
     else:
         reason = (
-            f"TRL {trl_version_raw} sends the packed quantized storage, not weights, so vLLM cannot "
-            "load it."
+            f"TRL {trl_version_raw} merges the LoRA into the packed quantized storage and sends that, so "
+            "vLLM gets little of the LoRA or cannot load it, and the base model changes."
         )
     raise RuntimeError(
         "Unsloth: GRPO with use_vllm = True but fast_inference = False cannot sync a quantized "
